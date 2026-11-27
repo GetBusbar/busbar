@@ -29,7 +29,7 @@ use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::work_count::Tally;
 use busbar_contract::Secret;
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
 use busbar_ports::binder::{
     BindError, ConfigBinder, DestDef, NetworkEndpoint, RefSource, TrustAnchor,
 };
@@ -56,14 +56,14 @@ mod image {
     use super::{AUTHORITY, DATASET, DOMAIN, OBSERVED_AT, RESUMED};
     use std::sync::atomic::Ordering;
 
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::need::secret;
-    use busbar_plugin_abi::need::{ChainBytes, SecretHandle};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{Out, Records, Reply, Writer};
-    use busbar_plugin_abi::store as wire;
-    use busbar_plugin_abi::Store;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::need::secret;
+    use busbar_plugin_sdk::need::{ChainBytes, SecretHandle};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Records, Reply, Writer};
+    use busbar_plugin_sdk::store as wire;
+    use busbar_plugin_sdk::Store;
 
     pub struct TallyStore;
 
@@ -154,7 +154,7 @@ mod image {
         }
     }
 
-    busbar_plugin_abi::plugin!(Store, TallyStore, name: "work-tally-store");
+    busbar_plugin_sdk::plugin!(Store, TallyStore, name: "work-tally-store");
 }
 
 /// Names the one test a child process of this binary runs (the child runs the case itself).
@@ -595,9 +595,9 @@ fn work_tally_a_call_counts_once_however_often_it_is_resumed() {
 #[test]
 fn work_tally_a_plane_answer_is_walked_once() {
     own_process("work_tally_a_plane_answer_is_walked_once", || {
-        use busbar_plugin_abi::plane::{self as p, tag as t};
-        use busbar_plugin_abi::records::{tag as g, Reply, Writer};
-        use busbar_plugin_abi::types::Status;
+        use busbar_plugin_sdk::plane::{self as p, tag as t};
+        use busbar_plugin_sdk::records::{tag as g, Reply, Writer};
+        use busbar_plugin_sdk::types::Status;
         use busbar_ports::codec::fallback_usage::Declaration;
 
         use crate::adapters::plane::{judge, Call, PlaneDescribe};
@@ -649,9 +649,9 @@ fn work_tally_an_answer_past_the_hold_is_walked_twice_never_three_times() {
     own_process(
         "work_tally_an_answer_past_the_hold_is_walked_twice_never_three_times",
         || {
-            use busbar_plugin_abi::plane::{self as p, tag as t};
-            use busbar_plugin_abi::records::{tag as g, Reply, Writer};
-            use busbar_plugin_abi::types::Status;
+            use busbar_plugin_sdk::plane::{self as p, tag as t};
+            use busbar_plugin_sdk::records::{tag as g, Reply, Writer};
+            use busbar_plugin_sdk::types::Status;
             use busbar_ports::codec::fallback_usage::Declaration;
 
             use crate::adapters::plane::{judge, Call, PlaneDescribe};

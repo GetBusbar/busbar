@@ -11,24 +11,24 @@
 //! The fixture is a secret-shaped plugin whose `check` verifies one signature and propagates the host's answer
 //! with `?`; the host's `crypto` entry answers the status the case names (the config is that status's number).
 
-use busbar_plugin_abi::fail::{failed, refused, Fail};
-use busbar_plugin_abi::host::{
+use busbar_plugin_sdk::fail::{failed, refused, Fail};
+use busbar_plugin_sdk::host::{
     crypto_status, CryptoErr, CryptoReq, CryptoRet, Ctx, Host, HostFns, RawLent,
 };
-use busbar_plugin_abi::plugin::__rt::host::{OpenAnswer, OutLease};
-use busbar_plugin_abi::plugin::__rt::kind as marker;
-use busbar_plugin_abi::plugin::OPEN_DRY_RUN;
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::plugin::__rt::host::{OpenAnswer, OutLease};
+use busbar_plugin_sdk::plugin::__rt::kind as marker;
+use busbar_plugin_sdk::plugin::OPEN_DRY_RUN;
+use busbar_plugin_sdk::types::Status;
 
 mod fx {
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::{Host, HostExt, Key, Sig};
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::__rt::image::Admitted;
-    use busbar_plugin_abi::plugin::{Endpoints, Open};
-    use busbar_plugin_abi::records::Reply;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::{Host, HostExt, Key, Sig};
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::__rt::image::Admitted;
+    use busbar_plugin_sdk::plugin::{Endpoints, Open};
+    use busbar_plugin_sdk::records::Reply;
 
-    busbar_plugin_abi::kind! {
+    busbar_plugin_sdk::kind! {
         /// A secret-shaped kind for this case.
         pub trait Verifies: kind = 2, abi = 2 {
             views {}
@@ -55,7 +55,7 @@ mod fx {
         }
     }
 
-    busbar_plugin_abi::plugin!(@kind [secret] Fx);
+    busbar_plugin_sdk::plugin!(@kind [secret] Fx);
 
     pub fn admitted() -> Admitted {
         match Admitted::linked(&PLUGIN) {

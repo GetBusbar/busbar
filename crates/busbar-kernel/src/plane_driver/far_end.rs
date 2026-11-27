@@ -145,7 +145,7 @@ pub struct MemberRoute {
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
     /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
     /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
-    pub accept: Option<busbar_plugin_abi::host_side::caller::Accept>,
+    pub accept: Option<busbar_plugin_sdk::host_side::caller::Accept>,
 }
 
 /// The need a far request opens on: its id, its keep rule and the base URL it dials.
@@ -196,7 +196,7 @@ impl MemberRoute {
         fn message_transport(url: &str) -> bool {
             crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
                 crate::config_validate::schemes::message_carrier().is_some_and(|message| {
-                    scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT) == Ok(message)
+                    scheme.carrier(busbar_plugin_sdk::plane::CARRIER_DEFAULT) == Ok(message)
                 })
             })
         }
@@ -556,7 +556,7 @@ pub struct UnitRoute {
     /// holds PLAINTEXT, and an admitted plaintext dial carries that acceptance to the connector
     /// ([`OpenDesc::plaintext_accepted`]). A unit with no owning registration holds the empty set:
     /// verified TLS only. No loopback address or name is exempt.
-    pub accept: busbar_plugin_abi::host_side::caller::Accept,
+    pub accept: busbar_plugin_sdk::host_side::caller::Accept,
 }
 
 /// The binding of a host-bound child to one member of one member set ([`UnitRoute::bound`]), named by the
@@ -638,11 +638,11 @@ fn url_is_tls(url: &str) -> bool {
 /// is stricter than the acceptance allows, never looser.
 #[must_use]
 pub(super) fn dial_admitted(
-    accept: busbar_plugin_abi::host_side::caller::Accept,
+    accept: busbar_plugin_sdk::host_side::caller::Accept,
     url: &str,
 ) -> bool {
-    use busbar_plugin_abi::host_side::caller::{transport_verdict, Verdict};
-    use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
+    use busbar_plugin_sdk::host_side::caller::{transport_verdict, Verdict};
+    use busbar_plugin_sdk::need::need_flag::{TLS_NONE, TLS_REQUIRED};
     let tls = if url_is_tls(url) {
         TLS_REQUIRED
     } else {
@@ -668,7 +668,7 @@ impl Default for UnitRoute {
             admitted: None,
             subject: None,
             once: false,
-            accept: busbar_plugin_abi::host_side::caller::Accept::default(),
+            accept: busbar_plugin_sdk::host_side::caller::Accept::default(),
         }
     }
 }
@@ -1296,7 +1296,7 @@ impl EgressFarEnd<'_> {
 
     /// Judges every dial of this far end under the plane instance's core-held `accept` ([`UnitRoute::accept`]).
     #[must_use]
-    pub fn accepting(mut self, accept: busbar_plugin_abi::host_side::caller::Accept) -> Self {
+    pub fn accepting(mut self, accept: busbar_plugin_sdk::host_side::caller::Accept) -> Self {
         self.route.accept = accept;
         self
     }
@@ -1582,7 +1582,7 @@ fn join_into(out: &mut String, base: &str, target: &[u8]) {
 /// is not a web URL with an authority: nothing is sent, so the member's credential never leaves its origin.
 fn origin_join_into(out: &mut String, base: &str, target: &[u8]) -> bool {
     out.clear();
-    if !busbar_plugin_abi::plane::origin_path_ok(target) {
+    if !busbar_plugin_sdk::plane::origin_path_ok(target) {
         return false;
     }
     let Some((scheme, rest)) = base.split_once("://") else {
@@ -2427,7 +2427,7 @@ impl EgressFarEnd<'_> {
             owned,
         };
         let invalid = || busbar_ports::PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_POLICY,
+            code: busbar_plugin_sdk::fail::refused::R_POLICY,
             text: "native outbound input is invalid".into(),
             error: None,
         };
@@ -2438,7 +2438,7 @@ impl EgressFarEnd<'_> {
                 "the member's outbound auth style signs the request body, which is open; the attempt is not sent"
             );
             return Err(busbar_ports::PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                code: busbar_plugin_sdk::fail::refused::R_POLICY,
                 text: "an outbound style that signs the body cannot sign an open request body"
                     .into(),
                 error: None,
@@ -2694,7 +2694,7 @@ impl EgressFarEnd<'_> {
 
         // An origin-relative target (UP_ORIGIN_PATH) is a path only in its one form (the UP_ORIGIN_PATH ruling).
         let path = if request.origin_path {
-            busbar_plugin_abi::plane::origin_path_ok(&request.target)
+            busbar_plugin_sdk::plane::origin_path_ok(&request.target)
         } else {
             request.target.starts_with(b"/")
         };
@@ -2860,7 +2860,7 @@ impl EgressFarEnd<'_> {
         } else {
             &request.body[..]
         };
-        use busbar_plugin_abi::plane::CARRIER_DEFAULT;
+        use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
         // The connector opens on the resolved ride's default carrier. HTTP needs an explicit
         // identity offer because an absent field allows any coding.
         let http = crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
@@ -2938,7 +2938,7 @@ impl EgressFarEnd<'_> {
                     if binding.framed() && ((!rides_messages && !request.open_body) || waived) {
                         tracing::warn!(provider = %route.provider, "a frame credential requires a held exchange and cannot be waived");
                         Err(busbar_ports::PortError::Refused {
-                            code: busbar_plugin_abi::fail::refused::R_POLICY,
+                            code: busbar_plugin_sdk::fail::refused::R_POLICY,
                             text: "frame credential requires a held exchange".into(),
                             error: None,
                         }
@@ -2963,7 +2963,7 @@ impl EgressFarEnd<'_> {
                 // The native bindings hold no row for this attempt (or it was claimed off a native route).
                 AttemptCredential::Unselected | AttemptCredential::Route => {
                     Err(busbar_ports::PortError::Refused {
-                        code: busbar_plugin_abi::fail::refused::R_POLICY,
+                        code: busbar_plugin_sdk::fail::refused::R_POLICY,
                         text: "native outbound credential unavailable".into(),
                         error: None,
                     }

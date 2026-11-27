@@ -865,13 +865,13 @@ mod declared {
     include!(concat!(env!("OUT_DIR"), "/linked_native_images.rs"));
 
     pub(super) fn open_classes() -> Vec<String> {
-        use busbar_plugin_abi::plane::{tag::D_USAGE_CLASS, UsageClassRec};
-        use busbar_plugin_abi::records::Rec;
-        use busbar_plugin_abi::types::KindCode;
         use busbar_plugin_loader::instance::{Ceilings, ImagesBuilder, SlotTable};
+        use busbar_plugin_sdk::plane::{tag::D_USAGE_CLASS, UsageClassRec};
+        use busbar_plugin_sdk::records::Rec;
+        use busbar_plugin_sdk::types::KindCode;
 
         let mut builder = ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::host_vt::HOST,
+            &busbar_plugin_loader::host_fns::HOST,
             std::sync::Arc::new(SlotTable::new()),
             Ceilings::DEFAULT,
         );

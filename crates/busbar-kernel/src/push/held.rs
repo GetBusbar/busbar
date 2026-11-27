@@ -44,13 +44,13 @@ use busbar_contract::crypto;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::Secret;
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::refused::{
     R_AUTH_REQUIRED, R_CONFLICT, R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED,
 };
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::plane::tag as plane;
-use busbar_plugin_abi::plane::DEST_ALLOWED;
-use busbar_plugin_abi::records::{tag as g, Records, Reply, Writer};
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::plane::tag as plane;
+use busbar_plugin_sdk::plane::DEST_ALLOWED;
+use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer};
 use busbar_ports::binder::TrustAnchor;
 use tokio::sync::Notify;
 
@@ -190,11 +190,11 @@ pub struct Setter<'a> {
 /// B3: a caller who cannot SET costs no resolution). A fixed verdict judges as itself (tests).
 pub trait Judge: Send + Sync {
     /// The verdict (`DEST_*`) on `url`.
-    fn judge<'a>(&'a self, url: &'a str) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, u32>;
+    fn judge<'a>(&'a self, url: &'a str) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, u32>;
 }
 
 impl Judge for u32 {
-    fn judge<'a>(&'a self, _url: &'a str) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, u32> {
+    fn judge<'a>(&'a self, _url: &'a str) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, u32> {
         Box::pin(std::future::ready(*self))
     }
 }
@@ -1849,9 +1849,9 @@ impl StorePushQueue {
             return;
         };
         let ended = match outcome {
-            busbar_plugin_abi::plane::PUSH_DELIVERED => Ended::Delivered,
-            busbar_plugin_abi::plane::PUSH_FAILED => Ended::Failed,
-            busbar_plugin_abi::plane::PUSH_EXPIRED => Ended::Expired,
+            busbar_plugin_sdk::plane::PUSH_DELIVERED => Ended::Delivered,
+            busbar_plugin_sdk::plane::PUSH_FAILED => Ended::Failed,
+            busbar_plugin_sdk::plane::PUSH_EXPIRED => Ended::Expired,
             _ => Ended::Refused,
         };
         table.ended(ended, (self.clock)());

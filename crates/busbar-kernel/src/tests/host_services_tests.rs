@@ -43,7 +43,7 @@ fn recorder() -> (Arc<Mutex<Option<Stored>>>, Later) {
 #[cfg(busbar_unit_tests = "c")]
 #[test]
 fn the_clock_reads_wall_time_and_a_monotonic_origin() {
-    use busbar_plugin_abi::host_side::host_vt::vt;
+    use busbar_plugin_sdk::host_side::host_vt::vt;
     let (a_wall, a_mono) = (vt::now(), vt::mono());
     let b_mono = vt::mono();
     assert!(a_wall > 1_600_000_000_000_000_000);
@@ -551,18 +551,18 @@ fn two_instances_of_one_plugin_have_distinct_registries() {
 /// TRUST_SERVES by instance `name` through the trust book the kernel hands a native plane
 /// ([`KernelServices::plane_trust_book`], the book the TRUST_SERVES intent runs on).
 fn plane_serves(s: &KernelServices, name: &str, party: &str, item: Option<&str>) -> u32 {
-    let plane = busbar_plugin_abi::host_side::caller::Caller {
+    let plane = busbar_plugin_sdk::host_side::caller::Caller {
         plugin: "plane",
-        kind: busbar_plugin_abi::types::KindCode::Plane,
+        kind: busbar_plugin_sdk::types::KindCode::Plane,
         name,
         instance: 1,
         slot: 0,
         chain: 1,
         deadline: std::time::Instant::now() + Duration::from_secs(30),
-        stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
+        stack: busbar_plugin_sdk::host_side::caller::CallStack::default(),
         out_of_process: false,
         mono_ns: 0,
-        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+        limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
     };
     s.plane_trust_book()
         .expect("bound trust custody hands the plane a book")
@@ -573,7 +573,7 @@ fn plane_serves(s: &KernelServices, name: &str, party: &str, item: Option<&str>)
 #[test]
 fn an_items_drift_demotion_outlives_a_restart() {
     use crate::trust::book::Ruling;
-    use busbar_plugin_abi::plane::{DISTRUST_CHANGED, DISTRUST_NONE};
+    use busbar_plugin_sdk::plane::{DISTRUST_CHANGED, DISTRUST_NONE};
     let r = rig();
     let me = caller("inst");
     run(|l| r.s.trust_sight(&me, "cp", "fp", l));

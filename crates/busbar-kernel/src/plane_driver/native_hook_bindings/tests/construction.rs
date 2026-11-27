@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::{HookCfg, PolicyOnError, PromptAccess, RootCfg, UserAccess};
-use busbar_plugin_abi::kinds::hook::hook::{FB_WANTS_CONTENT, POINT_REWRITE, POINT_ROUTE};
+use busbar_plugin_sdk::kinds::hook::hook::{FB_WANTS_CONTENT, POINT_REWRITE, POINT_ROUTE};
 use busbar_ports::hook::{HookCall, HookView};
 use busbar_ports::CallCx;
 
@@ -361,7 +361,7 @@ fn scope_priority_and_group_selection_are_frozen_without_candidate_scope_guessin
 
 #[test]
 fn rewrites_keep_scope_order_and_taps_keep_declared_phases() {
-    use busbar_plugin_abi::kinds::hook::hook::POINT_NOTIFY;
+    use busbar_plugin_sdk::kinds::hook::hook::POINT_NOTIFY;
     let mut global = definition();
     global.prompt = PromptAccess::Rw;
     global.priority = 40;

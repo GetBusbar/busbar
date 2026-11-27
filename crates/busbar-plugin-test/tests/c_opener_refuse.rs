@@ -16,11 +16,11 @@
 //! fixture's session drop counter, which a cancel moves (the accepted session's handle drop is the control).
 //! [`fixture`] is shared with C-TOKEN-PAD's opener arm.
 
-use busbar_plugin_abi::fail::{failed, refused};
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::records::{tag, Records, TokenRec};
-use busbar_plugin_abi::types::Status;
-use busbar_plugin_abi::{plane, transport};
+use busbar_plugin_sdk::fail::{failed, refused};
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::records::{tag, Records, TokenRec};
+use busbar_plugin_sdk::types::Status;
+use busbar_plugin_sdk::{plane, transport};
 use fixture::{
     conn, counts, hosted, plane_req, target, ACCEPT, FAIL, FAILED_TEXT, MAX_OUT, REFUSE,
 };
@@ -179,18 +179,18 @@ pub(crate) mod fixture {
     use std::cell::Cell;
     use std::sync::Arc;
 
-    use busbar_plugin_abi::fail::{failed, refused, Fail};
-    use busbar_plugin_abi::host_side::caller::InstanceLimits;
-    use busbar_plugin_abi::host_side::driver::{Image, Instance, InstanceParts, SlotCell};
-    use busbar_plugin_abi::host_side::scrub::Scrub;
-    use busbar_plugin_abi::host_side::HOST;
-    use busbar_plugin_abi::plane::{PlaneReq, Target};
-    use busbar_plugin_abi::plugin::__rt::host::{OpenAnswer, OutLease};
-    use busbar_plugin_abi::plugin::__rt::image::Admitted;
-    use busbar_plugin_abi::plugin::__rt::{Kind, LinkedPlugin};
-    use busbar_plugin_abi::records::{Out, Writer};
-    use busbar_plugin_abi::transport::ConnInfo;
-    use busbar_plugin_abi::types::{Bytes, Slice, Status, Str};
+    use busbar_plugin_loader::host_fns::HOST;
+    use busbar_plugin_sdk::fail::{failed, refused, Fail};
+    use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+    use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts, SlotCell};
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::plane::{PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::__rt::host::{OpenAnswer, OutLease};
+    use busbar_plugin_sdk::plugin::__rt::image::Admitted;
+    use busbar_plugin_sdk::plugin::__rt::{Kind, LinkedPlugin};
+    use busbar_plugin_sdk::records::{Out, Writer};
+    use busbar_plugin_sdk::transport::ConnInfo;
+    use busbar_plugin_sdk::types::{Bytes, Slice, Status, Str};
 
     /// Ok(session) after one record of the kind.
     pub const ACCEPT: u32 = 1;
@@ -347,14 +347,14 @@ pub(crate) mod fixture {
 
     /// The plane image: `request` and `probe` open by variant.
     pub mod plane_fx {
-        use busbar_plugin_abi::fail::Fail;
-        use busbar_plugin_abi::host::Host;
-        use busbar_plugin_abi::need::ChainBytes;
-        use busbar_plugin_abi::plane::{tag, PlaneReq, Target};
-        use busbar_plugin_abi::plugin::{Endpoints, Open};
-        use busbar_plugin_abi::records::{Out, Writer};
-        use busbar_plugin_abi::types::Bytes;
-        use busbar_plugin_abi::Plane;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plane::{tag, PlaneReq, Target};
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::{Out, Writer};
+        use busbar_plugin_sdk::types::Bytes;
+        use busbar_plugin_sdk::Plane;
 
         use super::{opener, Sess};
 
@@ -394,9 +394,9 @@ pub(crate) mod fixture {
                 if !bytes.get().is_empty() {
                     out.put_pod_tail(
                         tag::EX_MSG,
-                        &busbar_plugin_abi::plane::ExMsg {
+                        &busbar_plugin_sdk::plane::ExMsg {
                             exchange,
-                            flags: busbar_plugin_abi::plane::MSG_TEXT,
+                            flags: busbar_plugin_sdk::plane::MSG_TEXT,
                             stream: 0,
                         },
                         bytes.get(),
@@ -414,7 +414,7 @@ pub(crate) mod fixture {
                 target: &Target<'_>,
                 out: &mut Out<'_>,
             ) -> Result<(), Fail> {
-                use busbar_plugin_abi::{
+                use busbar_plugin_sdk::{
                     host::HostExt,
                     plane,
                     records::{tag as generic, Reply, TokenRec},
@@ -440,7 +440,7 @@ pub(crate) mod fixture {
                 }
                 if target.attempt == 2 {
                     out.put_pod(
-                        busbar_plugin_abi::records::tag::TOKEN,
+                        busbar_plugin_sdk::records::tag::TOKEN,
                         &TokenRec { token: 99 },
                     )?;
                 }
@@ -455,7 +455,7 @@ pub(crate) mod fixture {
                 _body: Bytes<'_>,
                 _out: &mut Out<'_>,
             ) -> Result<(), Fail> {
-                use busbar_plugin_abi::host::HostExt;
+                use busbar_plugin_sdk::host::HostExt;
                 super::SELECTS.set(super::SELECTS.get() + 1);
                 if req.route == super::ASK_HOST {
                     let _ = h.now_ns();
@@ -484,18 +484,18 @@ pub(crate) mod fixture {
             }
         }
 
-        busbar_plugin_abi::plugin!(Plane, Fx);
+        busbar_plugin_sdk::plugin!(Plane, Fx);
     }
 
     /// The transport image: `begin` opens by variant.
     pub mod transport_fx {
-        use busbar_plugin_abi::fail::Fail;
-        use busbar_plugin_abi::host::Host;
-        use busbar_plugin_abi::need::ChainBytes;
-        use busbar_plugin_abi::plugin::{Endpoints, Open};
-        use busbar_plugin_abi::records::Out;
-        use busbar_plugin_abi::transport::{tag, ConnInfo};
-        use busbar_plugin_abi::Transport;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::{tag, ConnInfo};
+        use busbar_plugin_sdk::Transport;
 
         use super::{opener, Sess};
 
@@ -522,7 +522,7 @@ pub(crate) mod fixture {
             }
         }
 
-        busbar_plugin_abi::plugin!(Transport, Fx);
+        busbar_plugin_sdk::plugin!(Transport, Fx);
     }
 
     /// One opener's body for `variant`: `record` is the one record ACCEPT, REFUSE and FAIL write.
@@ -549,13 +549,13 @@ pub(crate) mod fixture {
 /// Drives the real linked SDK image through PlaneAdapter and its fixed borrowed output path.
 mod fixed_piece {
     use super::fixture;
-    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-    use busbar_plugin_abi::plane;
-    use busbar_plugin_abi::records::Records;
     use busbar_plugin_loader::adapters::plane::{PlaneAdapter, PlaneDescribe};
     use busbar_plugin_loader::call::kinds::plane::{Proxy, SessionHandle};
     use busbar_plugin_loader::call::Mono;
     use busbar_plugin_loader::instance::ErrorBook;
+    use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+    use busbar_plugin_sdk::plane;
+    use busbar_plugin_sdk::records::Records;
     use busbar_plugin_test::FakeNeeds;
     use busbar_ports::plane::PlanePort;
     use std::sync::Arc;
@@ -623,8 +623,8 @@ mod fixed_piece {
     /// faulted even though it ignores the denial and answers OK; one that asks nothing answers OK.
     #[test]
     fn real_select_resources_callback_is_pure() {
-        use busbar_plugin_abi::fail::{CallError, FaultReason};
-        use busbar_plugin_abi::records::RecErr;
+        use busbar_plugin_sdk::fail::{CallError, FaultReason};
+        use busbar_plugin_sdk::records::RecErr;
         for mode in [plane::RESOURCE_INVENTORY, plane::RESOURCE_SELECT] {
             for (route, ok) in [(fixture::ACCEPT_BARE, true), (fixture::ASK_HOST, false)] {
                 let inst = fixture::hosted::<plane::Marker>(&fixture::plane_fx::PLUGIN, plane::ALL);
@@ -881,8 +881,8 @@ mod fixed_piece {
         assert!(matches!(
             adapter.piece_fixed(&mut foreign, plane::FROM_CORE, 7, 0, b"reply", &mut backing),
             Err(busbar_ports::PortError::Call(
-                busbar_plugin_abi::fail::CallError::Fault(
-                    busbar_plugin_abi::fail::FaultReason::BadInstance
+                busbar_plugin_sdk::fail::CallError::Fault(
+                    busbar_plugin_sdk::fail::FaultReason::BadInstance
                 )
             ))
         ));

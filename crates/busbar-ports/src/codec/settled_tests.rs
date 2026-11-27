@@ -4,8 +4,8 @@
 //! W1-A5: `decode_settled`'s grammar: INSTANCE, then an optional CONFIG and CORE_CFG*, stopping before a last
 //! export CUSTODY.
 
-use busbar_plugin_abi::kinds::export::export::tag::CUSTODY;
-use busbar_plugin_abi::records::{
+use busbar_plugin_sdk::kinds::export::export::tag::CUSTODY;
+use busbar_plugin_sdk::records::{
     core_cfg, tag, CoreCfgRec, InstanceRec, RecErr, Records, Reply, Writer,
 };
 
@@ -244,7 +244,7 @@ fn a_settled_limits_value_is_applied_in_memory_clamped_and_never_over_a_set_numb
 
 #[test]
 fn only_export_open_admits_a_trailing_custody_record() {
-    use busbar_plugin_abi::kinds::export::export::{CustodyRec, CUSTODY_ACCEPTED};
+    use busbar_plugin_sdk::kinds::export::export::{CustodyRec, CUSTODY_ACCEPTED};
     let mut reply = open();
     reply
         .put_pod(
@@ -271,7 +271,7 @@ fn only_export_open_admits_a_trailing_custody_record() {
 /// same number is another kind's record, and out of place.
 #[test]
 fn only_an_auth_open_admits_a_trailing_authorization_statement() {
-    use busbar_plugin_abi::auth::tag::AUTHORIZATION_ENDPOINT;
+    use busbar_plugin_sdk::auth::tag::AUTHORIZATION_ENDPOINT;
     const BAG: &[u8] = br#"{"issuer":"https://idp.example.com"}"#;
     let mut reply = open();
     reply.put(tag::CONFIG, BAG).unwrap();

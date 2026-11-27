@@ -6,7 +6,7 @@
 
 use super::*;
 
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 const SCHEMA: &str = r#"{"type":"object","properties":{
     "url":{"type":"string","x-busbar-public":true},
@@ -108,7 +108,7 @@ fn pointer_roots_unescape_and_cover_the_whole_document() {
 /// stating both protocol words and the provider schema the catalog judges its members by walks provider-backed members.
 #[test]
 fn a_plane_stating_protocols_without_a_provider_schema_walks_registrations() {
-    use busbar_plugin_abi::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
+    use busbar_plugin_sdk::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
     let plane = |items: &[(u16, &str)]| Described {
         kind: KindCode::Plane,
         methods: 0,

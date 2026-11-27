@@ -4,8 +4,8 @@
 //! Row 21 (designer 2 14:00 (a)-(h), Q5 14:18): the audit batch and its answers round trip, and every answer
 //! grammar break is a `RecErr`.
 
-use busbar_plugin_abi::kinds::export::export::{AuditBoundsRec, CUSTODY_ACCEPTED};
-use busbar_plugin_abi::records::{InstanceRec, Reply};
+use busbar_plugin_sdk::kinds::export::export::{AuditBoundsRec, CUSTODY_ACCEPTED};
+use busbar_plugin_sdk::records::{InstanceRec, Reply};
 
 use super::*;
 
@@ -250,13 +250,13 @@ fn the_heads_stated_at_open_round_trip_beside_the_ceiling() {
     assert!(crate::codec::settled::for_purpose(
         Records::new(w.as_bytes()),
         false,
-        busbar_plugin_abi::types::KindCode::Export
+        busbar_plugin_sdk::types::KindCode::Export
     )
     .is_ok());
     assert!(crate::codec::settled::for_purpose(
         Records::new(w.as_bytes()),
         false,
-        busbar_plugin_abi::types::KindCode::Auth
+        busbar_plugin_sdk::types::KindCode::Auth
     )
     .is_err());
 }

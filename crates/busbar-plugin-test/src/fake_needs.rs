@@ -19,19 +19,19 @@ use core::future::{ready, Future};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::host_side::needs::{
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::needs::{
     ConnId, DirNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
 };
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::secure::SecureVec;
 
 mod parked_fetch;
 mod records;
-pub use busbar_plugin_abi::host_side::needs::FetchNeed;
+pub use busbar_plugin_sdk::host_side::needs::FetchNeed;
 pub use parked_fetch::ParkedFetch;
 
 /// Host-side record errors, exposed for fixture scripts without an internal loader dependency.
-pub use busbar_plugin_abi::host_side::needs::NeedErr as RecordError;
+pub use busbar_plugin_sdk::host_side::needs::NeedErr as RecordError;
 
 /// One scripted RECORD call. Unscripted calls use the in-memory state normally.
 #[derive(Clone, Debug)]
@@ -211,7 +211,7 @@ struct State {
     /// The URL of every FETCH that reached its script flagged status-only, in order.
     status_only: Vec<String>,
     #[cfg(test)]
-    open_limits: Vec<(String, busbar_plugin_abi::host_side::caller::InstanceLimits)>,
+    open_limits: Vec<(String, busbar_plugin_sdk::host_side::caller::InstanceLimits)>,
     released: u64,
     scrub_slots: Vec<u32>,
 }
@@ -276,7 +276,7 @@ impl FakeNeeds {
     #[cfg(test)]
     pub(crate) fn open_limits(
         &self,
-    ) -> Vec<(String, busbar_plugin_abi::host_side::caller::InstanceLimits)> {
+    ) -> Vec<(String, busbar_plugin_sdk::host_side::caller::InstanceLimits)> {
         self.lock().open_limits.clone()
     }
 
@@ -643,7 +643,7 @@ impl State {
             }
             RecordNeed::Commit(records) => {
                 let outcome = self.commit_records(cx, records)?;
-                if outcome.0 == u64::from(busbar_plugin_abi::records::commit::APPLIED) {
+                if outcome.0 == u64::from(busbar_plugin_sdk::records::commit::APPLIED) {
                     if let Some(error) = after_commit {
                         return Err(error);
                     }

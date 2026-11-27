@@ -32,9 +32,9 @@ use busbar_contract::export_calls::{
 use busbar_contract::route::Route;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::{DiskDest, DiskReport, DiskRotate};
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::kinds::export::export as x;
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::kinds::export::export as x;
 
 use busbar_ports::binder::ConfigBinder;
 use busbar_ports::export::{Delivered, ExportPort};
@@ -110,7 +110,7 @@ impl BoundDisk {
         } else {
             Err(AppendDenied::Failed(
                 u32::try_from(report.step)
-                    .unwrap_or(busbar_plugin_abi::fail::failed::F_UNAVAILABLE),
+                    .unwrap_or(busbar_plugin_sdk::fail::failed::F_UNAVAILABLE),
             ))
         }
     }
@@ -162,7 +162,7 @@ impl BoundDisk {
                         .extend(line)
                         .and_then(|()| bytes.push(b'\n'))
                         .map_err(|_| {
-                            AppendDenied::Failed(busbar_plugin_abi::fail::failed::F_LIMIT)
+                            AppendDenied::Failed(busbar_plugin_sdk::fail::failed::F_LIMIT)
                         })?;
                 }
                 bytes.into_vec()
@@ -666,7 +666,7 @@ impl Shared {
                     }
                 }
                 Err(PortError::Failed {
-                    code: busbar_plugin_abi::fail::failed::F_LIMIT,
+                    code: busbar_plugin_sdk::fail::failed::F_LIMIT,
                     ..
                 }) => {
                     self.drop_lines(views.len(), ExportDropReason::Refused);

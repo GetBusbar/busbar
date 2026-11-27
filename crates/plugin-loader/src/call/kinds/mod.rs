@@ -24,13 +24,13 @@ macro_rules! proxy {
         /// This kind's typed face over one live instance.
         #[derive(Clone)]
         pub struct Proxy {
-            to: $crate::call::Bound<busbar_ffi::kind::$Marker>,
+            to: $crate::call::Bound<busbar_plugin_sdk::ffi::kind::$Marker>,
         }
 
         impl Proxy {
             /// None when `inst` is an instance of another kind.
             pub fn bind(
-                inst: std::sync::Arc<busbar_plugin_abi::host_side::driver::Instance>,
+                inst: std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance>,
             ) -> Option<Self> {
                 Some(Proxy {
                     to: $crate::call::Bound::bind(inst)?,
@@ -39,7 +39,7 @@ macro_rules! proxy {
 
             pub fn instance(
                 &self,
-            ) -> &std::sync::Arc<busbar_plugin_abi::host_side::driver::Instance> {
+            ) -> &std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance> {
                 self.to.instance()
             }
         }
@@ -192,9 +192,9 @@ mod layout_tests {
     /// the index the crossing place calls.
     #[test]
     fn a_method_bit_is_one_shifted_by_its_slot() {
-        use busbar_plugin_abi::auth as a;
-        use busbar_plugin_abi::plane as p;
-        use busbar_plugin_abi::transport as t;
+        use busbar_plugin_sdk::auth as a;
+        use busbar_plugin_sdk::plane as p;
+        use busbar_plugin_sdk::transport as t;
         assert_eq!(1u64 << auth::SERVE, a::M_SERVE);
         assert_eq!(1u64 << auth::FRAME, a::M_FRAME);
         assert_eq!(1u64 << auth::VERIFY_IO, a::M_VERIFY_IO);
@@ -216,7 +216,7 @@ mod against_the_contract {
     use super::*;
     use crate::call::frame::{Frame, Mono};
     use crate::call::Call;
-    use busbar_plugin_abi::types::{Bytes, Pair, Slice, Str};
+    use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Str};
 
     /// The two calls are one call: equal heads, and position by position the same address and length.
     fn same(mine: &Call<'_>, theirs: &Call<'_>) {
@@ -258,7 +258,7 @@ mod against_the_contract {
 
     #[test]
     fn the_slots_are_the_contracts() {
-        use busbar_plugin_abi::{
+        use busbar_plugin_sdk::{
             auth as a, export as x, hook as h, plane as p, secret as s, store as st, transport as t,
         };
         let u = usize::from;
@@ -354,14 +354,14 @@ mod against_the_contract {
         );
         // And the loader's own table of the 36 methods names them as the contract does.
         for (kind, names) in [
-            (busbar_plugin_abi::types::KindCode::Store, &st::METHODS[..]),
-            (busbar_plugin_abi::types::KindCode::Secret, &s::METHODS[..]),
-            (busbar_plugin_abi::types::KindCode::Auth, &a::METHODS[..]),
-            (busbar_plugin_abi::types::KindCode::Hook, &h::METHODS[..]),
-            (busbar_plugin_abi::types::KindCode::Export, &x::METHODS[..]),
-            (busbar_plugin_abi::types::KindCode::Plane, &p::METHODS[..]),
+            (busbar_plugin_sdk::types::KindCode::Store, &st::METHODS[..]),
+            (busbar_plugin_sdk::types::KindCode::Secret, &s::METHODS[..]),
+            (busbar_plugin_sdk::types::KindCode::Auth, &a::METHODS[..]),
+            (busbar_plugin_sdk::types::KindCode::Hook, &h::METHODS[..]),
+            (busbar_plugin_sdk::types::KindCode::Export, &x::METHODS[..]),
+            (busbar_plugin_sdk::types::KindCode::Plane, &p::METHODS[..]),
             (
-                busbar_plugin_abi::types::KindCode::Transport,
+                busbar_plugin_sdk::types::KindCode::Transport,
                 &t::METHODS[..],
             ),
         ] {
@@ -390,8 +390,8 @@ mod against_the_contract {
     #[test]
     fn auth_verify_is_the_contracts_call() {
         let headers = headers();
-        let req = busbar_plugin_abi::auth::AuthReq {
-            flags: busbar_plugin_abi::auth::REQ_ISSUED_LOOKED_UP,
+        let req = busbar_plugin_sdk::auth::AuthReq {
+            flags: busbar_plugin_sdk::auth::REQ_ISSUED_LOOKED_UP,
             _r: 0,
             method: Str::new("POST"),
             path: Str::new("/v1/chat"),
@@ -405,14 +405,14 @@ mod against_the_contract {
             now_s: 1_800_000_000,
         };
         check(&auth::verify_frame(&req), |at, cross| {
-            busbar_plugin_abi::auth::pack::verify(at, &req, |call| cross(call));
+            busbar_plugin_sdk::auth::pack::verify(at, &req, |call| cross(call));
         });
         // The headers (blob 0) are the one pair list, and marked so.
         assert_eq!(auth::verify_frame(&req).call(Mono::NONE).pair_mask(), 0b1);
     }
 
-    fn plane_req<'a>(headers: &'a [Pair<'a>]) -> busbar_plugin_abi::plane::PlaneReq<'a> {
-        busbar_plugin_abi::plane::PlaneReq {
+    fn plane_req<'a>(headers: &'a [Pair<'a>]) -> busbar_plugin_sdk::plane::PlaneReq<'a> {
+        busbar_plugin_sdk::plane::PlaneReq {
             route: 3,
             flags: 1,
             auth: 2,
@@ -442,15 +442,15 @@ mod against_the_contract {
             "the headers (blob 0) are the one pair list"
         );
         check(&plane::request_frame(&req, body), |at, cross| {
-            busbar_plugin_abi::plane::pack::request(at, &req, Bytes::new(body), |call| cross(call));
+            busbar_plugin_sdk::plane::pack::request(at, &req, Bytes::new(body), |call| cross(call));
         });
         check(&plane::render_frame(&req, 4, body), |at, cross| {
-            busbar_plugin_abi::plane::pack::render(at, &req, 4, Bytes::new(body), |call| {
+            busbar_plugin_sdk::plane::pack::render(at, &req, 4, Bytes::new(body), |call| {
                 cross(call)
             });
         });
         check(&plane::select_frame(2, &req, body), |at, cross| {
-            busbar_plugin_abi::plane::pack::select_resources(
+            busbar_plugin_sdk::plane::pack::select_resources(
                 at,
                 2,
                 &req,
@@ -463,7 +463,7 @@ mod against_the_contract {
     #[test]
     fn plane_target_calls_are_the_contracts_calls() {
         let params = headers();
-        let target = busbar_plugin_abi::plane::Target {
+        let target = busbar_plugin_sdk::plane::Target {
             attempt: 2,
             flags: 1,
             protocol: Str::new("openai"),
@@ -481,13 +481,13 @@ mod against_the_contract {
             "the params (blob 0) are the one pair list"
         );
         check(&frame, |at, cross| {
-            busbar_plugin_abi::plane::pack::upstream(at, &target, |call| cross(call));
+            busbar_plugin_sdk::plane::pack::upstream(at, &target, |call| cross(call));
         });
         check(&frame, |at, cross| {
-            busbar_plugin_abi::plane::pack::probe(at, &target, |call| cross(call));
+            busbar_plugin_sdk::plane::pack::probe(at, &target, |call| cross(call));
         });
         check(&frame, |at, cross| {
-            busbar_plugin_abi::plane::pack::channel(at, &target, |call| cross(call));
+            busbar_plugin_sdk::plane::pack::channel(at, &target, |call| cross(call));
         });
     }
 
@@ -500,13 +500,13 @@ mod against_the_contract {
             flags: 4,
         };
         check(&Frame::new(head, [], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_abi::plane::pack::piece(at, 1, 2, 4, Bytes::new(bytes), |call| {
+            busbar_plugin_sdk::plane::pack::piece(at, 1, 2, 4, Bytes::new(bytes), |call| {
                 cross(call)
             });
         });
         let key = "session-key";
         check(&Frame::new((), [key], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_abi::plane::pack::demux(at, Str::new(key), Bytes::new(bytes), |call| {
+            busbar_plugin_sdk::plane::pack::demux(at, Str::new(key), Bytes::new(bytes), |call| {
                 cross(call)
             });
         });
@@ -514,9 +514,9 @@ mod against_the_contract {
 
     #[test]
     fn transport_begin_and_emit_are_the_contracts_calls() {
-        let conn = busbar_plugin_abi::transport::ConnInfo {
-            role: busbar_plugin_abi::transport::ROLE_SERVER,
-            flags: busbar_plugin_abi::transport::CONN_ACCEPT,
+        let conn = busbar_plugin_sdk::transport::ConnInfo {
+            role: busbar_plugin_sdk::transport::ROLE_SERVER,
+            flags: busbar_plugin_sdk::transport::CONN_ACCEPT,
             alpn: Str::new("h2"),
             sni: Str::new("gw.example"),
             peer: Str::new("10.0.0.9:51000"),
@@ -528,10 +528,10 @@ mod against_the_contract {
             mono_ns: 77,
         };
         check(&transport::begin_frame(&conn), |at, cross| {
-            busbar_plugin_abi::transport::pack::begin(at, &conn, |call| cross(call));
+            busbar_plugin_sdk::transport::pack::begin(at, &conn, |call| cross(call));
         });
         // A whole small answer in one call: head, body and the end.
-        use busbar_plugin_abi::transport::{E_BODY, E_END, E_HEAD};
+        use busbar_plugin_sdk::transport::{E_BODY, E_END, E_HEAD};
         let (head, body) = (b"head-records".as_slice(), b"payload".as_slice());
         let parts = transport::Pieces {
             head: Some(head),
@@ -549,7 +549,7 @@ mod against_the_contract {
         check(
             &transport::emit_frame(5, pieces, 0, 0, parts),
             |at, cross| {
-                busbar_plugin_abi::transport::pack::emit(
+                busbar_plugin_sdk::transport::pack::emit(
                     at,
                     5,
                     pieces,
@@ -561,11 +561,11 @@ mod against_the_contract {
             },
         );
         // Credit alone: no blob.
-        let consumed = busbar_plugin_abi::transport::E_CONSUMED;
+        let consumed = busbar_plugin_sdk::transport::E_CONSUMED;
         check(
             &transport::emit_frame(5, consumed, 0, 4096, transport::Pieces::default()),
             |at, cross| {
-                busbar_plugin_abi::transport::pack::emit(
+                busbar_plugin_sdk::transport::pack::emit(
                     at,
                     5,
                     consumed,
@@ -584,13 +584,13 @@ mod against_the_contract {
         check(
             &Frame::new(hook::PointHead { point: 3 }, [], [bytes.as_slice()]),
             |at, cross| {
-                busbar_plugin_abi::hook::pack::on(at, 3, Bytes::new(bytes), |call| cross(call));
+                busbar_plugin_sdk::hook::pack::on(at, 3, Bytes::new(bytes), |call| cross(call));
             },
         );
         check(
             &Frame::new(export::ScopeHead { scope: 2 }, [], [bytes.as_slice()]),
             |at, cross| {
-                busbar_plugin_abi::export::pack::render(at, 2, Bytes::new(bytes), |call| {
+                busbar_plugin_sdk::export::pack::render(at, 2, Bytes::new(bytes), |call| {
                     cross(call)
                 });
             },
@@ -603,7 +603,7 @@ mod against_the_contract {
             lines: 9,
         };
         check(&Frame::new(deliver, [], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_abi::export::pack::deliver(
+            busbar_plugin_sdk::export::pack::deliver(
                 at,
                 4,
                 0x1122_3344_5566_7788,
@@ -616,13 +616,13 @@ mod against_the_contract {
         check(
             &Frame::new(export::ConfirmHead { delivery: 8 }, [], []),
             |at, cross| {
-                busbar_plugin_abi::export::pack::confirm(at, 8, |call| cross(call));
+                busbar_plugin_sdk::export::pack::confirm(at, 8, |call| cross(call));
             },
         );
         check(
             &Frame::new(transport::OfferHead { role: 1 }, [], []),
             |at, cross| {
-                busbar_plugin_abi::transport::pack::offer(at, 1, |call| cross(call));
+                busbar_plugin_sdk::transport::pack::offer(at, 1, |call| cross(call));
             },
         );
         check(
@@ -632,7 +632,7 @@ mod against_the_contract {
                 [bytes.as_slice()],
             ),
             |at, cross| {
-                busbar_plugin_abi::transport::pack::datagram(at, 6, 1, Bytes::new(bytes), |call| {
+                busbar_plugin_sdk::transport::pack::datagram(at, 6, 1, Bytes::new(bytes), |call| {
                     cross(call)
                 });
             },
@@ -640,24 +640,24 @@ mod against_the_contract {
         check(
             &Frame::new(plane::AdminHead { op: 5 }, [], [bytes.as_slice()]),
             |at, cross| {
-                busbar_plugin_abi::plane::pack::admin(at, 5, Bytes::new(bytes), |call| cross(call));
+                busbar_plugin_sdk::plane::pack::admin(at, 5, Bytes::new(bytes), |call| cross(call));
             },
         );
         check(
             &Frame::new(auth::LoginHead { step: 2 }, [], [bytes.as_slice()]),
             |at, cross| {
-                busbar_plugin_abi::auth::pack::login(at, 2, Bytes::new(bytes), |call| cross(call));
+                busbar_plugin_sdk::auth::pack::login(at, 2, Bytes::new(bytes), |call| cross(call));
             },
         );
         // D-AUTH-VERIFY-IO: verify_io is one blob, the Q_* request records, no head.
         check(&Frame::new((), [], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_abi::auth::pack::verify_io(at, Bytes::new(bytes), |call| cross(call));
+            busbar_plugin_sdk::auth::pack::verify_io(at, Bytes::new(bytes), |call| cross(call));
         });
         check(&Frame::new((), [], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_abi::secret::pack::resolve(at, Bytes::new(bytes), |call| cross(call));
+            busbar_plugin_sdk::secret::pack::resolve(at, Bytes::new(bytes), |call| cross(call));
         });
         check(&Frame::new((), [], []), |at, cross| {
-            busbar_plugin_abi::kinds::store::store::pack::info(at, |call| cross(call));
+            busbar_plugin_sdk::kinds::store::store::pack::info(at, |call| cross(call));
         });
     }
 }

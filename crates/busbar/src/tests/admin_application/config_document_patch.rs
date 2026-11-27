@@ -1318,7 +1318,7 @@ impl busbar_kernel::appbuild::RootRules for PlaneOnMarker {
         &'a self,
         cfg: &'a busbar_kernel::config::RootCfg,
         plugins: &'a busbar_kernel::config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
     > {
@@ -1334,7 +1334,7 @@ impl busbar_kernel::appbuild::RootRules for PlaneOnMarker {
         &'a self,
         cfg: &'a busbar_kernel::config::RootCfg,
         plugins: &'a busbar_kernel::config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Arc<busbar_kernel::config::secret::SecretResolver>, String>,
     > {

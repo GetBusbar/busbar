@@ -22,11 +22,11 @@
 //! report is billed as stated (the ceiling never rewrites what the provider stated), nothing after it is
 //! served or billed. A session whose crossing report is its last (its END piece) simply ends.
 
-use busbar_plugin_abi::fail::fact::FACT_UNSENT;
-use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_NOT_FOUND, R_NO_ROUTE};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED, W_UPSTREAM};
-use busbar_plugin_abi::records::{Reply, Writer as _};
+use busbar_plugin_sdk::fail::fact::FACT_UNSENT;
+use busbar_plugin_sdk::fail::refused::{R_BAD_CREDENTIAL, R_NOT_FOUND, R_NO_ROUTE};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{FROM_CORE, P_EXHAUSTED, W_UPSTREAM};
+use busbar_plugin_sdk::records::{Reply, Writer as _};
 use busbar_ports::plane::PlaneIn;
 use busbar_ports::FactVal;
 use std::future::Future;
@@ -435,7 +435,7 @@ pub type Labels = Vec<(Box<str>, FactVal)>;
 /// whose key is not declared FK_LABEL is not one, and a key stated twice keeps its first value. A
 /// plane that declares no label fact costs one pass over its keys and nothing else.
 pub(super) fn labels_of(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVal)]) -> Labels {
-    use busbar_plugin_abi::plane::FK_LABEL;
+    use busbar_plugin_sdk::plane::FK_LABEL;
     let mut labels = Labels::new();
     if facts.is_empty() || keys.iter().all(|(_, flags, _)| flags & FK_LABEL == 0) {
         return labels;
@@ -833,7 +833,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
 fn end_user_of(first: &Answer) -> Option<&str> {
     first.facts.iter().find_map(|(key, value)| match value {
         FactVal::Text(user)
-            if *key == busbar_plugin_abi::fail::fact::PJ_END_USER && !user.is_empty() =>
+            if *key == busbar_plugin_sdk::fail::fact::PJ_END_USER && !user.is_empty() =>
         {
             Some(&**user)
         }
@@ -1050,12 +1050,12 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     Attempted::Refused { client, attempts } => {
                         if task.answered_first() {
                             late_refusal = Some((
-                                busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED,
+                                busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED,
                                 WalkFailed::MemberRefused,
                             ));
                         } else {
                             ran.walk_refusal =
-                                Some(busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED);
+                                Some(busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED);
                         }
                         ran.client.extend(client);
                         drive.effects.observed_usage(task.usage());
@@ -1164,7 +1164,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 task,
                 &mut ran,
                 drive.seams(),
-                busbar_plugin_abi::fail::refused::R_POLICY,
+                busbar_plugin_sdk::fail::refused::R_POLICY,
                 WalkFailed::Hooks,
             )
             .await?;
@@ -1421,7 +1421,7 @@ async fn exhausted<K: Calls + ?Sized>(
         "the upstream walk exhausted without serving the request"
     );
     let code = if local_quota {
-        busbar_plugin_abi::fail::refused::R_RATE_LIMITED
+        busbar_plugin_sdk::fail::refused::R_RATE_LIMITED
     } else {
         refusal.unwrap_or(R_NO_ROUTE)
     };
@@ -1438,7 +1438,7 @@ async fn exhausted<K: Calls + ?Sized>(
     // carrier (a configured field name, never a value) and the cause's published code: no key on it
     // (BUSBAR-4074), or the key on it refused (BUSBAR-4073).
     if let Some(field) = carrier {
-        if code == busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED {
+        if code == busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED {
             refusal.text = crate::cold::far_end::caller_key_refusal_text(&field).into();
         } else if code == R_BAD_CREDENTIAL {
             refusal.text = crate::cold::far_end::caller_key_refused_text(&field).into();
@@ -1449,7 +1449,7 @@ async fn exhausted<K: Calls + ?Sized>(
     let wait = wait.filter(|_| {
         !matches!(
             code,
-            busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED | R_BAD_CREDENTIAL
+            busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED | R_BAD_CREDENTIAL
         )
     });
     let before = ran.client.len();
@@ -1484,7 +1484,7 @@ async fn exhausted<K: Calls + ?Sized>(
 /// quota, else no route.
 fn walk_refusal(end: &WalkEnd, local_quota: bool) -> u32 {
     if local_quota {
-        busbar_plugin_abi::fail::refused::R_RATE_LIMITED
+        busbar_plugin_sdk::fail::refused::R_RATE_LIMITED
     } else {
         end.refusal.unwrap_or(R_NO_ROUTE)
     }
@@ -1504,7 +1504,7 @@ async fn end_after_answer<K: Calls + ?Sized>(
     code: u32,
     cause: WalkFailed,
 ) -> Result<(), SessionError> {
-    use busbar_plugin_abi::plane::{AUDIT_APPLIED, END_BUDGET_EXHAUSTED, END_POLICY_BLOCKED};
+    use busbar_plugin_sdk::plane::{AUDIT_APPLIED, END_BUDGET_EXHAUSTED, END_POLICY_BLOCKED};
     let route = drive.resolver.route();
     tracing::info!(
         audit = MEDIA_SESSION_WALK_FAILED,
@@ -1518,7 +1518,7 @@ async fn end_after_answer<K: Calls + ?Sized>(
         action: MEDIA_SESSION_WALK_FAILED.into(),
         resource: walk_failed_resource(route, cause).into(),
     });
-    let reason = if code == busbar_plugin_abi::fail::refused::R_BUDGET {
+    let reason = if code == busbar_plugin_sdk::fail::refused::R_BUDGET {
         END_BUDGET_EXHAUSTED
     } else {
         END_POLICY_BLOCKED

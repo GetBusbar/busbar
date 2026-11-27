@@ -5,18 +5,18 @@
 //!
 //! INTERFACE-MOVE row 1-I: these words left the plane interface (their numbers are on the plane kind's
 //! `RETIRED_TAGS` / `RETIRED_VALUES`, never reused, and the loader refuses a plane that states one). This module is
-//! the former `busbar_plugin_abi::fallback_usage`, moved verbatim with the records it reads: core's own until
+//! the former `busbar_plugin_sdk::fallback_usage`, moved verbatim with the records it reads: core's own until
 //! DEL-SELECTED step 2 deletes the machinery that reads them. No plugin can state them.
 
 use self::words::{self as p, tag};
-use busbar_plugin_abi::records::{Full, Rec, RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{Full, Rec, RecErr, Records, Reply, Writer};
 
 /// The retired words, core's own copy (the plane interface no longer names them).
 pub mod words {
-    pub use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
+    pub use busbar_plugin_sdk::plane::{UsageRec, SRC_REPORTED};
     use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
-    /// The retired record numbers (`busbar_plugin_abi::plane::RETIRED_TAGS`).
+    /// The retired record numbers (`busbar_plugin_sdk::plane::RETIRED_TAGS`).
     pub mod tag {
         /// Selected preparation input/echo; upstream answer only (SelectedResourceRec + resource).
         pub const SELECTED_RESOURCE: u16 = 0x0160;
@@ -31,7 +31,7 @@ pub mod words {
         pub const D_ATTEMPT_CLASS: u16 = 0x0198;
     }
 
-    /// The retired fact bits (`busbar_plugin_abi::plane::RETIRED_VALUES`): the loader refuses an image declaring
+    /// The retired fact bits (`busbar_plugin_sdk::plane::RETIRED_VALUES`): the loader refuses an image declaring
     /// either.
     pub const FB_ATTEMPT_USAGE: u64 = 1 << 1;
     pub const FB_PREPARED_ESTIMATES: u64 = 1 << 2;
@@ -43,7 +43,7 @@ pub mod words {
         pub attempt: u32,
         pub exchange: u32,
     }
-    impl busbar_plugin_abi::records::Pod for SelectedResourceRec {}
+    impl busbar_plugin_sdk::records::Pod for SelectedResourceRec {}
 
     /// Complete candidate estimate replacement; tail = PREPARED_ESTIMATE records, one per declared class.
     #[repr(C)]
@@ -52,7 +52,7 @@ pub mod words {
         pub attempt: u32,
         pub exchange: u32,
     }
-    impl busbar_plugin_abi::records::Pod for PreparedEstimatesRec {}
+    impl busbar_plugin_sdk::records::Pod for PreparedEstimatesRec {}
 
     /// Tail = class. knowledge 1 = known (scale <= 9), 2 = unknown (amount and scale exactly zero).
     #[repr(C)]
@@ -62,7 +62,7 @@ pub mod words {
         pub scale: u32,
         pub knowledge: u32,
     }
-    impl busbar_plugin_abi::records::Pod for PreparedEstimateRec {}
+    impl busbar_plugin_sdk::records::Pod for PreparedEstimateRec {}
 
     /// Cumulative current-attempt usage; tail = declared attempt class, never a session total.
     #[repr(C)]
@@ -72,7 +72,7 @@ pub mod words {
         pub _r: u32,
         pub usage: UsageRec,
     }
-    impl busbar_plugin_abi::records::Pod for AttemptUsageRec {}
+    impl busbar_plugin_sdk::records::Pod for AttemptUsageRec {}
 
     /// Current attempt terminal coverage: 1 complete, 2 partial, 3 unknown. No tail.
     #[repr(C)]
@@ -81,7 +81,7 @@ pub mod words {
         pub attempt: u32,
         pub completeness: u32,
     }
-    impl busbar_plugin_abi::records::Pod for AttemptUsageEndRec {}
+    impl busbar_plugin_sdk::records::Pod for AttemptUsageEndRec {}
 }
 
 pub const MAX_CLASSES: usize = 64;

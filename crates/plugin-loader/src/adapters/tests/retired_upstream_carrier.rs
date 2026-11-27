@@ -6,8 +6,8 @@
 //! image still stating it is refused as a grammar fault, whatever the body.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 
 const RETIRED_TAG: u16 = 0x01CC;
 

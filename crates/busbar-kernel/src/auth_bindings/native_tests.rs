@@ -79,7 +79,7 @@ fn empty_native_answer_does_not_require_credential_transport() {
 use super::caller_source::UpstreamCredentialSource;
 use super::native::{NativeBinding, NativeBindingSpec, SelectedRouteKey};
 use crate::custody::{CredCache, CredPolicy};
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::auth::{
     AuthIn, AuthPort, LoginAnswer, LoginIn, ServeIn, ServeOut, UpstreamIn, Verify,
 };
@@ -125,14 +125,14 @@ impl NativePort {
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }
 impl AuthPort for NativePort {
     fn facts(&self) -> u64 {
         let lends = if self.passthrough {
-            busbar_plugin_abi::auth::FB_PASSTHROUGH
+            busbar_plugin_sdk::auth::FB_PASSTHROUGH
         } else {
             0
         };
@@ -140,7 +140,7 @@ impl AuthPort for NativePort {
             | if self.bearer {
                 0
             } else {
-                busbar_plugin_abi::auth::FB_NEEDS_BODY_HASH
+                busbar_plugin_sdk::auth::FB_NEEDS_BODY_HASH
             }
     }
     fn cred_headers(&self) -> &[Box<str>] {
@@ -151,7 +151,7 @@ impl AuthPort for NativePort {
     }
     fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
         Verify::Done(Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         )))
     }
     fn login<'a>(
@@ -262,7 +262,7 @@ fn input(scope: Option<&str>) -> UpstreamIn<'_> {
 #[test]
 fn native_scope_cache_key_preserves_sha256_bytes_and_identity() {
     let port = Arc::new(NativePort::default());
-    let binding = native_binding(Arc::clone(&port), busbar_plugin_abi::auth::STYLE_SCOPE, 3);
+    let binding = native_binding(Arc::clone(&port), busbar_plugin_sdk::auth::STYLE_SCOPE, 3);
     for (scope, digest) in [
         (
             "",
@@ -315,7 +315,7 @@ async fn shared_native_mints_once_and_clamps_before_publication() {
 #[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn scoped_and_per_request_native_credentials_do_not_alias() {
-    use busbar_plugin_abi::auth::{STYLE_PER_REQUEST, STYLE_SCOPE};
+    use busbar_plugin_sdk::auth::{STYLE_PER_REQUEST, STYLE_SCOPE};
     let port = Arc::new(NativePort::default());
     let binding = native_binding(Arc::clone(&port), STYLE_SCOPE, 3);
     binding
@@ -356,7 +356,7 @@ fn caller_source() -> UpstreamCredentialSource {
 
 /// A Caller-source binding of a per-request style on an image that presents a lent credential.
 fn caller_binding(port: Arc<NativePort>) -> NativeBinding {
-    let mut spec = spec(busbar_plugin_abi::auth::STYLE_PER_REQUEST, 9);
+    let mut spec = spec(busbar_plugin_sdk::auth::STYLE_PER_REQUEST, 9);
     spec.source = caller_source();
     NativeBinding::new(spec, port, cache()).unwrap()
 }
@@ -446,7 +446,7 @@ async fn rule7_a_caller_source_without_a_value_is_refused_and_nothing_is_called(
     let operator = Arc::new(NativePort::bearer());
     let own = native_binding(
         Arc::clone(&operator),
-        busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+        busbar_plugin_sdk::auth::STYLE_PER_REQUEST,
         10,
     );
     own.credential(
@@ -472,7 +472,7 @@ async fn rule9_an_operator_source_attempt_reads_nothing_of_the_admitted_head() {
     ]);
     let operator = native_binding(
         Arc::new(NativePort::bearer()),
-        busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+        busbar_plugin_sdk::auth::STYLE_PER_REQUEST,
         11,
     );
     let before = caller_work();
@@ -510,7 +510,7 @@ fn caller_and_passthrough_cannot_activate_without_authority_producers() {
         assert!(NativeBinding::new(spec, Arc::new(NativePort::default()), cache()).is_err());
     }
     assert!(NativeBinding::new(
-        spec(busbar_plugin_abi::auth::STYLE_CALLER, 1),
+        spec(busbar_plugin_sdk::auth::STYLE_CALLER, 1),
         Arc::new(NativePort::default()),
         cache()
     )
@@ -581,8 +581,8 @@ async fn configured_cap_expires_the_cached_native_value() {
 // and audit trail.
 
 use crate::refresh::Report;
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::fail::refused::{R_DENIED, R_NOT_FOUND};
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::fail::refused::{R_DENIED, R_NOT_FOUND};
 use std::collections::VecDeque;
 
 /// One answer the scripted source gives.
@@ -638,7 +638,7 @@ impl AuthPort for ScriptedPort {
     }
     fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
         Verify::Done(Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         )))
     }
     fn login<'a>(

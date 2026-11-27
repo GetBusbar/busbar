@@ -3,7 +3,7 @@
 
 use super::*;
 use busbar_contract::kept::Text;
-use busbar_plugin_abi::kinds::hook::hook as abi;
+use busbar_plugin_sdk::kinds::hook::hook as abi;
 use busbar_ports::hook::{HookAnswer, HookCall, HookView};
 use busbar_ports::CallCx;
 use std::sync::Mutex;
@@ -178,7 +178,7 @@ impl HookPort for Spy {
             end_user: view
                 .signals
                 .iter()
-                .any(|(key, _)| *key == busbar_plugin_abi::fail::fact::PJ_END_USER),
+                .any(|(key, _)| *key == busbar_plugin_sdk::fail::fact::PJ_END_USER),
             costs: view
                 .candidates
                 .iter()
@@ -234,7 +234,7 @@ pub(crate) fn configured(
 fn projection() -> Projection {
     Projection {
         facts: vec![(
-            busbar_plugin_abi::fail::fact::PJ_END_USER,
+            busbar_plugin_sdk::fail::fact::PJ_END_USER,
             FactVal::Text("private-user".into()),
         )],
         fields: Vec::new(),
@@ -480,7 +480,7 @@ async fn an_unconfirmed_content_read_cannot_escape_through_weighted_fallback() {
 
 #[test]
 fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
-    use busbar_plugin_abi::fail::fact::*;
+    use busbar_plugin_sdk::fail::fact::*;
     let mut projected = projection();
     projected.facts.extend([
         (PJ_TOTAL_CHARS, FactVal::U(900)),
@@ -756,11 +756,11 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
                 !view
                     .signals
                     .iter()
-                    .any(|(key, _)| *key == busbar_plugin_abi::fail::fact::PJ_END_USER),
+                    .any(|(key, _)| *key == busbar_plugin_sdk::fail::fact::PJ_END_USER),
                 "a call granted no `user` is shown no caller, whatever its fallback is granted"
             );
             HookCall::Done(Err(busbar_ports::PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
                 text: "unavailable".into(),
                 error: None,
             }))
@@ -1303,7 +1303,7 @@ impl HookPort for Failing {
     }
     fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
         HookCall::Done(Err(busbar_ports::PortError::Failed {
-            code: busbar_plugin_abi::fail::failed::F_LIMIT,
+            code: busbar_plugin_sdk::fail::failed::F_LIMIT,
             text: "no".into(),
             retry_after_s: None,
             backend_status: None,
@@ -1404,7 +1404,7 @@ fn each_units_least_remaining_budget_is_lent_by_name_and_no_plane_can_state_it()
 /// copies nowhere; the plane states the cap under its own `PROJECT_FIELD` name.
 #[test]
 fn a_retired_projection_key_is_not_absorbed() {
-    use busbar_plugin_abi::fail::fact::*;
+    use busbar_plugin_sdk::fail::fact::*;
     let (_, retired) = RETIRED_VALUES[0];
     let mut projected = projection();
     let mut answer = Answer::default();
@@ -1461,7 +1461,7 @@ impl HookPort for OpenHook {
     }
     fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
         HookCall::Done(Err(busbar_ports::PortError::Call(
-            busbar_plugin_abi::fail::CallError::Quarantined,
+            busbar_plugin_sdk::fail::CallError::Quarantined,
         )))
     }
 }
@@ -1515,7 +1515,7 @@ async fn an_open_hook_instance_applies_its_on_error_policy() {
 /// count states it under its own `PROJECT_FIELD` name.
 #[test]
 fn the_chat_shape_projection_keys_are_retired_and_not_absorbed() {
-    use busbar_plugin_abi::fail::fact::*;
+    use busbar_plugin_sdk::fail::fact::*;
     for retired in [0x12_u32, 0x13, 0x14] {
         assert!(
             RETIRED_VALUES.iter().any(|(_, value)| *value == retired),

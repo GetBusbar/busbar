@@ -7,9 +7,9 @@
 //! the sink (whole or nothing), however the judgement walks the records.
 
 use super::*;
-use busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S;
-use busbar_plugin_abi::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
-use busbar_plugin_abi::records::{FailRec, TokenRec};
+use busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S;
+use busbar_plugin_sdk::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
+use busbar_plugin_sdk::records::{FailRec, TokenRec};
 
 /// The answer judged as `call`'s, with no usage classes declared: the result and the items the sink saw.
 fn run(status: Status, bytes: &[u8], opener: bool, call: Call) -> (Result<(), Judged>, usize) {
@@ -562,7 +562,7 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
 fn the_held_items_stay_inside_the_worker_stack_budget() {
     const THREAD_STACK: usize = 2 << 20;
     let hold = size_of::<[Option<Held<'static>>; HELD]>();
-    let nest = 1 + busbar_plugin_abi::host_side::caller::CallStack::default()
+    let nest = 1 + busbar_plugin_sdk::host_side::caller::CallStack::default()
         .ids
         .len();
     println!(

@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::plane::{FROM_CLIENT, F_TRANSLATION_FROM, F_TRANSLATION_TO};
+use busbar_plugin_sdk::plane::{FROM_CLIENT, F_TRANSLATION_FROM, F_TRANSLATION_TO};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -30,7 +30,7 @@ fn state(facts: &[(u32, &'static str)], sink: &mut dyn FnMut(PlaneOut<'_>)) {
 
 fn unsupported() -> PortError {
     PortError::Refused {
-        code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+        code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
         text: "".into(),
         error: None,
     }

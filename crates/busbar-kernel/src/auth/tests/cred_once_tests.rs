@@ -618,7 +618,7 @@ fn chain_declaring(carriers: &[(&str, bool)]) -> Result<NativeChain, &'static st
                 slot: 4,
             },
             port,
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
             limits: InstanceLimits::default(),
         },

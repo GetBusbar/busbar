@@ -6,8 +6,8 @@
 //! stating none loads with none (core then lends that plane no client head field).
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 
 const BAD: DescribeInvalid = DescribeInvalid("describe.head_read");
 

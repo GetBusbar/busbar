@@ -13,15 +13,15 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host::HostExt;
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::plugin::__rt::LinkedPlugin;
-use busbar_plugin_abi::records::{tag, Reply, U32Rec, Writer};
-use busbar_plugin_abi::transport::{
+use busbar_plugin_loader::admit::{self, Admitted};
+use busbar_plugin_loader::host_fns::HOST;
+use busbar_plugin_sdk::host::HostExt;
+use busbar_plugin_sdk::plugin::__rt::LinkedPlugin;
+use busbar_plugin_sdk::records::{tag, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::transport::{
     CONN_UPGRADED, CR_DRAIN, END_SHUTDOWN, E_BODY, E_CLOSE, E_CONSUMED, MSG_BINARY, MSG_FIN,
     MSG_TEXT, ROLE_SERVER,
 };
-use busbar_plugin_loader::admit::{self, Admitted};
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut, TransportPort, TransportSession};
 
 // Plain producer vocabulary: callers supply their authenticated trust facts. No test key is inferred.
@@ -537,7 +537,7 @@ fn upgrade_head(bytes: &[u8], max_fields: usize) -> Result<Option<(Reply, usize)
         }
     }
     let mut head = Reply::new();
-    let write = |_: busbar_plugin_abi::records::Full| Failure::Limit;
+    let write = |_: busbar_plugin_sdk::records::Full| Failure::Limit;
     head.put_text(tag::H_METHOD, request.method.ok_or(Failure::Framing)?)
         .map_err(write)?;
     head.put_text(tag::H_PATH, request.path.ok_or(Failure::Framing)?)

@@ -4,9 +4,9 @@
 //! Whole-answer classification for protected native channel staging. This parser performs no
 //! host effects and grants no exchange authority; the live session must check its held lease.
 
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::plane::{self as p, tag, ExMsg};
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::plane::{self as p, tag, ExMsg};
+use busbar_plugin_sdk::records::Records;
 use busbar_ports::codec::fallback_usage::Declaration;
 
 use super::{decode_answer, fault, Call};
@@ -81,7 +81,7 @@ pub fn classify_declared<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::records::{Reply, Writer};
+    use busbar_plugin_sdk::records::{Reply, Writer};
 
     fn message(out: &mut Reply, flags: u32) {
         out.put_pod_tail(

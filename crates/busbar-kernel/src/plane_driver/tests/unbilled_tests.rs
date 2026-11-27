@@ -23,8 +23,8 @@ use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::measurement::UnitCount;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::{Count, UnitKey};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{SRC_REPORTED, W_MEMBER};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{SRC_REPORTED, W_MEMBER};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -1563,7 +1563,7 @@ async fn budget_cut_ends_stream() {
         matches!(
             outcome,
             Err(crate::plane_driver::port_session::SessionError::CoreRefused(code))
-                if code == busbar_plugin_abi::fail::refused::R_BUDGET
+                if code == busbar_plugin_sdk::fail::refused::R_BUDGET
         ),
         "the stream ends at the cut, refused for budget: {outcome:?}"
     );

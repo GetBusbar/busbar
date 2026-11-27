@@ -2,8 +2,8 @@
 //! Host-only direct-Need endpoint vocabulary. CHECK facts are configuration-parser output;
 //! the kernel owns freezing and admission. These types are never plugin ABI records.
 
-use busbar_plugin_abi::need::{egress, need_flag, op};
-use busbar_plugin_abi::plugin::{ENDPOINTS_MAX, ENDPOINT_DEST_MAX};
+use busbar_plugin_sdk::need::{egress, need_flag, op};
+use busbar_plugin_sdk::plugin::{ENDPOINTS_MAX, ENDPOINT_DEST_MAX};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,

@@ -7,11 +7,11 @@
 use crate::adapters::export::{
     audit_answer, audit_fits, audit_sendable, decode_describe, trusted_audit_heads,
 };
-use busbar_plugin_abi::export::{
+use busbar_plugin_sdk::export::{
     tag, AuditBatchRec, AuditBoundsRec, AuditMarkRec, M_DELIVER, M_RENDER, STREAM_LOGS,
 };
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::records::{record_size, RecErr, Records, Reply, Writer as _};
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::records::{record_size, RecErr, Records, Reply, Writer as _};
 use busbar_ports::codec::export::AuditReply;
 use busbar_ports::export::{
     AuditAnswer, AuditBatch, AuditBounds, AuditError, AuditMark, NotDurable, Unsendable,

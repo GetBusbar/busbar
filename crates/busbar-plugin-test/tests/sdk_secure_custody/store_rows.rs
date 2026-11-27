@@ -4,8 +4,8 @@
 //! Q24 observation of the shared row helper, using the existing target's allocator and safe scanner.
 
 use super::{payload, SecureVec, WipeProof};
-use busbar_plugin_abi::kinds::store::plumbing::{write_row, RowErr};
-use busbar_plugin_abi::records::{Full, Nested, Pod, Writer};
+use busbar_plugin_sdk::kinds::store::plumbing::{write_row, RowErr};
+use busbar_plugin_sdk::records::{Full, Nested, Pod, Writer};
 
 #[derive(Clone, Copy)]
 enum Outcome {
@@ -17,7 +17,7 @@ enum Outcome {
 /// Observe the borrowed tail without making another payload copy or retaining a response buffer.
 struct RowObserver(Outcome);
 impl Writer for RowObserver {
-    fn put_records(&mut self, _: &busbar_plugin_abi::records::Reply) -> Result<(), Full> {
+    fn put_records(&mut self, _: &busbar_plugin_sdk::records::Reply) -> Result<(), Full> {
         unreachable!()
     }
     fn put_parts(&mut self, _: u16, _: &[&[u8]]) -> Result<(), Full> {
@@ -37,7 +37,7 @@ impl Writer for RowObserver {
     fn put_u32s(
         &mut self,
         _: u16,
-        _: impl FnOnce(&mut busbar_plugin_abi::records::U32s<'_>) -> Result<(), Full>,
+        _: impl FnOnce(&mut busbar_plugin_sdk::records::U32s<'_>) -> Result<(), Full>,
     ) -> Result<(), Full> {
         unreachable!()
     }

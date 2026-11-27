@@ -20,8 +20,8 @@ use busbar_kernel::plane_grants::{
 };
 use busbar_kernel::plugin_records::{StoreRecords, MAX_TTL_S};
 use busbar_kernel::push::StorePushQueue;
-use busbar_plugin_abi::fail::refused::R_DENIED;
-use busbar_plugin_abi::plane::{tag, IssuedRec, ISSUE_ONCE, P_ISSUED};
+use busbar_plugin_sdk::fail::refused::R_DENIED;
+use busbar_plugin_sdk::plane::{tag, IssuedRec, ISSUE_ONCE, P_ISSUED};
 
 use crate::k10_rig::{piece, plane, records_of, runtime, Deployment, SUBJECT};
 
@@ -264,7 +264,7 @@ fn a_mint_under_a_prefix_the_instance_did_not_declare_is_refused() {
     for foreign in ["ek_", "other-plane_", "x"] {
         assert_eq!(
             mint_under(&rt, &host, foreign),
-            Err(busbar_plugin_abi::fail::refused::R_INVALID),
+            Err(busbar_plugin_sdk::fail::refused::R_INVALID),
             "prefix {foreign:?}"
         );
     }
@@ -287,6 +287,6 @@ fn a_mint_takes_the_instances_declared_prefix_and_no_other() {
     }
     assert_eq!(
         mint_under(&rt, &host, "ek_"),
-        Err(busbar_plugin_abi::fail::refused::R_INVALID)
+        Err(busbar_plugin_sdk::fail::refused::R_INVALID)
     );
 }

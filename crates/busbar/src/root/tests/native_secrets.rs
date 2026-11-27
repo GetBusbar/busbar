@@ -213,7 +213,7 @@ impl SecretPort for Echoing {
         Box<dyn core::future::Future<Output = Result<SecretAnswer, PortError>> + Send + 'a>,
     > {
         Box::pin(core::future::ready(Err(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_DENIED,
+            code: busbar_plugin_sdk::fail::refused::R_DENIED,
             text: Box::from("backend rejected hunter2-the-secret-value"),
             error: None,
         })))

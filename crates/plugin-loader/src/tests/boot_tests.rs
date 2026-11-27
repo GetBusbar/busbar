@@ -314,12 +314,12 @@ fn a_dropped_transport_is_selected_by_the_claims_its_rendering_states() {
     assert!(select(&u, &cands).is_empty());
 }
 
-/// ABI-MECH: the pack tool's renderer stamps busbar-plugin-abi's `versions::CORE` (the mechanism a
+/// ABI-MECH: the pack tool's renderer stamps busbar-plugin-sdk's `versions::CORE` (the mechanism a
 /// native stamp carries and `ci/abi.pin` pins), and admission reads back only that exact number: a
 /// rendering stamped with the previous or the next mechanism is refused.
 #[test]
 fn a_rendering_stamped_with_another_mechanism_is_refused_and_core_is_admitted() {
-    use busbar_plugin_abi::versions::CORE;
+    use busbar_plugin_sdk::versions::CORE;
     let stated = the_plugin_rendering();
     assert_eq!(
         stated[8..12],
@@ -840,11 +840,11 @@ fn a_plane_config_does_not_use_is_never_opened() {
 
 /// A native-stamped store image `name` at `version`: only its stamp, which is all the scan reads.
 fn stamped_store(name: &str, version: &str) -> Vec<u8> {
-    busbar_plugin_abi::stamp::emit(&busbar_plugin_abi::stamp::Spec {
-        kind: busbar_plugin_abi::types::KindCode::Store,
-        kind_abi: busbar_plugin_abi::versions::STORE,
-        kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
-        layout: busbar_plugin_abi::kinds::store::store::FP,
+    busbar_plugin_sdk::stamp::emit(&busbar_plugin_sdk::stamp::Spec {
+        kind: busbar_plugin_sdk::types::KindCode::Store,
+        kind_abi: busbar_plugin_sdk::versions::STORE,
+        kind_minor: busbar_plugin_sdk::versions::STORE_MINOR,
+        layout: busbar_plugin_sdk::kinds::store::store::FP,
         out_of_process: false,
         engine_min: None,
         engine_max: None,
@@ -866,7 +866,7 @@ fn native_store(name: &str, version: &str, words: &[&str]) -> crate::sign::Manif
         kind: "store".into(),
         version: version.into(),
         publisher: crate::test_native::TEST_PUBLISHER.into(),
-        abi_version: busbar_plugin_abi::versions::STORE,
+        abi_version: busbar_plugin_sdk::versions::STORE,
         ..crate::sign::Manifest::default()
     }
 }
@@ -920,7 +920,7 @@ fn a_claim_conflict_names_both_files() {
 
     // The admission: a dropped-in image answering a word an admitted image already answers to.
     let described = || Described {
-        kind: busbar_plugin_abi::types::KindCode::Store,
+        kind: busbar_plugin_sdk::types::KindCode::Store,
         methods: 0,
         facts: 0,
         items: Vec::new(),
@@ -940,7 +940,7 @@ fn a_claim_conflict_names_both_files() {
         ("first-owner", dropped(), "first-owner.tar.gz"),
     ] {
         let mut images = ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::host_vt::HOST,
+            &crate::host_fns::HOST,
             Arc::new(SlotTable::new()),
             Ceilings::DEFAULT,
         );

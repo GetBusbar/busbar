@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use busbar_plugin_abi::plane::ADMIN_PUSH_OUTCOME;
+use busbar_plugin_sdk::plane::ADMIN_PUSH_OUTCOME;
 use busbar_ports::CallCx;
 
 use super::port::PortDriver;

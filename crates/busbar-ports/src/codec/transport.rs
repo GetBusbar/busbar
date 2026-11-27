@@ -4,9 +4,9 @@
 //! Transport request encoders and answer decoders (IF §8.8). `encode_path` and `encode_keying` write the
 //! EV_PATH and EV_KEYING arguments, one record each (R6b, busbar#256).
 
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, Writer};
-use busbar_plugin_abi::transport::{tag, KeyingRec, PathRec, ROLE_CLIENT, ROLE_SERVER};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::records::{tag as generic, Full, RecErr, Records, Writer};
+use busbar_plugin_sdk::transport::{tag, KeyingRec, PathRec, ROLE_CLIENT, ROLE_SERVER};
 
 /// The most ALPN ids, and the most default lines, one `offer` answer may carry (§8.7).
 const OFFER_MAX: usize = 8;
@@ -32,8 +32,8 @@ pub fn decode_listener_slots<'a>(
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             || slots.iter().any(|prior| prior.as_ref() == slot)
-            || facts & busbar_plugin_abi::transport::FB_SERVER == 0
-            || facts & busbar_plugin_abi::transport::FB_DATAGRAM != 0
+            || facts & busbar_plugin_sdk::transport::FB_SERVER == 0
+            || facts & busbar_plugin_sdk::transport::FB_DATAGRAM != 0
         {
             return Err(RecErr::Size);
         }
@@ -51,7 +51,7 @@ pub fn decode_listener_slots<'a>(
 pub fn decode_declares<'a>(
     items: impl IntoIterator<Item = (u16, &'a [u8])>,
 ) -> Result<crate::transport::TransportDeclares, RecErr> {
-    use busbar_plugin_abi::transport::{SchemeRec, SCH_DATAGRAM, SCH_TLS};
+    use busbar_plugin_sdk::transport::{SchemeRec, SCH_DATAGRAM, SCH_TLS};
     let le32 = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
     let mut schemes: Vec<crate::transport::DeclaredScheme> = Vec::new();
     let mut words: Vec<Box<str>> = Vec::new();
@@ -233,8 +233,8 @@ fn is_default_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::records::Reply;
-    use busbar_plugin_abi::transport::ROLE_DATAGRAM;
+    use busbar_plugin_sdk::records::Reply;
+    use busbar_plugin_sdk::transport::ROLE_DATAGRAM;
 
     /// One `offer` answer's records, written by the codec's own writer.
     fn answer(f: impl FnOnce(&mut Reply) -> Result<(), Full>) -> Reply {
@@ -262,7 +262,7 @@ mod tests {
     /// R6b (busbar#256): an EV_PATH argument is exactly one record, tag 0x0117, body PathRec + address text.
     #[test]
     fn a_path_event_argument_is_one_event_path_record() {
-        use busbar_plugin_abi::transport::PathRec;
+        use busbar_plugin_sdk::transport::PathRec;
         let mut out = Reply::new();
         encode_path(&mut out, 7, 3, "192.0.2.1:4000").expect("fits");
         let mut recs = Records::new(out.as_bytes());
@@ -277,7 +277,7 @@ mod tests {
     /// R6b (busbar#256): an EV_KEYING argument is exactly one record, tag 0x0118, body KeyingRec + material.
     #[test]
     fn a_keying_event_argument_is_one_event_keying_record() {
-        use busbar_plugin_abi::transport::KeyingRec;
+        use busbar_plugin_sdk::transport::KeyingRec;
         let mut out = Reply::new();
         encode_keying(&mut out, 9, 1, &[0xAB; 60]).expect("fits");
         let mut recs = Records::new(out.as_bytes());

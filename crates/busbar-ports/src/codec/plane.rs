@@ -4,13 +4,13 @@
 //! Plane request encoders and describe decoders (IF §8.8). Core builds every plane record it hands a plane here,
 //! and reads the plane describe items K6 and K7 need here; the L8 adapter and the K8 serving code call them.
 
-use busbar_plugin_abi::fail::{fact, refused};
-pub use busbar_plugin_abi::need::need::{
+use busbar_plugin_sdk::fail::{fact, refused};
+pub use busbar_plugin_sdk::need::need::{
     credential_mint, credential_revoke, decode_credential_answer, CredentialResult,
 };
-use busbar_plugin_abi::plane::{self, tag};
-use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, U32Rec, Writer};
-use busbar_plugin_abi::types::Pair;
+use busbar_plugin_sdk::plane::{self, tag};
+use busbar_plugin_sdk::records::{tag as generic, Full, RecErr, Records, U32Rec, Writer};
+use busbar_plugin_sdk::types::Pair;
 use zerocopy::IntoBytes;
 
 use crate::plane::{MemberSetAnswer, RunUsage, TrustAnswer, WorkAnswer};
@@ -320,7 +320,7 @@ pub fn credential_answer(
     exp: u64,
     minted: Option<(&str, &str)>,
 ) -> Result<(), Full> {
-    let minted = minted.filter(|_| status == busbar_plugin_abi::need::need_status::OK);
+    let minted = minted.filter(|_| status == busbar_plugin_sdk::need::need_status::OK);
     let exp = if minted.is_some() { exp } else { 0 };
     w.put_pod_nested(
         tag::CREDENTIAL_ANS,
@@ -378,8 +378,8 @@ pub fn encode_work_answers(w: &mut impl Writer, answers: &[WorkAnswer<'_>]) -> R
 mod tests {
     //! W1-A10: the plane encoders and describe decoders of IF §8.8, read back with the generic reader (§3.1).
 
-    use busbar_plugin_abi::records::{FactRec, PairRec, Rec, Reply};
-    use busbar_plugin_abi::types::{Bytes, Str};
+    use busbar_plugin_sdk::records::{FactRec, PairRec, Rec, Reply};
+    use busbar_plugin_sdk::types::{Bytes, Str};
 
     use super::*;
     use crate::plane::{RunUsage, TrustItem};
@@ -872,7 +872,7 @@ mod tests {
 
     #[test]
     fn credential_results_echo_each_check_and_only_a_successful_mint_carries_a_bearer() {
-        use busbar_plugin_abi::need::need_status::{DENIED, OK};
+        use busbar_plugin_sdk::need::need_status::{DENIED, OK};
         let mut reply = Reply::new();
         credential_answer(&mut reply, 1, OK, 50, Some(("first", "signed"))).unwrap();
         credential_answer(&mut reply, 2, OK, 0, None).unwrap();

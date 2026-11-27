@@ -4,10 +4,10 @@
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::need::egress;
-use busbar_plugin_abi::plane::tag as plane;
-use busbar_plugin_abi::records::{tag, Reply, Writer};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::need::egress;
+use busbar_plugin_sdk::plane::tag as plane;
+use busbar_plugin_sdk::records::{tag, Reply, Writer};
 
 use crate::plane_driver::port_fetch::{PlaneFetch, PlaneFetchReply, PlaneFetchRequest};
 use crate::retry::PortError;

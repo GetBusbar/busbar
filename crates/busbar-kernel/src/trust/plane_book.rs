@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{
     DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_QUARANTINED, DISTRUST_UNKNOWN,
     DISTRUST_UNKNOWN_ITEM, DISTRUST_UNSIGHTED, SIGNED_MALFORMED_ROOT, SIGNED_MALFORMED_SIGNATURE,
     SIGNED_VERIFIED,

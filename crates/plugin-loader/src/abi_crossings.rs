@@ -18,7 +18,7 @@
 
 use std::sync::OnceLock;
 
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 use crate::call::record::{self, Crossings, Leak};
 

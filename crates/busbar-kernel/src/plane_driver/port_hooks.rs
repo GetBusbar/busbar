@@ -170,10 +170,10 @@ impl Projection {
     /// answer buffer, wiped at its release. A document this replaces is wiped when its last holder lets go.
     fn absorb(&mut self, answer: &mut Answer) {
         for (key, value) in &answer.facts {
-            if (busbar_plugin_abi::fail::fact::PJ_MEMBER
-                ..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE)
+            if (busbar_plugin_sdk::fail::fact::PJ_MEMBER
+                ..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE)
                 .contains(key)
-                && !busbar_plugin_abi::fail::fact::RETIRED_VALUES
+                && !busbar_plugin_sdk::fail::fact::RETIRED_VALUES
                     .iter()
                     .any(|(_, retired)| retired == key)
             {
@@ -200,7 +200,7 @@ impl Projection {
     }
 
     fn rewritten(&mut self, bytes: SecureVec, answer: &mut Answer) {
-        use busbar_plugin_abi::fail::fact::*;
+        use busbar_plugin_sdk::fail::fact::*;
         self.conversation = Some(Arc::new(bytes));
         // The kind-level facts of the content the rewrite replaced: each held at most once.
         for stale in [PJ_TOTAL_CHARS, PJ_TEXT_COMPLETE] {
@@ -217,7 +217,7 @@ impl Projection {
 
     fn shape(&mut self) {
         wipe_fact(take_one(&mut self.facts, |(key, _)| {
-            *key == busbar_plugin_abi::fail::fact::PJ_END_USER
+            *key == busbar_plugin_sdk::fail::fact::PJ_END_USER
         }));
         wipe_field(take_one(&mut self.fields, |(name, _)| {
             &**name == FIELD_END_USER

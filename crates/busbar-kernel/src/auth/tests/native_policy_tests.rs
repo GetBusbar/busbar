@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 use busbar_ports::auth::{decode_verify_ok, VerifyOk};
 
 fn identity(subject: &str, groups: &[&str]) -> Identity {

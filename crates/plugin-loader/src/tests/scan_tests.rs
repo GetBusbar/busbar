@@ -4,16 +4,16 @@
 //! The stamp scan (r10 §2.3.1 step 3, format 1) and the error-code identity grammar (round 34).
 
 use super::*;
-use busbar_plugin_abi::stamp::{emit, Spec};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::stamp::{emit, Spec};
+use busbar_plugin_sdk::types::KindCode;
 
 /// A stamp `plugin!` would write for a secret image.
 fn good() -> [u8; STAMP_SIZE] {
     emit(&Spec {
         kind: KindCode::Secret,
-        kind_abi: busbar_plugin_abi::versions::SECRET,
-        kind_minor: busbar_plugin_abi::versions::SECRET_MINOR,
-        layout: busbar_plugin_abi::secret::FP,
+        kind_abi: busbar_plugin_sdk::versions::SECRET,
+        kind_minor: busbar_plugin_sdk::versions::SECRET_MINOR,
+        layout: busbar_plugin_sdk::secret::FP,
         out_of_process: false,
         engine_min: None,
         engine_max: None,
@@ -58,7 +58,7 @@ fn one_stamp_decodes_identity_format_size_and_layout() {
     // The typed view reads every offset the builder wrote.
     assert_eq!(
         check(&good()).map(|s| s.layout),
-        Ok(busbar_plugin_abi::secret::FP)
+        Ok(busbar_plugin_sdk::secret::FP)
     );
 }
 

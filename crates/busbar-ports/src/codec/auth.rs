@@ -6,9 +6,9 @@
 use std::ops::ControlFlow;
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::{self as abi, tag as t, FrameRec, IssuedShapeRec};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::records::{tag, Full, RecErr, Records, U32Rec, Writer};
+use busbar_plugin_sdk::auth::{self as abi, tag as t, FrameRec, IssuedShapeRec};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::records::{tag, Full, RecErr, Records, U32Rec, Writer};
 
 use crate::auth::{
     AuthIn, FrameIn, FrameOut, IssuedShape, Lines as _, LoginIn, ServeIn, ServeOut, UpstreamIn,
@@ -335,7 +335,7 @@ fn authorization_statement(records: Records<'_>) -> Result<Option<&str>, RecErr>
 #[cfg(test)]
 mod statement_tests {
     use super::*;
-    use busbar_plugin_abi::records::{InstanceRec, Reply};
+    use busbar_plugin_sdk::records::{InstanceRec, Reply};
 
     const URL: &str = "https://idp.example.com/authorize";
 
@@ -393,9 +393,9 @@ mod statement_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::auth::{self as abi, tag as t, IssuedShapeRec};
-    use busbar_plugin_abi::records::{tag, Reply, U32Rec};
-    use busbar_plugin_abi::types::{Bytes, Pair, Str};
+    use busbar_plugin_sdk::auth::{self as abi, tag as t, IssuedShapeRec};
+    use busbar_plugin_sdk::records::{tag, Reply, U32Rec};
+    use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 
     fn recs(r: &Reply) -> Vec<(u16, Vec<u8>)> {
         Records::new(r.as_bytes())
@@ -804,8 +804,8 @@ mod tests {
     fn describe(kind: Option<&str>, shape: Option<(u32, u32, &[&str])>, extra_kind: bool) -> Reply {
         let mut w = Reply::new();
         w.put_pod(
-            busbar_plugin_abi::records::tag::D_METHODS,
-            &busbar_plugin_abi::records::MaskRec { mask: 1 },
+            busbar_plugin_sdk::records::tag::D_METHODS,
+            &busbar_plugin_sdk::records::MaskRec { mask: 1 },
         )
         .unwrap();
         if let Some(k) = kind {

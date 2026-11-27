@@ -20,7 +20,7 @@ use busbar_kernel::inbound::{Fields, Head};
 use busbar_kernel::limits::process_admission::{
     AdmissionClass, ByteCredit, ProcessAdmission, RequestLease,
 };
-use busbar_plugin_abi::records::{tag, Records};
+use busbar_plugin_sdk::records::{tag, Records};
 use busbar_ports::transport::{ConnIn, TransportPort};
 
 #[path = "listener_native_answer.rs"]
@@ -115,7 +115,7 @@ impl NativeListener {
         limits: NativeLimits,
         admin: Option<axum::Router>,
     ) -> Result<Self, InputError> {
-        use busbar_plugin_abi::transport::{FB_DATAGRAM, FB_SERVER};
+        use busbar_plugin_sdk::transport::{FB_DATAGRAM, FB_SERVER};
         let NativeAdmission { budget, class } = admission;
         if !port
             .listener_slots()
@@ -322,7 +322,7 @@ impl NativeListener {
         if alpn.is_some_and(|protocol| {
             !self
                 .port
-                .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
+                .alpn(busbar_plugin_sdk::transport::ROLE_SERVER)
                 .iter()
                 .any(|offered| offered.as_ref() == protocol)
         }) {
@@ -361,8 +361,8 @@ impl NativeListener {
         let conn = TransportConn::begin(
             self.port.clone(),
             &ConnIn {
-                role: busbar_plugin_abi::transport::ROLE_SERVER,
-                flags: busbar_plugin_abi::transport::CONN_ACCEPT,
+                role: busbar_plugin_sdk::transport::ROLE_SERVER,
+                flags: busbar_plugin_sdk::transport::CONN_ACCEPT,
                 alpn: alpn.unwrap_or(""),
                 sni,
                 peer,
@@ -372,7 +372,7 @@ impl NativeListener {
                 head: &[],
                 local_fingerprint: "",
                 // The host clock the plugin's Host::mono_ns and WAKE_AT are stated on.
-                mono_ns: busbar_plugin_abi::host_side::host_vt::vt::mono(),
+                mono_ns: busbar_plugin_sdk::host_side::host_vt::vt::mono(),
             },
             self.limits.stall_ms,
             opened,

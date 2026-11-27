@@ -25,10 +25,10 @@ pub(crate) mod test_rt;
 
 pub use busbar_contract::abi_scan;
 /// The completed growth and drop wipe counts on this thread (`(growth, drop)`), so a plugin test can
-/// prove an owner wiped without naming `busbar_secure` (DES-store-zeroizing-residual §5.0).
+/// prove an owner wiped without naming `busbar_plugin_sdk::secure` (DES-store-zeroizing-residual §5.0).
 pub use busbar_contract::secure::wipe_counts;
 /// The allocation watch (SDK-SAFE-TEST-HOST §3.4), a plugin test's `#[global_allocator]`.
-pub use busbar_ffi::test_watch::{Block, Freed, Watch};
+pub use busbar_plugin_sdk::ffi::test_watch::{Block, Freed, Watch};
 /// The existing login vocabulary used with [`suites::harness::Harness::open_auth`].
 pub use busbar_ports::auth::{LoginAnswer, LoginIn};
 /// The existing upstream target and output vocabulary used with [`suites::harness::Harness::open_plane`].
@@ -46,7 +46,7 @@ pub fn call_cx(within: std::time::Duration) -> CallCx {
     CallCx {
         deadline: now.checked_add(within).unwrap_or(now),
         request_id: 1,
-        stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
+        stack: busbar_plugin_sdk::host_side::caller::CallStack::default(),
         mono_ns: 0,
     }
 }

@@ -4,9 +4,11 @@
 //! The closed JSON span grammar, on the plugin surface.
 
 pub use crate::json::parse_value;
-pub use busbar_count::json_span::{resolve_pointer, scan_frontier, Resolved, Span, MAX_JSON_DEPTH};
+pub use busbar_plugin_sdk::count::json_span::{
+    resolve_pointer, scan_frontier, Resolved, Span, MAX_JSON_DEPTH,
+};
 
-pub use busbar_json::exceeds_max_depth;
+pub use busbar_plugin_sdk::json::exceeds_max_depth;
 
 use std::borrow::Cow;
 
@@ -24,7 +26,7 @@ pub fn string_end(b: &[u8], open_quote: usize) -> Option<usize> {
     if b.get(open_quote) != Some(&b'"') {
         return None;
     }
-    busbar_json::past_string_body(b, open_quote + 1)
+    busbar_plugin_sdk::json::past_string_body(b, open_quote + 1)
 }
 
 /// One past the JSON value that starts at `start` (whitespace before it allowed), respecting nested

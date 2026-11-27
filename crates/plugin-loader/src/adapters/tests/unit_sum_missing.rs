@@ -9,10 +9,10 @@
 //! plain counts, with the sum the plane declares over them, load.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
-use busbar_plugin_abi::unit_sum;
-use busbar_plugin_abi::vocab::route1;
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::unit_sum;
+use busbar_plugin_sdk::vocab::route1;
 
 const POST: u32 = 1 << 2;
 const REFUSED: DescribeInvalid = DescribeInvalid("describe.usage_class");

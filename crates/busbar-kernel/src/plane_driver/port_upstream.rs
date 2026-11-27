@@ -24,14 +24,14 @@ use std::time::Duration;
 
 use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
-use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
+use busbar_plugin_sdk::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
     P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_MEMBER, W_NEEDS, W_PROVIDER, W_SIGHT, W_STICKY,
     W_STREAM, W_UPSTREAM,
 };
-use busbar_plugin_abi::records::{self, Reply, Writer};
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::records::{self, Reply, Writer};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_ports::codec::plane::{encode_refusal, encode_upstream_head};
 use busbar_ports::plane::wants::STICKY_KEY_MAX;
 use busbar_ports::plane::TargetIn;
@@ -431,7 +431,7 @@ pub trait Members: Send {
         None
     }
     /// Once `next` answered `None` and no attempt of the walk sent a request: why the last did not, a
-    /// `FACT_UNSENT` value (`busbar_plugin_abi::fail::unsent`), which the exhausted piece names to the plane.
+    /// `FACT_UNSENT` value (`busbar_plugin_sdk::fail::unsent`), which the exhausted piece names to the plane.
     /// `None` = an attempt left, or the walk states none (the default).
     fn unsent(&self) -> Option<u32> {
         None
@@ -497,8 +497,8 @@ pub trait UpChunks: Send {
                 match self.next().await? {
                     Some(Chunk::Body(bytes)) => {
                         return Ok(Some(super::port_duplex::UpMessage {
-                            flags: busbar_plugin_abi::plane::MSG_BINARY
-                                | busbar_plugin_abi::plane::MSG_FIN,
+                            flags: busbar_plugin_sdk::plane::MSG_BINARY
+                                | busbar_plugin_sdk::plane::MSG_FIN,
                             bytes,
                         }));
                     }
@@ -1147,7 +1147,7 @@ async fn connect_refused<K: Calls + ?Sized>(
 /// Whether `exchange` is a datagram leg (CARRIER_DATAGRAM, §12.13): dialled through the media rendezvous, never a
 /// far-end request (it never reaches the carrier's `open` or `follow`).
 pub(super) fn datagram_leg(exchange: &UpExchange) -> bool {
-    exchange.carrier == busbar_plugin_abi::plane::CARRIER_DATAGRAM
+    exchange.carrier == busbar_plugin_sdk::plane::CARRIER_DATAGRAM
 }
 
 /// Dials the datagram leg `exchange` ([`Resolver::dial`]: its PAIR* the opening, the dialled bridge held under its
@@ -1173,7 +1173,7 @@ pub(super) async fn dial_leg<K: Calls + ?Sized>(
         piece = resolver.dial(&mut task.held, exchange.id, &exchange.headers) => piece,
     };
     task.piece(
-        busbar_plugin_abi::plane::FROM_CORE,
+        busbar_plugin_sdk::plane::FROM_CORE,
         piece.exchange,
         piece.flags,
         piece.bytes.as_bytes(),

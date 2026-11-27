@@ -5,18 +5,18 @@ use busbar_kernel::config;
 use std::sync::Arc;
 
 /// Fixture store opener with complete per-open custody and store authority.
-pub(crate) struct RegistryStore<N: busbar_plugin_abi::host_side::needs::Needs> {
+pub(crate) struct RegistryStore<N: busbar_plugin_sdk::host_side::needs::Needs> {
     pub(crate) registry: Arc<busbar_plugin_loader::instance::Registry>,
     pub(crate) needs: Arc<N>,
     pub(crate) refs: Arc<dyn busbar_ports::binder::RefSource>,
     pub(crate) seal: busbar_plugin_loader::instance::StoreSeal,
 }
 
-impl<N: busbar_plugin_abi::host_side::needs::Needs> StoreOpener for RegistryStore<N> {
+impl<N: busbar_plugin_sdk::host_side::needs::Needs> StoreOpener for RegistryStore<N> {
     fn open_store<'a>(
         &'a self,
         spec: &'a busbar_plugin_loader::instance::InstanceSpec<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::store::StoreHandle, busbar_plugin_loader::instance::OpenError>,
     > {
@@ -34,7 +34,7 @@ pub trait StoreOpener: Send + Sync {
     fn open_store<'a>(
         &'a self,
         spec: &'a busbar_plugin_loader::instance::InstanceSpec<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::store::StoreHandle, busbar_plugin_loader::instance::OpenError>,
     >;

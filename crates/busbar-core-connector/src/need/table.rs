@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use busbar_plugin_abi::host_side::needs::{ConnId, NeedErr};
+use busbar_plugin_sdk::host_side::needs::{ConnId, NeedErr};
 
 use super::key::NeedKey;
 

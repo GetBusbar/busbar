@@ -114,7 +114,7 @@ pub(super) fn refused_outcome(
     refused: &busbar_kernel::plane_driver::port::Refused,
 ) -> busbar_contract::caps::Outcome {
     use busbar_contract::caps::{Outcome, ReasonCode, StepName};
-    use busbar_plugin_abi::fail::refused::{
+    use busbar_plugin_sdk::fail::refused::{
         R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_BUDGET, R_DENIED, R_EXPIRED, R_INVALID, R_NOT_FOUND,
         R_NOT_TRUSTED, R_NO_ROUTE, R_POLICY, R_RATE_LIMITED, R_REPLAYED, R_UNSUPPORTED,
     };
@@ -1152,7 +1152,7 @@ struct SinkState {
 }
 /// How a session's plane is charged for a breach only this HTTP projection can see (the port's one
 /// `charge` entry: its instance is quarantined and `plugin_fault` audited).
-pub(super) type PlaneFault = Arc<dyn Fn(busbar_plugin_abi::fail::FaultReason) + Send + Sync>;
+pub(super) type PlaneFault = Arc<dyn Fn(busbar_plugin_sdk::fail::FaultReason) + Send + Sync>;
 
 /// The plane fault of `seat`: its port's `charge`.
 pub(super) fn plane_fault(seat: &PortSeat) -> PlaneFault {
@@ -1228,7 +1228,7 @@ impl Sink {
                 // A head the HTTP wire cannot carry is the plane's fault: nothing of it is
                 // published and its plane is charged, once.
                 if !wire_fit(status, &values) {
-                    (self.fault)(busbar_plugin_abi::fail::FaultReason::OnceRule);
+                    (self.fault)(busbar_plugin_sdk::fail::FaultReason::OnceRule);
                     return Err(());
                 }
                 let (headers, credit) = fields(&self.source, values)?;
@@ -1678,7 +1678,7 @@ pub(super) async fn prepare_for(
                     callback_node.money_gate(Node::money_instant(mono_ns))?;
                     let unavailable = || {
                         busbar_kernel::refusal::CoreRefusals::new()
-                            .for_core(route, busbar_plugin_abi::fail::refused::R_NO_ROUTE)
+                            .for_core(route, busbar_plugin_sdk::fail::refused::R_NO_ROUTE)
                     };
                     let request = callback_billing
                         .admit_existing_ordinary(
@@ -2105,7 +2105,7 @@ mod tests {
         );
     }
 
-    type Charged = Arc<Mutex<Vec<busbar_plugin_abi::fail::FaultReason>>>;
+    type Charged = Arc<Mutex<Vec<busbar_plugin_sdk::fail::FaultReason>>>;
 
     /// A client pipe whose plane's charges are kept.
     fn charging() -> (Charged, ClientPipe, ClientProducer) {
@@ -2181,7 +2181,7 @@ mod tests {
         // What core answers when the plane cannot render it is its own plain refusal.
         let refusal = busbar_kernel::refusal::ClientRefusal {
             status: 429,
-            code: busbar_plugin_abi::fail::refused::R_BUDGET,
+            code: busbar_plugin_sdk::fail::refused::R_BUDGET,
             text: "budget exhausted".into(),
         };
         let items = busbar_kernel::plane_driver::port_auth::plain_refusal(&refusal);
@@ -2408,7 +2408,7 @@ mod tests {
             );
             assert_eq!(
                 *charged.lock().unwrap(),
-                [busbar_plugin_abi::fail::FaultReason::OnceRule],
+                [busbar_plugin_sdk::fail::FaultReason::OnceRule],
                 "the plane is charged, once"
             );
         }

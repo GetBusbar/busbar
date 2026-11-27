@@ -43,7 +43,7 @@ pub fn test_manifest(
     former_names: &[&str],
 ) -> Result<crate::admit::SignedManifest, crate::refusal::Refusal> {
     let stamp = crate::scan::stamp(bytes).map_err(crate::scan::StampScanErr::refusal)?;
-    let kind = busbar_plugin_abi::types::KindCode::from_raw(stamp.kind)
+    let kind = busbar_plugin_sdk::types::KindCode::from_raw(stamp.kind)
         .map_or("", crate::admit::kind_word);
     let name = crate::scan::text(&stamp.name).to_string();
     // A native manifest's former names hold its alias exactly once: the alias is the header's word.

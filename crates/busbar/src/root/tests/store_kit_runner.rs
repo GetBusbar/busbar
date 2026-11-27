@@ -131,7 +131,7 @@ where
     O: for<'a> Fn(
             &'a str,
             Vec<u8>,
-        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
             'a,
             Result<Arc<dyn PersistenceBackend>, String>,
         > + Send
@@ -411,7 +411,7 @@ fn prepare(args: Args) -> Result<Prepared, String> {
             .map_err(|error| format!("plugin process resources: {error}"))?,
     );
     let mut builder = busbar_plugin_loader::instance::ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &busbar_plugin_loader::host_fns::HOST,
         Arc::clone(process.slots()),
         busbar_plugin_loader::instance::Ceilings::DEFAULT,
     );

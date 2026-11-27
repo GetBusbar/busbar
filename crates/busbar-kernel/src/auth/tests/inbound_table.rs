@@ -7,7 +7,7 @@
 //! a row red.
 
 use busbar_contract::route::{METHOD_GET, METHOD_POST};
-use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
+use busbar_plugin_sdk::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
 
 use crate::auth::admission_table::{
     admission_of, decide, mounted, plan, Admission, Authority, BodyAt, BodyBy, BodyRead, Decision,
@@ -1086,7 +1086,7 @@ fn a_record_is_what_its_plane_states() {
         AdmissionItem, CALLERS_DISTINCT, CALLERS_SHARED, MONEY_NONE, MONEY_UNIT, SCOPE_NONE,
         SCOPE_SELECTED, SCOPE_WALK,
     };
-    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_UPGRADE};
+    use busbar_plugin_sdk::plane::{ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_UPGRADE};
     use busbar_ports::plane::route_who;
     use Admission as Ad;
     let none: [Box<str>; 0] = [];
@@ -1150,7 +1150,7 @@ fn the_record_on_the_wire() {
         AdmissionItem, CALLERS_DISTINCT, CALLERS_SHARED, MONEY_NONE, MONEY_UNIT, SCOPE_NONE,
         SCOPE_SELECTED, SCOPE_WALK,
     };
-    use busbar_plugin_abi::plane::ROUTE_CATALOG;
+    use busbar_plugin_sdk::plane::ROUTE_CATALOG;
     use busbar_ports::plane::route_who;
     let none: [Box<str>; 0] = [];
     let tools: [Box<str>; 1] = ["beta_tool".into()];
@@ -1254,11 +1254,11 @@ fn the_reference_plane_crosses_the_wire_unchanged() {
     for route in reference_plane::routes() {
         let flags = match route.record.class {
             RouteClass::Data => 0,
-            RouteClass::Catalog => busbar_plugin_abi::plane::ROUTE_CATALOG,
-            RouteClass::Admin => busbar_plugin_abi::plane::ROUTE_ADMIN,
-            RouteClass::Line => busbar_plugin_abi::plane::ROUTE_LINE,
-            RouteClass::Recovery => busbar_plugin_abi::plane::ROUTE_RECOVERY,
-            RouteClass::Upgrade => busbar_plugin_abi::plane::ROUTE_UPGRADE,
+            RouteClass::Catalog => busbar_plugin_sdk::plane::ROUTE_CATALOG,
+            RouteClass::Admin => busbar_plugin_sdk::plane::ROUTE_ADMIN,
+            RouteClass::Line => busbar_plugin_sdk::plane::ROUTE_LINE,
+            RouteClass::Recovery => busbar_plugin_sdk::plane::ROUTE_RECOVERY,
+            RouteClass::Upgrade => busbar_plugin_sdk::plane::ROUTE_UPGRADE,
         };
         let item = route.record.admission_item(route.route);
         assert_eq!(item.route, route.route);

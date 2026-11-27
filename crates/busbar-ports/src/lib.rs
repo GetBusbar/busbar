@@ -24,9 +24,9 @@ pub mod secret;
 pub mod store;
 pub mod transport;
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::records::Records;
 
 /// `stack` is the host call stack outside this call; the adapter copies it into Caller.stack. Kernel
 /// callers start with `CallStack::default()`; custody passes `who.stack.push(who.instance)` (§12.2).
@@ -108,13 +108,13 @@ impl core::fmt::Display for PluginCode {
 /// A live session of kind `K` and the instance it runs on. `Send`, not `Sync`: every call takes
 /// `&mut`, so one entry per token runs at a time; dropping it cancels the token. Field order is drop order: the
 /// session cancels (as the instance's slot) while `inst` still holds the instance and its slot lease.
-pub struct KindSession<K: busbar_plugin_abi::host_side::boundary::Kind> {
-    pub session: busbar_plugin_abi::host_side::boundary::Session<K>,
-    pub inst: std::sync::Arc<busbar_plugin_abi::host_side::driver::Instance>,
+pub struct KindSession<K: busbar_plugin_sdk::host_side::boundary::Kind> {
+    pub session: busbar_plugin_sdk::host_side::boundary::Session<K>,
+    pub inst: std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance>,
 }
 
-impl<K: busbar_plugin_abi::host_side::boundary::Kind> KindSession<K> {
-    pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_abi::host_side::driver::Instance> {
+impl<K: busbar_plugin_sdk::host_side::boundary::Kind> KindSession<K> {
+    pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance> {
         &self.inst
     }
 }

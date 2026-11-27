@@ -11,7 +11,7 @@
 //! dispositions and billing rule, its claim flags, its record-chain framing and retention rule,
 //! the classes of its refusal codes, and the neutral unit counts. The wire refusal codes themselves
 //! are host-side and live in [`crate::caps::RefusalCode`]. The plane protocol
-//! itself is defined in `busbar-plugin-abi`.
+//! itself is defined in `busbar-plugin-sdk`.
 //!
 //! CANCEL BILLING — the four 1.5.5 rules, pinned . The lifecycle `cancel`
 //! answers a disposition ([`CANCEL_OK_PARTIAL`], [`CANCEL_FAILED`], [`CANCEL_ABORTED`]) and the

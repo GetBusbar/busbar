@@ -73,8 +73,8 @@ mod native_gate {
     use axum::http::{header::AUTHORIZATION, HeaderMap};
     use busbar_contract::json;
     use busbar_contract::secure::SecureVec;
-    use busbar_plugin_abi::host_side::caller::{BoxFut, Caller, InstanceLimits};
-    use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+    use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller, InstanceLimits};
+    use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
     use busbar_ports::auth::{
         decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn,
         ServeOut, UpstreamIn, Verify, VerifyAnswer, VerifyOk,
@@ -121,7 +121,7 @@ mod native_gate {
     fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
         Box::pin(async {
             Err(PortError::Call(
-                busbar_plugin_abi::fail::CallError::NotDeclared,
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
             ))
         })
     }
@@ -189,7 +189,7 @@ mod native_gate {
                     slot: 4,
                 },
                 port: operator.clone(),
-                methods: busbar_plugin_abi::auth::M_VERIFY,
+                methods: busbar_plugin_sdk::auth::M_VERIFY,
                 out_of_process: false,
                 limits: InstanceLimits::default(),
             },

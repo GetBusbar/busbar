@@ -29,16 +29,16 @@
 #![forbid(unsafe_code)]
 
 use busbar_contract::route::METHOD_POST;
-use busbar_plugin_abi::fail::refused::R_INVALID;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as head, Out, Records, Reply, U32Rec, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::vocab::route1::{self, Has};
-use busbar_plugin_abi::Plane;
+use busbar_plugin_sdk::fail::refused::R_INVALID;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as head, Out, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::vocab::route1::{self, Has};
+use busbar_plugin_sdk::Plane;
 
 /// The configured root term this plane owns, the walk kind its route is judged under, and the instance name a
 /// test opens it as (an operator's block `widgetry:` names the instance by the same word).
@@ -176,7 +176,7 @@ impl Open for WidgetsPlane {
         let charged = route1::charges_body(ROUTE, &[WIDGETS, GADGETS])
             .map(|body| items.put(t::D_ROUTE_CHARGES, &body).is_ok());
         // The sum of both classes (D_UNIT_SUM), in the contract's one body form.
-        let summed = busbar_plugin_abi::unit_sum::body(WIDGET_POINTS, &[WIDGETS, GADGETS])
+        let summed = busbar_plugin_sdk::unit_sum::body(WIDGET_POINTS, &[WIDGETS, GADGETS])
             .map(|body| items.put(t::D_UNIT_SUM, &body).is_ok());
         // A describe that did not encode whole is left without its route, and the loader then refuses the image.
         if declared.is_ok() && written.is_ok() && charged == Some(true) && summed == Some(true) {
@@ -286,5 +286,5 @@ impl Plane for WidgetsPlane {
     }
 }
 
-busbar_plugin_abi::plugin!(Plane, WidgetsPlane, former_names: "widgetry", name: "widgets-plane");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Plane, WidgetsPlane, former_names: "widgetry", name: "widgets-plane");
+busbar_plugin_sdk::export!(PLUGIN);

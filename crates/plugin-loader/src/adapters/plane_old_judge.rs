@@ -6,7 +6,7 @@
 //! it, and that test, together, only when the review says so.
 //!
 //! Walk 1 is the envelope (`Answer::parse` / `parse_opener`, whose per-record rule
-//! `busbar_plugin_abi::host_side::answer::tests::top_level_is_the_old_per_record_rule_for_every_tag` pins to the
+//! `busbar_plugin_sdk::host_side::answer::tests::top_level_is_the_old_per_record_rule_for_every_tag` pins to the
 //! old one for every tag); walks 2 and 3 are `decode_recording` and `walk` exactly as they stood on origin/dev
 //! 0e1670de4a, copied verbatim but for one thing: the metric recorder is a hook (`record`), not
 //! `Option<&InstanceMetrics>`, so the test sees what the old judge recorded. The record decoders they call (`place`,
@@ -117,7 +117,7 @@ fn walk(
     for rec in recs {
         let rec = rec.map_err(fault)?;
         if rec.tag == g::METRIC && call != Call::Channel {
-            let observation = busbar_plugin_abi::host_side::answer::decode_metric(rec.body)
+            let observation = busbar_plugin_sdk::host_side::answer::decode_metric(rec.body)
                 .map_err(FaultReason::BadRecords)?;
             record(observation);
             continue;

@@ -9,7 +9,7 @@
 //! table is named at the crossing (kind, method, which part, what was sent, what the table says) and
 //! not found later as a plugin's fault on a call it could not read.
 
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::record::Seen;
 

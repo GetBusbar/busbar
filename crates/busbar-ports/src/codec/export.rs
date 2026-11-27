@@ -13,14 +13,14 @@
 //!   required record, `Unknown` for a tag this position does not know. Generic `METRIC` records ride any answer
 //!   and are skipped here (`decode_metrics` reads them).
 
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::kinds::export::export::{
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::kinds::export::export::{
     tag, Ack, AppendRec, AuditBatchRec, AuditBoundsRec, AuditMarkRec, CustodyRec, DeliveryRec,
     AUDIT_HEADS_MAX, CUSTODY_ACCEPTED, CUSTODY_INDEXED, M_CONFIRM, M_DELIVER, SAMPLE_BUCKET,
     SAMPLE_QUANTILE, STREAM_CONTENT,
 };
-use busbar_plugin_abi::kinds::export::export::{FamilyRec, SampleRec};
-use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, Writer};
+use busbar_plugin_sdk::kinds::export::export::{FamilyRec, SampleRec};
+use busbar_plugin_sdk::records::{tag as generic, Full, RecErr, Records, Writer};
 
 use crate::export::{AuditBatch, AuditBounds, AuditMark, FamilyIn};
 
@@ -84,7 +84,7 @@ pub fn encode_snapshot(w: &mut impl Writer, families: &[FamilyIn<'_>]) -> Result
 }
 
 /// A CUSTODY record read as a `CustodyRec`, its level checked to be ACCEPTED..=INDEXED.
-fn custody(rec: busbar_plugin_abi::records::Rec<'_>) -> Result<CustodyRec, RecErr> {
+fn custody(rec: busbar_plugin_sdk::records::Rec<'_>) -> Result<CustodyRec, RecErr> {
     let rec = rec.pod::<CustodyRec>()?;
     if rec.level < CUSTODY_ACCEPTED || rec.level > CUSTODY_INDEXED {
         return Err(RecErr::Size);
@@ -472,8 +472,8 @@ mod audit_tests;
 
 #[cfg(test)]
 mod tests {
-    use busbar_plugin_abi::kinds::export::export::{SampleRec, CUSTODY_DURABLE, CUSTODY_NONE};
-    use busbar_plugin_abi::records::Reply;
+    use busbar_plugin_sdk::kinds::export::export::{SampleRec, CUSTODY_DURABLE, CUSTODY_NONE};
+    use busbar_plugin_sdk::records::Reply;
 
     use super::*;
     use crate::export::SampleIn;
@@ -593,7 +593,7 @@ mod tests {
             let mut w = Reply::new();
             w.put_pod(
                 generic::INSTANCE,
-                &busbar_plugin_abi::records::InstanceRec { inst: 1 },
+                &busbar_plugin_sdk::records::InstanceRec { inst: 1 },
             )
             .unwrap();
             build(&mut w);
@@ -695,7 +695,7 @@ mod tests {
     }
     #[test]
     fn a_snapshot_rolls_back_a_family_when_nested_output_is_full() {
-        use busbar_plugin_abi::records::Fixed;
+        use busbar_plugin_sdk::records::Fixed;
         let samples = [SampleIn {
             value: 3.0,
             bound: 0.5,

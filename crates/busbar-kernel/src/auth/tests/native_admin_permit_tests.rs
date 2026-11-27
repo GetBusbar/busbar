@@ -20,8 +20,8 @@ use crate::plane_grants::{KeyRefresh, ReplayGuard};
 use crate::plugin_records::RecordsDenied;
 use crate::state::{AppHandle, InvocationId};
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller, InstanceLimits};
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller, InstanceLimits};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
     UpstreamIn, Verify, VerifyAnswer, VerifyOk,
@@ -72,7 +72,7 @@ struct Operator {
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }
@@ -138,7 +138,7 @@ fn native_operator_invocation() -> (Invocation, Arc<Operator>, RequestLease) {
                 slot: 4,
             },
             port: operator.clone(),
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
             limits: InstanceLimits::default(),
         },
@@ -312,7 +312,7 @@ impl AuthPort for OpenProvider {
     fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Verify::Done(Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::Quarantined,
+            busbar_plugin_sdk::fail::CallError::Quarantined,
         )))
     }
     fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
@@ -355,7 +355,7 @@ fn open_provider_invocation() -> (Invocation, Arc<OpenProvider>, RequestLease) {
                 slot: 4,
             },
             port: provider.clone(),
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
             limits: InstanceLimits::default(),
         },

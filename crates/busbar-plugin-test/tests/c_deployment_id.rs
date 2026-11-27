@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, Barrier};
 
-use busbar_plugin_abi::host_side::host_vt::{set_deployment, vt};
+use busbar_plugin_sdk::host_side::host_vt::{set_deployment, vt};
 
 const ID: [u8; 16] = *b"deployment-id-16";
 
@@ -41,7 +41,7 @@ fn every_read_is_all_zero_or_exactly_the_id() {
 // (a) runs over the boot's own bootstrap stage, which this crate cannot reach:
 // busbar root::min3_boot::tests::step_2b_reads_none_and_2c_reads_the_stored_id.
 
-/// (c), C-PANIC-HOST's injection arm: with the id published, inside a real entry (`entry::guard`), busbar-plugin-abi's
+/// (c), C-PANIC-HOST's injection arm: with the id published, inside a real entry (`entry::guard`), busbar-plugin-sdk's
 /// `conformance` injection makes the next HOST body panic: the raw `deployment` answers all zero (the safe layer
 /// reads None), the panic is caught once per armed call and nothing unwinds into the caller; the next read is the id
 /// again. The id is process-wide and keep-once, so the arm runs in its own process.
@@ -54,10 +54,11 @@ fn the_conformance_injection_answers_all_zero_without_unwinding() {
 }
 
 fn injection_arm() {
-    use busbar_plugin_abi::host::HostExt;
-    use busbar_plugin_abi::host_side::entry;
-    use busbar_plugin_abi::host_side::host_vt::{conformance, HOST};
-    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
+    use busbar_plugin_loader::host_fns::HOST;
+    use busbar_plugin_sdk::host::HostExt;
+    use busbar_plugin_sdk::host_side::entry;
+    use busbar_plugin_sdk::host_side::host_vt::conformance;
+    use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 
     set_deployment(ID);
     let deployment = HOST.fns().deployment.expect("HOST carries deployment");
@@ -261,10 +262,10 @@ fn recheck_arm(ids: bool, handover: bool) {
     use self::root_boot_walk::{
         bootstrap, deployment_bytes, walk, BootRefused, BootSteps, DeploymentRead,
     };
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
-    use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::types::KindCode;
     use busbar_plugin_loader::instance::{BootPhase, BootPlan, OpenError, OpenedPort};
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
+    use busbar_plugin_sdk::types::KindCode;
     use busbar_plugin_test::fake_needs::FakeNeeds;
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_ports::store::StoreHandle;

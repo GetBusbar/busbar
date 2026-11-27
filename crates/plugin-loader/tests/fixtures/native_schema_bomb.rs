@@ -10,13 +10,13 @@
 
 use std::sync::OnceLock;
 
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Out, Reply};
-use busbar_plugin_abi::store as wire;
-use busbar_plugin_abi::Store;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Out, Reply};
+use busbar_plugin_sdk::store as wire;
+use busbar_plugin_sdk::Store;
 
 /// The recursion bomb: valid JSON nested deeper than any schema parser's recursion limit.
 fn bomb() -> &'static str {
@@ -63,5 +63,5 @@ impl Store for Bomb {
     }
 }
 
-busbar_plugin_abi::plugin!(Store, Bomb, former_names: "schema-bomb", name: "native-schema-bomb");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Store, Bomb, former_names: "schema-bomb", name: "native-schema-bomb");
+busbar_plugin_sdk::export!(PLUGIN);

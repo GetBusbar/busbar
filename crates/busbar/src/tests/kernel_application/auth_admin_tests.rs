@@ -817,7 +817,7 @@ async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
 async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict() {
     use busbar_kernel::auth::chain_run::credential_hash;
     use busbar_kernel::auth::verdicts::{CredentialHash, VerdictGet, VerdictKey};
-    use busbar_plugin_abi::types::{Bytes, Pair, Str};
+    use busbar_plugin_sdk::types::{Bytes, Pair, Str};
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_VERDICT_CACHE_CHILD";
     const WITNESS: &str = "actual root case every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict completed";
     isolated!(CHILD, WITNESS);

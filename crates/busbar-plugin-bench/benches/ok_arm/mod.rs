@@ -25,11 +25,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use busbar_plugin_abi::plugin::__rt::host::{Instance, OutLease, Session};
-use busbar_plugin_abi::plugin::__rt::kind as marker;
-use busbar_plugin_abi::transport::{self as tp, ConnInfo};
-use busbar_plugin_abi::transport::{pack, slot};
-use busbar_plugin_abi::types::{Bytes, Status, Str};
+use busbar_plugin_sdk::plugin::__rt::host::{Instance, OutLease, Session};
+use busbar_plugin_sdk::plugin::__rt::kind as marker;
+use busbar_plugin_sdk::transport::{self as tp, ConnInfo};
+use busbar_plugin_sdk::transport::{pack, slot};
+use busbar_plugin_sdk::types::{Bytes, Status, Str};
 use busbar_plugin_test::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::transport::{ConnIn, TransportOut, TransportPort, TransportSession};

@@ -11,9 +11,9 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::plane::tag as plane;
-use busbar_plugin_abi::records::{Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::plane::tag as plane;
+use busbar_plugin_sdk::records::{Records, Reply, U32Rec, Writer};
 use busbar_ports::binder::{ConfigBinder, TrustAnchor};
 
 use crate::plugin_records::RecordsDenied;

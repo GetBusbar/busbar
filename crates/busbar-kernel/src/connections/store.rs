@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::crypto;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::{FB_LOGIN_REDIRECT, SECURITY_CHECK};
-use busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED;
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::auth::{FB_LOGIN_REDIRECT, SECURITY_CHECK};
+use busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::auth::{AuthPort, LoginAnswer, LoginIn, OutboundAnswer};
 use busbar_ports::{CallCx, PortError};
 

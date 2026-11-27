@@ -59,8 +59,8 @@ use busbar_kernel::plugin_config::{Binder, ConfigBinder};
 use busbar_kernel::plugin_records::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
 };
@@ -557,7 +557,7 @@ mod native_egress_guard {
             for endpoint in declared {
                 assert_eq!(
                     endpoint.op,
-                    busbar_plugin_abi::need::op::FETCH,
+                    busbar_plugin_sdk::need::op::FETCH,
                     "{style}: {}",
                     endpoint.dest
                 );
@@ -871,7 +871,7 @@ impl AuthRig {
             .expect("the env shorthand");
         let binder: Arc<dyn ConfigBinder> = Arc::new(Binder::new(Arc::new(sugars), Vec::new()));
         let mut images = ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::HOST,
+            &busbar_plugin_loader::host_fns::HOST,
             Arc::clone(process.slots()),
             Ceilings::DEFAULT,
         );

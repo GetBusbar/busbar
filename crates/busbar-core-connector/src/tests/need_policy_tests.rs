@@ -4,7 +4,7 @@
 //! The Need-time transport gate (TRANSPORT-SECURITY-POLICY 8 tests 3, 4, 6, 8, 14, 15).
 
 use super::*;
-use busbar_plugin_abi::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_REQUIRED};
+use busbar_plugin_sdk::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_REQUIRED};
 
 const NONE: Accept = Accept(0);
 const PLAIN: Accept = Accept(Accept::PLAINTEXT);

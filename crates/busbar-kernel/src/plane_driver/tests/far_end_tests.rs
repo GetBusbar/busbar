@@ -1068,7 +1068,7 @@ impl crate::plane_driver::port_session::Calls for OneProbePlane {
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), busbar_ports::PortError> {
         sink(busbar_ports::plane::PlaneOut::Fact(
-            busbar_plugin_abi::plane::F_PROBE_OK,
+            busbar_plugin_sdk::plane::F_PROBE_OK,
             busbar_ports::FactRef::U(u64::from(self.well)),
         ));
         Ok(())
@@ -1136,7 +1136,7 @@ async fn one_probe_round_reports_one_finding() {
             Arc::clone(&rig.egress),
             Arc::new(crate::teller::Kernel::new()),
             POOL.into(),
-            busbar_plugin_abi::host_side::caller::Accept::default(),
+            busbar_plugin_sdk::host_side::caller::Accept::default(),
             targets,
             crate::plane_driver::verify_step::SeatVerify::new(None, POOL),
         );
@@ -1609,7 +1609,7 @@ fn wanted_route(wants: &crate::plane_driver::port_upstream::Wants) -> UnitRoute 
     crate::plane_driver::port_egress::route_of(
         POOL.into(),
         busbar_contract::UnitKey::new(35),
-        busbar_plugin_abi::host_side::caller::Accept::default(),
+        busbar_plugin_sdk::host_side::caller::Accept::default(),
         wants,
     )
 }
@@ -1699,7 +1699,7 @@ async fn a_provider_no_member_is_served_by_is_refused_before_any_dial_and_audite
     assert!(members.next(&wants).await.is_none(), "nor when asked again");
     assert_eq!(
         members.refusal(),
-        Some(busbar_plugin_abi::fail::refused::R_NOT_FOUND)
+        Some(busbar_plugin_sdk::fail::refused::R_NOT_FOUND)
     );
     assert_eq!(audit.actions(), ["provider_unserved".to_owned()]);
     assert!(
@@ -5582,7 +5582,7 @@ async fn exhausted_end_over(r: &Rig) -> (Option<u32>, Option<u32>) {
     use crate::plane_driver::port_session::UpExchange;
     use crate::plane_driver::port_upstream::{Failure, Members, UpSend, Wants};
     use crate::plane_driver::request_admission::RequestMemberSetReceipt;
-    use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
+    use busbar_plugin_sdk::plane::{ATT_RETRY, FC_SERVER};
 
     let t = token();
     let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| r.egress.unit(route());
@@ -5626,7 +5626,7 @@ async fn the_walk_verifies_every_member_before_it_is_dialled() {
     use crate::trust::book::TrustBook;
     use crate::trust::reverify::Policy;
     use crate::trust::section::{DeclaredPin, TrustEntry};
-    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED;
 
     let pending = || TrustEntry {
         pin: Some(DeclaredPin {
@@ -5729,7 +5729,7 @@ async fn an_exhausted_walk_whose_last_member_refused_its_credential_fails_creden
 /// numbers are the wire refusal codes of the same classes, one per class.
 #[tokio::test]
 async fn a_walk_that_exhausted_with_nothing_sent_names_why_on_its_refused_piece() {
-    use busbar_plugin_abi::fail::unsent::{
+    use busbar_plugin_sdk::fail::unsent::{
         UN_AUTH_FAILED, UN_FIELD_NAME, UN_NEED_UNBOUND, UN_NO_ATTEMPT, UN_NO_ROUTE,
         UN_OPEN_REFUSED, UN_TARGET_NOT_PATH, UN_UNRECORDED,
     };
@@ -5832,7 +5832,7 @@ async fn native_credential_hashes_exact_body_bytes() {
     let port = Arc::new(NativePort::default());
     let binding = native_binding(
         Arc::clone(&port),
-        busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+        busbar_plugin_sdk::auth::STYLE_PER_REQUEST,
         1,
     );
     for (body, digest) in [
@@ -6278,7 +6278,7 @@ mod credential_owner_split {
 
     impl busbar_ports::auth::AuthPort for GrantPort {
         fn facts(&self) -> u64 {
-            busbar_plugin_abi::auth::FB_LOGIN_REDIRECT
+            busbar_plugin_sdk::auth::FB_LOGIN_REDIRECT
         }
         fn cred_headers(&self) -> &[Box<str>] {
             &[]
@@ -6293,24 +6293,24 @@ mod credential_owner_split {
             _: Option<&[u8]>,
         ) -> busbar_ports::auth::Verify<'a> {
             busbar_ports::auth::Verify::Done(Err(unsupported(
-                busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
             )))
         }
         fn login<'a>(
             &'a self,
             _: busbar_ports::CallCx,
             _: busbar_ports::auth::LoginIn<'a>,
-        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
             'a,
             Result<busbar_ports::auth::LoginAnswer, busbar_ports::PortError>,
         > {
-            Box::pin(async { Err(unsupported(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)) })
+            Box::pin(async { Err(unsupported(busbar_plugin_sdk::fail::refused::R_UNSUPPORTED)) })
         }
         fn outbound<'a>(
             &'a self,
             _: busbar_ports::CallCx,
             req: &'a busbar_ports::auth::UpstreamIn<'a>,
-        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
             'a,
             Result<busbar_ports::auth::OutboundAnswer, busbar_ports::PortError>,
         > {
@@ -6329,28 +6329,28 @@ mod credential_owner_split {
                     grant_update: None,
                     chain_seed: None,
                 }),
-                _ => Err(unsupported(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)),
+                _ => Err(unsupported(busbar_plugin_sdk::fail::refused::R_UNSUPPORTED)),
             };
             Box::pin(async move { answer })
         }
         fn refresh<'a>(
             &'a self,
             _: busbar_ports::CallCx,
-        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
             'a,
             Result<Option<u32>, busbar_ports::PortError>,
         > {
-            Box::pin(async { Err(unsupported(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)) })
+            Box::pin(async { Err(unsupported(busbar_plugin_sdk::fail::refused::R_UNSUPPORTED)) })
         }
         fn serve<'a>(
             &'a self,
             _: busbar_ports::CallCx,
             _: &'a busbar_ports::auth::ServeIn<'a>,
-        ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
             'a,
             Result<busbar_ports::auth::ServeOut, busbar_ports::PortError>,
         > {
-            Box::pin(async { Err(unsupported(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)) })
+            Box::pin(async { Err(unsupported(busbar_plugin_sdk::fail::refused::R_UNSUPPORTED)) })
         }
     }
 
@@ -6828,7 +6828,7 @@ async fn walk_end_on(r: &Rig) -> (Option<u32>, Option<u32>) {
     use crate::plane_driver::port_session::UpExchange;
     use crate::plane_driver::port_upstream::{Failure, Members, UpSend, Wants};
     use crate::plane_driver::request_admission::RequestMemberSetReceipt;
-    use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
+    use busbar_plugin_sdk::plane::{ATT_RETRY, FC_SERVER};
 
     let t = token();
     let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| r.egress.unit(route());
@@ -6864,7 +6864,7 @@ async fn walk_end_on(r: &Rig) -> (Option<u32>, Option<u32>) {
 #[tokio::test]
 async fn a_walk_whose_every_member_is_not_trusted_is_refused_not_trusted_uncharged_and_audited_each(
 ) {
-    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED;
     use tracing_subscriber::layer::SubscriberExt;
     let audits = UntrustedAudits::default();
     let _logs =
@@ -6911,7 +6911,7 @@ async fn a_walk_whose_every_member_is_not_trusted_is_refused_not_trusted_uncharg
 /// untrusted member is still audited and counted, and is still never charged; the down member is.
 #[tokio::test]
 async fn a_walk_with_one_untrusted_and_one_down_member_answers_the_ordinary_503() {
-    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED;
     use tracing_subscriber::layer::SubscriberExt;
     for down in [Script::ReadFails(ConnError::Timeout), Script::Refused] {
         for untrusted_first in [true, false] {
@@ -7104,7 +7104,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for UntrustedLines {
 #[tokio::test]
 async fn a_walk_whose_every_member_names_another_host_is_refused_not_trusted_uncharged_and_counted()
 {
-    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED;
     use tracing_subscriber::layer::SubscriberExt;
     let audits = UntrustedAudits::default();
     let _logs =
@@ -7296,7 +7296,7 @@ async fn the_untrusted_line_and_stats_reason_carry_the_handshake_words_bounded()
 #[tokio::test]
 async fn a_member_refused_not_trusted_is_held_out_uncharged_and_the_next_walk_is_refused_not_trusted_undialled(
 ) {
-    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED;
     let r = rig(&[("a.test", pin_moved())], OnExhausted::Status503, None);
     assert_eq!(
         walk_end_on(&r).await,
@@ -7357,7 +7357,7 @@ async fn a_walk_with_one_member_not_trusted_and_one_breaker_open_is_the_ordinary
 #[tokio::test]
 async fn a_walk_that_falls_back_to_a_member_set_whose_member_is_held_not_trusted_is_refused_not_trusted(
 ) {
-    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED;
     let r = fallback_rig(&[("a.test", pin_moved()), ("b.test", pin_moved())], "fb");
 
     assert_eq!(
@@ -7684,7 +7684,7 @@ fn declaring(signals: &[crate::hooks::Signal]) -> crate::hooks::RequestedSignals
 }
 
 /// N1 (MEMBER-SIGNALS, ruling 2A CHANGE 3): the three opt-in candidate signals the hook ABI
-/// promises (busbar-plugin-abi kinds/hook.rs C_HAS_ERROR_RATE, C_HAS_BREAKER, C_HAS_LATENCY_P95;
+/// promises (busbar-plugin-sdk kinds/hook.rs C_HAS_ERROR_RATE, C_HAS_BREAKER, C_HAS_LATENCY_P95;
 /// #459, UD-07) are read for a hook that declared them, from the walk's breaker: the member's
 /// breaker state, its recent error rate, and its p95 time to an answer head. A hook that declared
 /// none is shown none of them, and a member with no sample shows none.

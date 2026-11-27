@@ -54,11 +54,7 @@ impl ConfigBinder for Binder {
 }
 
 fn registry(ids: Arc<crate::process::InstanceIds>, slots: Arc<SlotTable>) -> Registry {
-    let mut builder = ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
-        slots,
-        Ceilings::DEFAULT,
-    );
+    let mut builder = ImagesBuilder::new(&crate::host_fns::HOST, slots, Ceilings::DEFAULT);
     builder
         .admit_described(
             "test-secret",

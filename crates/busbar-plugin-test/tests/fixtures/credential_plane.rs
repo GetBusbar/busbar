@@ -7,15 +7,15 @@
 #![forbid(unsafe_code)]
 
 use busbar_contract::route::METHOD_POST;
-use busbar_plugin_abi::fail::{refused::R_INVALID, Fail};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::{need_status, ChainBytes};
-use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Out, Records, Reply, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::vocab::route1::{self, Has};
-use busbar_plugin_abi::Plane;
+use busbar_plugin_sdk::fail::{refused::R_INVALID, Fail};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::{need_status, ChainBytes};
+use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Out, Records, Reply, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::vocab::route1::{self, Has};
+use busbar_plugin_sdk::Plane;
 use busbar_ports::codec::plane::{
     credential_mint, credential_revoke, decode_credential_answer, CredentialResult,
 };
@@ -188,5 +188,5 @@ impl Plane for CredentialPlane {
     }
 }
 
-busbar_plugin_abi::plugin!(Plane, CredentialPlane, former_names: "credentialproof", name: "credential-proof-plane");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Plane, CredentialPlane, former_names: "credentialproof", name: "credential-proof-plane");
+busbar_plugin_sdk::export!(PLUGIN);

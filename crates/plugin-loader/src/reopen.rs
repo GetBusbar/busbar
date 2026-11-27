@@ -5,9 +5,9 @@
 //! be stored as a trait object. Retain its concrete Arc without boxing hot Need calls.
 use crate::chains::OwnedSpec;
 use crate::instance::{OpenError, OpenedPort, Registry, StoreSeal};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::types::KindCode;
 use std::sync::Arc;
 
 pub(crate) type Reopen = Arc<

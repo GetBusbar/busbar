@@ -6,7 +6,7 @@
 //!
 //! 1.6.0 is a breaking release and core names kinds, never a plugin, so some 1.5.5 names moved. This test
 //! replaces the old rule that a 1.5.5 name never moves with a rule that nothing is dropped: the committed
-//! data table `busbar-plugin-abi/tests/fixtures/abi-1.5.5-to-1.6.0.tsv` gives every row of
+//! data table `busbar-plugin-sdk/tests/fixtures/abi-1.5.5-to-1.6.0.tsv` gives every row of
 //! `abi-1.5.5.tsv` (signal, stream, field) exactly one 1.6.0 row, and every 1.6.0 name it states exists in
 //! the 1.6.0 ABI at the stated number. A name removed from core is a row that says so (`-` and a note),
 //! never an absent row. The table is data: keeping an old name would be a change to the table, and this test
@@ -20,8 +20,8 @@ use busbar_contract::export_stream::ExportStream;
 use busbar_contract::hooks::BudgetBucketState;
 use busbar_contract::signal::Signal;
 
-const WAS: &str = include_str!("../../busbar-plugin-abi/tests/fixtures/abi-1.5.5.tsv");
-const MAP: &str = include_str!("../../busbar-plugin-abi/tests/fixtures/abi-1.5.5-to-1.6.0.tsv");
+const WAS: &str = include_str!("../../busbar-plugin-sdk/tests/fixtures/abi-1.5.5.tsv");
+const MAP: &str = include_str!("../../busbar-plugin-sdk/tests/fixtures/abi-1.5.5-to-1.6.0.tsv");
 
 /// The 1.5.5 rewrite reply keys at their position in the reply (1.5.5 `hook_wire/reply.rs`). They are JSON
 /// keys, not rows of the binary ABI fixture, so the table that is the 1.5.5 record lives here.

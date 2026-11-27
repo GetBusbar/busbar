@@ -14,7 +14,7 @@ use busbar_kernel::plane_driver::usage::UsageInvalid;
 use busbar_kernel::plane_driver::usage::{
     bill, Bill, DeclaredClass, DeclaredClasses, Ending, SessionUsage,
 };
-use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED, UNIT_COUNT};
+use busbar_plugin_sdk::plane::{UsageRec, SRC_REPORTED, UNIT_COUNT};
 use busbar_ports::plane::UsageClass;
 
 const TOKENS: MeterClassId = MeterClassId::new("tokens");

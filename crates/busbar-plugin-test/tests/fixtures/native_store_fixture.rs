@@ -8,4 +8,4 @@
 
 mod native_store;
 
-busbar_plugin_abi::export!(native_store::PLUGIN);
+busbar_plugin_sdk::export!(native_store::PLUGIN);

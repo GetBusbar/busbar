@@ -12,7 +12,7 @@
 //!   data; any other named event is `event: <name>\ndata: <data>` so the plane can tell it apart (for example an
 //!   `endpoint` event). A write is `data:` lines and a blank line; a message holding a `\r` is refused.
 
-use busbar_plugin_abi::plane::{CH_FRAME_NDJSON, CH_FRAME_NONE, CH_FRAME_SSE};
+use busbar_plugin_sdk::plane::{CH_FRAME_NDJSON, CH_FRAME_NONE, CH_FRAME_SSE};
 
 /// The longest message core buffers before it gives the channel up: a stream that never ends a line or an event is
 /// not a protocol this driver can serve.

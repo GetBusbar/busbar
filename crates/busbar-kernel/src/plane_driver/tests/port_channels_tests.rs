@@ -7,12 +7,12 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{
     tag as t, ChanAttach, DemuxRec, EmitRec, PushRec, CARRIER_STDIO, DX_OUTSTANDING, FROM_CORE,
     P_CHANNEL, P_ERROR,
 };
-use busbar_plugin_abi::records::{tag as g, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer};
 use busbar_ports::plane::{
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
@@ -29,7 +29,7 @@ struct TickOut {
     emits: Vec<(u64, Vec<u8>)>,
 }
 
-fn decode_tick(answer: &[u8]) -> Result<TickOut, busbar_plugin_abi::records::RecErr> {
+fn decode_tick(answer: &[u8]) -> Result<TickOut, busbar_plugin_sdk::records::RecErr> {
     let tick = read_tick(answer)?;
     Ok(TickOut {
         pushes: tick
@@ -435,7 +435,7 @@ impl PlanePort for FakePort {
     fn admin_openapi(&self) -> Option<&str> {
         None
     }
-    fn charge(&self, _: busbar_plugin_abi::fail::FaultReason) {}
+    fn charge(&self, _: busbar_plugin_sdk::fail::FaultReason) {}
     fn request(
         &self,
         _: &PlaneIn<'_>,

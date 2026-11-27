@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host_vt probe of busbar#262: the real `HOST` (host_vt) of busbar-plugin-abi[host], built in a scratch
+//! The host_vt probe of busbar#262: the real `HOST` (host_vt) of busbar-plugin-sdk[host], built in a scratch
 //! workspace whose busbar-crypto links the CRYPTO-SEAM stub backend (`crates/busbar-crypto/fixtures/fips_gate/
 //! backend.rs`). Not a module of the `cases` binary: `c_unavailable::stub_host_vt` builds it as the `probe` bin
 //! and runs it once per arm, with the stub's switches (`BUSBAR_STUB_FILL`, `BUSBAR_STUB_PCT_AFTER`) in its
@@ -12,11 +12,12 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use busbar_plugin_abi::host::{CryptoReq, Digest, Hash, HostExt, Key, SignAlg, alg, key_form};
-use busbar_plugin_abi::host_side::entry;
-use busbar_plugin_abi::host_side::host_vt::{HOST, HOST_FAULTS};
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::types::Bytes;
+use busbar_plugin_sdk::host::{CryptoReq, Digest, Hash, HostExt, Key, SignAlg, alg, key_form};
+use busbar_plugin_sdk::host_side::entry;
+use busbar_plugin_loader::host_fns::HOST;
+use busbar_plugin_sdk::host_side::host_vt::HOST_FAULTS;
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::types::Bytes;
 
 /// The slot and entry code the probe's one entry is attributed to (no watch table is installed here).
 const SLOT: u32 = 7;

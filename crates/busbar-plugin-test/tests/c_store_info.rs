@@ -16,8 +16,8 @@
 use busbar_contract::persistence::{
     BackendInfo, DatasetId, Decision, Durability, Failure, PersistenceBackend, ReadResult,
 };
-use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_loader::instance::OpenError;
+use busbar_plugin_sdk::fail::refused::R_INVALID;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 
 use crate::min3_store::{
@@ -242,12 +242,12 @@ fn typed_store_check_keeps_endpoints_and_check_open_keep_refusals() {
 }
 
 mod observation_fixture {
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::{egress, need, need_flag, ChainBytes, TrustHandle};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{Out, Reply};
-    use busbar_plugin_abi::Store;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::{egress, need, need_flag, ChainBytes, TrustHandle};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Reply};
+    use busbar_plugin_sdk::Store;
 
     use crate::min3_store::Fixture;
 
@@ -284,7 +284,7 @@ mod observation_fixture {
         fn describe(d: &mut Describe<'_>) {
             Fixture::<0>::describe(d);
             // INTERFACE-MOVE row 17: the operator names the store's host at `/host`.
-            d.endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/host");
+            d.endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/host");
         }
     }
 
@@ -306,5 +306,5 @@ mod observation_fixture {
         }
     }
 
-    busbar_plugin_abi::plugin!(Store, ObservedStore, name: "fixture-observed-store");
+    busbar_plugin_sdk::plugin!(Store, ObservedStore, name: "fixture-observed-store");
 }

@@ -3,10 +3,10 @@
 
 //! The store-backed WORK custody (IF §12.24): rows over `host_work/`, the recovery binding governance captures.
 
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::refused::{
     R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
 };
-use busbar_plugin_abi::plane::{WORK_LIVE, WORK_SETTLED};
+use busbar_plugin_sdk::plane::{WORK_LIVE, WORK_SETTLED};
 
 use super::*;
 use std::sync::atomic::AtomicU64;
@@ -1090,7 +1090,7 @@ async fn find_as(
     work_as(
         decider,
         who,
-        busbar_plugin_abi::plane::WORK_FIND,
+        busbar_plugin_sdk::plane::WORK_FIND,
         identity,
         reference,
     )
@@ -1138,7 +1138,7 @@ async fn work_settle_answers_another_principals_reference_and_an_unknown_one_byt
     let decider =
         crate::plane_driver::port_intents::DurableDecider::new(work, Box::new(|_: &str| true));
     let bob = subject_identity("bob");
-    let settle = busbar_plugin_abi::plane::WORK_SETTLE;
+    let settle = busbar_plugin_sdk::plane::WORK_SETTLE;
     let unknown = crate::host_work::reference_text(&[0xA5; 16]);
     let foreign = work_as(&decider, &who, settle, &bob, &reference).await;
     let missing = work_as(&decider, &who, settle, &bob, &unknown).await;

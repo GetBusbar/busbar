@@ -78,8 +78,8 @@ pub(crate) fn claims_of(
         .iter()
         .filter(|(identity, _)| {
             images.described(identity).is_some_and(|described| {
-                described.kind == busbar_plugin_abi::types::KindCode::Auth
-                    && described.facts & busbar_plugin_abi::auth::FB_OPERATOR != 0
+                described.kind == busbar_plugin_sdk::types::KindCode::Auth
+                    && described.facts & busbar_plugin_sdk::auth::FB_OPERATOR != 0
             })
         })
         .map(|(identity, alias)| OperatorClaim {
@@ -105,7 +105,7 @@ pub(crate) fn auth_names_of(
     for (identity, alias) in aliases {
         if images
             .described(identity)
-            .is_some_and(|described| described.kind == busbar_plugin_abi::types::KindCode::Auth)
+            .is_some_and(|described| described.kind == busbar_plugin_sdk::types::KindCode::Auth)
         {
             names.extend(images.names(identity).into_iter().map(str::to_owned));
             if !alias.is_empty() {

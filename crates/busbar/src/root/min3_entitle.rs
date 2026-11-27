@@ -31,8 +31,8 @@ use busbar_contract::records::VirtualKey;
 use busbar_kernel::host_services::Standing;
 use busbar_kernel::plane_driver::port_services::Services;
 use busbar_kernel::plane_grants::Entitlements;
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::records::{tag, Records};
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::records::{tag, Records};
 
 /// `services` with ENTITLE answered by [`CoreGrants`] over `standing`. Without a standing re-check
 /// there is no grant source to ask, and ENTITLE keeps its fail-closed answer.

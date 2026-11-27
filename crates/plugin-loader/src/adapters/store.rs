@@ -20,17 +20,17 @@ use busbar_contract::persistence::{
     Failure, Page, PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
 use busbar_contract::plugin::KernelSeal;
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
-use busbar_plugin_abi::host_side::driver::{block_for, note_size, Driver, Instance};
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, HostOut};
-use busbar_plugin_abi::host_side::scrub::Scrub;
-use busbar_plugin_abi::kinds::store::store as wire;
-use busbar_plugin_abi::records::Full;
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID};
+use busbar_plugin_sdk::fail::{CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::caller::{CallStack, Caller};
+use busbar_plugin_sdk::host_side::driver::{block_for, note_size, Driver, Instance};
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::{sync_bufs, HostOut};
+use busbar_plugin_sdk::host_side::scrub::Scrub;
+use busbar_plugin_sdk::kinds::store::store as wire;
+use busbar_plugin_sdk::records::Full;
+use busbar_plugin_sdk::types::Status;
 
 use crate::instance::{ErrorBook, OpenError};
 use busbar_ports::codec::store::{self as codec, CommitVerdict, ScanOutcome};
@@ -582,8 +582,8 @@ mod tests;
 mod grow_tests {
     use super::*;
     use busbar_contract::persistence::Address;
-    use busbar_plugin_abi::host_side::caller::InstanceLimits;
-    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
+    use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+    use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 
     use crate::instance::{InstanceSpec, OpenPurpose, StoreSeal};
     use crate::test_host::{admit_linked, NativeStores, PlainBinder};
@@ -600,13 +600,13 @@ mod grow_tests {
     mod image {
         use super::{AUTHORITY, DATASET, DOMAIN, OBSERVED_AT, VALUE_LEN};
 
-        use busbar_plugin_abi::fail::Fail;
-        use busbar_plugin_abi::host::Host;
-        use busbar_plugin_abi::need::ChainBytes;
-        use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-        use busbar_plugin_abi::records::{Out, Records, Reply, Writer};
-        use busbar_plugin_abi::store as wire;
-        use busbar_plugin_abi::Store;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{Out, Records, Reply, Writer};
+        use busbar_plugin_sdk::store as wire;
+        use busbar_plugin_sdk::Store;
 
         pub struct LargeStore;
 
@@ -693,7 +693,7 @@ mod grow_tests {
             }
         }
 
-        busbar_plugin_abi::plugin!(Store, LargeStore, name: "grow-large-store");
+        busbar_plugin_sdk::plugin!(Store, LargeStore, name: "grow-large-store");
     }
 
     /// Names the one test a child process of this binary runs (the child runs the case itself).
@@ -792,12 +792,12 @@ mod grow_tests {
                     );
                 };
                 one();
-                let grows = busbar_ffi::host::grows_on_this_thread();
+                let grows = busbar_plugin_sdk::ffi::host::grows_on_this_thread();
                 let misses = BufQueues::global().misses();
                 for _ in 0..ROUNDS {
                     one();
                 }
-                let grows = busbar_ffi::host::grows_on_this_thread() - grows;
+                let grows = busbar_plugin_sdk::ffi::host::grows_on_this_thread() - grows;
                 let misses = BufQueues::global().misses() - misses;
                 println!("BUF-GROW store_large_answer grows={grows} pool_allocations={misses} rounds={ROUNDS}");
                 assert_eq!(grows, 0, "{ROUNDS} steady 60 KiB answers grew their block");

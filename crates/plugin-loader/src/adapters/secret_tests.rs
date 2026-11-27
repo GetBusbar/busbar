@@ -5,10 +5,10 @@
 //! needs a plugin image (the conformance suites, which wait on `Registry::new`); what the adapter adds on top of
 //! it is these two pure steps.
 
-use busbar_plugin_abi::fail::{fact, refused, FAIL_TEXT_WIRE_MAX};
-use busbar_plugin_abi::host_side::scrub::{Scrub, FAIL_TEXT_SHOWN};
-use busbar_plugin_abi::kinds::secret::secret::{tag, F_LEASE_S};
-use busbar_plugin_abi::records::{RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::fail::{fact, refused, FAIL_TEXT_WIRE_MAX};
+use busbar_plugin_sdk::host_side::scrub::{Scrub, FAIL_TEXT_SHOWN};
+use busbar_plugin_sdk::kinds::secret::secret::{tag, F_LEASE_S};
+use busbar_plugin_sdk::records::{RecErr, Records, Reply, Writer};
 
 use super::*;
 
@@ -136,8 +136,8 @@ fn the_failure_text_is_scrubbed_whole_and_then_cut() {
 
 #[test]
 fn resolve_records_generic_metrics_only_for_accepted_completions() {
-    use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER};
+    use busbar_plugin_sdk::types::KindCode;
     use busbar_ports::metric::{MetricDecl, Recorder, Scope, Value};
 
     let recorder = Recorder::new(|_, _, _| panic!("unexpected refused metric"));

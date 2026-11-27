@@ -26,13 +26,13 @@ use std::hint::black_box;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::entry::guard;
-use busbar_plugin_abi::host_side::out_bufs::sync_out;
-use busbar_plugin_abi::slots::{OwnedSlot, Slots};
-use busbar_plugin_abi::transport::slot;
-use busbar_plugin_abi::types::Status;
 use busbar_plugin_bench::workers::{PhaseBarrier, run_workers};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::entry::guard;
+use busbar_plugin_sdk::host_side::out_bufs::sync_out;
+use busbar_plugin_sdk::slots::{OwnedSlot, Slots};
+use busbar_plugin_sdk::transport::slot;
+use busbar_plugin_sdk::types::Status;
 
 mod ok_arm;
 

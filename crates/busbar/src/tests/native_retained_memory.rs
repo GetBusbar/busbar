@@ -206,7 +206,7 @@ async fn settled_heap(fixture: &NativeFixture) -> (i128, String) {
     })
     .await
     .is_ok();
-    let pool = busbar_plugin_abi::host_side::BufQueues::global();
+    let pool = busbar_plugin_sdk::host_side::BufQueues::global();
     let held = format!(
         "settled: {settled} in {:?}, installed {}, terminal {}, open {}, journal {}, \
          unsettled {}, live tasks {}, upstream {} accepted {} open\n    heap left by the \

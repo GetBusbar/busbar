@@ -8,7 +8,7 @@
 pub use crate::network::{NetworkEndpoint, NetworkLease, NetworkPermit};
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 /// Round 7. A file-sink destination bound at a D_DEST_PATH node (operator grammar, unchanged from 1.5.x
 /// export-file: `{path: string, rotate_mb?: u64 (default 64), keep?: u32 (default 9; 0 = truncate in place)}`).

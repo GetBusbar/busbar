@@ -8,13 +8,13 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::{self as abi, tag as t};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::records::{
+use busbar_plugin_sdk::auth::{self as abi, tag as t};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::records::{
     record_size, tag, FactRec, FactTextRec, Fixed, Full, PairRec, Rec, RecErr, Records, U64Rec,
     Writer,
 };
-use busbar_plugin_abi::types::Pair;
+use busbar_plugin_sdk::types::Pair;
 
 use crate::{CallCx, PortError};
 
@@ -53,7 +53,7 @@ pub struct Identity {
     live_until_s: Option<u64>,
 }
 
-/// The longest VF_AUDIENCE text a verify answer may state (busbar-plugin-abi auth `VF_AUDIENCE`: ≤ 512 bytes).
+/// The longest VF_AUDIENCE text a verify answer may state (busbar-plugin-sdk auth `VF_AUDIENCE`: ≤ 512 bytes).
 const VF_AUDIENCE_MAX: usize = 512;
 
 impl core::fmt::Debug for Identity {
@@ -453,7 +453,7 @@ pub fn decode_respond_ok(
                 frames.extend_from_slice(frame);
             }
             t::RSP_STATUS if status_allowed && status.is_none() => {
-                let s = rec.pod::<busbar_plugin_abi::records::U32Rec>()?;
+                let s = rec.pod::<busbar_plugin_sdk::records::U32Rec>()?;
                 if s._r != 0 {
                     return Err(RecErr::Reserved);
                 }
@@ -693,7 +693,7 @@ pub trait AuthPort: Send + Sync + 'static {
     ) -> BoxFut<'a, Result<FrameOut, PortError>> {
         let _ = (cx, req);
         Box::pin(core::future::ready(Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))))
     }
 }
@@ -729,7 +729,7 @@ pub struct IssuedShape {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::records::Reply;
+    use busbar_plugin_sdk::records::Reply;
 
     fn replay_identity() -> Identity {
         let mut reply = Reply::new();
@@ -1144,7 +1144,7 @@ mod tests {
 #[cfg(test)]
 mod respond_tests {
     use super::*;
-    use busbar_plugin_abi::records::{Reply, U32Rec};
+    use busbar_plugin_sdk::records::{Reply, U32Rec};
 
     fn status(w: &mut Reply, value: u32) {
         w.put_pod(t::RSP_STATUS, &U32Rec { value, _r: 0 }).unwrap();

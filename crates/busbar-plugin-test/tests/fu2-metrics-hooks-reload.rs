@@ -5,8 +5,8 @@
 //! still names the instance; a removed instance's series are dropped at that reload.
 
 use busbar_kernel::recorder::{audit_refusal, MetricDecl, Recorder, Scope, Value};
-use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER};
+use busbar_plugin_sdk::types::KindCode;
 
 const CALLS: MetricDecl<'static> = MetricDecl {
     id: 1,

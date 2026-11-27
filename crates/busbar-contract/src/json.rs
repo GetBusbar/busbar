@@ -3,7 +3,7 @@
 
 //! The shared JSON facade and the contract-owned YAML conversion.
 
-pub use busbar_json::*;
+pub use busbar_plugin_sdk::json::*;
 
 /// Convert plugin JSON into real YAML scalars. A tree that keeps number lexemes hands a generic
 /// serializer a token struct in place of a number, which would corrupt numeric settings; this

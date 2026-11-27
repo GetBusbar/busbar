@@ -10,7 +10,7 @@ use busbar_ports::PortError;
 pub(crate) struct Transport;
 fn unsupported<T>() -> Result<T, PortError> {
     Err(PortError::Refused {
-        code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+        code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
         text: "physical admission fixture has no framing calls".into(),
         error: None,
     })
@@ -30,7 +30,7 @@ impl TransportPort for Transport {
         &[]
     }
     fn facts(&self) -> u64 {
-        busbar_plugin_abi::transport::FB_SERVER
+        busbar_plugin_sdk::transport::FB_SERVER
     }
     fn begin(
         &self,

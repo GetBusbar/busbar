@@ -12,17 +12,17 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::fail::{failed, Fail};
-use busbar_plugin_abi::host::{
+use busbar_plugin_sdk::fail::{failed, Fail};
+use busbar_plugin_sdk::host::{
     alg, crypto_status, CryptoErr, CryptoReq, CryptoRet, Ctx, Digest, Hash, Host, HostExt, HostFns,
     SignAlg,
 };
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::types::Status;
 
 fn host_vt() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../busbar-plugin-abi/src/host_side/host_vt.rs"
+        "/../busbar-plugin-sdk/src/host_side/host_vt.rs"
     );
     let source = std::fs::read_to_string(path).expect("host_vt.rs");
     // The production half: the file's own test module names the banned words it checks for.
@@ -177,10 +177,10 @@ fn unsupported_is_refused_unsupported_and_moves_no_counter() {
         || {
             use std::sync::atomic::Ordering;
 
-            use busbar_plugin_abi::fail::refused;
-            use busbar_plugin_abi::host_side::host_vt::HOST_FAULTS;
-            use busbar_plugin_abi::host_side::scrub::Scrub;
             use busbar_plugin_loader::adapters::auth::verify_refusal;
+            use busbar_plugin_sdk::fail::refused;
+            use busbar_plugin_sdk::host_side::host_vt::HOST_FAULTS;
+            use busbar_plugin_sdk::host_side::scrub::Scrub;
             use busbar_ports::PortError;
 
             let before: Vec<u64> = HOST_FAULTS

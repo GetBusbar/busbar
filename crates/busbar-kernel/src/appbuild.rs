@@ -1305,7 +1305,7 @@ pub type CandidateFinish = Box<
     dyn for<'a> FnOnce(
             &'a mut App,
         )
-            -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<(), String>>
+            -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, Result<(), String>>
         + Send,
 >;
 
@@ -1324,8 +1324,8 @@ pub enum BootLine {
 pub trait BootNarrator: Send + Sync {
     fn narrate<'a>(
         &'a self,
-        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<Vec<BootLine>, String>>;
+        lanes: &'a [busbar_plugin_sdk::plugin::Lane<'a>],
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, Result<Vec<BootLine>, String>>;
 }
 
 /// Root-owned early resolver and late completion of one unpublished candidate.
@@ -1366,7 +1366,7 @@ impl CandidatePreparation {
     pub fn finish<'a>(
         self,
         app: &'a mut App,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<(), String>> {
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, Result<(), String>> {
         (self.finish)(app)
     }
 }
@@ -1393,7 +1393,7 @@ pub trait RootRules: Send + Sync {
         &'a self,
         cfg: &'a config::RootCfg,
         _plugins: &'a config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<CandidatePreparation>, String>,
     > {
@@ -1428,7 +1428,7 @@ pub trait RootRules: Send + Sync {
         &'a self,
         cfg: &'a config::RootCfg,
         _plugins: &'a config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Arc<config::secret::SecretResolver>, String>,
     > {
@@ -1808,7 +1808,7 @@ pub fn instance_limits(
     cfg: &config::RootCfg,
     section: &str,
     name: &str,
-) -> busbar_plugin_abi::host_side::caller::InstanceLimits {
+) -> busbar_plugin_sdk::host_side::caller::InstanceLimits {
     limits_of(&cfg.min3.insecure_transport, section, name)
 }
 
@@ -1818,9 +1818,9 @@ pub fn limits_of(
     accepted: &config::min3::InsecureTransportMap,
     section: &str,
     name: &str,
-) -> busbar_plugin_abi::host_side::caller::InstanceLimits {
+) -> busbar_plugin_sdk::host_side::caller::InstanceLimits {
     let key: (Box<str>, Box<str>) = (Box::from(section), Box::from(name));
-    let mut limits = busbar_plugin_abi::host_side::caller::InstanceLimits::default();
+    let mut limits = busbar_plugin_sdk::host_side::caller::InstanceLimits::default();
     // TRANSPORT-SECURITY-POLICY §4: the instance's `insecure_transport`, absent = verified TLS only.
     if let Some(accepted) = accepted.get(&key) {
         limits.accept = accepted.accept;
@@ -2448,9 +2448,9 @@ async fn build_app_native(
         .and_then(CandidatePreparation::narrator)
         .or(boot_narrator);
     if let Some(narrator) = narrator {
-        let held: Vec<busbar_plugin_abi::plugin::Lane<'_>> = lane_inputs
+        let held: Vec<busbar_plugin_sdk::plugin::Lane<'_>> = lane_inputs
             .iter()
-            .map(|lane| busbar_plugin_abi::plugin::Lane {
+            .map(|lane| busbar_plugin_sdk::plugin::Lane {
                 name: &lane.member,
                 base_url: &lane.base_url,
             })

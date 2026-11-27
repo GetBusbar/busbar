@@ -16,14 +16,14 @@
 
 use std::collections::HashMap;
 
-use busbar_plugin_abi::auth::{self, IssuedShapeRec};
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{ct_eq, Host};
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as record, FactRec, Full, Nested, Records, Reply, Writer};
-use busbar_plugin_abi::Auth;
+use busbar_plugin_sdk::auth::{self, IssuedShapeRec};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::{ct_eq, Host};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as record, FactRec, Full, Nested, Records, Reply, Writer};
+use busbar_plugin_sdk::Auth;
 
 /// The issued-credential kind this image may look up.
 pub const KIND: &str = "ref-io-key";
@@ -228,4 +228,4 @@ impl Auth for RefAuthIo {
     }
 }
 
-busbar_plugin_abi::plugin!(Auth, RefAuthIo, former_names: "ref-auth-io", name: "reference-auth-io");
+busbar_plugin_sdk::plugin!(Auth, RefAuthIo, former_names: "ref-auth-io", name: "reference-auth-io");

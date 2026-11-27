@@ -10,14 +10,14 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::records::Records;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::error::TrySendError;
 
 use super::*;
 use crate::framed_stream::STREAM_STALL_DEFAULT_MS;
 use crate::outbound::records::{END_FAILED, END_FLUSH, WIRE_CONTROL};
-use busbar_plugin_abi::transport::{
+use busbar_plugin_sdk::transport::{
     CR_DRAIN, CR_NORMAL, E_BODY, E_CLOSE, E_END, E_HEAD, E_REFUSE, E_REFUSE_HEAD_SENT, E_RESET,
     RESET_STALLED,
 };
@@ -129,7 +129,7 @@ impl Script {
         }
         if let Call::Emit {
             stream,
-            piece: busbar_plugin_abi::transport::E_CONSUMED,
+            piece: busbar_plugin_sdk::transport::E_CONSUMED,
             credit,
             ..
         } = call
@@ -197,7 +197,7 @@ impl Script {
                     bytes: b"dg",
                 }),
                 Out::WakeIn(after) => sink(TransportOut::WakeAt(
-                    busbar_plugin_abi::host_side::host_vt::vt::mono()
+                    busbar_plugin_sdk::host_side::host_vt::vt::mono()
                         .saturating_add(u64::try_from(after.as_nanos()).unwrap_or(u64::MAX)),
                 )),
                 Out::Fails(_) => {}
@@ -228,7 +228,7 @@ impl Script {
             _ => None,
         }) {
             return Err(PortError::Failed {
-                code: busbar_plugin_abi::fail::failed::F_INTERNAL,
+                code: busbar_plugin_sdk::fail::failed::F_INTERNAL,
                 text: text.into(),
                 retry_after_s: None,
                 backend_status: None,
@@ -263,7 +263,7 @@ fn take_all(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
 /// in the contract's order, each with its own entry and the argument that is its own (the set's
 /// `arg` is E_BODY's when a body is in it, else E_HEAD's).
 fn seen_of(call: Call<'_>) -> Vec<Seen> {
-    use busbar_plugin_abi::transport::E_TRAILERS;
+    use busbar_plugin_sdk::transport::E_TRAILERS;
     match call {
         Call::Ingest(bytes) => vec![Seen::Ingest(Vec::from(bytes))],
         Call::Timer => vec![Seen::Timer],
@@ -1594,7 +1594,7 @@ fn stream_busy_answers_a_head_on_stream_zero_and_nothing_else() {
 
 #[test]
 fn one_piece_is_the_ports_set_of_one_with_its_bytes_in_its_own_entry() {
-    use busbar_plugin_abi::transport::{E_CONSUMED, E_TRAILERS};
+    use busbar_plugin_sdk::transport::{E_CONSUMED, E_TRAILERS};
     let head = parts_of(E_HEAD, b"h");
     assert!(head.head == Some(&b"h"[..]) && head.body.is_none() && head.end.is_none());
     let body = parts_of(E_BODY, b"b");
@@ -1627,7 +1627,7 @@ fn one_piece_is_the_ports_set_of_one_with_its_bytes_in_its_own_entry() {
 
 #[test]
 fn credit_is_its_own_call_and_an_emit_is_exactly_one_piece() {
-    use busbar_plugin_abi::transport::E_CONSUMED;
+    use busbar_plugin_sdk::transport::E_CONSUMED;
     let mut s = scripted(Box::new(|_: &Seen| Vec::new()), None, false);
     let now = Instant::now();
     assert!(matches!(
@@ -2207,7 +2207,7 @@ async fn a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit() {
 /// piece taken to see whether it joined is the stream's next piece, nothing is lost or reordered.
 #[test]
 fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
-    use busbar_plugin_abi::records::{Fixed, Writer as _};
+    use busbar_plugin_sdk::records::{Fixed, Writer as _};
     fn status(code: u32) -> Vec<u8> {
         let mut head = [0_u8; 64];
         let len = {
@@ -4141,12 +4141,12 @@ fn walk_cost(count: usize) -> (u64, u64) {
     (keep_ns, release_ns)
 }
 
-/// The frozen interface's per-crossing buffers (`busbar-plugin-abi` `host_side::out_bufs::sync_bufs`, what
+/// The frozen interface's per-crossing buffers (`busbar-plugin-sdk` `host_side::out_bufs::sync_bufs`, what
 /// every transport `begin`, `ingest`, `emit` and `close` goes through), on a fresh thread: its first
 /// crossing's heap, then per crossing writing a response-sized answer; and the 4 KiB `fill(0)` the
 /// lease does on every call (`busbar-ffi` `OutLease::new`), timed alone.
 fn pool_cost(rounds: usize) -> ((u64, u64), u64, u64, u64) {
-    use busbar_plugin_abi::host_side::out_bufs::sync_bufs;
+    use busbar_plugin_sdk::host_side::out_bufs::sync_bufs;
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -4516,7 +4516,7 @@ fn a_kept_alive_connection_gone_idle_lets_its_answer_storage_go() {
 #[tokio::test]
 async fn the_lanes_are_made_at_first_use_and_let_go_at_the_idle_point_with_one_idle_notice() {
     use busbar_contract::response_delivery::DeliveryTerminal;
-    use busbar_plugin_abi::transport::E_IDLE;
+    use busbar_plugin_sdk::transport::E_IDLE;
     let mut s = scripted(Box::new(serving), None, false);
     if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
         script.idle_notice = true;
@@ -4625,7 +4625,7 @@ async fn the_lanes_are_made_at_first_use_and_let_go_at_the_idle_point_with_one_i
 /// that writes is FAULT BadRecords (the instance charged, the session ended).
 #[tokio::test]
 async fn the_idle_notice_goes_only_to_an_image_that_stated_d_idle_and_takes_no_record() {
-    use busbar_plugin_abi::transport::E_IDLE;
+    use busbar_plugin_sdk::transport::E_IDLE;
     for takes in [false, true] {
         let mut s = scripted(
             Box::new(|call: &Seen| match call {
@@ -4691,7 +4691,7 @@ async fn the_idle_notice_goes_only_to_an_image_that_stated_d_idle_and_takes_no_r
 /// read buffer) for its whole life. Its first request is served as on any connection.
 #[tokio::test]
 async fn an_accepted_connection_that_sends_nothing_is_released_at_the_idle_point() {
-    use busbar_plugin_abi::transport::E_IDLE;
+    use busbar_plugin_sdk::transport::E_IDLE;
     let mut s = scripted(Box::new(serving), None, false);
     if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
         script.idle_notice = true;

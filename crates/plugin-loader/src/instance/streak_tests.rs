@@ -7,7 +7,7 @@
 //! again), so faults spread out between good calls never open the instance. A clean instance records nothing:
 //! its healthy call is the one load.
 
-use busbar_plugin_abi::fail::FaultReason;
+use busbar_plugin_sdk::fail::FaultReason;
 
 use super::breaker_tests::record;
 use super::*;

@@ -21,10 +21,10 @@ use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::route::{METHOD_POST, PATH_EXACT};
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::Caller;
-use busbar_plugin_abi::auth::{FB_NEEDS_BODY, FB_NEEDS_BODY_HASH};
-use busbar_plugin_abi::host_side::caller::Caller as AbiCaller;
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
+use busbar_plugin_sdk::auth::{FB_NEEDS_BODY, FB_NEEDS_BODY_HASH};
+use busbar_plugin_sdk::host_side::caller::Caller as AbiCaller;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::records::{tag, Records, Reply, U64Rec, Writer};
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
     UpstreamIn, Verify, VerifyAnswer, VerifyOk,
@@ -136,7 +136,7 @@ struct Hook {
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }
@@ -159,7 +159,7 @@ impl AuthPort for Hook {
         self.bodies.lock().unwrap().push(req.body.to_vec());
         if self.down.load(Ordering::SeqCst) {
             return Verify::Done(Err(PortError::Call(
-                busbar_plugin_abi::fail::CallError::NotDeclared,
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
             )));
         }
         if !req
@@ -171,7 +171,7 @@ impl AuthPort for Hook {
         }
         let Some(verified) = check(SECRET, req.headers, req.body, req.now_s) else {
             return Verify::Done(Ok(VerifyAnswer::Refused {
-                code: busbar_plugin_abi::auth::BAD_CREDENTIAL,
+                code: busbar_plugin_sdk::auth::BAD_CREDENTIAL,
                 text: "signature".into(),
             }));
         };
@@ -181,7 +181,7 @@ impl AuthPort for Hook {
             let key = format!("standard-webhooks/{}/{}", verified.timestamp, verified.id);
             records
                 .put_pod_tail(
-                    busbar_plugin_abi::auth::tag::REPLAY,
+                    busbar_plugin_sdk::auth::tag::REPLAY,
                     &U64Rec {
                         value: TOLERANCE_S + 1,
                     },
@@ -232,7 +232,7 @@ fn instance(port: Arc<Hook>) -> Arc<AuthInstance> {
                 slot: 4,
             },
             port,
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
             limits: InstanceLimits::default(),
         },

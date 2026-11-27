@@ -7,7 +7,7 @@ use crate::auth_bindings::native::{
 };
 use crate::custody::{CredCache, CredPolicy};
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::{
+use busbar_plugin_sdk::{
     auth::{STYLE_FRAME, STYLE_PER_REQUEST},
     host_side::caller::BoxFut,
 };
@@ -38,14 +38,14 @@ struct FramePort {
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }
 
 impl AuthPort for FramePort {
     fn facts(&self) -> u64 {
-        busbar_plugin_abi::auth::FB_NEEDS_BODY_HASH
+        busbar_plugin_sdk::auth::FB_NEEDS_BODY_HASH
     }
     fn cred_headers(&self) -> &[Box<str>] {
         &[]
@@ -55,7 +55,7 @@ impl AuthPort for FramePort {
     }
     fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
         Verify::Done(Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         )))
     }
     fn login<'a>(
@@ -109,7 +109,7 @@ impl AuthPort for FramePort {
             }
             if self.refuse.load(Ordering::SeqCst) {
                 return Err(PortError::Refused {
-                    code: busbar_plugin_abi::fail::refused::R_POLICY,
+                    code: busbar_plugin_sdk::fail::refused::R_POLICY,
                     text: "frame refused".into(),
                     error: None,
                 });
@@ -458,7 +458,7 @@ async fn frame_auth_queued_opening_messages_are_sent_before_the_head() {
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
     use crate::plane_driver::port_session::UpExchange;
     use crate::plane_driver::port_upstream::{Members, UpSend, Wants};
-    use busbar_plugin_abi::plane::{MSG_FIN, MSG_TEXT};
+    use busbar_plugin_sdk::plane::{MSG_FIN, MSG_TEXT};
     let mut r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"reply"]))],
         OnExhausted::Status503,

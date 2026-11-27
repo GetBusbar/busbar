@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwapOption;
 use busbar_kernel::preflight::DeclaredSlots;
-use busbar_plugin_abi::records::tag;
+use busbar_plugin_sdk::records::tag;
 
 /// One admitted image: every name configuration may use for it (identity, alias, former names) and its paths.
 struct Declared {

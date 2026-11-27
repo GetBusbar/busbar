@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::proxy::{ProxyChoice, ProxyHop};
 use busbar_kernel::config::tls::ProxyResolution;
 
-use busbar_plugin_abi::host_side::needs::NeedErr;
+use busbar_plugin_sdk::host_side::needs::NeedErr;
 use futures::channel::oneshot;
 
 use crate::guard::{FrozenGuard, Guard, Resolve};
@@ -247,7 +247,7 @@ impl<R: Resolve> Judge<R> {
             .addresses(
                 hop.host(),
                 hop.port(),
-                busbar_plugin_abi::need::egress::OPERATOR_INFRASTRUCTURE,
+                busbar_plugin_sdk::need::egress::OPERATOR_INFRASTRUCTURE,
                 false,
                 owner,
                 false,

@@ -17,7 +17,7 @@ use crate::response_delivery::{DeliveryRecord, ResponseHandles};
 use busbar_contract::response_delivery::{DeliveryTerminal, ResponseKey};
 use busbar_contract::storage::StorageSource;
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
-use busbar_plugin_abi::transport::{E_BODY, E_END, E_REFUSE};
+use busbar_plugin_sdk::transport::{E_BODY, E_END, E_REFUSE};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, DuplexStream};
 

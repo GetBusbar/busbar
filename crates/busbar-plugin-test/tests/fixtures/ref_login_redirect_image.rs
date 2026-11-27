@@ -10,5 +10,5 @@
 
 pub mod ref_login;
 
-busbar_plugin_abi::plugin!(Auth, ref_login::RefLoginRedirect, former_names: "ref-login-redirect", name: "reference-login-redirect");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Auth, ref_login::RefLoginRedirect, former_names: "ref-login-redirect", name: "reference-login-redirect");
+busbar_plugin_sdk::export!(PLUGIN);

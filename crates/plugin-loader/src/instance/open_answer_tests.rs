@@ -5,7 +5,7 @@
 //! open instance `CallError::Quarantined` before any plugin entry (each kind's own answer is built on that), and
 //! the auth door states the open provider's remaining cooldown as its 503's `Retry-After`, read here.
 
-use busbar_plugin_abi::fail::FaultReason;
+use busbar_plugin_sdk::fail::FaultReason;
 
 use super::breaker_tests::record;
 use super::*;

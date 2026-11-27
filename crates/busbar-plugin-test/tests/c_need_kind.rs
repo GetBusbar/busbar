@@ -11,12 +11,12 @@ use core::pin::{pin, Pin};
 use core::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host::{
+use busbar_plugin_sdk::fail::{CallError, FaultReason};
+use busbar_plugin_sdk::host::{
     BufQueues, CallStack, Caller, Driver, First, InstanceLimits, NeedRow,
 };
-use busbar_plugin_abi::need::op;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::need::op;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_test::FakeNeeds;
 
 use crate::bridge_fixture as fx;

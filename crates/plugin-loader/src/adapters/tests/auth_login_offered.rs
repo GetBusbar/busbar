@@ -9,19 +9,19 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use busbar_ffi::host::{OpenAnswer, OutLease};
-use busbar_ffi::image::Admitted;
-use busbar_plugin_abi::auth::{self as abi, Marker};
-use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::host_side::caller::{CallStack, InstanceLimits};
-use busbar_plugin_abi::host_side::driver::{Image, Instance, InstanceParts};
-use busbar_plugin_abi::host_side::scrub::Scrub;
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::records::{Records, Reply};
-use busbar_plugin_abi::types::{KindCode, Status};
+use crate::host_fns::HOST;
+use busbar_plugin_sdk::auth::{self as abi, Marker};
+use busbar_plugin_sdk::fail::{refused, Fail};
+use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+use busbar_plugin_sdk::ffi::image::Admitted;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::host_side::caller::{CallStack, InstanceLimits};
+use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts};
+use busbar_plugin_sdk::host_side::scrub::Scrub;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::records::{Records, Reply};
+use busbar_plugin_sdk::types::{KindCode, Status};
 use busbar_ports::auth::{AuthPort, LoginIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -40,7 +40,7 @@ mod counting {
 
     pub struct Counting;
 
-    impl busbar_plugin_abi::Auth for Counting {
+    impl busbar_plugin_sdk::Auth for Counting {
         async fn login(
             &self,
             _h: &'static Host,
@@ -61,7 +61,7 @@ mod counting {
         }
     }
 
-    busbar_plugin_abi::plugin!(Auth, Counting);
+    busbar_plugin_sdk::plugin!(Auth, Counting);
 }
 
 /// The counting image as an auth adapter whose instance declares `M_LOGIN` and the one login `facts` bit.

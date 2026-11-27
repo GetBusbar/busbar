@@ -18,24 +18,24 @@ pub mod protected_reply;
 use crate::call::kinds::plane::{self as session_calls, Proxy};
 use crate::call::{Envelope, Mono};
 use busbar_contract::plane::metric_labels;
-use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
-use busbar_plugin_abi::fail::refused::R_INVALID;
-use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::{
+use busbar_plugin_sdk::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
+use busbar_plugin_sdk::fail::refused::R_INVALID;
+use busbar_plugin_sdk::fail::{failed, CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::{
     top_level, Answer, DeferredAnswer, MetricObsIn, Refusal, Unwalked,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::host_side::driver::Driver;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::{sync_out, BufQueues};
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
-use busbar_plugin_abi::records::{
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::driver::Driver;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::{sync_out, BufQueues};
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
+use busbar_plugin_sdk::records::{
     commit, tag as g, FactRec, FactTextRec, Rec, RecDelRec, RecErr, RecPredRec, RecPutRec, Records,
     Reply, U32Rec, U64Rec, Writer,
 };
-use busbar_plugin_abi::types::{Bytes, Slice, Status, Str};
-use busbar_plugin_abi::vocab::route1;
+use busbar_plugin_sdk::types::{Bytes, Slice, Status, Str};
+use busbar_plugin_sdk::vocab::route1;
 use busbar_ports::codec::fallback_wire::words::{
     tag as rt, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES,
 };
@@ -392,7 +392,7 @@ pub fn decode_describe(
                         return Err(bad);
                     }
                     let k = kind.text().map_err(|_| bad)?;
-                    if !busbar_plugin_abi::resource_admission::valid_kind(k)
+                    if !busbar_plugin_sdk::resource_admission::valid_kind(k)
                         || kinds.iter().any(|s| s.as_ref() == k)
                     {
                         return Err(bad);
@@ -507,7 +507,7 @@ pub fn decode_describe(
             t::D_CHECKED_KIND => {
                 let bad = DescribeInvalid("describe.checked_kind");
                 let kind = rec.text().map_err(|_| bad)?;
-                if !busbar_plugin_abi::resource_admission::valid_kind(kind)
+                if !busbar_plugin_sdk::resource_admission::valid_kind(kind)
                     || d.checked_kinds.iter().any(|k| k.as_ref() == kind)
                 {
                     return Err(bad);
@@ -990,7 +990,7 @@ fn route_media_policy(accepts: u32, flags: u32) -> Option<RouteMedia> {
 /// (the contract's one function, `unit_sum::read`). Judged after the walk, so the items may stand in any
 /// order.
 fn unit_sums(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), DescribeInvalid> {
-    use busbar_plugin_abi::unit_sum;
+    use busbar_plugin_sdk::unit_sum;
     let bad = DescribeInvalid("describe.unit_sum");
     if bodies.len() > unit_sum::MAX_SUMS {
         return Err(bad);
@@ -1194,7 +1194,7 @@ fn caller_carrier(
 ) -> Result<busbar_ports::plane::ProtocolCallerCarrier, DescribeInvalid> {
     let bad = DescribeInvalid("describe.protocol_caller_carrier");
     let (head, tail) = rec
-        .pod_tail::<busbar_plugin_abi::auth::CarrierRec>()
+        .pod_tail::<busbar_plugin_sdk::auth::CarrierRec>()
         .map_err(|_| bad)?;
     let mut parts = Records::new(tail);
     let word = match parts.next() {
@@ -1308,9 +1308,9 @@ const _: () = assert!(MAX_PROJECT_KEYS <= u64::BITS as usize);
 
 /// The projection fact ids a `request` answer states at most once each.
 const PROJECTION_FACTS: core::ops::RangeInclusive<u32> =
-    busbar_plugin_abi::fail::fact::PJ_MEMBER..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE;
+    busbar_plugin_sdk::fail::fact::PJ_MEMBER..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE;
 const _: () = assert!(
-    busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE - busbar_plugin_abi::fail::fact::PJ_MEMBER < 32
+    busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE - busbar_plugin_sdk::fail::fact::PJ_MEMBER < 32
 );
 
 /// The host's caps on what one answer projects: ONE document in total (a CONVERSATION or a CONTENT, never
@@ -1763,7 +1763,7 @@ fn walk<'o>(
             return Err(FaultReason::UnknownTag(rec.tag));
         }
         if rec.tag == g::METRIC && call != Call::Channel {
-            let observation = busbar_plugin_abi::host_side::answer::decode_metric(rec.body)
+            let observation = busbar_plugin_sdk::host_side::answer::decode_metric(rec.body)
                 .map_err(FaultReason::BadRecords)?;
             sink(Held::Metric(observation));
             continue;
@@ -2095,7 +2095,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     };
     Ok(match rec.tag {
         t::RESOURCE_ECHO => PlaneOut::ResourceEcho(
-            busbar_plugin_abi::resource_admission::echo_record(*rec).map_err(|_| RecErr::Size)?,
+            busbar_plugin_sdk::resource_admission::echo_record(*rec).map_err(|_| RecErr::Size)?,
         ),
         t::RESPOND => {
             let r: p::Respond = rec.pod()?;
@@ -2432,7 +2432,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::CREDENTIAL => {
-            use busbar_plugin_abi::need::credential::{MINT, REVOKE};
+            use busbar_plugin_sdk::need::credential::{MINT, REVOKE};
             let (head, argument) = rec.pod_tail::<p::CredentialRec>()?;
             check(matches!(head.flags, MINT | REVOKE) && !argument.is_empty())?;
             PlaneOut::Credential {
@@ -2513,10 +2513,10 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     })
 }
 
-/// The most bytes one PROJECT_FIELD value holds (busbar-plugin-abi plane `PROJECT_FIELD`: ≤ 1,024).
+/// The most bytes one PROJECT_FIELD value holds (busbar-plugin-sdk plane `PROJECT_FIELD`: ≤ 1,024).
 const MAX_PROJECT_VALUE: usize = 1024;
 
-/// The most bytes one CONTENT document holds (busbar-plugin-abi plane `CONTENT`: ≤ 4 MiB).
+/// The most bytes one CONTENT document holds (busbar-plugin-sdk plane `CONTENT`: ≤ 4 MiB).
 const MAX_CONTENT: usize = 4 * 1024 * 1024;
 
 /// Whether a hook's REWRITE of `len` bytes fits the request document it replaces (MET-05): a CONTENT holds at
@@ -2973,7 +2973,7 @@ pub struct PlaneAdapter<N: Needs> {
     retired_refusals: RetiredRefusals,
     /// The ADDED plane items its image may state (`Admitted::additions`, row 24 C): every answer is judged
     /// under them. Default: this engine's own plane revision ([`Self::with_additions`] sets the image's).
-    additions: busbar_plugin_abi::versions::Additions,
+    additions: busbar_plugin_sdk::versions::Additions,
 }
 
 impl<N: Needs> PlaneAdapter<N> {
@@ -2993,9 +2993,9 @@ impl<N: Needs> PlaneAdapter<N> {
             latch: AtomicBool::new(false),
             over_cap_refusals: core::sync::atomic::AtomicU64::new(0),
             retired_refusals: RetiredRefusals::new(),
-            additions: busbar_plugin_abi::versions::additions_of(
-                busbar_plugin_abi::types::KindCode::Plane,
-                busbar_plugin_abi::versions::revision_of(busbar_plugin_abi::types::KindCode::Plane),
+            additions: busbar_plugin_sdk::versions::additions_of(
+                busbar_plugin_sdk::types::KindCode::Plane,
+                busbar_plugin_sdk::versions::revision_of(busbar_plugin_sdk::types::KindCode::Plane),
             ),
         }
     }
@@ -3003,7 +3003,7 @@ impl<N: Needs> PlaneAdapter<N> {
     /// The same adapter for an image whose ADDED plane items are `additions` (`Admitted::additions`, assembled
     /// once at admission from its stamp's revision): an ADDED tag outside them is FAULT UnknownTag.
     #[must_use]
-    pub fn with_additions(mut self, additions: busbar_plugin_abi::versions::Additions) -> Self {
+    pub fn with_additions(mut self, additions: busbar_plugin_sdk::versions::Additions) -> Self {
         self.additions = additions;
         self
     }
@@ -3434,7 +3434,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         body: &[u8],
         byte_limit: usize,
     ) -> Result<Vec<u8>, PortError> {
-        use busbar_plugin_abi::resource_admission as resources;
+        use busbar_plugin_sdk::resource_admission as resources;
         let kinds = self.resource_kinds(req.route);
         if self.proxy.instance().methods & p::M_SELECT_RESOURCES == 0
             || kinds.is_empty()
@@ -3459,7 +3459,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         };
         // The buffer bound is floored at the first class (4 KiB), so a FAIL record always fits (§3.2);
         // byte_limit is judged on the answer below, not by the buffer.
-        let max_out = max_out.max(busbar_ffi::host::CLASSES[0]);
+        let max_out = max_out.max(busbar_plugin_sdk::ffi::host::CLASSES[0]);
         let req = plane_req(req);
         sync_out(max_out, |out| {
             let answer = self
@@ -3510,7 +3510,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         // SR5c: RQ_BODY_HELD is core's word alone, and only when this call's body lies in the owner core
         // lends for it (host_side::lend::Offer): the plane may then hold it past the call with no copy.
         req.flags &= !p::RQ_BODY_HELD;
-        if busbar_plugin_abi::host_side::lend::offered(body) {
+        if busbar_plugin_sdk::host_side::lend::offered(body) {
             req.flags |= p::RQ_BODY_HELD;
         }
         sync_out(max_out, |out| {
@@ -3565,7 +3565,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 != (p::M_CHANNEL | p::M_DEMUX)
         {
             return Err(PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
                 text: "selected channel preparation is unavailable".into(),
                 error: None,
             });
@@ -3763,7 +3763,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 copy.put(rec.tag, rec.body).map_err(|_| no_room())?;
             }
             if has_metrics {
-                busbar_plugin_abi::host_side::answer::decode_metrics(&answer, &mut |m| {
+                busbar_plugin_sdk::host_side::answer::decode_metrics(&answer, &mut |m| {
                     if let Some(sink) = &self.metrics {
                         sink.record_wire(m);
                     }
@@ -3808,7 +3808,7 @@ fn admin_answer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::records::{Reply, Writer};
+    use busbar_plugin_sdk::records::{Reply, Writer};
 
     /// PUSH-CORE: a PUSH tail may name its operator CA (PUSH_TRUST) and the plane's reference (PUSH_REF), each at
     /// most once, between PUSH_URL and the headers; anywhere else, or twice, the answer is malformed.
@@ -3998,7 +3998,7 @@ mod tests {
 
     #[test]
     fn resource_echo_is_unique_upstream_only_and_checked_before_delivery() {
-        use busbar_plugin_abi::resource_admission::{write_echo, DescriptorEcho};
+        use busbar_plugin_sdk::resource_admission::{write_echo, DescriptorEcho};
         let describe = PlaneDescribe::default();
         let declaration =
             Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
@@ -4208,7 +4208,7 @@ mod tests {
     /// `busbar_hook_project_over_cap_total{part}`; an answer at every cap is accepted and counts nothing.
     #[test]
     fn a_request_answer_over_the_projection_caps_is_refused_and_counted_once() {
-        use busbar_plugin_abi::fail::fact::{
+        use busbar_plugin_sdk::fail::fact::{
             PJ_MEMBER, PJ_STREAM, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
         };
         let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
@@ -4879,7 +4879,7 @@ mod tests {
         // A token-unit class is added by a declared sum (the pin guard refuses an image without one).
         r.put(
             t::D_UNIT_SUM,
-            &busbar_plugin_abi::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
+            &busbar_plugin_sdk::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
         )
         .unwrap();
         r.put_pod(t::D_TICK_S, &U64Rec { value: 30 }).unwrap();
@@ -5116,13 +5116,13 @@ mod tests {
 
     #[test]
     fn accepted_request_records_its_plane_counter_once() {
-        use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
+        use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER};
         use busbar_ports::metric::{MetricDecl, Recorder, Scope, Value};
 
         let recorder = Recorder::new(|_, _, _| panic!("unexpected refusal"));
         let sink = recorder
             .open_sink(
-                busbar_plugin_abi::types::KindCode::Plane,
+                busbar_plugin_sdk::types::KindCode::Plane,
                 "agents",
                 &[MetricDecl {
                     id: 1,
@@ -5630,7 +5630,7 @@ mod tests {
 
     #[test]
     fn credential_is_a_session_intent_with_two_operations() {
-        use busbar_plugin_abi::need::credential;
+        use busbar_plugin_sdk::need::credential;
         for flags in [credential::MINT, credential::REVOKE] {
             let mut r = Reply::new();
             r.put_pod_tail(

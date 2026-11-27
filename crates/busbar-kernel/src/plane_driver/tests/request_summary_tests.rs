@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use busbar_plugin_abi::fail::refused::{R_BUDGET, R_UNSUPPORTED};
+use busbar_plugin_sdk::fail::refused::{R_BUDGET, R_UNSUPPORTED};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::{AttemptNote, Reason, UnitEnd, UnitSummary};
@@ -221,7 +221,7 @@ fn request_summary_a_refused_unit_states_its_step_and_reason() {
 
 #[test]
 fn request_summary_reasons_keep_their_two_vocabularies_apart() {
-    use busbar_plugin_abi::fail::failed::F_INTERNAL;
+    use busbar_plugin_sdk::fail::failed::F_INTERNAL;
     // The two code sets overlap in number: each is named from its own.
     assert_eq!(Reason::Refused(R_UNSUPPORTED).to_string(), "unsupported");
     assert_eq!(Reason::Failed(F_INTERNAL).to_string(), "internal");
@@ -267,7 +267,7 @@ impl ClientSink for Told {
 /// `media_session_closed` rows say `revoked` or `draining`), never as a client gone.
 #[test]
 fn request_summary_a_watched_caller_keeps_the_end_core_decided() {
-    use busbar_plugin_abi::plane::END_REVOKED;
+    use busbar_plugin_sdk::plane::END_REVOKED;
     let events = Events::default();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), || {
         let unit = UnitSummary::start(&Arc::from("streams")).expect("enabled at DEBUG");

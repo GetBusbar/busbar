@@ -24,12 +24,12 @@
 
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::auth::BAD_CREDENTIAL;
-use busbar_plugin_abi::hook::{
+use busbar_plugin_sdk::auth::BAD_CREDENTIAL;
+use busbar_plugin_sdk::hook::{
     CandidateRec, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE, STAGE_RESPONSE,
     STAGE_ROUTING, S_STAGE, VERB_ABSTAIN, VERB_PREFER,
 };
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::suites::{self, AuthCase, Expect};
@@ -163,7 +163,7 @@ fn export_deliver_states_the_batchs_line_count_and_every_head_number() {
         let answer = h
             .block_on(port.deliver(
                 cx(),
-                busbar_plugin_abi::export::STREAM_LOGS,
+                busbar_plugin_sdk::export::STREAM_LOGS,
                 delivery,
                 attempt,
                 lines,
@@ -180,7 +180,7 @@ fn export_deliver_states_the_batchs_line_count_and_every_head_number() {
         assert_eq!(
             head,
             ref_export::Head {
-                stream: busbar_plugin_abi::export::STREAM_LOGS,
+                stream: busbar_plugin_sdk::export::STREAM_LOGS,
                 delivery,
                 attempt,
                 lines: lines.len() as u32,

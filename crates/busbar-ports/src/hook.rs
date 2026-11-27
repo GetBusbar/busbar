@@ -3,8 +3,8 @@
 
 //! The hook port (IF §11.3). W0-ABI stub: frozen signatures, `todo!()` bodies; L6 fills it.
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::kinds::hook::hook::CandidateRec;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::kinds::hook::hook::CandidateRec;
 
 use crate::{CallCx, FactRef, PortError};
 
@@ -21,7 +21,7 @@ pub struct HookView<'a> {
     pub candidates: &'a [CandidateIn<'a>],
     /// Round 6: the budget buckets that apply to this request (BUDGET*).
     pub budgets: &'a [BudgetIn<'a>],
-    /// The plane's protocol-neutral conversation (`busbar_plugin_abi::vocab::conversation1`), handed
+    /// The plane's protocol-neutral conversation (`busbar_plugin_sdk::vocab::conversation1`), handed
     /// to the hook as CONTENT with FACT_TEXT(S_CONTENT_TYPE) = [`crate::codec::hook::CONVERSATION_TYPE`].
     pub conversation: Option<&'a [u8]>,
     /// The type of the content document in `conversation`: the plane's declared D_CONTENT_TYPE when it

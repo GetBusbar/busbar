@@ -162,7 +162,7 @@ pub(crate) mod proxy {
     // early (`a_proxy_refusal_names_no_host_the_value_does_not_dial`), which `mask_url` leaves as written.
     #[cfg(test)]
     mod scrub_one {
-        use busbar_plugin_abi::host_side::scrub::mask_url;
+        use busbar_plugin_sdk::host_side::scrub::mask_url;
 
         const CORPUS: &[&str] = &[
             "https://user:pa55@db.test:5432/app",

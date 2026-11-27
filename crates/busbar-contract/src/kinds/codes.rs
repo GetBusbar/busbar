@@ -17,7 +17,7 @@ pub use crate::extensions;
 
 /// The seven kind WORDS: what a signed manifest's `kind` states, one per [`KindCode`]
 pub mod kind {
-    /// The store kind (busbar-plugin-abi `kinds/store.rs`).
+    /// The store kind (busbar-plugin-sdk `kinds/store.rs`).
     pub const STORE: &str = "store";
     /// `abi/secret/`.
     pub const SECRET: &str = "secret";
@@ -42,7 +42,7 @@ pub const MECHANISM_VERSION: u32 = busbar_artifact_metadata::versions::MECHANISM
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KindCode {
-    /// The store kind (busbar-plugin-abi `kinds/store.rs`).
+    /// The store kind (busbar-plugin-sdk `kinds/store.rs`).
     Store = 1,
     /// `abi/secret/`.
     Secret = 2,

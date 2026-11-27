@@ -7,18 +7,18 @@
 
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::auth;
-use busbar_plugin_abi::fail::{
+use busbar_plugin_sdk::auth;
+use busbar_plugin_sdk::fail::{
     failed::{F_TIMEOUT, F_UNAVAILABLE},
     refused::R_CONFIG,
     Fail,
 };
-use busbar_plugin_abi::host::{Host, HostExt};
-use busbar_plugin_abi::host_side::needs::NeedErr;
-use busbar_plugin_abi::need::need::{self, Commit, Mut, Pred, Record, RecordOut};
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::host::{Host, HostExt};
+use busbar_plugin_sdk::host_side::needs::NeedErr;
+use busbar_plugin_sdk::need::need::{self, Commit, Mut, Pred, Record, RecordOut};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 use busbar_plugin_test::fake_needs::RecordStep;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::FakeNeeds;
@@ -52,7 +52,7 @@ fn valid(config: &[u8]) -> Result<(), Fail> {
         Err(Fail::refused(R_CONFIG))
     }
 }
-impl busbar_plugin_abi::Auth for RecordAuth {
+impl busbar_plugin_sdk::Auth for RecordAuth {
     async fn login(&self, h: &'static Host, _step: u32, input: ChainBytes) -> Result<Reply, Fail> {
         let command = input.with(|bytes| {
             Records::new(bytes)
@@ -114,7 +114,7 @@ impl busbar_plugin_abi::Auth for RecordAuth {
         Ok(reply)
     }
 }
-busbar_plugin_abi::plugin!(Auth, RecordAuth, name: "fixture-record-auth");
+busbar_plugin_sdk::plugin!(Auth, RecordAuth, name: "fixture-record-auth");
 
 fn cx() -> CallCx {
     CallCx {

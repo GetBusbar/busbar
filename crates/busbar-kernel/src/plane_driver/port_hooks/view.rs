@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_abi::fail::fact::{PJ_END_USER, PJ_STREAM, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS};
+use busbar_plugin_sdk::fail::fact::{PJ_END_USER, PJ_STREAM, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS};
 use busbar_ports::{FactRef, FactVal};
 
 use super::Call;
@@ -95,8 +95,8 @@ pub(super) fn signals<'a>(facts: &'a [(u32, FactVal)], call: &Call, content: boo
 mod tests {
     use super::*;
     use crate::config::{PolicyOnError, PromptAccess, UserAccess};
-    use busbar_plugin_abi::fail::fact::PJ_MEMBER;
-    use busbar_plugin_abi::kinds::hook::hook as abi;
+    use busbar_plugin_sdk::fail::fact::PJ_MEMBER;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
     use busbar_ports::hook::{HookCall, HookPort, HookView};
     use busbar_ports::CallCx;
     use std::sync::Arc;

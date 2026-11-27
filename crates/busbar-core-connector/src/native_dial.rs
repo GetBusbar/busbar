@@ -45,11 +45,11 @@ use busbar_contract::storage::StorageSource;
 use busbar_contract::transport::fields::{HOP_BY_HOP, LINE_END, SEPARATOR};
 use busbar_contract::transport::wire::{WireFault, WireStatusClass};
 use busbar_kernel::config_validate::schemes::{dial_scheme_of_url, DialScheme};
-use busbar_plugin_abi::plane::CARRIER_DEFAULT;
-use busbar_plugin_abi::records::{
+use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
+use busbar_plugin_sdk::records::{
     record_size, tag, Fixed, PairRec, Records, U32Rec, U64Rec, Writer,
 };
-use busbar_plugin_abi::transport as wire;
+use busbar_plugin_sdk::transport as wire;
 use busbar_ports::transport::{ConnIn, TransportPort};
 
 use crate::framed_stream::session::{Act, Ended, TransportConn};
@@ -103,7 +103,7 @@ pub struct NativeCarrier {
     pub instance: Arc<str>,
     /// The opened port.
     pub port: Arc<dyn TransportPort>,
-    /// `busbar_plugin_abi::plane::CARRIER_*`.
+    /// `busbar_plugin_sdk::plane::CARRIER_*`.
     pub carrier: u32,
     /// `limits.stream_stall_ms` for the session's held lanes (`None` = the kind's default).
     pub stall_ms: Option<u32>,
@@ -733,7 +733,7 @@ fn read_clock() -> (Instant, u64) {
         if USE_TOKIO_DIAL_CLOCK.try_with(|()| ()).is_ok() {
             return (
                 tokio::time::Instant::now().into_std(),
-                busbar_plugin_abi::host_side::host_vt::vt::mono(),
+                busbar_plugin_sdk::host_side::host_vt::vt::mono(),
             );
         }
     }
@@ -1994,7 +1994,7 @@ impl NativeConnection {
             if let Some(len) = head.body_len {
                 writer.put_pod(tag::H_BODY_LEN, &U64Rec { value: len })?;
             }
-            Ok::<usize, busbar_plugin_abi::records::Full>(writer.len())
+            Ok::<usize, busbar_plugin_sdk::records::Full>(writer.len())
         })()
         .map_err(|_| NativeFailure::outbound("the request head did not fit its own size"))?;
         records.truncate(written);

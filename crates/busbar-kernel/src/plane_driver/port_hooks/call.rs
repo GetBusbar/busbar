@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use busbar_kernel_audit::record::{HookApplied, HookHead};
-use busbar_plugin_abi::kinds::hook::hook as abi;
+use busbar_plugin_sdk::kinds::hook::hook as abi;
 use busbar_ports::hook::{BudgetIn, CandidateIn, CostTermIn, HookAnswer, HookCall, HookView};
 use busbar_ports::{CallCx, FactRef, FactVal};
 
@@ -229,7 +229,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             .projection
             .facts
             .iter()
-            .filter(|(key, _)| identity || *key != busbar_plugin_abi::fail::fact::PJ_END_USER)
+            .filter(|(key, _)| identity || *key != busbar_plugin_sdk::fail::fact::PJ_END_USER)
             .cloned()
             .collect(),
         #[cfg_attr(

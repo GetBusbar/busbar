@@ -8,7 +8,7 @@
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
-use busbar_plugin_abi::host_side::scrub::{needles, Scrub};
+use busbar_plugin_sdk::host_side::scrub::{needles, Scrub};
 
 const SECRET: &[u8] = b"sk-live-4f9a2c7e1b8d";
 
@@ -56,7 +56,7 @@ async fn template_fills_and_both_rotation_generations_are_masked_end_to_end() {
     use std::sync::Arc;
 
     use busbar_kernel::custody::{CustodyEvent, SecretCustody};
-    use busbar_plugin_abi::host_side::scrub::fail_text;
+    use busbar_plugin_sdk::host_side::scrub::fail_text;
 
     use crate::c_scrub_hit::fixture::{caller, source, template, Fixture, Vault};
 

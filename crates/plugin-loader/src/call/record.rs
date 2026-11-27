@@ -15,8 +15,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use busbar_plugin_abi::host_side::driver::Instance;
-use busbar_plugin_abi::types::{Bytes, KindCode, Pair, Status, Str};
+use busbar_plugin_sdk::host_side::driver::Instance;
+use busbar_plugin_sdk::types::{Bytes, KindCode, Pair, Status, Str};
 
 use super::ffi::Call;
 use super::layout::{self, Drift};
@@ -86,7 +86,7 @@ pub fn install(recorder: &'static dyn Recorder) -> bool {
     let first = HOOK.set(recorder).is_ok();
     if first {
         // The host half taps every resume through the same recorder.
-        busbar_plugin_abi::host_side::driver::set_resume_tap(resume_tap);
+        busbar_plugin_sdk::host_side::driver::set_resume_tap(resume_tap);
     }
     first
 }
@@ -146,7 +146,7 @@ fn open_cold(hook: &dyn Recorder, who: &Who<'_>, flags: u32, config: &[u8]) {
     let blobs = [Bytes::new(config)];
     hook.toward(
         who,
-        busbar_plugin_abi::host_side::watch::ENTRY_OPEN,
+        busbar_plugin_sdk::host_side::watch::ENTRY_OPEN,
         &Seen {
             session: 0,
             mono_ns: 0,
@@ -400,7 +400,7 @@ impl Recorder for Crossings {
         self.crossings.fetch_add(1, Ordering::Relaxed);
         self.by_kind[who.kind as usize - 1].fetch_add(1, Ordering::Relaxed);
         // Header entries (open, resume) are not rows of a kind's method table.
-        if method < busbar_plugin_abi::host_side::watch::ENTRY_DESCRIBE {
+        if method < busbar_plugin_sdk::host_side::watch::ENTRY_DESCRIBE {
             if let Err(drift) = layout::check(who.kind, method, seen) {
                 self.drifts
                     .lock()
@@ -447,7 +447,7 @@ impl Recorder for Crossings {
                 instance: 0,
                 slot,
             },
-            busbar_plugin_abi::host_side::watch::ENTRY_RESUME,
+            busbar_plugin_sdk::host_side::watch::ENTRY_RESUME,
             Place::Resume,
             results,
         );

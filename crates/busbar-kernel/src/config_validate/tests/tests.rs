@@ -2395,7 +2395,7 @@ fn a_retired_metadata_key_is_refused_with_the_manual_fix_and_no_migrate_flag() {
 
 /// The explicit plaintext acceptance the root-listener fixtures write (#359 SEC-L1).
 fn fixture_plaintext() -> crate::config::min3::InsecureTransport {
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
     crate::config::min3::InsecureTransport {
         accept: Accept(Accept::PLAINTEXT),
         reason: "test fixture listener".into(),

@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::chain_run::Verdict;
-use busbar_plugin_abi::auth::{FB_NEEDS_BODY, FB_NEEDS_BODY_HASH};
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::auth::{FB_NEEDS_BODY, FB_NEEDS_BODY_HASH};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::auth::Identity;
 use busbar_ports::PortError;
 use foldhash::HashMap;
@@ -636,8 +636,8 @@ mod tests {
 
     /// A verified identity as an auth instance's answer states it: subject, F_CACHE_S, and VF_LIVE_UNTIL when given.
     fn stated(cache_s: u64, live_until_s: Option<u64>) -> Identity {
-        use busbar_plugin_abi::auth as abi;
-        use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+        use busbar_plugin_sdk::auth as abi;
+        use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
         let mut w = Reply::new();
         w.put_text(tag::ID_SUBJECT, "ada").unwrap();
         w.put_fact(abi::F_CACHE_S, cache_s).unwrap();

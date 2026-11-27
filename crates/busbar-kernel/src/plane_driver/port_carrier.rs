@@ -27,13 +27,13 @@ use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{
     AUDIT_APPLIED, FROM_CORE, FROM_UPSTREAM, MSG_ASK, MSG_FLUSH, MSG_PACED, P_BODY, P_CLIENT_GONE,
     P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT, P_TIMER, P_TRAILERS, SK_MEDIA,
 };
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_sdk::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
 use tokio::sync::mpsc;
 
@@ -831,13 +831,13 @@ impl CarrierSession {
             if effects.budget_cut() {
                 let_all_go(&mut task.held, books, route, MediaEnd::Budget);
                 if let Some(last) =
-                    task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects)
+                    task.ending(busbar_plugin_sdk::plane::END_BUDGET_EXHAUSTED, effects)
                 {
                     Self::apply(task, last, ran, resolver, effects, books).await?;
                     Self::write_last(ran, effects).await;
                 }
                 return Err(SessionError::CoreRefused(
-                    busbar_plugin_abi::fail::refused::R_BUDGET,
+                    busbar_plugin_sdk::fail::refused::R_BUDGET,
                 ));
             }
             if let (false, Some(detach)) = (registered, ran.detach.as_ref()) {
@@ -900,12 +900,12 @@ impl CarrierSession {
                     if window.is_some_and(|at| at <= expires) {
                         let_all_go(&mut task.held, books, route, MediaEnd::Deadline);
                         if let Some(last) = task
-                            .ending_after_answer(busbar_plugin_abi::plane::END_DEADLINE, effects)?
+                            .ending_after_answer(busbar_plugin_sdk::plane::END_DEADLINE, effects)?
                         {
                             Self::apply(task, last, ran, resolver, effects, books).await?;
                         }
                         ran.after_answer = Some(super::timing::Reason::Failed(
-                            busbar_plugin_abi::fail::failed::F_TIMEOUT,
+                            busbar_plugin_sdk::fail::failed::F_TIMEOUT,
                         ));
                         return Ok(None);
                     }
@@ -914,7 +914,7 @@ impl CarrierSession {
                     // the bound's cause), then the last messages its plane writes for the reason (D_ENDING,
                     // P_ENDING) go out.
                     let_media_go(&mut task.held, books, route, bound);
-                    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_DEADLINE, effects)
+                    if let Some(last) = task.ending(busbar_plugin_sdk::plane::END_DEADLINE, effects)
                     {
                         Self::apply(task, last, ran, resolver, effects, books).await?;
                         Self::write_last(ran, effects).await;

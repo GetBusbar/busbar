@@ -9,8 +9,8 @@
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
-use busbar_plugin_abi::fail::FAIL_TEXT_WIRE_MAX;
-use busbar_plugin_abi::host_side::scrub::{fail_text, needles, Scrub, FAIL_TEXT_SHOWN};
+use busbar_plugin_sdk::fail::FAIL_TEXT_WIRE_MAX;
+use busbar_plugin_sdk::host_side::scrub::{fail_text, needles, Scrub, FAIL_TEXT_SHOWN};
 
 const SECRET: &str = "cut-secret-0123456789ABCDEFGHIJKLMNOPQRS";
 
@@ -172,9 +172,9 @@ fn the_secret_adapters_port_error_log_line_and_audit_row_hold() {
 
 #[test]
 fn the_auth_adapters_port_error_log_line_and_audit_row_hold() {
-    use busbar_plugin_abi::auth::BAD_CREDENTIAL;
-    use busbar_plugin_abi::types::Status;
     use busbar_plugin_loader::adapters::auth::{plugin_error, rejected};
+    use busbar_plugin_sdk::auth::BAD_CREDENTIAL;
+    use busbar_plugin_sdk::types::Status;
     use busbar_ports::auth::VerifyAnswer;
     use busbar_ports::PortError;
 
@@ -244,8 +244,8 @@ fn the_plane_adapters_port_error_log_line_and_audit_row_hold() {
 
 #[test]
 fn the_transport_adapters_port_error_log_line_and_audit_row_hold() {
-    use busbar_plugin_abi::types::Status;
     use busbar_plugin_loader::adapters::transport::shown;
+    use busbar_plugin_sdk::types::Status;
     let scrub = Scrub::new();
     scrub.register(1, &[SECRET.as_bytes()]);
     adapter_arm(|failed, text| {
@@ -266,8 +266,8 @@ fn the_transport_adapters_port_error_log_line_and_audit_row_hold() {
 fn the_export_adapters_port_error_log_line_and_audit_row_hold() {
     use std::time::{Duration, Instant};
 
-    use busbar_plugin_abi::export::STREAM_LOGS;
-    use busbar_plugin_abi::host_side::caller::CallStack;
+    use busbar_plugin_sdk::export::STREAM_LOGS;
+    use busbar_plugin_sdk::host_side::caller::CallStack;
     use busbar_plugin_test::fake_needs::FakeNeeds;
     use busbar_ports::CallCx;
 
@@ -313,16 +313,16 @@ fn the_export_adapters_port_error_log_line_and_audit_row_hold() {
     }
 }
 
-/// The C header arm (W1-A13): a C host built from `busbar_plugin.h` alone (busbar-plugin-abi/tests/c_header/
+/// The C header arm (W1-A13): a C host built from `busbar_plugin.h` alone (busbar-plugin-sdk/tests/c_header/
 /// fail_cut.c) answers `bb_fail(FAILED, F_INTERNAL, text)` for each text it is given and prints the answer. A
 /// multibyte text across the 3,072-byte bound is cut at a char boundary, exactly as the Rust shim cuts it (the
 /// same FAIL bytes); a secret straddling the cut is masked at the tail by `Scrub::text_tail`, and the shown text
 /// (`fail_text`) is at most 512 bytes with no 4-byte run of the secret or any of its encodings.
 #[test]
 fn bb_fail_cuts_at_a_char_boundary_and_masks_the_same() {
-    use busbar_plugin_abi::fail::failed;
-    use busbar_plugin_abi::records::{tag, FailRec, Records, Reply, Writer};
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::fail::failed;
+    use busbar_plugin_sdk::records::{tag, FailRec, Records, Reply, Writer};
+    use busbar_plugin_sdk::types::Status;
 
     let mut texts: Vec<(Option<String>, String)> = Vec::new();
     // One char of each UTF-8 width ending past the bound, and a text of only 2- and 3-byte chars.

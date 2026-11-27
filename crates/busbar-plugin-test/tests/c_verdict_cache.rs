@@ -22,10 +22,10 @@ use busbar_kernel::auth::chain_run::{
     credential_hash, refreshed, AuthServices, ChainEnd, ChainInstance, IdentityPolicy, Verdict,
 };
 use busbar_kernel::auth::verdicts::{VerdictPolicy, Verdicts};
-use busbar_plugin_abi::auth::{BAD_CREDENTIAL, FB_NEEDS_BODY};
-use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack};
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::auth::{BAD_CREDENTIAL, FB_NEEDS_BODY};
+use busbar_plugin_sdk::fail::refused::R_UNSUPPORTED;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_ports::auth::{
     AuthIn, AuthPort, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
     UpstreamIn, Verify, VerifyAnswer,
@@ -56,7 +56,7 @@ impl busbar_kernel::issued::IssuedCredentials for Checks {
 impl busbar_kernel::plane_grants::ReplayGuard for Checks {
     fn claim_until<'a>(
         &'a self,
-        _: &'a busbar_plugin_abi::host_side::caller::Caller<'_>,
+        _: &'a busbar_plugin_sdk::host_side::caller::Caller<'_>,
         _: &'a [u8],
         _: u64,
     ) -> BoxFut<'a, Result<bool, busbar_kernel::plugin_records::RecordsDenied>> {
@@ -64,7 +64,7 @@ impl busbar_kernel::plane_grants::ReplayGuard for Checks {
     }
     fn claim<'a>(
         &'a self,
-        _: &'a busbar_plugin_abi::host_side::caller::Caller<'_>,
+        _: &'a busbar_plugin_sdk::host_side::caller::Caller<'_>,
         _: &'a [u8],
         _: u64,
     ) -> BoxFut<'a, Result<bool, busbar_kernel::plugin_records::RecordsDenied>> {
@@ -121,7 +121,7 @@ pub(super) struct Fake {
     verifies: Arc<AtomicUsize>,
     refreshes: AtomicUsize,
     keys: busbar_kernel::plane_grants::KeyRefresh,
-    caller: busbar_plugin_abi::host_side::caller::Caller<'static>,
+    caller: busbar_plugin_sdk::host_side::caller::Caller<'static>,
 }
 
 impl Fake {
@@ -133,9 +133,9 @@ impl Fake {
             verifies: Arc::new(AtomicUsize::new(0)),
             refreshes: AtomicUsize::new(0),
             keys: busbar_kernel::plane_grants::KeyRefresh::new(Duration::from_secs(30)),
-            caller: busbar_plugin_abi::host_side::caller::Caller {
+            caller: busbar_plugin_sdk::host_side::caller::Caller {
                 plugin: "fixture",
-                kind: busbar_plugin_abi::types::KindCode::Auth,
+                kind: busbar_plugin_sdk::types::KindCode::Auth,
                 name: "auth",
                 instance: 0,
                 slot: 0,
@@ -478,13 +478,13 @@ fn the_key_reads_only_the_declared_credential_headers() {
 mod stated_auth {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use busbar_plugin_abi::auth::{self, AuthReq};
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag, Out, Writer};
+    use busbar_plugin_sdk::auth::{self, AuthReq};
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag, Out, Writer};
 
     pub const SUBJECT: &str = "ada";
     pub static VERIFIES: AtomicUsize = AtomicUsize::new(0);
@@ -510,7 +510,7 @@ mod stated_auth {
             );
         }
     }
-    impl busbar_plugin_abi::Auth for StatedAuth {
+    impl busbar_plugin_sdk::Auth for StatedAuth {
         fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
             VERIFIES.fetch_add(1, Ordering::SeqCst);
             let stated = |name: &str| {
@@ -532,7 +532,7 @@ mod stated_auth {
             Ok(())
         }
     }
-    busbar_plugin_abi::plugin!(Auth, StatedAuth, name: "fixture-c-verdict-stated-auth");
+    busbar_plugin_sdk::plugin!(Auth, StatedAuth, name: "fixture-c-verdict-stated-auth");
 }
 
 /// (b) over identities an auth image answered: F_CACHE_S 60 with F_EXPIRES_AT_S now+30 is re-verified after
@@ -549,9 +549,9 @@ fn the_stated_cache_facts_bound_each_entry() {
         .open_auth("stated", b"{}")
         .unwrap_or_else(|e| panic!("open: {e:?}"));
     let rt = crate::k10_rig::runtime();
-    let caller = busbar_plugin_abi::host_side::caller::Caller {
+    let caller = busbar_plugin_sdk::host_side::caller::Caller {
         plugin: "fixture-c-verdict-stated-auth",
-        kind: busbar_plugin_abi::types::KindCode::Auth,
+        kind: busbar_plugin_sdk::types::KindCode::Auth,
         name: "stated",
         instance: 0,
         slot: 0,

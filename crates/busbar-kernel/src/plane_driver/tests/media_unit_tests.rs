@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{FROM_CORE, P_ERROR, P_RENDEZVOUS, P_RV_FAILED, RV_ACCEPT};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{FROM_CORE, P_ERROR, P_RENDEZVOUS, P_RV_FAILED, RV_ACCEPT};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
@@ -49,7 +49,7 @@ const OFFER: &str = "v=0 caller-description-secret";
 /// The media declaration (D_ROUTE_MEDIA) of [`ROUTE`]: one accept and its mirrored remote leg.
 const CALL: busbar_ports::plane::RouteMedia = busbar_ports::plane::RouteMedia {
     accepts: 1,
-    flags: busbar_plugin_abi::plane::MS_REMOTE | busbar_plugin_abi::plane::MS_MIRROR_ONLY,
+    flags: busbar_plugin_sdk::plane::MS_REMOTE | busbar_plugin_sdk::plane::MS_MIRROR_ONLY,
 };
 
 /// The leg the fake carrier hands out: the test hangs it up (`gone`), core closes it (`close`).

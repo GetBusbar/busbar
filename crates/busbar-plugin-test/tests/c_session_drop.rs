@@ -15,19 +15,19 @@
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{Host, HostFns};
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::__rt::host::{OpenAnswer, OutLease};
-use busbar_plugin_abi::plugin::__rt::image::Admitted;
-use busbar_plugin_abi::plugin::__rt::kind as marker;
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::records::Out;
-use busbar_plugin_abi::slots::Inst;
-use busbar_plugin_abi::types::{Bytes, Status, Str};
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::{Host, HostFns};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::__rt::host::{OpenAnswer, OutLease};
+use busbar_plugin_sdk::plugin::__rt::image::Admitted;
+use busbar_plugin_sdk::plugin::__rt::kind as marker;
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::records::Out;
+use busbar_plugin_sdk::slots::Inst;
+use busbar_plugin_sdk::types::{Bytes, Status, Str};
 use transport::ConnInfo;
 
-busbar_plugin_abi::kind! {
+busbar_plugin_sdk::kind! {
     /// A transport-shaped kind for this case: one session per connection.
     pub trait Conns: kind = 7, abi = 1, session {
         views {
@@ -120,7 +120,7 @@ impl Open for Fx {
     }
 }
 
-busbar_plugin_abi::plugin!(@kind [transport] Fx);
+busbar_plugin_sdk::plugin!(@kind [transport] Fx);
 
 static HOST: Host = Host::new(
     0,
@@ -159,7 +159,7 @@ fn cancel_and_close_drop_every_session() {
     };
     drop(out);
     let inst = Arc::new(inst);
-    let conn = busbar_plugin_abi::transport::ConnInfo {
+    let conn = busbar_plugin_sdk::transport::ConnInfo {
         role: 0,
         flags: 0,
         alpn: Str::EMPTY,
@@ -177,8 +177,8 @@ fn cancel_and_close_drop_every_session() {
     let mut sessions = Vec::new();
     for _ in 0..8 {
         let mut out = lease();
-        let (status, session) = busbar_plugin_abi::transport::pack::begin(0, &conn, |call| {
-            inst.open_session(busbar_plugin_abi::transport::slot::begin, call, &mut out)
+        let (status, session) = busbar_plugin_sdk::transport::pack::begin(0, &conn, |call| {
+            inst.open_session(busbar_plugin_sdk::transport::slot::begin, call, &mut out)
         });
         assert_eq!(status, Status::OK);
         sessions.push(session.expect("an OK opener answer leads with its session TOKEN"));
@@ -186,8 +186,8 @@ fn cancel_and_close_drop_every_session() {
     let mut first = sessions.remove(0);
     let mut out = lease();
     assert_eq!(
-        busbar_plugin_abi::transport::pack::timer(0, |call| {
-            first.call(busbar_plugin_abi::transport::slot::timer, call, &mut out)
+        busbar_plugin_sdk::transport::pack::timer(0, |call| {
+            first.call(busbar_plugin_sdk::transport::slot::timer, call, &mut out)
         }),
         Status::OK,
         "a live session answers"

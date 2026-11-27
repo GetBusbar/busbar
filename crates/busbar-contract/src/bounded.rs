@@ -384,7 +384,7 @@ impl<'u> Labels<'u> {
 }
 
 /// A half-open byte range inside a scanned prefix.
-pub use busbar_count::json_span::Span;
+pub use busbar_plugin_sdk::count::json_span::Span;
 
 #[cfg(test)]
 mod slab_tests {

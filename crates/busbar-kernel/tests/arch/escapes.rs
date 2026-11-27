@@ -961,7 +961,7 @@ mod fixtures {
         \"dep:object\"]\n\n[dependencies]\nzerocopy = { version = \"0.8\" }\nlibloading = { workspace = true, \
         optional = true }\nobject = { version = \"0.37\", optional = true }\n\n\
         [target.'cfg(loom)'.dependencies]\nloom = { workspace = true }\n";
-    const ABI_MANIFEST: &str = "[package]\nname = \"busbar-plugin-abi\"\n\n[features]\nhost = \
+    const ABI_MANIFEST: &str = "[package]\nname = \"busbar-plugin-sdk\"\n\n[features]\nhost = \
         [\"busbar-ffi/host\"]\n\n[dependencies]\nbusbar-ffi = { path = \"../busbar-ffi\" }\n";
     const ROOT_OK: &str = "#![forbid(unsafe_code)]\n#![doc(test(attr(forbid(unsafe_code))))]\n";
 
@@ -972,7 +972,7 @@ mod fixtures {
              src/header.rs: {{ tokens: 2, reason: export }}\n    \
              src/raw.rs: {{ tokens: {raw}, reason: views }}\n  dependencies:\n    zerocopy: always\n    \
              libloading: host\n    object: host\n    loom: cfg(loom)\n  dependents:\n    \
-             crates/busbar-plugin-abi/Cargo.toml: forwards host\n{extra}"
+             crates/busbar-plugin-sdk/Cargo.toml: forwards host\n{extra}"
         )
     }
 
@@ -1001,7 +1001,7 @@ mod fixtures {
             FFI_MANIFEST.to_string(),
         );
         manifests.insert(
-            "crates/busbar-plugin-abi/Cargo.toml".to_string(),
+            "crates/busbar-plugin-sdk/Cargo.toml".to_string(),
             ABI_MANIFEST.to_string(),
         );
         manifests.insert(
@@ -1409,8 +1409,8 @@ mod fixtures {
                 ),
             )
             .replace(
-                "crates/busbar-plugin-abi/Cargo.toml: forwards host\n",
-                &format!("crates/busbar-plugin-abi/Cargo.toml: forwards host\n{rise}"),
+                "crates/busbar-plugin-sdk/Cargo.toml: forwards host\n",
+                &format!("crates/busbar-plugin-sdk/Cargo.toml: forwards host\n{rise}"),
             );
         parse_register("fixture", &text).expect("fixture register")
     }

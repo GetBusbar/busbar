@@ -14,7 +14,7 @@ use crate::outbound::records::{
 use busbar_contract::response_delivery::CarrierFault;
 use busbar_contract::storage::StorageSource;
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
-use busbar_plugin_abi::transport::{E_BODY, E_END};
+use busbar_plugin_sdk::transport::{E_BODY, E_END};
 
 fn source() -> StorageSource {
     ProcessAdmission::new(0).connection_storage(AdmissionClass::Data)

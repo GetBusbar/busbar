@@ -47,12 +47,12 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::fail::refused::R_NO_ROUTE;
+use busbar_plugin_sdk::plane::{
     FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY, MSG_FIN, MSG_TEXT, P_BINARY, P_CLIENT_GONE,
     P_END, P_ERROR, P_FIN, P_TEXT, P_TIMER,
 };
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_sdk::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
 
 use super::port_money::AuditRow;
@@ -676,7 +676,7 @@ impl<R: UpChunks> Relay<'_, R> {
             match wake_at {
                 Some(at) => {
                     // WAKE_AT is absolute on the native plane's Host::mono clock.
-                    let now = busbar_plugin_abi::host_side::host_vt::vt::mono();
+                    let now = busbar_plugin_sdk::host_side::host_vt::vt::mono();
                     tokio::time::sleep(Duration::from_nanos(at.saturating_sub(now))).await;
                     Event::Timer
                 }
@@ -728,7 +728,7 @@ async fn budget_end<K: Calls + ?Sized, R: UpChunks>(
     if !effects.budget_cut() {
         return Ok(());
     }
-    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects) {
+    if let Some(last) = task.ending(busbar_plugin_sdk::plane::END_BUDGET_EXHAUSTED, effects) {
         relay.apply(task, last).await?;
     }
     super::port_session::within_budget(effects)
@@ -747,7 +747,7 @@ async fn deadline_end<K: Calls + ?Sized, R: UpChunks>(
 ) -> Result<(), SessionError> {
     let client = relay.client;
     client.last_words();
-    let applied = match task.ending(busbar_plugin_abi::plane::END_DEADLINE, effects) {
+    let applied = match task.ending(busbar_plugin_sdk::plane::END_DEADLINE, effects) {
         Some(last) => relay.apply(task, last).await,
         None => Ok(()),
     };
@@ -856,7 +856,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     // more of the caller is read.
                     client.ending(Ending::Draining);
                     relay.client_open = false;
-                    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_DRAINING, effects)
+                    if let Some(last) = task.ending(busbar_plugin_sdk::plane::END_DRAINING, effects)
                     {
                         relay.apply(task, last).await?;
                     }

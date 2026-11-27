@@ -7,9 +7,9 @@ use crate::issued::IssuedCredentials;
 use crate::plane_grants::{KeyRefresh, ReplayGuard};
 use crate::plugin_records::RecordsDenied;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller};
-use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller};
+use busbar_plugin_sdk::records::{tag, Records, Reply, U64Rec, Writer};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn,
     ServeOut, UpstreamIn, Verify, VerifyAnswer, VerifyOk,
@@ -32,7 +32,7 @@ impl IdentityPolicy for Checks {
         if self.allow.load(Ordering::SeqCst) {
             Ok(())
         } else {
-            Err(busbar_plugin_abi::fail::refused::R_POLICY)
+            Err(busbar_plugin_sdk::fail::refused::R_POLICY)
         }
     }
 }
@@ -80,7 +80,7 @@ struct Port {
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }
@@ -119,7 +119,7 @@ impl AuthPort for Port {
         let mut out = Reply::new();
         out.put_text(tag::ID_SUBJECT, "alice").unwrap();
         out.put_pod_tail(
-            busbar_plugin_abi::auth::tag::REPLAY,
+            busbar_plugin_sdk::auth::tag::REPLAY,
             &U64Rec { value: 60 },
             b"nonce",
         )
@@ -297,7 +297,7 @@ async fn charged_snapshot_view_refuses_before_verify_and_then_uses_the_existing_
     assert!(matches!(
         super::prepare_snapshot(&services, &cache, instance, cx(), &snapshot).await,
         Err(PortError::Failed {
-            code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+            code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
             ..
         })
     ));
@@ -364,7 +364,7 @@ async fn denied_policy_does_not_consume_replay_and_successful_replay_is_uncached
         Ok(Verdict::Identity(_))
     ));
     assert!(
-        matches!(verify_cached(&services, &cache, instance, cx(), &request).await, Ok(Verdict::Rejected { code, .. }) if code == busbar_plugin_abi::fail::refused::R_REPLAYED)
+        matches!(verify_cached(&services, &cache, instance, cx(), &request).await, Ok(Verdict::Rejected { code, .. }) if code == busbar_plugin_sdk::fail::refused::R_REPLAYED)
     );
     assert_eq!(checks.claims.load(Ordering::SeqCst), 2);
     assert_eq!(port.calls.load(Ordering::SeqCst), 3);
@@ -446,7 +446,7 @@ async fn concurrent_stale_requests_share_refresh_and_each_retry_is_bounded() {
     );
     for outcome in [a, b] {
         assert!(
-            matches!(outcome,Ok(Verdict::Rejected{code,..}) if code == busbar_plugin_abi::auth::BAD_CREDENTIAL)
+            matches!(outcome,Ok(Verdict::Rejected{code,..}) if code == busbar_plugin_sdk::auth::BAD_CREDENTIAL)
         );
     }
     assert_eq!(port.calls.load(Ordering::SeqCst), 4);
@@ -502,7 +502,7 @@ async fn concurrent_replay_requests_compete_after_policy_and_only_one_admits() {
             .count(),
         1
     );
-    assert_eq!(outcomes.iter().filter(|x| matches!(x,Ok(Verdict::Rejected{code,..}) if *code == busbar_plugin_abi::fail::refused::R_REPLAYED)).count(),1);
+    assert_eq!(outcomes.iter().filter(|x| matches!(x,Ok(Verdict::Rejected{code,..}) if *code == busbar_plugin_sdk::fail::refused::R_REPLAYED)).count(),1);
     assert_eq!(checks.claims.load(Ordering::SeqCst), 2);
 }
 

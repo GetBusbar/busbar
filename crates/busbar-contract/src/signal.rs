@@ -78,7 +78,7 @@ pub enum Signal {
 }
 
 /// The wire/config names, one row per [`Signal::ALL`] entry in the same order. Data, not code:
-/// the rows are the 1.6.0 hook signal names, each 1.5.5 name (`busbar-plugin-abi` fixture
+/// the rows are the 1.6.0 hook signal names, each 1.5.5 name (`busbar-plugin-sdk` fixture
 /// `abi-1.5.5.tsv`, `signal` rows) mapped by `abi-1.5.5-to-1.6.0.tsv`, plus later appends; a row
 /// is never reordered or respelled.
 static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {

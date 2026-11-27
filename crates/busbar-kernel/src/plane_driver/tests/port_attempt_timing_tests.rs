@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_contract::caps::{Pass, Route};
-use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
+use busbar_plugin_sdk::plane::{ATT_RETRY, FC_SERVER};
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::registry::LookupSpan;
 

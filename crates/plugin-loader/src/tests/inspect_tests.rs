@@ -65,7 +65,7 @@ fn inspect(
         bytes,
         manifest,
         trust,
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &crate::host_fns::HOST,
         process.slots(),
         Box::new(|_| {}),
     )

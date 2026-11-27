@@ -859,11 +859,11 @@ fn bootstrap_archive_pins_refuse_before_native_constructors() {
     let dir = scratch("bootstrap-constructor");
     // The constructor fixture at `version`: its native stamp and a constructor writing `$MARKER`.
     let image = |version: &str| -> Vec<u8> {
-        let stamp = busbar_plugin_abi::stamp::emit(&busbar_plugin_abi::stamp::Spec {
-            kind: busbar_plugin_abi::types::KindCode::Store,
-            kind_abi: busbar_plugin_abi::versions::STORE,
-            kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
-            layout: busbar_plugin_abi::kinds::store::store::FP,
+        let stamp = busbar_plugin_sdk::stamp::emit(&busbar_plugin_sdk::stamp::Spec {
+            kind: busbar_plugin_sdk::types::KindCode::Store,
+            kind_abi: busbar_plugin_sdk::versions::STORE,
+            kind_minor: busbar_plugin_sdk::versions::STORE_MINOR,
+            layout: busbar_plugin_sdk::kinds::store::store::FP,
             out_of_process: false,
             engine_min: None,
             engine_max: None,

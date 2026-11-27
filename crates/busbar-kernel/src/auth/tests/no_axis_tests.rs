@@ -9,8 +9,8 @@
 use std::sync::Arc;
 
 use busbar_contract::auth::LoginKind;
-use busbar_plugin_abi::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, M_LOGIN, M_VERIFY};
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, M_LOGIN, M_VERIFY};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::auth::{
     AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify,
     VerifyAnswer,
@@ -439,7 +439,7 @@ struct FactsOnly(u64);
 fn not_declared<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }

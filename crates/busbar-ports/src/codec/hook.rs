@@ -3,10 +3,10 @@
 
 //! Hook request encoders and describe decoders (IF §8.8).
 
-use busbar_plugin_abi::kinds::hook::hook::{
+use busbar_plugin_sdk::kinds::hook::hook::{
     self as abi, tag, BudgetRec, CostTermRec, Points, B_HAS_SPEND, COST_UNPRICED,
 };
-use busbar_plugin_abi::records::{Full, RecErr, Records, Writer};
+use busbar_plugin_sdk::records::{Full, RecErr, Records, Writer};
 
 use crate::hook::{BudgetIn, CandidateIn, CostTermIn, HookView};
 use crate::FactRef;
@@ -57,7 +57,7 @@ pub fn decode_words(describe: Records<'_>) -> Result<Vec<Box<str>>, RecErr> {
     Ok(words)
 }
 
-/// The content type of the conversation a view carries (`busbar_plugin_abi::vocab::conversation1`):
+/// The content type of the conversation a view carries (`busbar_plugin_sdk::vocab::conversation1`):
 /// the word a hook selects the CONTENT document by (S_CONTENT_TYPE).
 pub const CONVERSATION_TYPE: &str = "conversation1";
 
@@ -190,10 +190,10 @@ mod tests {
     use super::*;
     use crate::hook::{BudgetIn, CandidateIn, CostTermIn};
     use crate::FactRef;
-    use busbar_plugin_abi::kinds::hook::hook::{
+    use busbar_plugin_sdk::kinds::hook::hook::{
         self as abi, tag, BudgetRec, CandidateRec, CostTermRec, Points,
     };
-    use busbar_plugin_abi::records::{tag as gtag, Reply};
+    use busbar_plugin_sdk::records::{tag as gtag, Reply};
 
     fn describe(points: Option<u32>, words: &[&str]) -> Reply {
         let mut r = Reply::new();
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(t, [tag::B_ID, tag::B_PERIOD]);
         // The conversation is the CONTENT document, its type stated just before it.
         let (head, kind) = all[10]
-            .pod_tail::<busbar_plugin_abi::records::FactTextRec>()
+            .pod_tail::<busbar_plugin_sdk::records::FactTextRec>()
             .unwrap();
         assert_eq!(
             (head.key, kind),
@@ -534,7 +534,7 @@ mod tests {
         encode_view(&mut w, &v).unwrap();
         let all: Vec<_> = Records::new(w.as_bytes()).map(|r| r.unwrap()).collect();
         let (head, kind) = all[0]
-            .pod_tail::<busbar_plugin_abi::records::FactTextRec>()
+            .pod_tail::<busbar_plugin_sdk::records::FactTextRec>()
             .unwrap();
         assert_eq!((head.key, kind), (abi::S_CONTENT_TYPE, &b"chat1"[..]));
         assert_eq!((all[1].tag, all[1].body), (tag::CONTENT, &b"<doc/>"[..]));

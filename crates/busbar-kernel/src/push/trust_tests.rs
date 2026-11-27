@@ -9,8 +9,8 @@ use std::sync::Arc;
 use busbar_contract::crypto::testing::rcgen;
 use busbar_contract::json::json;
 use busbar_contract::secret_ref::Sugars;
-use busbar_plugin_abi::plane::tag as plane;
-use busbar_plugin_abi::records::{tag, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::plane::tag as plane;
+use busbar_plugin_sdk::records::{tag, Records, Reply, U32Rec, Writer};
 
 use super::pinned;
 use crate::plugin_config::{Binder, ConfigBinder};

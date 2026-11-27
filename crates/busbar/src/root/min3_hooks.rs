@@ -230,7 +230,7 @@ impl Environment {
                         image: Arc::clone(&hook.who.plugin),
                         words: hook
                             .described
-                            .paths(busbar_plugin_abi::kinds::hook::hook::tag::D_WORD)
+                            .paths(busbar_plugin_sdk::kinds::hook::hook::tag::D_WORD)
                             .map(Box::from)
                             .collect(),
                         timeout,
@@ -282,7 +282,7 @@ pub(crate) struct Opened {
     pub(crate) who: Namespace,
     pub(crate) port: Arc<dyn busbar_ports::hook::HookPort>,
     pub(crate) described: busbar_plugin_loader::instance::Described,
-    pub(crate) limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
+    pub(crate) limits: busbar_plugin_sdk::host_side::caller::InstanceLimits,
 }
 
 pub(super) fn configured(cfg: &RootCfg) -> Result<Vec<Configured>, String> {

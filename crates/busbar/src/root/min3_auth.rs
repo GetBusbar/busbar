@@ -22,7 +22,7 @@ use busbar_kernel::{
     plane_driver::port_intents::Namespace, plane_grants::ReplayGuard,
 };
 #[cfg(test)]
-use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::caller::{Caller, InstanceLimits};
 #[cfg(test)]
 use busbar_ports::{
     auth::{AuthIn, AuthPort},
@@ -207,7 +207,7 @@ impl AuthSet {
                 format!("auth.admin_auth: '{name}' has no opened native auth instance")
             })?;
             if instance.opened.methods
-                & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
+                & (busbar_plugin_sdk::auth::M_VERIFY | busbar_plugin_sdk::auth::M_VERIFY_IO)
                 == 0
             {
                 return Err(format!("auth.admin_auth: '{name}' cannot verify"));

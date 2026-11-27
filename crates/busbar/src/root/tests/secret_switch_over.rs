@@ -247,7 +247,7 @@ async fn a_later_open_does_not_change_the_prefix_captured_by_an_existing_need() 
 #[tokio::test]
 async fn an_immutable_prefix_keeps_cycle_refusal_and_releases_its_ports_on_drop() {
     use busbar_kernel::custody::SecretCustody;
-    use busbar_plugin_abi::host_side::caller::CallStack;
+    use busbar_plugin_sdk::host_side::caller::CallStack;
     let binder: Arc<dyn ConfigBinder> =
         Arc::new(Binder::new(Arc::new(Default::default()), Vec::new()));
     let before = BootSecrets::empty(
@@ -289,14 +289,14 @@ async fn an_immutable_prefix_keeps_cycle_refusal_and_releases_its_ports_on_drop(
 
 #[tokio::test]
 async fn reference_config_is_scrubbed_per_binding_before_it_is_returned() {
-    use busbar_plugin_abi::host_side::scrub::Scrub;
     use busbar_plugin_loader::instance::{ErrorBook, SlotRecord, SlotTable};
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
     use busbar_ports::binder::RefSource;
     let slots = Arc::new(SlotTable::new());
     let scrub = Arc::new(Scrub::new());
     let lease = slots.alloc(
         SlotRecord {
-            kind: busbar_plugin_abi::types::KindCode::Plane,
+            kind: busbar_plugin_sdk::types::KindCode::Plane,
             name: Arc::from("consumer"),
             scrub: Arc::clone(&scrub),
             errors: &ErrorBook::None,

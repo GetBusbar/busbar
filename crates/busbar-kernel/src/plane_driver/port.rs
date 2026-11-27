@@ -14,9 +14,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use busbar_contract::services::{Caller, Incarnation};
-use busbar_plugin_abi::fail::failed::F_INTERNAL;
-use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_OUTPUT, RQ_PROJECT};
-use busbar_plugin_abi::records::{tag as g, Reply, U64Rec, Writer};
+use busbar_plugin_sdk::fail::failed::F_INTERNAL;
+use busbar_plugin_sdk::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_OUTPUT, RQ_PROJECT};
+use busbar_plugin_sdk::records::{tag as g, Reply, U64Rec, Writer};
 use busbar_ports::plane::{PlaneIn, PlanePort};
 use busbar_ports::{CallCx, PortError};
 use tracing::Instrument as _;
@@ -42,7 +42,7 @@ use super::AuditSink;
 use crate::push::StorePushQueue;
 use crate::refusal::{ClientRefusal, RefusalMap};
 use crate::teller::UnitCtx;
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 
 /// How long the plane has to drop its per-carrier state at a carrier's end.
 const CARRIER_END_GRACE: Duration = Duration::from_secs(5);
@@ -1278,7 +1278,7 @@ pub(crate) fn port_refused<K: super::port_session::Calls + ?Sized>(
     let mut items = super::port_auth::refuse_request(calls, req, body, &refusal, effects);
     if matches!(
         error,
-        PortError::Call(busbar_plugin_abi::fail::CallError::Quarantined)
+        PortError::Call(busbar_plugin_sdk::fail::CallError::Quarantined)
     ) {
         super::port_serve::stamp_retry_after(
             &mut items,
@@ -2579,7 +2579,7 @@ async fn drive_session(
     .with_route(route)
     // A recovery poll (core-built, RQ_RECOVERY) has no caller: a RUN_USAGE it states is checked by
     // instance alone, against the work reference core polled (INTERFACE-MOVE J1, ruling (d)).
-    .with_recovery((req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0).then_some(req.work))
+    .with_recovery((req.flags & busbar_plugin_sdk::plane::RQ_RECOVERY != 0).then_some(req.work))
     // R13-RUNBILL: the instance's declared fee units, the list its units' fee refunds are drawn from: a
     // RUN_USAGE answer keeps their rows as the request's fee report; a recovery poll states none.
     .with_fee_units(fee_units)
@@ -3002,9 +3002,9 @@ mod forward_span {
 
     use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::services::Caller;
-    use busbar_plugin_abi::fail::FaultReason;
-    use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::CALLER_PUBLIC;
+    use busbar_plugin_sdk::fail::FaultReason;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
+    use busbar_plugin_sdk::plane::CALLER_PUBLIC;
     use busbar_ports::plane::{
         HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -3059,7 +3059,7 @@ mod forward_span {
 
     impl PlanePort for Stub {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
-            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            use busbar_plugin_sdk::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
         }
         fn route_caller(&self, route: u32) -> Option<u32> {
@@ -3102,9 +3102,9 @@ mod forward_span {
             _: &[u8],
             _: &mut dyn FnMut(PlaneOut<'_>),
         ) -> Result<PlaneSession, PortError> {
-            if req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0 {
+            if req.flags & busbar_plugin_sdk::plane::RQ_RECOVERY != 0 {
                 return Err(PortError::Failed {
-                    code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+                    code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
                     text: "unavailable".into(),
                     retry_after_s: None,
                     backend_status: None,
@@ -3293,7 +3293,7 @@ mod forward_span {
         };
         assert_eq!(
             (decision.status, decision.code),
-            (502, busbar_plugin_abi::fail::failed::F_UNAVAILABLE)
+            (502, busbar_plugin_sdk::fail::failed::F_UNAVAILABLE)
         );
     }
 
@@ -3613,7 +3613,7 @@ mod forward_span {
     /// plane declared (an unlabelled fact key is not one).
     #[test]
     fn an_arrival_opens_its_claims_span_with_the_units_forward_span_beneath_it() {
-        use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+        use busbar_plugin_sdk::plane::{FK_LABEL, FK_TEXT};
         let mut stub = Stub::on("/{pool}/v1/messages");
         stub.span = Some("named".into());
         stub.fact_keys = vec![
@@ -3657,7 +3657,7 @@ mod forward_span {
     /// or a label under a name of core's own fields, fills none.
     #[test]
     fn the_request_answers_label_facts_fill_forward() {
-        use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+        use busbar_plugin_sdk::plane::{FK_LABEL, FK_TEXT};
         use busbar_ports::FactVal;
         let mut stub = Stub::on("/forward");
         stub.fact_keys = vec![

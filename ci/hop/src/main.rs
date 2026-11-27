@@ -4,7 +4,7 @@
 //! `ci/hop`: no thread hop around a plugin entry (ABI-MIN3-INTERFACE §15 rule 10, §0 I10, §10.7; owner W1-H0).
 //!
 //! `entry::guard` is the only entry path and is always called inline, on the thread that runs the plugin. A
-//! syn scan of the MIN-3 entry machinery (`busbar-plugin-abi[host]` and plugin-loader's MIN-3 files) refuses:
+//! syn scan of the MIN-3 entry machinery (`busbar-plugin-sdk[host]` and plugin-loader's MIN-3 files) refuses:
 //! - a call of `on_plugin_thread` anywhere but stage.rs's `dlopen_on_worker`, `dlclose_on_worker`,
 //!   `open_on_worker` and `close_on_worker` (busbar-ffi's dlopen/dlclose, W1-L1) and `name_still_loaded` probe, and one call in admit.rs (admit's `dlopen` with the `busbar_plugin()` call):
 //!   none is a plugin entry;
@@ -37,7 +37,7 @@ use syn::{Attribute, Expr, ExprCall, ExprMethodCall, ImplItemFn, ItemFn, ItemImp
 
 /// The MIN-3 entry machinery, relative to the repository root.
 const SCOPE: [&str; 8] = [
-    "crates/busbar-plugin-abi/src/host_side",
+    "crates/busbar-plugin-sdk/src/host_side",
     "crates/plugin-loader/src/adapters",
     "crates/busbar-ports/src",
     "crates/plugin-loader/src/admit.rs",
@@ -536,7 +536,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 mod tests {
     use super::*;
 
-    const HOST: &str = "crates/busbar-plugin-abi/src/host_side/driver.rs";
+    const HOST: &str = "crates/busbar-plugin-sdk/src/host_side/driver.rs";
 
     #[test]
     fn on_plugin_thread_is_allowed_only_at_the_named_sites() {

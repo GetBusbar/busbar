@@ -3,7 +3,7 @@
 
 //! C-TRANSPORT-CLOSE (ABI-MIN3-INTERFACE §14): E_CLOSE on drain, revoke and timeout; no E_CLOSE after CLOSE, EOF
 //! or a lost socket (C1 + K8). Each framer's arm (transport-ws close codes 1012/1008/1013, transport-webrtc's final
-//! close datagrams) runs in its repo. CR_CAPACITY_EXHAUSTED is retired (busbar-plugin-abi transport.rs, Transport
+//! close datagrams) runs in its repo. CR_CAPACITY_EXHAUSTED is retired (busbar-plugin-sdk transport.rs, Transport
 //! 2.0: the engine's reasons are CR_NORMAL, CR_DRAIN, CR_REVOKED and CR_TIMEOUT; ABI numbers are never reused).
 //!
 //! The core arms run where core decides a close, beside the framed session and the listener that drive it:

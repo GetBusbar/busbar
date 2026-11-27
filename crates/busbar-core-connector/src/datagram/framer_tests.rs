@@ -9,8 +9,8 @@
 
 use std::sync::{Arc, OnceLock};
 
-use busbar_plugin_abi::transport as wire;
 use busbar_plugin_loader::test_host::{self, NativeTransports};
+use busbar_plugin_sdk::transport as wire;
 use busbar_ports::transport::{ConnIn, TransportOut, TransportPort, TransportSession};
 
 #[path = "../../../busbar-plugin-test/tests/fixtures/min3_transport.rs"]

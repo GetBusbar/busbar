@@ -27,15 +27,15 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use busbar_plugin_abi::auth::{self, tag as auth_tag};
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-use busbar_plugin_abi::fail::{failed, Fail};
-use busbar_plugin_abi::host::{ct_eq, Host};
-use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
-use busbar_plugin_abi::need::{egress, ChainBytes};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
-use busbar_plugin_abi::Auth;
+use busbar_plugin_sdk::auth::{self, tag as auth_tag};
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID};
+use busbar_plugin_sdk::fail::{failed, Fail};
+use busbar_plugin_sdk::host::{ct_eq, Host};
+use busbar_plugin_sdk::need::need_flag::{TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_sdk::need::{egress, ChainBytes};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as record, Records, Reply, Writer};
+use busbar_plugin_sdk::Auth;
 
 /// Where the redirect image sends the browser at BEGIN unless `authorize_url` says otherwise.
 pub const AUTHORIZE_URL: &str = "https://idp.test/authorize";
@@ -367,7 +367,7 @@ impl Open for RefLoginCredential {
             .schema(CREDENTIAL_SCHEMA)
             // INTERFACE-MOVE row 17: `url` is the operator's directory, the one setting whose value names the
             // operator-infrastructure endpoint `check` states (as busbar-auth-ldap declares FETCH /url).
-            .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/url");
+            .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/url");
     }
 }
 

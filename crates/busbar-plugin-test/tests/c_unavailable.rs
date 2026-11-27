@@ -11,12 +11,12 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::{
+use busbar_plugin_sdk::fail::{refused, Fail};
+use busbar_plugin_sdk::host::{
     alg, crypto_status, CryptoErr, CryptoReq, CryptoRet, Ctx, Digest, Hash, Host, HostExt, HostFns,
     Key,
 };
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::types::Status;
 
 /// The CRYPTO-SEAM deny list the stub states (`supports` false for MD5 and RSA_OAEP_SHA1): those two algs answer
 /// UNAVAILABLE; any other request is outside this case and answers INVALID.
@@ -152,7 +152,7 @@ autotests = false
 autobenches = false
 
 [lib]
-name = "busbar_plugin_abi"
+name = "busbar_plugin_sdk"
 path = '{lib}'
 
 [dependencies]

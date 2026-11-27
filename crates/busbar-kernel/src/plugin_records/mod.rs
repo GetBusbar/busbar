@@ -6,7 +6,7 @@
 
 use core::future::Future;
 
-use busbar_plugin_abi::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::Caller;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordsDenied {

@@ -4,20 +4,20 @@
 //! The transport port (IF §11.3): the frozen trait the connector drives, implemented over the kind's proxy by
 //! `adapters::transport::TransportAdapter`.
 
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::records::Records;
 
 use crate::PortError;
 
 /// One live transport session (a connection) and its output state.
 pub struct TransportSession {
-    pub s: crate::KindSession<busbar_plugin_abi::host_side::boundary::kind::Transport>,
+    pub s: crate::KindSession<busbar_plugin_sdk::host_side::boundary::kind::Transport>,
     /// The session's one validator of the output rules: what the engine asked of each stream and
     /// what the session has written for it (rules L1 to L7 and L9).
-    pub wire: busbar_plugin_abi::wire::Wire,
+    pub wire: busbar_plugin_sdk::wire::Wire,
 }
 
 impl TransportSession {
-    pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_abi::host_side::driver::Instance> {
+    pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance> {
         self.s.instance()
     }
 }

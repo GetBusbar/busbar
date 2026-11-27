@@ -32,7 +32,7 @@ pub const CALLER_CREDENTIAL_KIND: &str = "caller_credential";
 
 /// The most caller carriers a plane states for one protocol word (D_PROTOCOL_CALLER_CARRIER).
 pub const CALLER_CARRIERS_PER_PROTOCOL: usize =
-    busbar_plugin_abi::plane::CALLER_CARRIERS_PER_PROTOCOL;
+    busbar_plugin_sdk::plane::CALLER_CARRIERS_PER_PROTOCOL;
 
 /// The one carrier a Caller-source member reads the caller's upstream credential from, fixed at
 /// assembly ([`choose_carrier`]).

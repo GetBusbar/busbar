@@ -8,7 +8,7 @@ use crate::persistence::{
     host_records::tests::Backend,
 };
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::{fail::CallError, host_side::caller::BoxFut};
+use busbar_plugin_sdk::{fail::CallError, host_side::caller::BoxFut};
 use busbar_ports::{auth::*, CallCx, PortError};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},

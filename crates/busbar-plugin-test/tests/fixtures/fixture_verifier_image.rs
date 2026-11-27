@@ -29,14 +29,14 @@
 
 use std::collections::HashMap;
 
-use busbar_plugin_abi::auth::{self, tag as atag, AuthReq};
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Out, Writer};
-use busbar_plugin_abi::Auth;
+use busbar_plugin_sdk::auth::{self, tag as atag, AuthReq};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag, Out, Writer};
+use busbar_plugin_sdk::Auth;
 
 /// The scheme prefix of the Bearer's token.
 const TOKEN_PREFIX: &str = "fixture.";
@@ -318,5 +318,5 @@ impl Auth for FixtureVerifier {
     }
 }
 
-busbar_plugin_abi::plugin!(Auth, FixtureVerifier, former_names: "claims-fixture", name: "fixture-verifier");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Auth, FixtureVerifier, former_names: "claims-fixture", name: "fixture-verifier");
+busbar_plugin_sdk::export!(PLUGIN);

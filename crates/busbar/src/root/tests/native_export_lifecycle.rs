@@ -1013,7 +1013,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
     assert_eq!(
         fixture
             .door
-            .render_scope(busbar_plugin_abi::export::SCOPE_METRICS, &[])
+            .render_scope(busbar_plugin_sdk::export::SCOPE_METRICS, &[])
             .unwrap()
             .status,
         200,
@@ -1131,7 +1131,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
         assert_eq!(
             fixture
                 .door
-                .render_scope(busbar_plugin_abi::export::SCOPE_METRICS, &[])
+                .render_scope(busbar_plugin_sdk::export::SCOPE_METRICS, &[])
                 .unwrap()
                 .status,
             200

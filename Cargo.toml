@@ -9,11 +9,8 @@ members = [
     "crates/busbar-core-admin",
     "crates/busbar-core-oauth2",
     "crates/busbar-contract",
-    "crates/busbar-count",
-    "crates/busbar-json",
     "crates/busbar-artifact-metadata",
     "crates/busbar-artifact-verifier",
-    "crates/busbar-secure",
     # The capability mint; only busbar-kernel and busbar-contract may list it (deny.toml).
     "crates/busbar-seal",
     "crates/busbar-crypto",
@@ -27,8 +24,8 @@ members = [
     "crates/busbar-kernel-audit",
     "crates/plugin-loader",
     "crates/busbar-ports",
-    "crates/busbar-ffi",
-    "crates/busbar-plugin-abi",
+    # The plugin ABI and its one codec (SDK-CRATE-DESIGN): core and every plugin build on it.
+    "crates/busbar-plugin-sdk",
     "crates/busbar-plugin-bench",
     "crates/busbar-plugin-test",
     # Core's repository checks (no-getrandom, crypto-graph), one CI job line each.
@@ -67,7 +64,7 @@ bytes = "1"
 # (allow_filesystem(false)): 0.3.2's /dev/fd walk is unsound; see its cargo-vet exemption.
 close_fds = "=0.3.2"
 core_affinity = "0.8"
-# The host buffer pool's per-class bounded MPMC queues (busbar-plugin-abi[host], IF §10.1, AGREED 209).
+# The host buffer pool's per-class bounded MPMC queues (busbar-plugin-sdk[host], IF §10.1, AGREED 209).
 crossbeam-queue = { version = "0.3", default-features = false, features = ["std"] }
 # 3.x dropped its `std` feature (core::error::Error); no default features keeps pkcs8/pem, rand_core and zeroize out.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
@@ -181,7 +178,7 @@ url = "2"
 # Pinned exactly: the version selects the small unicode-rs IDNA backend over ICU4X.
 idna_adapter = "=1.1.0"
 idna = { version = "1.1.0", default-features = false, features = ["alloc", "compiled_data"] }
-# 1.9: `optimization_barrier`, the barrier after every block-store wipe (busbar-secure, the connector).
+# 1.9: `optimization_barrier`, the barrier after every block-store wipe (busbar-plugin-sdk `secure`, the connector).
 zeroize = "1.9"
 unicode-normalization = "0.1.25"
 # The shared fast-hash aliases (foldhash::HashMap / HashSet, per-process seeded) the bad-pattern rules
@@ -192,7 +189,7 @@ unicode-normalization = "0.1.25"
 # busbar: the default distribution's build script sets a `linked_section_<section>` cfg per linked
 # plane door; core's source gates a few tests on two of them, and core alone sets none.
 # busbar-core-connector: mio's poll(2) backend switch, mirrored by the short-transfer readiness gate.
-# busbar-ffi: C-STALE-PANIC's bare-store negative control (CI job `ffi`; busbar-plugin-test runs the case under it).
+# busbar-plugin-sdk: C-STALE-PANIC's bare-store negative control (CI job `ffi`; busbar-plugin-test runs the case under it).
 # busbar-kernel: busbar_loom, set by CI job `loom` only: the lib test compiles the loom tests and no other unit test;
 # busbar_unit_tests = "a".."d" and "fixtures", set by its build script: the unit-test shards BUSBAR_KERNEL_TEST_SHARD selects (all by default).
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(linked_section_pools)", "cfg(linked_section_agents)", "cfg(linked_section_streams)", "cfg(mio_unsupported_force_poll_poll)", "cfg(loom)", "cfg(busbar_abi_test_bare_current)", "cfg(busbar_loom)", "cfg(busbar_unit_tests, values(\"a\", \"b\", \"c\", \"d\", \"fixtures\"))"] }

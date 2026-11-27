@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use busbar_kernel::config::limits::LimitsResolved;
 use busbar_kernel::config::RootCfg;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::{BootPhase, InstanceSpec, OpenedPort};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::transport::TransportPort;
 
 use super::{Configured, MinRegistry};

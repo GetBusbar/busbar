@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::records::{Reply, Writer};
+use busbar_plugin_sdk::records::{Reply, Writer};
 
 fn request_budget(bytes: u32) -> (Arc<ProcessAdmission>, RequestLease) {
     let budget = ProcessAdmission::with_limits(2, bytes, 0);
@@ -321,15 +321,15 @@ impl TransportPort for ObservedBegin {
         self.inner.protocols()
     }
     fn facts(&self) -> u64 {
-        busbar_plugin_abi::transport::FB_SERVER
+        busbar_plugin_sdk::transport::FB_SERVER
     }
     fn begin(
         &self,
         input: &ConnIn<'_>,
         sink: &mut dyn FnMut(busbar_ports::transport::TransportOut<'_>),
     ) -> Result<busbar_ports::transport::TransportSession, busbar_ports::PortError> {
-        assert_eq!(input.role, busbar_plugin_abi::transport::ROLE_SERVER);
-        assert_eq!(input.flags, busbar_plugin_abi::transport::CONN_ACCEPT);
+        assert_eq!(input.role, busbar_plugin_sdk::transport::ROLE_SERVER);
+        assert_eq!(input.flags, busbar_plugin_sdk::transport::CONN_ACCEPT);
         assert!(input.alpn.is_empty() && input.sni.is_empty() && input.tls_peer_cert.is_empty());
         assert!(
             input.head.is_empty()
@@ -391,7 +391,7 @@ impl TransportPort for ObservedBegin {
 async fn actual_tcp_accept_passes_real_socket_facts_and_host_clock_to_native_begin() {
     // The host clock's zero point is this process's first reading of it, taken here, before any
     // other clock in the process starts: a begin stated on another zero point is then 50 ms off.
-    let _ = busbar_plugin_abi::host_side::host_vt::vt::mono();
+    let _ = busbar_plugin_sdk::host_side::host_vt::vt::mono();
     std::thread::sleep(Duration::from_millis(50));
     busbar_core_admin::install();
     let app = crate::root::min3_auth::tests::physical_app().await;
@@ -409,14 +409,14 @@ async fn actual_tcp_accept_passes_real_socket_facts_and_host_clock_to_native_beg
     let client_address = client.local_addr().unwrap();
     let (stream, _) = listener.accept().await.unwrap();
     // ConnInfo.mono_ns is on the clock the plugin's Host::mono_ns and its WAKE_AT are on.
-    let before = busbar_plugin_abi::host_side::host_vt::vt::mono();
+    let before = busbar_plugin_sdk::host_side::host_vt::vt::mono();
     assert!(matches!(
         native
             .accepted(stream, None, std::time::Instant::now())
             .await,
         Err(InputError::Transport(_))
     ));
-    let after = busbar_plugin_abi::host_side::host_vt::vt::mono();
+    let after = busbar_plugin_sdk::host_side::host_vt::vt::mono();
     let seen = port.seen.lock().unwrap().take().unwrap();
     assert_eq!(seen.0, client_address.to_string());
     assert_eq!(seen.1, server_address.to_string());

@@ -12,14 +12,14 @@
 //! back as the port's error and the instance keeps serving (no FAULT, no quarantine). Over busbar-ffi's safe host
 //! API the raw answers are read back: exactly one FAIL record each, and the REFUSED answer's `records()` empty.
 
-use busbar_ffi::host::{OpenAnswer, OutLease};
-use busbar_ffi::image::Admitted;
-use busbar_ffi::{Bytes, Status};
-use busbar_plugin_abi::fail::failed::F_LIMIT;
-use busbar_plugin_abi::fail::refused::R_INVALID;
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::records::{tag, Records};
+use busbar_plugin_loader::host_fns::HOST;
+use busbar_plugin_sdk::fail::failed::F_LIMIT;
+use busbar_plugin_sdk::fail::refused::R_INVALID;
+use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+use busbar_plugin_sdk::ffi::image::Admitted;
+use busbar_plugin_sdk::ffi::{Bytes, Status};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::records::{tag, Records};
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::export::ExportPort;
@@ -33,14 +33,14 @@ const SCOPE_OK: u32 = 3;
 /// An export image with D_MAX_OUT = 64 (core clamps it up to its 4 KiB entry-buffer floor, §10.1) whose sync
 /// `render` answers per scope. No `unsafe`: the glue is `plugin!`'s output.
 mod fixture {
-    use busbar_plugin_abi::fail::refused::R_INVALID;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{Out, Writer};
-    use busbar_plugin_abi::types::Bytes;
-    use busbar_plugin_abi::Export;
+    use busbar_plugin_sdk::fail::refused::R_INVALID;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Writer};
+    use busbar_plugin_sdk::types::Bytes;
+    use busbar_plugin_sdk::Export;
 
     use super::{SCOPE_FULL, SCOPE_REFUSE};
 
@@ -58,7 +58,7 @@ mod fixture {
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             d.max_out(64);
-            d.methods(busbar_plugin_abi::export::M_RENDER);
+            d.methods(busbar_plugin_sdk::export::M_RENDER);
         }
     }
 
@@ -70,7 +70,7 @@ mod fixture {
             _snapshot: Bytes<'_>,
             out: &mut Out<'_>,
         ) -> Result<(), Fail> {
-            let body = busbar_plugin_abi::export::tag::BODY;
+            let body = busbar_plugin_sdk::export::tag::BODY;
             if scope == SCOPE_FULL {
                 // Up to max_out: every record that fits is written; the first that does not is the `Full`
                 // returned (as F_LIMIT, `From<Full> for Fail`).
@@ -79,7 +79,7 @@ mod fixture {
                     out.put(body, &chunk)?;
                 }
             }
-            out.put_text(busbar_plugin_abi::export::tag::CONTENT_TYPE, "text/plain")?;
+            out.put_text(busbar_plugin_sdk::export::tag::CONTENT_TYPE, "text/plain")?;
             out.put(body, b"ok")?;
             if scope == SCOPE_REFUSE {
                 return Err(Fail::refused_because(R_INVALID, "refused after writing"));
@@ -88,7 +88,7 @@ mod fixture {
         }
     }
 
-    busbar_plugin_abi::plugin!(Export, Filler, name: "fixture-fail-reset");
+    busbar_plugin_sdk::plugin!(Export, Filler, name: "fixture-fail-reset");
 }
 
 fn render(port: &dyn ExportPort, scope: u32) -> (Result<(), PortError>, Vec<u8>) {
@@ -105,14 +105,14 @@ type Rendered = (Status, Vec<(u16, Vec<u8>)>, Option<(u32, usize)>);
 /// One raw `render` over busbar-ffi's host API on a lease that grows up to `max_out`: the status and the
 /// answer's records as (tag, body).
 fn raw_render(
-    instance: &busbar_ffi::host::Instance<busbar_plugin_abi::export::Marker>,
+    instance: &busbar_plugin_sdk::ffi::host::Instance<busbar_plugin_sdk::export::Marker>,
     scope: u32,
     max_out: usize,
 ) -> Rendered {
     let mut lease =
         OutLease::new(vec![0; 4096], max_out).unwrap_or_else(|| panic!("the ACTIVE stack is full"));
-    let status = busbar_plugin_abi::export::pack::render(0, scope, Bytes::new(&[]), |call| {
-        instance.call(busbar_plugin_abi::export::slot::render, call, &mut lease)
+    let status = busbar_plugin_sdk::export::pack::render(0, scope, Bytes::new(&[]), |call| {
+        instance.call(busbar_plugin_sdk::export::slot::render, call, &mut lease)
     });
     lease.with_answer(|bytes| {
         let recs: Vec<(u16, Vec<u8>)> = Records::new(bytes)
@@ -183,7 +183,7 @@ fn full_is_one_fail_f_limit_and_the_instance_stays_live() {
         .unwrap_or_else(|_| panic!("the fixture image must be admitted by busbar-ffi"));
     let mut opening =
         OutLease::new(vec![0; 4096], 1 << 20).unwrap_or_else(|| panic!("the ACTIVE stack is full"));
-    let instance = match image.open::<busbar_plugin_abi::export::Marker>(
+    let instance = match image.open::<busbar_plugin_sdk::export::Marker>(
         &HOST,
         b"{}".to_vec(),
         0,
@@ -225,8 +225,8 @@ fn full_is_one_fail_f_limit_and_the_instance_stays_live() {
     assert_eq!(
         recs.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
         [
-            busbar_plugin_abi::export::tag::CONTENT_TYPE,
-            busbar_plugin_abi::export::tag::BODY
+            busbar_plugin_sdk::export::tag::CONTENT_TYPE,
+            busbar_plugin_sdk::export::tag::BODY
         ]
     );
     assert_eq!(fail, None, "an OK answer carries no FAIL");

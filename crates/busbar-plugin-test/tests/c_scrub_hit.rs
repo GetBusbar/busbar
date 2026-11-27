@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_kernel::custody::{CustodyKey, Probe, SecretCustody};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
 use tokio::sync::Notify;
 
 use self::fixture::{caller, source, Fixture, Vault};
@@ -354,11 +354,11 @@ pub(crate) mod fixture {
     use busbar_contract::secret_ref::SecretRef;
     use busbar_contract::secure::SecureVec;
     use busbar_kernel::custody::{Custody, CustodyEvent, CustodyHost, CustodyKey, SecretSource};
-    use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-    use busbar_plugin_abi::fail::refused::R_NOT_FOUND;
-    use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-    use busbar_plugin_abi::host_side::scrub::Scrub;
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+    use busbar_plugin_sdk::fail::refused::R_NOT_FOUND;
+    use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::types::KindCode;
     use busbar_ports::secret::{SecretAnswer, SecretPort};
     use busbar_ports::{CallCx, PortError};
     use tokio::sync::Notify;

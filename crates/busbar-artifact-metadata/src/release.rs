@@ -17,9 +17,9 @@
 //! it is ([`engine_in_range`]): a pre-release of 1.6.0 is above every 1.5.x and below 1.6.0, so a plugin that
 //! states `engine_min: "1.6.0"` is not admitted by 1.6.0-rc.1.
 
-use busbar_plugin_abi::versions::{EngineVersion, ENGINE};
+use busbar_plugin_sdk::versions::{EngineVersion, ENGINE};
 
-/// This crate's version: the engine's, checked against busbar-plugin-abi's [`ENGINE`] below.
+/// This crate's version: the engine's, checked against busbar-plugin-sdk's [`ENGINE`] below.
 const PACKAGE: &str = env!("CARGO_PKG_VERSION");
 
 /// The version this build reports: [`PACKAGE`], or the release version it was stamped with.
@@ -30,11 +30,11 @@ pub const PRE_RELEASE: bool = RELEASE.len() != PACKAGE.len();
 
 const _: () = assert!(
     is_engine(PACKAGE, ENGINE),
-    "busbar-artifact-metadata's version is not busbar-plugin-abi's engine version"
+    "busbar-artifact-metadata's version is not busbar-plugin-sdk's engine version"
 );
 
-/// The stamp itself is busbar-plugin-abi's, the one definition a plugin's stamp uses too.
-pub use busbar_plugin_abi::versions::{release, stamps};
+/// The stamp itself is busbar-plugin-sdk's, the one definition a plugin's stamp uses too.
+pub use busbar_plugin_sdk::versions::{release, stamps};
 
 /// Whether this engine ([`ENGINE`], reporting [`RELEASE`]) lies in a plugin stamp's engine range `[min, max]`.
 #[must_use]

@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::records::{ScopeRef, VirtualKey};
-use busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::fail::refused::R_BAD_CREDENTIAL;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 
 use super::*;
 use crate::auth::admission_table::{decide, Decision, Refusal, Target};

@@ -12,8 +12,8 @@ use super::operator_hosts::{
     audit_due, judge_operator_hosts, settled_unwritten_host, AUDIT_WINDOW,
 };
 use super::*;
-use busbar_plugin_abi::need::need_flag::TLS_REQUIRED;
-use busbar_plugin_abi::records::{
+use busbar_plugin_sdk::need::need_flag::TLS_REQUIRED;
+use busbar_plugin_sdk::records::{
     endpoint_purpose, EndpointPathRec, MaskRec, Records, Reply, Writer,
 };
 use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
@@ -557,7 +557,7 @@ fn decode(
         .put_pod(
             tag::D_METHODS,
             &MaskRec {
-                mask: busbar_plugin_abi::kinds::store::store::REQUIRED,
+                mask: busbar_plugin_sdk::kinds::store::store::REQUIRED,
             },
         )
         .unwrap();
@@ -664,12 +664,12 @@ fn decode_plane(
         .put_pod(
             tag::D_METHODS,
             &MaskRec {
-                mask: busbar_plugin_abi::kinds::plane::plane::REQUIRED,
+                mask: busbar_plugin_sdk::kinds::plane::plane::REQUIRED,
             },
         )
         .unwrap();
     frame
-        .put_text(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH, public_url)
+        .put_text(busbar_plugin_sdk::plane::tag::D_PUBLIC_URL_PATH, public_url)
         .unwrap();
     for (purpose, pointer) in items {
         frame
@@ -731,7 +731,7 @@ fn decode_plane_core(
         .put_pod(
             tag::D_METHODS,
             &MaskRec {
-                mask: busbar_plugin_abi::kinds::plane::plane::REQUIRED,
+                mask: busbar_plugin_sdk::kinds::plane::plane::REQUIRED,
             },
         )
         .unwrap();
@@ -761,7 +761,7 @@ fn decode_plane_core(
 #[test]
 fn an_endpoint_path_overlapping_any_core_written_position_is_refused_and_an_unreadable_core_pointer_too(
 ) {
-    use busbar_plugin_abi::plane::tag::{
+    use busbar_plugin_sdk::plane::tag::{
         D_CALLER_UPSTREAMS_PATH, D_PUBLIC_URL_PATH, D_ROUTE_AUTH_PATH,
     };
     let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
@@ -821,10 +821,10 @@ fn decode_core(
 ) -> Result<Described, crate::refusal::Refusal> {
     let mask = match kind {
         KindCode::Export => {
-            busbar_plugin_abi::kinds::export::export::REQUIRED
-                | busbar_plugin_abi::kinds::export::export::M_RENDER
+            busbar_plugin_sdk::kinds::export::export::REQUIRED
+                | busbar_plugin_sdk::kinds::export::export::M_RENDER
         }
-        _ => busbar_plugin_abi::kinds::plane::plane::REQUIRED,
+        _ => busbar_plugin_sdk::kinds::plane::plane::REQUIRED,
     };
     let mut frame = Reply::new();
     frame.put_pod(tag::D_METHODS, &MaskRec { mask }).unwrap();
@@ -859,11 +859,11 @@ fn admission_overlap_walks_every_core_written_position_and_the_caller_upstreams(
         .collect();
     positions.push((
         KindCode::Plane,
-        busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
+        busbar_plugin_sdk::plane::tag::D_CALLER_UPSTREAMS_PATH,
     ));
     assert!(positions.contains(&(
         KindCode::Export,
-        busbar_plugin_abi::export::tag::D_SCOPES_PATH
+        busbar_plugin_sdk::export::tag::D_SCOPES_PATH
     )));
     for (kind, core_tag) in positions {
         let at: &[(u16, &[u8])] = &[(core_tag, b"/core")];

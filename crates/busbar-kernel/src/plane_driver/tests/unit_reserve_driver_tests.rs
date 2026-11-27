@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::count::Count;
 use busbar_contract::records::{ScopeRef, VirtualKey};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CORE, RV_ACCEPT, SRC_REPORTED, W_MEMBER, W_STREAM};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{FROM_CORE, RV_ACCEPT, SRC_REPORTED, W_MEMBER, W_STREAM};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::{FactRef, PortError};
 
@@ -634,7 +634,7 @@ fn request(rig: &Rig, unit: u64, members: &[&str]) -> Request {
     let money = Arc::clone(&rig.money);
     let unavailable = || ClientRefusal {
         status: 503,
-        code: busbar_plugin_abi::fail::refused::R_POLICY,
+        code: busbar_plugin_sdk::fail::refused::R_POLICY,
         text: "unavailable".into(),
     };
     // The listener's ordinary commit (`port_mount`): the real admission, its rollback, its unit.
@@ -646,7 +646,7 @@ fn request(rig: &Rig, unit: u64, members: &[&str]) -> Request {
                 *noted.lock().unwrap() = Some(format!("{error:?}"));
                 ClientRefusal {
                     status: 429,
-                    code: busbar_plugin_abi::fail::refused::R_BUDGET,
+                    code: busbar_plugin_sdk::fail::refused::R_BUDGET,
                     text: "budget exhausted".into(),
                 }
             })?;

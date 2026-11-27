@@ -10,8 +10,8 @@
 /// The shim arm (W1-A3): a FAILED Fail with both facts answers FAIL then exactly FACT(1, 30), FACT(2, 503).
 #[test]
 fn the_shim_writes_fail_then_its_facts() {
-    use busbar_plugin_abi::fail::{fact, failed};
-    use busbar_plugin_abi::records::{tag, FailRec};
+    use busbar_plugin_sdk::fail::{fact, failed};
+    use busbar_plugin_sdk::records::{tag, FailRec};
 
     use crate::bridge_fixture::{self as fx, Status};
 
@@ -42,10 +42,10 @@ fn the_shim_writes_fail_then_its_facts() {
 /// BadRecords; the stated facts read back through `fail_fact`, and only on FAILED.
 #[test]
 fn hand_written_bad_fact_answers_fault() {
-    use busbar_plugin_abi::fail::{fact, failed, FaultReason};
-    use busbar_plugin_abi::host::Answer;
-    use busbar_plugin_abi::records::{tag, FailRec, RecErr, Reply, Writer};
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::fail::{fact, failed, FaultReason};
+    use busbar_plugin_sdk::host::Answer;
+    use busbar_plugin_sdk::records::{tag, FailRec, RecErr, Reply, Writer};
+    use busbar_plugin_sdk::types::Status;
 
     let answer = |status: Status, facts: &[(u32, u64)], extra: Option<u16>| {
         let mut r = Reply::new();
@@ -120,7 +120,7 @@ fn hand_written_bad_fact_answers_fault() {
 #[test]
 fn store_adapter_maps_the_facts() {
     use busbar_contract::persistence::Failure;
-    use busbar_plugin_abi::fail::failed;
+    use busbar_plugin_sdk::fail::failed;
     use busbar_plugin_test::fake_needs::FakeNeeds;
     use busbar_ports::PortError;
 
@@ -182,8 +182,8 @@ fn store_adapter_maps_the_facts() {
 
 #[test]
 fn secret_adapter_maps_the_facts() {
-    use busbar_plugin_abi::host_side::scrub::Scrub;
     use busbar_plugin_loader::adapters::secret::port_failure;
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
     use busbar_ports::PortError;
 
     let scrub = Scrub::new();
@@ -225,11 +225,11 @@ fn secret_adapter_maps_the_facts() {
 /// login outcomes).
 #[test]
 fn auth_adapter_maps_the_facts() {
-    use busbar_plugin_abi::auth::SECURITY_CHECK;
-    use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
-    use busbar_plugin_abi::host_side::scrub::Scrub;
-    use busbar_plugin_abi::types::Status;
     use busbar_plugin_loader::adapters::auth::plugin_error;
+    use busbar_plugin_sdk::auth::SECURITY_CHECK;
+    use busbar_plugin_sdk::fail::{failed, CallError, FaultReason};
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::types::Status;
     use busbar_ports::PluginCode;
     use busbar_ports::PortError;
 
@@ -298,9 +298,9 @@ fn auth_adapter_maps_the_facts() {
 /// REFUSED answer carries no fact.
 #[test]
 fn hook_adapter_maps_the_facts() {
-    use busbar_plugin_abi::fail::failed;
-    use busbar_plugin_abi::host_side::scrub::Scrub;
     use busbar_plugin_loader::adapters::hook::port_error;
+    use busbar_plugin_sdk::fail::failed;
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
     use busbar_ports::PortError;
 
     let scrub = Scrub::new();
@@ -343,9 +343,9 @@ fn hook_adapter_maps_the_facts() {
 fn export_adapter_maps_the_facts() {
     use std::time::{Duration, Instant};
 
-    use busbar_plugin_abi::export::STREAM_LOGS;
-    use busbar_plugin_abi::fail::failed;
-    use busbar_plugin_abi::host_side::caller::CallStack;
+    use busbar_plugin_sdk::export::STREAM_LOGS;
+    use busbar_plugin_sdk::fail::failed;
+    use busbar_plugin_sdk::host_side::caller::CallStack;
     use busbar_plugin_test::fake_needs::FakeNeeds;
     use busbar_ports::{CallCx, PortError};
 
@@ -406,9 +406,9 @@ fn export_adapter_maps_the_facts() {
 /// The plane admin arm (W1-L8): the one `port_error` builder fills the facts on FAILED only.
 #[test]
 fn plane_admin_maps_the_facts() {
-    use busbar_plugin_abi::fail::failed;
-    use busbar_plugin_abi::host_side::scrub::Scrub;
     use busbar_plugin_loader::adapters::plane::port_error;
+    use busbar_plugin_sdk::fail::failed;
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
     use busbar_ports::PortError;
 
     let scrub = Scrub::new();
@@ -450,7 +450,7 @@ fn retry_policy_honours_retry_after() {
     use std::time::Duration;
 
     use busbar_kernel::retry::{Policy, Retry, RetryPolicy, RetrySite};
-    use busbar_plugin_abi::fail::failed;
+    use busbar_plugin_sdk::fail::failed;
     use busbar_ports::PortError;
 
     let err = PortError::Failed {

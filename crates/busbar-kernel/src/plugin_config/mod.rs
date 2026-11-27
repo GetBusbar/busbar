@@ -20,7 +20,7 @@ mod wipe_tests;
 pub(crate) use binder::check_projection;
 pub use binder::{Binder, MAX_BINDINGS};
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 /// An operator PEM CA as the trust anchor of an upstream's `tls.trust` (IF §12.1 `UpstreamTls::trust`): the reader
 /// the binder uses for a D_TRUST_PATH node, under the same trust-anchor rule. Err = core text for the refusal (not

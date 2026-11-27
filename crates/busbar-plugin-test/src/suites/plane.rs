@@ -14,14 +14,14 @@
 
 use std::collections::BTreeMap;
 
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::refused::{
     R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_DENIED, R_EXPIRED, R_NOT_FOUND, R_NOT_TRUSTED, R_POLICY,
     R_RATE_LIMITED, R_UNSUPPORTED,
 };
-use busbar_plugin_abi::plane as p;
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_abi::records::Reply;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane as p;
+use busbar_plugin_sdk::plugin::Plugin;
+use busbar_plugin_sdk::records::Reply;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::codec::plane::{
     encode_catalog, encode_entitle_answers, encode_judged, encode_lookup_hits, encode_refusal,
     encode_upstream_head,

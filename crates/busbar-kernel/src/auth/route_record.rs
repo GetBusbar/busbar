@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
 };
 use busbar_ports::plane::route_who;
@@ -612,14 +612,14 @@ pub fn contested_kind<'a>(claims: &[KindClaim<'a>]) -> Option<(&'a str, &'a str,
 
 /// The route record on the wire: the plane kind's describe item `D_ROUTE_ADMISSION` (required,
 /// exactly one per route), beside `D_ROUTE`, `D_ROUTE_CALLER` and `D_ROUTE_RESOURCES`. The tags, the body layout and the words are the
-/// contract's (`busbar_plugin_abi::vocab::route1`, re-exported by the plane kind); the loader decodes
+/// contract's (`busbar_plugin_sdk::vocab::route1`, re-exported by the plane kind); the loader decodes
 /// the items and refuses an image whose route states no admission, so nothing about a route is
 /// inferred here.
 pub mod wire {
     /// The scope word (exactly `SCOPE_NONE`, or one or both of the others; the kinds of
     /// `SCOPE_SELECTED` are the route's `D_ROUTE_RESOURCES`), the money word and the callers word:
     /// the contract's, not a second definition.
-    pub use busbar_plugin_abi::vocab::route1::{
+    pub use busbar_plugin_sdk::vocab::route1::{
         CALLERS_DISTINCT, CALLERS_SHARED, MONEY_NONE, MONEY_UNIT, SCOPE_NONE, SCOPE_SELECTED,
         SCOPE_WALK,
     };

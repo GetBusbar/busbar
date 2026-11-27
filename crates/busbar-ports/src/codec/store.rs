@@ -12,10 +12,10 @@ use busbar_contract::persistence::{
 };
 use busbar_contract::plugin::KernelSeal;
 use busbar_contract::Secret;
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use busbar_plugin_abi::kinds::store::store as wire;
-use busbar_plugin_abi::records::{tag, Full, Pod, Rec, RecErr, Records, Writer};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::out_bufs::HostOut;
+use busbar_plugin_sdk::kinds::store::store as wire;
+use busbar_plugin_sdk::records::{tag, Full, Pod, Rec, RecErr, Records, Writer};
 
 /// The wire guard of an optional UTC interval; zero = unguarded.
 fn guard(time: Option<owned::TimeGuard>) -> wire::TimeGuard {

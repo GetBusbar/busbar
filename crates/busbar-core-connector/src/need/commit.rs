@@ -9,8 +9,8 @@
 //! no request subject), so the flag is `Invalid` here.
 
 use busbar_kernel::plugin_records::CommitOp;
-use busbar_plugin_abi::host_side::needs::NeedErr;
-use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records};
+use busbar_plugin_sdk::host_side::needs::NeedErr;
+use busbar_plugin_sdk::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records};
 
 /// The most operations one commit carries.
 pub const MAX_OPS: usize = commit::MAX_OPS as usize;

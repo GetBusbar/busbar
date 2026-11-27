@@ -9,7 +9,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use busbar_plugin_abi::records::{tag, Records, U32Rec};
+use busbar_plugin_sdk::records::{tag, Records, U32Rec};
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };
@@ -104,8 +104,8 @@ impl ObservedNativeHttp {
             .unwrap()
             .iter()
             .filter(|(role, flags)| {
-                *role == busbar_plugin_abi::transport::ROLE_SERVER
-                    && *flags == busbar_plugin_abi::transport::CONN_ACCEPT
+                *role == busbar_plugin_sdk::transport::ROLE_SERVER
+                    && *flags == busbar_plugin_sdk::transport::CONN_ACCEPT
             })
             .count()
     }
@@ -241,7 +241,7 @@ impl TransportPort for ObservedNativeHttp {
         parts: EmitParts<'_>,
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        if pieces & busbar_plugin_abi::transport::E_HEAD != 0 {
+        if pieces & busbar_plugin_sdk::transport::E_HEAD != 0 {
             if let Some(head) = parts.head {
                 for record in Records::new(head) {
                     let record = record.expect("the actual native response head has valid records");

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Resolve an external consumer: workspace feature unification must not hide a loader/YAML edge.
-use busbar_json::{self as json, JsonContainerTrait, JsonValueTrait};
+use busbar_plugin_sdk::json::{self as json, JsonContainerTrait, JsonValueTrait};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

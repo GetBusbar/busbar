@@ -9,7 +9,7 @@
 //! own field `plugin_diag` and never into the text. The joined `"{code}: {text}"` exists only for text lines and
 //! one-string displays, where the prefix is added after the cut, so a plugin keeps its full 512 bytes.
 
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
 #[cfg(test)]
 use busbar_ports::PortError;
 
@@ -200,7 +200,7 @@ mod tests {
         let t = PluginText::scrubbed(&Scrub::new(), Some(acme(3)), &raw);
         assert_eq!(
             t.text().len(),
-            busbar_plugin_abi::host_side::scrub::FAIL_TEXT_SHOWN
+            busbar_plugin_sdk::host_side::scrub::FAIL_TEXT_SHOWN
         );
         assert_eq!(
             t.to_string().len(),
@@ -220,7 +220,7 @@ mod tests {
             PluginText::of_port_error(&e),
             Some(PluginText::new(Some(acme(3)), "bad"))
         );
-        let call = PortError::Call(busbar_plugin_abi::fail::CallError::Deadline);
+        let call = PortError::Call(busbar_plugin_sdk::fail::CallError::Deadline);
         assert_eq!(PluginText::of_port_error(&call), None);
     }
 }

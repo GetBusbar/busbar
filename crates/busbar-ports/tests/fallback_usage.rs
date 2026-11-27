@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_abi::plane as p;
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::plane as p;
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::{AttemptState, Declaration};
 use busbar_ports::codec::fallback_wire::words::{self as w, tag};
 use busbar_ports::codec::fallback_wire::{

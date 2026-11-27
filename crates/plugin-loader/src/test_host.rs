@@ -122,7 +122,7 @@ pub use crate::test_native::{test_key, test_manifest, test_sign, test_trust, TES
 /// # Errors
 /// The loader's refusal.
 pub fn admit_linked(
-    plugin: &'static busbar_ffi::LinkedPlugin,
+    plugin: &'static busbar_plugin_sdk::ffi::LinkedPlugin,
 ) -> Result<crate::admit::Admitted, crate::refusal::Refusal> {
     crate::admit::admit_linked(plugin)
 }
@@ -165,7 +165,7 @@ impl NativeStores {
             )
         })?;
         let mut images = crate::instance::ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::host_vt::HOST,
+            &crate::host_fns::HOST,
             Arc::clone(process.slots()),
             crate::instance::Ceilings::DEFAULT,
         );
@@ -238,7 +238,7 @@ impl busbar_ports::binder::ConfigBinder for PlainBinder {
         _slot: u32,
         bound: Vec<u8>,
         _source: &'a dyn busbar_ports::binder::RefSource,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError>,
     > {
@@ -325,7 +325,7 @@ impl NativeTransports {
         })?;
         let identity = admitted.identity().to_owned();
         let mut images = crate::instance::ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::host_vt::HOST,
+            &crate::host_fns::HOST,
             Arc::clone(process.slots()),
             crate::instance::Ceilings::DEFAULT,
         );
@@ -354,7 +354,7 @@ impl NativeTransports {
             identity: &self.identity,
             name,
             config_json: b"{}",
-            limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+            limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
             public_url: None,
             caller_upstreams: &[],
             token_exchange_upstreams: &[],

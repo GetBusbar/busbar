@@ -127,7 +127,7 @@ impl LiveMemberSets {
             .handle
             .get()
             .and_then(std::sync::Weak::upgrade)
-            .ok_or(busbar_plugin_abi::fail::refused::R_UNSUPPORTED)?;
+            .ok_or(busbar_plugin_sdk::fail::refused::R_UNSUPPORTED)?;
         member_set_health_in(&handle.load(), set)
     }
 }
@@ -138,7 +138,7 @@ impl LiveMemberSets {
 fn member_set_health_in(app: &App, set: &str) -> Result<super::port_intents::MemberSetHealth, u32> {
     let view = app.engine_tables_view();
     if !view.member_set_exists(set) {
-        return Err(busbar_plugin_abi::fail::refused::R_NOT_FOUND);
+        return Err(busbar_plugin_sdk::fail::refused::R_NOT_FOUND);
     }
     let now = crate::store::now();
     let mut health = super::port_intents::MemberSetHealth::default();

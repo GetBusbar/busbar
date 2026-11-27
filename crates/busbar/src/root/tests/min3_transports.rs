@@ -71,7 +71,7 @@ impl TransportPort for Framer {
         &self.slots
     }
     fn alpn(&self, role: u32) -> &[Box<str>] {
-        if role == busbar_plugin_abi::transport::ROLE_SERVER {
+        if role == busbar_plugin_sdk::transport::ROLE_SERVER {
             &self.alpn
         } else {
             &[]
@@ -317,7 +317,7 @@ pub(crate) fn initial(instance: &str, slots: &[&str]) -> ServedTransport {
             upgrade_words: Box::default(),
             slots: slots.iter().map(|slot| Box::from(*slot)).collect(),
             alpn: Box::new([Box::from("h2"), Box::from("http/1.1")]),
-            facts: busbar_plugin_abi::transport::FB_SERVER,
+            facts: busbar_plugin_sdk::transport::FB_SERVER,
             messages: false,
             owned_head: Box::default(),
         }),
@@ -336,7 +336,7 @@ fn native_initial_binding_selects_the_exact_declaring_instance_and_server_offer(
     assert_eq!(
         selected
             .port
-            .alpn(busbar_plugin_abi::transport::ROLE_SERVER),
+            .alpn(busbar_plugin_sdk::transport::ROLE_SERVER),
         [Box::<str>::from("h2"), Box::from("http/1.1")]
     );
     assert!(framers.for_slot("Listen").is_err(), "slots are exact");

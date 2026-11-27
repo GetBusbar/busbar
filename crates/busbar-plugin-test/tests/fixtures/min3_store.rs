@@ -47,15 +47,15 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use busbar_contract::json::{self as facade, JsonValueTrait, Value};
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::{fact, Fail};
-use busbar_plugin_abi::host::{Host, HostExt};
-use busbar_plugin_abi::need::need::secret;
-use busbar_plugin_abi::need::{ChainBytes, SecretHandle};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Out, Records, Reply, Writer, CEIL_OPEN};
-use busbar_plugin_abi::store as wire;
-use busbar_plugin_abi::Store;
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::{fact, Fail};
+use busbar_plugin_sdk::host::{Host, HostExt};
+use busbar_plugin_sdk::need::need::secret;
+use busbar_plugin_sdk::need::{ChainBytes, SecretHandle};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Out, Records, Reply, Writer, CEIL_OPEN};
+use busbar_plugin_sdk::store as wire;
+use busbar_plugin_sdk::Store;
 use tracing::field::{Field, Visit};
 use tracing::{span, Event, Metadata, Subscriber};
 
@@ -307,7 +307,7 @@ impl<const MODE: u8> Open for Fixture<MODE> {
             crate::c_migrate::probe_teardown(h);
         }
         if plan.recovery_fail {
-            return Err(Fail::failed(busbar_plugin_abi::fail::failed::F_UNAVAILABLE));
+            return Err(Fail::failed(busbar_plugin_sdk::fail::failed::F_UNAVAILABLE));
         }
         if let Some(handle) = handle {
             // The backend password: resolved and used once, never kept (wiped on drop).
@@ -329,9 +329,9 @@ impl<const MODE: u8> Open for Fixture<MODE> {
         Ok(Fixture(plan))
     }
 
-    fn settled(&self, w: &mut Out<'_>) -> Result<(), busbar_plugin_abi::records::Full> {
+    fn settled(&self, w: &mut Out<'_>) -> Result<(), busbar_plugin_sdk::records::Full> {
         if self.settle {
-            busbar_plugin_abi::records::settled::config(w, br#"{"canonical":true}"#)?;
+            busbar_plugin_sdk::records::settled::config(w, br#"{"canonical":true}"#)?;
         }
         Ok(())
     }
@@ -473,17 +473,17 @@ impl<const MODE: u8> Store for Fixture<MODE> {
 
 /// Every entry inline (FB_EPHEMERAL).
 pub mod inline {
-    busbar_plugin_abi::plugin!(Store, super::Fixture<0>, name: "fixture-store-inline");
+    busbar_plugin_sdk::plugin!(Store, super::Fixture<0>, name: "fixture-store-inline");
 }
 
 /// Every entry on core's store lane (F_BLOCKING_FILE | FB_EPHEMERAL), with declared ceilings.
 pub mod lane {
-    busbar_plugin_abi::plugin!(Store, super::Fixture<1>, name: "fixture-store-lane");
+    busbar_plugin_sdk::plugin!(Store, super::Fixture<1>, name: "fixture-store-lane");
 }
 
 /// The inline image whose describe runs past its 5 s ceiling.
 pub mod stall {
-    busbar_plugin_abi::plugin!(Store, super::Fixture<2>, name: "fixture-store-stall");
+    busbar_plugin_sdk::plugin!(Store, super::Fixture<2>, name: "fixture-store-stall");
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -626,7 +626,7 @@ pub fn json_str(text: &str) -> String {
 /// instance's scrub set (`Registry::scrub_of`, as the boot attaches it to custody), with the test kernel seal
 /// installed for store opens.
 pub fn booted(
-    plugin: &'static busbar_plugin_abi::plugin::Plugin,
+    plugin: &'static busbar_plugin_sdk::plugin::Plugin,
     needs: busbar_plugin_test::fake_needs::FakeNeeds,
 ) -> Arc<busbar_plugin_test::suites::harness::Harness> {
     Arc::new(

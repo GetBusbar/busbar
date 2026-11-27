@@ -16,10 +16,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_loader::instance::OpenError;
 use busbar_plugin_loader::refusal::RefusalCode;
+use busbar_plugin_sdk::fail::{CallError, FaultReason};
+use busbar_plugin_sdk::host_side::caller::CallStack;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::export::{Delivered, ExportPort};
@@ -47,15 +47,15 @@ const ATTEMPT_OK: u32 = 3;
 mod fixture {
     use std::collections::HashMap;
 
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::need::{self, Fetch};
-    use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag as record, Out, Records, Reply, Writer};
-    use busbar_plugin_abi::types::Bytes;
-    use busbar_plugin_abi::Export;
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::need::{self, Fetch};
+    use busbar_plugin_sdk::need::{egress, ChainBytes, TrustHandle};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag as record, Out, Records, Reply, Writer};
+    use busbar_plugin_sdk::types::Bytes;
+    use busbar_plugin_sdk::Export;
 
     use super::{ATTEMPT_RESUME_PANIC, ATTEMPT_START_PANIC, SCOPE_PANIC};
 
@@ -100,10 +100,10 @@ mod fixture {
 
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
-            d.methods(busbar_plugin_abi::export::M_DELIVER | busbar_plugin_abi::export::M_RENDER);
+            d.methods(busbar_plugin_sdk::export::M_DELIVER | busbar_plugin_sdk::export::M_RENDER);
             d.item(
-                busbar_plugin_abi::export::tag::D_STREAMS,
-                &[busbar_plugin_abi::export::STREAM_LOGS as u8],
+                busbar_plugin_sdk::export::tag::D_STREAMS,
+                &[busbar_plugin_sdk::export::STREAM_LOGS as u8],
             );
         }
     }
@@ -133,8 +133,8 @@ mod fixture {
             let mut reply = Reply::new();
             reply
                 .put_pod(
-                    busbar_plugin_abi::export::tag::ACK,
-                    &busbar_plugin_abi::export::Ack { accepted },
+                    busbar_plugin_sdk::export::tag::ACK,
+                    &busbar_plugin_sdk::export::Ack { accepted },
                 )
                 .map_err(Fail::from)?;
             Ok(reply)
@@ -150,21 +150,21 @@ mod fixture {
             if scope == SCOPE_PANIC {
                 panic!("C-PANIC: render panics");
             }
-            out.put_text(busbar_plugin_abi::export::tag::CONTENT_TYPE, "text/plain")?;
-            out.put(busbar_plugin_abi::export::tag::BODY, b"ok")?;
+            out.put_text(busbar_plugin_sdk::export::tag::CONTENT_TYPE, "text/plain")?;
+            out.put(busbar_plugin_sdk::export::tag::BODY, b"ok")?;
             Ok(())
         }
     }
 
-    busbar_plugin_abi::plugin!(Export, Panicky, name: "fixture-panic");
+    busbar_plugin_sdk::plugin!(Export, Panicky, name: "fixture-panic");
 
     /// The image whose `describe` panics.
     pub mod describe_panics {
-        use busbar_plugin_abi::fail::Fail;
-        use busbar_plugin_abi::host::Host;
-        use busbar_plugin_abi::need::ChainBytes;
-        use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-        use busbar_plugin_abi::Export;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::Export;
 
         pub struct BadDescribe;
 
@@ -184,7 +184,7 @@ mod fixture {
 
         impl Export for BadDescribe {}
 
-        busbar_plugin_abi::plugin!(Export, BadDescribe, name: "fixture-panic-describe");
+        busbar_plugin_sdk::plugin!(Export, BadDescribe, name: "fixture-panic-describe");
     }
 }
 
@@ -219,7 +219,7 @@ fn deliver(h: &Harness, port: &dyn ExportPort, attempt: u32) -> Result<Delivered
     let lines: [&[u8]; 1] = [b"one line"];
     h.block_on(port.deliver(
         cx(),
-        busbar_plugin_abi::export::STREAM_LOGS,
+        busbar_plugin_sdk::export::STREAM_LOGS,
         1,
         attempt,
         &lines,

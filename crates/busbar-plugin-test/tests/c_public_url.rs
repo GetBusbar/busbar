@@ -9,11 +9,11 @@
 //! The control: the declaring plane refuses to open when core has no public URL to write, so its check is live.
 //! Each plane's comparison of its own outputs against its repo's goldens is that plane's own P suite.
 
-use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::records::{Full, Out};
+use busbar_plugin_sdk::fail::{refused, Fail};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::records::{Full, Out};
 use busbar_plugin_test::suites::harness::{Harness, OpenError};
 use busbar_plugin_test::FakeNeeds;
 
@@ -42,10 +42,10 @@ fn operator_config(config: &ChainBytes) -> Result<(String, busbar_contract::json
 macro_rules! plane_fixture {
     ($name:literal, |$config:ident| $check:block, |$describe:ident| $declare:block) => {
         use super::*;
-        use busbar_plugin_abi::plane::{PlaneReq, Target};
-        use busbar_plugin_abi::plugin::Describe;
-        use busbar_plugin_abi::records::Writer;
-        use busbar_plugin_abi::types::Bytes;
+        use busbar_plugin_sdk::plane::{PlaneReq, Target};
+        use busbar_plugin_sdk::plugin::Describe;
+        use busbar_plugin_sdk::records::Writer;
+        use busbar_plugin_sdk::types::Bytes;
 
         pub struct Fixture;
 
@@ -60,8 +60,8 @@ macro_rules! plane_fixture {
             }
 
             fn describe($describe: &mut Describe<'_>) {
-                use busbar_plugin_abi::plane::tag as pt;
-                use busbar_plugin_abi::records::tag as rt;
+                use busbar_plugin_sdk::plane::tag as pt;
+                use busbar_plugin_sdk::records::tag as rt;
                 $declare
                 $describe
                     .item_text(pt::D_PROVIDER_PROTOCOL, "fixture-dialect")
@@ -77,7 +77,7 @@ macro_rules! plane_fixture {
             }
         }
 
-        impl busbar_plugin_abi::Plane for Fixture {
+        impl busbar_plugin_sdk::Plane for Fixture {
             type Session = ();
             fn request(
                 &self,
@@ -114,7 +114,7 @@ macro_rules! plane_fixture {
             }
         }
 
-        busbar_plugin_abi::plugin!(Plane, Fixture, name: $name);
+        busbar_plugin_sdk::plugin!(Plane, Fixture, name: $name);
     };
 }
 
@@ -171,7 +171,7 @@ mod undeclared {
     );
 }
 
-fn harness(plugin: &'static busbar_plugin_abi::plugin::Plugin) -> Harness {
+fn harness(plugin: &'static busbar_plugin_sdk::plugin::Plugin) -> Harness {
     Harness::admit(plugin, FakeNeeds::new())
         .unwrap_or_else(|refusal| panic!("the fixture is admitted: {refusal:?}"))
 }
@@ -209,10 +209,10 @@ fn public_url_at_its_declared_path_only() {
 mod echo {
     use super::*;
     use busbar_contract::json::{self, JsonValueTrait};
-    use busbar_plugin_abi::plane::{PlaneReq, Target};
-    use busbar_plugin_abi::plugin::Describe;
-    use busbar_plugin_abi::records::{settled, Writer};
-    use busbar_plugin_abi::types::Bytes;
+    use busbar_plugin_sdk::plane::{PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::Describe;
+    use busbar_plugin_sdk::records::{settled, Writer};
+    use busbar_plugin_sdk::types::Bytes;
 
     /// The other value the fixture settles at `/public_url` when its bag asks it to.
     pub const OTHER: &str = "https://gateway.example/elsewhere";
@@ -240,8 +240,8 @@ mod echo {
         }
 
         fn describe(d: &mut Describe<'_>) {
-            use busbar_plugin_abi::plane::tag as pt;
-            use busbar_plugin_abi::records::tag as rt;
+            use busbar_plugin_sdk::plane::tag as pt;
+            use busbar_plugin_sdk::records::tag as rt;
             d.schema(r#"{"type":"object"}"#)
                 .public_url_path("/public_url");
             d.item_text(pt::D_PROVIDER_PROTOCOL, "fixture-dialect")
@@ -257,7 +257,7 @@ mod echo {
         }
     }
 
-    impl busbar_plugin_abi::Plane for Fixture {
+    impl busbar_plugin_sdk::Plane for Fixture {
         type Session = ();
         fn request(
             &self,
@@ -294,7 +294,7 @@ mod echo {
         }
     }
 
-    busbar_plugin_abi::plugin!(Plane, Fixture, name: "fixture-public-url-echo");
+    busbar_plugin_sdk::plugin!(Plane, Fixture, name: "fixture-public-url-echo");
 }
 
 /// The deployment's public URL after the operator changed only the top-level value.
@@ -424,9 +424,9 @@ fn an_operator_public_url_differing_from_the_top_level_is_refused_naming_the_sec
 /// received, core's pull scopes (written at its D_SCOPES_PATH `/scopes`) included.
 mod scopes_echo {
     use super::*;
-    use busbar_plugin_abi::export::{tag, M_RENDER, STREAM_METRICS};
-    use busbar_plugin_abi::plugin::Describe;
-    use busbar_plugin_abi::records::settled;
+    use busbar_plugin_sdk::export::{tag, M_RENDER, STREAM_METRICS};
+    use busbar_plugin_sdk::plugin::Describe;
+    use busbar_plugin_sdk::records::settled;
 
     pub struct Fixture(Vec<u8>);
 
@@ -451,9 +451,9 @@ mod scopes_echo {
         }
     }
 
-    impl busbar_plugin_abi::Export for Fixture {}
+    impl busbar_plugin_sdk::Export for Fixture {}
 
-    busbar_plugin_abi::plugin!(Export, Fixture, name: "fixture-scopes-echo");
+    busbar_plugin_sdk::plugin!(Export, Fixture, name: "fixture-scopes-echo");
 }
 
 /// (g) The pull scopes are a fact of the BINARY: the bag written back holds what the operator wrote, never core's
