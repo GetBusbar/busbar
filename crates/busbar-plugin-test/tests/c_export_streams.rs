@@ -9,9 +9,8 @@
 
 use busbar_contract::export_stream::ExportStream;
 use busbar_plugin_abi::kinds::export::export::{
-    tag, FB_SPAN_RECORDS, M_DELIVER, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS,
-    STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT,
-    STREAM_ROUTING, STREAM_TRACES,
+    tag, FB_SPAN_RECORDS, M_DELIVER, RETIRED_STREAMS, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT,
+    STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_ROUTING, STREAM_TRACES,
 };
 use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_plugin_loader::adapters::export::decode_describe;
@@ -26,15 +25,21 @@ fn the_const_block_matches_export_stream() {
         (STREAM_ROUTING, ExportStream::Rulings),
         (STREAM_EVENTS, ExportStream::Events),
         (STREAM_IDENTITY, ExportStream::Identity),
-        (STREAM_REQUEST_CONTENT, ExportStream::ReservedRequest),
-        (STREAM_RESPONSE_CONTENT, ExportStream::ReservedResponse),
         (STREAM_CONTENT, ExportStream::Content),
     ];
     for (id, stream) in pairs {
         assert_eq!(id, stream as u32);
-        assert_eq!(ExportStream::ALL[id as usize], stream);
+        assert_eq!(ExportStream::from_id(id), Some(stream));
     }
-    assert_eq!(ExportStream::ALL.len(), STREAM_COUNT as usize);
+    assert_eq!(ExportStream::ALL.len(), pairs.len());
+    assert_eq!(RETIRED_STREAMS, &[7, 8]);
+    for id in RETIRED_STREAMS {
+        assert_eq!(ExportStream::from_id(*id), None);
+    }
+    assert_eq!(
+        ExportStream::ALL.len() + RETIRED_STREAMS.len(),
+        STREAM_COUNT as usize
+    );
 }
 
 /// F10 (PM ruling): the 1.5.5 content streams 7 and 8 (`prompts`, `completions`; 1.6.0 development's

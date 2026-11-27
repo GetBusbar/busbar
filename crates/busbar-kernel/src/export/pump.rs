@@ -460,8 +460,8 @@ impl Shared {
             x::CUSTODY_INDEXED => ExportCustodyLevel::Indexed,
             _ => return,
         };
-        let Some(&stream_kind) =
-            busbar_contract::export_stream::ExportStream::ALL.get(stream as usize)
+        let Some(stream_kind) =
+            busbar_contract::export_stream::ExportStream::from_id(u32::from(stream))
         else {
             return;
         };
