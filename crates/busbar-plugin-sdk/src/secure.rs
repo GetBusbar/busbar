@@ -8,6 +8,9 @@
 //! Reexported by the contract and plugin ABI; plugins depend only on their ABI facade.
 #![forbid(unsafe_code)]
 
+mod string;
+pub use string::SecureString;
+
 use std::fmt;
 use std::io;
 
