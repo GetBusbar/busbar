@@ -47,7 +47,7 @@ pub mod core_carrier {
 /// The one place the bounds of a plane's W_* wants are held: the plugin loader proves an answer's accept grammar
 /// against them, the kernel reads the proved wants and judges none of it again (INTERFACE-MOVE MC1).
 pub mod wants {
-    /// The longest sticky-routing key (W_STICKY, and the retired W_AFFINITY it replaces; §8.6 round 13).
+    /// The longest sticky-routing key (W_STICKY; §8.6 round 13).
     pub const STICKY_KEY_MAX: usize = 256;
 
     /// The most W_NEEDS the walk an RV_ACCEPT states may carry.
