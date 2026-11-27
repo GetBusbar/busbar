@@ -1161,6 +1161,7 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 - A hook's `rewrite` reply names its injected definitions array `definitions` (1.5.5: `tools`). The reply may carry only `messages` and `definitions`; a reply with any other key, the old `tools` included, is refused whole and the hook's failure policy applies, so a hook that stripped definitions with `"tools": []` is never silently bypassed. Hook images produce this key, not the config, so the migrator moves nothing: rebuild the hook.
 - `prompts` (7) and `completions` (8) stay reserved and never produced, as `request_content` and `response_content`; `content` (9) is the one content stream.
 - `decisions` is the routing-provenance stream: `routing`.
+- The export fields `provider`, `tokens_in`, `tokens_out`, `messages`, `content` and `finish_reason` are removed from core: each was one plane's record shape, not a kind word. A plane states such a value as its own declared fact, which a `logs` sink receives as `attr.<name>` (its label facts), `attributes` (its sealed record attributes) or `usage` (its sealed class counts); the `costs` stream carries `usage` and `cost_cents`. Their bits stay unused. The upgrade drops them from a `fields:` list and says so; 1.5.5 never produced any of them, so no `fields:` list 1.5.5 accepted named one.
 
 | Vocabulary | 1.5.5 name | 1.6.0 name | 1.6.0 number | Note |
 |---|---|---|---|---|
@@ -1179,7 +1180,7 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | export-field | `pool` | `member_set` | 3 | renamed |
 | export-field | `model_requested` | `member_requested` | 4 | renamed |
 | export-field | `model_served` | `member_served` | 5 | renamed |
-| export-field | `provider` | `provider` | 6 | unchanged |
+| export-field | `provider` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused |
 | export-field | `outcome` | `outcome` | 7 | unchanged |
 | export-field | `status` | `status` | 8 | unchanged |
 | export-field | `latency_ms` | `latency_ms` | 9 | unchanged |
@@ -1193,8 +1194,8 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | export-field | `op` | `op` | 17 | unchanged |
 | export-field | `lane` | `lane` | 18 | unchanged |
 | export-field | `model` | `member` | 19 | renamed |
-| export-field | `tokens_in` | `units_in` | 20 | renamed |
-| export-field | `tokens_out` | `units_out` | 21 | renamed |
+| export-field | `tokens_in` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused (`costs` carries `usage`) |
+| export-field | `tokens_out` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused (`costs` carries `usage`) |
 | export-field | `cost_cents` | `cost_cents` | 22 | unchanged |
 | export-field | `subject` | `subject` | 23 | unchanged |
 | export-field | `identity_provider` | `identity_provider` | 24 | unchanged |
@@ -1210,9 +1211,9 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | export-field | `kind` | `kind` | 34 | unchanged |
 | export-field | `actor` | `actor` | 35 | unchanged |
 | export-field | `resource` | `resource` | 36 | unchanged |
-| export-field | `messages` | `request_items` | 37 | renamed |
-| export-field | `content` | `content` | 38 | unchanged |
-| export-field | `finish_reason` | `end_reason` | 39 | renamed |
+| export-field | `messages` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused (content export is the `content` stream) |
+| export-field | `content` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused (content export is the `content` stream) |
+| export-field | `finish_reason` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused |
 | hook-signal | `requested_model` | `requested_member` | 0 | renamed |
 | hook-signal | `request_total_chars` | `request_total_chars` | 1 | unchanged |
 | hook-signal | `request_message_count` | `request_message_count` | 2 | unchanged; retired: accepted and dropped at load with a warning (a chat turn count and system chars are no kind vocabulary; a plane that has them states them as its own projection fields) |
@@ -1440,7 +1441,7 @@ core's migration path; a store supplies its native inspection and bootstrap adap
 
 #### Hook signal, export stream and export field names (plugin authors)
 
-A hook plugin that requests signals, and an export plugin that names streams or reads record fields, rebuild against these 1.6.0 names. Core names kinds, never a plugin, so the names that carried a plugin word changed; each 1.5.5 name has exactly one row (the same table, `abi-1.5.5-to-1.6.0.tsv`, is checked against the code by `abi_1_5_5_wire_mapping`). Export stream ids (`STREAM_*`) and field bits do not move: `STREAM_DECISIONS` is `STREAM_ROUTING` (4), `STREAM_PROMPTS` is `STREAM_REQUEST_CONTENT` (7), `STREAM_COMPLETIONS` is `STREAM_RESPONSE_CONTENT` (8). Hook signal bits after the removed `request_tool_count` move down by one, and the hook view no longer carries `REQUEST_HAS_TOOLS` or the `PJ_TOOL_COUNT` fact; a plane that has such a count states it as its own projection field. A hook that answers with a `rewrite` reply names its injected definitions array `definitions`, not `tools`: the reply may carry only `messages` and `definitions`, and a 1.5.5 image that still writes `tools` (even `"tools": []`) has its whole rewrite refused, so the hook's failure policy applies. Rebuild such a hook before upgrading.
+A hook plugin that requests signals, and an export plugin that names streams or reads record fields, rebuild against these 1.6.0 names. Core names kinds, never a plugin, so the names that carried a plugin word changed; each 1.5.5 name has exactly one row (the same table, `abi-1.5.5-to-1.6.0.tsv`, is checked against the code by `abi_1_5_5_wire_mapping`). Export stream ids (`STREAM_*`) and the bits of the kept fields do not move (a removed field's bit stays unused, and an exporter that read `provider`, `units_in`, `units_out`, `request_items`, `content` or `end_reason` from a record reads the plane's declared `attr.<name>` or the sealed `usage` instead): `STREAM_DECISIONS` is `STREAM_ROUTING` (4), `STREAM_PROMPTS` is `STREAM_REQUEST_CONTENT` (7), `STREAM_COMPLETIONS` is `STREAM_RESPONSE_CONTENT` (8). Hook signal bits after the removed `request_tool_count` move down by one, and the hook view no longer carries `REQUEST_HAS_TOOLS` or the `PJ_TOOL_COUNT` fact; a plane that has such a count states it as its own projection field. A hook that answers with a `rewrite` reply names its injected definitions array `definitions`, not `tools`: the reply may carry only `messages` and `definitions`, and a 1.5.5 image that still writes `tools` (even `"tools": []`) has its whole rewrite refused, so the hook's failure policy applies. Rebuild such a hook before upgrading.
 
 The full 1.5.5 to 1.6.0 name table is [Hook signal, export stream and export field names](#hook-signal-export-stream-and-export-field-names) above: every 1.5.5 name has exactly one row there.
 
