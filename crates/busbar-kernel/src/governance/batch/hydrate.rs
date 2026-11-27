@@ -226,7 +226,8 @@ fn segment_at(segment: &Segment) -> (DeficitAt, i128) {
                             reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned deficit key per segment noted below zero, at most one per segment of a configured bucket's cell"
                         )
                     )]
-                    format!("{tag}{ERA_LANE_SEP}{lane}")
+                    let key = format!("{tag}{ERA_LANE_SEP}{lane}");
+                    key
                 },
                 Counter::Unit(unit.clone()),
             ),

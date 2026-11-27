@@ -1911,11 +1911,12 @@ impl NativeDataEffectGate {
                 reason = "one monotonic clock read per effect gate check against the request deadline fixed at admission; no allocation, and an earlier op reading could let an effect start past its deadline"
             )
         )]
-        self.ready.load(Ordering::Acquire)
+        let allowed = self.ready.load(Ordering::Acquire)
             // MEDIA-OWNED: a call whose life is its media session's is not bounded by its request's
             // deadline ([`RequestBinding::media_owns`]); a cancel still ends its effects.
             && (self.binding.media_owned() || Instant::now() < self.deadline)
-            && self.binding.check_executing().is_ok()
+            && self.binding.check_executing().is_ok();
+        allowed
     }
     /// Whether core may call the route's hooks for this request
     /// ([`InvocationContext::hooks_allowed`], which has already judged the request's phase).

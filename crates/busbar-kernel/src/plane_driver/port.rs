@@ -443,7 +443,8 @@ impl PortSeat {
                     reason = "off the request path: the plane's tick timer, one clock read per configured tick_s period"
                 )
             )]
-            started = tokio::time::Instant::now();
+            let next_started = tokio::time::Instant::now();
+            started = next_started;
             // The node's monotonic clock, read once as this tick fires: the deadline is set from
             // it and the plane is handed it.
             let mono_ns = crate::store::monotonic_ns();

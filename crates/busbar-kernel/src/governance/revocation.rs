@@ -416,10 +416,11 @@ impl RevocationSync {
                 reason = "at most 1 + MAX_DELEGATE_CHAIN guards (refused above it at verify), made once when a delegated connection opens its watch"
             )
         )]
-        watch.chained = std::iter::once(claims.j.as_str())
+        let chained = std::iter::once(claims.j.as_str())
             .chain(claims.ch.iter().map(|link| link.j.as_str()))
             .map(|id| self.watch(id, None, None, cut))
             .collect();
+        watch.chained = chained;
         watch
     }
 

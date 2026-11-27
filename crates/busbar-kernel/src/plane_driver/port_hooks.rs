@@ -311,12 +311,13 @@ impl Candidates {
                 reason = "copied only while a hook call or tap still holds the list, bounded by the route walk's configured candidate members"
             )
         )]
-        *self = Self::new(
+        let kept = Self::new(
             self.iter()
                 .filter(|candidate| keeps(candidate))
                 .cloned()
                 .collect(),
         );
+        *self = kept;
     }
 }
 

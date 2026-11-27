@@ -194,7 +194,8 @@ impl GovState {
                 reason = "once per admin key mint under the identity mutation claim, never per data request: the audience copy is the key binding's owned field, read from the admin key-create body, which the common router layer's DefaultBodyLimit caps at limits.request_body_max_bytes (router.rs apply_common_layers_for_mounts, config/limits.rs) before create_key reads it"
             )
         )]
-        binding.aud = audience.map(str::to_owned);
+        let owned_audience = audience.map(str::to_owned);
+        binding.aud = owned_audience;
         let _key = self.identity_key_guard(&binding.id).await;
         let commit = self.core.identity().compare_key(None, &binding).await?;
         let binding = committed_key(&commit, &binding.id)?;
