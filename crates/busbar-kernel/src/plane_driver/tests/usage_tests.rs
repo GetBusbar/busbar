@@ -306,3 +306,54 @@ fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
         ]
     );
 }
+
+/// F2 (2B-UNITS U3/U5): THE ESTIMATE IS EVERY DECLARED UNIT'S. A plane's estimate before the call is
+/// read the same way whatever ABI unit its class states (`UNIT_COUNT`, `UNIT_BYTES`,
+/// `UNIT_MILLISECONDS`, `UNIT_CHARACTERS`): its largest EXPECT, else the class's declared
+/// `expected_units`, rounded up to the count scale. No unit is special: each one's estimate reaches
+/// a budget of that class by its name (`units::total_of`), exactly as a counted class's does.
+#[test]
+fn every_declared_unit_has_its_estimate_read_the_same_way() {
+    use busbar_plugin_abi::plane::{UNIT_BYTES, UNIT_CHARACTERS, UNIT_COUNT, UNIT_MILLISECONDS};
+    let declared = |class: &str, unit: u32, expected_units: Option<f64>| UsageClass {
+        class: class.into(),
+        unit,
+        expected_units,
+    };
+    let classes: Arc<[UsageClass]> = Arc::from(vec![
+        declared("f2_calls", UNIT_COUNT, None),
+        declared("f2_payload", UNIT_BYTES, None),
+        declared("f2_runtime", UNIT_MILLISECONDS, Some(9.0)),
+        declared("f2_text", UNIT_CHARACTERS, Some(40.0)),
+        declared("f2_unsaid", UNIT_BYTES, None),
+    ]);
+    let stated = [
+        ("f2_calls", 7_u64, 0_u32),
+        ("f2_payload", 2_048, 0),
+        ("f2_payload", 1_024, 0),
+        // 1.5 at scale 3: the EXPECT wins over the class default of 9.
+        ("f2_runtime", 1_500, 3),
+        // A class the plane did not declare is no estimate.
+        ("f2_other", 5, 0),
+    ];
+    let estimates = UnitEstimates::of(&classes, stated.iter().copied());
+    let got: Vec<(&str, Count)> = estimates.each().collect();
+    assert_eq!(
+        got,
+        vec![
+            ("f2_calls", Count::from_micros(7_000_000)),
+            ("f2_payload", Count::from_micros(2_048_000_000)),
+            ("f2_runtime", Count::from_micros(1_500_000)),
+            ("f2_text", Count::from_micros(40_000_000)),
+        ],
+        "every declared unit is estimated alike; a class with neither an EXPECT nor a default has none"
+    );
+    // The estimate reaches a budget on each class by its own name, whatever its unit.
+    for (class, count) in &got {
+        assert_eq!(
+            crate::governance::units::total_of(class, "f2plane/f2set", estimates.each()),
+            Ok(*count),
+            "the budget of `{class}` reserves its own estimate"
+        );
+    }
+}
