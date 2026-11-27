@@ -24,6 +24,6 @@ pub mod output;
 pub mod records;
 pub mod reference;
 
-pub use exec::{Flushed, MemExec, MemIo, MemLabels, MemStream, MemTimer, Ran};
+pub use exec::{Flushed, MemExec, MemIo, MemLabels, MemStream, MemTimer, Ran, within};
 pub use labels::{Ended, Shape};
 pub use output::Output;

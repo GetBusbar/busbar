@@ -25,6 +25,17 @@ pub enum Ended {
     Failed(u32),
 }
 
+/// The serializer's own end, as a label sink states it (every image's `hyper::serialization::Labels::end`).
+impl From<hyper::serialization::End> for Ended {
+    fn from(end: hyper::serialization::End) -> Self {
+        match end {
+            hyper::serialization::End::Flush => Ended::Flush,
+            hyper::serialization::End::Shutdown => Ended::Shutdown,
+            hyper::serialization::End::Failed(code) => Ended::Failed(code),
+        }
+    }
+}
+
 /// One label, in the order the serializer encoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Label {

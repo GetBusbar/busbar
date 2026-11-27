@@ -729,6 +729,26 @@ impl MemLabels {
     }
 }
 
+/// `fut`, unless `sleep` passes first (`None`): a deadline on one step of an image's exchange, over
+/// [`MemTimer`]'s sleeps. `fut` is polled before `sleep`, so a result that is ready when the deadline
+/// passes is kept. An image that must also stop on its own signal checks it around this race.
+pub async fn within<T>(
+    sleep: &mut Pin<Box<dyn hyper::rt::Sleep>>,
+    fut: impl Future<Output = T>,
+) -> Option<T> {
+    let mut fut = std::pin::pin!(fut);
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(v) = fut.as_mut().poll(cx) {
+            return Poll::Ready(Some(v));
+        }
+        if sleep.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
