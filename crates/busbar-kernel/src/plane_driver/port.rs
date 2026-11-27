@@ -421,6 +421,13 @@ impl PortSeat {
 
     /// The tick timer task (§8.6 `tick_s`): `tick_once` every period until the task is dropped. A plane that
     /// states no period is never ticked (the task returns at once).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "off the request path: the plane's tick timer, one clock read per configured tick_s period"
+        )
+    )]
     pub async fn tick_task(self, queue: Arc<StorePushQueue>) {
         let Some(period) = self.driver.tick_s().filter(|s| *s > 0) else {
             return;
@@ -569,6 +576,13 @@ impl PortDriver {
     /// counted unit charges none) reports none, so the fee charged at its admission is refunded
     /// at its end, whatever it reports: it settles at nothing.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "bounded by the plane's declared fee unit classes; the Arc is the unit's owned charge set"
+        )
+    )]
     pub fn fee_units_charged(&self, charges: &crate::auth::route_record::Charges) -> Arc<[u32]> {
         use crate::auth::route_record::Charges;
         match charges {
@@ -1018,6 +1032,13 @@ impl PortDriver {
     /// before the media service, `KernelIntents::with_media_routes`), fixed for the generation. Read once at
     /// boot; empty when the image declares none.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: read once at boot, bounded by the plane image's declared route count"
+        )
+    )]
     pub fn media_routes(&self) -> Box<[(u32, busbar_ports::plane::RouteMedia)]> {
         let port = self.port.as_ref();
         port.routes()
@@ -1383,10 +1404,10 @@ impl PortSeat {
             &line.bytes,
             None,
             LineAuthority::Caller(from),
-            |bytes| answered(bytes.to_vec()),
+            |bytes| answered(Vec::from(bytes)),
         )
         .await
-        .map(|body| body.to_vec())
+        .map(Vec::from)
     }
 
     /// Serve a stdio line with the process byte credit of its admitted request.
@@ -1504,7 +1525,7 @@ impl PortSeat {
     ) -> Result<Vec<u8>, LineRefused> {
         self.refuse_line_inner(carrier, request_id, &line.bytes, None, from, refusal)
             .await
-            .map(|body| body.to_vec())
+            .map(Vec::from)
     }
 
     /// Refuse a stdio line using its admitted request's output storage.
@@ -2643,7 +2664,7 @@ async fn drive_session(
         match upstream {
             Some(upstream) => {
                 let facts = SessionFacts {
-                    unit: unit_key.unwrap_or(busbar_contract::UnitKey::new(0)),
+                    unit: unit_key.unwrap_or(const { busbar_contract::UnitKey::new(0) }),
                     pending: effects.admission.clone(),
                     deadline: effects.request_deadline(),
                     log: summary.map(|summary| Arc::clone(summary.log())),

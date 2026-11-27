@@ -54,6 +54,13 @@ pub struct MediaHeld {
 
 impl MediaHeld {
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "no allocation: one clock read per media session open, the start its ceiling and closed row run from"
+        )
+    )]
     pub fn new(bridge: MediaBridge) -> Self {
         Self {
             bridge,

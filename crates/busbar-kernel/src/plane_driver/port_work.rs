@@ -437,6 +437,13 @@ impl RunNotRecorded {
     /// The UNIT'S ANSWER to a create whose run was not recorded in time: core's own refusal at the
     /// stall code's status (503), with `Retry-After: retry_after_s`. Nothing was dispatched.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold refusal: once per stalled run create; a fixed 11-byte field name and a u64 decimal (at most 20 bytes)"
+        )
+    )]
     pub fn answer(&self) -> Vec<super::port_session::ToClient> {
         let refusal = crate::refusal::ClientRefusal {
             status: u16::try_from(super::refusal_status(self.code)).unwrap_or(503),
@@ -710,6 +717,13 @@ impl StoreWork {
     /// node never adds `max_live` on top of its own earlier runs. A read that fails keeps the last
     /// count ([`RunFlush::quota_unread`]): it never admits more. An instance with no rows, no
     /// waiting run and no live slot is dropped from the tick.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "batch writer tick: the snapshot is bounded by the configured plane instances with run work"
+        )
+    )]
     pub async fn flush_runs(&self, bound: &(dyn Fn(&str, &Reference) -> bool + Sync)) -> RunFlush {
         let mut waiting = Requeue {
             work: self,
@@ -931,6 +945,13 @@ impl StoreWork {
 
     /// Write `run`'s row only if absent, under the run's own work operation (so core's settle of
     /// the run waits while this put is undecided).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "batch writer tick: one row put per pending run, keyed by the run's fixed-size reference"
+        )
+    )]
     async fn put_run(rows: &ScopedStore, run: &PendingRun) -> RunPut {
         let Ok(writer) = rows.clone().for_work_settlement(run.run) else {
             return RunPut::NotApplied;
@@ -1057,6 +1078,13 @@ impl StoreWork {
 
     /// RUN-ONCE D: take every live run row of `pending` at or past its ceiling out of the scan (it
     /// is never polled again) and queue it once for its expired receipt.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "recovery scan, off the request path: the sweep runs over one store page of the instance's scanned run rows (refilled only once empty)"
+        )
+    )]
     fn close_expired(
         &self,
         instance: &Arc<str>,
@@ -1218,6 +1246,13 @@ impl StoreWork {
     /// Settle the live row `key` with one conditional write over the observed bytes. `owner`
     /// Some = the plane's WORK_SETTLE (visible to that subject only; a RUN row is left to core,
     /// RUN-ONCE E); None = core's settle of a run on its receipt.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per settle write of one work row, keyed by its fixed-size reference"
+        )
+    )]
     async fn settle_row(
         &self,
         rows: ScopedStore,

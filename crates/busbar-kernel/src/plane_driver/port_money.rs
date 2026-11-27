@@ -367,6 +367,13 @@ impl PortMoney {
     /// A session whose plane stated USAGE_UNREAD (row 11, [`SessionUsage::unread`]) leaves its unit unread
     /// the same way, once, before the unit is finished or its cancel is ledgered. The mark moves no count:
     /// the unit bills exactly what the plane stated, nothing when it stated nothing (LEDGER-PLANE-DECIDES).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per cancelled unit end, bounded by the plane's counted unit rows; the Vec is the cancel's billed lines"
+        )
+    )]
     pub fn ended_taken(
         &self,
         ctx: &UnitCtx,

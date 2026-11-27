@@ -145,6 +145,13 @@ impl Bindings {
         self.scope.routes.contains(&route) && self.tables.enforcing()
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the sweep runs over this call's own budget-state Vec, bounded by the key's configured budget chain"
+        )
+    )]
     pub fn select(&self, input: &Selection<'_>) -> Result<Selected, &'static str> {
         if !self.scope.routes.contains(&input.route) {
             return Err("native hook route is outside the frozen seat");
