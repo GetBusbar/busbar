@@ -227,7 +227,7 @@ impl PortBilling {
             arrived,
         } = admit;
         // The seat's instance lane is the unit's member set and its first lane: the lane shares it.
-        let member_set = String::from(lane.as_str());
+        let member_set: Arc<str> = Arc::from(lane.as_str());
         let grant = admit_declared(&self.gov, &cost, &key, &member_set, arrived, fee_units)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();

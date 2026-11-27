@@ -482,7 +482,7 @@ async fn a_request_released_while_a_child_lives_is_never_erased_by_a_repair() {
     let unit = UnitMoney {
         key: Arc::clone(&key),
         cost: Arc::clone(&cost),
-        member_set: String::new(),
+        member_set: Default::default(),
         lane: "m".into(),
         classes: Arc::from(vec![WIDGETS.to_string()]),
         arrived: NOW,
@@ -574,7 +574,7 @@ async fn a_child_ending_on_another_worker_before_the_owner_s_end_closes_is_never
     let unit = UnitMoney {
         key: Arc::clone(&key),
         cost: Arc::clone(&cost),
-        member_set: String::new(),
+        member_set: Default::default(),
         lane: "m".into(),
         classes: Arc::from(vec![WIDGETS.to_string()]),
         arrived: NOW,
@@ -667,7 +667,7 @@ fn owner_refused_while_a_child_lives(
     let unit = UnitMoney {
         key: Arc::clone(key),
         cost: Arc::clone(cost),
-        member_set: String::new(),
+        member_set: Default::default(),
         lane: "m".into(),
         classes: Arc::from(vec![WIDGETS.to_string()]),
         arrived: NOW,

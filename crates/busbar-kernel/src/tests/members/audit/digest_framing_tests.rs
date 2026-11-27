@@ -34,7 +34,7 @@ fn record_inputs(op_class: &str, destination: &str) -> AuditInputs {
             unit_key: UnitKey::new(1),
             incarnation: 0,
             op_class: OpClassId::new(op_class),
-            destination: Some(destination.to_owned().into()),
+            destination: Some(destination.into()),
             parent: None,
             pre_hook_head: None,
             post_hook_head: None,

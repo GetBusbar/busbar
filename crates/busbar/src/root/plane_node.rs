@@ -654,7 +654,8 @@ impl Node {
             terminal.facts(),
             terminal
                 .admission()
-                .map(busbar_kernel::plane_driver::request_admission::AdmittedRequest::member_set),
+                .map(busbar_kernel::plane_driver::request_admission::AdmittedRequest::member_set_text)
+                .as_ref(),
             open,
             report,
         )?;
@@ -672,7 +673,7 @@ impl Node {
         context: &UnitCtx,
         outcome: Outcome,
         facts: busbar_contract::caps::AuditFacts,
-        admitted: Option<&str>,
+        admitted: Option<&Text>,
         open: &OpenUnit,
         report: Option<&Report>,
     ) -> Result<AuditInputs, &'static str> {
@@ -1180,6 +1181,13 @@ impl NodeEndPost {
     /// A row about unit `unit`: kept in the unit's own custody (PERF-1-AUDIT C.2), else held by
     /// the admin audit queue. Never dropped, never waited for. The row carries the unit's id as
     /// its `request_id` (the unit id IS the request id, ADMIN-API-1.6 §3.4 C5), stamped here once.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "UnitId::fmt in busbar-kernel-audit/record.rs emits at most 75 bytes (node_ + 16 hex + dot + 32 hex + dot + 20 decimal); one owned request_id is retained with this audit row"
+        )
+    )]
     fn keep_unit_row(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
         let row = match self.node() {
             Some(node) => match node.hold_unit_row(
@@ -1214,6 +1222,13 @@ impl busbar_kernel::plane_driver::AuditSink for NodeEndPost {
     /// A row about unit `unit` the chain takes at once (a held media session's open): never kept
     /// in the unit's custody, handed to the queue now (queued or held in order, never dropped),
     /// carrying the unit's id as its `request_id` as a kept row does.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "UnitId::fmt in busbar-kernel-audit/record.rs emits at most 75 bytes (node_ + 16 hex + dot + 32 hex + dot + 20 decimal); one owned request_id travels with this immediately queued audit row"
+        )
+    )]
     fn record_unit_now(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
         let request_id = self
             .node()
@@ -1598,29 +1613,22 @@ impl Ran {
         }
     }
 
-    /// [`Ran::destination`] as a sealed record holds it: a verified lane's own static words are
-    /// borrowed; a dialled lane, the walk's shared text, is copied once into the record.
-    fn sealed_destination(&self, served: Option<&str>) -> Option<std::borrow::Cow<'static, str>> {
-        match &self.dialled {
-            Some(dialled) => Some(std::borrow::Cow::Owned(dialled.as_str().to_owned())),
-            None => self
-                .verified_destination(served)
-                .map(std::borrow::Cow::Borrowed),
-        }
+    /// The sealed record shares a dialled lane's text or borrows a verified lane's static name.
+    fn sealed_destination(&self, served: Option<&str>) -> Option<Text> {
+        self.dialled
+            .clone()
+            .or_else(|| self.verified_destination(served).map(Text::fixed))
     }
 
-    /// [`Ran::sealed_destination`] for a native unit, whose Route leg is never lent: where its
-    /// walk dialled nothing (its plane answered it alone, or refused it before any dial), the walk
-    /// its admission resolved (`admitted`, plane-qualified by core, never a name the plane wrote),
-    /// so the record still names the plane instance that served it and the target it was
-    /// admitted to. `None` only for a unit never admitted that dialled nothing.
+    /// A native unit that dialled nothing names its admitted, plane-qualified walk. The record
+    /// shares admission's retained text, so freezing never copies or consumes original custody.
     fn sealed_native_destination(
         &self,
         served: Option<&str>,
-        admitted: Option<&str>,
-    ) -> Option<std::borrow::Cow<'static, str>> {
+        admitted: Option<&Text>,
+    ) -> Option<Text> {
         self.sealed_destination(served)
-            .or_else(|| admitted.map(|walk| std::borrow::Cow::Owned(walk.to_owned())))
+            .or_else(|| admitted.cloned())
     }
 
     /// The served lane where it is one of the unit's verified lanes (read as that lane's own
@@ -1643,6 +1651,34 @@ fn verified_lane(verified: &[LaneId], lane: &str) -> Option<&'static str> {
         .iter()
         .find(|v| v.as_str() == lane)
         .map(|v| v.as_str())
+}
+
+#[cfg(test)]
+#[test]
+fn sealing_shares_the_dialled_destination_without_copying_its_bytes() {
+    let lane: Arc<str> = Arc::from("plane-a\u{1f}probe-b");
+    let ran = Ran {
+        dialled: Some(Text::Shared(lane.clone())),
+        ..Ran::default()
+    };
+    let sealed = ran.sealed_destination(None).unwrap();
+    assert_eq!(sealed.as_ptr(), lane.as_ptr());
+    assert_eq!(&*sealed, &*lane);
+}
+
+#[cfg(test)]
+#[test]
+fn sealing_shares_the_admitted_walk_and_keeps_original_custody() {
+    let walk: Arc<str> = Arc::from("plane-a\u{1f}admitted");
+    let admitted = Text::Shared(walk.clone());
+    let ran = Ran::default();
+    let sealed = ran
+        .sealed_native_destination(None, Some(&admitted))
+        .unwrap();
+    assert_eq!(sealed.as_ptr(), walk.as_ptr());
+    assert_eq!(&*sealed, &*admitted);
+    drop(sealed);
+    assert_eq!(admitted.as_str(), "plane-a\u{1f}admitted");
 }
 
 #[cfg(test)]
@@ -1677,17 +1713,19 @@ fn a_native_unit_that_dialled_nothing_seals_its_admitted_walk() {
     let local = "plane-a\u{1f}";
     let mut ran = Ran::default();
     assert_eq!(
-        ran.sealed_native_destination(None, Some(walk)).as_deref(),
+        ran.sealed_native_destination(None, Some(&Text::fixed(walk)))
+            .as_deref(),
         Some(walk),
         "an undialled admitted unit names the walk it was admitted to"
     );
     assert_eq!(
-        ran.sealed_native_destination(None, Some(local)).as_deref(),
+        ran.sealed_native_destination(None, Some(&Text::fixed(local)))
+            .as_deref(),
         Some(local),
         "a unit its plane answered alone names its plane instance"
     );
     assert_eq!(
-        ran.sealed_native_destination(Some("plane-a\u{1f}member:probe"), Some(walk))
+        ran.sealed_native_destination(Some("plane-a\u{1f}member:probe"), Some(&Text::fixed(walk)))
             .as_deref(),
         Some(walk),
         "a served lane no verified destination vouches for is not sealed over the admitted walk"
@@ -1699,7 +1737,8 @@ fn a_native_unit_that_dialled_nothing_seals_its_admitted_walk() {
     );
     ran.dialled = Some(Text::fixed("plane-a\u{1f}probe-b"));
     assert_eq!(
-        ran.sealed_native_destination(None, Some(walk)).as_deref(),
+        ran.sealed_native_destination(None, Some(&Text::fixed(walk)))
+            .as_deref(),
         Some("plane-a\u{1f}probe-b"),
         "the dialled lane wins over the admitted walk"
     );

@@ -1,3 +1,5 @@
+# PT1 ownership/FIFO bounds and admitted-carrier fix: security/plugin_states named source ACK (2026-11-27).
+# Exact core_lines.rs count at f030821577 + scoped fix batch: 421776 -> 421826 (+50), no headroom.
 # PT1 lint follow-up (job 189672): 2A named scope ACK, exact 421780 -> 421776; no added headroom.
 # PT1 engine !3331: 2A named scope ACK (2026-11-26), existing security/cap/lint repairs only.
 # Exact core_lines.rs count rules at f0fb8b2b79: 420317 -> 421780 (+1463), no headroom; no behavior waiver.
@@ -99,4 +101,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	421776
+total	421826

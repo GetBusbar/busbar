@@ -66,7 +66,7 @@ fn template() -> Value {
             unit_key: UnitKey::new(9),
             incarnation: 3,
             op_class: OpClassId::new("example.operation"),
-            destination: Some("upstream-a".into()),
+            destination: Some(busbar_contract::kept::Text::fixed("upstream-a")),
             parent: None,
             pre_hook_head: None,
             post_hook_head: None,
@@ -158,7 +158,7 @@ fn current_producer_output_verifies_with_wide_numbers_and_repeated_groups() {
             unit_key: UnitKey::new(9),
             incarnation: u64::MAX,
             op_class: OpClassId::new("example.operation"),
-            destination: Some("λ|é".into()),
+            destination: Some(busbar_contract::kept::Text::fixed("λ|é")),
             parent: Some(UnitKey::new(8)),
             pre_hook_head: None,
             post_hook_head: None,
@@ -559,7 +559,7 @@ fn link_records(recipe: busbar_kernel_audit::Recipe) -> Vec<busbar_kernel_audit:
                 unit_key: UnitKey::new(seq),
                 incarnation: 3,
                 op_class: OpClassId::new("chat.completion"),
-                destination: Some("pools-lane".into()),
+                destination: Some(busbar_contract::kept::Text::fixed("pools-lane")),
                 parent: None,
                 pre_hook_head: None,
                 post_hook_head: None,
@@ -636,8 +636,8 @@ fn link_records(recipe: busbar_kernel_audit::Recipe) -> Vec<busbar_kernel_audit:
             assert!(record.unit.delivery.is_some());
             // And was admitted on a credential core's issuer minted: the minted-via tail, last.
             record.unit.minted_via = Some(busbar_kernel_audit::MintedVia {
-                issuer: "issuer".into(),
-                client: "client-1".into(),
+                issuer: busbar_contract::kept::Text::fixed("issuer"),
+                client: busbar_contract::kept::Text::fixed("client-1"),
             });
             // And was admitted on a delegated token: the delegate tail, after the minted-via tail.
             record.unit.delegate = Some(busbar_kernel_audit::DelegateFacts {

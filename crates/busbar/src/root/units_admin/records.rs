@@ -373,8 +373,8 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
             .minted_via
             .as_ref()
             .map(|minted| wire::UnitMintedVia {
-                issuer: minted.issuer.clone(),
-                client: minted.client.clone(),
+                issuer: minted.issuer.as_str().into(),
+                client: minted.client.as_str().into(),
             }),
         // A2 v2 section 9: the delegated token the unit was admitted on, as sealed; its scope
         // digest is the `sc_digest` of the token's `credential.delegate` mint row.
