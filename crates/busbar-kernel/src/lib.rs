@@ -598,7 +598,7 @@ pub(crate) mod writer_takeover;
 /// Backup and restore of the in-tree memory store, for the unit tests only: the integration tests
 /// that include `real_store.rs` never restore.
 #[cfg(test)]
-#[cfg(busbar_unit_tests = "c")]
+#[cfg(busbar_unit_tests = "fixtures")] // a fixture: persistence (shard b) restores through it
 #[path = "tests/memory_backup.rs"]
 mod memory_backup;
 
