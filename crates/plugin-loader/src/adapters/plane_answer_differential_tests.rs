@@ -455,7 +455,8 @@ fn corpus() -> Vec<Input> {
             r.put(tag, b"").unwrap()
         }));
     }
-    let tails: [(Status, &dyn Fn(&mut Reply)); 8] = [
+    type Tail<'a> = (Status, &'a dyn Fn(&mut Reply));
+    let tails: [Tail<'_>; 8] = [
         (Status::REFUSED, &|r: &mut Reply| {
             fail(r, Status::REFUSED, 1, b"no")
         }),
