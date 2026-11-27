@@ -492,23 +492,137 @@ fn core_scan_s9_finds_a_crate_from_another_plugin_repo() {
     clean(&plugin("s9_dep_other_plugin_repo", "good"));
 }
 
+/// A Cargo.lock row of busbar-plugin-sdk `version` from `source`.
+fn sdk_row(version: &str, source: &str) -> String {
+    format!("[[package]]\nname = \"busbar-plugin-sdk\"\nversion = \"{version}\"\nsource = \"{source}\"\n")
+}
+
+fn sdk_source(tag_version: &str, sha: char) -> String {
+    let sha: String = std::iter::repeat(sha).take(40).collect();
+    format!("git+https://git.getbusbar.dev/GetBusbar/busbar.git?tag=sdk-v{tag_version}#{sha}")
+}
+
+const PLANE_X: &str = "[[package]]\nname = \"busbar-plane-x\"\nversion = \"1.6.0\"\ndependencies = [\n \"busbar-plugin-sdk\",\n]\n\n";
+
 #[test]
 fn core_scan_s9_finds_mixed_engine_revs() {
-    let engine = |rev: &str| {
-        format!("source = \"git+https://git.getbusbar.dev/GetBusbar/busbar.git?rev={rev}#{rev}\"")
-    };
+    // Two sdk packages at two engine commits (two tags, or a moved one): one engine rev per plugin.
     let lock = format!(
-        "[[package]]\nname = \"busbar-plane-x\"\nversion = \"1.6.0\"\ndependencies = [\n \"busbar-plugin-abi\",\n]\n\n\
-         [[package]]\nname = \"busbar-plugin-abi\"\nversion = \"1.6.0\"\n{}\n\n\
-         [[package]]\nname = \"busbar-crypto-backend\"\nversion = \"1.6.0\"\n{}\n",
-        engine("aaaa"),
-        engine("bbbb")
+        "{PLANE_X}{}\n{}",
+        sdk_row("1.6.0-rc.2", &sdk_source("1.6.0-rc.2", 'a')),
+        sdk_row("1.6.0-rc.3", &sdk_source("1.6.0-rc.3", 'b'))
     );
     let found = lock_findings(&lock, "busbar-plane-x");
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].contains("engine crates at 2 revs"), "{found:#?}");
-    let one = lock.replace("bbbb", "aaaa");
-    assert!(lock_findings(&one, "busbar-plane-x").is_empty());
+    let one = format!(
+        "{PLANE_X}{}",
+        sdk_row("1.6.0-rc.2", &sdk_source("1.6.0-rc.2", 'a'))
+    );
+    assert!(
+        lock_findings(&one, "busbar-plane-x").is_empty(),
+        "{:#?}",
+        lock_findings(&one, "busbar-plane-x")
+    );
+}
+
+#[test]
+fn core_scan_s9_takes_the_engine_only_as_the_sdk_by_its_tag() {
+    let a: String = std::iter::repeat('a').take(40).collect();
+    for (name, version, source, needle) in [
+        // GitHub is mirror-only: never a source of an engine crate.
+        (
+            "busbar-plugin-sdk",
+            "1.6.0-rc.2",
+            format!("git+https://github.com/GetBusbar/busbar?tag=sdk-v1.6.0-rc.2#{a}"),
+            "github.com",
+        ),
+        // The engine at a commit or a branch, not by the sdk tag.
+        (
+            "busbar-plugin-sdk",
+            "1.6.0-rc.2",
+            format!("git+https://git.getbusbar.dev/GetBusbar/busbar.git?rev={a}#{a}"),
+            "sdk-v",
+        ),
+        (
+            "busbar-plugin-sdk",
+            "1.6.0-rc.2",
+            format!("git+https://git.getbusbar.dev/GetBusbar/busbar.git?branch=green#{a}"),
+            "sdk-v",
+        ),
+        // The tag names another version than the package the lock resolved.
+        (
+            "busbar-plugin-sdk",
+            "1.6.0-rc.2",
+            sdk_source("1.6.0-rc.1", 'a'),
+            "1.6.0-rc.1",
+        ),
+        // A short or absent resolved commit.
+        (
+            "busbar-plugin-sdk",
+            "1.6.0-rc.2",
+            "git+https://git.getbusbar.dev/GetBusbar/busbar.git?tag=sdk-v1.6.0-rc.2#aaaa"
+                .to_owned(),
+            "commit",
+        ),
+        // Any other engine crate, even at the sdk tag.
+        (
+            "busbar-plugin-abi",
+            "1.6.0",
+            sdk_source("1.6.0-rc.2", 'a'),
+            "busbar-plugin-abi",
+        ),
+        (
+            "busbar-crypto-backend",
+            "1.6.0",
+            sdk_source("1.6.0-rc.2", 'a'),
+            "busbar-crypto-backend",
+        ),
+        (
+            "busbar-plugin-test",
+            "1.6.0",
+            sdk_source("1.6.0-rc.2", 'a'),
+            "busbar-plugin-test",
+        ),
+    ] {
+        let lock = format!("{PLANE_X}{}", sdk_row(version, &source)).replace(
+            "name = \"busbar-plugin-sdk\"\nversion",
+            &format!("name = \"{name}\"\nversion"),
+        );
+        let found = lock_findings(&lock, "busbar-plane-x");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains(needle) && f.contains("S9 plugin-deps")),
+            "{name} {source}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn core_scan_s9_a_plugin_depends_on_no_engine_crate_but_the_sdk() {
+    for dep in [
+        "busbar-plugin-abi",
+        "busbar-plugin-test",
+        "busbar-crypto-backend",
+    ] {
+        let lock = format!(
+            "{}{}\n[[package]]\nname = \"{dep}\"\nversion = \"1.6.0\"\nsource = \"{}\"\n",
+            PLANE_X.replace(
+                " \"busbar-plugin-sdk\",\n",
+                &format!(" \"busbar-plugin-sdk\",\n \"{dep}\",\n")
+            ),
+            sdk_row("1.6.0-rc.2", &sdk_source("1.6.0-rc.2", 'a')),
+            sdk_source("1.6.0-rc.2", 'a')
+        );
+        let found = lock_findings(&lock, "busbar-plane-x");
+        assert!(
+            found.iter().any(
+                |f| f.contains(&format!("depends on {dep}")) && f.contains("busbar-plugin-sdk")
+            ),
+            "{dep}: {found:#?}"
+        );
+    }
 }
 
 #[test]

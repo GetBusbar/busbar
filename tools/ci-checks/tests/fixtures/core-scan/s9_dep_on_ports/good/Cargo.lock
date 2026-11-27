@@ -5,10 +5,10 @@ version = 4
 name = "busbar-hook-ranking"
 version = "1.6.0"
 dependencies = [
- "busbar-plugin-abi",
+ "busbar-plugin-sdk",
 ]
 
 [[package]]
-name = "busbar-plugin-abi"
+name = "busbar-plugin-sdk"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar.git?rev=aaaa#aaaa"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar.git?tag=sdk-v1.6.0#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

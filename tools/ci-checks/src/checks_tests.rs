@@ -19,6 +19,7 @@ use super::plugin_rules::{
     banned_module_path, dep_findings, fs_findings, is_plugin_crate, loopback_findings,
 };
 use super::repo_root;
+use super::sdk_crate;
 use super::supply::{
     core_patch_findings, manifest_findings, patch_drift, patch_entries, template_drift,
 };
@@ -29,12 +30,12 @@ fn words(list: &[&str]) -> BTreeSet<String> {
 
 // ---- fleet/deps.toml and plugins.yaml ------------------------------------------------------------------
 
+// SDK-CRATE-DESIGN §6: a plugin names exactly one busbar crate, busbar-plugin-sdk, and no busbar dev-dependency.
 const DEPS_OK: &str = r#"
 [min3-closure]
-plugin_busbar_dependency = "busbar-plugin-abi"
-helper_busbar_dependency = "busbar-plugin-abi"
-plugin_busbar_dev_dependency = "busbar-plugin-test"
-forbidden_plugin_dependencies = ["busbar-contract", "plugin-loader", "busbar-kernel", "busbar-core-connector"]
+plugin_busbar_dependency = "busbar-plugin-sdk"
+helper_busbar_dependency = "busbar-plugin-sdk"
+forbidden_plugin_dependencies = ["busbar-contract", "plugin-loader", "busbar-kernel", "busbar-core-connector", "busbar-plugin-abi", "busbar-plugin-test"]
 "#;
 
 fn yaml_with(ported: usize) -> String {
@@ -64,14 +65,34 @@ fn the_closure_table_is_required_and_exact() {
         none.iter().any(|f| f.contains("no [min3-closure]")),
         "{none:?}"
     );
-    let wrong = DEPS_OK.replace("busbar-plugin-test", "busbar-kernel");
-    let found = fleet_findings(&wrong, &yaml_with(33));
+    // The old closure: busbar-plugin-abi as the busbar dependency, busbar-plugin-test as the dev one.
+    let old = DEPS_OK.replace("busbar-plugin-sdk", "busbar-plugin-abi");
+    let found = fleet_findings(&old, &yaml_with(33));
+    assert!(
+        found.iter().any(|f| f.contains("plugin_busbar_dependency"))
+            && found.iter().any(|f| f.contains("helper_busbar_dependency")),
+        "{found:?}"
+    );
+    // A busbar dev-dependency is gone, not renamed: naming one at all is a finding.
+    let dev = DEPS_OK.replace(
+        "forbidden_plugin_dependencies",
+        "plugin_busbar_dev_dependency = \"busbar-plugin-test\"\nforbidden_plugin_dependencies",
+    );
+    let found = fleet_findings(&dev, &yaml_with(33));
     assert!(
         found
             .iter()
             .any(|f| f.contains("plugin_busbar_dev_dependency")),
         "{found:?}"
     );
+    for name in ["busbar-plugin-abi", "busbar-plugin-test"] {
+        let open = DEPS_OK.replace(&format!(", \"{name}\""), "");
+        let found = fleet_findings(&open, &yaml_with(33));
+        assert!(
+            found.iter().any(|f| f.contains(&format!("lacks {name}"))),
+            "{name}: {found:?}"
+        );
+    }
     let open = DEPS_OK.replace("\"busbar-contract\", ", "");
     let found = fleet_findings(&open, &yaml_with(33));
     assert!(
@@ -321,12 +342,15 @@ fn the_cdylib_packages_are_the_ones_with_a_cdylib_target() {
 
 // ---- plugin rules ----------------------------------------------------------------------------------------------
 
+/// The one busbar row a plugin declares (SDK-CRATE-DESIGN §3), as `cargo metadata --no-deps` reports the edge.
+const SDK_DEP: &str = r#"{"name":"busbar-plugin-sdk","kind":null,"features":["json"],"uses_default_features":true,"source":"git+https://git.getbusbar.dev/GetBusbar/busbar.git?tag=sdk-v1.6.0-rc.2","req":"=1.6.0-rc.2"}"#;
+
 fn meta(deps: &str) -> json::Value {
     json::parse_str(&format!(
         r#"{{"packages":[
  {{"name":"busbar-store-x","dependencies":[{deps}]}},
- {{"name":"busbar-store-x-plugin","dependencies":[{{"name":"busbar-store-x","kind":null}},{{"name":"busbar-plugin-abi","kind":null,"features":[],"uses_default_features":true}}]}},
- {{"name":"busbar-helper","dependencies":[{{"name":"busbar-plugin-abi","kind":null,"features":[],"uses_default_features":true}}]}}
+ {{"name":"busbar-store-x-plugin","dependencies":[{{"name":"busbar-store-x","kind":null}},{SDK_DEP}]}},
+ {{"name":"busbar-helper","dependencies":[{SDK_DEP}]}}
 ]}}"#
     ))
     .expect("json")
@@ -336,86 +360,254 @@ fn meta(deps: &str) -> json::Value {
 fn plugin_crate_names_are_the_seven_kinds() {
     assert!(is_plugin_crate("busbar-store-memory") && is_plugin_crate("busbar-transport-ws"));
     assert!(
-        !is_plugin_crate("busbar-plugin-abi")
+        !is_plugin_crate("busbar-plugin-sdk")
             && !is_plugin_crate("busbar-helper")
             && !is_plugin_crate("storex")
     );
 }
 
 #[test]
-fn rule_1a_allows_the_abi_the_repos_own_crates_and_a_kind_free_helper() {
-    let ok = meta(
-        r#"{"name":"busbar-plugin-abi","kind":null,"features":[],"uses_default_features":true},{"name":"busbar-helper","kind":null}"#,
-    );
+fn rule_1a_allows_the_sdk_the_repos_own_crates_and_a_kind_free_helper() {
+    let ok = meta(&format!(
+        r#"{SDK_DEP},{{"name":"busbar-helper","kind":null}}"#
+    ));
     assert!(
-        dep_findings(&ok, true).is_empty(),
+        dep_findings(&ok, false).is_empty(),
         "{:?}",
-        dep_findings(&ok, true)
+        dep_findings(&ok, false)
     );
 }
 
 #[test]
-fn rule_1a_refuses_core_crates_other_plugins_and_a_helper_with_a_second_busbar_edge() {
+fn rule_1a_refuses_every_other_busbar_crate_other_plugins_and_a_helper_with_a_second_busbar_edge() {
     for (dep, needle) in [
+        ("busbar-plugin-abi", "busbar-plugin-abi"),
+        ("busbar-plugin-test", "busbar-plugin-test"),
+        ("busbar-crypto-backend", "busbar-crypto-backend"),
         ("busbar-contract", "busbar-contract"),
         ("plugin-loader", "plugin-loader"),
         ("busbar-kernel-identity", "busbar-kernel-identity"),
         ("busbar-core-connector", "busbar-core-connector"),
+        ("busbar-ports", "busbar-ports"),
         ("busbar-store-other", "another plugin crate"),
         ("busbar-something", "busbar-something"),
     ] {
         let bad = meta(&format!(
             r#"{{"name":"{dep}","kind":null,"features":[],"uses_default_features":true}}"#
         ));
-        let found = dep_findings(&bad, true);
-        assert!(found.iter().any(|f| f.contains(needle)), "{dep}: {found:?}");
+        let found = dep_findings(&bad, false);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains(needle) && f.contains("rule 1a")),
+            "{dep}: {found:?}"
+        );
     }
-    let helper = json::parse_str::<json::Value>(
-        r#"{"packages":[{"name":"busbar-store-x-plugin","dependencies":[{"name":"busbar-helper","kind":null}]},{"name":"busbar-helper","dependencies":[{"name":"busbar-contract","kind":null}]}]}"#,
-    )
+    let helper = json::parse_str::<json::Value>(&format!(
+        r#"{{"packages":[{{"name":"busbar-store-x-plugin","dependencies":[{{"name":"busbar-helper","kind":null}},{SDK_DEP}]}},{{"name":"busbar-helper","dependencies":[{{"name":"busbar-plugin-abi","kind":null}}]}}]}}"#
+    ))
     .expect("json");
-    assert!(dep_findings(&helper, true)
+    assert!(dep_findings(&helper, false)
         .iter()
         .any(|f| f.contains("kind-free helper")));
 }
 
 #[test]
-fn rule_3_refuses_the_host_feature_on_a_normal_edge() {
-    let bad = meta(
-        r#"{"name":"busbar-plugin-abi","kind":null,"features":["host"],"uses_default_features":true}"#,
-    );
+fn rule_1a_takes_the_sdk_only_from_the_engine_on_the_forge_by_its_sdk_tag_and_exact_version() {
+    let tag = "git+https://git.getbusbar.dev/GetBusbar/busbar.git?tag=sdk-v1.6.0-rc.2";
+    for (source, req) in [
+        // GitHub is mirror-only (owner, 27 Nov): never a source.
+        (
+            "git+https://github.com/GetBusbar/busbar?tag=sdk-v1.6.0-rc.2",
+            "=1.6.0-rc.2",
+        ),
+        (
+            "git+https://github.com/GetBusbar/busbar.git?tag=sdk-v1.6.0-rc.2",
+            "=1.6.0-rc.2",
+        ),
+        // The engine, but not by the sdk tag.
+        (
+            "git+https://git.getbusbar.dev/GetBusbar/busbar.git?rev=1111111111111111111111111111111111111111",
+            "=1.6.0-rc.2",
+        ),
+        (
+            "git+https://git.getbusbar.dev/GetBusbar/busbar.git?branch=green",
+            "=1.6.0-rc.2",
+        ),
+        (
+            "git+https://git.getbusbar.dev/GetBusbar/busbar.git?tag=v1.6.0-rc.2",
+            "=1.6.0-rc.2",
+        ),
+        ("git+https://git.getbusbar.dev/GetBusbar/busbar.git", "=1.6.0-rc.2"),
+        // The URL without `.git` is a second spelling of the engine: one spelling, the one deny.toml allows.
+        (
+            "git+https://git.getbusbar.dev/GetBusbar/busbar?tag=sdk-v1.6.0-rc.2",
+            "=1.6.0-rc.2",
+        ),
+        // A path or a registry: never.
+        ("", "=1.6.0-rc.2"),
+        ("registry+https://github.com/rust-lang/crates.io-index", "=1.6.0-rc.2"),
+        // The tag's version, exactly: `version = "=<v>"` makes cargo check the tag's manifest.
+        (tag, "=1.6.0-rc.1"),
+        (tag, "^1.6.0-rc.2"),
+        (tag, "*"),
+    ] {
+        let dep = SDK_DEP.replace(tag, source).replace("=1.6.0-rc.2", req);
+        let dep = if source.is_empty() {
+            dep.replace(r#","source":"""#, r#","source":null"#)
+        } else {
+            dep
+        };
+        let found = dep_findings(&meta(&dep), false);
+        assert!(
+            found.iter().any(|f| f.contains("busbar-plugin-sdk") && f.contains("rule 1a")),
+            "{source} {req}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn rule_3_refuses_the_host_feature_on_the_sdk() {
+    let bad = meta(&SDK_DEP.replace(r#"["json"]"#, r#"["json","host"]"#));
     assert!(dep_findings(&bad, false)
         .iter()
         .any(|f| f.contains("rule 3")));
 }
 
 #[test]
-fn rule_1b_allows_only_plugin_test_as_a_direct_dev_edge_and_only_when_enabled() {
-    let bad =
-        meta(r#"{"name":"busbar-kernel","kind":"dev"},{"name":"plugin-loader","kind":"dev"}"#);
-    let found = dep_findings(&bad, true);
-    assert!(
-        found.iter().any(|f| f.contains("busbar-kernel"))
-            && found.iter().any(|f| f.contains("plugin-loader")),
-        "{found:?}"
-    );
-    assert!(dep_findings(&bad, false).is_empty());
-    // C-DEV-EDGES (IF §14): a dev edge on busbar-transport-http, busbar-kernel or busbar-core-connector each
-    // fails the job on its own.
+fn rule_1b_refuses_every_busbar_dev_dependency_but_the_repos_own_crates() {
+    // C-DEV-EDGES (IF §14): each fails the job on its own. busbar-plugin-test is gone (SDK-CRATE-DESIGN §5:
+    // conformance is the CI job, plugins keep plain unit tests), the sdk itself is a normal edge only.
     for crate_name in [
+        "busbar-plugin-test",
+        "busbar-plugin-abi",
+        "busbar-plugin-sdk",
         "busbar-transport-http",
         "busbar-kernel",
         "busbar-core-connector",
+        "plugin-loader",
     ] {
-        let one = meta(&format!(r#"{{"name":"{crate_name}","kind":"dev"}}"#));
-        let found = dep_findings(&one, true);
+        let one = meta(&format!(
+            r#"{SDK_DEP},{{"name":"{crate_name}","kind":"dev"}}"#
+        ));
+        let found = dep_findings(&one, false);
         assert!(
             found.len() == 1 && found[0].contains(crate_name) && found[0].contains("rule 1b"),
             "{crate_name}: {found:?}"
         );
     }
-    let ok = meta(r#"{"name":"busbar-plugin-test","kind":"dev"}"#);
-    assert!(dep_findings(&ok, true).is_empty());
+    let own = meta(&format!(
+        r#"{SDK_DEP},{{"name":"busbar-helper","kind":"dev"}}"#
+    ));
+    assert!(
+        dep_findings(&own, false).is_empty(),
+        "{:?}",
+        dep_findings(&own, false)
+    );
+}
+
+// ---- the sdk crate stays self-contained (SDK-CRATE-DESIGN §2) ----------------------------------------------------
+
+const SDK_MANIFEST: &str = r#"[package]
+name = "busbar-plugin-sdk"
+version = "1.6.0-rc.2"
+edition = "2021"
+publish = false
+
+[package.metadata.busbar]
+generic_fp = "0123456789abcdef"
+
+[dependencies]
+zerocopy = { version = "0.8", features = ["derive"] }
+zeroize = "1"
+sonic-rs = { version = "0.5", optional = true }
+sdk-macros = { path = "macros" }
+
+[dev-dependencies]
+proptest = "1"
+
+[features]
+json = ["dep:sonic-rs"]
+"#;
+
+#[test]
+fn the_sdk_manifest_with_only_third_party_and_inner_path_dependencies_is_clean() {
+    let found = sdk_crate::manifest_findings(SDK_MANIFEST);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn the_sdk_manifest_refuses_a_busbar_dependency_an_outside_path_and_workspace_inheritance() {
+    for (row, needle) in [
+        // A busbar-* crate, by any spelling or table.
+        ("busbar-ffi = { path = \"../busbar-ffi\" }", "busbar-ffi"),
+        ("busbar-json = \"1\"", "busbar-json"),
+        ("json = { package = \"busbar-json\", version = \"1\" }", "busbar-json"),
+        (
+            "busbar-crypto = { git = \"https://git.getbusbar.dev/GetBusbar/busbar.git\", tag = \"v1\" }",
+            "busbar-crypto",
+        ),
+        // A path outside crates/busbar-plugin-sdk.
+        ("helper = { path = \"../helper\" }", "../helper"),
+        ("helper = { path = \"/abs/helper\" }", "/abs/helper"),
+        ("helper = { path = \"inner/../../helper\" }", "inner/../../helper"),
+        // Workspace inheritance: a copy of the directory has no workspace to inherit from.
+        ("zeroize2 = { workspace = true }", "workspace"),
+    ] {
+        let manifest = SDK_MANIFEST.replace("zeroize = \"1\"", &format!("zeroize = \"1\"\n{row}"));
+        let found = sdk_crate::manifest_findings(&manifest);
+        assert!(
+            found.iter().any(|f| f.contains(needle)),
+            "{row}: {found:?}"
+        );
+    }
+    // The same in dev-, build- and target-specific tables.
+    for table in [
+        "[dev-dependencies]",
+        "[build-dependencies]",
+        "[target.'cfg(unix)'.dependencies]",
+    ] {
+        let manifest = format!("{SDK_MANIFEST}\n{table}\nbusbar-plugin-test = {{ path = \"../busbar-plugin-test\" }}\n");
+        let found = sdk_crate::manifest_findings(&manifest);
+        assert!(
+            found.iter().any(|f| f.contains("busbar-plugin-test")),
+            "{table}: {found:?}"
+        );
+    }
+    let inherited = SDK_MANIFEST.replace("version = \"1.6.0-rc.2\"", "version.workspace = true");
+    assert!(sdk_crate::manifest_findings(&inherited)
+        .iter()
+        .any(|f| f.contains("workspace")));
+    let renamed = SDK_MANIFEST.replace(
+        "name = \"busbar-plugin-sdk\"",
+        "name = \"busbar-plugin-abi\"",
+    );
+    assert!(sdk_crate::manifest_findings(&renamed)
+        .iter()
+        .any(|f| f.contains("busbar-plugin-sdk")));
+}
+
+/// The real tree: crates/busbar-plugin-sdk (SPLIT moves it there) builds from a copy of its directory.
+#[test]
+fn the_real_sdk_manifest_is_self_contained() {
+    let found = sdk_crate::sdk_self_contained(&repo_root()).expect("the sdk manifest reads");
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn the_sdk_manifest_never_publishes() {
+    // Fingerprints in [package.metadata.busbar] are the sdk-v tag job's to require (busbar-release
+    // `sdk tag-check`), not this check's: a manifest without them is still self-contained.
+    let published = SDK_MANIFEST.replace("publish = false\n", "");
+    assert!(sdk_crate::manifest_findings(&published)
+        .iter()
+        .any(|f| f.contains("publish = false")));
+    let unlisted = SDK_MANIFEST.replace("generic_fp = \"0123456789abcdef\"\n", "");
+    assert!(
+        sdk_crate::manifest_findings(&unlisted).is_empty(),
+        "{:?}",
+        sdk_crate::manifest_findings(&unlisted)
+    );
 }
 
 #[test]
