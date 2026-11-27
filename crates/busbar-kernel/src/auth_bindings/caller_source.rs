@@ -373,9 +373,9 @@ pub fn is_caller_member(target: &crate::plane_driver::provider_catalog::Resolved
     )
 }
 
-/// Rule 9's work counter (test builds only): how many times this thread ran the request-path work of a caller
-/// credential, a capture of the admitted head's carrier lines ([`AdmittedHead::new`]) or a reading of a carrier
-/// ([`presented`]). A seat with no Caller-source member, and a non-Caller attempt, add nothing to it.
+// Rule 9's work counter (test builds only): how many times this thread ran the request-path work of a caller
+// credential, a capture of the admitted head's carrier lines ([`AdmittedHead::new`]) or a reading of a carrier
+// ([`presented`]). A seat with no Caller-source member, and a non-Caller attempt, add nothing to it.
 #[cfg(test)]
 thread_local! {
     static CALLER_WORK: std::cell::Cell<u64> = std::cell::Cell::new(0);
@@ -1016,7 +1016,7 @@ mod caller_source_tests;
 #[path = "caller_source_audit_tests.rs"]
 mod caller_source_audit_tests;
 
-/// The caller-credential audit rows this thread wrote (test builds only): (resource, principal), in order.
+// The caller-credential audit rows this thread wrote (test builds only): (resource, principal), in order.
 #[cfg(test)]
 thread_local! {
     static CALLER_AUDIT_ROWS: std::cell::RefCell<Vec<(String, String)>> =

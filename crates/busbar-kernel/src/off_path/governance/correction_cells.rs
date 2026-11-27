@@ -105,7 +105,7 @@ impl NodeCell for AdjustmentCell {
     }
 }
 
-/// What a read observed at one address: its bytes, or absent. A candidate predicates it.
+// What a read observed at one address: its bytes, or absent. A candidate predicates it.
 
 fn same(a: &Expect, b: &Expect) -> bool {
     let seal = crate::seal::lend();

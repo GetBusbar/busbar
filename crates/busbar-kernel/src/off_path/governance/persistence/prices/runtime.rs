@@ -1057,7 +1057,7 @@ impl PriceTableStore {
                     base,
                     writer: self.node,
                     set_fields: Vec::new(),
-                    rate_card: rate_card,
+                    rate_card,
                     correction: None,
                 };
                 let pending = Arc::new(Pending::new(entry, false));
