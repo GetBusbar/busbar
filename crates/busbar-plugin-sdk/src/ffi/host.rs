@@ -26,7 +26,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout};
 use crate::ffi::header::Plugin;
 use crate::ffi::image::Admitted;
 use crate::ffi::raw::{Bytes, Ctx, Host, RawLent, RawOut, Status, TOKEN_SESSION, Token};
-use crate::ffi::vt::{Call, Kind};
+use crate::ffi::vt::{Call, Entry, Kind};
 
 // Bounded fixed output loans (bd913873ef). Inline: busbar-ffi holds only the files its register pins.
 #[cfg(all(test, not(loom)))]
@@ -879,12 +879,19 @@ fn invoke<K: Kind>(inst: &Instance<K>, slot: usize, call: &Call<'_>, out: &mut R
     let Some(entry) = inst.image.entry(slot) else {
         return Status::FAULT;
     };
-    // SAFETY: `entry` comes from `inst`'s own image's table, so it is a shim of the image whose INSTANCE
-    // `inst` holds; that instance is alive (borrowed here, and `close` runs only in `Instance::drop`);
-    // `call` and `out` are borrowed for the call. A live session or chain token reaches a call only
-    // through `Session` or `Chain` (`Call::on` is private), each under its own `&mut` (I6); the callers
-    // of an async start keep every blob in the chain's `ChainBufs` (`Instance::start` checks it). A blob
-    // the call marks a pair list is that list itself: `Call::pairs_at` is the only marker and checks it.
+    cross(inst, entry, call, out)
+}
+
+/// The one crossing into an instance-taking entry of `inst`'s own image: a kind table entry ([`invoke`]) or one
+/// of the generic lifecycle header entries (`health`, `drain`; rc.2 HANDSHAKE), which are the image's plain shim.
+fn cross<K: Kind>(inst: &Instance<K>, entry: Entry, call: &Call<'_>, out: &mut RawOut) -> Status {
+    // SAFETY: `entry` comes from `inst`'s own image (its kind table, or its header's health or drain entry,
+    // which is the image's plain shim taking the instance the same way), so it is a shim of the image whose
+    // INSTANCE `inst` holds; that instance is alive (borrowed here, and `close` runs only in
+    // `Instance::drop`); `call` and `out` are borrowed for the call. A live session or chain token reaches a
+    // call only through `Session` or `Chain` (`Call::on` is private), each under its own `&mut` (I6); the
+    // callers of an async start keep every blob in the chain's `ChainBufs` (`Instance::start` checks it). A
+    // blob the call marks a pair list is that list itself: `Call::pairs_at` is the only marker and checks it.
     unsafe { entry(inst.ptr(), inst.host, call, out) }
 }
 
@@ -944,6 +951,26 @@ impl<K: Kind> Instance<K> {
     /// carries no token).
     pub fn call(&self, slot: usize, call: &Call<'_>, lease: &mut OutLease) -> Status {
         invoke(self, slot, call, lease.arm())
+    }
+
+    /// The generic lifecycle's health (rc.2 HANDSHAKE), the same entry for every kind: an empty call, whose
+    /// answer is exactly one HEALTH record (busbar-plugin-abi's `generic::decode_health` reads it).
+    pub fn health(&self, lease: &mut OutLease) -> Status {
+        match self.image.header().lifecycle().0 {
+            Some(entry) => cross(self, entry, &Call::EMPTY, lease.arm()),
+            None => Status::FAULT,
+        }
+    }
+
+    /// The generic lifecycle's drain (rc.2 HANDSHAKE): head = the DrainHead, `deadline_ms` little-endian. The
+    /// plugin stops starting new work of its own and answers OK with no records; `close` (Drop) follows.
+    pub fn drain(&self, deadline_ms: u64, lease: &mut OutLease) -> Status {
+        let head = deadline_ms.to_le_bytes();
+        let call = Call::new(0, &head, &[], &[]);
+        match self.image.header().lifecycle().1 {
+            Some(entry) => cross(self, entry, &call, lease.arm()),
+            None => Status::FAULT,
+        }
     }
 
     /// A session opener: the session its answer names, if the call was OK with a leading session TOKEN

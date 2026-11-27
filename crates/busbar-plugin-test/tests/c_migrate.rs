@@ -1223,6 +1223,7 @@ mod visible_fixture {
         }
 
         fn describe(d: &mut Describe<'_>) {
+            use busbar_plugin_sdk::plane::DescribeExt as _;
             d.schema(r#"{"type":"object"}"#)
                 .upstream_path("/upstreams/*");
         }

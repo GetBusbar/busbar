@@ -143,6 +143,9 @@ pub const D_ERRORS: u16 = 0x004C;
     /// Pod BootLineRec + the UTF-8 line as tail. Only from an image whose D_FORMATS states FMT_NARRATES and only
     /// in that answer; core refuses it from any other image.
     pub const BOOT_LINE: u16 = 0x0076;
+    /// rc.2 HANDSHAKE, the generic lifecycle: the `health` answer, exactly one: Pod HealthRec + an optional UTF-8
+    /// reason as tail (at most HEALTH_REASON_MAX bytes). Only in a health answer; the same for every kind.
+    pub const HEALTH: u16 = 0x0077;
 }
 /// D_ENDPOINT_PATH body (INTERFACE-MOVE row 17): `purpose` is one of `endpoint_purpose::*`; `_r` must be 0. The
 /// pointer follows as tail.
@@ -174,6 +177,28 @@ pub struct BootLineRec {
 pub const BOOT_LINE_STDERR: u32 = 1;
 /// BootLineRec.kind: an info event core logs at boot.
 pub const BOOT_LINE_INFO: u32 = 2;
+/// HEALTH body (rc.2 HANDSHAKE): `state` is HEALTH_OK, HEALTH_DEGRADED or HEALTH_DOWN; `_r` must be 0. The
+/// reason follows as tail.
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct HealthRec {
+    pub state: u32,
+    pub _r: u32,
+}
+/// HealthRec.state: the instance serves.
+pub const HEALTH_OK: u32 = 0;
+/// HealthRec.state: the instance serves, impaired (the reason says how).
+pub const HEALTH_DEGRADED: u32 = 1;
+/// HealthRec.state: the instance cannot serve now.
+pub const HEALTH_DOWN: u32 = 2;
+/// The longest HEALTH reason, in bytes.
+pub const HEALTH_REASON_MAX: usize = 256;
+/// The `drain` call's head (rc.2 HANDSHAKE): the time core gives the instance before it closes it.
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct DrainHead {
+    pub deadline_ms: u64,
+}
 /// Round 32: op = need op::OPEN | op::FETCH; flags = NeedRec.flags' encoding unchanged (TLS_* bits 0..=3, egress
 /// bits 16..=19); 0x200 stays retired (INVALID).
 #[repr(C)]
@@ -375,6 +400,8 @@ impl Pod for RecHead {}
 impl Pod for EndpointRec {}
 impl Pod for EndpointPathRec {}
 impl Pod for BootLineRec {}
+impl Pod for HealthRec {}
+impl Pod for DrainHead {}
 impl Pod for FailRec {}
 impl Pod for TokenRec {}
 impl Pod for FactRec {}

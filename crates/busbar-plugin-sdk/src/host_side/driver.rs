@@ -205,6 +205,9 @@ pub struct InstanceParts {
 /// that keeps its code mapped, and the slot's cell after both.
 pub struct Instance {
     live: Arc<dyn Any + Send + Sync>,
+    /// rc.2 HANDSHAKE: the same live instance, as its generic lifecycle entries (health, drain), the same for every
+    /// kind. Dropped right after `live`, before the image.
+    life: Arc<dyn Lifecycle>,
     image: Arc<Image>,
     cell: Arc<SlotCell>,
     epoch: u32,
@@ -245,10 +248,13 @@ impl Instance {
             scrub,
             tether,
         } = parts;
+        // Every session of this instance cancels, when its handle drops, under this slot's owner/watch scope
+        // and reports what its `cancel` answered (`session_cancel`), as a chain does (`ChainGuard::cancel`).
+        let live = Arc::new(live.with_cancel_scope(slot, session_cancel));
+        let life: Arc<dyn Lifecycle> = Arc::clone(&live) as Arc<dyn Lifecycle>;
         Arc::new(Instance {
-            // Every session of this instance cancels, when its handle drops, under this slot's owner/watch scope
-            // and reports what its `cancel` answered (`session_cancel`), as a chain does (`ChainGuard::cancel`).
-            live: Arc::new(live.with_cancel_scope(slot, session_cancel)),
+            live,
+            life,
             image,
             cell,
             epoch,
@@ -325,6 +331,58 @@ impl Instance {
     }
     pub fn image(&self) -> &Arc<Image> {
         &self.image
+    }
+    /// rc.2 HANDSHAKE, the generic lifecycle: the instance's health through its `health` entry (the same entry
+    /// and the same answer for every kind), under the slot's watchdog word, read with `generic::decode_health`.
+    /// A broken answer is the instance's fault, charged as any call's.
+    pub fn health(&self) -> Result<(u32, String), CallError> {
+        let mut buf = BufQueues::global().acquire(self.max_out);
+        let answer = crate::host_side::proxy::sync(self, watch::ENTRY_HEALTH, &mut buf, |lease| {
+            self.life.health(lease)
+        })?;
+        if !answer.is_ok() {
+            // health and drain never refuse or fail: any other answer breaks the generic contract.
+            return Err(self.charge(FaultReason::BadStatus(answer.status.0)));
+        }
+        match crate::generic::decode_health(buf.bytes()) {
+            Ok(health) => Ok((health.state, health.reason.to_owned())),
+            Err(e) => Err(self.charge(FaultReason::BadRecords(e))),
+        }
+    }
+    /// rc.2 HANDSHAKE, the generic lifecycle: tell the instance core stops it in `deadline_ms` (its `drain`
+    /// entry, the same for every kind); `close` follows when the last handle drops. OK with no records.
+    pub fn drain(&self, deadline_ms: u64) -> Result<(), CallError> {
+        let mut buf = BufQueues::global().acquire(self.max_out);
+        let answer = crate::host_side::proxy::sync(self, watch::ENTRY_DRAIN, &mut buf, |lease| {
+            self.life.drain(deadline_ms, lease)
+        })?;
+        if !answer.is_ok() {
+            // health and drain never refuse or fail: any other answer breaks the generic contract.
+            return Err(self.charge(FaultReason::BadStatus(answer.status.0)));
+        }
+        match answer.records().next() {
+            None => Ok(()),
+            Some(Ok(rec)) => Err(self.charge(FaultReason::BadRecords(
+                crate::records::RecErr::Unknown(rec.tag),
+            ))),
+            Some(Err(e)) => Err(self.charge(FaultReason::BadRecords(e))),
+        }
+    }
+}
+
+/// rc.2 HANDSHAKE: the generic lifecycle entries of one live instance, kind-erased (busbar-ffi's `Instance<K>`
+/// calls its image's header `health` and `drain`, which no kind owns).
+trait Lifecycle: Send + Sync {
+    fn health(&self, lease: &mut OutLease) -> crate::ffi::Status;
+    fn drain(&self, deadline_ms: u64, lease: &mut OutLease) -> crate::ffi::Status;
+}
+
+impl<K: Kind> Lifecycle for LiveInstance<K> {
+    fn health(&self, lease: &mut OutLease) -> crate::ffi::Status {
+        LiveInstance::health(self, lease)
+    }
+    fn drain(&self, deadline_ms: u64, lease: &mut OutLease) -> crate::ffi::Status {
+        LiveInstance::drain(self, deadline_ms, lease)
     }
 }
 

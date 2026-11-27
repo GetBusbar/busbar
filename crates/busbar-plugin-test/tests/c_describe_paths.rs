@@ -114,6 +114,7 @@ mod plane_fixture {
 
         fn describe(d: &mut Describe<'_>) {
             use busbar_plugin_sdk::plane::tag as pt;
+            use busbar_plugin_sdk::plane::DescribeExt as _;
             d.schema(r#"{"type":"object"}"#)
                 .public_url_path("/public_url")
                 .caller_upstreams_path(CALLERS)

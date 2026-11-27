@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_plugin_sdk::host_side::watch::{
-    ENTRY_CANCEL, ENTRY_CLOSE, ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESUME,
+    ENTRY_CANCEL, ENTRY_CLOSE, ENTRY_DESCRIBE, ENTRY_DRAIN, ENTRY_HEALTH, ENTRY_OPEN, ENTRY_RESUME,
 };
 use busbar_plugin_sdk::records::CEIL_OPEN;
 use busbar_plugin_sdk::types::KindCode;
@@ -89,6 +89,8 @@ pub fn entry_name(kind: KindCode, entry: u8) -> &'static str {
         ENTRY_RESUME => return "resume",
         ENTRY_CANCEL => return "cancel",
         ENTRY_CLOSE => return "close",
+        ENTRY_HEALTH => return "health",
+        ENTRY_DRAIN => return "drain",
         _ => {}
     }
     let methods: &[&str] = match kind {

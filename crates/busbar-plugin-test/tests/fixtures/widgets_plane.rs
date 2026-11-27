@@ -134,6 +134,7 @@ impl Open for WidgetsPlane {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::plane::DescribeExt as _;
         d.schema(r#"{"type":"object"}"#)
             .item_text(t::D_ROOT_TERM, ROOT_TERM)
             .upstream_path("/members/*")

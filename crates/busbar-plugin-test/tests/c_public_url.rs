@@ -140,6 +140,7 @@ mod declared {
             }
         },
         |d| {
+            use busbar_plugin_sdk::plane::DescribeExt as _;
             d.schema(r#"{"type":"object"}"#)
                 .public_url_path("/endpoint/base");
         }
@@ -241,6 +242,7 @@ mod echo {
 
         fn describe(d: &mut Describe<'_>) {
             use busbar_plugin_sdk::plane::tag as pt;
+            use busbar_plugin_sdk::plane::DescribeExt as _;
             use busbar_plugin_sdk::records::tag as rt;
             d.schema(r#"{"type":"object"}"#)
                 .public_url_path("/public_url");
@@ -440,6 +442,7 @@ mod scopes_echo {
         }
 
         fn describe(d: &mut Describe<'_>) {
+            use busbar_plugin_sdk::export::DescribeExt as _;
             d.schema(r#"{"type":"object"}"#)
                 .methods(M_RENDER)
                 .scopes_path("/scopes")

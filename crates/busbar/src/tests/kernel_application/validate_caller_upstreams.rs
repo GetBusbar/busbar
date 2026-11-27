@@ -18,6 +18,7 @@ impl<const CALLERS: bool> Open for Fixture<CALLERS> {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::plane::DescribeExt as _;
         d.schema(r#"{"type":"object","properties":{"callers":{"type":"array","items":{"type":"string"}}}}"#)
             .upstream_path("/members/*");
         if CALLERS {

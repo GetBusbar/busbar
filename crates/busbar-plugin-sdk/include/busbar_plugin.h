@@ -141,6 +141,7 @@ enum {
     BB_TAG_D_METHODS = 0x0040, BB_TAG_D_SCHEMA = 0x0042, BB_TAG_D_ERRORS = 0x004C, /* round 34 */
     BB_TAG_ENDPOINT = 0x0075, /* round 32: `check`'s answer, bb_endpoint_rec + dest (TRANSPORT-SECURITY-POLICY §2) */
     BB_TAG_BOOT_LINE = 0x0076, /* D295: `narrate`'s answer, bb_boot_line_rec + UTF-8 line */
+    BB_TAG_HEALTH = 0x0077, /* rc.2 HANDSHAKE: `health`'s answer, exactly one bb_health_rec + UTF-8 reason */
     BB_TAG_SECRET_VALUE = 0x0100, BB_TAG_SECRET_D_REF_SCHEMA = 0x0181
 };
 typedef struct { uint32_t status, code; } bb_fail_rec;       /* + UTF-8 detail <= BB_FAIL_TEXT_WIRE_MAX bytes */
@@ -152,6 +153,12 @@ typedef struct { uint32_t op, flags; } bb_endpoint_rec; /* round 32: + dest tail
 typedef struct { uint32_t kind, _r; } bb_boot_line_rec; /* D295: + line tail; kind BB_BOOT_LINE_STDERR | BB_BOOT_LINE_INFO */
 #define BB_BOOT_LINE_STDERR 1u
 #define BB_BOOT_LINE_INFO 2u
+typedef struct { uint32_t state, _r; } bb_health_rec; /* rc.2: + reason tail <= BB_HEALTH_REASON_MAX bytes */
+#define BB_HEALTH_OK 0u
+#define BB_HEALTH_DEGRADED 1u
+#define BB_HEALTH_DOWN 2u
+#define BB_HEALTH_REASON_MAX 256u
+typedef struct { uint64_t deadline_ms; } bb_drain_head; /* rc.2: the `drain` call's head */
 enum { BB_R_UNSUPPORTED = 1, BB_R_INVALID = 2, BB_R_NOT_FOUND = 3, BB_R_DENIED = 4, BB_R_CONFIG = 5,
        BB_R_VERSION = 17 };
 #define BB_F_INTERNAL 4u /* = failed::F_INTERNAL (§4.1); C-HEADER asserts every value in this file */
@@ -185,6 +192,8 @@ typedef struct {
     bb_status (*cancel)(const void *inst, bb_token tok);
     bb_status (*close)(const void *inst);
     bb_str former_names;                       /* "secret-c" for busbar-secret-c (§12.10 item 2) */
+    bb_entry health;                           /* rc.2 generic lifecycle: inst = the instance; answer one HEALTH */
+    bb_entry drain;                            /* rc.2: inst = the instance; head = bb_drain_head; answer OK, no records */
 } bb_plugin;
 #define BB_OPEN_DRY_RUN 1u
 #define BB_OPEN_NARRATE 2u

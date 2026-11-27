@@ -955,6 +955,21 @@ macro_rules! kind {
             ) -> $crate::types::Status {
                 $crate::bridge::opened(token, out)
             }
+            fn health(
+                p: &T,
+                h: &'static $crate::host::Host,
+                out: &mut $crate::plugin::__rt::Out<'_>,
+            ) -> $crate::types::Status {
+                $crate::plugin::health::<T>(p, h, out)
+            }
+            fn drain(
+                p: &T,
+                h: &'static $crate::host::Host,
+                args: $crate::plugin::__rt::Args<'_>,
+                out: &mut $crate::plugin::__rt::Out<'_>,
+            ) -> $crate::types::Status {
+                $crate::plugin::drain::<T>(p, h, args, out)
+            }
             $crate::kind! { @slots plain T $pl }
             $crate::kind! { @slots opens T $op }
             $crate::kind! { @slots on_session T $on }
