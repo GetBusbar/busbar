@@ -1376,16 +1376,33 @@ pub mod tests {
         }
     }
 
-    /// One fixture per kind: `Open` that answers at once, the kind's required methods, and `plugin!`.
+    /// One fixture per kind: `Open` that answers at once, the kind's required methods, and `plugin!`. The generic
+    /// part (`Open`, health and drain included) is the same text for every kind; only the kind body differs.
     macro_rules! fixture {
         ($m:ident, $kind:ident, { $($body:tt)* }) => {
             mod $m {
                 use super::*;
-                pub struct Fx;
+                pub struct Fx {
+                    /// The deadline the last `drain` named (0: never drained).
+                    drained: ::core::sync::atomic::AtomicU64,
+                }
                 impl super::$kind::Trait for Fx { $($body)* }
                 impl Open for Fx {
                     async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
-                        Ok(Fx)
+                        Ok(Fx {
+                            drained: ::core::sync::atomic::AtomicU64::new(0),
+                        })
+                    }
+                    fn health(&self, _h: &Host) -> crate::plugin::Health {
+                        if self.drained.load(::core::sync::atomic::Ordering::Relaxed) == 0 {
+                            crate::plugin::Health::Degraded("warming")
+                        } else {
+                            crate::plugin::Health::Down("draining")
+                        }
+                    }
+                    fn drain(&self, _h: &Host, deadline_ms: u64) {
+                        self.drained
+                            .store(deadline_ms, ::core::sync::atomic::Ordering::Relaxed);
                     }
                     fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
                         if config == b"dial" {
@@ -2049,6 +2066,88 @@ pub mod tests {
             };
             assert_eq!(status, Status::OK);
             assert_eq!(tags(&out), [tag::ENDPOINT]);
+        }
+
+        /// HANDSHAKE (rc.2, "a plugin is generic + kind"): the loading conversation is the one generic part, the
+        /// same steps with the same answers for every kind, before any kind call. who (the stamp names the kind)
+        /// -> what (describe) -> settings (DRY_RUN check over the bag) -> lifecycle: start (open answers
+        /// INSTANCE), health (one HEALTH), drain (OK, no records; the next health sees it), stop (close).
+        #[test]
+        fn the_generic_handshake_is_identical_for_every_kind() {
+            handshake::<marker::Store>(&store_fx::PLUGIN, "store");
+            handshake::<marker::Secret>(&secret_fx::PLUGIN, "secret");
+            handshake::<marker::Auth>(&auth_fx::PLUGIN, "auth");
+            handshake::<marker::Hook>(&hook_fx::PLUGIN, "hook");
+            handshake::<marker::Export>(&export_fx::PLUGIN, "export");
+            handshake::<marker::Plane>(&plane_fx::PLUGIN, "plane");
+            handshake::<marker::Transport>(&transport_fx::PLUGIN, "transport");
+        }
+
+        fn handshake<K: crate::plugin::__rt::Kind>(
+            plugin: &'static crate::plugin::__rt::LinkedPlugin,
+            kind: &str,
+        ) {
+            use crate::generic::{HEALTH_DEGRADED, HEALTH_DOWN};
+            let image = admitted(plugin);
+            // who
+            assert_eq!(
+                image.kind(),
+                Some(K::CODE),
+                "{kind}: the stamp names the kind"
+            );
+            // what
+            let mut out = lease();
+            assert_eq!(image.describe(&HOST, &mut out), Status::OK, "{kind}");
+            assert_eq!(tags(&out), [tag::D_ERRORS, tag::D_METHODS], "{kind}");
+            drop(out);
+            // settings
+            let mut out = lease();
+            let OpenAnswer::Done(Status::OK, None) = image.open::<K>(
+                &HOST,
+                b"dial".to_vec(),
+                crate::plugin::OPEN_DRY_RUN,
+                &mut out,
+            ) else {
+                panic!("{kind}: check answers OK and opens nothing");
+            };
+            assert_eq!(tags(&out), [tag::ENDPOINT], "{kind}");
+            drop(out);
+            // lifecycle: start
+            let mut out = lease();
+            let OpenAnswer::Done(Status::OK, Some(inst)) =
+                image.open::<K>(&HOST, b"{}".to_vec(), 0, &mut out)
+            else {
+                panic!("{kind}: open answers OK with INSTANCE");
+            };
+            assert_eq!(tags(&out), [tag::INSTANCE], "{kind}");
+            drop(out);
+            // lifecycle: health
+            let health = |inst: &crate::plugin::__rt::host::Instance<K>| {
+                let mut out = lease();
+                assert_eq!(inst.health(&mut out), Status::OK, "{kind}: health");
+                out.with_answer(|answer| {
+                    crate::generic::decode_health(answer)
+                        .map(|h| (h.state, h.reason.to_owned()))
+                        .unwrap_or_else(|e| panic!("{kind}: one HEALTH: {e:?}"))
+                })
+            };
+            assert_eq!(
+                health(&inst),
+                (HEALTH_DEGRADED, "warming".to_owned()),
+                "{kind}"
+            );
+            // lifecycle: drain
+            let mut out = lease();
+            assert_eq!(inst.drain(250, &mut out), Status::OK, "{kind}: drain");
+            assert!(tags(&out).is_empty(), "{kind}: drain answers no records");
+            drop(out);
+            assert_eq!(
+                health(&inst),
+                (HEALTH_DOWN, "draining".to_owned()),
+                "{kind}"
+            );
+            // lifecycle: stop (close runs in Drop)
+            drop(inst);
         }
 
         /// An async method that answers at once: its Reply is the answer, with no chain left behind.
