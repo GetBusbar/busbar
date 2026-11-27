@@ -66,10 +66,14 @@ fn the_source_tree_holds_no_dead_or_generated_code_and_its_layering() {
     workspace.walk(&test_only);
     let (_, generated) = workspace.count();
 
-    // Test-only crates are dev-dependencies only.
+    // Test-only crates are dev-dependencies only, except of another test-only crate (the conformance runner is
+    // built from the facade's suites; both are test code in full).
     for package in &workspace.packages {
         for dependency in &package.dependencies {
-            if test_only.contains(&dependency.name) && dependency.kind.as_deref() != Some("dev") {
+            if test_only.contains(&dependency.name)
+                && !test_only.contains(&package.name)
+                && dependency.kind.as_deref() != Some("dev")
+            {
                 failures.push(format!(
                     "{} takes the test-only crate {} as a non-dev dependency",
                     package.name, dependency.name

@@ -711,6 +711,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-plugin-conformance"
+version = "1.6.0"
+dependencies = [
+ "busbar-contract",
+ "busbar-plugin-loader",
+ "busbar-plugin-sdk",
+ "busbar-plugin-test",
+ "hex",
+ "toml_edit",
+]
+
+[[package]]
 name = "busbar-plugin-loader"
 version = "1.6.0"
 dependencies = [

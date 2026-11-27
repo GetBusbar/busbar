@@ -28,6 +28,8 @@ members = [
     "crates/busbar-plugin-sdk",
     "crates/busbar-plugin-bench",
     "crates/busbar-plugin-test",
+    # The plugin conformance runner (SDK-CRATE-DESIGN s5): a separate test binary, never a product dependency.
+    "crates/busbar-plugin-conformance",
     # Core's repository checks (no-getrandom, crypto-graph), one CI job line each.
     "tools/ci-checks",
     # The additive-only gate for the admin OpenAPI document (#309), one CI job line.

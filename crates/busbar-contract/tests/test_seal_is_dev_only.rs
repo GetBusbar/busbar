@@ -26,6 +26,17 @@ const GUARDED: [&str; 5] = [
 /// The facade's manifest, relative to the workspace root.
 const FACADE: &str = "crates/busbar-plugin-test/Cargo.toml";
 
+/// The conformance runner (SDK-CRATE-DESIGN §5): a separate test binary built from the facade's kind suites, shipped as
+/// its own artifact and never a dependency of anything ([`the_conformance_runner_is_a_leaf`]), so its one normal edge to
+/// the facade's `test-seal` (the store suite opens through the test seal) reaches no product build. That edge alone
+/// is exempt from the `test-seal` scan.
+const RUNNER: &str = "crates/busbar-plugin-conformance/Cargo.toml";
+
+/// Whether `offender` is the runner's one allowed edge: its `busbar-plugin-test` dependency.
+fn runner_edge(offender: &str) -> bool {
+    offender.starts_with(&format!("{RUNNER}:")) && offender.contains("-> busbar-plugin-test = ")
+}
+
 /// The workspace root, from this crate's manifest directory.
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -194,7 +205,8 @@ fn scanned() -> (PathBuf, Vec<PathBuf>) {
 #[test]
 fn the_test_seal_feature_is_named_only_on_dev_dependency_edges() {
     let (root, found) = scanned();
-    let (offenders, dev_edges) = edges_of("test-seal", &found, &root, false);
+    let (mut offenders, dev_edges) = edges_of("test-seal", &found, &root, false);
+    offenders.retain(|o| !runner_edge(o));
 
     assert!(
         offenders.is_empty(),
@@ -355,5 +367,40 @@ fn the_stage_probe_feature_is_named_only_on_dev_dependency_edges() {
         dev_edges > 0,
         "no crate enables `stage-probe` on a dev edge, so the single-path count tests prove \
          nothing. Either delete the feature and this test or fix the scan."
+    );
+}
+
+/// The runner's `test-seal` edge is allowed only because nothing depends on the runner: no manifest names
+/// `busbar-plugin-conformance` as a dependency (normal, dev or build, any table form), so the seal it compiles in reaches
+/// only its own binary.
+#[test]
+fn the_conformance_runner_is_a_leaf() {
+    let (root, found) = scanned();
+    assert!(
+        found.iter().any(|m| label_of(m, &root) == RUNNER),
+        "the walk did not find {RUNNER}: the exemption is stale"
+    );
+    let mut dependents = Vec::new();
+    for manifest in &found {
+        let Ok(text) = std::fs::read_to_string(manifest) else {
+            continue;
+        };
+        let label = label_of(manifest, &root);
+        for (n, line) in text.lines().enumerate() {
+            let t = line.trim();
+            let names_it = (t.starts_with("busbar-plugin-conformance")
+                && t["busbar-plugin-conformance".len()..]
+                    .trim_start()
+                    .starts_with(['=', '.']))
+                || (t.starts_with('[') && t.contains("dependencies.busbar-plugin-conformance"));
+            if names_it {
+                dependents.push(format!("{label}:{} -> {t}", n + 1));
+            }
+        }
+    }
+    assert!(
+        dependents.is_empty(),
+        "busbar-plugin-conformance compiles the facade's test seal in, so it must stay a leaf; these manifests depend on it:\n  {}",
+        dependents.join("\n  ")
     );
 }
