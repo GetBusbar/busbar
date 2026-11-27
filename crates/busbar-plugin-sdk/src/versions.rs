@@ -9,14 +9,11 @@
 //! are never sent what they do not know). There is no shared number: a change to one kind's contract
 //! alters nothing an image of another kind carries.
 
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
-
 use crate::types::KindCode;
 
-/// The core contract's first number: 1.5.5's `TRANSPORT_VERSION` (1) plus one. A release moves a first number
-/// at most once, however many changes it carries (the owner's ABI-VERSION rule; `tests/abi_1_5_5_freeze.rs`
-/// checks every number here against 1.5.5's, read from `tests/fixtures/abi-1.5.5.tsv`).
-pub const CORE: u32 = 2;
+/// The core (generic) contract's numbers and the stamp's engine-range type are identity, so they are declared in
+/// the stamp's core contract block (rc.2 HANDSHAKE: hashed by `fp::CORE_FP`) and re-exported here.
+pub use crate::stamp::{CORE, CORE_MINOR, ENGINE_ANY_MAX, ENGINE_ANY_MIN, EngineVersion};
 /// Each kind's first number is its 1.5.5 number plus one (store 2, secret 1, auth 2, hook 1, export 2 in
 /// 1.5.5); a kind 1.5.5 did not have (plane, transport) starts at 1.
 pub const STORE: u32 = 3;
@@ -30,7 +27,6 @@ pub const TRANSPORT: u32 = 1;
 /// The second number this source speaks, per contract. Until a contract's first line is cut at a qa
 /// promotion this is 0 and unreleased: a dev build stamps `first.0` with the fingerprint of the interface
 /// it was built from, and an engine built for release, which knows only released lines, refuses it.
-pub const CORE_MINOR: u32 = 0;
 pub const STORE_MINOR: u32 = 0;
 pub const SECRET_MINOR: u32 = 0;
 const AUTH_MINOR: u32 = 0;
@@ -409,33 +405,6 @@ pub const fn stamps(package: &str, stamp: &str) -> bool {
         i += 1;
     }
     i > start
-}
-
-/// The stamp's engine range is a statement a plugin author makes about a known bad engine. Its default is
-/// "any": these two bounds. (Before core 2.0 the default was the engine's own minor line, which refused a
-/// plugin built for 1.6 on 1.7 even when no contract had changed.)
-pub const ENGINE_ANY_MIN: EngineVersion = EngineVersion {
-    major: 0,
-    minor: 0,
-    patch: 0,
-    _reserved: 0,
-};
-pub const ENGINE_ANY_MAX: EngineVersion = EngineVersion {
-    major: u16::MAX,
-    minor: u16::MAX,
-    patch: u16::MAX,
-    _reserved: 0,
-};
-
-#[repr(C)]
-#[derive(
-    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, FromBytes, IntoBytes, Immutable, KnownLayout,
-)]
-pub struct EngineVersion {
-    pub major: u16,
-    pub minor: u16,
-    pub patch: u16,
-    pub _reserved: u16,
 }
 
 /// One contract version, `first.second`.
