@@ -768,6 +768,7 @@ impl RequestAllocation {
     #[cfg_attr(
         not(test),
         expect(
+            clippy::disallowed_macros,
             clippy::disallowed_methods,
             reason = "once per admitted member-set receipt, sized by the configured instance name and the configured name the walk resolved on"
         )

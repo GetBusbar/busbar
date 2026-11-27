@@ -65,6 +65,7 @@ pub const BUDGET_VERIFIED: &str = "verified";
 #[cfg_attr(
     not(test),
     expect(
+        clippy::disallowed_macros,
         clippy::disallowed_methods,
         reason = "cold: one String per suppressed-count row (at most one per gate per minute), sized by the configured instance name; the row owns its principal"
     )
