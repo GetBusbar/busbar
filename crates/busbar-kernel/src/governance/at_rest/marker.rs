@@ -60,18 +60,23 @@ pub fn changes_key(
     held: Option<&super::AtRestKeys>,
     candidate: Option<&crate::governance::SigningKeys>,
 ) -> bool {
-    let held: Vec<String> = held.map_or_else(Vec::new, |keys| {
-        std::iter::once(keys.kid())
-            .chain(keys.previous_kid())
-            .map(str::to_owned)
-            .collect()
-    });
-    held != config_kids(candidate)
+    let candidate = config_kids(candidate);
+    let held = held
+        .into_iter()
+        .flat_map(|keys| std::iter::once(keys.kid()).chain(keys.previous_kid()));
+    !held.eq(candidate.iter().map(String::as_str))
 }
 
 /// The one judgement: a config holding the at-rest ids `held` is admitted over a store whose
 /// marker names `marked` exactly when it opens every one of them. The refusal text is fixed core
 /// text (no key, no id).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "config apply and boot only (judged once per apply, never per request): one fixed refusal text"
+    )
+)]
 pub fn judge(marked: &[String], held: &[String]) -> Result<(), String> {
     if marked.iter().all(|kid| held.contains(kid)) {
         return Ok(());
@@ -93,10 +98,24 @@ pub const ROTATION_COMPLETE: &str = "auth.signing_key rotation complete: every s
      kept sealed under the previous key is re-sealed under the current one; the previous key may \
      now be removed from auth.signing_keys_verify_only";
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "config apply and boot only (never per request): the row names at most the signing key and the previous key ids per rotation"
+    )
+)]
 fn encode(kids: &[String]) -> Vec<u8> {
     kids.join(",").into_bytes()
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "config apply and boot only (never per request): decodes the one marker row, which names the at-rest key ids of the configured rotations"
+    )
+)]
 fn decode(bytes: &[u8]) -> Result<Vec<String>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "the at-rest key marker is malformed")?;
     Ok(text
@@ -228,6 +247,13 @@ impl AtRestMarker {
 
     /// One compare-and-set write of the marker row over `held` (what [`Self::read`] answered):
     /// `next` the ids it names, `None` removes the row. `false` when the row moved since `held`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config apply and boot only (never per request): one fixed key per marker write"
+        )
+    )]
     async fn put(
         &self,
         held: Option<Secret<Vec<u8>>>,
@@ -272,6 +298,13 @@ impl AtRestMarker {
     /// `true` when this call dropped a key from the marker: the rotation to `current` is complete
     /// and the previous key may now be removed (the log line the rotation procedure waits for,
     /// Designer 2A-sec-A 16:17 B2).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config apply and boot only (never per request): the marker's id list plus at most the current and previous key ids"
+        )
+    )]
     pub async fn keep(
         &self,
         current: &str,
