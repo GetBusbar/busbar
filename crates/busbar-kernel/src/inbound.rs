@@ -159,6 +159,13 @@ impl From<Vec<(String, Vec<u8>)>> for Fields {
 }
 
 impl FromIterator<(String, Vec<u8>)> for Fields {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "test and built-head constructor, never the listener's path (it fills Fields::with_room against its capped head): one descriptor per owned line the caller already allocated, sized once into the exact copy"
+        )
+    )]
     fn from_iter<I: IntoIterator<Item = (String, Vec<u8>)>>(lines: I) -> Self {
         Self::from(lines.into_iter().collect::<Vec<_>>())
     }
