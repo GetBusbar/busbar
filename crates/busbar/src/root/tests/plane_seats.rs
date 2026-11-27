@@ -27,8 +27,12 @@ use busbar_plugin_abi::plane::CARRIER_STDIO;
 use busbar_plugin_abi::records::Records;
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlaneSession, RouteInfo, TargetIn, UsageClass};
 use busbar_ports::{CallCx, PortError};
+// Used only by the process-tree test, which reads `/proc` and so runs on Linux alone.
+#[cfg(target_os = "linux")]
 use std::time::Instant;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(target_os = "linux")]
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 

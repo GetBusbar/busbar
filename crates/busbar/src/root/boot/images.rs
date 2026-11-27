@@ -738,6 +738,10 @@ pub(crate) fn fixture(
     plugins: &busbar_kernel::config::PluginsCfg,
 ) -> Result<FileImages, String> {
     let metadata = super::scanned_registry(plugins)?;
+    // Only Linux loads dropped-in plugin images (`admit::LOADS_DROPPED_IN_PLUGINS`: `admit_bytes` loads from a
+    // sealed memfd, so the bytes verified are the bytes loaded). Elsewhere the boot admits the linked images alone
+    // (`min3_boot::admit_dropped_images`), and so does this fixture.
+    #[cfg(target_os = "linux")]
     let policy = super::trust_policy(plugins, busbar_contract::release::RELEASE)?;
     let mut admitted = Vec::new();
     for row in crate::LINKED.images {
@@ -747,6 +751,7 @@ pub(crate) fn fixture(
         ));
     }
     // Every loadable row is a dropped-in archive: the registry holds no linked rows.
+    #[cfg(target_os = "linux")]
     for row in metadata.loadable() {
         if let Ok(image) =
             busbar_plugin_loader::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
