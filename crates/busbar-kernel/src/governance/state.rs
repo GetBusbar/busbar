@@ -1357,6 +1357,13 @@ impl GovState {
         self.ordinary_budget_state_buckets(cost, chain.iter().copied(), now)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one owned BudgetBucketState per configured bucket on the key's chain and per configured unit budget of it (the hook contract owns its strings), built when a hook is given the budget state"
+        )
+    )]
     fn ordinary_budget_state_buckets<'a>(
         &self,
         cost: &crate::cost::CostBasis,

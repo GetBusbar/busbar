@@ -88,6 +88,14 @@ impl GovState {
 }
 
 /// The revoke audit row: who revoked which id. The token is never logged.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_macros,
+        reason = "once per applied revocation (an admin action, not per request): three short owned strings of the audit row, the id bounded by the token id format"
+    )
+)]
 fn audit_revoke(root: &str, by: Option<&str>, id: &str, now: u64) {
     let data = busbar_contract::json::json!({
         "root": root,

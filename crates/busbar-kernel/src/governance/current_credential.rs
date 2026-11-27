@@ -252,6 +252,13 @@ fn admissible_claims(claims: &DelegateClaims) -> bool {
 /// `(kind, item)` is kept only when the row's own grant ([`Grants::permits`]) reaches it, so a kind
 /// the token does not name reaches nothing, a row whose list states nothing (or a mixed `*` list)
 /// passes nothing on, and the result is always a stated list (`Some`, possibly empty).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "bounded by the token's scope list, capped at verify by MAX_DELEGATE_TOKEN_BYTES and narrowed to the root row's configured grants: the effective key owns allowed_scopes"
+    )
+)]
 fn effective_key(row: &VirtualKey, claims: &DelegateClaims) -> VirtualKey {
     let grants = Grants::of(row);
     let allowed: Vec<ScopeRef> = claims

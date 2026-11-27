@@ -599,6 +599,13 @@ impl DelegateClaims {
     /// section 9): the token id, the ancestor ids, `exp`, the audience, the token's own ceiling
     /// and [`scope_digest`]. Built once per unit, off the verified claims; no key row is read.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "bounded by MAX_DELEGATE_CHAIN (ancestor ids, refused above it at verify): DelegateFacts owns the ids it seals, once per admitted unit"
+        )
+    )]
     pub fn audit_facts(&self) -> busbar_kernel_audit::DelegateFacts {
         busbar_kernel_audit::DelegateFacts {
             id: self.j.clone(),
