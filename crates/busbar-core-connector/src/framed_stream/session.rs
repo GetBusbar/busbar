@@ -2103,7 +2103,7 @@ enum Placed {
     /// Taken on the caller's stack (it asked nothing of the connection), or refused.
     Taken(Flow),
     /// It writes or shuts: [`Task::carry`] gives it to the connection.
-    Carry(delivery::Answered),
+    Carry(Box<delivery::Answered>),
 }
 
 /// What one act of a placed answer leaves to do ([`Task::take`]).
@@ -2169,7 +2169,7 @@ impl Task {
             // the write's state is not part of the session task, which an idle connection holds
             // whole.
             Placed::Carry(answered) => {
-                Box::pin(self.apply_acts(answered, acts, io, write_timeout, clock)).await
+                Box::pin(self.apply_acts(*answered, acts, io, write_timeout, clock)).await
             }
         };
         acts.clear();
@@ -2195,7 +2195,7 @@ impl Task {
             Err(fault) => return Placed::Taken(Flow::Rejected(fault)),
         };
         if answered.wrote() || acts.iter().any(shuts) {
-            return Placed::Carry(answered);
+            return Placed::Carry(Box::new(answered));
         }
         acts.handed_over();
         for act in acts.drain() {
@@ -2485,7 +2485,7 @@ async fn turn<S: AsyncWrite + Unpin>(
     let flow = match task.placed(conn.actions(), io, clock) {
         Placed::Taken(flow) => flow,
         Placed::Carry(answered) => {
-            return Box::pin(applied(task, answered, conn, io, write_timeout, clock)).await
+            return Box::pin(applied(task, *answered, conn, io, write_timeout, clock)).await
         }
     };
     conn.actions().clear();

@@ -5,7 +5,7 @@
 //! endpoint position gets the module's port written in at upgrade, userinfo and brackets kept, the URL
 //! never logged.
 
-use busbar_contract::yaml::{Value, ValueExt as _};
+use busbar_contract::yaml::Value as _;
 
 use super::*;
 
