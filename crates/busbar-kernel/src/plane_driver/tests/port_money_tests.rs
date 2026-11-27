@@ -11,7 +11,7 @@ use busbar_contract::measurement::UnitCount;
 use busbar_contract::measurement::UNITS_REPORTED;
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::UnitKey;
-use busbar_plugin_abi::plane::{UsageRec, AUDIT_APPLIED, AUDIT_REJECTED, SRC_REPORTED};
+use busbar_plugin_sdk::plane::{UsageRec, AUDIT_APPLIED, AUDIT_REJECTED, SRC_REPORTED};
 
 use super::{unit_counts, AuditRow, PortMoney};
 use crate::plane_driver::cancel::{CancelBill, Checkpoint, MoneySeam};
@@ -417,7 +417,7 @@ fn unread_rows(audits: &Audits) -> Vec<(String, String, &'static str, String)> {
 
 #[test]
 fn a_plane_stated_unread_marks_the_unit_once_and_bills_only_what_it_stated() {
-    use busbar_plugin_abi::plane::UR_TRUNCATED;
+    use busbar_plugin_sdk::plane::UR_TRUNCATED;
     let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
     held.state_unread(UR_TRUNCATED);
     let seam = Arc::new(Marks::default());
@@ -451,7 +451,7 @@ fn a_plane_stated_unread_marks_the_unit_once_and_bills_only_what_it_stated() {
 
 #[test]
 fn a_plane_stated_unread_with_no_usage_is_marked_and_bills_nothing() {
-    use busbar_plugin_abi::plane::UR_UNREADABLE;
+    use busbar_plugin_sdk::plane::UR_UNREADABLE;
     for ending in [Ending::End, Ending::Failed] {
         let mut held = SessionUsage::default();
         held.state_unread(UR_UNREADABLE);
@@ -476,7 +476,7 @@ fn a_plane_stated_unread_with_no_usage_is_marked_and_bills_nothing() {
 
 #[test]
 fn a_cancelled_session_the_plane_stated_unread_is_marked_before_its_cancel_is_ledgered() {
-    use busbar_plugin_abi::plane::UR_TRUNCATED;
+    use busbar_plugin_sdk::plane::UR_TRUNCATED;
     let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
     held.state_unread(UR_TRUNCATED);
     let seam = Arc::new(Marks::default());
@@ -506,7 +506,7 @@ fn a_cancelled_session_the_plane_stated_unread_is_marked_before_its_cancel_is_le
 #[test]
 fn a_refused_report_after_a_stated_unread_is_still_one_row_naming_both() {
     use crate::plane_driver::usage::UsageInvalid;
-    use busbar_plugin_abi::plane::UR_TRUNCATED;
+    use busbar_plugin_sdk::plane::UR_TRUNCATED;
     let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
     held.state_unread(UR_TRUNCATED);
     let seam = Arc::new(Marks::default());

@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use busbar_plugin_abi::kinds::hook::hook::{
+use busbar_plugin_sdk::kinds::hook::hook::{
     FB_WANTS_CONTENT, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE,
 };
 

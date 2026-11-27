@@ -5,7 +5,7 @@
 //! read. Red until the retire phase puts those items on their kind's retired list.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid};
-use busbar_plugin_abi::plane::{self as p, tag as t};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
 
 // The retired items by number: their names leave the contract in the retire phase, the numbers never do.
 const D_ROUTE_CRED_HEADER: u16 = 0x018E;
@@ -16,7 +16,7 @@ const D_ROUTE_CHALLENGE: u16 = 0x019B;
 // The old mask bits, PRINCIPAL and TICKET.
 const AUTH_PRINCIPAL: u32 = 1;
 const AUTH_TICKET: u32 = 8;
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 
 const POST: u32 = 1 << 2;
 
@@ -103,7 +103,7 @@ fn a_describe_stating_any_retired_plane_tag_is_refused() {
 #[test]
 fn carrier_http_refused() {
     use crate::adapters::plane::{decode_answer, Call, PlaneDescribe};
-    use busbar_plugin_abi::records::tag as g;
+    use busbar_plugin_sdk::records::tag as g;
     use busbar_ports::codec::fallback_usage::Declaration;
     const CARRIER_HTTP: u32 = 1;
     let describe = PlaneDescribe::default();

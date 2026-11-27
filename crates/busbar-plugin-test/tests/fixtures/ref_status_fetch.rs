@@ -12,14 +12,14 @@
 
 use std::collections::HashMap;
 
-use busbar_plugin_abi::fail::refused::R_INVALID;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::need::{self, Fetch};
-use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
-use busbar_plugin_abi::{secret, Secret};
+use busbar_plugin_sdk::fail::refused::R_INVALID;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::need::{self, Fetch};
+use busbar_plugin_sdk::need::{egress, ChainBytes, TrustHandle};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::{secret, Secret};
 
 /// The reference caller: no state.
 pub struct RefStatusFetch;
@@ -100,4 +100,4 @@ impl Secret for RefStatusFetch {
     }
 }
 
-busbar_plugin_abi::plugin!(Secret, RefStatusFetch, name: "reference-status-fetch");
+busbar_plugin_sdk::plugin!(Secret, RefStatusFetch, name: "reference-status-fetch");

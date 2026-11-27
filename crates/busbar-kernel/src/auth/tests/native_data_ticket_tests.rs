@@ -569,9 +569,9 @@ async fn a_holder_route_with_no_ticket_on_the_head_runs_its_chain() {
 /// The plane's RESOURCE_SELECT answer naming `pool:<value>`.
 fn selecting_pool(value: &str) -> Vec<u8> {
     let mut wire = Reply::new();
-    busbar_plugin_abi::resource_admission::write_selection(
+    busbar_plugin_sdk::resource_admission::write_selection(
         &mut wire,
-        &[busbar_plugin_abi::resource_admission::Scope {
+        &[busbar_plugin_sdk::resource_admission::Scope {
             kind: "pool",
             value,
         }],
@@ -646,7 +646,7 @@ struct IssuingCalls(PlaneCalls, Issues);
 fn issue_for_stream(sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>)) {
     sink(busbar_ports::plane::PlaneOut::IssueForResource {
         check: 1,
-        flags: busbar_plugin_abi::plane::ISSUE_ONCE,
+        flags: busbar_plugin_sdk::plane::ISSUE_ONCE,
         ttl_s: 60,
         resource: "realtime:test-model",
         record: None,
@@ -683,9 +683,9 @@ impl crate::plane_driver::port_session::Calls for IssuingCalls {
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), PortError> {
         self.0.piece(session, from, exchange, flags, bytes, sink)?;
-        let ended = from == busbar_plugin_abi::plane::FROM_UPSTREAM
+        let ended = from == busbar_plugin_sdk::plane::FROM_UPSTREAM
             && exchange == 0
-            && flags & busbar_plugin_abi::plane::P_END != 0;
+            && flags & busbar_plugin_sdk::plane::P_END != 0;
         if ended && self.1 != Issues::BeforeForward {
             issue_for_stream(sink);
             if self.1 == Issues::TwiceAtEnd {
@@ -746,7 +746,7 @@ impl Rig {
         issues: Issues,
         status: u16,
     ) -> Result<(), SessionError> {
-        use busbar_plugin_abi::plane::{FROM_UPSTREAM, P_END, P_HEAD};
+        use busbar_plugin_sdk::plane::{FROM_UPSTREAM, P_END, P_HEAD};
         let (request, wire, cx, _owner) = arrival_with_fields(&self.f, stream, fields);
         let authorized = self
             .f
@@ -826,7 +826,7 @@ fn not_trusted(ended: Result<(), SessionError>, what: &str) {
         matches!(
             ended,
             Err(SessionError::CoreRefused(
-                busbar_plugin_abi::fail::refused::R_NOT_TRUSTED
+                busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED
             ))
         ),
         "{what}: {ended:?}"

@@ -9,11 +9,11 @@
 //! An image at the item's revision states it as the item allows.
 
 use crate::adapters::plane::{decode_answer, Call};
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{tag as g, Records, Reply, Writer};
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{added_of, additions_of, revision_of, Additions};
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{added_of, additions_of, revision_of, Additions};
 use busbar_ports::codec::fallback_usage::Declaration;
 
 /// The number of items a `call` answer decodes to, judged as the answer of an image whose ADDED items are

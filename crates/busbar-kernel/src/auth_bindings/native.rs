@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use busbar_contract::conn::OwnedHead;
 use busbar_contract::dest::DestinationId;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::{
+use busbar_plugin_sdk::auth::{
     FB_NEEDS_BODY_HASH, FB_PASSTHROUGH, STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
 };
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::auth::{AuthPort, FrameIn, FrameOut, OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -130,7 +130,7 @@ impl NativeReport {
     /// One outcome of the binding's keys, as the cache settled it. `now` is the settling clock
     /// reading; `gate` is the cache's per-source report throttle.
     pub(crate) fn observe(&self, outcome: CredOutcome, now: Instant, gate: &Throttle) {
-        use busbar_plugin_abi::fail::refused::R_NOT_FOUND;
+        use busbar_plugin_sdk::fail::refused::R_NOT_FOUND;
         use tracing::Level;
         match outcome {
             CredOutcome::Failed {
@@ -237,7 +237,7 @@ impl NativeReport {
 
 fn refused() -> PortError {
     PortError::Refused {
-        code: busbar_plugin_abi::fail::refused::R_POLICY,
+        code: busbar_plugin_sdk::fail::refused::R_POLICY,
         text: "native outbound credential unavailable".into(),
         error: None,
     }
@@ -379,9 +379,9 @@ impl NativeBinding {
             let value = head
                 .presented(carrier)
                 .ok_or(CredentialRefusal::NoCallerKey)?;
-            let lent = [busbar_plugin_abi::types::Pair {
-                name: busbar_plugin_abi::types::Str::new(carrier.field()),
-                value: busbar_plugin_abi::types::Bytes::new(value),
+            let lent = [busbar_plugin_sdk::types::Pair {
+                name: busbar_plugin_sdk::types::Str::new(carrier.field()),
+                value: busbar_plugin_sdk::types::Bytes::new(value),
             }];
             let input = UpstreamIn {
                 method: req.method,
@@ -452,7 +452,7 @@ impl NativeBinding {
             CredGet::Ready(result) => result.map(NativeCredential::Shared),
             CredGet::Wait(wait) => tokio::time::timeout_at(cx.deadline.into(), wait)
                 .await
-                .map_err(|_| PortError::Call(busbar_plugin_abi::fail::CallError::Deadline))?
+                .map_err(|_| PortError::Call(busbar_plugin_sdk::fail::CallError::Deadline))?
                 .map(NativeCredential::Shared),
             CredGet::Direct(direct) => direct.await.map(NativeCredential::Direct),
         };
@@ -486,7 +486,7 @@ impl From<PortError> for CredentialRefusal {
 /// fact about the caller's key.
 #[must_use]
 pub fn caller_outbound_refusal(error: PortError) -> CredentialRefusal {
-    use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_EXPIRED};
+    use busbar_plugin_sdk::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_EXPIRED};
     match &error {
         PortError::Refused { code, .. }
             if matches!(*code, R_AUTH_REQUIRED | R_BAD_CREDENTIAL | R_EXPIRED) =>

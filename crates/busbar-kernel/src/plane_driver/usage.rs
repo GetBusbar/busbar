@@ -14,7 +14,7 @@ use busbar_contract::caps::{QuantitySource, ReasonCode, UsageLine};
 use busbar_contract::{ids::MeterClassId, Count};
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
+use busbar_plugin_sdk::plane::{UsageRec, SRC_REPORTED};
 use busbar_ports::plane::UsageClass;
 
 /// The four pinned 1.5.5 cancel rules, as core's own text (IF §12.4). Byte-equal to the headings of
@@ -111,8 +111,8 @@ impl StatedUnread {
     #[must_use]
     pub const fn from_wire(reason: u8) -> Option<Self> {
         match reason {
-            busbar_plugin_abi::plane::UR_UNREADABLE => Some(Self::Unreadable),
-            busbar_plugin_abi::plane::UR_TRUNCATED => Some(Self::Truncated),
+            busbar_plugin_sdk::plane::UR_UNREADABLE => Some(Self::Unreadable),
+            busbar_plugin_sdk::plane::UR_TRUNCATED => Some(Self::Truncated),
             _ => None,
         }
     }
@@ -192,7 +192,7 @@ impl SessionUsage {
                 .iter()
                 .map(|class| UsageClass {
                     class: (*class).into(),
-                    unit: busbar_plugin_abi::plane::UNIT_COUNT,
+                    unit: busbar_plugin_sdk::plane::UNIT_COUNT,
                     expected_units: None,
                 })
                 .collect(),

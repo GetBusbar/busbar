@@ -24,10 +24,10 @@ use busbar_contract::secret_ref::Sugars;
 use busbar_core_connector::guard::Guard;
 use busbar_core_connector::need::network::{BootstrapConnector, NetworkInputs};
 use busbar_kernel::plugin_config::{Binder, ConfigBinder};
-use busbar_plugin_abi::host_side::caller::InstanceLimits;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::{Images, InstanceSpec, OpenPurpose, Registry};
 use busbar_plugin_loader::process::ProcessResources;
+use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::{BootSecrets, Built};
 

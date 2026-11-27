@@ -19,9 +19,9 @@
 //!   instance holds no operator reach). The unix half is
 //!   `busbar_core_connector::need::unix::tests::only_operator_infrastructure_may_dial_a_unix_socket`.
 
-use busbar_plugin_abi::host::{decode_need, DirNeed, Need, NeedErr, RecordNeed, TlsMode};
-use busbar_plugin_abi::need::{dir, need_flag as nf, op};
-use busbar_plugin_abi::records::{tag, Reply, Writer};
+use busbar_plugin_sdk::host::{decode_need, DirNeed, Need, NeedErr, RecordNeed, TlsMode};
+use busbar_plugin_sdk::need::{dir, need_flag as nf, op};
+use busbar_plugin_sdk::records::{tag, Reply, Writer};
 
 /// A NEED body by hand (IF §6.1): NeedRec (op, flags, a, b, secret, trust, lens) then the four arguments.
 fn need(op: u32, flags: u32, a: u64, b: u64, secret: u32, trust: u32, args: [&[u8]; 4]) -> Vec<u8> {

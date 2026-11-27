@@ -19,8 +19,8 @@ use busbar_plugin_bench::percentiles;
 use std::hint::black_box;
 use std::time::Instant;
 
-use busbar_plugin_abi::slots::Slots;
 use busbar_plugin_bench::workers::run_workers;
+use busbar_plugin_sdk::slots::Slots;
 use sharded_slab::Slab;
 
 const BATCH: usize = 1_000;

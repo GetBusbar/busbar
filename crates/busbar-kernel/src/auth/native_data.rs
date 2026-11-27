@@ -2195,7 +2195,7 @@ impl NativeDataAllocation {
             Box::new(move |receipt, declaration| {
                 let refuse = || ClientRefusal {
                     status: 503,
-                    code: busbar_plugin_abi::fail::refused::R_POLICY,
+                    code: busbar_plugin_sdk::fail::refused::R_POLICY,
                     text: "native data admission refused".into(),
                 };
                 {

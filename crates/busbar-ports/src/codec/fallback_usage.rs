@@ -9,12 +9,12 @@ pub use super::fallback_wire::{
     AttemptEnd, AttemptUsage, Completeness, Estimate, EstimateValue, PreparedEstimates,
     SelectedResource, UsageSource,
 };
-use busbar_plugin_abi::plane::{self as p, tag};
-use busbar_plugin_abi::records::{RecErr, Records};
+use busbar_plugin_sdk::plane::{self as p, tag};
+use busbar_plugin_sdk::records::{RecErr, Records};
 
 use crate::plane::UsageClass;
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{additions_of, revision_of, Additions};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{additions_of, revision_of, Additions};
 
 /// The ADDED plane items an image built at this engine's own plane revision may state.
 const ENGINE_ADDITIONS: Additions = additions_of(KindCode::Plane, revision_of(KindCode::Plane));

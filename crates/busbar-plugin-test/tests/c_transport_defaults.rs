@@ -15,7 +15,7 @@
 use std::ops::ControlFlow;
 
 use busbar_kernel::auth::upstream_binding::{authority, framer_owned, UpstreamHead};
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_ports::auth::Lines as _;
 
 fn pair<'a>(name: &'a str, value: &'a str) -> Pair<'a> {

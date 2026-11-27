@@ -17,7 +17,7 @@
 //! blob takes the next position. `since`-gated positions are cut with [`Frame::known`] for an image whose
 //! second number is older than the position, so an older image is never sent what it does not know.
 
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use zerocopy::{Immutable, IntoBytes};
 
 use super::ffi::{self, Call};

@@ -398,7 +398,7 @@ pub(crate) fn signed_unbound(
     route: u32,
     explicit: &busbar_kernel::config::min3::RouteAuthInstances,
 ) -> bool {
-    caller == Some(busbar_plugin_abi::plane::CALLER_SIGNED)
+    caller == Some(busbar_plugin_sdk::plane::CALLER_SIGNED)
         && !explicit
             .get(&(Box::from(instance), route))
             .is_some_and(|names| !names.is_empty())
@@ -414,7 +414,7 @@ pub(crate) fn signed_billed_ungrouped(
     bound: &[Box<str>],
     bindings: &busbar_kernel::config::RoleBindings,
 ) -> bool {
-    caller == Some(busbar_plugin_abi::plane::CALLER_SIGNED)
+    caller == Some(busbar_plugin_sdk::plane::CALLER_SIGNED)
         && billed
         && !bound.iter().all(|instance| {
             bindings
@@ -522,7 +522,7 @@ fn route_chains(
                 signed_admits(app, seat, route, own, owners)
                     .err()
                     .map(|why| unadmitted_line(&seat.instance, route.route, &route.pattern, why))
-            } else if let Err(why) = if route.flags & busbar_plugin_abi::plane::ROUTE_UPGRADE != 0 {
+            } else if let Err(why) = if route.flags & busbar_plugin_sdk::plane::ROUTE_UPGRADE != 0 {
                 // Nothing is served without its admission.
                 NativeUpgradeRoute::admits(app, seat, route)
             } else {
@@ -619,13 +619,13 @@ fn chain_points(owners: &SlotOwners, names: &[String]) -> Result<Vec<ChainAuth>,
                 .get(name)
                 .ok_or_else(|| format!("{name}: data chain has no actual opened native auth"))?;
             if instance.opened.methods
-                & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
+                & (busbar_plugin_sdk::auth::M_VERIFY | busbar_plugin_sdk::auth::M_VERIFY_IO)
                 == 0
             {
                 return Err(format!("{name}: native data auth cannot verify"));
             }
             let points =
-                if instance.opened.port.facts() & busbar_plugin_abi::auth::FB_NEEDS_BODY != 0 {
+                if instance.opened.port.facts() & busbar_plugin_sdk::auth::FB_NEEDS_BODY != 0 {
                     AuthPoints::HEAD_BODY
                 } else {
                     AuthPoints::HEAD

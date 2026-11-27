@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     END_BUDGET_EXHAUSTED, END_DEADLINE, END_DRAINING, END_POLICY_BLOCKED, END_REVOKED,
 };
 
@@ -159,7 +159,7 @@ impl WalkFailed {
     /// candidate; anything else is the members' refusal.
     #[must_use]
     pub const fn of_exhausted(code: u32, attempts: u32) -> Self {
-        use busbar_plugin_abi::fail::refused::{R_BUDGET, R_NO_ROUTE};
+        use busbar_plugin_sdk::fail::refused::{R_BUDGET, R_NO_ROUTE};
         if code == R_BUDGET {
             Self::MoneyRefused
         } else if attempts == 0 && code == R_NO_ROUTE {

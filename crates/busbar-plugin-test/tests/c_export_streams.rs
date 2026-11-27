@@ -8,12 +8,12 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use busbar_contract::export_stream::ExportStream;
-use busbar_plugin_abi::kinds::export::export::{
+use busbar_plugin_loader::adapters::export::decode_describe;
+use busbar_plugin_sdk::kinds::export::export::{
     tag, FB_SPAN_RECORDS, M_DELIVER, RETIRED_STREAMS, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT,
     STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_ROUTING, STREAM_TRACES,
 };
-use busbar_plugin_abi::records::{Records, Reply, Writer};
-use busbar_plugin_loader::adapters::export::decode_describe;
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 
 #[test]
 fn the_const_block_matches_export_stream() {

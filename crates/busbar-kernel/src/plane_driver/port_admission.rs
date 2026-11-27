@@ -21,7 +21,7 @@ use crate::refusal::ClientRefusal;
 pub(crate) fn scope_refusal() -> ClientRefusal {
     ClientRefusal {
         status: 403,
-        code: busbar_plugin_abi::fail::refused::R_DENIED,
+        code: busbar_plugin_sdk::fail::refused::R_DENIED,
         text: "Your API key does not have permission to access this resource.".into(),
     }
 }
@@ -71,7 +71,7 @@ pub(crate) fn challenge_scope_refusal(
 pub(crate) fn no_destination_refusal() -> ClientRefusal {
     ClientRefusal {
         status: 404,
-        code: busbar_plugin_abi::fail::refused::R_NOT_FOUND,
+        code: busbar_plugin_sdk::fail::refused::R_NOT_FOUND,
         text: crate::auth::admission_table::TEXT_NO_ROUTE.into(),
     }
 }

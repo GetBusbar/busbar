@@ -10,9 +10,9 @@ use busbar_contract::persistence::{
     ReadResult, Scan, TimeGuard, CANDIDATE_VERSION,
 };
 use busbar_contract::Secret;
-use busbar_plugin_abi::kinds::store::plumbing::{decode_commit, CommitSlot};
-use busbar_plugin_abi::kinds::store::store as wire;
-use busbar_plugin_abi::records::{RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::kinds::store::plumbing::{decode_commit, CommitSlot};
+use busbar_plugin_sdk::kinds::store::store as wire;
+use busbar_plugin_sdk::records::{RecErr, Records, Reply, Writer};
 
 use super::*;
 
@@ -216,7 +216,7 @@ fn a_scan_request_carries_after_only_with_its_flag() {
 
 #[test]
 fn the_clock_request_is_the_dataset_s_sixteen_bytes() {
-    let mut w = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(4096);
+    let mut w = busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(4096);
     encode_dataset(&mut w, &DatasetId([9; 16])).unwrap();
     assert_eq!(w.bytes(), &[9u8; 16][..]);
 }
@@ -578,7 +578,7 @@ fn a_read_with_fewer_values_than_requested_is_truncated() {
 
 #[test]
 fn keyed_records_match_the_joined_wire_layout_and_rollback_on_full() {
-    use busbar_plugin_abi::records::Fixed;
+    use busbar_plugin_sdk::records::Fixed;
     let head = wire::RowRec { key_len: 3, _r: 0 };
     for value in [&b""[..], &b"value"[..]] {
         let mut expected = Reply::new();

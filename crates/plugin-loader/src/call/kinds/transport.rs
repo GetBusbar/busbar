@@ -8,10 +8,10 @@
 //! blob per piece that carries bytes, so a small answer is one crossing; `CONSUMED` (credit) and `CLOSE`
 //! carry no blob.
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use busbar_plugin_abi::transport::ConnInfo;
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::out_bufs::HostOut;
+use busbar_plugin_sdk::transport::ConnInfo;
 use zerocopy::{Immutable, IntoBytes};
 
 use crate::call::{self, Frame, Mono};
@@ -146,7 +146,7 @@ impl Proxy {
         Ok((
             s.map(|s| SessionHandle {
                 s,
-                wire: busbar_plugin_abi::wire::Wire::new(),
+                wire: busbar_plugin_sdk::wire::Wire::new(),
             }),
             answer,
         ))

@@ -5,15 +5,15 @@
 //! `channel` run on one; `end` ends it; `render`, `demux` and `select_resources` are plain; `admin` is
 //! async.
 
-use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
-use busbar_plugin_abi::host_side::driver::Driver;
-use busbar_plugin_abi::host_side::entry::Pure;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use busbar_plugin_abi::plane::{PlaneReq, Target};
-use busbar_plugin_abi::records::RecErr;
-use busbar_plugin_abi::types::{Bytes, Str};
+use busbar_plugin_sdk::fail::{CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::{Answer, OwnedAnswer};
+use busbar_plugin_sdk::host_side::driver::Driver;
+use busbar_plugin_sdk::host_side::entry::Pure;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::HostOut;
+use busbar_plugin_sdk::plane::{PlaneReq, Target};
+use busbar_plugin_sdk::records::RecErr;
+use busbar_plugin_sdk::types::{Bytes, Str};
 use zerocopy::{Immutable, IntoBytes};
 
 use crate::call::{self, Eager, Frame, Judge, Mono, Sess};
@@ -200,7 +200,7 @@ pub(crate) fn select_frame<'a>(
 super::proxy!(Plane);
 
 /// One live plane session (a request or a probe).
-pub type SessionHandle = Sess<busbar_ffi::kind::Plane>;
+pub type SessionHandle = Sess<busbar_plugin_sdk::ffi::kind::Plane>;
 
 impl Proxy {
     /// Opens the request's session. `blobs[3]` = `body`.

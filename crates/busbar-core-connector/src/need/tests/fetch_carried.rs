@@ -13,10 +13,10 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::host_side::needs::FetchNeed;
-use busbar_plugin_abi::records::{tag, Fixed, U32Rec, Writer as _};
-use busbar_plugin_abi::transport as wire;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::needs::FetchNeed;
+use busbar_plugin_sdk::records::{tag, Fixed, U32Rec, Writer as _};
+use busbar_plugin_sdk::transport as wire;
 use busbar_ports::plane::core_carrier;
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,

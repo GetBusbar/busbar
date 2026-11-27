@@ -71,7 +71,7 @@ busbar-plane-tools = { workspace = true }
 busbar-plane-agents = { workspace = true }
 # Boot-time plugin listing (`--plugins`) reads the registry the loader builds.
 busbar-plugin-loader = { path = "../../crates/plugin-loader" }
-busbar-plugin-abi = { path = "../../crates/busbar-plugin-abi", features = ["host"] }
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
 busbar-ports = { path = "../../crates/busbar-ports" }
 
 # ── THE COMPOSITION ROOT'S OWN EDGES (src/root/) ────────────────────────────────────────────────
@@ -1021,7 +1021,7 @@ zeroize = "1"
 busbar-crypto-backend = { path = "../../crates/busbar-crypto-backend" }
 # busbar-contract and busbar-plugin-abi, which pulled plugins take from this URL, name busbar-crypto.
 busbar-crypto = { path = "../../crates/busbar-crypto" }
-busbar-plugin-abi = { path = "../../crates/busbar-plugin-abi" }
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk" }
 busbar-contract = { path = "../../crates/busbar-contract" }
 
 # Published MIN-3 planes name the GitLab source identity. Resolve their SDK and JSON facade

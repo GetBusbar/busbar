@@ -288,7 +288,7 @@ const NOT_A_LIBRARY: &[u8] = b"this is not an ELF image, only text";
 
 /// The outcome of an open, said for a failure message (`Opened` and `Unopened` have no `Debug`).
 #[cfg(unix)]
-fn said(outcome: &Result<(busbar_ffi::image::Opened, Staged), Unopened>) -> String {
+fn said(outcome: &Result<(crate::image::Opened, Staged), Unopened>) -> String {
     match outcome {
         Ok(_) => "opened".into(),
         Err(Unopened::Stage(why)) => format!("Stage({why})"),
@@ -299,7 +299,7 @@ fn said(outcome: &Result<(busbar_ffi::image::Opened, Staged), Unopened>) -> Stri
 
 /// An opened image released as the loader releases a refused one: the library on the worker, then its staging.
 #[cfg(unix)]
-fn release((opened, staged): (busbar_ffi::image::Opened, Staged)) {
+fn release((opened, staged): (crate::image::Opened, Staged)) {
     close_on_worker(opened);
     drop(staged);
 }
@@ -307,9 +307,11 @@ fn release((opened, staged): (busbar_ffi::image::Opened, Staged)) {
 /// The dynamic loader's reason for refusing an open, as a refusal carries it. `S` is what the open staged (none for
 /// an open of a path the test made).
 #[cfg(unix)]
-fn load_reason<S>(what: &str, outcome: Result<(busbar_ffi::image::Opened, S), Unopened>) -> String {
+fn load_reason<S>(what: &str, outcome: Result<(crate::image::Opened, S), Unopened>) -> String {
     match outcome {
-        Err(Unopened::Image(busbar_ffi::image::ImageError::Load(e))) => loader_error(&e),
+        Err(Unopened::Image(busbar_plugin_sdk::ffi::image::ImageError::Load(e))) => {
+            loader_error(&*e)
+        }
         Ok((opened, staged)) => {
             close_on_worker(opened);
             drop(staged);
@@ -351,7 +353,7 @@ fn ran_in_own_process(marker: &str, name: &str) -> bool {
 fn stamp_in(bytes: &[u8]) -> &[u8] {
     bytes
         .windows(crate::scan::STAMP_SIZE)
-        .find(|w| w.starts_with(&busbar_plugin_abi::stamp::STAMP_MAGIC))
+        .find(|w| w.starts_with(&busbar_plugin_sdk::stamp::STAMP_MAGIC))
         .expect("a native image carries a stamp")
 }
 
@@ -571,7 +573,7 @@ mod staged_file_pin {
         tamper: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
     ) -> (
         std::io::Result<()>,
-        Result<(busbar_ffi::image::Opened, Staged), Unopened>,
+        Result<(crate::image::Opened, Staged), Unopened>,
         PathBuf,
     ) {
         let mut tamper = Some(tamper);
@@ -608,7 +610,7 @@ mod staged_file_pin {
     /// Refused by the staged-file check, its file released, and no image of it left mapped.
     pub(super) fn assert_refused(
         what: &str,
-        opened: Result<(busbar_ffi::image::Opened, Staged), Unopened>,
+        opened: Result<(crate::image::Opened, Staged), Unopened>,
         staged_at: &std::path::Path,
     ) {
         match opened {

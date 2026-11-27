@@ -4,13 +4,13 @@
 //! The plane port (IF §11.3). A `PlaneSession` is the kind's `SessionHandle` (§10.4): `Send`, `!Sync`, methods on
 //! `&mut`, drop without `end` = `cancel`. W0-ABI stub: frozen signatures, `todo!()` bodies; L8 fills it.
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::records::Records;
-use busbar_plugin_abi::types::Pair;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::records::Records;
+use busbar_plugin_sdk::types::Pair;
 
 use crate::{CallCx, FactRef, PortError};
 
-pub type PlaneSession = crate::KindSession<busbar_plugin_abi::host_side::boundary::kind::Plane>;
+pub type PlaneSession = crate::KindSession<busbar_plugin_sdk::host_side::boundary::kind::Plane>;
 
 /// Core's own admission bits of a route (1.6.0): core-internal, never read from plugin bytes. The loader
 /// derives them from the route's caller class ([`route_who_of`]); a plugin's RouteRec.auth is 0 (a nonzero
@@ -73,7 +73,7 @@ pub const fn route_who_of(
     flags: u32,
     admission: Option<(u32, u32, u32)>,
 ) -> Option<u32> {
-    use busbar_plugin_abi::plane::{
+    use busbar_plugin_sdk::plane::{
         CALLERS_SHARED, CALLER_ANYONE, CALLER_HOLDER, CALLER_PUBLIC, CALLER_SIGNED, MONEY_NONE,
         ROUTE_ADMIN, SCOPE_NONE,
     };
@@ -128,12 +128,12 @@ pub enum PlaneOut<'o> {
     /// (that exchange's carrier is CARRIER_DEFAULT). Core picks the client transport whose D_PROTOCOL is the word.
     UpProtocol(&'o str),
     /// Factual echo of the host-selected descriptor; never an execution admission.
-    ResourceEcho(busbar_plugin_abi::resource_admission::DescriptorEcho<'o>),
+    ResourceEcho(busbar_plugin_sdk::resource_admission::DescriptorEcho<'o>),
     UpMethod(&'o str),
     UpPath(&'o str),
     /// UP_ORIGIN_PATH (plane revision 2, the UP_ORIGIN_PATH ruling): the UpPath right before it is origin-relative,
     /// resolved against the member's own origin, never under its url. The loader hands it on only right after
-    /// an UpPath of the one form (`busbar_plugin_abi::plane::origin_path_ok`).
+    /// an UpPath of the one form (`busbar_plugin_sdk::plane::origin_path_ok`).
     UpOriginPath,
     UpScope(&'o str),
     UpBody(&'o [u8]),
@@ -614,7 +614,7 @@ pub trait PlanePort: Send + Sync + 'static {
         _byte_limit: usize,
     ) -> Result<Vec<u8>, PortError> {
         Err(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+            code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
             text: "resource admission is unavailable".into(),
             error: None,
         })
@@ -710,7 +710,7 @@ pub trait PlanePort: Send + Sync + 'static {
     fn admin_openapi(&self) -> Option<&str>;
     /// Charges this plane's image for a once rule core found one of its answers to break (IF §8.6: handled
     /// exactly as an adapter FAULT): the instance is quarantined and `plugin_fault` audited.
-    fn charge(&self, reason: busbar_plugin_abi::fail::FaultReason);
+    fn charge(&self, reason: busbar_plugin_sdk::fail::FaultReason);
     /// Ok(session) even when the plane answered locally; core then calls `end`. A REFUSED/FAILED answer (no
     /// token, §10.4) is Err(PortError::Refused/Failed) and no session exists; core renders the refusal.
     fn request(
@@ -734,7 +734,7 @@ pub trait PlanePort: Send + Sync + 'static {
         _sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         Err(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+            code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
             text: "selected channel preparation is unavailable".into(),
             error: None,
         })
@@ -767,7 +767,7 @@ pub trait PlanePort: Send + Sync + 'static {
     ) -> Result<usize, PortError> {
         let _ = (s, from, exchange, flags, bytes, out);
         Err(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+            code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
             text: "".into(),
             error: None,
         })
@@ -783,7 +783,7 @@ pub trait PlanePort: Send + Sync + 'static {
         _sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         Err(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+            code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
             text: "fixed piece decoding is unavailable".into(),
             error: None,
         })

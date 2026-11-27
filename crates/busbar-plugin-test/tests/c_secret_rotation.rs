@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use busbar_contract::secret_ref::{SecretRef, SourceReference};
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::{source_id, CustodyKey, Probe, RoundValues, SecretCustody};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::host_side::scrub::Scrub;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::scrub::Scrub;
 use tokio::sync::Notify;
 
 use crate::c_scrub_hit::fixture::{caller, source, template, Fixture, Vault};

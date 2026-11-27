@@ -10,10 +10,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::{OpenedPort, Reconfigured};
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::secret::SecretPort;

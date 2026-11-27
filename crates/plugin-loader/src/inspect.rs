@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host::Host;
+use busbar_plugin_sdk::host::Host;
 
 use crate::admit::{SignedManifest, TrustConfig};
 use crate::instance::{Described, SlotTable};

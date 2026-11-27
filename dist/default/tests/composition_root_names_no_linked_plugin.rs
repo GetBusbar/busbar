@@ -82,7 +82,7 @@ fn the_generator_emits_one_carrier_pair_per_assigned_enabled_row() {
             ),
             (
                 "rtc".to_string(),
-                "::busbar_plugin_abi::plane::CARRIER_DATAGRAM",
+                "::busbar_plugin_sdk::plane::CARRIER_DATAGRAM",
                 "wire-b".to_string()
             ),
             (
@@ -103,7 +103,7 @@ fn the_generator_emits_one_carrier_pair_per_assigned_enabled_row() {
         rows,
         carrier_row("::busbar_ports::plane::core_carrier::HTTP", "busbar_wire_a")
             + &carrier_row(
-                "::busbar_plugin_abi::plane::CARRIER_DATAGRAM",
+                "::busbar_plugin_sdk::plane::CARRIER_DATAGRAM",
                 "busbar_wire_b::image"
             ),
         "a disabled row assigns nothing; an entry override names the header's module"

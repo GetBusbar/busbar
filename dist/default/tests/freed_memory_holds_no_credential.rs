@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_core_connector::framed_stream::session::TransportConn;
-use busbar_plugin_abi::transport as wire;
+use busbar_plugin_sdk::transport as wire;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::Watch;

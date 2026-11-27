@@ -7,7 +7,7 @@
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::records::Records;
 
 /// A record by hand: head (tag, reserved 0, len), body, zero padding to 8.
 fn record(tag: u16, body: &[u8]) -> Vec<u8> {
@@ -41,10 +41,10 @@ fn the_reader_hands_retired_and_unknown_tags_through() {
 /// not first are FAULT UnknownTag; a kind tag, low or high in the range, passes to the kind decoder.
 #[test]
 fn the_positional_decoder_answers_fault_unknown_tag() {
-    use busbar_plugin_abi::fail::FaultReason;
-    use busbar_plugin_abi::host::Answer;
-    use busbar_plugin_abi::records::tag;
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::fail::FaultReason;
+    use busbar_plugin_sdk::host::Answer;
+    use busbar_plugin_sdk::records::tag;
+    use busbar_plugin_sdk::types::Status;
 
     let retired = tag::RETIRED;
     for bad in [

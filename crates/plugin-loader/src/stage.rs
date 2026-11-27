@@ -66,22 +66,19 @@ pub(crate) enum Unopened {
     Stage(String),
     /// busbar-ffi refused the image: dlopen failed, or a step-9 header check failed (the library, if one was
     /// loaded, has already been dropped on the permanent worker).
-    Image(busbar_ffi::image::ImageError),
+    Image(busbar_plugin_sdk::ffi::image::ImageError),
     /// The image's initializer or `busbar_plugin()` panicked on the worker.
     Panicked,
 }
 
-/// Admit steps 8-9 (IF §11.1): `busbar_ffi::image::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
+/// Admit steps 8-9 (IF §11.1): `crate::image::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
 /// check of the header, the stamp, the kind table and `former_names`) on the permanent ffi worker, the only
 /// thread that runs an image's code before admission.
 #[cfg(any(unix, windows))]
-fn open_on_worker(
-    path: &std::ffi::OsStr,
-    bytes: &[u8],
-) -> Result<busbar_ffi::image::Opened, Unopened> {
+fn open_on_worker(path: &std::ffi::OsStr, bytes: &[u8]) -> Result<crate::image::Opened, Unopened> {
     match crate::ffi_thread::on_plugin_thread(|| {
         crate::ffi_thread::debug_assert_permanent("dlopen");
-        busbar_ffi::image::Opened::open(path, bytes)
+        crate::image::Opened::open(path, bytes)
     }) {
         Ok(opened) => opened.map_err(Unopened::Image),
         Err(_) => Err(Unopened::Panicked),
@@ -90,7 +87,7 @@ fn open_on_worker(
 
 /// Exit b (IF §11.1, I13): a refused image's library is dropped on the permanent ffi worker.
 #[cfg(any(unix, windows))]
-pub(crate) fn close_on_worker(opened: busbar_ffi::image::Opened) {
+pub(crate) fn close_on_worker(opened: crate::image::Opened) {
     #[cfg(test)]
     crate::UNLOADS_ON_WORKER.with(|n| n.set(n.get() + 1));
     // The thread `dlclose` (and with it the image's finalizers) ran on, when that thread is a permanent worker.
@@ -112,7 +109,7 @@ pub(crate) fn close_on_worker(opened: busbar_ffi::image::Opened) {
 pub(crate) fn open_image(
     bytes: &[u8],
     display: &str,
-) -> Result<(busbar_ffi::image::Opened, Staged), Unopened> {
+) -> Result<(crate::image::Opened, Staged), Unopened> {
     if let Some(guard) = NATIVE_LOAD_GUARD.get() {
         guard(bytes, display).map_err(Unopened::Stage)?;
     }
@@ -126,11 +123,11 @@ pub(crate) fn open_image(
                 let staged = Staged::Memfd { fd: Some(fd) };
                 match open_on_worker(std::ffi::OsStr::new(&path), bytes) {
                     Ok(opened) => return Ok((opened, staged)),
-                    Err(Unopened::Image(busbar_ffi::image::ImageError::Load(e))) => {
+                    Err(Unopened::Image(busbar_plugin_sdk::ffi::image::ImageError::Load(e))) => {
                         eprintln!(
                             "[warn] memfd load failed for plugin '{display}' ({}); falling back to \
                              private temp staging",
-                            loader_error(&e)
+                            loader_error(&*e)
                         );
                     }
                     Err(refused) => return Err(refused),
@@ -155,7 +152,7 @@ pub(crate) fn open_image(
 fn open_staged_file(
     bytes: &[u8],
     before_verify: &mut dyn FnMut(&std::path::Path),
-) -> Result<(busbar_ffi::image::Opened, Staged), Unopened> {
+) -> Result<(crate::image::Opened, Staged), Unopened> {
     let (path, pin) = stage_temp_file(bytes).map_err(Unopened::Stage)?;
     let abandon = |pin: std::fs::File, path: &PathBuf| {
         drop(pin);

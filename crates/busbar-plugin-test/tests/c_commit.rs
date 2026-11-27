@@ -15,8 +15,8 @@ use std::sync::{Arc, Barrier};
 use busbar_kernel::persistence::facade::{CoreStore, Limits};
 use busbar_kernel::persistence::startup::{Progress, Startup};
 use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, PluginRecords, Scope, StoreRecords};
-use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::types::KindCode;
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()

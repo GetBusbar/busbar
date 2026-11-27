@@ -345,7 +345,7 @@ mod route_chain_binding {
 mod signed_route_needs_binding {
     use super::*;
     use busbar_kernel::config::min3::RouteAuthInstances;
-    use busbar_plugin_abi::plane::{CALLER_ANYONE, CALLER_HOLDER, CALLER_SIGNED};
+    use busbar_plugin_sdk::plane::{CALLER_ANYONE, CALLER_HOLDER, CALLER_SIGNED};
 
     fn bound(names: &[&str]) -> RouteAuthInstances {
         RouteAuthInstances::from([(
@@ -402,7 +402,7 @@ mod signed_route_needs_binding {
 mod signed_route_billing_needs_a_group {
     use super::*;
     use busbar_kernel::config::{RoleBindingCfg, RoleBindings};
-    use busbar_plugin_abi::plane::{CALLER_HOLDER, CALLER_SIGNED};
+    use busbar_plugin_sdk::plane::{CALLER_HOLDER, CALLER_SIGNED};
 
     fn bindings(instance: &str, group: Option<&str>) -> RoleBindings {
         RoleBindings::from([(

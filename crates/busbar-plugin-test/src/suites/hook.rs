@@ -18,16 +18,16 @@
 //! - C-COST-TERMS / C_HAS_*: a view with an unpriced class and a candidate with no latency sample never makes the
 //!   hook fault, and a `fastest` hook never ranks the no-sample member first.
 
-use busbar_plugin_abi::hook::{
+use busbar_plugin_sdk::hook::{
     self, C_HAS_BUDGET, C_HAS_LATENCY, C_HAS_RATE_HEADROOM, FB_WANTS_CONTENT, M_ON, M_ON_IO,
     POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE, STAGE_RESPONSE, STAGE_ROUTING,
     S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME, S_REMAINING_CANDIDATES, S_ROUTING_POLICY,
     S_SET, S_STAGE, S_STAGE_MEMBER, S_USER_SUBJECT, VERB_ABSTAIN, VERB_PREFER, VERB_PRIORITIZE,
     VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
 };
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::plugin::Plugin;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::hook::{
     BudgetIn, CandidateIn, CostTermIn, HookAnswer, HookCall, HookPort, HookView,
 };

@@ -312,8 +312,8 @@ dependencies = [
  "busbar-kernel-ledger",
  "busbar-kernel-wal",
  "busbar-migrate",
- "busbar-plugin-abi",
  "busbar-plugin-loader",
+ "busbar-plugin-sdk",
  "busbar-ports",
  "bytes",
  "close_fds",
@@ -347,8 +347,7 @@ dependencies = [
 name = "busbar-artifact-metadata"
 version = "1.6.0"
 dependencies = [
- "busbar-json",
- "busbar-plugin-abi",
+ "busbar-plugin-sdk",
  "serde",
  "time",
 ]
@@ -359,8 +358,7 @@ version = "1.6.0"
 dependencies = [
  "busbar-artifact-metadata",
  "busbar-crypto",
- "busbar-json",
- "busbar-plugin-abi",
+ "busbar-plugin-sdk",
  "flate2",
  "hex",
  "serde",
@@ -395,12 +393,10 @@ dependencies = [
  "base64 0.22.1",
  "busbar-artifact-metadata",
  "busbar-contract",
- "busbar-count",
  "busbar-crypto",
- "busbar-json",
+ "busbar-plugin-sdk",
  "busbar-plugin-test",
  "busbar-seal",
- "busbar-secure",
  "bytes",
  "ciborium",
  "foldhash",
@@ -441,7 +437,7 @@ dependencies = [
  "busbar-contract",
  "busbar-kernel",
  "busbar-kernel-egress",
- "busbar-plugin-abi",
+ "busbar-plugin-sdk",
  "flate2",
  "hex",
  "http-body-util",
@@ -467,8 +463,8 @@ dependencies = [
  "busbar-crypto",
  "busbar-kernel",
  "busbar-kernel-egress",
- "busbar-plugin-abi",
  "busbar-plugin-loader",
+ "busbar-plugin-sdk",
  "busbar-ports",
  "dimpl",
  "foldhash",
@@ -527,14 +523,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-count"
-version = "1.6.0"
-dependencies = [
- "serde",
- "sonic-rs",
-]
-
-[[package]]
 name = "busbar-crypto"
 version = "1.6.0"
 dependencies = [
@@ -565,31 +553,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-ffi"
-version = "1.6.0"
-dependencies = [
- "libloading",
- "loom",
- "object",
- "zerocopy",
-]
-
-[[package]]
-name = "busbar-json"
-version = "1.6.0"
-dependencies = [
- "axum-core",
- "busbar-count",
- "futures",
- "http",
- "jsonschema",
- "memchr",
- "serde",
- "serde_path_to_error",
- "sonic-rs",
-]
-
-[[package]]
 name = "busbar-kernel"
 version = "1.6.0"
 dependencies = [
@@ -605,8 +568,8 @@ dependencies = [
  "busbar-kernel-identity",
  "busbar-kernel-ledger",
  "busbar-kernel-wal",
- "busbar-plugin-abi",
  "busbar-plugin-loader",
+ "busbar-plugin-sdk",
  "busbar-ports",
  "busbar-seal",
  "bytes",
@@ -667,7 +630,7 @@ version = "1.6.0"
 dependencies = [
  "busbar-contract",
  "busbar-kernel-breaker",
- "busbar-plugin-abi",
+ "busbar-plugin-sdk",
  "foldhash",
  "tikv-jemallocator",
  "tokio",
@@ -737,30 +700,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-plugin-abi"
-version = "1.6.0"
-dependencies = [
- "arc-swap",
- "base64 0.22.1",
- "busbar-crypto",
- "busbar-ffi",
- "busbar-json",
- "busbar-secure",
- "crossbeam-queue",
- "hex",
- "hyper",
- "percent-encoding",
- "serde",
- "zerocopy",
- "zeroize",
-]
-
-[[package]]
 name = "busbar-plugin-bench"
 version = "1.6.0"
 dependencies = [
- "busbar-plugin-abi",
  "busbar-plugin-loader",
+ "busbar-plugin-sdk",
  "busbar-plugin-test",
  "busbar-ports",
  "sharded-slab",
@@ -775,9 +719,8 @@ dependencies = [
  "busbar-artifact-metadata",
  "busbar-artifact-verifier",
  "busbar-contract",
- "busbar-ffi",
  "busbar-kernel-breaker",
- "busbar-plugin-abi",
+ "busbar-plugin-sdk",
  "busbar-ports",
  "flate2",
  "foldhash",
@@ -789,6 +732,7 @@ dependencies = [
  "libloading",
  "log",
  "metrics",
+ "object",
  "rustix",
  "serde",
  "serde_json",
@@ -807,6 +751,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-plugin-sdk"
+version = "1.6.0-rc.2"
+dependencies = [
+ "arc-swap",
+ "axum-core",
+ "base64 0.22.1",
+ "crossbeam-queue",
+ "futures",
+ "hex",
+ "http",
+ "hyper",
+ "jsonschema",
+ "loom",
+ "memchr",
+ "percent-encoding",
+ "serde",
+ "serde_path_to_error",
+ "sonic-rs",
+ "zerocopy",
+ "zeroize",
+]
+
+[[package]]
 name = "busbar-plugin-test"
 version = "1.6.0"
 dependencies = [
@@ -814,10 +781,9 @@ dependencies = [
  "busbar-contract",
  "busbar-core-admin",
  "busbar-core-connector",
- "busbar-ffi",
  "busbar-kernel",
- "busbar-plugin-abi",
  "busbar-plugin-loader",
+ "busbar-plugin-sdk",
  "busbar-plugin-test",
  "busbar-ports",
  "hex",
@@ -837,7 +803,7 @@ name = "busbar-ports"
 version = "1.6.0"
 dependencies = [
  "busbar-contract",
- "busbar-plugin-abi",
+ "busbar-plugin-sdk",
  "tokio",
  "tracing",
  "zerocopy",
@@ -848,19 +814,12 @@ dependencies = [
 name = "busbar-release-tools"
 version = "1.6.0"
 dependencies = [
- "busbar-json",
+ "busbar-plugin-sdk",
 ]
 
 [[package]]
 name = "busbar-seal"
 version = "1.6.0"
-
-[[package]]
-name = "busbar-secure"
-version = "1.6.0"
-dependencies = [
- "zeroize",
-]
 
 [[package]]
 name = "bytecount"

@@ -5,15 +5,15 @@
 //! crypto gate over the facade's answers alone, and the refusal each step gives.
 
 use super::*;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::stamp::{emit, Spec};
-use busbar_plugin_abi::types::Str;
-use busbar_plugin_abi::versions::CORE_CONTRACT;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::stamp::{emit, Spec};
+use busbar_plugin_sdk::types::Str;
+use busbar_plugin_sdk::versions::CORE_CONTRACT;
 
-busbar_plugin_abi::kind! {
+busbar_plugin_sdk::kind! {
     /// A secret-shaped kind for the admit tests.
     pub trait Source: kind = 2, abi = 2 {
         views {}
@@ -22,7 +22,7 @@ busbar_plugin_abi::kind! {
         consts { REQUIRED: u64 = 0b1; }
         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
             let _ = (h, reference);
-            Err(busbar_plugin_abi::fail::Fail::unsupported())
+            Err(busbar_plugin_sdk::fail::Fail::unsupported())
         }
     }
 }
@@ -41,16 +41,16 @@ impl Open for Fx {
 
 // `PLUGIN`: what `plugin!` writes for a kind declared here, stamped with this test kind's own FP, which is not the
 // engine's `secret::FP`: a mismatched SDK build.
-busbar_plugin_abi::plugin!(@kind [secret] Fx);
+busbar_plugin_sdk::plugin!(@kind [secret] Fx);
 
 const NAME: &str = "busbar-admit-fixture";
 
 const fn spec(out_of_process: bool, crypto: &'static str) -> Spec<'static> {
     Spec {
         kind: KindCode::Secret,
-        kind_abi: busbar_plugin_abi::versions::SECRET,
-        kind_minor: busbar_plugin_abi::versions::SECRET_MINOR,
-        layout: busbar_plugin_abi::secret::FP,
+        kind_abi: busbar_plugin_sdk::versions::SECRET,
+        kind_minor: busbar_plugin_sdk::versions::SECRET_MINOR,
+        layout: busbar_plugin_sdk::secret::FP,
         out_of_process,
         engine_min: None,
         engine_max: None,
@@ -61,17 +61,18 @@ const fn spec(out_of_process: bool, crypto: &'static str) -> Spec<'static> {
     }
 }
 
-static STAMP: busbar_ffi::StampBytes = emit(&spec(false, "host"));
-static STAMP_OOP: busbar_ffi::StampBytes = emit(&spec(true, "host"));
-static TABLE: busbar_ffi::Table<secret::Shim<Fx>, { secret::ENTRIES }> = secret::table::<Fx>();
+static STAMP: busbar_plugin_sdk::ffi::StampBytes = emit(&spec(false, "host"));
+static STAMP_OOP: busbar_plugin_sdk::ffi::StampBytes = emit(&spec(true, "host"));
+static TABLE: busbar_plugin_sdk::ffi::Table<secret::Shim<Fx>, { secret::ENTRIES }> =
+    secret::table::<Fx>();
 /// A compiled-in secret image stamped with the engine's own secret FP and CORE_FP.
-static REGISTERED: busbar_ffi::LinkedPlugin = busbar_ffi::plugin::<
+static REGISTERED: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
     secret::Shim<Fx>,
     secret::Marker,
     { secret::ENTRIES },
 >(&TABLE, &STAMP, Str::EMPTY);
 /// The same image stamped `out_of_process`.
-static OUT_OF_PROCESS: busbar_ffi::LinkedPlugin = busbar_ffi::plugin::<
+static OUT_OF_PROCESS: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
     secret::Shim<Fx>,
     secret::Marker,
     { secret::ENTRIES },
@@ -82,7 +83,7 @@ static OUT_OF_PROCESS: busbar_ffi::LinkedPlugin = busbar_ffi::plugin::<
 const CORE_FP_CALL_64: u64 = 0x4e55_7875_4a73_faf0;
 /// The fixture's stamp as an image built against that layout writes it: everything the engine's own,
 /// but `core_layout` (stamp offset 48) is the 64-byte record's fingerprint.
-static STAMP_CALL_64: busbar_ffi::StampBytes = {
+static STAMP_CALL_64: busbar_plugin_sdk::ffi::StampBytes = {
     let mut stamp = emit(&spec(false, "host"));
     let old = CORE_FP_CALL_64.to_le_bytes();
     let mut i = 0;
@@ -93,7 +94,7 @@ static STAMP_CALL_64: busbar_ffi::StampBytes = {
     stamp
 };
 /// The same image built against the 64-byte call record.
-static CALL_64: busbar_ffi::LinkedPlugin = busbar_ffi::plugin::<
+static CALL_64: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
     secret::Shim<Fx>,
     secret::Marker,
     { secret::ENTRIES },
@@ -112,7 +113,7 @@ fn a_compiled_in_image_is_admitted_on_its_static() {
     assert_eq!(admitted.kind(), KindCode::Secret);
     assert!(matches!(&*admitted.image, Image::Linked));
     assert_eq!(admitted.sha256(), None);
-    assert_eq!(admitted.stamp.layout, busbar_plugin_abi::secret::FP);
+    assert_eq!(admitted.stamp.layout, busbar_plugin_sdk::secret::FP);
     assert_eq!(admitted.stamp.core_layout, CORE_CONTRACT.wire);
     let agreed = admitted.agreed();
     assert_eq!(agreed.kind, KindCode::Secret);
@@ -205,7 +206,7 @@ mod dropped {
                 kind: "secret".to_string(),
                 version: version.to_string(),
                 publisher: TEST_PUBLISHER.to_string(),
-                abi_version: busbar_plugin_abi::versions::SECRET,
+                abi_version: busbar_plugin_sdk::versions::SECRET,
                 ..crate::sign::Manifest::default()
             },
             bytes,
@@ -509,8 +510,8 @@ mod signer {
 // ---- agreement at load: the outcomes of DESIGN-interface-revision C.4, on a real stamp ----
 
 /// What this engine speaks of the secret kind, with its released lines (as admission reads it).
-fn secret_contract() -> busbar_plugin_abi::versions::Contract {
-    crate::released::kind(KindCode::Secret, busbar_plugin_abi::secret::FP)
+fn secret_contract() -> busbar_plugin_sdk::versions::Contract {
+    crate::released::kind(KindCode::Secret, busbar_plugin_sdk::secret::FP)
 }
 
 /// The stamp of the compiled-in fixture as admitted: the engine's own versions and fingerprints.
@@ -543,10 +544,10 @@ fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
     stamp.kind = KindCode::Plane as u32;
     stamp.core_abi = 2;
     stamp.core_minor = 0;
-    stamp.core_layout = busbar_plugin_abi::fp::CORE_FP;
+    stamp.core_layout = busbar_plugin_sdk::fp::CORE_FP;
     stamp.kind_abi = 1;
     stamp.kind_minor = 0;
-    stamp.layout = busbar_plugin_abi::plane::FP;
+    stamp.layout = busbar_plugin_sdk::plane::FP;
     let accepted = agreed(&stamp, &CryptoFacts::FACADE).expect("the pre-capability plane stamp");
     assert_eq!(accepted.kind, KindCode::Plane);
     assert_eq!((accepted.core_second, accepted.kind_second), (0, 0));
@@ -580,7 +581,7 @@ fn a_plane_image_built_before_the_move_is_refused_by_fingerprint() {
     );
     assert_ne!(
         PRE_MOVE_PLANE_FP,
-        busbar_plugin_abi::plane::FP,
+        busbar_plugin_sdk::plane::FP,
         "the move moved the plane fingerprint"
     );
     let refusal = refused(pre_move_plane);
@@ -730,17 +731,17 @@ fn an_altered_fingerprint_is_refused_for_the_kind_and_for_the_core() {
 fn the_stamp_states_the_kind_revision_it_was_built_against() {
     assert_eq!(
         own_stamp().kind_revision,
-        busbar_plugin_abi::secret::REVISION
+        busbar_plugin_sdk::secret::REVISION
     );
     assert_eq!(
         own_stamp().kind_revision,
-        busbar_plugin_abi::versions::revision_of(KindCode::Secret)
+        busbar_plugin_sdk::versions::revision_of(KindCode::Secret)
     );
 }
 
 #[test]
 fn an_image_revision_above_the_engines_is_refused_at_load_naming_both() {
-    let engine = busbar_plugin_abi::versions::revision_of(KindCode::Secret);
+    let engine = busbar_plugin_sdk::versions::revision_of(KindCode::Secret);
     let refusal = refused(|s| s.kind_revision = engine + 1);
     assert_eq!(refusal.code, RefusalCode::KindAbi);
     assert_eq!(refusal.field, "kind_revision");
@@ -763,7 +764,7 @@ fn an_image_revision_above_the_engines_is_refused_at_load_naming_both() {
 /// engine's own revision and fingerprint is admitted.
 #[test]
 fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
-    use busbar_plugin_abi::versions::{Absent, Added};
+    use busbar_plugin_sdk::versions::{Absent, Added};
     const TABLE: &[Added] = &[
         Added {
             tag: 0x0300,
@@ -778,27 +779,27 @@ fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
     ];
     let stamp = own_stamp();
     let have = claims(&stamp, KindCode::Secret).of_kind;
-    const BASE: &[u16] = busbar_plugin_abi::secret::tag::LIST;
+    const BASE: &[u16] = busbar_plugin_sdk::secret::tag::LIST;
     let set =
         crate::agree::revised("secret", have, 2, 1, 3, BASE, TABLE).expect("2 is within 1..=3");
     assert!(set.knows(0x0300) && !set.knows(0x0301));
     assert!(crate::agree::revised("secret", have, 4, 1, 3, BASE, TABLE).is_err());
-    let engine = busbar_plugin_abi::versions::revision_of(KindCode::Secret);
+    let engine = busbar_plugin_sdk::versions::revision_of(KindCode::Secret);
     assert_eq!(stamp.kind_revision, engine);
-    assert_eq!(stamp.layout, busbar_plugin_abi::secret::FP);
+    assert_eq!(stamp.layout, busbar_plugin_sdk::secret::FP);
     assert!(agreed(&stamp, &CryptoFacts::FACADE).is_ok());
     let admitted = admit_linked(&REGISTERED).expect("admits");
     assert!(admitted.additions().is_empty(), "nothing is ADDED today");
     assert_eq!(
         admitted.additions(),
-        busbar_plugin_abi::versions::additions_of(KindCode::Secret, engine)
+        busbar_plugin_sdk::versions::additions_of(KindCode::Secret, engine)
     );
 }
 
 /// d2A binding (c): below the kind's minimum revision (1.6.0: 1) an image is refused at load, coded.
 #[test]
 fn an_image_revision_below_the_kinds_floor_is_refused_at_load() {
-    let floor = busbar_plugin_abi::versions::min_revision_of(KindCode::Secret);
+    let floor = busbar_plugin_sdk::versions::min_revision_of(KindCode::Secret);
     assert_eq!(floor, 1);
     let refusal = refused(|s| s.kind_revision = floor - 1);
     assert_eq!(refusal.code, RefusalCode::KindAbi);
@@ -823,10 +824,10 @@ fn an_image_revision_below_the_kinds_floor_is_refused_at_load() {
 fn the_revision_is_read_from_the_verified_stamp_bytes() {
     let mut bytes = emit(&spec(false, "host")).0;
     let read = scan::check(&bytes).expect("the emitted stamp scans");
-    assert_eq!(read.kind_revision, busbar_plugin_abi::secret::REVISION);
-    bytes[64..68].copy_from_slice(&(busbar_plugin_abi::secret::REVISION + 1).to_le_bytes());
+    assert_eq!(read.kind_revision, busbar_plugin_sdk::secret::REVISION);
+    bytes[64..68].copy_from_slice(&(busbar_plugin_sdk::secret::REVISION + 1).to_le_bytes());
     let read = scan::check(&bytes).expect("a stated revision is structurally valid");
-    assert_eq!(read.kind_revision, busbar_plugin_abi::secret::REVISION + 1);
+    assert_eq!(read.kind_revision, busbar_plugin_sdk::secret::REVISION + 1);
     assert_eq!(
         stamp_bytes(&read),
         bytes,
@@ -849,8 +850,8 @@ fn the_per_image_set_is_fixed_at_admission() {
         at_load,
         "assembled once, never re-derived"
     );
-    let knows: fn(&busbar_plugin_abi::versions::Additions, u16) -> bool =
-        busbar_plugin_abi::versions::Additions::knows;
+    let knows: fn(&busbar_plugin_sdk::versions::Additions, u16) -> bool =
+        busbar_plugin_sdk::versions::Additions::knows;
     assert!(knows(&at_load, 0x0100));
 }
 
@@ -861,7 +862,7 @@ fn the_per_image_set_is_fixed_at_admission() {
 /// from the released line is released_tests.rs `a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp`.)
 #[test]
 fn an_engine_built_for_release_loads_this_stamp_only_at_a_released_line() {
-    use busbar_plugin_abi::versions::{Build, Disagree};
+    use busbar_plugin_sdk::versions::{Build, Disagree};
     let stamp = own_stamp();
     let claims = claims(&stamp, KindCode::Secret);
     let core = crate::released::core();
@@ -899,13 +900,13 @@ fn a_stated_engine_range_that_excludes_this_engine_is_refused_and_the_default_is
     assert_eq!(
         (own.engine_min, own.engine_max),
         (
-            busbar_plugin_abi::versions::ENGINE_ANY_MIN,
-            busbar_plugin_abi::versions::ENGINE_ANY_MAX
+            busbar_plugin_sdk::versions::ENGINE_ANY_MIN,
+            busbar_plugin_sdk::versions::ENGINE_ANY_MAX
         ),
         "a plugin that states no range is stamped with every engine"
     );
     let refusal = refused(|s| {
-        s.engine_min = busbar_plugin_abi::versions::ENGINE_ANY_MAX;
+        s.engine_min = busbar_plugin_sdk::versions::ENGINE_ANY_MAX;
     });
     assert_eq!(refusal.code, RefusalCode::EngineRange);
 }

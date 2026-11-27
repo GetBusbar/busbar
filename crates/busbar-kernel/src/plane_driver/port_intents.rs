@@ -28,22 +28,22 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::fail::refused::{
     R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::plane::tag::{PUSH as PLANE_PUSH, PUSH_TARGET as PLANE_PUSH_TARGET};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::plane::tag::{PUSH as PLANE_PUSH, PUSH_TARGET as PLANE_PUSH_TARGET};
+use busbar_plugin_sdk::plane::{
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
     LK_RETAIN, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED, P_LOOKUP,
     P_RENDEZVOUS, P_RV_FAILED, P_SET, P_SIGNAL, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT,
     RV_REMOTE, SIGNED_MALFORMED_ROOT, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN,
     WORK_SETTLE, WORK_SETTLED,
 };
-use busbar_plugin_abi::plane::{PT_DELETE, P_PUSH};
-use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane::{PT_DELETE, P_PUSH};
+use busbar_plugin_sdk::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::codec::plane::encode_push_answers;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_entitle_answers,
@@ -175,7 +175,7 @@ pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Vio
     if answer
         .usage
         .iter()
-        .any(|row| !fees.is_fee(&row.class) && row.source != busbar_plugin_abi::plane::SRC_REPORTED)
+        .any(|row| !fees.is_fee(&row.class) && row.source != busbar_plugin_sdk::plane::SRC_REPORTED)
     {
         return Err(Violation::Usage(UsageInvalid::Source));
     }
@@ -1252,7 +1252,7 @@ impl<'h> Resolver<'h> {
     /// `media_session_refused` for `why` (static) on this request's route.
     fn media_refused(&self, why: &'static str) {
         self.media_audit(
-            busbar_plugin_abi::plane::AUDIT_REJECTED,
+            busbar_plugin_sdk::plane::AUDIT_REJECTED,
             crate::media::unit::MEDIA_SESSION_REFUSED,
             crate::media::unit::refused_resource(self.route, why),
         );
@@ -1261,7 +1261,7 @@ impl<'h> Resolver<'h> {
     /// `media_session_opened` for the session held under `exchange` on this request's route.
     fn media_opened(&self, exchange: u32) {
         self.media_audit(
-            busbar_plugin_abi::plane::AUDIT_APPLIED,
+            busbar_plugin_sdk::plane::AUDIT_APPLIED,
             crate::media::unit::MEDIA_SESSION_OPENED,
             crate::media::unit::opened_resource(self.route, exchange),
         );
@@ -1771,7 +1771,7 @@ impl<'h> Resolver<'h> {
             records_piece(P_JUDGED, self.judges(intents, lent).await),
             records_piece(P_SET, self.set_health_answers(intents, lent)),
             records_piece(
-                busbar_plugin_abi::plane::P_CREDENTIAL,
+                busbar_plugin_sdk::plane::P_CREDENTIAL,
                 super::port_credential::answers(self.credential.as_ref(), intents, lent).await,
             ),
             records_piece(
@@ -2431,7 +2431,7 @@ pub fn media_dial_permitted(
     policy: Option<busbar_ports::plane::RouteMedia>,
     opening: &crate::media::DialOpening,
 ) -> Result<(), RecordsDenied> {
-    use busbar_plugin_abi::plane::{MS_MIRROR_ONLY, MS_REMOTE};
+    use busbar_plugin_sdk::plane::{MS_MIRROR_ONLY, MS_REMOTE};
     let refused = |why: &'static str| {
         // The caller (`Resolver::dial`) writes the one `media_session_refused` row of the refused dial.
         tracing::info!(why, "a datagram leg was refused before its dial");
@@ -2747,7 +2747,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                         "an offer was refused before it was accepted"
                     );
                     return Err(SessionError::CoreRefused(
-                        busbar_plugin_abi::fail::refused::R_BUDGET,
+                        busbar_plugin_sdk::fail::refused::R_BUDGET,
                     ));
                 }
             }
@@ -3403,9 +3403,9 @@ impl<R: PluginRecords> crate::push::held::Judge for SetJudge<'_, R> {
     fn judge<'a>(&'a self, url: &'a str) -> BoxFut<'a, u32> {
         self.0.judge(
             url,
-            busbar_plugin_abi::need::egress::OPEN_WEB,
-            busbar_plugin_abi::plane::JUDGE_RESOLVE
-                | busbar_plugin_abi::plane::JUDGE_REFUSE_PRIVATE,
+            busbar_plugin_sdk::need::egress::OPEN_WEB,
+            busbar_plugin_sdk::plane::JUDGE_RESOLVE
+                | busbar_plugin_sdk::plane::JUDGE_REFUSE_PRIVATE,
         )
     }
 }
@@ -3867,7 +3867,7 @@ mod tests;
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "a")]
 mod run_usage_tests {
-    use busbar_plugin_abi::plane::SRC_REPORTED;
+    use busbar_plugin_sdk::plane::SRC_REPORTED;
 
     use super::super::port_session::{Answer, UsageItem, Violation};
     use super::super::usage::UsageInvalid;

@@ -17,14 +17,14 @@
 
 use std::collections::BTreeSet;
 
-use busbar_plugin_abi::fail::refused::R_INVALID;
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_abi::records::{tag as head_tag, Reply, Writer};
-use busbar_plugin_abi::transport::{
+use busbar_plugin_sdk::fail::refused::R_INVALID;
+use busbar_plugin_sdk::plugin::Plugin;
+use busbar_plugin_sdk::records::{tag as head_tag, Reply, Writer};
+use busbar_plugin_sdk::transport::{
     CR_DRAIN, CR_NORMAL, E_CLOSE, E_HEAD, E_REFUSE, E_REFUSE_HEAD_SENT, ROLE_CLIENT, ROLE_DATAGRAM,
     ROLE_SERVER,
 };
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut, TransportPort, TransportSession};
 use busbar_ports::PortError;
 
@@ -423,8 +423,8 @@ mod terminal_tests {
         for output in [
             TransportOut::StreamBody {
                 stream: 1,
-                flags: busbar_plugin_abi::transport::MSG_BINARY
-                    | busbar_plugin_abi::transport::MSG_FIN,
+                flags: busbar_plugin_sdk::transport::MSG_BINARY
+                    | busbar_plugin_sdk::transport::MSG_FIN,
                 bytes: b"unexpected body",
             },
             TransportOut::StreamEnd(1),

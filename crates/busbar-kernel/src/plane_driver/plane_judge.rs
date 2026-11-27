@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     DEST_ALLOWED, DEST_INTERNAL, DEST_NO_HOST, DEST_UNRESOLVABLE, JUDGE_REFUSE_PRIVATE,
     JUDGE_RESOLVE,
 };

@@ -5,8 +5,8 @@
 //! its callers only as its caller class (mask 0); core derives its own admission bits from that class.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_ports::plane::route_who;
 
 const POST: u32 = 1 << 2;

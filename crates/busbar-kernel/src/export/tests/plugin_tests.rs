@@ -7,8 +7,8 @@ use crate::export::pump::{BoundDisk, PortDoor};
 use busbar_contract::export_calls::{
     ExportDropReason, ExportLossKind, ExportObservation, ExportObserver,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::kinds::export::export as x;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::kinds::export::export as x;
 use busbar_ports::export::{Custody, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo};
 use busbar_ports::{CallCx, PortError};
 use serde_json::Value;
@@ -73,7 +73,7 @@ impl ExportPort for Port {
     fn confirm(&self, _: CallCx, _: u64) -> BoxFut<'_, Result<Custody, PortError>> {
         Box::pin(async {
             Err(PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
                 text: "the port does not declare confirm".into(),
                 error: None,
             })

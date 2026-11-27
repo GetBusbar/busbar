@@ -5,7 +5,7 @@
 //! `admit_header` and driven through the registry. A ROLE_CLIENT stream opens only on core's `emit(E_HEAD)` on
 //! stream 0 (IF §8.7), so a client case's scripted input counts streams only after the suite sends that head.
 
-use busbar_plugin_abi::transport::ROLE_CLIENT;
+use busbar_plugin_sdk::transport::ROLE_CLIENT;
 use busbar_plugin_test::suites::{self, TransportCase};
 
 use crate::min3_transport::PLUGIN;

@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host_side::needs::{NeedErr, NeedOut};
+use busbar_plugin_sdk::host_side::needs::{NeedErr, NeedOut};
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_rustls::TlsConnector;
@@ -410,7 +410,7 @@ impl ConnectorIo {
                 return Err(NeedErr::Invalid);
             }
             let number = row
-                .carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT)
+                .carrier(busbar_plugin_sdk::plane::CARRIER_DEFAULT)
                 .map_err(|_| NeedErr::Unavailable)?;
             let carrier = held
                 .carriers

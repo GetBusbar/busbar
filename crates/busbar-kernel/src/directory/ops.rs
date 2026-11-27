@@ -8,9 +8,9 @@
 use std::sync::atomic::Ordering;
 
 use busbar_contract::Secret;
-use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
-use busbar_plugin_abi::need::dir;
-use busbar_plugin_abi::records::{tag, Records};
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
+use busbar_plugin_sdk::need::dir;
+use busbar_plugin_sdk::records::{tag, Records};
 
 use crate::persistence::facade::CoreStore;
 use crate::persistence::scoped::ScopedStore;

@@ -16,8 +16,8 @@ mod widgets_plane;
 use busbar_kernel::governance::units::{
     declared_sums, install_unit_sums, is_sum, unit_name, UnitSum,
 };
-use busbar_plugin_abi::plane as p;
 use busbar_plugin_loader::adapters::plane::UnitSumInfo;
+use busbar_plugin_sdk::plane as p;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use widgets_plane::{

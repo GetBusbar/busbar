@@ -6,7 +6,7 @@
 //! host is for (`fetch`: core dials it for the instance; `browser-redirect`: a browser login is sent there). Read
 //! at check time only (validate, boot, apply), never on a request.
 
-use busbar_plugin_abi::records::{
+use busbar_plugin_sdk::records::{
     endpoint_purpose, tag as generic, EndpointPathRec, RecErr, ENDPOINT_PATH_MAX,
 };
 use zerocopy::FromBytes as _;

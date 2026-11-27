@@ -11,7 +11,7 @@
 //! open and `Some` in the re-check, always before any 2c instance opens. A refusal anywhere refuses the boot. The
 //! walk reads only plan indices and phases: no kind, plugin name or per-kind branch (§15.8, 257b).
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_plugin_loader::instance::{BootPhase, BootPlan, OpenError};
 
 /// What the walk asks of the registry. `index` is the configured instance index the plan names.
@@ -38,7 +38,7 @@ pub trait BootSteps: Sync {
     }
     /// Publish the id to every plugin's `Host::deployment` (§10.7). Called once per boot.
     fn publish(&self, id: [u8; 16]) {
-        busbar_plugin_abi::host_side::host_vt::set_deployment(id);
+        busbar_plugin_sdk::host_side::host_vt::set_deployment(id);
     }
 }
 

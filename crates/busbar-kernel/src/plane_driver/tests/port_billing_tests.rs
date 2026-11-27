@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::records::VirtualKey;
-use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
+use busbar_plugin_sdk::plane::{UsageRec, SRC_REPORTED};
 
 use super::{Admit, PortBilling};
 use crate::config::groups::GroupCfg;

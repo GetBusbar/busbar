@@ -13,8 +13,8 @@ pub(crate) fn client(
     status: u16,
     text: impl Into<std::borrow::Cow<'static, str>>,
 ) -> ClientRefusal {
-    use busbar_plugin_abi::fail::failed::{F_INTERNAL, F_TIMEOUT, F_UNAVAILABLE};
-    use busbar_plugin_abi::fail::refused::{
+    use busbar_plugin_sdk::fail::failed::{F_INTERNAL, F_TIMEOUT, F_UNAVAILABLE};
+    use busbar_plugin_sdk::fail::refused::{
         R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_BUDGET, R_INVALID, R_NOT_TRUSTED, R_NO_ROUTE,
         R_POLICY, R_RATE_LIMITED, R_REPLAYED,
     };
@@ -80,7 +80,7 @@ pub(crate) fn client(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::fail::refused::{R_BUDGET, R_INVALID, R_NO_ROUTE, R_RATE_LIMITED};
+    use busbar_plugin_sdk::fail::refused::{R_BUDGET, R_INVALID, R_NO_ROUTE, R_RATE_LIMITED};
 
     #[test]
     fn money_capacity_and_root_request_errors_keep_distinct_meanings() {

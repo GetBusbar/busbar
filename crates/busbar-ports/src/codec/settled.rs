@@ -8,12 +8,12 @@
 //! `decode_authorization_statement` reads; any other record there is `RecErr::Unknown`.
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-use busbar_plugin_abi::auth::tag::AUTHORIZATION_ENDPOINT;
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::caller::InstanceLimits;
-use busbar_plugin_abi::kinds::export::export::tag::{AUDIT_HEAD, CUSTODY};
-use busbar_plugin_abi::records::{core_cfg, tag, CoreCfgRec, Rec, RecErr, Records};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::auth::tag::AUTHORIZATION_ENDPOINT;
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+use busbar_plugin_sdk::kinds::export::export::tag::{AUDIT_HEAD, CUSTODY};
+use busbar_plugin_sdk::records::{core_cfg, tag, CoreCfgRec, Rec, RecErr, Records};
+use busbar_plugin_sdk::types::KindCode;
 
 use crate::SettledOut;
 

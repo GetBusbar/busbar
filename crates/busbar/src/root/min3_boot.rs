@@ -48,12 +48,12 @@ use busbar_kernel::plugin_records::{PluginRecords, RecordsDenied, StoreRecords};
 use busbar_kernel::push::StorePushQueue;
 use busbar_kernel::retry::Policy as RetryPolicyImpl;
 use busbar_kernel::trust::plane_book::{CoreTrustBook, StagedTrust};
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller as LoaderCaller};
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::admit::Admitted;
 use busbar_plugin_loader::instance::{
     InstanceSpec, OpenError, OpenedPort, PreparedInstance, Registry,
 };
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller as LoaderCaller};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::store::StoreHandle;
 
 use busbar_kernel::teller::Kernel;
@@ -616,7 +616,7 @@ pub(crate) struct Configured {
     pub(crate) identity: String,
     pub(crate) name: String,
     pub(crate) config: Vec<u8>,
-    pub(crate) limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
+    pub(crate) limits: busbar_plugin_sdk::host_side::caller::InstanceLimits,
 }
 
 /// The published generation's capped members, keyed by the catalog's admitted image and instance name.
@@ -1161,7 +1161,7 @@ pub(crate) fn route_auth(
             continue;
         };
         if described
-            .paths(busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH)
+            .paths(busbar_plugin_sdk::plane::tag::D_ROUTE_AUTH_PATH)
             .next()
             .is_none()
         {
@@ -1233,9 +1233,9 @@ pub(crate) fn route_auth(
             .iter()
             .map(|route| PlaneRoute {
                 id: route.route,
-                admin: route.flags & busbar_plugin_abi::plane::ROUTE_ADMIN != 0,
+                admin: route.flags & busbar_plugin_sdk::plane::ROUTE_ADMIN != 0,
                 signed: plane.route_callers.iter().any(|(id, class)| {
-                    *id == route.route && *class == busbar_plugin_abi::plane::CALLER_SIGNED
+                    *id == route.route && *class == busbar_plugin_sdk::plane::CALLER_SIGNED
                 }),
             })
             .collect();
@@ -1289,7 +1289,7 @@ impl RegistrationLibrary {
                 })?;
                 let block = section_key(&described, &instance.name);
                 if let Some(word) = described
-                    .paths(busbar_plugin_abi::plane::tag::D_REGISTRATION_DEFAULT_PROTOCOL)
+                    .paths(busbar_plugin_sdk::plane::tag::D_REGISTRATION_DEFAULT_PROTOCOL)
                     .next()
                 {
                     registration_defaults.insert(block.clone(), word.to_owned());
@@ -1491,7 +1491,7 @@ fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Res
 /// The upstream protocol words plane image `described` declares (D_PROVIDER_PROTOCOL), in describe order.
 fn plane_protocols(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
     described
-        .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
+        .paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_PROTOCOL)
         .map(str::to_owned)
         .collect()
 }
@@ -1591,7 +1591,7 @@ pub(crate) fn registration_bindings(
                 identity: one.spec.module.to_string(),
                 name: one.spec.name.to_string(),
                 config: one.spec.config_json(credential.as_deref()).into_bytes(),
-                limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+                limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
             });
         }
     }
@@ -1608,7 +1608,7 @@ pub(crate) fn declared_paths(
     registry: &MinRegistry,
     instances: &[Configured],
 ) -> Result<std::collections::BTreeMap<String, super::plane_seats::DeclaredPaths>, String> {
-    use busbar_plugin_abi::plane::tag::{D_GROUP_PATH, D_UPSTREAM_PATH};
+    use busbar_plugin_sdk::plane::tag::{D_GROUP_PATH, D_UPSTREAM_PATH};
     instances
         .iter()
         .filter(|one| matches!(one.kind, KindCode::Plane))
@@ -1638,7 +1638,7 @@ pub(crate) fn declared_paths(
                     })
                     .unwrap_or_default(),
                 member_schema: described
-                    .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_SCHEMA)
+                    .paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_SCHEMA)
                     .next()
                     .map(str::to_owned),
                 settings_schema: described.schema.as_deref().map(str::to_owned),
@@ -1864,7 +1864,7 @@ impl BootSteps for BootstrapSteps<'_> {
                 })
                 .await;
                 let admission = Arc::new(
-                    busbar_plugin_abi::host_side::entry::StoreMigrationAdmission::new(matches!(
+                    busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission::new(matches!(
                         &verdict,
                         Ok(true)
                     )),
@@ -1887,10 +1887,10 @@ impl BootSteps for BootstrapSteps<'_> {
                     .open_store(&spec, &needs, &secrets.refs(), Arc::clone(&self.store_seal))
                     .await;
                 if let Some(count) = admission.first_refused() {
-                    let _denied = busbar_plugin_abi::host_side::entry::MigrationScope::deny();
+                    let _denied = busbar_plugin_sdk::host_side::entry::MigrationScope::deny();
                     drop(opened);
                     return Err(OpenError::Config {
-                        code: busbar_plugin_abi::fail::refused::R_CONFIG,
+                        code: busbar_plugin_sdk::fail::refused::R_CONFIG,
                         text: super::migrate::native_admission_refusal(count, verdict),
                         error: None,
                     });
@@ -2943,7 +2943,7 @@ pub(crate) struct PlaneNarration {
 impl busbar_kernel::appbuild::BootNarrator for PlaneNarration {
     fn narrate<'a>(
         &'a self,
-        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+        lanes: &'a [busbar_plugin_sdk::plugin::Lane<'a>],
     ) -> BoxFut<'a, Result<Vec<busbar_kernel::appbuild::BootLine>, String>> {
         use busbar_kernel::appbuild::BootLine;
         use busbar_plugin_loader::instance::BootLineKind;
@@ -4637,7 +4637,7 @@ async fn guard_legacy_marks(
         originals.insert(pointer.clone(), resolved);
     }
     let patterns: Vec<&str> = described
-        .paths(busbar_plugin_abi::records::tag::D_SECRET_PATH)
+        .paths(busbar_plugin_sdk::records::tag::D_SECRET_PATH)
         .collect();
     settlement::guard_marked(
         &shown,
@@ -4855,7 +4855,7 @@ impl ValidateOpened {
         instances: &[Configured],
         mut declared: std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
     ) -> Result<PlaneConfigFacts, String> {
-        use busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH;
+        use busbar_plugin_sdk::plane::tag::D_CALLER_UPSTREAMS_PATH;
         let registry = &self.built.registry;
         for one in instances {
             if registry.described(&one.identity).is_none_or(|description| {

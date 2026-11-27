@@ -23,7 +23,7 @@ use crate::plane_driver::port_hooks::{Call, HookRecords, Invocation, Selected, T
 use crate::plane_driver::port_serve::Ran;
 use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
 use crate::refusal::ClientRefusal;
-use busbar_plugin_abi::kinds::hook::hook as abi;
+use busbar_plugin_sdk::kinds::hook::hook as abi;
 use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
 use busbar_ports::{CallCx, FactVal};
 use std::time::Duration;
@@ -51,7 +51,7 @@ struct Request {
 fn out_of_budget() -> ClientRefusal {
     ClientRefusal {
         status: 402,
-        code: busbar_plugin_abi::fail::refused::R_BUDGET,
+        code: busbar_plugin_sdk::fail::refused::R_BUDGET,
         text: "budget exhausted".into(),
     }
 }
@@ -199,7 +199,7 @@ impl HookPort for Hook {
         HookCall::Done(match &self.answer {
             Ok(answer) => Ok(answer.clone()),
             Err(()) => Err(PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
                 text: "the hook is down".into(),
                 error: None,
             }),
@@ -677,7 +677,7 @@ fn unstated() -> ClientRefusal {
             busbar_contract::caps::ReasonCode::Unpriced,
         ))
         .expect("an HTTP status"),
-        code: busbar_plugin_abi::fail::refused::R_INVALID,
+        code: busbar_plugin_sdk::fail::refused::R_INVALID,
         text: "the unit's money is unstated".into(),
     }
 }
@@ -831,8 +831,8 @@ impl Calls for SettingPush {
         _: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<Live, PortError> {
-        use busbar_plugin_abi::plane::tag as plane;
-        use busbar_plugin_abi::records::{tag as g, Records, Reply, Writer as _};
+        use busbar_plugin_sdk::plane::tag as plane;
+        use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer as _};
         let mut recs = Reply::new();
         recs.put_text(g::H_METHOD, "POST").unwrap();
         recs.put_text(plane::PUSH_URL, "https://hook.example/cb")
@@ -846,7 +846,7 @@ impl Calls for SettingPush {
         });
         sink(PlaneOut::Trust {
             check: 8,
-            op: busbar_plugin_abi::plane::TRUST_SERVES,
+            op: busbar_plugin_sdk::plane::TRUST_SERVES,
             party: "agent",
             item: None,
         });
@@ -863,7 +863,7 @@ impl Calls for SettingPush {
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         self.pieces.lock().unwrap().push((flags, bytes.to_vec()));
-        if flags & busbar_plugin_abi::plane::P_TRUST != 0 {
+        if flags & busbar_plugin_sdk::plane::P_TRUST != 0 {
             play(&[It::Respond(200), It::End], sink);
         }
         Ok(())
@@ -945,7 +945,7 @@ impl IntentHost for TargetHost {
     }
     fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
     fn trust_serves(&self, _: &str, _: Option<(&str, Option<[u8; 32]>)>) -> u32 {
-        busbar_plugin_abi::plane::DISTRUST_NONE
+        busbar_plugin_sdk::plane::DISTRUST_NONE
     }
     fn push_target<'a>(
         &'a self,
@@ -1021,7 +1021,7 @@ async fn serve_setting_push(
 /// written. Before, the screen refused the request (`HookPrerequisite`, 502), the a2a push deadlock of loop 40752.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_refused_at_its_admission_leaves_no_push_target() {
-    use busbar_plugin_abi::plane::{P_PUSH, P_TRUST};
+    use busbar_plugin_sdk::plane::{P_PUSH, P_TRUST};
     // The money refuses.
     let order = Order::default();
     let paid = request(&order);
@@ -1965,7 +1965,7 @@ async fn an_answer_first_walk_on_a_hooked_route_is_refused_before_any_hook_or_mo
     ));
     let accepting = Plane {
         request: vec![
-            It::Rendezvous(busbar_plugin_abi::plane::RV_ACCEPT),
+            It::Rendezvous(busbar_plugin_sdk::plane::RV_ACCEPT),
             It::Want(W_MEMBER, "m"),
         ],
         media: true,

@@ -125,7 +125,7 @@ fn plane_declares(classes: &[&str]) -> std::sync::Arc<[busbar_ports::plane::Usag
         .iter()
         .map(|class| busbar_ports::plane::UsageClass {
             class: (*class).into(),
-            unit: busbar_plugin_abi::plane::UNIT_COUNT,
+            unit: busbar_plugin_sdk::plane::UNIT_COUNT,
             expected_units: None,
         })
         .collect()
@@ -263,12 +263,12 @@ fn declared() -> DeclaredClasses {
     DeclaredClasses::new(vec![
         DeclaredClass {
             class: TOKENS,
-            unit: busbar_plugin_abi::plane::UNIT_COUNT,
+            unit: busbar_plugin_sdk::plane::UNIT_COUNT,
             expected_units: f64::NAN,
         },
         DeclaredClass {
             class: REQUEST,
-            unit: busbar_plugin_abi::plane::UNIT_COUNT,
+            unit: busbar_plugin_sdk::plane::UNIT_COUNT,
             expected_units: 1.0,
         },
     ])
@@ -314,7 +314,7 @@ fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
 /// a budget of that class by its name (`units::total_of`), exactly as a counted class's does.
 #[test]
 fn every_declared_unit_has_its_estimate_read_the_same_way() {
-    use busbar_plugin_abi::plane::{UNIT_BYTES, UNIT_CHARACTERS, UNIT_COUNT, UNIT_MILLISECONDS};
+    use busbar_plugin_sdk::plane::{UNIT_BYTES, UNIT_CHARACTERS, UNIT_COUNT, UNIT_MILLISECONDS};
     let declared = |class: &str, unit: u32, expected_units: Option<f64>| UsageClass {
         class: class.into(),
         unit,

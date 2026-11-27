@@ -14,8 +14,8 @@
 //! one with the 0x0 placeholder fingerprint, fails the build. An empty pin file is no released line yet
 //! (designer 2B-console 22:03 P1): it builds, and an rc or final build of it is refused below.
 
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{contract_of, Contract, Line, Version, CORE_CONTRACT};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{contract_of, Contract, Line, Version, CORE_CONTRACT};
 
 /// `pins/<word>.pin`, compiled in.
 macro_rules! pin {

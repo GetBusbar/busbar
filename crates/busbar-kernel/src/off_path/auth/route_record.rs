@@ -151,7 +151,7 @@ impl RouteRecord {
 #[cfg(busbar_unit_tests = "b")]
 mod of_route_tests {
     use super::{wire, Who};
-    use busbar_plugin_abi::plane::{
+    use busbar_plugin_sdk::plane::{
         CALLER_ANYONE, CALLER_HOLDER, CALLER_PUBLIC, CALLER_SIGNED, ROUTE_ADMIN, ROUTE_UPGRADE,
     };
     use busbar_ports::plane::route_who;

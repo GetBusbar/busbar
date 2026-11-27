@@ -6,8 +6,8 @@
 
 use std::path::PathBuf;
 
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{Build, Contract, Disagree, Line, Version};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{Build, Contract, Disagree, Line, Version};
 
 use super::{core, kind, speaks_a_released_line};
 use crate::agree::{agree, Claim, Claims};
@@ -568,7 +568,7 @@ fn script_tree(tag: &str, wire: &str) -> PathBuf {
         std::thread::current().id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    for sub in ["scripts/release", "ci", "crates/busbar-plugin-abi/src"] {
+    for sub in ["scripts/release", "ci", "crates/busbar-plugin-sdk/src"] {
         std::fs::create_dir_all(dir.join(sub)).expect("a scratch directory");
     }
     std::fs::write(
@@ -594,7 +594,7 @@ fn script_tree(tag: &str, wire: &str) -> PathBuf {
         frozen.push_str(&format!("{frozen_word} 2 {wire}\n"));
     }
     std::fs::write(
-        dir.join("crates/busbar-plugin-abi/src/versions.rs"),
+        dir.join("crates/busbar-plugin-sdk/src/versions.rs"),
         versions,
     )
     .expect("the versions.rs copy");

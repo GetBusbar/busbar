@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use busbar_plugin_abi::records::tag;
+use busbar_plugin_sdk::records::tag;
 
 use super::{Described, Images};
 

@@ -727,7 +727,7 @@ fn native_image() -> Vec<u8> {
 fn restamped(image: &[u8], version: &str) -> Vec<u8> {
     const VERSION_AT: usize = 152;
     const VERSION_LEN: usize = 32;
-    let magic = busbar_plugin_abi::stamp::STAMP_MAGIC;
+    let magic = busbar_plugin_sdk::stamp::STAMP_MAGIC;
     let at = image
         .windows(magic.len())
         .position(|window| window == magic)

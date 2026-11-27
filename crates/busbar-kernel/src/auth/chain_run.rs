@@ -12,10 +12,10 @@ use crate::issued::IssuedCredentials;
 use crate::plane_grants::{KeyRefresh, ReplayGuard};
 use busbar_contract::crypto::Sha256;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::BAD_CREDENTIAL;
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::types::Pair;
-use busbar_plugin_abi::types::{Bytes, Str};
+use busbar_plugin_sdk::auth::BAD_CREDENTIAL;
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::types::Pair;
+use busbar_plugin_sdk::types::{Bytes, Str};
 use busbar_ports::auth::{AuthIn, AuthPort, Identity, Verify, VerifyAnswer};
 use busbar_ports::{CallCx, PortError};
 
@@ -387,10 +387,10 @@ async fn finish(
     if let Some((key, ttl_s)) = id.replay() {
         match services.replay.claim(instance.caller, key, ttl_s).await {
             Ok(true) => {}
-            Ok(false) => return Ok(rejected(busbar_plugin_abi::fail::refused::R_REPLAYED)),
+            Ok(false) => return Ok(rejected(busbar_plugin_sdk::fail::refused::R_REPLAYED)),
             Err(_) => {
                 return Err(PortError::Failed {
-                    code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+                    code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
                     text: "replay guard unavailable".into(),
                     retry_after_s: None,
                     backend_status: None,

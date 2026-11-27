@@ -34,8 +34,8 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED;
+use busbar_plugin_sdk::plane::{
     DISTRUST_CHANGED, DISTRUST_NOT_APPROVED, DISTRUST_QUARANTINED, DISTRUST_UNKNOWN,
     DISTRUST_UNKNOWN_ITEM, DISTRUST_UNSIGHTED, TGT_SIGHT,
 };

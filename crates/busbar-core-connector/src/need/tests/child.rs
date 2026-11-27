@@ -16,9 +16,9 @@ use busbar_kernel::host_services::{
     InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone, NestReply,
     NestRoute, ServingGeneration,
 };
-use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::NeedErr;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::NeedErr;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::child_answer;
 

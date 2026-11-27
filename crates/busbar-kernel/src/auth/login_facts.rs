@@ -6,7 +6,7 @@
 //! status and the delay; the plugin states facts only.
 
 use busbar_contract::auth::{LoginKind, LoginOutcome};
-use busbar_plugin_abi::auth::{
+use busbar_plugin_sdk::auth::{
     FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, LOGIN_BEGIN, LOGIN_COMPLETE, LOGIN_CREDENTIAL,
     SECURITY_CHECK,
 };

@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::records::{tag, Full, RecErr, Records, Writer};
-use busbar_plugin_abi::secret;
+use busbar_plugin_sdk::records::{tag, Full, RecErr, Records, Writer};
+use busbar_plugin_sdk::secret;
 
 use crate::secret::SugarDecl;
 
@@ -109,8 +109,8 @@ fn word_ok(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::records::{tag as generic, Reply};
-    use busbar_plugin_abi::secret::{tag, SUGAR_ALIAS, SUGAR_ROLE_FILL, SUGAR_ROLE_PATH};
+    use busbar_plugin_sdk::records::{tag as generic, Reply};
+    use busbar_plugin_sdk::secret::{tag, SUGAR_ALIAS, SUGAR_ROLE_FILL, SUGAR_ROLE_PATH};
 
     /// A D_SUGAR record as `abi::secret::sugar` writes it: SugarRec, then the texts as TEXT records.
     fn item(role: u32, flags: u32, texts: &[&str]) -> Reply {

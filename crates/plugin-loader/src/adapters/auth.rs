@@ -11,18 +11,18 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::{self as abi, tag as t, AuthReq};
-use busbar_plugin_abi::fail::{fact, failed, refused, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::host_side::driver::{Driver, Instance};
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::{sync_out, BufQueues, HostOut};
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::auth::{self as abi, tag as t, AuthReq};
+use busbar_plugin_sdk::fail::{fact, failed, refused, CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::driver::{Driver, Instance};
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::{sync_out, BufQueues, HostOut};
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
 #[cfg(test)]
-use busbar_plugin_abi::records::Reply;
-use busbar_plugin_abi::records::{tag, FactRec, Full, RecErr, Records, Writer};
-use busbar_plugin_abi::types::{Bytes, Slice, Status, Str};
+use busbar_plugin_sdk::records::Reply;
+use busbar_plugin_sdk::records::{tag, FactRec, Full, RecErr, Records, Writer};
+use busbar_plugin_sdk::types::{Bytes, Slice, Status, Str};
 
 use crate::call::kinds::auth::Proxy;
 use crate::call::Mono;
@@ -554,7 +554,7 @@ pub fn decode_responder(describe: Records<'_>) -> Result<Option<u32>, RecErr> {
         match rec.tag {
             t::D_CARRIER => reads_credentials = true,
             t::D_RESPONDER => {
-                let mask = rec.pod::<busbar_plugin_abi::records::MaskRec>()?.mask;
+                let mask = rec.pod::<busbar_plugin_sdk::records::MaskRec>()?.mask;
                 let methods = u32::try_from(mask).map_err(|_| RecErr::Size)?;
                 if stated.is_some()
                     || methods == 0
@@ -589,7 +589,7 @@ pub fn header_carriers(carriers: &[busbar_ports::auth::DeclaredCarrier]) -> Box<
     names.into()
 }
 
-/// The most D_CARRIER items one image states (busbar-plugin-abi auth `D_CARRIER`: at most 16).
+/// The most D_CARRIER items one image states (busbar-plugin-sdk auth `D_CARRIER`: at most 16).
 const MAX_CARRIERS: usize = 16;
 
 /// D_CARRIER* (1.6 growth, E01): CarrierRec { place CF_HEADER | CF_QUERY | CF_COOKIE, flags CF_PROOF? } + nested
@@ -684,7 +684,7 @@ pub fn decode_body_max(describe: Records<'_>, facts: u64) -> Result<Option<u64>,
         if rec.tag != t::D_BODY_MAX {
             continue;
         }
-        let bound: busbar_plugin_abi::records::U64Rec = rec.pod()?;
+        let bound: busbar_plugin_sdk::records::U64Rec = rec.pod()?;
         if stated.is_some() || facts & abi::FB_NEEDS_BODY == 0 {
             return Err(RecErr::Size);
         }
@@ -920,7 +920,7 @@ mod tests {
         assert!(chain_req(4096, &Nothing).expect("empty").bytes().is_empty());
     }
 
-    fn auth_in<'a>(headers: &'a [busbar_plugin_abi::types::Pair<'a>]) -> AuthIn<'a> {
+    fn auth_in<'a>(headers: &'a [busbar_plugin_sdk::types::Pair<'a>]) -> AuthIn<'a> {
         AuthIn {
             method: "POST",
             path: "/v1/x",
@@ -980,7 +980,7 @@ mod tests {
     }
 
     fn body_max_rec(w: &mut Reply, value: u64) {
-        w.put_pod(t::D_BODY_MAX, &busbar_plugin_abi::records::U64Rec { value })
+        w.put_pod(t::D_BODY_MAX, &busbar_plugin_sdk::records::U64Rec { value })
             .unwrap();
     }
 
@@ -1278,7 +1278,7 @@ mod tests {
     #[test]
     fn a_responder_states_one_method_mask_and_reads_no_credential() {
         use busbar_contract::route::{METHOD_ANY, METHOD_OPTIONS};
-        use busbar_plugin_abi::records::MaskRec;
+        use busbar_plugin_sdk::records::MaskRec;
         let mask = |w: &mut Reply, mask: u64| w.put_pod(t::D_RESPONDER, &MaskRec { mask }).unwrap();
         assert_eq!(decode_responder(recs(&Reply::new())).unwrap(), None);
         let mut w = Reply::new();

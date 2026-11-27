@@ -4269,7 +4269,7 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
 async fn a_plane_stated_truncation_is_counted_once_per_unit_in_the_1_5_5_family() {
     use crate::plane_driver::port_money::PortMoney;
     use crate::plane_driver::usage::{Ending, SessionUsage};
-    use busbar_plugin_abi::plane::{UR_TRUNCATED, UR_UNREADABLE};
+    use busbar_plugin_sdk::plane::{UR_TRUNCATED, UR_UNREADABLE};
     const TRUNCATED: &str = "busbar_billing_truncated_total{}";
     for (case, reason, absent, expect) in [
         ("truncated", UR_TRUNCATED, false, 1),

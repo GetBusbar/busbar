@@ -11,7 +11,7 @@
 // `root::cli` (what `busbar --help` renders) for the CLI surface this binary exposes.
 //
 // See `register_protocols`/`register_root`/`register_diagnostics` below for the composition root's
-// one write into each axis. Every plugin is a MIN-3 image (`busbar-plugin-abi`): the linked images
+// one write into each axis. Every plugin is a MIN-3 image (`busbar-plugin-sdk`): the linked images
 // are admitted through the loader's one checked path and opened by the boot in `root::min3_boot`.
 
 #![forbid(unsafe_code)]
@@ -1814,7 +1814,7 @@ async fn run(
             };
             let native_alpn = supplier
                 .port
-                .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
+                .alpn(busbar_plugin_sdk::transport::ROLE_SERVER)
                 .to_vec();
             let native = Arc::new(
                 root::listener_native::NativeListener::new(
