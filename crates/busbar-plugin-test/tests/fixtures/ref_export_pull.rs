@@ -75,6 +75,7 @@ impl Open for RefPull {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::export::DescribeExt as _;
         d.methods(M_RENDER)
             .schema(SETTINGS_SCHEMA)
             .one_instance(

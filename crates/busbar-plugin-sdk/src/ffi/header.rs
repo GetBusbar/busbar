@@ -27,6 +27,9 @@ pub(crate) type Entries = (
     Option<CancelFn>,
     Option<CloseFn>,
 );
+/// The two lifecycle entries of the generic part (rc.2 HANDSHAKE), in header order: health, drain.
+#[cfg(feature = "host")]
+pub type Lifecycle = (Option<Entry>, Option<Entry>);
 
 mechanism! {
 /// The stamp's bytes (IF §7.4: 272 bytes, align 8); busbar-plugin-sdk's `Stamp` is the typed view.
@@ -51,6 +54,12 @@ pub struct Plugin {
     cancel: Option<CancelFn>,
     close: Option<CloseFn>,
     former_names: Str<'static>,
+    /// The generic lifecycle (rc.2 HANDSHAKE): the instance's health. `inst` = the instance, the call empty;
+    /// the answer is exactly one HEALTH record. Sync, no Need, no I/O.
+    health: Option<Entry>,
+    /// The generic lifecycle: stop starting new work of the instance's own. `inst` = the instance, head =
+    /// DrainHead (deadline_ms: u64); the answer is OK with no records. Idempotent; `close` follows.
+    drain: Option<Entry>,
 }
 
 pub const OPEN_DRY_RUN: u32 = 1;
@@ -86,6 +95,10 @@ pub const PLUGIN_CANCEL_AT: usize = core::mem::offset_of!(Plugin, cancel);
 pub const PLUGIN_CLOSE_AT: usize = core::mem::offset_of!(Plugin, close);
 /// Byte offset of `Plugin::former_names`.
 pub const PLUGIN_FORMER_NAMES_AT: usize = core::mem::offset_of!(Plugin, former_names);
+/// Byte offset of `Plugin::health` (rc.2 HANDSHAKE, appended after `former_names`).
+pub const PLUGIN_HEALTH_AT: usize = core::mem::offset_of!(Plugin, health);
+/// Byte offset of `Plugin::drain`.
+pub const PLUGIN_DRAIN_AT: usize = core::mem::offset_of!(Plugin, drain);
 
 // `Plugin` is `Sync` structurally: its two raw pointers are `Shared`, pointing at immutable statics of the
 // image (`STAMP`, the kind table) that live as long as the image, which is never unloaded once admitted
@@ -147,6 +160,8 @@ pub const fn plugin<M: Image, K: Kind, const N: usize>(
     let describe: Entry = shim::describe::<M>;
     let open: Entry = shim::open::<M>;
     let resume: Entry = shim::resume::<M>;
+    let health: Entry = shim::health::<M>();
+    let drain: Entry = shim::drain::<M>();
     LinkedPlugin(Plugin {
         size: size_of::<Plugin>() as u32,
         entries: N as u32,
@@ -158,6 +173,8 @@ pub const fn plugin<M: Image, K: Kind, const N: usize>(
         cancel: Some(shim::cancel::<M>),
         close: Some(shim::close::<M>),
         former_names,
+        health: Some(health),
+        drain: Some(drain),
     })
 }
 
@@ -172,6 +189,8 @@ impl Plugin {
             ("resume", self.resume.is_none()),
             ("cancel", self.cancel.is_none()),
             ("close", self.close.is_none()),
+            ("health", self.health.is_none()),
+            ("drain", self.drain.is_none()),
         ]
         .into_iter()
         .find_map(|(name, null)| null.then_some(name))
@@ -201,6 +220,10 @@ impl Plugin {
             self.cancel,
             self.close,
         )
+    }
+    #[cfg(feature = "host")]
+    pub fn lifecycle(&self) -> Lifecycle {
+        (self.health, self.drain)
     }
     #[cfg(feature = "host")]
     pub fn former_names_raw(&self) -> Str<'static> {

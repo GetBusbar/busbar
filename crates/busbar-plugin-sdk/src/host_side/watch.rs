@@ -20,6 +20,9 @@ pub const ENTRY_OPEN: u8 = 57;
 pub const ENTRY_RESUME: u8 = 58;
 pub const ENTRY_CANCEL: u8 = 59;
 pub const ENTRY_CLOSE: u8 = 60; /* round 31: 61 (ENTRY_MIGRATE) retired */
+/// rc.2 HANDSHAKE: the generic lifecycle entries (header `health` and `drain`), the same for every kind.
+pub const ENTRY_HEALTH: u8 = 62;
+pub const ENTRY_DRAIN: u8 = 63;
 
 /// One `AtomicU64` per registered thread, Relaxed stores, no clock read (I5):
 /// bits 0..=23 slot, bits 24..=31 entry index, bits 32..=63 the word's entry sequence (never 0 while busy).

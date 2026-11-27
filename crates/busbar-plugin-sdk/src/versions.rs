@@ -199,6 +199,7 @@ pub const COMMON: &[u16] = &[
     crate::records::tag::REC_DEL,
     crate::records::tag::ENDPOINT,
     crate::records::tag::BOOT_LINE,
+    crate::records::tag::HEALTH,
 ];
 
 /// The ADDED items one admitted image may receive (row 24 C), assembled once at load from its kind's

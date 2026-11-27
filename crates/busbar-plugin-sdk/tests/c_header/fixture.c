@@ -168,9 +168,26 @@ static bb_status close_(const void *inst) {
     return BB_OK;
 }
 
+/* rc.2 HANDSHAKE, the generic lifecycle: health answers one HEALTH (OK, no reason); drain answers OK. */
+static bb_status health_(const void *inst, const bb_host *h, const bb_call *call, bb_raw_out *out) {
+    (void)call;
+    if (!inst) return BB_FAULT;
+    bb_health_rec rec = {BB_HEALTH_OK, 0};
+    if (!bb_put(h, out, BB_TAG_HEALTH, &rec, sizeof rec))
+        return bb_fail(h, out, BB_FAILED, BB_F_INTERNAL, "health does not fit");
+    return BB_OK;
+}
+static bb_status drain_(const void *inst, const bb_host *h, const bb_call *call, bb_raw_out *out) {
+    (void)h;
+    (void)out;
+    if (!inst || call->head.len < sizeof(bb_drain_head)) return BB_FAULT;
+    return BB_OK;
+}
+
 static const bb_entry TABLE[BB_SECRET_ENTRIES] = {resolve};
 static const bb_plugin PLUGIN = {
     sizeof(bb_plugin), BB_SECRET_ENTRIES, &STAMP, TABLE, describe, open_, resume, cancel, close_, {(const uint8_t *)"secret-c", 8},
+    health_, drain_,
 };
 const bb_plugin *busbar_plugin(void);
 const bb_plugin *busbar_plugin(void) { return &PLUGIN; }

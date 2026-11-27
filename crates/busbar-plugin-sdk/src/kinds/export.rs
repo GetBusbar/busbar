@@ -264,6 +264,34 @@ crate::kind! {
         async fn confirm(&self, h: &'static Host, delivery: u64) -> Result<Reply, Fail> { let _ = (h, delivery); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// rc.2 HANDSHAKE ("a plugin is generic + kind"): the export kind's own describe items, written through
+            /// the generic `Describe` (which holds no kind item). An export plugin writes
+            /// `use busbar_plugin_sdk::export::DescribeExt as _;` and calls them on its `Describe` as before.
+            pub trait DescribeExt {
+                /// Round 7: a config position that holds a file-sink destination (D_DEST_PATH; `""` = the whole
+                /// bag). Core binds it to `{"$dest": n}` (§12.7); embed `DEST_SCHEMA` there in D_SCHEMA.
+                fn dest_path(&mut self, pointer: &'static str) -> &mut Self;
+                /// 1.6 growth: the config position where core writes the pull scopes its metric producers declare
+                /// (D_SCOPES_PATH, `[{"scope": n, "path": "/.."}]`); state no D_SCOPE with it. D_SCHEMA states
+                /// `{"type": "array", "items": {"type": "object"}}` there.
+                fn scopes_path(&mut self, pointer: &'static str) -> &mut Self;
+                /// This image runs as one instance (D_ONE_INSTANCE). `words` is the reason core gives the operator
+                /// who configures a second one.
+                fn one_instance(&mut self, words: &'static str) -> &mut Self;
+            }
+
+            impl DescribeExt for crate::plugin::Describe<'_> {
+                fn dest_path(&mut self, pointer: &'static str) -> &mut Self {
+                    self.item_text(tag::D_DEST_PATH, pointer)
+                }
+                fn scopes_path(&mut self, pointer: &'static str) -> &mut Self {
+                    self.item_text(tag::D_SCOPES_PATH, pointer)
+                }
+                fn one_instance(&mut self, words: &'static str) -> &mut Self {
+                    self.item_text(tag::D_ONE_INSTANCE, words)
+                }
+            }
+
             /// The host side of the export kind: a typed face over busbar-ffi's `Instance` (IF §10.4).
             /// `live` points into the plugin image and is valid because `inst` holds the image (I13).
             #[cfg(feature = "host")]
