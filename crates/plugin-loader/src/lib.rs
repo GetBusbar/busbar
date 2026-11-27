@@ -44,7 +44,7 @@ pub mod fetch;
         clippy::allow_attributes_without_reason
     )
 )]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod ffi_thread;
 // busbar:request-path
 #[cfg_attr(
