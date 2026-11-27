@@ -5,6 +5,9 @@
 
 use serde::Deserialize as _;
 
+/// The CORE_CFG sections a plugin's `open` may hand back (IF §8.8): the sdk's own numbers (one alphabet).
+pub use busbar_plugin_sdk::records::core_cfg;
+
 /// THE ONE LIST of words core owns inside every plane's root block (ARCH-PLAN D1): the two tables of
 /// `docs/configuration.md` ("Reserved at the top of every plane section", "Reserved settings Busbar
 /// owns") in their order. Every other key of the block is the plane's, handed to it unchanged and in

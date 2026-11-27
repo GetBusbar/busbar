@@ -4,7 +4,7 @@
 //! Validation against one frozen plane declaration. No routing, mutable accounting or settlement.
 
 use super::fallback_wire::words::{tag as retired, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES};
-use super::fallback_wire::{self as wire, MAX_CLASSES};
+use super::fallback_wire::{self as wire, MAX_USAGE_CLASSES};
 pub use super::fallback_wire::{
     AttemptEnd, AttemptUsage, Completeness, Estimate, EstimateValue, PreparedEstimates,
     SelectedResource, UsageSource,
@@ -81,13 +81,13 @@ impl<'a> Declaration<'a> {
         let usage = facts & FB_ATTEMPT_USAGE != 0;
         check(usage != attempt_classes.is_empty())?;
         if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0 {
-            check(classes.len() <= MAX_CLASSES)?;
+            check(classes.len() <= MAX_USAGE_CLASSES)?;
             for (index, class) in classes.iter().enumerate() {
                 wire::class_text(class.class.as_bytes())?;
                 check(!classes[..index].iter().any(|old| old.class == class.class))?;
             }
         }
-        check(attempt_classes.len() <= MAX_CLASSES)?;
+        check(attempt_classes.len() <= MAX_USAGE_CLASSES)?;
         for (index, class) in attempt_classes.iter().enumerate() {
             wire::class_text(class.as_bytes())?;
             check(

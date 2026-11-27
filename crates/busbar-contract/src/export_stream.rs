@@ -37,26 +37,26 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ExportStream {
     /// Aggregate counters/gauges/histograms; no individual attribution. Lowest sensitivity.
-    Metrics = 0,
+    Metrics = busbar_plugin_sdk::export::STREAM_METRICS as u8,
     /// The per-request operational record.
-    Logs = 1,
+    Logs = busbar_plugin_sdk::export::STREAM_LOGS as u8,
     /// The per-request span tree.
-    Traces = 2,
+    Traces = busbar_plugin_sdk::export::STREAM_TRACES as u8,
     /// Per-request spend, with the unit's sealed usage classes (`usage`).
-    Costs = 3,
+    Costs = busbar_plugin_sdk::export::STREAM_COSTS as u8,
     /// Per-request ROUTING PROVENANCE — candidates, exclusions and their reasons, the selection,
     /// failovers, hook verdicts. The stream that answers "why did this go THERE".
-    Rulings = 4,
+    Rulings = busbar_plugin_sdk::export::STREAM_ROUTING as u8,
     /// Engine lifecycle, hash-chained: admin mutations, config applies, plugin loads AND refusals,
     /// boot, shutdown. The only non-aggregate stream that is not per-request.
-    Events = 5,
+    Events = busbar_plugin_sdk::export::STREAM_EVENTS as u8,
     /// Per-request WHO — the pseudonymization switch: a sink without it gets the same records with
     /// nobody's name attached.
-    Identity = 6,
+    Identity = busbar_plugin_sdk::export::STREAM_IDENTITY as u8,
     /// Request and response content as chunked lines, one stream (IF r33 section 49). Highest
     /// sensitivity. Ids 7 and 8 are retired (F10), never reused.
     /// No producer exists in 1.6.0, so a `content` subscription is refused at config load.
-    Content = 9,
+    Content = busbar_plugin_sdk::export::STREAM_CONTENT as u8,
 }
 
 impl ExportStream {

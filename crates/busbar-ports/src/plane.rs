@@ -18,18 +18,18 @@ pub type PlaneSession = crate::KindSession<busbar_plugin_sdk::host_side::boundar
 /// held a mask keeps its meaning.
 pub mod route_who {
     /// A verified principal (an auth instance of the route's chain verified the credential).
-    pub const PRINCIPAL: u32 = 1;
+    pub const PRINCIPAL: u32 = busbar_plugin_sdk::vocab::route1::WHO_PRINCIPAL;
     /// Verified when a credential is presented (a failing one is refused), else the anonymous principal.
-    pub const OPTIONAL: u32 = 2;
+    pub const OPTIONAL: u32 = busbar_plugin_sdk::vocab::route1::WHO_OPTIONAL;
     /// No credential is read; a presented one is ignored.
-    pub const PUBLIC: u32 = 4;
+    pub const PUBLIC: u32 = busbar_plugin_sdk::vocab::route1::WHO_PUBLIC;
     /// A credential core issued for the route's resource.
-    pub const TICKET: u32 = 8;
+    pub const TICKET: u32 = busbar_plugin_sdk::vocab::route1::WHO_TICKET;
     /// A signed sender, verified by the route's bound auth instances (`<term>.routes.<id>.auth_instances`)
     /// over the bounded body, unbilled.
-    pub const SIGNED_INGRESS: u32 = 16;
+    pub const SIGNED_INGRESS: u32 = busbar_plugin_sdk::vocab::route1::WHO_SIGNED_INGRESS;
     /// An operator principal (admin routes).
-    pub const OPERATOR: u32 = 32;
+    pub const OPERATOR: u32 = busbar_plugin_sdk::vocab::route1::WHO_OPERATOR;
 }
 
 /// Core's own carrier numbers (1.6.0) where core names a far-end transport itself (far-end selection,

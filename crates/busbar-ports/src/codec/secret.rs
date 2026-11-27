@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use busbar_plugin_sdk::records::{tag, Full, RecErr, Records, Writer};
 use busbar_plugin_sdk::secret;
+use zerocopy::FromBytes as _;
 
 use crate::secret::SugarDecl;
 
@@ -14,8 +15,6 @@ use crate::secret::SugarDecl;
 const SUGARS_MAX: usize = 4;
 /// A shorthand word is `[a-z][a-z0-9_-]{0,31}` (IF §8.2).
 const WORD_MAX: usize = 32;
-/// The SugarRec ahead of a D_SUGAR item's four TEXT records: `role: u32, flags: u32`.
-const SUGAR_REC: usize = 8;
 
 /// The `resolve` request: the reference's `settings` object, verbatim, as the one CONFIG record (IF §8.2).
 pub fn encode_reference(w: &mut impl Writer, settings_json: &[u8]) -> Result<(), Full> {
@@ -44,9 +43,9 @@ pub fn decode_sugars(describe: Records<'_>) -> Result<Vec<SugarDecl>, RecErr> {
 }
 
 fn decode_one(body: &[u8]) -> Result<SugarDecl, RecErr> {
-    let (head, tail) = body.split_at_checked(SUGAR_REC).ok_or(RecErr::Size)?;
-    let role = u32::from_ne_bytes([head[0], head[1], head[2], head[3]]);
-    let flags = u32::from_ne_bytes([head[4], head[5], head[6], head[7]]);
+    // The sdk's SugarRec ahead of the item's four TEXT records.
+    let (secret::SugarRec { role, flags }, tail) =
+        secret::SugarRec::read_from_prefix(body).map_err(|_| RecErr::Size)?;
     if role > secret::SUGAR_ROLE_PATH {
         return Err(RecErr::Size);
     }

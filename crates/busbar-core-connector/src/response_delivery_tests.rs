@@ -8,8 +8,8 @@
 use super::*;
 use crate::outbound::delivery::Breach;
 use crate::outbound::records::{
-    Session, WireEnd, WirePart, END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, WIRE_CONTROL,
-    WIRE_PAYLOAD,
+    Session, SessionStated as _, WireEnd, WirePart, END_FAILED, END_FLUSH, END_NO_BODY,
+    END_SHUTDOWN, WIRE_CONTROL, WIRE_PAYLOAD,
 };
 use busbar_contract::response_delivery::CarrierFault;
 use busbar_contract::storage::StorageSource;
