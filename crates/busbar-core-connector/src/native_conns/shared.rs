@@ -97,6 +97,13 @@ impl Shared {
 
     /// Wake the readers of the lanes that now have a piece waiting (or everyone, when the
     /// connection failed or ended), other than `driver`. Called with no lock held by the caller.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one shared connection's own reader map (one entry per stream it carries), swept once per wake: the woken readers leave the map with their wakers moved, not a table-wide scan"
+        )
+    )]
     fn wake_others(&self, driver: u64) {
         let mut woken = std::mem::take(
             &mut *self
