@@ -504,9 +504,8 @@ impl NativeHeld {
         };
         if let Some(exchange) = exchange {
             // The entry is gone. Release its lane, and close any connection it owns alone.
-            match exchange.release() {
-                Ok((_, conn)) | Err(Some(conn)) => conn.close(),
-                Err(None) => {}
+            if let Ok((_, conn)) | Err(Some(conn)) = exchange.release() {
+                conn.close();
             }
         }
         for w in missed.into_values() {

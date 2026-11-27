@@ -90,10 +90,10 @@ impl Judge {
     pub(crate) fn render(&self, host: &str) -> (Vec<String>, Vec<String>) {
         let of = |s: &TrustStore| (s.matched(host), s.fingerprints_for(host));
         match self {
-            Self::Process => store().load_full().map(|s| of(&*s)).unwrap_or_default(),
+            Self::Process => store().load_full().map(|s| of(&s)).unwrap_or_default(),
             Self::Own(own) => own.as_deref().map(of).unwrap_or_default(),
             Self::Instance => (Vec::new(), vec!["instance".to_owned()]),
-            Self::Need(s, None) => of(&**s),
+            Self::Need(s, None) => of(s),
             Self::Need(s, Some(anchor)) => {
                 let mut fingerprint = String::with_capacity(7 + 64);
                 fingerprint.push_str("sha256:");
