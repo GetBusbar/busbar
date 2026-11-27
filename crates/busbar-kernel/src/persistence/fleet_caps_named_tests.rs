@@ -575,3 +575,34 @@ async fn a_renewal_conflict_rereads_and_retries_without_touching_the_line_batch(
     assert!(matches!(answers[0], Err(Error::PreRelease)));
     assert!(matches!(answers[1], Ok((Claimed::Granted(_), _))));
 }
+
+// F1/F3 (2B-UNITS U2 end state): fleet caps are expressed in money and plane-declared units only.
+// The ledger and the governance that leases from it keep no figure, field or slot of a unit core
+// would know by name: every count is one of the bucket's named units, the first included.
+
+/// The non-test source of the fleet cap ledger and of its governance, as compiled.
+const FLEET_CAP_SOURCES: [(&str, &str); 3] = [
+    ("persistence/fleet_caps.rs", include_str!("fleet_caps.rs")),
+    (
+        "governance/fleet_cap.rs",
+        include_str!("../governance/fleet_cap.rs"),
+    ),
+    (
+        "cold/governance/fleet_cap.rs",
+        include_str!("../cold/governance/fleet_cap.rs"),
+    ),
+];
+
+#[test]
+fn fleet_caps_count_no_unit_core_names() {
+    for (file, source) in FLEET_CAP_SOURCES {
+        for (line, text) in source.lines().enumerate() {
+            assert!(
+                !text.to_ascii_lowercase().contains("token"),
+                "{file}:{}: a fleet cap counts money and plane-declared units only, never a unit \
+                 core names: {text}",
+                line + 1
+            );
+        }
+    }
+}
