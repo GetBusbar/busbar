@@ -210,8 +210,6 @@ mod tests {
             [
                 ("ingress_protocol", "alpha-chat".to_owned()),
                 ("total_chars", "21".to_owned()),
-                ("message_count", "2".to_owned()),
-                ("system_chars", "4".to_owned()),
                 ("stream", "0".to_owned()),
                 ("model", "asked-model".to_owned()),
                 ("has_tools", "1".to_owned()),
@@ -231,7 +229,10 @@ mod tests {
         assert!(!shown
             .iter()
             .any(|(name, _)| *name == "model" || *name == "has_tools" || *name == "tool_count"));
-        assert_eq!(shown.len(), 5);
+        assert!(!shown
+            .iter()
+            .any(|(name, _)| *name == "message_count" || *name == "system_chars"));
+        assert_eq!(shown.len(), 3);
     }
 
     #[test]
@@ -242,7 +243,7 @@ mod tests {
         let shown = named(&fields(&lent, &[], true, true, "alpha-chat"));
         assert!(shown.contains(&("end_user", "end-user-9".to_owned())));
         assert!(shown.contains(&("request_text_complete", "1".to_owned())));
-        assert_eq!(shown.len(), 7);
+        assert_eq!(shown.len(), 5);
     }
 
     /// E01 phase 2 item 5 (ARCH-E13): the fields a plane states by its own names (PROJECT_FIELD)
