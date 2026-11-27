@@ -1084,7 +1084,6 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
 async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
-    use busbar_kernel_egress::ports::Breaker as _;
     let (catalog, fast, _) = catalog().await;
     let direct = catalog
         .plan
@@ -1178,7 +1177,6 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
 async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
-    use busbar_kernel_egress::ports::Breaker as _;
     let (catalog, _, _) = catalog().await;
     let direct = catalog
         .plan
@@ -2611,7 +2609,7 @@ mod breaker_across_applies {
     use super::*;
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
-    use busbar_kernel_egress::ports::{Breaker as _, DestinationId, Outcome};
+    use busbar_kernel_egress::ports::{DestinationId, Outcome};
 
     fn now() -> u64 {
         std::time::SystemTime::now()

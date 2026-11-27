@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) use crate::root::test_plugins::{core_over, started};
+#[path = "native_store_startup.rs"]
+mod native_fixture;
+pub(crate) use native_fixture::{core_over, started};
 
 #[path = "../../../../busbar-kernel/src/tests/memory_backend.rs"]
 mod memory_backend;
