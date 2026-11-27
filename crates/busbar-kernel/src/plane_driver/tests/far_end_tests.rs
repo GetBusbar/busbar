@@ -2141,6 +2141,38 @@ async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
     );
 }
 
+/// PT2b F5 (red before): the hooks are shown each member's capacities as the member states them,
+/// shared with the walk (no copy), and an empty set for a member that states none. Core shows no
+/// window or price of its own: a context window reaches a hook only as a capacity the plane named.
+#[tokio::test]
+async fn the_hooks_are_shown_each_members_capacities() {
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"a"])),
+            ("b.test", Script::Answer(200, None, vec![b"b"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let stated = Arc::new(std::collections::BTreeMap::from([
+        (Box::<str>::from("window"), 4000),
+        (Box::<str>::from("depth"), 1),
+    ]));
+    let held = Arc::clone(&stated);
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| members[1].capacity = held);
+    let t = token();
+    let far = r.egress.unit(route());
+    let candidates = shown(&far, &t).unwrap();
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates[0].capacity.is_empty());
+    assert_eq!(*candidates[1].capacity, *stated);
+    assert!(Arc::ptr_eq(&candidates[1].capacity, &stated));
+}
+
 #[tokio::test]
 async fn the_least_bad_terminals_answer_is_relayed_and_an_ordinary_attempts_is_not() {
     let r = rig(
