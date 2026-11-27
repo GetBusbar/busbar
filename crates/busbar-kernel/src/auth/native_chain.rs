@@ -646,7 +646,7 @@ impl NativeChain {
                 let headers = instance.opened.port.cred_headers();
                 headers
                     .iter()
-                    .map(|header| GateReader::Reads(&**header))
+                    .map(|header| GateReader::Reads(header))
                     .chain(headers.is_empty().then_some(GateReader::Undeclared))
             });
         positions

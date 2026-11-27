@@ -473,7 +473,7 @@ pub(crate) struct AdmittedRequest {
     handed: Arc<Head>,
     /// What the unit derived from `original`, carried from its auth calls (SP-A1 / SP-AU1).
     derived: Arc<Derived>,
-    pub(crate) strips: Arc<Vec<Strip>>,
+    pub(crate) strips: Arc<[Strip]>,
     replay: Option<Arc<ReplayAdmission>>,
     deadline: Option<std::time::Instant>,
     alive: Arc<std::sync::atomic::AtomicBool>,

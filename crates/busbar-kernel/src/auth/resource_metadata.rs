@@ -35,7 +35,6 @@ static WELL_KNOWN: OnceLock<Box<str>> = OnceLock::new();
     not(test),
     expect(
         clippy::disallowed_methods,
-        clippy::disallowed_macros,
         reason = "once, at the composition root (OnceLock), not per request: bounded by the declared well-known name"
     )
 )]
@@ -61,7 +60,7 @@ pub fn well_known() -> Option<&'static str> {
 #[cfg_attr(
     not(test),
     expect(
-        clippy::disallowed_macros,
+        clippy::disallowed_methods,
         reason = "at route bind (NativeDataRoute::bind, listener plan or reload) and the root metadata mount, not per request: bounded by the configured public URL and the seat's configured audience"
     )
 )]
@@ -111,7 +110,6 @@ fn quotable(text: &str) -> bool {
     not(test),
     expect(
         clippy::disallowed_methods,
-        clippy::disallowed_macros,
         reason = "at route bind (NativeDataRoute::bind, listener plan or reload), not per request: the challenge is built once per route, bounded by the configured public URL and audience"
     )
 )]

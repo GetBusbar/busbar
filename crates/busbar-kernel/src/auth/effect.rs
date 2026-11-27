@@ -84,6 +84,13 @@ impl Context {
         crate::off_path::auth::keys::effect::context(method, target, headers, admitted)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "x2 (2A A3): one copy of the admitted door's principal id per admitted admin verb (built once per admin effect, off_path/auth/keys.rs context); the id is the admitted subject (principal_of_identity: at most the held identity block, busbar-plugin-abi records.rs REPLY_CAP) or a configured key's name"
+        )
+    )]
     pub(crate) fn legacy(
         method: &str,
         target: &str,
@@ -194,6 +201,13 @@ impl Context {
     /// names none. Read off the request path, by a refusal that must say who tried (Designer 2A
     /// 15:08 binding 5).
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "x2 (2A A3): the owned answer, one copy of the admitted door's principal id, read only by a refusal that names who tried (cold); the id is the admitted subject (principal_of_identity: at most the held identity block, busbar-plugin-abi records.rs REPLY_CAP) or a configured key's name"
+        )
+    )]
     pub fn principal(&self) -> Option<String> {
         if let Some(execution) = &self.native {
             let door = execution.door_for(self.retained_generation()?)?;
@@ -299,7 +313,6 @@ impl Context {
     not(test),
     expect(
         clippy::disallowed_methods,
-        clippy::disallowed_macros,
         reason = "x2 (2A A5): one audit row per re-judge refusal (cold, at most once per admitted native admin effect); the resource is the received target without its query, capped before it ever reached core, so before this write: every head enters through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server), so a refused oversize target is never written; the principal is the admitted subject (2A A3: at most the held identity block, busbar-plugin-abi records.rs REPLY_CAP) or the door's configured actor; the message and data name a fixed reason word"
     )
 )]

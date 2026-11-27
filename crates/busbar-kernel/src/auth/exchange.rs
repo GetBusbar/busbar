@@ -387,7 +387,7 @@ fn audit_exchange_refusal(
 #[cfg_attr(
     not(test),
     expect(
-        clippy::disallowed_macros,
+        clippy::disallowed_methods,
         reason = "cold refusal audit, at most once per (module, principal, reason) per window: the row's resource is the configured module name and a static reason class, so its size is bounded by configuration, never by the request"
     )
 )]
@@ -441,7 +441,7 @@ fn audit_exchange_refusal_at(
 #[cfg_attr(
     not(test),
     expect(
-        clippy::disallowed_macros,
+        clippy::disallowed_methods,
         reason = "cold refusal audit row, written at most once per latch window: the resource is the configured module plus a static reason class and a u64 count, bounded by configuration"
     )
 )]
