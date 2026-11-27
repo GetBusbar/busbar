@@ -367,6 +367,9 @@ fn run_children(var: &str, values: &[String], budget: std::time::Duration) -> Ve
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", &name, "--nocapture"])
                 .env(var, value)
+                // These roots witness the unsupervised restart refusal, regardless of the runner.
+                .env_remove("INVOCATION_ID")
+                .env_remove("KUBERNETES_SERVICE_HOST")
                 .stdout(std::process::Stdio::piped())
                 .spawn()
                 .expect("start the child root"),
