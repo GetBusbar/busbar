@@ -138,7 +138,7 @@ async fn rig_with(budget_cents: Option<u64>, fee: i64, rule: FeeRefund) -> Rig {
     let unit = UnitMoney {
         key: key.clone(),
         cost: cost.clone(),
-        member_set: String::new(),
+        member_set: Default::default(),
         lane: "m".into(),
         classes: Arc::from(vec![
             "input".to_string(),
@@ -1426,7 +1426,7 @@ async fn an_every_route_that_reports_per_request_alone_keeps_3_and_is_refunded_4
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: pool.clone(),
+            member_set: pool.clone().into(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),
@@ -1490,7 +1490,7 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
             UnitMoney {
                 key: key(),
                 cost: cost.clone(),
-                member_set: pool.clone(),
+                member_set: pool.clone().into(),
                 lane: "m".into(),
                 classes: Arc::from(vec![
                     "input".to_string(),
@@ -1572,7 +1572,7 @@ async fn a_session_whose_fee_dries_its_budget(
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: pool.clone(),
+            member_set: pool.clone().into(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),
@@ -1686,7 +1686,7 @@ async fn a_cut_sessions_kept_per_session_fee_is_metered_on_its_planes_fee_lane()
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: pool.clone(),
+            member_set: pool.clone().into(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),
@@ -1777,7 +1777,7 @@ async fn an_owner_and_a_child_both_keeping_per_session_meter_it_once() {
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: pool.clone(),
+            member_set: pool.clone().into(),
             lane: "m".into(),
             classes: classes.clone(),
             arrived: NOW,
@@ -1905,7 +1905,7 @@ async fn a_kept_per_request_on_an_end_that_meters_no_request_is_priced_once_on_u
             UnitMoney {
                 key: key.clone(),
                 cost: cost.clone(),
-                member_set: pool.clone(),
+                member_set: pool.clone().into(),
                 lane: "sp\u{1f}m".into(),
                 classes: Arc::from(vec![
                     "input".to_string(),
@@ -2009,7 +2009,7 @@ async fn usage_prices_a_plane_admission_at_the_fee_units_it_kept_not_per_metered
             UnitMoney {
                 key: key.clone(),
                 cost: cost.clone(),
-                member_set: pool.clone(),
+                member_set: pool.clone().into(),
                 lane: "sp\u{1f}m".into(),
                 classes: classes.clone(),
                 arrived: NOW,
@@ -4122,7 +4122,7 @@ async fn fleet_session(
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: String::new(),
+            member_set: Default::default(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),

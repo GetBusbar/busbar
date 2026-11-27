@@ -1305,7 +1305,7 @@ async fn run(
     }
     use busbar_kernel::limits::process_admission::AdmissionClass;
 
-    root::registry::check_or_exit(LINKED.claims);
+    root::registry::check_or_exit(LINKED.claims, &effective_images.images);
 
     let export_config = cfg.export.clone();
 

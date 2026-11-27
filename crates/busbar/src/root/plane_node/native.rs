@@ -290,8 +290,8 @@ impl Node {
             native.post.minted_via(
                 key,
                 busbar_kernel_audit::MintedVia {
-                    issuer: issuer.to_owned(),
-                    client: client.to_owned(),
+                    issuer: busbar_contract::kept::Text::fixed(issuer),
+                    client: client.clone(),
                 },
             );
         }

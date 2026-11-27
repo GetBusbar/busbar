@@ -204,13 +204,6 @@ impl PlaneMoney {
         self.admit_existing_with(request, classes, fee, None)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per admitted unit, sized by the configured member-set name the unit's money owns"
-        )
-    )]
     fn admit_existing_with(
         &self,
         request: CommittingRequest,
@@ -231,10 +224,12 @@ impl PlaneMoney {
             .cost()
             .plan_chain(request.key())
             .ok_or(NativeAdmissionError::MissingChain)?;
+        // The money owner still allocates its member-set text once here. Shared storage
+        // replaces the former String so frozen audit inputs can retain it without a second copy.
         let money = UnitMoney {
             key: request.key().clone(),
             cost: request.cost().clone(),
-            member_set: request.member_set().to_owned(),
+            member_set: Arc::from(request.member_set()),
             lane: super::Lane::shared(request.context().instance_lane().clone()),
             classes,
             arrived: request.arrived(),

@@ -148,7 +148,7 @@ fn line(unit_key: u64, attempts: u32) -> AuditRecord {
             unit_key: UnitKey::new(unit_key),
             incarnation: u64::MAX,
             op_class: OpClassId::new("example.operation"),
-            destination: Some("p\u{1f}model".into()),
+            destination: Some(busbar_contract::kept::Text::fixed("p\u{1f}model")),
             parent: None,
             pre_hook_head: None,
             post_hook_head: None,
@@ -500,8 +500,8 @@ fn the_link_v2_page_is_the_producers_field_order() {
     // Every optional tail the page lists, so the producer frames each of its rows: the minted-via
     // tail, then the delegate tail (A2-AUDIT).
     record.unit.minted_via = Some(busbar_kernel_audit::MintedVia {
-        issuer: "issuer".into(),
-        client: "client-1".into(),
+        issuer: busbar_contract::kept::Text::fixed("issuer"),
+        client: busbar_contract::kept::Text::fixed("client-1"),
     });
     record.unit.delegate = Some(busbar_kernel_audit::DelegateFacts {
         id: "dt_child".into(),

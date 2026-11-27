@@ -19,6 +19,9 @@ fn process_resources() -> &'static busbar_plugin_loader::process::ProcessResourc
     busbar_plugin_loader::test_host::shared_process().expect("test process resources")
 }
 
+#[path = "../../busbar-kernel/src/tests/memory_backend.rs"]
+mod memory_backend;
+
 // W1-H1: the raw-HOST, real-guard rig of the entry-guard and arena arms.
 #[path = "arena_rig.rs"]
 mod arena_rig;
@@ -356,9 +359,9 @@ mod fu3_check_crypto_failed;
 // C-REPLAY, C-TRUST-VERIFY).
 #[path = "k10_rig.rs"]
 mod k10_rig;
-// Exercise the durable fixture body as ordinary unit tests as well as cdylib images.
-#[path = "fixtures/fixture_store.rs"]
-mod fixture_store;
+// Exercise the same bootstrap framing and recovery code used by the fixture images.
+#[path = "fixtures/fixture_store_bootstrap.rs"]
+mod fixture_store_bootstrap;
 #[path = "fixtures/min3_endpoints.rs"]
 mod min3_endpoints;
 #[path = "fixtures/min3_export.rs"]

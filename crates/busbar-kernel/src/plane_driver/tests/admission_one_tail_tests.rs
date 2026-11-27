@@ -79,7 +79,7 @@ async fn rig() -> Rig {
     let unit = UnitMoney {
         key: key.clone(),
         cost: cost.clone(),
-        member_set: String::new(),
+        member_set: Default::default(),
         lane: "m".into(),
         classes: Arc::from(vec![
             "input".to_string(),

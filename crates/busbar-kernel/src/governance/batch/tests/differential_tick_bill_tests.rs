@@ -238,7 +238,7 @@ impl Process {
             UnitMoney {
                 key: Arc::clone(&self.key),
                 cost: Arc::clone(&self.cost),
-                member_set: String::new(),
+                member_set: Default::default(),
                 lane: LANE.into(),
                 classes: Arc::from(vec![WIDGETS.to_string(), GADGETS.to_string()]),
                 arrived: now(),

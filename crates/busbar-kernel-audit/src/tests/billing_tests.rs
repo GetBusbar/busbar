@@ -75,7 +75,7 @@ fn record(billing: PartitionedBillingV1) -> AuditRecord {
             unit_key: UnitKey::new(7),
             incarnation: 8,
             op_class: OpClassId::new("test"),
-            destination: Some("p\u{1f}model".into()),
+            destination: Some(busbar_contract::kept::Text::fixed("p\u{1f}model")),
             parent: None,
             pre_hook_head: None,
             post_hook_head: None,
@@ -370,8 +370,8 @@ fn a_v9_line_with_billing_seals_the_delegate_tail_after_the_minted_via_tail() {
             labels: vec![("label".into(), "value".into())],
         };
         line.unit.minted_via = Some(MintedVia {
-            issuer: "issuer".into(),
-            client: "client-1".into(),
+            issuer: busbar_contract::kept::Text::fixed("issuer"),
+            client: busbar_contract::kept::Text::fixed("client-1"),
         });
         line.unit.delegate = delegate;
         line.hash = digest_record(&line);

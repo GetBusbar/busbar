@@ -15,6 +15,8 @@ use crate::root::linked::LinkedClaims;
 pub(crate) enum BootRefusal {
     /// Two planes claim bytes that could both match.
     ClaimOverlap(Box<ClaimConflict>),
+    /// The deployed carrier assignment failed its admission or role checks.
+    CarrierAssignment(String),
     /// A plane claims bytes on a transport protocol no installed or admitted transport provides.
     ///
     /// Core provides no transport of its own: every protocol comes from a `kind: transport` plugin,
@@ -42,6 +44,7 @@ impl std::fmt::Display for BootRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ClaimOverlap(conflict) => write!(f, "{conflict}"),
+            Self::CarrierAssignment(why) => f.write_str(why),
             Self::UnregisteredClaimTransport { plane, transport } => write!(
                 f,
                 "{}",
@@ -109,16 +112,35 @@ pub(crate) fn check(
     check_claim_transports(&claims, served)
 }
 
-/// [`check`] against the build's carrier table (deletion plan E4): a claim's transport is served when the build
-/// assigns a MIN-3 transport image the carrier its word means. A carrier table the build cannot read is an explained exit 2.
-pub(crate) fn check_or_exit(planes: &[LinkedClaims]) {
-    let carriers =
-        crate::root::min3_framers::assigned(crate::LINKED_CARRIERS).unwrap_or_else(|why| {
-            eprintln!("busbar: the composition root did not seal: {why}");
-            crate::root::exit::exit(2);
-        });
-    let served = |word: &str| carriers.serves_claim(word);
-    check(planes, &served).unwrap_or_else(|refusal| {
+/// Check the composition against the carrier assignment and the deployment's admitted facts.
+fn check_deployment(
+    planes: &[LinkedClaims],
+    linked: &[crate::root::min3_framers::LinkedCarrier],
+    installed: &[crate::root::min3_framers::InstalledCarrier],
+    described: impl Fn(&str) -> Option<(busbar_plugin_abi::types::KindCode, u64)>,
+) -> Result<(), BootRefusal> {
+    let carriers = crate::root::min3_framers::assignment(linked, installed, |identity| {
+        described(identity).is_some()
+    })
+    .map_err(BootRefusal::CarrierAssignment)?;
+    carriers
+        .check(described)
+        .map_err(BootRefusal::CarrierAssignment)?;
+    check(planes, &|word| carriers.serves_claim(word))
+}
+
+/// Refuse an invalid composition before listeners open, using only already-admitted images.
+pub(crate) fn check_or_exit(
+    planes: &[LinkedClaims],
+    images: &busbar_plugin_loader::instance::Images,
+) {
+    check_deployment(
+        planes,
+        crate::LINKED_CARRIERS,
+        crate::INSTALLED_CARRIERS,
+        |identity| images.described(identity).map(|one| (one.kind, one.facts)),
+    )
+    .unwrap_or_else(|refusal| {
         match refusal {
             // The deployment's installed plugins, not the build: the coded line says what to install.
             BootRefusal::UnregisteredClaimTransport { .. } => eprintln!("[error] {refusal}"),
