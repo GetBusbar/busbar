@@ -15,6 +15,8 @@
 //!   Rust file or manifest under the first-party source trees (crates, dist, the repo's utility crates, testing) names serde_json, tests
 //!   included, outside the ratchet `ci/serde-json-w3.allow`, whose lines each name the slice that
 //!   removes them and may only shrink (`no_serde_json.rs`).
+//! - `one-codec`: the ABI is defined once, in the sdk; core restates none of its numbers or record layouts
+//!   and builds no call head by hand (owner ruling "one alphabet, one codec", `one_codec.rs`).
 //! - `crypto-graph`: AWS-LC is the one crypto provider, reached only through the facade (229). In
 //!   the root workspace's feature-resolved graph (`cargo tree`: every feature, target and edge
 //!   kind), `ring`, `sha2`, `hmac`, `md-5`, `aes`, `cipher`, `ed25519-dalek` and `curve25519-dalek` are built only beneath
@@ -82,6 +84,7 @@ mod migrate_overlay;
 mod migrate_size;
 mod no_serde_json;
 mod no_stubs;
+mod one_codec;
 mod openapi;
 mod ratchets;
 mod record_op_source;
@@ -91,7 +94,7 @@ mod uncompiled_tests;
 mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 21] = [
+const CHECKS: [&str; 22] = [
     "no-getrandom",
     "no-known-red",
     "no-stubs",
@@ -113,6 +116,7 @@ const CHECKS: [&str; 21] = [
     "migrate-size",
     "record-op-source",
     "no-uncompiled-tests",
+    "one-codec",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
 const ARG_CHECKS: [&str; 19] = [
@@ -217,6 +221,7 @@ fn main() -> ExitCode {
             "core-bytes" => core_bytes::core_bytes(&root, rest),
             "record-op-source" => record_op_source::record_op_source(&root),
             "no-uncompiled-tests" => uncompiled_tests::no_uncompiled_tests(&root),
+            "one-codec" => one_codec::one_codec(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
             "c-alias" => fleet::c_alias(&root, rest),
             "c-transport" => core_src::c_transport(&root),
