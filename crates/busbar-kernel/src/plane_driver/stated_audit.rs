@@ -77,7 +77,8 @@ pub fn limiter_principal(instance: &str, budget: &str) -> String {
             reason = "cold: one String per suppressed-count row (at most one per gate per minute), sized by the configured instance name; the row owns its principal"
         )
     )]
-    format!("{LIMITER_PRINCIPAL}/{instance}/{budget}")
+    let principal = format!("{LIMITER_PRINCIPAL}/{instance}/{budget}");
+    principal
 }
 
 /// One plane instance's stated-audit limiter: held by its driver for every request it serves.

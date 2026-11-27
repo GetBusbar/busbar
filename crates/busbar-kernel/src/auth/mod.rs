@@ -2276,9 +2276,10 @@ async fn auth_middleware_held(
                         reason = "x2 (2A A4): the one copy of a proven token (a plain request's, borrowed from its authorization header) into busbar_contract::redacted::Secret, whose Drop zeroizes it; at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Once per request"
                     )
                 )]
-                held = inbound
+                let held_token = inbound
                     .is_none()
                     .then(|| busbar_contract::redacted::Secret::new(token.to_owned()));
+                held = held_token;
             }
             sender::SenderConstraint::Refused(reason) => {
                 if let Some(inbound) = inbound.as_ref() {

@@ -545,10 +545,11 @@ impl RouteRecord {
                 reason = "route table construction (plane_driver::port_routes, at seat open or reload), not per request: bounded by the plane's stated D_ROUTE_CHARGES names"
             )
         )]
-        self.charges = match charges {
+        let selected = match charges {
             None => Charges::Every,
             Some(names) => Charges::Only(names.iter().cloned().collect()),
         };
+        self.charges = selected;
         self.charged_fee_units = charges.map_or(FeeUnits::EVERY, |names| {
             FeeUnits::of(names.iter().map(|name| &**name))
         });

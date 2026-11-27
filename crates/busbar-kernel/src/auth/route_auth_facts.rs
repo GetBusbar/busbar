@@ -187,10 +187,11 @@ pub fn route_auth_facts(
                             reason = "boot (min3_boot), once per plane instance, not per request: bounded by the plane's configured routes and chain members; the refusal text is a boot-time config error"
                         )
                     )]
-                    format!(
+                    let message = format!(
                         "{plane}.routes.{id}: chain member '{name}' states no auth facts to write at \
                          its D_ROUTE_AUTH_PATH"
-                    )
+                    );
+                    message
                 })?;
             stated.push(Member {
                 instance: facts.name,

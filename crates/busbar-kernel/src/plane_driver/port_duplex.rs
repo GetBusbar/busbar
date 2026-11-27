@@ -323,12 +323,13 @@ impl ClientMessages {
                 reason = "no allocation: one clock read per check, taken only when the held session states a limit deadline and is not already reached"
             )
         )]
-        !writing_last
+        let past_limit = !writing_last
             && (self.limit.reached()
                 || self
                     .limit
                     .at()
-                    .is_some_and(|until| tokio::time::Instant::now() >= until))
+                    .is_some_and(|until| tokio::time::Instant::now() >= until));
+        past_limit
     }
 
     /// Observe the adopted supervisor's cut while waiting to write a message. Its
