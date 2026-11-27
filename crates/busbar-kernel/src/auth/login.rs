@@ -780,6 +780,14 @@ pub enum SelfKeyIssue {
 /// (`login:<method>` for a hosted sign-in, the token exchange for a headless one) and its group.
 /// It takes no key, so it can carry none. A refused self mint is audited by the mint itself
 /// (`GovState::refuse_self_mint`), never here.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_macros,
+        reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, busbar-plugin-abi records.rs REPLY_CAP), the group a configured self-serve grant, `through` a configured login module name or a constant"
+    )
+)]
 pub fn self_key_minted_row(
     subject: &str,
     group: &str,
