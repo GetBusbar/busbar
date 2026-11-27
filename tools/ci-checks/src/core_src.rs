@@ -361,7 +361,7 @@ pub(crate) fn licence_header(source: &str) -> Vec<(usize, String)> {
     hits
 }
 
-/// The C-NO-LICENCE (a) scope: `busbar-plugin-abi`, `plugin-loader` admit/scan/refusal,
+/// The C-NO-LICENCE (a) scope: `busbar-plugin-sdk`, `plugin-loader` admit/scan/refusal,
 /// `busbar_plugin.h` and the §15 CI job sources (`ci/**`; this crate carries the pattern literal in its
 /// own source and doc, a permitted site), for `licen[cs]e|entitlement`; then [`licence_tree`], the
 /// licence concept over the whole engine tree.

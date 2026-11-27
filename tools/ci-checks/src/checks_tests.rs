@@ -289,9 +289,9 @@ fn a_patch_needs_an_upstream_pr_comment_and_a_path_stays_in_the_repo() {
 
 #[test]
 fn the_graph_check_finds_a_host_crypto_or_tls_package_and_the_host_feature() {
-    let tree = "busbar-secret-env-plugin v1.0.0 (/r)|\nbusbar-plugin-abi v1.6.0 (/c)|memio\nzerocopy v0.8.0|simd\n";
+    let tree = "busbar-secret-env-plugin v1.0.0 (/r)|\nbusbar-plugin-sdk v1.6.0-rc.2 (/c)|memio\nzerocopy v0.8.0|simd\n";
     assert!(graph_findings("p", tree).is_empty());
-    let host = "busbar-plugin-abi v1.6.0 (/c)|host,memio\n";
+    let host = "busbar-plugin-sdk v1.6.0-rc.2 (/c)|host,memio\n";
     assert!(graph_findings("p", host)
         .iter()
         .any(|f| f.contains("feature `host`")));
