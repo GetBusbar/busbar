@@ -99,13 +99,13 @@ pub fn complete(
     Ok(manifest)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct Inspection {
     opened: Option<busbar_ffi::image::Opened>,
     _staged: crate::stage::Staged,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for Inspection {
     fn drop(&mut self) {
         if let Some(opened) = self.opened.take() {
@@ -117,7 +117,7 @@ impl Drop for Inspection {
 
 /// The native Statement rendering of the opened image: its describe, run as the loader runs it
 /// (`instance::describe_with` and the inspection checks), rendered with its verified `stamp`.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn stated(
     opened: &busbar_ffi::image::Opened,
     stamp: &busbar_plugin_abi::stamp::Stamp,
@@ -142,7 +142,7 @@ fn stated(
 
 /// Why packing could not describe the image: refused, or a host-side panic inside the describe
 /// entry (the image may be mid-entry, so it is never closed).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 enum Undescribed {
     Refused(String),
     Panicked,
@@ -150,7 +150,7 @@ enum Undescribed {
 
 /// Open the image once, check its header stamp and read its `former_names`, then run `then` on the
 /// opened image before it closes.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn inspect<T>(
     bytes: &[u8],
     name: &str,
@@ -209,15 +209,15 @@ fn inspect<T>(
     }
 }
 
-/// Without the staged-image loader nothing is ever opened or described.
-#[cfg(not(unix))]
+/// Without the staged-image loader (a platform neither unix nor Windows) nothing is ever opened or described.
+#[cfg(not(any(unix, windows)))]
 enum Undescribed {}
 
 /// No image is ever opened here.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 enum Unopened {}
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn inspect<T>(
     _bytes: &[u8],
     _name: &str,
@@ -226,7 +226,7 @@ fn inspect<T>(
     Err("native pack inspection requires a platform with the native staged-image loader".into())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn stated(
     opened: &Unopened,
     _stamp: &busbar_plugin_abi::stamp::Stamp,
