@@ -1082,12 +1082,31 @@ mod tests {
         const DIALS: usize = 64;
 
         /// The process's threads now (Linux `/proc`).
+        #[cfg(not(target_os = "macos"))]
         fn threads() -> usize {
             std::fs::read_dir("/proc/self/task")
                 .expect("the process's threads")
                 .count()
         }
 
+        /// The process's threads now (macOS): `ps -M` prints a header and then one row per thread of the
+        /// process. `unsafe` is frozen outside busbar-ffi (unsafe.yaml), so this reads the OS's own tool
+        /// rather than calling `proc_pidinfo` here.
+        #[cfg(target_os = "macos")]
+        fn threads() -> usize {
+            let output = std::process::Command::new("/bin/ps")
+                .args(["-M", "-p", &std::process::id().to_string()])
+                .output()
+                .expect("run ps for the process's threads");
+            assert!(output.status.success(), "ps -M: {}", output.status);
+            let rows = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count();
+            rows.checked_sub(1)
+                .filter(|threads| *threads > 0)
+                .expect("ps -M lists a header and the process's threads")
+        }
         /// Run the calling test alone in a fresh process of this binary; `true` = this is that process.
         fn in_own_process() -> bool {
             const CHILD: &str = "BUSBAR_CONNECTOR_THREAD_COUNT_CHILD";
