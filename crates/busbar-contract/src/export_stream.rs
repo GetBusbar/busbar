@@ -41,7 +41,7 @@ pub enum ExportStream {
     Logs = 1,
     /// The per-request span tree.
     Traces = 2,
-    /// Per-request tokens + spend.
+    /// Per-request spend, with the unit's sealed usage classes (`usage`).
     Costs = 3,
     /// Per-request ROUTING PROVENANCE — candidates, exclusions and their reasons, the selection,
     /// failovers, hook verdicts. The stream that answers "why did this go THERE".
@@ -126,7 +126,6 @@ impl ExportStream {
                 F::MemberSet,
                 F::MemberRequested,
                 F::MemberServed,
-                F::Provider,
                 F::Outcome,
                 F::Status,
                 F::LatencyMs,
@@ -144,15 +143,13 @@ impl ExportStream {
                 F::Ingress,
                 F::Op,
                 F::Lane,
-                F::Provider,
                 F::Member,
             ],
             ExportStream::Costs => &[
                 F::CorrelationId,
                 F::Ts,
-                F::UnitsIn,
-                F::UnitsOut,
                 F::CostCents,
+                F::Usage,
                 F::MemberSet,
                 F::Member,
             ],

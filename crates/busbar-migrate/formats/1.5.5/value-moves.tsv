@@ -32,9 +32,11 @@ config	export.*.fields	pool	member_set	export field renamed
 config	export.*.fields	model_requested	member_requested	export field renamed
 config	export.*.fields	model_served	member_served	export field renamed
 config	export.*.fields	model	member	export field renamed
-config	export.*.fields	tokens_in	units_in	export field renamed
-config	export.*.fields	tokens_out	units_out	export field renamed
-config	export.*.fields	messages	request_items	export field renamed
-config	export.*.fields	finish_reason	end_reason	export field renamed
+config	export.*.fields	provider	-	export field removed from core: one plane's record shape, not a kind word; the plane states the value as its own declared fact, which a logs sink receives as attr.<name>, attributes or usage
+config	export.*.fields	tokens_in	-	export field removed from core: one plane's record shape, not a kind word; the plane states the value as its own declared fact, which a logs sink receives as attr.<name>, attributes or usage (the sealed class counts arrive as usage)
+config	export.*.fields	tokens_out	-	export field removed from core: one plane's record shape, not a kind word; the plane states the value as its own declared fact, which a logs sink receives as attr.<name>, attributes or usage (the sealed class counts arrive as usage)
+config	export.*.fields	messages	-	export field removed from core: one plane's record shape, not a kind word; the plane states the value as its own declared fact, which a logs sink receives as attr.<name>, attributes or usage (content export is the content stream)
+config	export.*.fields	content	-	export field removed from core: one plane's record shape, not a kind word; the plane states the value as its own declared fact, which a logs sink receives as attr.<name>, attributes or usage (content export is the content stream)
+config	export.*.fields	finish_reason	-	export field removed from core: one plane's record shape, not a kind word; the plane states the value as its own declared fact, which a logs sink receives as attr.<name>, attributes or usage
 config	auth.*.style	oauth-token-exchange	token-exchange	outbound auth style word renamed
 config	auth.*.style	oauth-connection	caller-connection	outbound auth style word renamed
