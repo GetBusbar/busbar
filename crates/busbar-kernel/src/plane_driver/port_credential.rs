@@ -35,6 +35,7 @@ impl BoundCredential<'_> {
     #[cfg_attr(
         not(test),
         expect(
+            clippy::disallowed_macros,
             clippy::disallowed_methods,
             reason = "once per delegate mint the plane asks for, sized by the configured instance name"
         )

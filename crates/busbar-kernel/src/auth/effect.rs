@@ -313,6 +313,7 @@ impl Context {
     not(test),
     expect(
         clippy::disallowed_methods,
+        clippy::disallowed_macros,
         reason = "x2 (2A A5): one audit row per re-judge refusal (cold, at most once per admitted native admin effect); the resource is the received target without its query, capped before it ever reached core, so before this write: every head enters through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server), so a refused oversize target is never written; the principal is the admitted subject (2A A3: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or the door's configured actor; the message and data name a fixed reason word"
     )
 )]

@@ -348,6 +348,7 @@ fn store_error(error: busbar_contract::records::RecordStoreError) -> CompactErro
 #[cfg_attr(
     not(test),
     expect(
+        clippy::disallowed_macros,
         clippy::disallowed_methods,
         reason = "compaction pass only (Compactor, no production caller yet; never per request): one owned error text per failed store access"
     )
@@ -466,6 +467,7 @@ fn exact(address: Address, value: Secret<Vec<u8>>) -> Predicate {
 #[cfg_attr(
     not(test),
     expect(
+        clippy::disallowed_macros,
         clippy::disallowed_methods,
         reason = "compaction pass only (Compactor, no production caller yet; never per request): one owned error text per failed proof read"
     )

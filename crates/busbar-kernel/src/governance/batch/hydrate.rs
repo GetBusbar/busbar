@@ -121,6 +121,7 @@ fn corrupt_era() -> RecordStoreError {
 #[cfg_attr(
     not(test),
     expect(
+        clippy::disallowed_macros,
         clippy::disallowed_methods,
         reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned error text per failed observation read"
     )
@@ -174,6 +175,7 @@ const MICROS: i128 = 1_000_000;
     not(test),
     expect(
         clippy::disallowed_methods,
+        clippy::disallowed_macros,
         reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned deficit key per segment noted below zero, at most one per segment of a configured bucket's cell"
     )
 )]
@@ -439,6 +441,7 @@ impl Shape {
         not(test),
         expect(
             clippy::disallowed_methods,
+            clippy::disallowed_macros,
             reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one copy of one row's base lanes (the configured lanes of the cell) and one owned error text on a bad scale"
         )
     )]
@@ -536,6 +539,7 @@ fn whole(base: u64, add: i128) -> RecordStoreResult<u64> {
     not(test),
     expect(
         clippy::disallowed_methods,
+        clippy::disallowed_macros,
         reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
     )
 )]
