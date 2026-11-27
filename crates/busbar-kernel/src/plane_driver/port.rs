@@ -1367,7 +1367,7 @@ impl PortSeat {
             spans: &self.driver.spans,
             refusals: &*self.driver.refusals,
             audit: &*self.driver.audit,
-            stated: &*self.driver.stated,
+            stated: &self.driver.stated,
             services: &self.driver.services,
             owner: self.driver.caller.incarnation(),
             intents: &*self.intents,
@@ -2036,7 +2036,7 @@ impl HttpIn {
         unit: crate::auth_bindings::caller_source::CallerUnit,
     ) -> crate::auth_bindings::caller_source::AdmittedHead {
         crate::auth_bindings::caller_source::AdmittedHead::capture(fields, unit, |keep| {
-            self.each_field(|name, value| keep(name, value));
+            self.each_field(keep);
         })
     }
 
@@ -3270,7 +3270,7 @@ mod forward_span {
             spans: &driver.spans,
             refusals: &*driver.refusals,
             audit: &*driver.audit,
-            stated: &*driver.stated,
+            stated: &driver.stated,
             services: &driver.services,
             owner: driver.caller.incarnation(),
             intents: &NoIntents,
@@ -3303,7 +3303,7 @@ mod forward_span {
             spans: &driver.spans,
             refusals: &*driver.refusals,
             audit: &*driver.audit,
-            stated: &*driver.stated,
+            stated: &driver.stated,
             services: &driver.services,
             owner: driver.caller.incarnation(),
             intents: &NoIntents,

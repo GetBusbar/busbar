@@ -145,7 +145,7 @@ impl ProtocolWords {
     #[cfg_attr(
         not(test),
         expect(
-            clippy::disallowed_macros,
+            clippy::disallowed_methods,
             reason = "config load: once per admitted plane image; the refusal text is sized by two configured instance names and a declared word"
         )
     )]

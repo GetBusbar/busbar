@@ -99,7 +99,10 @@ fn req() -> PlaneIn<'static> {
     }
 }
 
-fn head(items: &[ToClient]) -> (u16, Vec<(Vec<u8>, Vec<u8>)>) {
+/// A head's fields: (name, value).
+type Fields = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn head(items: &[ToClient]) -> (u16, Fields) {
     match items.first() {
         Some(ToClient::Head { status, fields }) => (*status, fields.clone()),
         other => panic!("the refusal starts with a head: {other:?}"),

@@ -922,6 +922,8 @@ impl StoreWork {
     fn release(&self, run: PendingRun) {
         run.slot.state().phase = Phase::Abandoned;
         self.book.unreserve(run.handle);
+        // Dropping `run` drops its sender: the waiting create answers the durability refusal now.
+        drop(run);
     }
 
     /// Whether the tick puts `run` now; marks the put in flight (the slot is held from here). A
@@ -935,7 +937,7 @@ impl StoreWork {
         if state.phase == Phase::Abandoned {
             return BeforePut::Abandoned;
         }
-        if !state.attempted && !bound(&*run.instance, &run.run) {
+        if !state.attempted && !bound(&run.instance, &run.run) {
             return BeforePut::Unbound;
         }
         state.phase = Phase::Writing;

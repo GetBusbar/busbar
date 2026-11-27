@@ -307,7 +307,7 @@ impl PortUpstream for GatedWalk {
         run: SessionRun<'a>,
     ) -> BoxFut<'a, Result<Ran, SessionError>> {
         Box::pin(async move {
-            let result = run.alone().await;
+            let result = Box::pin(run.alone()).await;
             self.entered.add_permits(1);
             let _permit = self.release.acquire().await.unwrap();
             result

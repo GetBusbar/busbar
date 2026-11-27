@@ -595,7 +595,7 @@ async fn run_async(rig: &Rig, plane: &Plane, point: Option<&str>) -> Result<Ran,
         books: &NoBooks,
         carrier: Some(&session),
     };
-    run_session(plane, &req(), b"{}", drive).await
+    Box::pin(run_session(plane, &req(), b"{}", drive)).await
 }
 
 fn plane(request: Vec<It>, pieces: Vec<Vec<It>>) -> Plane {
@@ -1799,7 +1799,6 @@ fn carry_mid_flight(body_held: bool, revoked: bool) -> (Carried, Vec<u32>, bool,
         )
         .await
     });
-    drop(follow);
     let handed = std::mem::take(&mut *plane.log.lock().unwrap());
     (out, far.sent, dropped.load(Ordering::SeqCst), handed)
 }
@@ -1891,6 +1890,8 @@ fn a_held_session_that_is_no_media_owned_call_cut_mid_follow_lets_the_follow_go_
 
 /// What the plane sent on the rendezvous exchange: (stream, flags, bytes).
 type SentLog = Arc<Mutex<Vec<(u64, u32, Vec<u8>)>>>;
+/// What a rendezvous session returned and what reached its leg (exchange, flags, bytes).
+type LegRun = (Result<Ran, SessionError>, Vec<(u64, u32, Vec<u8>)>);
 
 /// The test double of the media bridge a session holds under its RV_ACCEPT exchange: it hands the session its
 /// pieces in order, then its end, and keeps what the plane carried through it.
@@ -2006,10 +2007,7 @@ impl IntentHost for MediaStore {
 
 /// Runs `plane` (whose request states RV_ACCEPT on exchange 3) as one session over a seat whose carrier holds
 /// `leg` for it: what the session returned and what reached the leg.
-fn run_rendezvous(
-    plane: &Plane,
-    leg: FakeLeg,
-) -> (Result<Ran, SessionError>, Vec<(u64, u32, Vec<u8>)>) {
+fn run_rendezvous(plane: &Plane, leg: FakeLeg) -> LegRun {
     let sent = Arc::clone(&leg.sent);
     let rig = rig(FakeChannels::default(), &["member"]);
     let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
@@ -2067,7 +2065,7 @@ fn carry_on_a_stream_of_kind(
     kinds: &'static [(u64, u32)],
     flags: u32,
     bytes: &'static [u8],
-) -> (Result<Ran, SessionError>, Vec<(u64, u32, Vec<u8>)>) {
+) -> LegRun {
     // P_RENDEZVOUS; the walk's reply (P_HEAD: the client response, P_END); the leg's head; the leg closed.
     let mut plane = plane(
         vec![It::Rendezvous, It::Forward],
@@ -2870,7 +2868,7 @@ fn place_on(placed: Placed, effects: &dyn Effects) -> Call {
         if paused {
             tokio::time::pause();
         }
-        run_session(&plane, &req(), b"{}", drive).await
+        Box::pin(run_session(&plane, &req(), b"{}", drive)).await
     });
     let entries = plane.log.lock().unwrap().clone();
     Call {
@@ -2918,8 +2916,8 @@ fn faulted(call: &Call, violation: Violation) -> bool {
 const ANSWER: [&str; 3] = ["head 201", "body local-answer", "end"];
 
 /// 1. A session that holds no accepted rendezvous keeps today's rule, on a route that declares media sessions
-/// and on one that declares none: a FORWARD in a `piece(FROM_CORE)` answer after its response ended is FAULT and
-/// nothing reaches the far end.
+///    and on one that declares none: a FORWARD in a `piece(FROM_CORE)` answer after its response ended is FAULT and
+///    nothing reaches the far end.
 #[test]
 fn answer_first_a_forward_after_the_response_with_no_accepted_rendezvous_is_a_fault() {
     for undeclared in [false, true] {
@@ -2940,7 +2938,7 @@ fn answer_first_a_forward_after_the_response_with_no_accepted_rendezvous_is_a_fa
 }
 
 /// 2. An accepted rendezvous that is no longer open (the caller left: its leg closed; or its accept failed, so
-/// nothing was ever held) is no held rendezvous: the FORWARD after the response is FAULT.
+///    nothing was ever held) is no held rendezvous: the FORWARD after the response is FAULT.
 #[test]
 fn answer_first_a_forward_after_the_response_once_the_rendezvous_closed_is_a_fault() {
     use busbar_plugin_abi::plane::{P_RENDEZVOUS, P_RV_FAILED};
@@ -2983,9 +2981,9 @@ fn answer_first_a_forward_after_the_response_once_the_rendezvous_closed_is_a_fau
 }
 
 /// 3. While the accepted rendezvous is held, the one deferred FORWARD after the response walks: the member is
-/// admitted and called with the plane's request, its reply is fed to the plane, the unit is dialled and booked
-/// once as ended, the client got exactly its one response, the unit's outcome is the walk's (completed: no
-/// answer-first ending), and the session stays held until the bridge ends.
+///    admitted and called with the plane's request, its reply is fed to the plane, the unit is dialled and booked
+///    once as ended, the client got exactly its one response, the unit's outcome is the walk's (completed: no
+///    answer-first ending), and the session stays held until the bridge ends.
 #[test]
 fn answer_first_a_forward_after_the_response_on_a_held_rendezvous_walks_and_bills() {
     use busbar_plugin_abi::plane::{P_HEAD, P_RENDEZVOUS};
@@ -3153,9 +3151,9 @@ fn answer_first_a_caller_payload_in_the_inert_window_is_not_delivered() {
 }
 
 /// 5. R4, money before the answer: an accept on a session that has not forwarded is judged on the unit's money
-/// now, as the hold commit judges it. A dried hard budget: the session is refused R_BUDGET (the caller is answered
-/// the budget refusal), no media session is accepted, no port is bound and the plane is handed nothing. A funded
-/// unit's accept goes on.
+///    now, as the hold commit judges it. A dried hard budget: the session is refused R_BUDGET (the caller is answered
+///    the budget refusal), no media session is accepted, no port is bound and the plane is handed nothing. A funded
+///    unit's accept goes on.
 #[test]
 fn answer_first_an_accept_on_a_dried_budget_is_refused_before_any_port() {
     use crate::plane_driver::port_session::Task;
@@ -3310,8 +3308,8 @@ fn answer_first_an_accept_with_no_usage_passes_and_the_first_crossing_usage_cuts
 }
 
 /// 6. R3: no FORWARD within FORWARD_WINDOW of the response's END: core ends the session itself, its bridge
-/// closed, the plane told why once (P_ENDING END_DEADLINE); nothing walked, nothing billed, and the unit's
-/// outcome says so (failed, timed out) beside the answer the client has.
+///    closed, the plane told why once (P_ENDING END_DEADLINE); nothing walked, nothing billed, and the unit's
+///    outcome says so (failed, timed out) beside the answer the client has.
 #[test]
 fn answer_first_no_forward_within_the_window_ends_the_session() {
     use busbar_plugin_abi::plane::{END_DEADLINE, P_ENDING, P_RENDEZVOUS};
@@ -3342,9 +3340,9 @@ fn answer_first_no_forward_within_the_window_ends_the_session() {
 }
 
 /// 7. R5/R6: a walk after the response that serves no member ends the session in-session: the bridges closed,
-/// P_ENDING with the reason told once (no P_EXHAUSTED, no refusal rendered, no second response), nothing billed,
-/// and the unit's outcome is that refusal beside the delivered answer. The cause is audited: one
-/// `media_session_walk_failed` row on the unit's books naming the route and `cause`.
+///    P_ENDING with the reason told once (no P_EXHAUSTED, no refusal rendered, no second response), nothing billed,
+///    and the unit's outcome is that refusal beside the delivered answer. The cause is audited: one
+///    `media_session_walk_failed` row on the unit's books naming the route and `cause`.
 fn walk_failure_after_the_response(
     walk: Walkers,
     body: &'static [u8],
@@ -3491,7 +3489,7 @@ fn answer_first_an_output_gate_refusal_after_the_response_ends_in_session_and_is
 }
 
 /// 8. On a held rendezvous after the response, the rest of the deferred-FORWARD rule stands: a second FORWARD,
-/// a FORWARD beside an intent, and a FORWARD in a FROM_CLIENT answer are FAULT, and nothing is walked.
+///    a FORWARD beside an intent, and a FORWARD in a FROM_CLIENT answer are FAULT, and nothing is walked.
 #[test]
 fn answer_first_a_second_forward_a_forward_beside_an_intent_and_a_client_forward_stay_faults() {
     use busbar_plugin_abi::plane::{FROM_CLIENT, P_HEAD};
