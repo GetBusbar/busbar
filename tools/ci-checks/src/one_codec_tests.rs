@@ -26,6 +26,9 @@ const SDK: &str = r#"
 pub mod tag {
     pub const D_METHODS: u16 = 0x0040;
 }
+#[repr(C)]
+pub struct RecHead { pub tag: u16, pub _r: u16, pub len: u32 }
+pub struct Span { pub start: usize, pub end: usize }
 crate::kind! {
     pub trait Transport: kind = 7, abi = 1, session {
         pods {
@@ -53,6 +56,9 @@ fn the_sdk_numbers_are_read_inside_kind_blocks_too() {
     // A name with no underscore is never an ABI word for this scan.
     assert!(!a.numbers.contains_key("GET"));
     assert!(a.structs.contains("WirePart"));
+    assert!(a.structs.contains("RecHead"));
+    // A plain struct is not a record: a core record may share its name.
+    assert!(!a.structs.contains("Span"));
 }
 
 #[test]
