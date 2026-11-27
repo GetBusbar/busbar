@@ -452,6 +452,7 @@ fn every_live_catalog_code_has_an_emitter() {
                         | "fixtures"
                         | "busbar-plugin-test"
                         | "busbar-plugin-bench"
+                        | "busbar-plugin-conformance"
                 ) {
                     dirs.push(path);
                 }
