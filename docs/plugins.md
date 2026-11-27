@@ -29,6 +29,12 @@ store is such a plugin, linked into the default distribution. The plugin-boundar
 the rebuild against the 1.6.0 SDK. See [Plugins and
 1.6.0](#plugins-and-160).
 
+**In 1.6.0-rc.1, dropped-in plugins load on Linux only.** On macOS and Windows Busbar loads bundled
+plugins only (the plugins linked into the distribution). There, with `plugins.enabled: true`, a plugin
+tarball in the plugins directory refuses the boot, and the error names the plugin and the platform. It
+is never silently ignored. An image of a retired carrier (tcp, stdio) is still accepted and ignored,
+with its notice, as on Linux. Dropped-in plugin loading on macOS and Windows arrives in 1.6.0-rc.2.
+
 - [What makes it a plugin](#what-makes-it-a-plugin)
 - [The artifact](#the-artifact)
 - [Enabling plugins](#enabling-plugins)
@@ -171,6 +177,8 @@ store:
 With `enabled: false` (or the block absent) a tarball in the directory is inert: Busbar does not
 read it, and referencing a plugin store (`store.module: <store-plugin>`) fails boot with an error naming
 `plugins.enabled`. See [configuration.md](configuration.md#plugins) for the field reference.
+With `enabled: true`, the directory's tarballs load on Linux only in 1.6.0-rc.1; on macOS and Windows a
+tarball there refuses the boot (see [above](#plugins)).
 
 Verified Busbar releases and valid signatures from configured publishers admit automatically.
 A configured publisher can sign only the exact canonical names in its `plugins` list; aliases do
@@ -606,7 +614,8 @@ The guarantee is uniform across every plugin kind: a configured plugin that cann
 missing or untrusted tarball, the wrong `kind`, a `dlopen`/ABI failure, or a reference to a plugin
 while `plugins.enabled: false`) is a **hard boot / config-apply error**, named at the flag or file.
 A dropped store, secret backend, identity provider, or security gate never silently disappears or
-degrades to open. `busbar --validate` catches offline configuration, artifact and trust failures
+degrades to open. On macOS and Windows in 1.6.0-rc.1 every dropped-in tarball is such an error:
+those platforms load bundled plugins only until 1.6.0-rc.2. `busbar --validate` catches offline configuration, artifact and trust failures
 before boot. It cannot prove a successful native opening, Store recovery or backend readiness.
 
 ## How plugins are secured
@@ -699,9 +708,12 @@ get code executed, and a compromised or replayed plugin must not load.
    the manifest never touches disk. On Linux the verified library bytes go into a sealed `memfd` and are
    loaded from `/proc/self/fd/N`: no disk file, no path for anyone to race or swap. If the memfd
    cannot be created or loaded, busbar logs a warning and falls back to the private staging
-   directory described next. On macOS
-   and Windows the verified bytes are written to a fresh file inside a per-process private
-   staging directory and loaded from there. On macOS that directory is created `0700` and the file
+   directory described next. In 1.6.0-rc.1 the boot loads dropped-in plugins on Linux only: on
+   macOS and Windows it loads bundled plugins only, and a dropped-in tarball refuses the boot,
+   naming the plugin and the platform (dropped-in plugin loading there arrives in 1.6.0-rc.2).
+   What stages on macOS and Windows today is the packer's native inspection
+   (`busbar-plugin-pack pack --native`): the verified bytes are written to a fresh file inside a
+   per-process private staging directory and loaded from there. On macOS that directory is created `0700` and the file
    `0600`. **On Windows it is neither**: mode bits do not exist there, so the staging directory and
    file are created with whatever the inherited ACL grants — in practice the per-user ACL on
    `%TEMP%`, which is narrower than a world-writable `/tmp` but is NOT the `0700` guarantee, and an

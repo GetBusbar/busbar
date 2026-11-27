@@ -7,6 +7,8 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **In 1.6.0-rc.1, dropped-in plugins load on Linux only; on macOS and Windows a dropped-in plugin refuses the boot.** 1.6.0-rc.1 Changed: macOS and Windows load bundled plugins only. A plugin tarball in the plugins directory there (with `plugins.enabled: true`) was silently ignored; it now refuses the boot with an error naming the plugin and the platform. Dropped-in plugin loading on macOS and Windows arrives in 1.6.0-rc.2. Linux is unchanged. See [plugins](docs/plugins.md#plugins).
+
 - **`busbar-plugin-pack pack --native` works on Windows.** 1.6.0 Fixed: on `x86_64-pc-windows-msvc` the packer refused every native image ("native pack inspection requires a platform with the native staged-image loader"), so no Windows plugin pack could be made. It now inspects a Windows image as on Linux and macOS: the verified bytes are staged to a fresh pinned file in the private staging directory, loaded on the permanent plugin worker, the header stamp and `former_names` checked and the describe run, then unloaded; the same refusals apply.
 
 - **Money is written by one batch per node per flush interval; the ledger recovery routes are gone.**
