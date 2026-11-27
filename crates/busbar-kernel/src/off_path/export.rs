@@ -620,7 +620,7 @@ pub(crate) fn sink_settings_with_resolver(
 pub(crate) fn declared_flows(bytes: &[u8]) -> Vec<ExportStream> {
     bytes
         .iter()
-        .filter_map(|&b| ExportStream::ALL.get(usize::from(b)).copied())
+        .filter_map(|&b| ExportStream::from_id(u32::from(b)))
         .collect()
 }
 

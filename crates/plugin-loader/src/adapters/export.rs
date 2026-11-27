@@ -29,9 +29,8 @@ use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
 use busbar_plugin_abi::host_side::scrub::fail_text;
 use busbar_plugin_abi::kinds::export::export::{
     tag, AuditBatchRec, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS,
-    M_CONFIRM, M_RENDER, STREAM_AUDIT, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS,
-    STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT,
-    STREAM_ROUTING, STREAM_TRACES,
+    M_CONFIRM, M_RENDER, RETIRED_STREAMS, STREAM_AUDIT, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT,
+    STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_ROUTING, STREAM_TRACES,
 };
 use busbar_plugin_abi::records::Records;
 use busbar_plugin_abi::records::{record_size, tag as generic, RecErr};
@@ -49,7 +48,7 @@ use busbar_ports::export::{
 };
 use busbar_ports::{CallCx, PortError};
 
-// Round 28/29/33: the ten STREAM_* numbers are pinned to core's `ExportStream` (the enum's one home is
+// Round 28/29/33, F10: the eight live STREAM_* numbers are pinned to core's `ExportStream` (the enum's one home is
 // `busbar_contract::export_stream`), so a renumbering on either side is a compile error here.
 const _: () = {
     assert!(STREAM_METRICS == ExportStream::Metrics as u32);
@@ -59,10 +58,9 @@ const _: () = {
     assert!(STREAM_ROUTING == ExportStream::Rulings as u32);
     assert!(STREAM_EVENTS == ExportStream::Events as u32);
     assert!(STREAM_IDENTITY == ExportStream::Identity as u32);
-    assert!(STREAM_REQUEST_CONTENT == ExportStream::ReservedRequest as u32);
-    assert!(STREAM_RESPONSE_CONTENT == ExportStream::ReservedResponse as u32);
     assert!(STREAM_CONTENT == ExportStream::Content as u32);
-    assert!(ExportStream::ALL.len() == STREAM_COUNT as usize);
+    // Every id below STREAM_COUNT is a live stream or a retired one, never both.
+    assert!(ExportStream::ALL.len() + RETIRED_STREAMS.len() == STREAM_COUNT as usize);
 };
 
 /// What one export image's describe stated (§8.5), decoded and validated once at open.
@@ -81,7 +79,8 @@ pub struct Described {
     pub audit: Option<AuditBounds>,
 }
 
-/// D_STREAMS: one ascending `u8` STREAM_* id per byte, 1..=STREAM_COUNT bytes. Anything else is `Size`.
+/// D_STREAMS: one ascending `u8` STREAM_* id per byte, each below STREAM_COUNT and none retired
+/// (F10: RETIRED_STREAMS, 1.5.5's content ids 7 and 8). Anything else is `Size`.
 fn streams_mask(body: &[u8]) -> Result<u32, RecErr> {
     if body.is_empty() || body.len() > STREAM_COUNT as usize {
         return Err(RecErr::Size);
@@ -89,7 +88,10 @@ fn streams_mask(body: &[u8]) -> Result<u32, RecErr> {
     let mut mask = 0u32;
     let mut prev: Option<u8> = None;
     for &id in body {
-        if u32::from(id) >= STREAM_COUNT || prev.is_some_and(|p| id <= p) {
+        if u32::from(id) >= STREAM_COUNT
+            || RETIRED_STREAMS.contains(&u32::from(id))
+            || prev.is_some_and(|p| id <= p)
+        {
             return Err(RecErr::Size);
         }
         mask |= 1 << id;

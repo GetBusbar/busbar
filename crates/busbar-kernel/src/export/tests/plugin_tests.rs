@@ -1645,12 +1645,9 @@ impl ExportAxis for FirstPartyOnly {
         _: &busbar_contract::plugin_settings::ResolvedSettings,
         _: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<busbar_contract::export_calls::Probed> {
-        let metrics = ExportStream::ALL
-            .iter()
-            .position(|stream| *stream == ExportStream::Metrics)
-            .expect("metrics is in the stream vocabulary");
+        let metrics = ExportStream::Metrics as u8;
         Some((
-            Some(vec![u8::try_from(metrics).expect("a stream byte")]),
+            Some(vec![metrics]),
             Vec::new(),
             Some(busbar_contract::export_calls::RecorderRequirements {
                 retention_seconds: 60,
