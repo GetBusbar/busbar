@@ -3389,69 +3389,7 @@ fn admit_ranking_words() {
     );
 }
 
-pub(crate) fn install_normal_root_metadata() {
-    static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| {
-        let source = include_str!("../../../../../dist/default/Cargo.toml");
-        let table = |name: &str| -> Vec<(&'static str, &'static str)> {
-            let heading = format!("[package.metadata.busbar.{name}]");
-            let mut inside = false;
-            source
-                .lines()
-                .filter_map(|line| {
-                    let line = line.trim();
-                    if line.starts_with('[') {
-                        inside = line == heading;
-                        return None;
-                    }
-                    if !inside || line.is_empty() || line.starts_with('#') {
-                        return None;
-                    }
-                    let (key, value) = line.split_once('=').expect("normal metadata assignment");
-                    let key = key.trim().trim_matches('"').to_string();
-                    let value: String = serde_json::from_str(value.trim())
-                        .expect("normal metadata is a quoted string");
-                    Some((
-                        &*Box::leak(key.into_boxed_str()),
-                        &*Box::leak(value.into_boxed_str()),
-                    ))
-                })
-                .collect()
-        };
-        let operator = table("operator-auth");
-        let row = operator
-            .iter()
-            .find(|(key, _)| *key == "row")
-            .expect("normal root operator row")
-            .1;
-        let names = table("linked-name");
-        let provider = names
-            .iter()
-            .find(|(key, _)| *key == row)
-            .expect("normal root operator provider name")
-            .1;
-        // The normal root's operator row, as process start judges it from the admitted rows
-        // (OPERATOR-FROM-ADMITTED-AUTH §3.3): its key answers, and its principal stays the
-        // metadata's (none).
-        busbar_kernel_identity::operator::install_operator(
-            busbar_kernel_identity::operator::OperatorBinding::Bound(
-                busbar_kernel_identity::operator::Judged {
-                    words: Ok(Some(busbar_contract::auth_calls::OperatorClaim {
-                        provider: provider.to_owned(),
-                        canonical: provider.to_owned(),
-                        principal: busbar_kernel_identity::operator::words()
-                            .principal_id
-                            .to_owned(),
-                        first_party: true,
-                        version: String::new(),
-                        signer: String::new(),
-                    })),
-                    inert: Vec::new(),
-                },
-            ),
-        );
-    });
-}
+pub(crate) use crate::config::secret::install_normal_root_metadata; // a fixture: auth_bindings (shard d) and config_validate use it too
 
 /// MIGRATE-ON-BOOT r42 §3: a stamped config.yaml (`config_version: 1`, its first key) passes the
 /// strict parse; the seam has already judged the value.
