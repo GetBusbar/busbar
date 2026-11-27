@@ -83,11 +83,9 @@ pub struct Candidate<'a> {
     /// The configured SWRR weight. Projected to the hook wire so an external hook can implement a
     /// weighted-variant strategy (the signal the built-in `weighted` floor uses).
     pub weight: u32,
-    /// Member context-window ceiling. Projected to the hook wire so a hook can route by context-fit.
-    pub context_max: Option<usize>,
-
+    /// The member's configured tier, verbatim. Core states no context window or per-token price of a
+    /// member (PT2b F5): a capacity reaches a hook as a named attribute, a price as its cost terms.
     pub tier: Option<&'a str>,
-    pub cost_per_mtok: Option<f64>,
     /// Free-form operator tags. Projected to the hook wire (omitted when empty).
     pub tags: &'a [String],
 

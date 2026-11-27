@@ -39,6 +39,10 @@ pub struct CandidateIn<'a> {
     pub provider: &'a str,
     pub tier: Option<&'a str>,
     pub tags: &'a [&'a str],
+    /// The capacities the member states (name, amount), in name order, written as C_TAG_PAIR
+    /// `capacity.<name>` = the amount's decimal text. Core reads no name: each is the plane's want key
+    /// or the operator's tag (PT2b F5: no context window or price rides the record).
+    pub capacity: &'a [(&'a str, u64)],
     pub cost_terms: &'a [CostTermIn<'a>],
 }
 
