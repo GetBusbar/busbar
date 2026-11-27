@@ -1541,7 +1541,7 @@ fn a_run_not_recorded_in_time_is_the_durability_refusal() {
         RunNotRecorded::STALLED.retry_after_s,
         DURABILITY_RETRY_AFTER_S
     );
-    assert!(DURABILITY_RETRY_AFTER_S > 0);
+    const { assert!(DURABILITY_RETRY_AFTER_S > 0) };
 }
 
 /// RUN-ONCE C (review point 3): the tick asks the money writer's COMMITTED-set answer (IX-D's

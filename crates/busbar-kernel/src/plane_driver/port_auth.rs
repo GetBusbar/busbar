@@ -551,7 +551,8 @@ fn rendered<K: Calls + ?Sized>(
         || Writer::put(&mut arg, busbar_plugin_abi::plane::tag::BODY, body).is_ok()
     {
         arg.as_bytes()
-    } else if let Some(request) = effects.render_request() {
+    } else {
+        let request = effects.render_request()?;
         // Reply caps plugin-owned output. A render argument is host input and may span the
         // admitted body. Fund the complete contiguous record sequence before allocating it.
         let prefix = arg.as_bytes().len();
@@ -567,8 +568,6 @@ fn rendered<K: Calls + ?Sized>(
         .ok()?;
         encoded = storage;
         encoded.as_ref()
-    } else {
-        return None;
     };
     match render(calls, req, RENDER_REFUSAL, input, effects) {
         Ok(items) if !items.is_empty() => Some(items),

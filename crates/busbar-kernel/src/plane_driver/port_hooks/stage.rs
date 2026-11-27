@@ -941,7 +941,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
 fn lend_units(stage: &mut Stage, classes: &Arc<[UsageClass]>, answers: &[Answer], lane: &str) {
     let estimates = super::super::usage::UnitEstimates::of(
         classes,
-        answers
+        &answers
             .iter()
             .flat_map(|answer| answer.expects.iter())
             .map(|item| (&*item.class, item.amount, item.scale)),

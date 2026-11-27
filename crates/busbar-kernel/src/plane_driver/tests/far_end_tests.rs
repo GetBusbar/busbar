@@ -6227,40 +6227,6 @@ mod frame_auth_tests;
 mod credential_owner_split {
     use super::*;
 
-    struct NoUpstreams;
-
-    impl crate::upstreams::Upstreams for NoUpstreams {
-        fn get(&self, _: &str) -> Option<Arc<crate::upstreams::UpstreamDef>> {
-            None
-        }
-    }
-
-    async fn caller_mode() -> AuthBinding {
-        let no_logins: Vec<(&str, Arc<dyn busbar_ports::auth::AuthPort>)> = Vec::new();
-        let connections = crate::connections::StoreConnections::new(
-            Arc::new(crate::plugin_records::StoreRecords::new(
-                crate::real_store::core().await,
-            )),
-            &[9u8; 32],
-            Arc::new(NoUpstreams),
-            Arc::new(crate::connections::ConnectLogins::new(no_logins)),
-            "https://busbar.example",
-        )
-        .expect("a 32-byte at-rest key");
-        AuthBinding::Caller(crate::auth_bindings::native::CallerRouteBinding {
-            upstream: "upstream-x".into(),
-            grants: Arc::new(crate::connections::SeatGrants::new(
-                Arc::new(connections),
-                crate::plane_driver::port_intents::Namespace {
-                    plugin: Arc::from("plane-a"),
-                    name: Arc::from("tools"),
-                    instance: 3,
-                    slot: 0,
-                },
-            )),
-        })
-    }
-
     /// The caller's Busbar credential (the one the gate consumed), which a caller-mode member must never present.
     const BUSBAR_KEY: &[u8] = b"alice-busbar-key";
     /// The connection's grant core holds for alice, and the credential the auth port mints from it.

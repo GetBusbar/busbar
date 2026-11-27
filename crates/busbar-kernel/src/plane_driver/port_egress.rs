@@ -863,9 +863,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         reason = reason.as_str(),
                         "DIAG-B10 the egress walk exhausted on a refusal"
                     );
-                    if s.log.is_none() {
-                        return None;
-                    }
+                    s.log.as_ref()?;
                     reason.as_str()
                 }
             };

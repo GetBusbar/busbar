@@ -125,23 +125,6 @@ pub(crate) struct Facts {
     pub(crate) far_end_answered: bool,
     /// A byte of the reply reached the caller.
     pub(crate) streamed: bool,
-    /// A byte of the reply reached the caller from a piece that carried the far end's bytes (or a
-    /// piece of the kernel's, for an answer the plane makes itself): the answer's CONTENT began.
-    /// A byte the plane writes on a far-end piece that carried none (its own closing frame for an
-    /// answer cut before its first byte) is not content, so that unit ended before its first byte.
-    pub(crate) content: bool,
-    /// The far end CUT the answer after its head (its connection failed, or the send's deadline
-    /// passed): the plane was handed its last piece with `PIECE_CUT`.
-    pub(crate) cut: bool,
-    /// The reply's head was stated to the caller (once: a head with no body may precede the
-    /// answer's first byte).
-    pub(crate) headed: bool,
-    /// The status that head stated (`0`: the plane stated none).
-    pub(crate) status: u32,
-    /// The live attempt's answer is relayed as the unit's: a terminal's dispatch (a spill, the
-    /// least-bad bypass, a queued slot), which 1.5.5 never failed over, so a retry verdict on it
-    /// renders the answer instead.
-    pub(crate) relayed: bool,
     /// The last cumulative units the plane reported.
     pub(crate) units: Vec<UnitCount>,
     /// The unit closed on the plane's own done: a READY `on_piece` answer that said the reply is
