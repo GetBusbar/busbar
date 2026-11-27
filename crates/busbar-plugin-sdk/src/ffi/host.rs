@@ -535,7 +535,7 @@ impl OutLease<'static> {
     ///
     /// The higher-ranked closure cannot return a lease into the lender:
     /// ```compile_fail
-    /// use crate::ffi::host::OutLease;
+    /// use busbar_plugin_sdk::ffi::host::OutLease;
     /// let mut bytes = [0; 32];
     /// let escaped = OutLease::with_fixed(&mut bytes, |lease| {
     ///     std::mem::replace(lease, OutLease::new(Vec::new(), 0).unwrap())

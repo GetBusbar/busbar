@@ -73,7 +73,7 @@
 /// block with ONE attribute added):
 ///
 /// ```
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {
 ///             /// A view.
@@ -97,7 +97,7 @@
 /// ```
 /// An attribute on a pod:
 /// ```compile_fail
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {
 ///             /// A view.
@@ -122,7 +122,7 @@
 /// ```
 /// On a pod's field:
 /// ```compile_fail
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {
 ///             /// A view.
@@ -147,7 +147,7 @@
 /// ```
 /// On a view:
 /// ```compile_fail
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {
 ///             /// A view.
@@ -172,7 +172,7 @@
 /// ```
 /// On a view's field:
 /// ```compile_fail
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {
 ///             /// A view.
@@ -202,7 +202,7 @@
 /// revision 2 (`@at_revision` states a test declaration's own revision; every kind of this crate is at 1):
 ///
 /// ```
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     @at_revision 2
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
@@ -217,7 +217,7 @@
 /// fn main() {}
 /// ```
 /// ```
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     @at_revision 2
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
@@ -233,7 +233,7 @@
 /// ```
 /// The same tag at `since = 1`:
 /// ```compile_fail
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     @at_revision 2
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
@@ -249,7 +249,7 @@
 /// ```
 /// The same constant at `since = 1`:
 /// ```compile_fail
-/// crate::kind! {
+/// busbar_plugin_sdk::kind! {
 ///     @at_revision 2
 ///     pub trait B: kind = 2, abi = 2 {
 ///         views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
