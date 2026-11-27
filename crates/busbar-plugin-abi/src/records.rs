@@ -982,6 +982,13 @@ impl<'a> From<busbar_ffi::Out<'a>> for Out<'a> {
         Out { sink }
     }
 }
+impl Out<'_> {
+    /// The process-wide host this output belongs to (the one `bb_host`), for a value that outlives the call
+    /// and must reach the host later (SR5c: `plane::hold_body`'s `HeldBytes`).
+    pub fn host(&self) -> &'static busbar_ffi::Host {
+        self.sink.host()
+    }
+}
 impl RawWrite for Out<'_> {
     fn written(&self) -> usize {
         self.sink.written()

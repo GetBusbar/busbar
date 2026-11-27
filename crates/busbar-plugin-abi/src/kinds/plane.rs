@@ -1143,6 +1143,17 @@ crate::kind! {
         /// of what the upstream answers and state OUTPUT (see OUTPUT: per answer of a stream). Never set when no output
         /// gate is selected (that unit is today's path, byte for byte).
             RQ_OUTPUT: u32 = 8;
+        /// SR5c (rides the PT2b plane fingerprint move): RQ_BODY_HELD = core lends this `request` call's body
+        /// past the call. Inside the call the plane may hold it (`plane::hold_body`, plane host service
+        /// SVC_HOLD_BODY) and keep reading the same memory with no copy until it drops the hold
+        /// (SVC_RELEASE_BODY), which may be after `end`. Unset (or a refused hold): the body is borrowed for
+        /// the call only, as always.
+            RQ_BODY_HELD: u32 = 16;
+        /// Plane host service 1 (`service_id(Plane, 1)`): HOLD the lent request body. blobs: `[0]` = the body
+        /// as lent; OK answers one u64 handle (LE). REFUSED: core lends no such memory now.
+            SVC_HOLD_BODY: u64 = 0x0006_0000_0001;
+        /// Plane host service 2: RELEASE one hold. head: the handle (u64); blobs: `[0]` = the held body.
+            SVC_RELEASE_BODY: u64 = 0x0006_0000_0002;
         /// RouteRec.flags: ROUTE_CATALOG = a member listing; core answers it with render(RENDER_CATALOG).
         /// Round 8: ROUTE_ADMIN = an admin verb. Core mounts it on the **admin router** (`admin_listen`) at
         /// `<this instance's admin mount>` + the path pattern, never on the data listener, behind the existing
@@ -1751,6 +1762,21 @@ crate::kind! {
             /// States D_HELD_PUSH: this plane's sessions state PUSH_TARGET and the held PUSH (see the tag).
             pub fn held_push(d: &mut crate::plugin::Describe<'_>) {
                 d.item(tag::D_HELD_PUSH, &[]);
+            }
+
+            /// SR5c: inside `request`, hold the lent body past the call with no copy (SVC_HOLD_BODY). Some
+            /// only when core set RQ_BODY_HELD and answered the hold OK: the value reads the same memory core
+            /// lent until it drops (SVC_RELEASE_BODY), from any thread, `end` or not. None: borrow and copy,
+            /// as before. `bytes::Bytes::from_owner` takes it as is.
+            pub fn hold_body(
+                req: &PlaneReq<'_>,
+                body: crate::types::Bytes<'_>,
+                out: &crate::records::Out<'_>,
+            ) -> Option<crate::types::HeldBytes> {
+                if req.flags & RQ_BODY_HELD == 0 {
+                    return None;
+                }
+                crate::types::HeldBytes::hold(out.host(), body)
             }
 
             /// The most D_PROTOCOL_CALLER_CARRIER items one protocol word may state (see the tag).

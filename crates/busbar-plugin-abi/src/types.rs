@@ -16,7 +16,8 @@ pub use busbar_ffi::vt::{
     CALL_TEXTS_AT,
 };
 pub use busbar_ffi::{
-    Bytes, Call, Entry, KindCode, Pair, RawOut, Slice, Status, Str, TOKEN_SESSION, Token, View,
+    Bytes, Call, Entry, HeldBytes, KindCode, Pair, RawOut, Slice, Status, Str, TOKEN_SESSION,
+    Token, View,
 };
 
 /// The seal of `View`, `SyncArg` and `AsyncArg` (IF §2, §2.4 `sealed::Sealed`). `kind!` implements it for the

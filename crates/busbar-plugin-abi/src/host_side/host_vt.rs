@@ -768,6 +768,8 @@ fn hmac_parts_body(call: &busbar_ffi::Call<'_>, out: &mut RawOut) -> busbar_ffi:
 /// The one entry for every kind's own host services (core 2.0). The host states which ids it serves; an
 /// unknown id is FAULT. Store service 1 is the store-open recoverable gate: head = the count (`u64`), no
 /// answer records, OK or REFUSED. Core service 1 (`core_service::HMAC_PARTS`) is the HMAC over parts.
+/// Plane services 1 and 2 (`plane::SVC_HOLD_BODY`, `SVC_RELEASE_BODY`, SR5c) hold and give back a lent request body
+/// (`host_side::lend`).
 extern "C" fn host_service(
     _ctx: Ctx<'_>,
     id: u64,
@@ -788,6 +790,8 @@ extern "C" fn host_service(
             }
         }
         crate::host::core_service::HMAC_PARTS => hmac_parts_body(call, out),
+        crate::plane::SVC_HOLD_BODY => crate::host_side::lend::hold(call, out),
+        crate::plane::SVC_RELEASE_BODY => crate::host_side::lend::release(call),
         _ => busbar_ffi::Status::FAULT,
     })
 }

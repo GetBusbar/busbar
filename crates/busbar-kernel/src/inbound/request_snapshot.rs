@@ -112,6 +112,14 @@ fn append(
     Ok(start..end)
 }
 
+/// SR5c: a plane may hold the admitted body past its `request` call (`host_side::lend`); the hold is one more
+/// reference to this snapshot, so the body stays charged and unchanged until the plane gives it back.
+impl busbar_plugin_abi::host_side::lend::Lendable for ChargedRequestSnapshot {
+    fn lent(&self) -> &[u8] {
+        self.body()
+    }
+}
+
 impl ChargedRequestSnapshot {
     /// Reserve the complete independent copy before allocating, without an intermediate Pair vector.
     pub fn capture<'a, H>(

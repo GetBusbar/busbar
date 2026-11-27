@@ -3506,7 +3506,13 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<PlaneSession, PortError> {
         let max_out = self.live()?;
-        let req = plane_req(req);
+        let mut req = plane_req(req);
+        // SR5c: RQ_BODY_HELD is core's word alone, and only when this call's body lies in the owner core
+        // lends for it (host_side::lend::Offer): the plane may then hold it past the call with no copy.
+        req.flags &= !p::RQ_BODY_HELD;
+        if busbar_plugin_abi::host_side::lend::offered(body) {
+            req.flags |= p::RQ_BODY_HELD;
+        }
         sync_out(max_out, |out| {
             let (session, answer) = self
                 .proxy
