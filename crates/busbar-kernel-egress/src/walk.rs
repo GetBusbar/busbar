@@ -644,6 +644,13 @@ impl Walk {
         self.park_wait(ports, std::borrow::Cow::Owned(wait), token, at)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the queue exhaustion terminal, parked at most once per member set and only after it refused every member: the waiting list and the owned wait (name, kept members) are moved into the returned Parked, and the eligible set is bounded by the set's members"
+        )
+    )]
     fn park_wait<'p>(
         &mut self,
         ports: &WalkPorts<'p>,
