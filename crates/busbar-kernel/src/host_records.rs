@@ -56,7 +56,7 @@ pub const CLAIM_KIND: &str = "busbar.record-claim";
     not(test),
     expect(
         clippy::disallowed_methods,
-        reason = "the scoped key is the owned answer: the store call or future it is moved into outlives the borrow; sized by the configured instance label (at most u16::MAX bytes) plus the writer key (x2 open: no cap on a records.get/list/write key before this copy)"
+        reason = "the scoped key is the owned answer: the store call or future it is moved into outlives the borrow; 2 bytes plus the admitted instance label (KernelServices::admit refuses one over u16::MAX bytes, AdmitRefused::LabelUnfit, host_services.rs) plus the key: a guest key, list prefix or chain scope over host_services::MAX_GUEST_KEY (= plugin_records::MAX_KEY 1024) is refused at the entry of records_get, records_list, record_write, record_transaction and observe_chain_life before it reaches here; kernel-built keys add only fixed chain or life framing to such a scope, and keys read back from the instance's rows were written through those entries"
     )
 )]
 pub fn record_key(instance: &str, key: &[u8]) -> Vec<u8> {
