@@ -202,13 +202,9 @@ impl Projection {
     fn rewritten(&mut self, bytes: SecureVec, answer: &mut Answer) {
         use busbar_plugin_abi::fail::fact::*;
         self.conversation = Some(Arc::new(bytes));
-        // The counts of the content the rewrite replaced: each held at most once.
-        for stale in [
-            PJ_TOTAL_CHARS,
-            PJ_MESSAGE_COUNT,
-            PJ_SYSTEM_CHARS,
-            PJ_TEXT_COMPLETE,
-        ] {
+        // The kind-level facts of the content the rewrite replaced: each held at most once. A field
+        // the plane stated by its own name (PROJECT_FIELD) stands until the plane states it again.
+        for stale in [PJ_TOTAL_CHARS, PJ_TEXT_COMPLETE] {
             let _ = take_one(&mut self.facts, |(key, _)| *key == stale);
         }
         self.absorb(answer);
