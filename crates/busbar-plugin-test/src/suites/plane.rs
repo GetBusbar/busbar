@@ -14,12 +14,12 @@
 
 use std::collections::BTreeMap;
 
+use super::Source;
 use busbar_plugin_sdk::fail::refused::{
     R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_DENIED, R_EXPIRED, R_NOT_FOUND, R_NOT_TRUSTED, R_POLICY,
     R_RATE_LIMITED, R_UNSUPPORTED,
 };
 use busbar_plugin_sdk::plane as p;
-use busbar_plugin_sdk::plugin::Plugin;
 use busbar_plugin_sdk::records::Reply;
 use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::codec::plane::{
@@ -29,7 +29,6 @@ use busbar_ports::codec::plane::{
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlanePort, PlaneSession, TargetIn};
 use busbar_ports::PortError;
 
-use super::harness::Harness;
 use super::PlaneCase;
 use crate::fake_needs::FakeNeeds;
 
@@ -466,12 +465,7 @@ fn drive(
     }
 }
 
-pub(super) fn run(
-    plugin: &'static Plugin,
-    config: &[u8],
-    needs: FakeNeeds,
-    cases: &[PlaneCase<'_>],
-) {
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds, cases: &[PlaneCase<'_>]) {
     let kernel = needs.kernel();
     let mut core = Core {
         records: BTreeMap::new(),
@@ -481,7 +475,7 @@ pub(super) fn run(
             .map(|(_, grant)| grant.clone())
             .collect(),
     };
-    let harness = match Harness::admit(plugin, needs) {
+    let harness = match source.admit(needs) {
         Ok(harness) => harness,
         Err(refusal) => panic!("plane suite: the image was refused at admission: {refusal:?}"),
     };

@@ -18,6 +18,7 @@
 //! - C-COST-TERMS / C_HAS_*: a view with an unpriced class and a candidate with no latency sample never makes the
 //!   hook fault, and a `fastest` hook never ranks the no-sample member first.
 
+use super::Source;
 use busbar_plugin_sdk::hook::{
     self, C_HAS_BUDGET, C_HAS_LATENCY, C_HAS_RATE_HEADROOM, FB_WANTS_CONTENT, M_ON, M_ON_IO,
     POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE, STAGE_RESPONSE, STAGE_ROUTING,
@@ -26,7 +27,6 @@ use busbar_plugin_sdk::hook::{
     VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
 };
 use busbar_plugin_sdk::host_side::caller::CallStack;
-use busbar_plugin_sdk::plugin::Plugin;
 use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::hook::{
     BudgetIn, CandidateIn, CostTermIn, HookAnswer, HookCall, HookPort, HookView,
@@ -38,8 +38,9 @@ use crate::fake_needs::FakeNeeds;
 
 type Candidate = hook::CandidateRec;
 
-pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-    let h = Harness::admit(plugin, needs)
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
+    let h = source
+        .admit(needs)
         .unwrap_or_else(|r| panic!("hook suite: admission refused the image: {r:?}"));
     assert_eq!(
         h.kind(),

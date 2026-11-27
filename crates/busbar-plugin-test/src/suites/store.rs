@@ -15,8 +15,8 @@
 //! The conformance module and the slot seal exist only under the `test-seal` feature (a plugin crate's
 //! dev-dependency opt-in, STH-ROWS D-7); without it the suite panics with that instruction.
 
+use super::Source;
 use crate::fake_needs::FakeNeeds;
-use busbar_plugin_sdk::plugin::Plugin;
 
 #[cfg(feature = "test-seal")]
 pub(crate) fn run_parameterized(
@@ -26,12 +26,12 @@ pub(crate) fn run_parameterized(
     cases::run_parameterized(host, case);
 }
 
-pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
     #[cfg(feature = "test-seal")]
-    cases::run(plugin, config, needs);
+    cases::run(source, config, needs);
     #[cfg(not(feature = "test-seal"))]
     {
-        let _ = (plugin, config, needs);
+        let _ = (source, config, needs);
         panic!(
             "suites::store needs busbar-plugin-test's `test-seal` feature (dev-dependency only): \
              the store adapter's kernel seal and the slot keys are minted by it"
@@ -43,6 +43,7 @@ pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
 mod cases {
     use std::sync::Arc;
 
+    use crate::suites::Source;
     use busbar_contract::persistence::conformance::{self as sdk, Subject};
     use busbar_contract::persistence::{
         control, Address, AttemptId, Candidate, CommitKey, Decision, Durability, ExpectedValue,
@@ -51,7 +52,6 @@ mod cases {
     };
     use busbar_contract::plugin::TestKernelSeal;
     use busbar_contract::Secret;
-    use busbar_plugin_sdk::plugin::Plugin;
     use busbar_ports::store::StoreHandle;
 
     use crate::fake_needs::FakeNeeds;
@@ -79,9 +79,10 @@ mod cases {
         }
     }
 
-    pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-        let host =
-            StoreHarness::admit(plugin, needs).unwrap_or_else(|r| panic!("admit refused: {r:?}"));
+    pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
+        let host = source
+            .store_harness(needs)
+            .unwrap_or_else(|r| panic!("admit refused: {r:?}"));
         crate::store::run_suite(&host, |case| {
             let name = format!("store-{case}");
             StoreCase::new(name.clone(), config_for(config, &name))
