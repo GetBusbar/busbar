@@ -7,7 +7,6 @@
 //! busbar-hook-webrequest 659f6be (`error_status`'s reason table, itself the `http` crate's).
 #![cfg(feature = "http1")]
 
-
 use std::collections::VecDeque;
 
 use busbar_plugin_sdk::http1::{

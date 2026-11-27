@@ -8,7 +8,7 @@
 //! (records, host, need, call, stamp, plugin, fp) and the seven kinds (`kinds::*`) at the root; `ffi`, the C-layout
 //! boundary and its entry glue, the one module that holds `unsafe` (pinned in `unsafe.yaml`); `secure` (always);
 //! features `host` (core's side of the calling glue, with core's HostFns bodies injected), `json`, `count`,
-//! `memio`. The loader's side (dlopen, symbol resolve, image bounds) is core's, never here.
+//! `http1`, `date`, `codec`, `memio`. The loader's side (dlopen, symbol resolve, image bounds) is core's, never here.
 //!
 //! The MIN-3 plugin interface (ABI-MIN3-INTERFACE, round 34): the records codec, Host services, Need steps,
 //! the plugin header, `Open`/`Describe`, the stamp, the fingerprint and the seven kind traits; feature `host`
@@ -51,9 +51,13 @@ macro_rules! mechanism {
 #[doc(hidden)]
 pub mod bridge;
 pub mod call;
+#[cfg(feature = "codec")]
+pub mod codec;
 pub mod codes;
 #[cfg(feature = "count")]
 pub mod count;
+#[cfg(feature = "date")]
+pub mod date;
 pub mod fail;
 pub mod ffi;
 pub mod fp;
@@ -61,6 +65,8 @@ pub mod generic;
 pub mod host;
 #[cfg(feature = "host")]
 pub mod host_side;
+#[cfg(feature = "http1")]
+pub mod http1;
 #[cfg(feature = "json")]
 pub mod json;
 pub mod kind;
