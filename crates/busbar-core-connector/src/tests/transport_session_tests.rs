@@ -210,11 +210,9 @@ impl Script {
                 }),
                 Out::NoTaken => {}
                 Out::Upgrade(protocol, leftover) => {
-                    sink(TransportOut::Upgrade {
-                        protocol: *protocol,
-                    });
+                    sink(TransportOut::Upgrade { protocol });
                     if !leftover.is_empty() {
-                        sink(TransportOut::Leftover(*leftover));
+                        sink(TransportOut::Leftover(leftover));
                     }
                 }
             }

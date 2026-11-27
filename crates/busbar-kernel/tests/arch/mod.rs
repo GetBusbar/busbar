@@ -261,12 +261,9 @@ mod base_choice {
     #[test]
     fn the_base_is_chosen_from_the_named_base_and_the_refs_that_resolve() {
         // (row, BUSBAR_LOC_BASE, facts, Ok((base, tip)) or Err(a word of the refusal))
-        let rows: Vec<(
-            &str,
-            Option<&str>,
-            BaseFacts,
-            Result<(&str, Option<&str>), &str>,
-        )> = vec![
+        type Expected<'a> = Result<(&'a str, Option<&'a str>), &'a str>;
+        type Row<'a> = (&'a str, Option<&'a str>, BaseFacts, Expected<'a>);
+        let rows: Vec<Row<'_>> = vec![
             (
                 "unset, off the line",
                 None,
