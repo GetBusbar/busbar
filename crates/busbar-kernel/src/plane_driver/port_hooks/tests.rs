@@ -914,6 +914,73 @@ async fn recs_of(
     recs
 }
 
+/// A hook that keeps each candidate's capacities as its view lent them.
+struct CapacitySpy(Mutex<Vec<Vec<(String, u64)>>>);
+impl HookPort for CapacitySpy {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
+        self.0
+            .lock()
+            .unwrap()
+            .extend(view.candidates.iter().map(|candidate| {
+                candidate
+                    .capacity
+                    .iter()
+                    .map(|(name, amount)| ((*name).to_owned(), *amount))
+                    .collect()
+            }));
+        HookCall::Done(Ok(abstain()))
+    }
+}
+
+/// PT2b F5 (red before): a hook is shown each member's capacities as the member states them
+/// (generic named amounts, core reads none of their names), in name order, and nothing for a
+/// member that states none. Core holds no context window or price of its own to show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_is_shown_each_members_stated_capacities() {
+    let fixture = Fixture::new();
+    let spy = Arc::new(CapacitySpy(Mutex::default()));
+    let call = configured(spy.clone(), PromptAccess::No, UserAccess::No);
+    let stated = Arc::new(std::collections::BTreeMap::from([
+        (Box::<str>::from("window"), 4000),
+        (Box::<str>::from("depth"), 1),
+    ]));
+    let candidates = vec![
+        CandidateView {
+            facts: CandidateFacts {
+                idx: 0,
+                capacity: Arc::clone(&stated),
+                ..Default::default()
+            },
+            lane: Text::fixed("plane/lane-a"),
+        },
+        CandidateView {
+            facts: CandidateFacts {
+                idx: 1,
+                ..Default::default()
+            },
+            lane: Text::fixed("plane/lane-b"),
+        },
+    ];
+    let projection = Projection::default();
+    let lent = Lent::of(&fixture, candidates, Vec::new());
+    let input = lent.input(&projection, &fixture);
+    assert!(call::one(&call, abi::POINT_ROUTE, &input).await.is_ok());
+    let seen = spy.0.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            vec![("depth".to_owned(), 1), ("window".to_owned(), 4000)],
+            Vec::new()
+        ]
+    );
+}
+
 /// RED before §E (#459): a hook that did not request `candidate_error_rate` was shown it anyway
 /// (the error_rate leak); nor is it shown the breaker or the p95.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1015,37 +1082,40 @@ async fn latency_p95_saturates_at_u32_max() {
     }
 }
 
-/// §E is additive: `_r` became `latency_p95_ms` in place, so the record's size and every offset
-/// are unchanged and an image built before reads the same bytes.
+/// PT2b F5: the record holds only generic member facts. The context window and the per-token
+/// price are gone from it (a member's capacities travel as named attributes, its price as its cost
+/// terms), so the record is 48 bytes; their presence bits 8 and 16 are retired, never reused.
 #[test]
-fn candidate_rec_layout_unchanged() {
+fn candidate_rec_layout_holds_no_window_or_price() {
     use std::mem::{offset_of, size_of};
     type R = abi::CandidateRec;
-    assert_eq!(size_of::<R>(), 64);
+    assert_eq!(size_of::<R>(), 48);
     assert_eq!(offset_of!(R, index), 0);
     assert_eq!(offset_of!(R, flags), 4);
-    assert_eq!(offset_of!(R, context_max), 8);
-    assert_eq!(offset_of!(R, cost_per_mtok_micros), 16);
-    assert_eq!(offset_of!(R, latency_ms), 24);
-    assert_eq!(offset_of!(R, budget_remaining_micros), 32);
-    assert_eq!(offset_of!(R, error_rate_ppm), 40);
-    assert_eq!(offset_of!(R, breaker), 44);
-    assert_eq!(offset_of!(R, rate_headroom_ppm), 48);
-    assert_eq!(offset_of!(R, latency_p95_ms), 52);
-    assert_eq!(offset_of!(R, weight), 56);
-    assert_eq!(offset_of!(R, available_concurrency), 60);
-    // The presence bits are distinct.
+    assert_eq!(offset_of!(R, latency_ms), 8);
+    assert_eq!(offset_of!(R, budget_remaining_micros), 16);
+    assert_eq!(offset_of!(R, error_rate_ppm), 24);
+    assert_eq!(offset_of!(R, breaker), 28);
+    assert_eq!(offset_of!(R, rate_headroom_ppm), 32);
+    assert_eq!(offset_of!(R, latency_p95_ms), 36);
+    assert_eq!(offset_of!(R, weight), 40);
+    assert_eq!(offset_of!(R, available_concurrency), 44);
+    // The presence bits are distinct and none is a retired one.
     let bits = [
         abi::C_HAS_LATENCY,
         abi::C_HAS_BUDGET,
         abi::C_HAS_RATE_HEADROOM,
-        abi::C_HAS_CONTEXT_MAX,
-        abi::C_HAS_COST,
         abi::C_HAS_ERROR_RATE,
         abi::C_HAS_BREAKER,
         abi::C_HAS_LATENCY_P95,
     ];
-    assert_eq!(bits.iter().fold(0, |all, bit| all | bit).count_ones(), 8);
+    let all = bits.iter().fold(0, |all, bit| all | bit);
+    assert_eq!(all.count_ones(), 6);
+    assert!(abi::RETIRED_VALUES.contains(&("C_HAS_CONTEXT_MAX", 8)));
+    assert!(abi::RETIRED_VALUES.contains(&("C_HAS_COST", 16)));
+    assert_eq!(all & (8 | 16), 0);
+    // The content statement keeps its number: a rename moves no number.
+    assert_eq!(abi::FB_WANTS_CONTENT, 1);
 }
 
 /// RED before UD-07 (the owner: "restore core hook signal candidate_error_rate (plane-neutral)";

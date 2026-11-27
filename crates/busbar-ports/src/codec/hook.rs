@@ -526,6 +526,65 @@ mod tests {
         assert_eq!(all.len(), 2);
     }
 
+    /// PT2b F5 (red before): a candidate carries the capacities its member states as generic named
+    /// attributes, one C_TAG_PAIR each (`capacity.<name>` = the amount as decimal text), after its
+    /// tags and before its cost terms. Core names no capacity: the name is the plane's want key or
+    /// the operator's tag, opaque. The record itself carries no context window and no price.
+    #[test]
+    fn a_candidates_capacities_are_named_attributes() {
+        let terms = [CostTermIn {
+            class: "work",
+            price_per_unit: Some(1.0),
+            expected_units: 1.0,
+        }];
+        let cands = [CandidateIn {
+            rec: cand(0, 0),
+            member: "m0",
+            provider: "p0",
+            tier: None,
+            tags: &["t1"],
+            capacity: &[("context_max", 128_000), ("depth", 0)],
+            cost_terms: &terms,
+        }];
+        let v = HookView {
+            signals: &[],
+            fields: &[],
+            candidates: &cands,
+            budgets: &[],
+            conversation: None,
+            content_type: None,
+            body: None,
+            identity: None,
+        };
+        let mut w = Reply::new();
+        encode_view(&mut w, &v).unwrap();
+        let all: Vec<_> = Records::new(w.as_bytes()).map(|r| r.unwrap()).collect();
+        assert_eq!(all.len(), 1);
+        let (_, tail) = all[0].pod_tail::<CandidateRec>().unwrap();
+        let nested = Records::new(tail).collect::<Result<Vec<_>, _>>().unwrap();
+        let order: Vec<u16> = nested.iter().map(|r| r.tag).collect();
+        assert_eq!(
+            order,
+            [
+                tag::C_MEMBER,
+                tag::C_PROVIDER,
+                tag::C_TAG,
+                tag::C_TAG_PAIR,
+                tag::C_TAG_PAIR,
+                tag::C_COST_TERM
+            ]
+        );
+        assert_eq!(
+            nested[3].pair().unwrap(),
+            ("capacity.context_max", b"128000".as_slice())
+        );
+        assert_eq!(
+            nested[4].pair().unwrap(),
+            ("capacity.depth", b"0".as_slice())
+        );
+        assert_eq!(core::mem::size_of::<CandidateRec>(), 48);
+    }
+
     #[test]
     fn identity_records_follow_the_body() {
         let mut ident = Reply::new();
