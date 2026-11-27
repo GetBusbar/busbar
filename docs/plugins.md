@@ -34,6 +34,8 @@ plugins only (the plugins linked into the distribution). There, with `plugins.en
 tarball in the plugins directory refuses the boot, and the error names the plugin and the platform. It
 is never silently ignored. An image of a retired carrier (tcp, stdio) is still accepted and ignored,
 with its notice, as on Linux. Dropped-in plugin loading on macOS and Windows arrives in 1.6.0-rc.2.
+On macOS and Windows rc.1 ships only the bundled memory store, with no durable bundled store:
+durable stores, and dropped-in loading generally, are Linux only until 1.6.0-rc.2.
 
 - [What makes it a plugin](#what-makes-it-a-plugin)
 - [The artifact](#the-artifact)
@@ -711,6 +713,8 @@ get code executed, and a compromised or replayed plugin must not load.
    directory described next. In 1.6.0-rc.1 the boot loads dropped-in plugins on Linux only: on
    macOS and Windows it loads bundled plugins only, and a dropped-in tarball refuses the boot,
    naming the plugin and the platform (dropped-in plugin loading there arrives in 1.6.0-rc.2).
+   On macOS and Windows rc.1 ships only the bundled memory store, with no durable bundled store:
+   durable stores, and dropped-in loading generally, are Linux only until 1.6.0-rc.2.
    What stages on macOS and Windows today is the packer's native inspection
    (`busbar-plugin-pack pack --native`): the verified bytes are written to a fresh file inside a
    per-process private staging directory and loaded from there. On macOS that directory is created `0700` and the file
