@@ -1981,3 +1981,54 @@ async fn an_answer_first_walk_on_a_hooked_route_is_refused_before_any_hook_or_mo
     );
     assert!(request.pending.admitted().is_none(), "no unit was opened");
 }
+
+/// F13G (SECURITY, Z2-35 old-key bypass; RED before: core handed a hook's REWRITE to the plane as
+/// opaque bytes, so a top-level key the plane never declared, an old key the plane no longer reads
+/// included, reached it and the plane applied what it understood of the rest). Core refuses, before
+/// the plane is called, a REWRITE that is not one JSON object or whose top-level keys are not all
+/// ones the plane declared rewritable (D_REWRITE_KEY): the rewriting hook's failure, so its
+/// `on_error: reject` refuses the request with the shared 503, the plane is never handed the body,
+/// nothing is charged, and the hook's record says it failed and modified nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewrite_naming_a_key_the_plane_did_not_declare_is_refused_before_the_plane() {
+    for body in [
+        &br#"{"messages":["[REDACTED]"],"tools":[]}"#[..],
+        &br#"{"tools":[]}"#[..],
+        &br#"["[REDACTED]"]"#[..],
+        &br#"{"messages":["[REDACTED]"]} {"tools":[]}"#[..],
+    ] {
+        let order = Order::default();
+        let request = request(&order);
+        let plane = projecting(b"card 4111-1111", false);
+        let (result, records) = Box::pin(serve_recorded(
+            &plane,
+            &request,
+            vec![rewriter(&order, body, PolicyOnError::Reject)],
+            Vec::new(),
+        ))
+        .await;
+        let shown = String::from_utf8_lossy(body);
+        match result {
+            Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 503, "{shown}"),
+            other => panic!("{shown}: an undeclared key refuses the request: {other:?}"),
+        }
+        assert_eq!(ordered(&order), ["rewrite"], "{shown}: nothing was charged");
+        assert!(
+            request.pending.admitted().is_none(),
+            "{shown}: no unit was opened"
+        );
+        assert!(
+            plane.rewrites.lock().unwrap().is_empty(),
+            "{shown}: the plane was never handed the body"
+        );
+        assert_eq!(
+            kept(&records),
+            [(
+                "rewrite".to_owned(),
+                busbar_kernel_audit::HookHead::Pass,
+                true
+            )],
+            "{shown}: the refused rewrite is the hook's failure, never a modification"
+        );
+    }
+}
