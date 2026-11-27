@@ -1222,8 +1222,8 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | hook-signal | `candidate_latency_p95_ms` | `candidate_latency_p95_ms` | 6 | unchanged |
 | hook-signal | `routing_policy` | `routing_policy` | 7 | unchanged |
 | hook-signal | `response_tokens_out` | `response_units_out` | 8 | renamed |
-| hook-reply | `messages` | `messages` | 0 | unchanged |
-| hook-reply | `tools` | `definitions` | 1 | renamed: rewrite reply key; a reply still carrying the old key is refused, never ignored |
+| hook-reply | `messages` | removed | - | removed from core: the hook rewrite reply is not read by core in 1.6.0; the body is the plane's own conversation document, handed through opaque and refused by the plane when it does not fit |
+| hook-reply | `tools` | removed | - | removed from core: the hook rewrite reply is not read by core in 1.6.0; the body is the plane's own conversation document, handed through opaque and refused by the plane when it does not fit |
 | hook-budget | `bucket_id` | `bucket_id` | 0 | unchanged |
 | hook-budget | `budget_group` | `budget_group` | 1 | unchanged |
 | hook-budget | `pool` | `member_set` | 2 | renamed: the budget bucket's member-set scope in the hook routing context (`context.budget[]`); absent on a group-wide bucket, as in 1.5.5 |
