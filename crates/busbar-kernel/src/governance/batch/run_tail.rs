@@ -1374,6 +1374,13 @@ impl RunBook {
             .filter(|(usage, _)| !self.bound.contains_key(&usage.run))
             .map(|(usage, _)| usage.run.clone())
             .collect();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "run book on the batch writer's side (beside the money tick, never per request): the stated finals' unknown runs, at most MAX_BOOK_RUNS, ordered once per binding read"
+            )
+        )]
         unknown.sort();
         unknown.dedup();
         unknown

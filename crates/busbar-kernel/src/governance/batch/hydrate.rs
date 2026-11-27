@@ -607,23 +607,21 @@ pub(crate) fn with_node_sums(
             Counter::Unit(unit) => {
                 lanes.name(&cell.lane, unit);
                 if let Some(tag) = era {
-                    {
-                        #[cfg_attr(
-                            not(test),
-                            expect(
-                                clippy::disallowed_methods,
-                                reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
-                            )
-                        )]
-                        #[cfg_attr(
-                            not(test),
-                            expect(
-                                clippy::disallowed_macros,
-                                reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
-                            )
-                        )]
-                        eras.name(&format!("{tag}{ERA_LANE_SEP}{}", cell.lane), unit)
-                    };
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
+                        )
+                    )]
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_macros,
+                            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
+                        )
+                    )]
+                    eras.name(&format!("{tag}{ERA_LANE_SEP}{}", cell.lane), unit);
                 }
             }
         }

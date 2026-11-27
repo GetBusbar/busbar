@@ -2455,6 +2455,13 @@ async fn judge_riders(
     let mut ejected = Vec::new();
     let mut at = 0usize;
     for (index, rider) in riders.iter().enumerate() {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "batch writer conflict check only, never per request: one owned snapshot per held rider predicate, bounded by the refused batch's existing predicate rows across at most MAX_RUNS_PER_CANDIDATE riders; ejected riders retain these snapshots"
+            )
+        )]
         let seen: Vec<Option<Vec<u8>>> = rows
             .get(at..at + rider.predicates.len())
             .map(<[Option<Vec<u8>>]>::to_vec)
