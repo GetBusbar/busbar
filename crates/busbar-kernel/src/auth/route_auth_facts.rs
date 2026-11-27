@@ -61,6 +61,13 @@ pub struct MemberFacts<'a> {
 /// Core's `keys` member named `name`: it reads the operator's key carriers, `authorization` as a
 /// `Bearer` credential and every other field as its whole value (`KeyCarriers::carried_key`).
 #[must_use]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "boot (min3_boot), not per request: the carriers are collected once per keys member, bounded by the operator's configured key carriers"
+    )
+)]
 pub fn keys_member<'a>(name: &'a str, carriers: &KeyCarriers) -> MemberFacts<'a> {
     MemberFacts {
         name,
@@ -110,6 +117,14 @@ fn place_word(place: CarrierPlace) -> &'static str {
 ///
 /// # Errors
 /// A chain member no `members` entry states: the facts would be wrong, so none are written.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_macros,
+        reason = "boot (min3_boot), once per plane instance, not per request: bounded by the plane's configured routes and chain members; the refusal text is a boot-time config error"
+    )
+)]
 pub fn route_auth_facts(
     plane: &str,
     routes: &[PlaneRoute],

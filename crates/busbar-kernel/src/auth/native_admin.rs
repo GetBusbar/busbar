@@ -222,6 +222,13 @@ impl Pending {
             .map_err(|_| AdmissionRefused)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one monotonic clock read per admin completion (spent once per admission), against the request deadline fixed at admission; no allocation"
+        )
+    )]
     pub(super) async fn complete_classified(
         &self,
     ) -> Result<ExecutionAdmission, AdminCompletionRefused> {

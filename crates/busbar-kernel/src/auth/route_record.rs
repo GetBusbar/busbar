@@ -537,6 +537,13 @@ impl RouteRecord {
     /// This record with the money units its plane stated for the route (`D_ROUTE_CHARGES`, read
     /// through `PlanePort::route_charges`): `None`, no item, charges every class.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "route table construction (plane_driver::port_routes, at seat open or reload), not per request: bounded by the plane's stated D_ROUTE_CHARGES names"
+        )
+    )]
     pub fn with_charges(mut self, charges: Option<&[Box<str>]>) -> Self {
         self.charges = match charges {
             None => Charges::Every,
