@@ -290,13 +290,16 @@ pub(crate) enum Staged {
     },
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(unix, windows))]
 impl Staged {
-    /// Whether the dynamic loader still maps the image staged here, probed by its staged name with RTLD_NOLOAD on a
-    /// permanent worker (DES-443 r3 §4): asked after `close_on_worker`, true means the image pinned itself.
+    /// Whether the dynamic loader still maps the image staged here, probed by its staged name on a permanent worker
+    /// (RTLD_NOLOAD on unix, the loaded-module lookup on Windows; DES-443 r3 §4): asked after `close_on_worker`,
+    /// true means the image pinned itself.
     pub(crate) fn still_loaded(&self) -> bool {
         match self {
+            #[cfg(target_os = "linux")]
             Staged::Memfd { fd: Some(fd) } => name_still_loaded(&memfd_name(fd)),
+            #[cfg(target_os = "linux")]
             Staged::Memfd { fd: None } => false,
             Staged::TempFile { path, .. } => path.to_str().is_none_or(name_still_loaded),
         }
@@ -639,13 +642,19 @@ fn retire_memfd(fd: std::os::fd::OwnedFd) {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Whether the dynamic loader maps a library at `name`, asked on a permanent worker without loading anything:
+/// RTLD_NOLOAD on unix, the already-loaded module lookup (GetModuleHandleExW) on Windows. A found handle is
+/// released at once, which only drops the reference the probe took. A panicked probe reads as still loaded.
+#[cfg(any(unix, windows))]
 fn name_still_loaded(name: &str) -> bool {
     let probe = crate::ffi_thread::on_plugin_thread(|| {
+        #[cfg(unix)]
         // SAFETY: RTLD_NOLOAD loads nothing and runs no initialiser; see the doc comment.
         let found = unsafe {
             libloading::os::unix::Library::open(Some(name), libc::RTLD_NOLOAD | libc::RTLD_LAZY)
         };
+        #[cfg(windows)]
+        let found = libloading::os::windows::Library::open_already_loaded(name);
         found.is_ok()
     });
     probe.unwrap_or(true)
