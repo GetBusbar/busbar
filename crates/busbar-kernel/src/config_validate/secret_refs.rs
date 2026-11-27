@@ -598,7 +598,7 @@ pub(crate) enum SecretBearing {
 }
 
 #[cfg(test)]
-#[cfg(busbar_unit_tests = "d")]
+#[cfg(busbar_unit_tests = "c")] // shard c: it installs root metadata through the config tests helper
 #[path = "tests/secret_ref_coverage.rs"]
 mod secret_ref_coverage;
 
