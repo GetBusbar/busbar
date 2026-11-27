@@ -104,5 +104,6 @@ fn boot_refuses_a_stamped_config_with_an_old_word() {
     };
     let refusal = run_in(Path::new("config.yaml"), false, false, &probe)
         .expect_err("boot refuses the stale word");
-    assert!(refusal.contains("request_content"), "{refusal}");
+    assert!(refusal.contains("prompts"), "{refusal}");
+    assert!(refusal.contains("Remove it"), "{refusal}");
 }

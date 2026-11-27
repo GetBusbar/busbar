@@ -9,8 +9,8 @@ export-stream	costs	costs	3	unchanged
 export-stream	decisions	routing	4	renamed
 export-stream	events	events	5	unchanged
 export-stream	identity	identity	6	unchanged
-export-stream	prompts	request_content	7	renamed; reserved, never produced, superseded by content; number 7/8 kept
-export-stream	completions	response_content	8	renamed; reserved, never produced, superseded by content; number 7/8 kept
+export-stream	prompts	-	-	removed from core: one plane's content shape, never produced; content export is the content stream (9); the number stays retired in the export kind (RETIRED_STREAMS), never reused
+export-stream	completions	-	-	removed from core: one plane's content shape, never produced; content export is the content stream (9); the number stays retired in the export kind (RETIRED_STREAMS), never reused
 export-field	correlation_id	correlation_id	0	unchanged
 export-field	ts	ts	1	unchanged
 export-field	ingress_protocol	ingress_protocol	2	unchanged

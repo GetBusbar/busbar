@@ -277,7 +277,7 @@ hooks:
 export:
   logs:
     module: request-log-file
-    streams: [routing, request_content, response_content]   # all three
+    streams: [routing]   # all three
     fields: [member_set, member_requested, member_served, member, cost]
 auth:
   chain: [keys]

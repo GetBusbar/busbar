@@ -85,3 +85,28 @@ fn no_stream_default_set_names_a_retired_field_and_costs_carries_the_sealed_usag
     assert!(costs.contains(&ExportField::Usage), "{costs:?}");
     assert!(costs.contains(&ExportField::CostCents), "{costs:?}");
 }
+
+/// F10 (PM ruling): the content streams 7 and 8 are deleted from core's stream vocabulary. No token
+/// names them, no stream holds their number, and every kept stream keeps its 1.5.5 number (the
+/// discriminant is the stream's id, never its position in `ALL`).
+#[test]
+fn the_retired_content_streams_have_no_token_and_no_number() {
+    for token in [
+        "request_content",
+        "response_content",
+        "prompts",
+        "completions",
+    ] {
+        assert_eq!(ExportStream::from_token(token), None, "{token}");
+        assert!(
+            !ExportStream::vocabulary().contains(token),
+            "{token} is in the vocabulary"
+        );
+    }
+    let ids: Vec<u8> = ExportStream::ALL.iter().map(|s| *s as u8).collect();
+    assert_eq!(ids, [0, 1, 2, 3, 4, 5, 6, 9]);
+    assert_eq!(
+        ExportStream::from_token("content"),
+        Some(ExportStream::Content)
+    );
+}
