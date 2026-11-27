@@ -76,7 +76,7 @@ c-header:                              # W1-A13 !2443 (the cc job; use `CC: [cc]
       - CC: [gcc, clang]
   script:
     - if green_skip; then green_exit; fi
-    - sh crates/busbar-plugin-abi/tests/c_header/cc.sh
+    - sh crates/busbar-plugin-sdk/tests/c_header/cc.sh
 
 ffi-lint:                              # W1-U0 !2438 (blocking; needs refs/remotes/origin/dev for escapes v2 as the test job does)
   stage: check
@@ -86,8 +86,8 @@ ffi-lint:                              # W1-U0 !2438 (blocking; needs refs/remot
   script:
     - if green_skip; then green_exit; fi
     - git fetch --no-tags origin +refs/heads/dev:refs/remotes/origin/dev
-    - k cargo clippy -p busbar-ffi --all-targets --locked -- -D warnings
-    - k cargo clippy -p busbar-ffi --all-targets --all-features --locked -- -D warnings
+    - k cargo clippy -p busbar-plugin-sdk --all-targets --locked -- -D warnings
+    - k cargo clippy -p busbar-plugin-sdk --all-targets --all-features --locked -- -D warnings
     - k_done
 
 ffi-loom:                              # W1-U0 !2438
@@ -97,11 +97,22 @@ ffi-loom:                              # W1-U0 !2438
   rules: !reference [.checked, rules]
   script:
     - if green_skip; then green_exit; fi
-    - RUSTFLAGS="--cfg loom" k cargo test -p busbar-ffi --lib --release loom_tests
+    - RUSTFLAGS="--cfg loom" k cargo test -p busbar-plugin-sdk --lib --release loom_tests
     # C-STALE-PANIC's bare-store negative control (IF §14 round 13; busbar#266): the case must fail, so it runs
     # as should_panic under the test-only cfg (live line: busbar-release ci/core.yml `ffi`).
     - RUSTFLAGS="--cfg busbar_abi_test_bare_current" k cargo test -p busbar-plugin-test --test cases c_stale_panic
     - k_done
+
+# SDK-CRATE-DESIGN §2: busbar-plugin-sdk copied out of the tree and built and tested alone (no workspace, no git,
+# no engine source); red when the crate reaches outside its directory.
+sdk-standalone:
+  stage: check
+  tags: [size-m]
+  extends: .cache-all
+  rules: !reference [.checked, rules]
+  script:
+    - if green_skip; then green_exit; fi
+    - bash ci/sdk/standalone.sh
 
 # --- the plugin repos' jobs: lines for busbar-release template/gitlab-ci.yml (W1-FLEET renders them) -------------
 # Each runs the checks binary built from the core checkout at the repo's `.busbar-ref` pin. $CORE is that checkout.
