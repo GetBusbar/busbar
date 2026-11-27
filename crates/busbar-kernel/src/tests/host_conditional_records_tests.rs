@@ -1199,3 +1199,54 @@ fn conflicting_append_invalidates_stale_committed_hint_before_fresh_resume() {
     assert_eq!(rows.record_transaction(&retry), Ok(Decision::Applied));
     assert_eq!(rows.0.lock().unwrap().scans, 3);
 }
+
+/// A guest record key or chain scope over the host key cap (1024 bytes), or a transaction naming
+/// more chain operations than the chain cap (64), is refused at the host service before any of it
+/// is copied or dispatched; so is a life observation of an oversize scope.
+#[test]
+fn oversize_guest_keys_scopes_and_chain_counts_are_refused_before_dispatch() {
+    let rows = Arc::new(AtomicRows::default());
+    let host = services(Arc::clone(&rows), true);
+    let long = vec![b'k'; 1025];
+    let refused = |candidate: ConditionalCandidate| {
+        host.record_transaction(&caller(), None, candidate, Box::new(|_| {}))
+            .is_err()
+    };
+    let mut predicate = logical();
+    predicate.predicates[0].key = long.clone();
+    assert!(refused(predicate), "a predicate key over the key cap");
+    let mut put = logical();
+    put.mutations[0] = RecordMutation::Put {
+        kind: 0,
+        key: long.clone(),
+        value: b"state".to_vec(),
+    };
+    assert!(refused(put), "a mutation key over the key cap");
+    let mut scope = logical();
+    scope.chains[0] = ChainMutation::Append {
+        kind: 1,
+        scope: long.clone(),
+        life: Expected::Absent,
+        content: b"event".to_vec(),
+    };
+    assert!(refused(scope), "a chain scope over the key cap");
+    let mut many = logical();
+    many.chains = (0..65)
+        .map(|n| ChainMutation::Check {
+            kind: 1,
+            scope: format!("principal/task{n}").into_bytes(),
+            life: Expected::Absent,
+        })
+        .collect();
+    assert!(refused(many), "more chain operations than the chain cap");
+    assert!(
+        rows.0.lock().unwrap().calls.is_empty(),
+        "no refused transaction reaches the store"
+    );
+    assert_eq!(host.pending().queued(), 0);
+    assert!(
+        host.observe_chain_life(&caller(), 1, &long, Box::new(|_| {}))
+            .is_err(),
+        "a life observation of a scope over the key cap"
+    );
+}
