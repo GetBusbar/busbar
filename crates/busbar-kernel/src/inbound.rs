@@ -454,7 +454,10 @@ pub(crate) struct AdmittedRequest {
     line: u32,
     table: Arc<Table>,
     pub(crate) admitted: Option<Admitted>,
-    #[allow(dead_code)] // TODO(lint-debt): written at admission, no non-test reader yet
+    #[expect(
+        dead_code,
+        reason = "TODO(lint-debt): written at admission, no reader yet (test or non-test)"
+    )]
     pub(crate) credential: Option<Secret<String>>,
 
     pub(crate) signed: bool,
