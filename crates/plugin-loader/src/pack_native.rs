@@ -236,6 +236,6 @@ fn stated(
     match *opened {}
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 #[path = "tests/pack_native_tests.rs"]
 mod tests;
