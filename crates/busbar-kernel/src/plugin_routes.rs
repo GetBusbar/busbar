@@ -494,7 +494,7 @@ pub fn plane_routes(seats: &[crate::plane_driver::port::PortSeat]) -> Vec<PlaneR
                 .chain(&routes.upgrade)
                 .map(move |route| PlaneRoute {
                     instance: &seat.instance,
-                    pattern: &*route.pattern,
+                    pattern: &route.pattern,
                     methods: route.methods,
                 })
         })
@@ -516,15 +516,18 @@ pub fn described_plane_routes<'a>(
         .filter(|route| route.flags & (ROUTE_ADMIN | ROUTE_LINE | ROUTE_RECOVERY) == 0)
         .map(|route| PlaneRoute {
             instance,
-            pattern: &*route.pattern,
+            pattern: &route.pattern,
             methods: route.methods,
         })
         .collect()
 }
 
+/// One described plane route: (instance, pattern, methods).
+type DescribedRoute = (Box<str>, Box<str>, u32);
+
 /// The admitted plane images' data-listener routes, `(instance, pattern, methods)`, as the stage
 /// that prepares the images publishes them ([`publish_described_plane_routes`]).
-static DESCRIBED_PLANE_ROUTES: std::sync::RwLock<Vec<(Box<str>, Box<str>, u32)>> =
+static DESCRIBED_PLANE_ROUTES: std::sync::RwLock<Vec<DescribedRoute>> =
     std::sync::RwLock::new(Vec::new());
 
 /// Publish every admitted plane image's described data-listener routes ([`described_plane_routes`]),
@@ -559,10 +562,10 @@ pub fn build_route_table_beside_described(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let planes: Vec<PlaneRoute<'_>> = described
         .iter()
-        .filter(|(instance, _, _)| seated(&**instance))
+        .filter(|(instance, _, _)| seated(instance))
         .map(|(instance, pattern, methods)| PlaneRoute {
-            instance: &**instance,
-            pattern: &**pattern,
+            instance,
+            pattern,
             methods: *methods,
         })
         .collect();

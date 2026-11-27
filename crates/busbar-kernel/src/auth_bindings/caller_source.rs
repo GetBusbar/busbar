@@ -378,7 +378,7 @@ pub fn is_caller_member(target: &crate::plane_driver::provider_catalog::Resolved
 // ([`presented`]). A seat with no Caller-source member, and a non-Caller attempt, add nothing to it.
 #[cfg(test)]
 thread_local! {
-    static CALLER_WORK: std::cell::Cell<u64> = std::cell::Cell::new(0);
+    static CALLER_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The work counter's reading on this thread ([`CALLER_WORK`]).

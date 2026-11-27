@@ -19,9 +19,11 @@ const TRANSITIONS: [(&str, &str, &str); 5] = [
     ("reopened", "operator", "info"),
 ];
 
+type GaugeSet = (String, Vec<(String, String)>, f64);
+
 /// The gauge sets a scrape made: (name, labels, value).
 #[derive(Default)]
-struct Gauges(Mutex<Vec<(String, Vec<(String, String)>, f64)>>);
+struct Gauges(Mutex<Vec<GaugeSet>>);
 
 struct OneGauge {
     key: metrics::Key,

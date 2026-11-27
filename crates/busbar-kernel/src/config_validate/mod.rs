@@ -1446,7 +1446,7 @@ fn judge_plane_rate_card(
                 .keys()
                 .map(move |unit| (key.as_str(), unit.as_str()))
         })
-        .filter(|(key, unit)| !declared.clone().any(|c| c == *unit) && !own_sum(*key, *unit))
+        .filter(|(key, unit)| !declared.clone().any(|c| c == *unit) && !own_sum(key, unit))
         .map(|(_, unit)| unit)
         .collect();
     if !unknown.is_empty() {

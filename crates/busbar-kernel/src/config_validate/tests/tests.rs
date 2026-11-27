@@ -9,6 +9,9 @@ use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
 
 use crate::config;
 
+/// An edit a case applies to a provider config.
+type ProviderEdit = fn(&mut config::ProviderCfg);
+
 fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     config::RootCfg {
         login_limits: Default::default(),
@@ -1268,7 +1271,7 @@ fn native_provider_core_sweep_preserves_metadata_destination_refusal() {
 /// that advice only produces a second refusal. The remedy matches the base_url refusal.
 #[test]
 fn composed_path_metadata_refusal_names_no_retired_carve_out_key() {
-    let cases: [(&str, fn(&mut config::ProviderCfg)); 2] = [
+    let cases: [(&str, ProviderEdit); 2] = [
         ("base_url+path '", |p| {
             p.path = Some("/169.254.169.254/latest".into())
         }),

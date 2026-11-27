@@ -103,7 +103,7 @@ impl SourceTable {
         };
         let ceilings = [p.failures.max, p.aggregate_48, p.aggregate_32];
         let submissions = cut(p.submissions_per_minute, 3);
-        let shared = !self.room_for(SourceBucket::hierarchy(ip), now, window);
+        let shared = !self.room_for(&SourceBucket::hierarchy(ip), now, window);
         for (i, b) in judged_buckets(ip, shared).enumerate() {
             let bucket = self.buckets.entry(b).or_default();
             bucket.prune(now, window);
@@ -148,7 +148,7 @@ impl SourceTable {
         };
         let window = p.failures.window_secs;
         let key = match ip.map(SourceBucket::base) {
-            Some(own) if self.room_for(std::iter::once(own), now, window) => own,
+            Some(own) if self.room_for(&std::iter::once(own), now, window) => own,
             _ => SourceBucket::Shared,
         };
         let bucket = self.buckets.entry(key).or_default();
@@ -181,7 +181,7 @@ impl SourceTable {
     /// `cold::auth::login`); a live bucket is never dropped.
     fn room_for(
         &mut self,
-        wanted: impl Iterator<Item = SourceBucket> + Clone,
+        wanted: &(impl Iterator<Item = SourceBucket> + Clone),
         now: u64,
         window: u64,
     ) -> bool {

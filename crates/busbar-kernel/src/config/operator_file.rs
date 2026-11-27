@@ -96,7 +96,7 @@ pub fn operator_credential_changes(
 ) -> Vec<(String, &'static str)> {
     let reference = OperatorFileDefs::of(running);
     let backed = |providers: &IdentityProviders, name: &str| {
-        providers.get(name).is_some_and(|def| operator_backed(def))
+        providers.get(name).is_some_and(operator_backed)
     };
     let names: std::collections::BTreeSet<&str> = reference
         .names()

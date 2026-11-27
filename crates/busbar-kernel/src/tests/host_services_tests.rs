@@ -26,13 +26,6 @@ impl TestAdmission for KernelServices {
 
 use super::*;
 
-pub(crate) fn verdict_now(r: Ran) -> Stored {
-    match r {
-        Ran::Now(s) => s,
-        Ran::Later => panic!("the answer pended"),
-    }
-}
-
 fn recorder() -> (Arc<Mutex<Option<Stored>>>, Later) {
     let slot = Arc::new(Mutex::new(None));
     let mine = Arc::clone(&slot);

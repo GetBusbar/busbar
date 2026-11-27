@@ -755,11 +755,14 @@ pub enum Redriven<C> {
     Stopped,
 }
 
+/// The (bucket, window)s one retained renewal renews.
+type RenewedWindows = Vec<(Box<str>, u64)>;
+
 #[derive(Clone)]
 pub struct FleetCapStore {
     store: Arc<CoreStore>,
     /// [`Self::renew`]'s retained renewal, keyed by the (bucket, window)s it renews.
-    custody: Arc<RenewalCustody<Vec<(Box<str>, u64)>>>,
+    custody: Arc<RenewalCustody<RenewedWindows>>,
 }
 
 impl FleetCapStore {

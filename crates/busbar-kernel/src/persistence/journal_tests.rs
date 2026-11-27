@@ -2196,7 +2196,7 @@ fn a_refused_journal_group_is_coded_with_the_declared_bound_its_encoded_size_and
     );
     let encoded = logged_number(&text, "encoded").expect("the encoded request size");
     assert!(
-        encoded > 100 * 1024 && encoded > 64 * 1024 && encoded <= declared,
+        encoded > 100 * 1024 && encoded <= declared,
         "the encoded request of one 100 KiB run: {encoded}"
     );
     assert!(!text.contains("larger than"), "size is not blamed: {text}");
@@ -2219,7 +2219,7 @@ fn a_refused_journal_group_is_coded_with_the_declared_bound_its_encoded_size_and
     assert_eq!(logged_number(&text, "declared"), Some(128 * 1024), "{text}");
     let encoded = logged_number(&text, "encoded").expect("the encoded request size");
     assert!(
-        encoded > 128 * 1024 && encoded > 3 * 60 * 1024,
+        encoded > 3 * 60 * 1024,
         "the encoded request of the three-run group: {encoded}"
     );
     assert!(text.contains("larger than"), "size is blamed: {text}");

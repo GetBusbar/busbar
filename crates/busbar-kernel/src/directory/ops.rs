@@ -455,7 +455,7 @@ fn guard(cx: &Cx<'_>, tx: &mut Tx<'_>, moves: u32) -> Option<Decision> {
     let g = cx.inst.cfg.guard;
     let mut row = tx
         .get(DIR, &guard_key())
-        .and_then(|raw| GuardRow::decode(raw))
+        .and_then(GuardRow::decode)
         .unwrap_or_default();
     if cx.now < row.released_until_s {
         return None;
@@ -927,7 +927,7 @@ pub(super) async fn release(cx: &Cx<'_>, for_s: u64, admin: &str) -> Result<Guar
         tx.read(vec![(DIR, guard_key())]).await?;
         let mut row = tx
             .get(DIR, &guard_key())
-            .and_then(|raw| GuardRow::decode(raw))
+            .and_then(GuardRow::decode)
             .unwrap_or_default();
         row.moved = 0;
         row.released_until_s = cx.now.saturating_add(for_s);

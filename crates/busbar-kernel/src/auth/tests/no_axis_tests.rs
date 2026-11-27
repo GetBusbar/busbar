@@ -975,10 +975,12 @@ fn an_oidc_redirect_login_naming_only_its_issuer_is_left_unserved_naming_authori
 /// the image under BUSBAR-3178, naming the provider, and binds nothing.
 #[test]
 fn a_credential_login_image_binds_as_hosted_login_and_the_not_offered_bind_still_refuses() {
-    assert!(
-        crate::auth::login::CREDENTIAL_LOGIN_OFFERED,
-        "hosted credential sign-in is offered"
-    );
+    const {
+        assert!(
+            crate::auth::login::CREDENTIAL_LOGIN_OFFERED,
+            "hosted credential sign-in is offered"
+        );
+    }
     let built = login(&native_hosted_login()).expect("builds");
     let app = app_with(built, Some("https://busbar.example"));
     bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN)).expect("a credential login image binds");

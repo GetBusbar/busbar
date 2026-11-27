@@ -727,7 +727,7 @@ async fn suppressed_exchange_refusal_repeats_are_counted_not_lost() {
     let guard = crate::auth::login_limits::LoginGuard::default();
     let table = &guard;
     let at = |secs: u64| {
-        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &f.id, secs * S)
+        audit_exchange_refusal_at(table, &ExchangeError::Unbound, &f.module, &f.id, secs * S)
     };
     at(120);
     at(121);
@@ -837,13 +837,7 @@ async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
     let f = Fixture::new("owed");
     // Inside one window of the gate (whole minutes).
     for secs in [120, 121, 122] {
-        audit_exchange_refusal_at(
-            &table,
-            &ExchangeError::Unbound,
-            &f.module,
-            &f.id,
-            secs * SEC,
-        );
+        audit_exchange_refusal_at(table, &ExchangeError::Unbound, &f.module, &f.id, secs * SEC);
     }
     assert_eq!(rows_for(&f.resource("unbound")).await.len(), 1);
     guard.write_owed(0, (120 + WINDOW_S - 1) * SEC);
@@ -880,9 +874,9 @@ async fn the_table_empties_after_the_windows_expire() {
     let f = Fixture::new("empties");
     for n in 0..8u64 {
         let id = format!("{}-{n}", f.id);
-        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 120 * SEC);
+        audit_exchange_refusal_at(table, &ExchangeError::Unbound, &f.module, &id, 120 * SEC);
         if n.is_multiple_of(2) {
-            audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 121 * SEC);
+            audit_exchange_refusal_at(table, &ExchangeError::Unbound, &f.module, &id, 121 * SEC);
         }
     }
     assert_eq!(table.audit_gates().exchange.latched, 8);
@@ -927,7 +921,7 @@ async fn a_full_table_counts_new_subjects_in_one_bucket_never_unlimited() {
     }
     for n in 0..50u64 {
         let id = format!("{}-{n}", f.id);
-        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 100 * SEC);
+        audit_exchange_refusal_at(table, &ExchangeError::Unbound, &f.module, &id, 100 * SEC);
     }
     assert_eq!(
         table.audit_gates().exchange.latched,
@@ -1013,7 +1007,7 @@ async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
     let lines = warn_lines(|| {
         for secs in [100, 101, 102] {
             audit_exchange_refusal_at(
-                &table,
+                table,
                 &ExchangeError::ReplayLost,
                 &f.module,
                 &f.id,
@@ -1026,7 +1020,7 @@ async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
     assert!(lines[0].contains("BUSBAR-4063"), "{lines:?}");
     let lines = warn_lines(|| {
         audit_exchange_refusal_at(
-            &table,
+            table,
             &ExchangeError::ReplayLost,
             &f.module,
             &f.id,
@@ -1041,7 +1035,7 @@ async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
             ExchangeError::Unbound,
             ExchangeError::OverCeiling("ceiling".into()),
         ] {
-            audit_exchange_refusal_at(&table, &error, &f.module, &f.id, 100 * SEC);
+            audit_exchange_refusal_at(table, &error, &f.module, &f.id, 100 * SEC);
         }
     });
     assert!(

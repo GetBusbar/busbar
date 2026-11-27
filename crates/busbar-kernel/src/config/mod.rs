@@ -2858,7 +2858,7 @@ fn caller_chain_carriers(
     out.consumed = crate::auth::native_data::gate_consumed(
         fields
             .iter()
-            .map(|field| GateReader::Reads(&**field))
+            .map(|field| GateReader::Reads(field))
             .chain(undeclared.then_some(GateReader::Undeclared))
             .chain(ticket.then_some(GateReader::Authorization)),
     )

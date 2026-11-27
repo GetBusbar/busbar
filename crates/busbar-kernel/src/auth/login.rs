@@ -784,7 +784,6 @@ pub enum SelfKeyIssue {
     not(test),
     expect(
         clippy::disallowed_methods,
-        clippy::disallowed_macros,
         reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, busbar-plugin-abi records.rs REPLY_CAP), the group a configured self-serve grant, `through` a configured login module name or a constant"
     )
 )]

@@ -17,7 +17,7 @@ fn a_busy_request_capture_refuses_the_whole_granted_scrape_and_recovers() {
     });
     assert_eq!(captured.map(|_| ()), Err(ScrapeRefusal::NotReady));
     let recovered = futures::executor::block_on(app_families(&app));
-    assert!(matches!(recovered, Ok(_)));
+    assert!(recovered.is_ok());
 }
 
 #[test]
