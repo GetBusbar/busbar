@@ -6,9 +6,9 @@
 
 #[path = "boot.rs"]
 pub mod boot;
-#[path = "lines.rs"]
+#[path = "process_wait.rs"]
 pub mod lines;
-#[path = "upstream.rs"]
+#[path = "http_io.rs"]
 pub mod upstream;
 #[path = "window.rs"]
 mod window;
