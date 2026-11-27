@@ -2323,10 +2323,11 @@ fn money_lines(money: &MoneyTail) -> (String, String) {
                     reason = "once per terminal: the BUSBAR-8036 unbilled line of one tail, bounded by MAX_TAIL_CELLS cells and MAX_TAIL_METERS meters"
                 )
             )]
-            format!(
+            let cell = format!(
                 "cell(bucket={} window={} segment={:?} delta={delta})",
                 key.bucket, key.window, key.segment
-            )
+            );
+            cell
         })
         .collect::<Vec<_>>()
         .join(" ");
@@ -2367,12 +2368,13 @@ fn money_lines(money: &MoneyTail) -> (String, String) {
                     reason = "once per terminal: the BUSBAR-8036 unbilled line of one tail, bounded by MAX_TAIL_CELLS cells and MAX_TAIL_METERS meters"
                 )
             )]
-            format!(
+            let meter = format!(
                 "meter(key={key_id} day={day} lane={lane} provider={provider} \
                  priced_from_ms={priced_from_ms} group={group} pricing_version={version} \
                  requests={} unit_micros={units:?})",
                 delta.requests
-            )
+            );
+            meter
         })
         .collect::<Vec<_>>()
         .join(" ");

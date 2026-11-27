@@ -469,7 +469,8 @@ impl MoneyTail {
                     reason = "one owned reason per unit's tail, capped at MAX_TAIL_TEXT by check_text before the copy (the first mark wins)"
                 )
             )]
-            self.unread = Some(reason.to_owned());
+            let owned_reason = Some(reason.to_owned());
+            self.unread = owned_reason;
         }
         Ok(())
     }

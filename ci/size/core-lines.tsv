@@ -1,3 +1,5 @@
+# PT1 stable statement attributes: PM named scope ACK (2026-11-27), 16 required bindings.
+# Exact count 422829 -> 422845 (+16); no added headroom or lint waiver.
 # PT1 mandatory narrow lint scopes: PM named scope ACK (2026-11-27), 233 findings repaired.
 # Exact count 421826 -> 422829 (+1003); no added headroom or behavior waiver.
 # PT1 ownership/FIFO bounds and admitted-carrier fix: security/plugin_states named source ACK (2026-11-27).
@@ -103,4 +105,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	422829
+total	422845
