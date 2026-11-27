@@ -1,6 +1,7 @@
 {
   "version": 1,
   "test_only": [
+    "busbar-plugin-conformance",
     "busbar-plugin-test"
   ],
   "generated": [
