@@ -9,7 +9,8 @@
 //! 1. an integer `const` whose name and value are an sdk ABI number (a tag, flag, code or bound the sdk names:
 //!    `NAME: <int> = <literal>;` or a kind block's `NAME = <literal>;`). Only names with an underscore are
 //!    compared, so a short generic word (`GET`, `LIMIT`) that happens to share a value is not one;
-//! 2. a `#[repr(C)]` struct with the name of an sdk struct (a record layout restated);
+//! 2. a `#[repr(C)]` struct with the name of an sdk record (a `#[repr(C)]` struct or a kind block's pod): a
+//!    record layout restated;
 //! 3. a `#[repr(C)]` struct whose name ends in `Head`: a call head built by hand, where the sdk's
 //!    `<kind>::pack::<method>` is the one host-side call encoder.
 //!
@@ -45,7 +46,8 @@ const NOT_CORE: [&str; 2] = [
 /// The integer types an ABI number is written with.
 const INT_TYPES: [&str; 8] = ["u8", "u16", "u32", "u64", "usize", "i32", "i64", "u128"];
 
-/// What the sdk names: its integer numbers (a name may carry a different value in each kind) and its structs.
+/// What the sdk names: its integer numbers (a name may carry a different value in each kind) and its records
+/// (the `#[repr(C)]` structs and the kind blocks' pods).
 #[derive(Default)]
 pub(crate) struct Alphabet {
     pub(crate) numbers: BTreeMap<String, BTreeSet<u128>>,
@@ -209,16 +211,42 @@ fn bare_number(level: &[TokenTree], at: usize) -> Option<u128> {
 
 /// Records every number and struct name of one sdk file, inside macro bodies too.
 pub(crate) fn learn(tokens: TokenStream, alphabet: &mut Alphabet) {
+    learn_level(tokens, false, alphabet);
+}
+
+/// One token level. `pods`: the level is a kind block's `pods { .. }` body, whose every struct is a record
+/// (the macro writes their `#[repr(C)]`); elsewhere a struct is a record when it is `#[repr(C)]`.
+fn learn_level(tokens: TokenStream, pods: bool, alphabet: &mut Alphabet) {
     let level: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut repr = false;
     for (at, token) in level.iter().enumerate() {
         match token {
-            TokenTree::Group(group) => learn(group.stream(), alphabet),
+            TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                if let Some(TokenTree::Group(attr)) = level.get(at + 1) {
+                    if attr.delimiter() == Delimiter::Bracket && repr_c(&attr.stream()) {
+                        repr = true;
+                    }
+                }
+            }
+            TokenTree::Punct(punct) if punct.as_char() == ';' => repr = false,
+            TokenTree::Group(group) => {
+                if group.delimiter() == Delimiter::Brace {
+                    repr = false;
+                }
+                let block = ident(at.checked_sub(1).and_then(|before| level.get(before)));
+                let into_pods =
+                    group.delimiter() == Delimiter::Brace && block.as_deref() == Some("pods");
+                learn_level(group.stream(), into_pods, alphabet);
+            }
             TokenTree::Ident(word) => {
                 let word = word.to_string();
                 if word == "struct" {
                     if let Some(name) = ident(level.get(at + 1)) {
-                        alphabet.structs.insert(name);
+                        if pods || repr {
+                            alphabet.structs.insert(name);
+                        }
                     }
+                    repr = false;
                 } else if abi_name(&word) {
                     if let Some(value) =
                         typed_number(&level, at).or_else(|| bare_number(&level, at))
