@@ -37,30 +37,39 @@ fn the_const_block_matches_export_stream() {
     assert_eq!(ExportStream::ALL.len(), STREAM_COUNT as usize);
 }
 
-/// REQUEST_CONTENT (7) and RESPONSE_CONTENT (8) are reserved, never produced (the config-load refusal of a
-/// subscription to either is busbar-kernel's `producerless_stream_is_a_loud_config_error`). They keep
-/// their numbers and tokens, CONTENT stays 9 after them, and an image that names them in D_STREAMS
-/// still decodes: they are still in the 1.6.0 interface.
+/// F10 (PM ruling): the 1.5.5 content streams 7 and 8 (`prompts`, `completions`; 1.6.0 development's
+/// `request_content`, `response_content`) are deleted from the interface. Their numbers are retired in the
+/// export kind and never reused: CONTENT stays 9 and STREAM_COUNT 10, no token names 7 or 8, and an image
+/// that names either in D_STREAMS is DescribeInvalid, alone or beside a live id.
 #[test]
-fn request_and_response_content_are_reserved_numbers() {
-    assert_eq!((STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT), (7, 8));
+fn the_retired_content_ids_are_never_declared() {
     assert_eq!((STREAM_CONTENT, STREAM_COUNT), (9, 10));
-    for (id, token) in [
-        (STREAM_REQUEST_CONTENT, "request_content"),
-        (STREAM_RESPONSE_CONTENT, "response_content"),
+    for token in [
+        "request_content",
+        "response_content",
+        "prompts",
+        "completions",
     ] {
-        let stream = ExportStream::ALL[id as usize];
-        assert_eq!(stream.as_token(), token);
-        assert_eq!(ExportStream::from_token(token), Some(stream));
+        assert_eq!(ExportStream::from_token(token), None, "{token}");
     }
-    let w = describe(&[&[STREAM_REQUEST_CONTENT as u8, STREAM_RESPONSE_CONTENT as u8]]);
-    let streams = decode_describe(Records::new(w.as_bytes()), M_DELIVER, 0)
+    assert!(ExportStream::ALL
+        .iter()
+        .all(|stream| !matches!(*stream as u8, 7 | 8)));
+    let run = |w: &Reply| decode_describe(Records::new(w.as_bytes()), M_DELIVER, 0);
+    for bad in [
+        describe(&[&[7]]),
+        describe(&[&[8]]),
+        describe(&[&[7, 8]]),
+        describe(&[&[1, 7]]),
+        describe(&[&[6, 8, 9]]),
+        describe(&[&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]),
+    ] {
+        assert!(run(&bad).is_err(), "a retired stream id decodes");
+    }
+    let live = run(&describe(&[&[0, 1, 2, 3, 4, 5, 6, 9]]))
         .unwrap()
         .streams;
-    assert_eq!(
-        streams,
-        (1 << STREAM_REQUEST_CONTENT) | (1 << STREAM_RESPONSE_CONTENT)
-    );
+    assert_eq!(live, 0b10_0111_1111);
 }
 
 fn describe(bodies: &[&[u8]]) -> Reply {
