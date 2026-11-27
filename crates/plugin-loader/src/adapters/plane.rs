@@ -4231,7 +4231,7 @@ mod tests {
     #[test]
     fn a_request_answer_over_the_projection_caps_is_refused_and_counted_once() {
         use busbar_plugin_abi::fail::fact::{
-            PJ_MEMBER, PJ_MESSAGE_COUNT, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
+            PJ_MEMBER, PJ_STREAM, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
         };
         let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
         let declaration = Declaration::new(0, &[], &[])
@@ -4277,7 +4277,7 @@ mod tests {
             .unwrap();
         text_fact(&mut ok, PJ_MEMBER);
         fact(&mut ok, PJ_TOTAL_CHARS);
-        fact(&mut ok, PJ_MESSAGE_COUNT);
+        fact(&mut ok, PJ_STREAM);
         fact(&mut ok, PJ_TEXT_COMPLETE);
         assert_eq!(decode(&ok), (true, 7, Vec::<String>::new()));
 

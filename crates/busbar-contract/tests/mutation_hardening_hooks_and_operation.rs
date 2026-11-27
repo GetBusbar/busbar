@@ -3,7 +3,7 @@
 
 //! MUTATION-HARDENING: `crates/busbar-contract/src/hooks.rs` and
 
-use busbar_contract::hooks::{CallerIdentity, PromptProjection, RoutingDecision};
+use busbar_contract::hooks::{CallerIdentity, RoutingDecision};
 use busbar_contract::operation::{OpShape, OpVerb};
 use std::collections::HashSet;
 
@@ -130,38 +130,6 @@ fn operation_all_lists_exactly_the_six_protocol_surface_verbs_in_order() {
             OpVerb::SUBSCRIBE,
             OpVerb::CONTROL,
         ]
-    );
-}
-
-/// `PromptProjection`'s `Debug` must actually WRITE the shape summary (system char count, message
-#[test]
-fn prompt_projection_debug_writes_shape_not_empty_and_never_the_text() {
-    let proj = PromptProjection {
-        system: Some(std::borrow::Cow::Borrowed("you are a helpful assistant")),
-        messages: vec![
-            (
-                std::borrow::Cow::Borrowed("user"),
-                std::borrow::Cow::Borrowed("what is the capital of France"),
-            ),
-            (
-                std::borrow::Cow::Borrowed("assistant"),
-                std::borrow::Cow::Borrowed("Paris"),
-            ),
-        ],
-    };
-    let dbg = format!("{proj:?}");
-    assert!(!dbg.is_empty(), "a no-op Debug body must be caught");
-    assert!(dbg.contains("system_chars"), "{dbg}");
-    assert!(dbg.contains("message_count"), "{dbg}");
-    assert!(
-        dbg.contains("message_count: 2"),
-        "message_count must reflect the real count: {dbg}"
-    );
-    assert!(
-        !dbg.contains("capital of France")
-            && !dbg.contains("Paris")
-            && !dbg.contains("you are a helpful assistant"),
-        "prompt text must never appear in Debug: {dbg}"
     );
 }
 

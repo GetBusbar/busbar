@@ -1157,6 +1157,7 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 1.6.0 names kinds, never a plugin: every hook signal, export stream and export field whose 1.5.5 name carried a plugin word (model, pool, tool, prompt, completion, decision, token, message, finish reason) has a kind-generic name. Stream numbers and field bits do not move; hook signal bits after the removed `request_tool_count` move down by one. A hook's `signals:` list and an export's `streams:` and `fields:` lists take the 1.6.0 names; a 1.5.5 name there is refused. Every 1.5.5 name has exactly one row below (`abi-1.5.5-to-1.6.0.tsv`, checked against the code by `abi_1_5_5_wire_mapping`).
 
 - `request_tool_count` is removed from core, with the hook request flag `REQUEST_HAS_TOOLS` and the projection fact `PJ_TOOL_COUNT` (0x13): a count of declared definitions has no meaning common to every kind. A plane that has one states it as its own projection field, which a hook receives by that name.
+- `request_message_count` and `request_system_chars` are retired, with the projection facts `PJ_MESSAGE_COUNT` (0x12) and `PJ_SYSTEM_CHARS` (0x14): a chat turn count and a system prompt's chars are no kind vocabulary. A config that names either signal still loads; the signal is dropped with a warning. The models plane states `message_count` and `system_chars` as its own projection fields, so a hook (and a webrequest sidecar) still receives them by those names on that plane; the other planes state neither. A plane image that still states 0x12 or 0x14 has the fact dropped by core.
 - A hook's `rewrite` reply names its injected definitions array `definitions` (1.5.5: `tools`). The reply may carry only `messages` and `definitions`; a reply with any other key, the old `tools` included, is refused whole and the hook's failure policy applies, so a hook that stripped definitions with `"tools": []` is never silently bypassed. Hook images produce this key, not the config, so the migrator moves nothing: rebuild the hook.
 - `prompts` (7) and `completions` (8) stay reserved and never produced, as `request_content` and `response_content`; `content` (9) is the one content stream.
 - `decisions` is the routing-provenance stream: `routing`.
@@ -1214,9 +1215,9 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | export-field | `finish_reason` | `end_reason` | 39 | renamed |
 | hook-signal | `requested_model` | `requested_member` | 0 | renamed |
 | hook-signal | `request_total_chars` | `request_total_chars` | 1 | unchanged |
-| hook-signal | `request_message_count` | `request_message_count` | 2 | unchanged |
+| hook-signal | `request_message_count` | `request_message_count` | 2 | unchanged; retired: accepted and dropped at load with a warning (a chat turn count and system chars are no kind vocabulary; a plane that has them states them as its own projection fields) |
 | hook-signal | `request_tool_count` | removed | - | removed from core: no generic meaning; a plane that has a count of declared definitions states it as its own projection field |
-| hook-signal | `request_system_chars` | `request_system_chars` | 3 | unchanged |
+| hook-signal | `request_system_chars` | `request_system_chars` | 3 | unchanged; retired: accepted and dropped at load with a warning (a chat turn count and system chars are no kind vocabulary; a plane that has them states them as its own projection fields) |
 | hook-signal | `candidate_breaker_state` | `candidate_breaker_state` | 4 | unchanged |
 | hook-signal | `candidate_error_rate` | `candidate_error_rate` | 5 | unchanged |
 | hook-signal | `candidate_latency_p95_ms` | `candidate_latency_p95_ms` | 6 | unchanged |

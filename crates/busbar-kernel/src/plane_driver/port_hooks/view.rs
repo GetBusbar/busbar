@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_abi::fail::fact::{
-    PJ_END_USER, PJ_MESSAGE_COUNT, PJ_STREAM, PJ_SYSTEM_CHARS, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
-};
+use busbar_plugin_abi::fail::fact::{PJ_END_USER, PJ_STREAM, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS};
 use busbar_ports::{FactRef, FactVal};
 
 use super::Call;
@@ -15,15 +13,13 @@ pub(super) type Signals<'a> = smallvec::SmallVec<[(u32, FactRef<'a>); 32]>;
 pub(super) type Fields<'a> = smallvec::SmallVec<[(&'a str, FactRef<'a>); 12]>;
 
 /// The name a projected request fact is handed to a hook under (P_FIELD). The plane answers the
-/// generic projection keys (PJ_*); core names only the kind-level size, shape and grant keys and
+/// generic projection keys (PJ_*); core names only the kind-level size, stream and grant keys and
 /// copies no other key: every field the serving plane's own nouns describe (its subject member,
-/// its counts of declared parts, anything derived from them) reaches a hook only by the name the
+/// its turns, its counts of declared parts, anything derived from them) reaches a hook only by the name the
 /// plane states for it (PROJECT_FIELD, declared as D_PROJECT_KEY).
 fn field_name(key: u32) -> Option<&'static str> {
     Some(match key {
         PJ_TOTAL_CHARS => "total_chars",
-        PJ_MESSAGE_COUNT => "message_count",
-        PJ_SYSTEM_CHARS => "system_chars",
         PJ_STREAM => "stream",
         PJ_END_USER => "end_user",
         PJ_TEXT_COMPLETE => "request_text_complete",
@@ -139,10 +135,7 @@ mod tests {
         };
         let facts = vec![
             (PJ_END_USER, FactVal::Text("private-user".into())),
-            (
-                busbar_plugin_abi::fail::fact::PJ_MESSAGE_COUNT,
-                FactVal::U(7),
-            ),
+            (PJ_TOTAL_CHARS, FactVal::U(7)),
         ];
         let view = signals(&facts, &call, true);
         assert!(!view.iter().any(|(key, _)| *key == PJ_END_USER));
@@ -171,8 +164,6 @@ mod tests {
         vec![
             (PJ_MEMBER, FactVal::Text("asked-model".into())),
             (PJ_TOTAL_CHARS, FactVal::U(21)),
-            (PJ_MESSAGE_COUNT, FactVal::U(2)),
-            (PJ_SYSTEM_CHARS, FactVal::U(4)),
             (PJ_STREAM, FactVal::U(0)),
             (PJ_END_USER, FactVal::Text("end-user-9".into())),
             (PJ_TEXT_COMPLETE, FactVal::U(1)),
@@ -204,6 +195,7 @@ mod tests {
             ("model".into(), "asked-model".into()),
             ("has_tools".into(), "1".into()),
             ("tool_count".into(), "1".into()),
+            ("message_count".into(), "2".into()),
         ];
         assert_eq!(
             named(&fields(&lent, &plane, false, false, "alpha-chat")),
@@ -214,6 +206,7 @@ mod tests {
                 ("model", "asked-model".to_owned()),
                 ("has_tools", "1".to_owned()),
                 ("tool_count", "1".to_owned()),
+                ("message_count", "2".to_owned()),
             ]
         );
     }

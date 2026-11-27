@@ -484,7 +484,6 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
     let mut projected = projection();
     projected.facts.extend([
         (PJ_TOTAL_CHARS, FactVal::U(900)),
-        (PJ_MESSAGE_COUNT, FactVal::U(7)),
         (PJ_TEXT_COMPLETE, FactVal::U(1)),
         (PJ_MEMBER, FactVal::Text("m".into())),
     ]);
@@ -499,7 +498,7 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
     assert!(!projected
         .facts
         .iter()
-        .any(|(key, _)| matches!(*key, PJ_MESSAGE_COUNT | PJ_TEXT_COMPLETE)));
+        .any(|(key, _)| *key == PJ_TEXT_COMPLETE));
     assert!(projected
         .facts
         .contains(&(PJ_MEMBER, FactVal::Text("m".into()))));

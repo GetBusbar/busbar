@@ -53,9 +53,9 @@ export-field	content	content	38	unchanged
 export-field	finish_reason	end_reason	39	renamed
 hook-signal	requested_model	requested_member	0	renamed
 hook-signal	request_total_chars	request_total_chars	1	unchanged
-hook-signal	request_message_count	request_message_count	2	unchanged
+hook-signal	request_message_count	request_message_count	2	unchanged; retired: accepted and dropped at load with a warning (a chat turn count and system chars are no kind vocabulary; a plane that has them states them as its own projection fields)
 hook-signal	request_tool_count	-	-	removed from core: no generic meaning; a plane that has a count of declared definitions states it as its own projection field
-hook-signal	request_system_chars	request_system_chars	3	unchanged
+hook-signal	request_system_chars	request_system_chars	3	unchanged; retired: accepted and dropped at load with a warning (a chat turn count and system chars are no kind vocabulary; a plane that has them states them as its own projection fields)
 hook-signal	candidate_breaker_state	candidate_breaker_state	4	unchanged
 hook-signal	candidate_error_rate	candidate_error_rate	5	unchanged
 hook-signal	candidate_latency_p95_ms	candidate_latency_p95_ms	6	unchanged

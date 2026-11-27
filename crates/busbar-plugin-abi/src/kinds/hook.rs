@@ -115,9 +115,9 @@ crate::kind! {
             VERB_RESTRICT: u32 = 3;
             VERB_REJECT: u32 = 4;
             VERB_REWRITE: u32 = 5;
-        /// Hook-only signal keys (FACT / FACT_TEXT). The request-shape signals of round 1 (requested member,
-        /// total chars, item and system counts, stream; 1.5.5's plane-declared item count and output cap are no core
-        /// keys) are the generic PJ_* keys now;
+        /// Hook-only signal keys (FACT / FACT_TEXT). The request-shape signals of round 1 that are kind vocabulary
+        /// (requested member, total chars, stream) are the generic PJ_* keys now; the turn count, system chars,
+        /// declared-definition count and output cap are no core keys (a plane states them as P_FIELD by its own names);
         /// 0x100..=0x106 are retired.
             S_BUDGET_REMAINING_MICROS: u32 = 0x107;
             S_USER_SUBJECT: u32 = 0x108;
