@@ -676,12 +676,6 @@ pub trait PlanePort: Send + Sync + 'static {
     fn rewrite_keys(&self) -> &[Box<str>] {
         &[]
     }
-    /// D_UPSTREAM_CARRIER: the head fields the plane's upstream protocol carries a credential in (lowercase exact
-    /// names, at most 16). Core unions them into its declared carrier set: never lent, never labelled, never seen
-    /// by a hook. Empty (the default, and a port that predates the item): the plane declares none.
-    fn upstream_carriers(&self) -> &[Box<str>] {
-        &[]
-    }
     /// D_PROTOCOL_CALLER_CARRIER (BYOK rule 1): per protocol word, the head fields a caller may present its
     /// own upstream credential on, in preference order. Empty (the default, and a port that predates the item):
     /// no protocol of the plane can be a Caller source.
