@@ -21,7 +21,7 @@ fn describe(carriers: &[Stated<'_>]) -> Result<PlaneDescribe, DescribeInvalid> {
     describe_shaped(carriers, Shape::Whole, false)
 }
 
-/// [`describe`], the carriers followed (`then_bad`) by a malformed D_UPSTREAM_CARRIER: a describe whose
+/// [`describe`], the carriers followed (`then_bad`) by a malformed D_HEAD_READ: a describe whose
 /// refusal names the carrier item was refused at the carrier's own push, before the later record was read.
 fn describe_then(
     carriers: &[Stated<'_>],
@@ -97,7 +97,7 @@ fn describe_shaped(
         .unwrap();
     }
     if then_bad {
-        r.put_text(t::D_UPSTREAM_CARRIER, "NOT A FIELD").unwrap();
+        r.put_text(t::D_HEAD_READ, "NOT A FIELD").unwrap();
     }
     decode_describe(Records::new(r.as_bytes()), p::ALL, 0)
 }
@@ -254,7 +254,7 @@ fn the_per_word_bound_is_judged_at_push() {
     // The control: four carriers then the malformed record is refused for that record.
     assert_eq!(
         describe_then(&five[..4], true).err(),
-        Some(DescribeInvalid("describe.upstream_carrier"))
+        Some(DescribeInvalid("describe.head_read"))
     );
 }
 
@@ -310,7 +310,7 @@ fn the_carriers_of_one_describe_are_bounded_in_total_at_push() {
     );
     assert_eq!(
         describe_then(&stated[..stated.len() - 1], true).err(),
-        Some(DescribeInvalid("describe.upstream_carrier")),
+        Some(DescribeInvalid("describe.head_read")),
         "at the bound the carriers are held; the later malformed record is what is refused"
     );
 }

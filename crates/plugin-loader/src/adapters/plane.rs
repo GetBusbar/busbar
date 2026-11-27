@@ -188,9 +188,6 @@ pub struct PlaneDescribe {
     /// D_ROUTE_ISSUES*: the declared data routes (caller class CALLER_HOLDER) whose units issue a credential,
     /// each once. Empty: no route of the plane issues, and core refuses an issue on any of them.
     pub issue_routes: Vec<u32>,
-    /// D_UPSTREAM_CARRIER*: the head fields the plane's upstream protocol carries a credential in, in describe
-    /// order (lowercase exact names, at most 16, none twice). Core unions them into its declared carrier set.
-    pub upstream_carriers: Vec<Box<str>>,
     /// D_HELD_PUSH, at most once: the plane's sessions state PUSH_TARGET and the held PUSH; core assembles held
     /// push for the instance only then. `false`: the plane states it not (a describe written before the item).
     pub held_push: bool,
@@ -697,17 +694,6 @@ pub fn decode_describe(
                     return Err(DescribeInvalid("describe.protocol_caller_carrier"));
                 }
                 d.caller_carriers.push(one);
-            }
-            t::D_UPSTREAM_CARRIER => {
-                let bad = DescribeInvalid("describe.upstream_carrier");
-                let name = rec.text().map_err(|_| bad)?;
-                if !p::upstream_carrier_ok(name)
-                    || d.upstream_carriers.len() == 16
-                    || d.upstream_carriers.iter().any(|have| &**have == name)
-                {
-                    return Err(bad);
-                }
-                d.upstream_carriers.push(name.into());
             }
             t::D_HEAD_READ => {
                 let bad = DescribeInvalid("describe.head_read");
@@ -3411,10 +3397,6 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn rewrite_keys(&self) -> &[Box<str>] {
         &self.describe.rewrite_keys
-    }
-
-    fn upstream_carriers(&self) -> &[Box<str>] {
-        &self.describe.upstream_carriers
     }
 
     fn caller_carriers(&self) -> &[busbar_ports::plane::ProtocolCallerCarrier] {

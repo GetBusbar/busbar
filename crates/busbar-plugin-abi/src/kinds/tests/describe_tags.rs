@@ -65,7 +65,6 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("D_ROUTE_MEDIA", p::D_ROUTE_MEDIA),
         ("D_HEAD_READ", p::D_HEAD_READ),
         ("D_ROUTE_ISSUES", p::D_ROUTE_ISSUES),
-        ("D_UPSTREAM_CARRIER", p::D_UPSTREAM_CARRIER),
         ("D_PROTOCOL_CALLER_CARRIER", p::D_PROTOCOL_CALLER_CARRIER),
         ("D_HELD_PUSH", p::D_HELD_PUSH),
         ("D_REWRITE_KEY", p::D_REWRITE_KEY),
