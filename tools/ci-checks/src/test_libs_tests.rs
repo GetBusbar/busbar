@@ -6,8 +6,6 @@
 
 use std::path::Path;
 
-use busbar_contract::json::JsonValueTrait as _;
-
 use super::*;
 
 const LOCK: &str = r#"
