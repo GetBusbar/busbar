@@ -57,3 +57,31 @@ fn the_helpers_dependencies_stay_behind_their_features() {
         assert!(line.contains("optional = true"), "{dep} is optional");
     }
 }
+
+/// S2: the codec helper (`codec`) reaches its one third-party crate, base64, only through its own feature,
+/// and pulls nothing of `host` with it.
+#[test]
+fn the_codec_helper_stays_behind_its_feature() {
+    let features = section("features");
+    let codec = features
+        .iter()
+        .find(|l| l.starts_with("codec ="))
+        .copied()
+        .unwrap_or_else(|| panic!("feature codec"));
+    assert_eq!(codec, r#"codec = ["dep:base64"]"#);
+}
+
+/// S5, S6: `date` and `http1` are plain modules: their features add no dependency and sit in neither
+/// `default` nor `host`.
+#[test]
+fn the_dependency_free_helpers_stay_behind_their_features() {
+    let features = section("features");
+    for name in ["date", "http1"] {
+        let line = features
+            .iter()
+            .find(|l| l.starts_with(&format!("{name} =")))
+            .copied()
+            .unwrap_or_else(|| panic!("feature {name}"));
+        assert_eq!(line, format!("{name} = []"));
+    }
+}
