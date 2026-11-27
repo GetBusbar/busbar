@@ -8,7 +8,7 @@
 //! two can never disagree.
 //!
 //! A number means only "release generation". Development-time layout drift is the layout
-//! fingerprint's job, not a bump here. `ci/abi.pin` holds the mechanism and kind numbers with their
+//! fingerprint's job, not a bump here. `crates/busbar-plugin-sdk/abi.pin` holds the mechanism and kind numbers with their
 //! fingerprints.
 
 use busbar_plugin_sdk::types::KindCode;
@@ -40,7 +40,7 @@ impl core::fmt::Display for AbiVersion {
 
 /// The shared mechanism: busbar-plugin-sdk's `versions::CORE`, the core contract's first number (the
 /// old mechanism plus one, with the one call shape). It is the number a native stamp carries in
-/// `core_abi`, the loader admits against `CORE_CONTRACT`, and `ci/abi.pin`'s `mechanism` line pins, so
+/// `core_abi`, the loader admits against `CORE_CONTRACT`, and `crates/busbar-plugin-sdk/abi.pin`'s `mechanism` line pins, so
 /// a Statement rendering is stamped and read under the same number. No second copy is kept here.
 pub const MECHANISM: AbiVersion = AbiVersion(busbar_plugin_sdk::versions::CORE);
 /// Store: the call-shape number busbar-plugin-sdk sets (`versions::abi_of`).

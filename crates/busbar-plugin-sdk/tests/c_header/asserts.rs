@@ -3,7 +3,7 @@
 
 //! C-HEADER's static-assert generator (ABI-MIN3-INTERFACE §7.8, §14; owner W1-A13): one `_Static_assert` per
 //! struct size and alignment, field offset and constant of `busbar_plugin.h`, each value read from the Rust
-//! item it mirrors (`size_of`, `align_of`, `offset_of!`, the consts, `CORE_FP` and `secret::FP`). Compiled with
+//! item it mirrors (`size_of`, `align_of`, `offset_of!`, the consts, `GENERIC_FP` and every `<kind>::FP`). Compiled with
 //! the header, any drift on either side is a compile error until both move in one MR.
 
 use core::mem::{align_of, offset_of, size_of};
@@ -236,8 +236,20 @@ pub fn generate() -> String {
     eq("BB_SECRET_ABI", versions::SECRET.into());
     eq("BB_SECRET_ABI", abi::secret::ABI.into());
     eq("BB_KIND_SECRET", KindCode::Secret as u64);
-    eq("BB_CORE_FP", abi::fp::CORE_FP);
+    eq("BB_GENERIC_FP", abi::fp::GENERIC_FP);
+    eq("BB_STORE_FP", abi::store::FP);
     eq("BB_SECRET_FP", abi::secret::FP);
+    eq("BB_AUTH_FP", abi::auth::FP);
+    eq("BB_HOOK_FP", abi::hook::FP);
+    eq("BB_EXPORT_FP", abi::export::FP);
+    eq("BB_PLANE_FP", abi::plane::FP);
+    eq("BB_TRANSPORT_FP", abi::transport::FP);
+    // The canonical sections the header includes state each kind's number and first number (SDK-CRATE-DESIGN §4).
+    for kind in abi::types::KindCode::ALL {
+        let word = kind.word().to_uppercase();
+        eq(&format!("BBC_{word}_KIND"), kind as u64);
+        eq(&format!("BBC_{word}_ABI"), versions::abi_of(kind).into());
+    }
     for (name, s) in [
         ("BB_OK", Status::OK),
         ("BB_REFUSED", Status::REFUSED),

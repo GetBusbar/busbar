@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use busbar_abi_canon::{
-    contract, diff::diff, fp, joined, sdk_dir, section_file, sources_in, Section,
+    contract, diff::diff, fp, joined, kind_layouts, sdk_dir, section_file, sources_in, Section,
 };
 use busbar_plugin_sdk as abi;
 
@@ -67,7 +67,7 @@ fn the_header_is_the_canonical_text() {
 
 #[test]
 fn every_fingerprint_is_the_fnv_of_its_header_section() {
-    let mut want = vec![("generic".to_string(), abi::fp::CORE_FP)];
+    let mut want = vec![("generic".to_string(), abi::fp::GENERIC_FP)];
     for (name, value, added) in [
         ("store", abi::store::FP, abi::store::ADDITIONS_FP),
         ("secret", abi::secret::FP, abi::secret::ADDITIONS_FP),
@@ -305,4 +305,59 @@ fn a_layout_change_moves_the_kind_and_an_unknown_type_is_refused() {
         "pub struct SugarRec { pub role: super::Outside, pub flags: u32 }",
     ));
     assert!(outside.is_err(), "an outside type is refused");
+}
+
+/// Z3, Z3b: every Rust record and view layout (`kind!`'s `POD_LAYOUT`, `VIEW_LAYOUT`) is the layout the kind's
+/// section states, so no layout can change behind equal text (an alias from outside the block included).
+#[test]
+fn rust_layouts_match_the_text() {
+    let sources = sources_in(&repo()).expect("the sdk source reads");
+    let rust: [(u64, &[u64], &[&[u64]]); 7] = [
+        (1, abi::store::POD_LAYOUT, abi::store::VIEW_LAYOUT),
+        (2, abi::secret::POD_LAYOUT, abi::secret::VIEW_LAYOUT),
+        (3, abi::auth::POD_LAYOUT, abi::auth::VIEW_LAYOUT),
+        (4, abi::hook::POD_LAYOUT, abi::hook::VIEW_LAYOUT),
+        (5, abi::export::POD_LAYOUT, abi::export::VIEW_LAYOUT),
+        (6, abi::plane::POD_LAYOUT, abi::plane::VIEW_LAYOUT),
+        (7, abi::transport::POD_LAYOUT, abi::transport::VIEW_LAYOUT),
+    ];
+    for (number, pods, views) in rust {
+        let (text_pods, text_views) = kind_layouts(&sources, number).expect("the layouts render");
+        assert_eq!(text_pods, pods, "kind {number}: the records' layouts");
+        let views: Vec<Vec<u64>> = views.iter().map(|v| v.to_vec()).collect();
+        assert_eq!(text_views, views, "kind {number}: the views' field layouts");
+    }
+}
+
+/// The sdk manifest's `[package.metadata.busbar]` (read by the sdk-v tag job) states exactly the fingerprints
+/// the sdk computes from its sections: `generic_fp` and one `<kind>_fp` per kind.
+#[test]
+fn the_manifest_states_every_fingerprint() {
+    let manifest =
+        std::fs::read_to_string(sdk_dir(&repo()).join("Cargo.toml")).expect("the sdk manifest");
+    let mut table = false;
+    let mut stated = std::collections::BTreeMap::new();
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            table = line == "[package.metadata.busbar]";
+            continue;
+        }
+        if let (true, Some((key, value))) = (table, line.split_once(" = ")) {
+            stated.insert(key.to_string(), value.trim_matches('"').to_string());
+        }
+    }
+    let mut want = std::collections::BTreeMap::new();
+    want.insert("generic_fp".to_string(), abi::fp::GENERIC_FP);
+    for (number, kind) in busbar_abi_canon::KINDS.iter().enumerate() {
+        want.insert(format!("{kind}_fp"), abi::fp::KIND_FP[number + 1]);
+    }
+    let want: std::collections::BTreeMap<String, String> = want
+        .into_iter()
+        .map(|(k, v)| (k, format!("0x{v:016x}")))
+        .collect();
+    assert_eq!(
+        stated, want,
+        "[package.metadata.busbar] of the sdk manifest"
+    );
 }

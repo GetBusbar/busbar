@@ -15,7 +15,7 @@ fn blob(sha: &str) -> Option<String> {
     Some(sha.to_owned())
 }
 
-/// The guarded objects of one revision with `frozen` at `ci/abi.frozen` and every other path absent.
+/// The guarded objects of one revision with `frozen` at `crates/busbar-plugin-sdk/abi.frozen` and every other path absent.
 fn only_frozen(frozen: Option<String>) -> Objects {
     let mut objects = vec![None; GUARDED.len()];
     objects[0] = frozen;
@@ -129,7 +129,7 @@ fn a_change_without_an_owner_ruling_is_a_finding_and_one_with_it_is_not() {
     let found = findings(&changed);
     assert_eq!(found.len(), 3, "{found:?}");
     assert!(
-        found[0].starts_with("aaa: changes ci/abi.frozen"),
+        found[0].starts_with("aaa: changes crates/busbar-plugin-sdk/abi.frozen"),
         "{found:?}"
     );
     assert!(found[1].starts_with("ccc: "), "{found:?}");
@@ -143,7 +143,7 @@ fn a_change_without_an_owner_ruling_is_a_finding_and_one_with_it_is_not() {
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("busbar-abi-frozen-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("ci")).expect("scratch tree");
+    std::fs::create_dir_all(dir.join("crates/busbar-plugin-sdk")).expect("scratch tree");
     git(&dir, &["init", "-q"]);
     dir
 }
@@ -167,7 +167,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 fn commit(dir: &Path, frozen: Option<&str>, other: &str, message: &str) -> String {
     if let Some(text) = frozen {
-        std::fs::write(dir.join("ci/abi.frozen"), text).expect("write the pin");
+        std::fs::write(dir.join("crates/busbar-plugin-sdk/abi.frozen"), text)
+            .expect("write the pin");
     }
     std::fs::write(dir.join("other.txt"), other).expect("write a file");
     git(dir, &["add", "-A"]);
@@ -277,8 +278,8 @@ macro_rules! guarded {
 }
 
 guarded! {
-    guards_the_frozen_file: "ci/abi.frozen", "ci/abi.frozen";
-    guards_the_pin: "ci/abi.pin", "ci/abi.pin";
+    guards_the_frozen_file: "crates/busbar-plugin-sdk/abi.frozen", "crates/busbar-plugin-sdk/abi.frozen";
+    guards_the_pin: "crates/busbar-plugin-sdk/abi.pin", "crates/busbar-plugin-sdk/abi.pin";
     guards_the_freeze_test: "crates/busbar-plugin-sdk/tests/abi_frozen.rs", "crates/busbar-plugin-sdk/tests/abi_frozen.rs";
     guards_the_mechanism_pin_test: "crates/busbar-plugin-sdk/tests/fingerprint.rs", "crates/busbar-plugin-sdk/tests/fingerprint.rs";
     guards_the_kind_pin_test: "crates/busbar-plugin-sdk/tests/kind_fingerprints.rs", "crates/busbar-plugin-sdk/tests/kind_fingerprints.rs";

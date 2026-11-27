@@ -10,8 +10,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use crate::types::{KindCode, Str};
 
-// rc.2 HANDSHAKE: the stamp is the generic part's "who", identical for every kind, so it is a core contract block
-// (`fp::CORE_FP` folds it after need.rs's): a field, a flag or the format moving moves the generic fingerprint.
+// The stamp is the generic part's "who", identical for every kind, so it is a core contract block
+// (its section in `include/busbar/generic.h` is hashed by `fp::GENERIC_FP`): a field, a flag or the format moving moves the generic fingerprint.
 mechanism! {
 /// The core (generic) contract's first number: 1.5.5's `TRANSPORT_VERSION` (1) plus one. A release moves a first number
 /// at most once, however many changes it carries (the owner's ABI-VERSION rule; `tests/abi_1_5_5_freeze.rs`
@@ -56,7 +56,7 @@ pub struct Stamp {
     pub core_abi: u32,             //  32  the core contract's first number (versions::CORE)
     pub flags: u32,                //  36  STAMP_*
     pub layout: u64, //  40  the kind contract's wire fingerprint at kind_abi.kind_minor (<kind>::FP)
-    pub core_layout: u64, //  48  the core contract's wire fingerprint at core_abi.core_minor (CORE_FP)
+    pub core_layout: u64, //  48  the core contract's wire fingerprint at core_abi.core_minor (GENERIC_FP)
     pub kind_minor: u32,  //  56  the kind contract's second number
     pub core_minor: u32,  //  60  the core contract's second number
     pub kind_revision: u32, //  64  the kind interface revision the image was built against (<kind>::REVISION, row 24)
@@ -238,7 +238,7 @@ pub const fn emit(spec: &Spec<'_>) -> crate::ffi::StampBytes {
         } else {
             0
         };
-    let core = crate::fp::CORE_FP;
+    let core = crate::fp::GENERIC_FP;
     let mut b = [0u8; 272];
     put(&mut b, 0, &STAMP_MAGIC);
     put(&mut b, 16, &STAMP_FORMAT.to_le_bytes());
@@ -513,7 +513,7 @@ mod tests {
             "no BUSBAR_BUILD_ID: LOCAL_BUILD"
         );
         assert_eq!(u64_at(40), 0x0123_4567_89ab_cdef);
-        assert_eq!(u64_at(48), crate::fp::CORE_FP);
+        assert_eq!(u64_at(48), crate::fp::GENERIC_FP);
         assert_eq!(u32_at(56), 0, "the kind's second number");
         assert_eq!(u32_at(60), CORE_MINOR, "the core's second number");
         assert_eq!(

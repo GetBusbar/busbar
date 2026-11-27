@@ -173,7 +173,7 @@ fn a_hash_stream_marshals_each_step_and_aborts_when_dropped_unfinished() {
 }
 
 /// HOSTDIGEST: the digest-stream steps and their bound are generic contract numbers in the block
-/// `fp::CORE_FP` folds, carried by the existing `crypto` entry (no new host-table entry).
+/// `fp::GENERIC_FP` hashes, carried by the existing `crypto` entry (no new host-table entry).
 #[test]
 fn the_digest_stream_numbers_are_fixed_and_fingerprinted() {
     assert_eq!(
@@ -186,14 +186,14 @@ fn the_digest_stream_numbers_are_fixed_and_fingerprinted() {
         [128, 129, 130, 131]
     );
     assert_eq!(digest_stream::MAX_OPEN, 65_536);
-    for token in [
-        "DIGEST_START",
-        "DIGEST_UPDATE",
-        "DIGEST_FINISH",
-        "DIGEST_ABORT",
-        "digest_stream",
-        "MAX_OPEN",
+    // The generic section (GENERIC_FP) states the digest-stream ops.
+    for item in [
+        "BBC_GENERIC_ALG_DIGEST_START ",
+        "BBC_GENERIC_ALG_DIGEST_UPDATE ",
+        "BBC_GENERIC_ALG_DIGEST_FINISH ",
+        "BBC_GENERIC_ALG_DIGEST_ABORT ",
+        "BBC_GENERIC_DIGEST_STREAM_MAX_OPEN ",
     ] {
-        assert!(MECHANISM_BLOCK.contains(token), "{token}");
+        assert!(crate::fp::section::GENERIC.contains(item), "{item}");
     }
 }

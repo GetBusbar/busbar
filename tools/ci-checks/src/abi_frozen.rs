@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! `abi-frozen <from> <to>` (INTERFACE-MOVE freeze; designer 2A: on the dev pipeline AND on the green-tag
-//! move): after the one interface move the plugin interface is frozen at `ci/abi.frozen` (the crate test
-//! `busbar-plugin-sdk/tests/abi_frozen.rs` keeps `ci/abi.pin` byte-equal to it). A commit in the pushed range
+//! move): after the one interface move the plugin interface is frozen at `crates/busbar-plugin-sdk/abi.frozen` (the crate test
+//! `busbar-plugin-sdk/tests/abi_frozen.rs` keeps `crates/busbar-plugin-sdk/abi.pin` byte-equal to it). A commit in the pushed range
 //! `<from>..<to>` that changes any [`GUARDED`] path is a finding unless its message carries an
 //! `Owner-Ruling: <inbox id>` trailer naming the owner's ruling for that change. The guarded paths are the
 //! frozen file, the pin, the tests that compare them to the code, the fingerprint code, versions.rs (the
@@ -15,7 +15,7 @@
 //! "Changes" is judged against every parent: a commit whose blob at the path (its tree, for a directory)
 //! differs from each of its parents' (a plain commit that edits or deletes it, a root commit that adds it, a
 //! merge that resolves it to something neither side had); a merge that only carries a side's change in is not
-//! one, the side's own commit is judged. A commit is judged once the interface is frozen: `ci/abi.frozen`
+//! one, the side's own commit is judged. A commit is judged once the interface is frozen: `crates/busbar-plugin-sdk/abi.frozen`
 //! exists in it or in one of its parents (the commit that adds the frozen file is judged; the history before
 //! it is not). A `<from>` of all zeros (a new ref) judges every commit reachable from `<to>`.
 
@@ -26,12 +26,12 @@ use std::process::{Command, Stdio};
 use crate::Outcome;
 
 /// The frozen interface pin.
-pub(crate) const FROZEN: &str = "ci/abi.frozen";
+pub(crate) const FROZEN: &str = "crates/busbar-plugin-sdk/abi.frozen";
 /// Every path a commit may change only with the owner's ruling, the frozen file first. A directory entry
 /// (`pins`) is judged by its tree: any file added, edited or deleted under it.
 pub(crate) const GUARDED: [&str; 13] = [
     FROZEN,
-    "ci/abi.pin",
+    "crates/busbar-plugin-sdk/abi.pin",
     "crates/busbar-plugin-sdk/tests/abi_frozen.rs",
     "crates/busbar-plugin-sdk/tests/fingerprint.rs",
     "crates/busbar-plugin-sdk/tests/kind_fingerprints.rs",
@@ -72,7 +72,7 @@ impl Commit {
             .all(|parent| parent.get(at).cloned().flatten() != here)
     }
 
-    /// Whether the interface is frozen at this commit: `ci/abi.frozen` is in it or in a parent.
+    /// Whether the interface is frozen at this commit: `crates/busbar-plugin-sdk/abi.frozen` is in it or in a parent.
     fn frozen(&self) -> bool {
         let has = |objects: &Objects| objects.first().is_some_and(Option::is_some);
         has(&self.guarded) || self.parents.iter().any(has)

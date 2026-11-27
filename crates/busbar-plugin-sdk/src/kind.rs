@@ -52,8 +52,8 @@
 ///      one), field by field; the kind owns its views (busbar-ffi knows no kind);
 ///    - the `pods`, `pub mod tag` (each tag const-checked into the kind's ranges and against `retired`), the
 ///      consts;
-///    - `KIND`, `ABI` (the first number), `MINOR` (the second), `FP` (the wire fingerprint: names, numbers,
-///      field types and order, never comments), `ALL`, `ENTRIES`, `METHODS`, `Marker`;
+///    - `KIND`, `ABI` (the first number), `MINOR` (the second), `FP` (the wire fingerprint: the FNV of the kind's
+///      canonical section `include/busbar/<kind>.h`, SDK-CRATE-DESIGN §4), `ALL`, `ENTRIES`, `METHODS`, `Marker`;
 ///    - `slot::<method>`: the method's position in the table; `pack::<method>(mono_ns, args.., f)`: builds the
 ///      method's `Call` on the stack and hands it to `f`;
 ///    - `Shim<T>`, the image of plugin type `T`, with its one `crate::ffi::shim::Image` impl: the header
@@ -68,8 +68,8 @@
 /// module and are not in `FP`.
 ///
 /// **Pods and views take doc attributes only** (designer 2A-move Z3): `kind!` writes the one `#[repr(C)]`
-/// itself, and any other attribute (on a struct or a field) is not hashed, so it could change a layout with
-/// equal fingerprints; it does not compile. A doc comment does (the control: each refused block below is this
+/// itself, and any other attribute (on a struct or a field) is not in the canonical text, so it could change a
+/// layout behind equal text; it does not compile. A doc comment does (the control: each refused block below is this
 /// block with ONE attribute added):
 ///
 /// ```
@@ -294,13 +294,15 @@ macro_rules! kind {
             /// admits an image at or below it whose `FP` is equal, and sends it only the ADDED items whose
             /// `since` is at or below the image's revision.
             pub const REVISION: u32 = $crate::kind!(@revision [$($rev)?]);
-            /// The additions hash (row 24 A): the ADDED tags and constants with their `since`, folded as
-            /// `FP` is (names, numbers, types, order; never a comment). `FP` does not cover them, so an
-            /// addition moves this value and the pin beside the fingerprint, never the fingerprint.
-            pub const ADDITIONS_FP: u64 = $crate::fp::fp_parts(&[
-                tag::FP_ADDED_TAGS.as_bytes(),
-                FP_ADDED_CONSTS.as_bytes(),
-            ]);
+            /// The kind's wire fingerprint (SDK-CRATE-DESIGN §4): the FNV of its canonical section
+            /// `include/busbar/<kind>.h` (slots, method names, call layouts, records with their layouts, tags,
+            /// constants; never a Rust spelling, a comment or a default body). tools/abi-canon renders the
+            /// section from this block and holds the file equal to it. This is what a stamp carries for the kind.
+            pub const FP: u64 = $crate::fp::KIND_FP[$kind];
+            /// The additions hash (row 24 A): the FNV of the kind's `include/busbar/<kind>.added.h`, its ADDED
+            /// tags and constants with their `since`. `FP` does not cover them, so an addition moves this value
+            /// and the pin beside the fingerprint, never the fingerprint.
+            pub const ADDITIONS_FP: u64 = $crate::fp::KIND_ADDITIONS_FP[$kind];
             const _: () = assert!(
                 !$crate::call::shares(tag::LIST, tag::ADDED_LIST),
                 "an ADDED tag repeats a BASE tag"
@@ -364,13 +366,10 @@ macro_rules! kind {
             /// busbar-ffi's marker for this kind (its sealed `Kind`): the kind code, nothing else.
             pub type Marker = $crate::plugin::__rt::kind::$K;
 
-            /// What `FP` hashes before the method signatures: the header line. Never a comment.
-            const FP_HEAD: &str = stringify!(pub trait $Trait: kind = $kind, abi = $abi $(, $session)?);
-
             /// The image of plugin type `T`: busbar-ffi's shims call `T` through it.
             pub struct Shim<T>(::core::marker::PhantomData<fn() -> T>);
 
-            $crate::kind! { @methods [$Trait [$($session)?] [$(#[$doc])*]] [0] [] [] [] $($methods)* }
+            $crate::kind! { @methods [$Trait [$($session)?] [$(#[$doc])*]] [0] [] [] $($methods)* }
         }
         pub use $m::$Trait;
     };
@@ -427,10 +426,10 @@ macro_rules! kind {
             )*
         }
         $( pub use self::__views::$V; )*
-        /// The views' wire text: names, field names, field types, in order.
-        const FP_VIEWS: &str = stringify!($( struct $V { $( $vf: $vt ),* } )*);
-        /// The views' field layouts, one list per view, in order (folded into `FP` after the text).
-        const FP_VIEW_LAYOUT: &[&[u64]] = &[$( <$V<'static>>::LAYOUT ),*];
+        /// The views' field layouts, one list per view, in order: tools/abi-canon holds them equal to the
+        /// call layouts its section states.
+        #[doc(hidden)]
+        pub const VIEW_LAYOUT: &[&[u64]] = &[$( <$V<'static>>::LAYOUT ),*];
     };
 
     // ---- pods: `#[repr(C)]` records. A pod and its fields take doc attributes only (designer 2A-move Z3):
@@ -454,12 +453,12 @@ macro_rules! kind {
             pub struct $P { $( $(#[doc = $fd])* pub $pf: $pt ),* }
             impl $crate::records::Pod for $P {}
         )*
-        /// The records' wire text: names, field names, field types, in order.
-        const FP_PODS: &str = stringify!($( struct $P { $( $pf: $pt ),* } )*);
         /// The records' layouts (Z3b), in order: per pod its size and alignment, then per field its offset
-        /// (`offset_of!`), its type's size and alignment. Folded into `FP` after the text, so a field type
-        /// that is an alias from outside the block moves the fingerprint when its layout moves.
-        const FP_POD_LAYOUT: &[u64] = &[$(
+        /// (`offset_of!`), its type's size and alignment. tools/abi-canon holds them equal to the layouts the
+        /// kind's section states, so a field type that is an alias from outside the block cannot change a
+        /// layout behind equal text.
+        #[doc(hidden)]
+        pub const POD_LAYOUT: &[u64] = &[$(
             ::core::mem::size_of::<$P>() as u64,
             ::core::mem::align_of::<$P>() as u64,
             $(
@@ -479,13 +478,9 @@ macro_rules! kind {
         ); )*
         /// Every tag the kind declares, in declaration order.
         pub const LIST: &[u16] = &[$($TAG),*];
-        /// The tags' wire text: names and numbers.
-        pub(super) const FP_TAGS: &str = stringify!($( $TAG = $tv; )*);
     };
     (@consts $( $(#[$cd:meta])* $C:ident : $ct:ty = $cv:expr ; )*) => {
         $( $(#[$cd])* pub const $C: $ct = $cv; )*
-        /// The constants' wire text: names, types and values.
-        const FP_CONSTS: &str = stringify!($( $C: $ct = $cv; )*);
     };
     // ---- ADDED items (row 24 A): declared like BASE ones plus `since = n`; hashed into ADDITIONS_FP only ----
     (@added_tags $( $(#[$td:meta])* $TAG:ident = $tv:literal , since = $ts:literal , absent = $ab:ident ; )*) => {
@@ -500,8 +495,6 @@ macro_rules! kind {
         ];
         /// The ADDED tags' numbers, in declaration order.
         pub const ADDED_LIST: &[u16] = &[$($TAG),*];
-        /// The ADDED tags' wire text: names, numbers and `since`.
-        pub(super) const FP_ADDED_TAGS: &str = stringify!($( $TAG = $tv, since = $ts, absent = $ab; )*);
     };
     // How an ADDED tag reads when absent: optional (`not_stated`) or authority (`strict`, d2A binding b).
     (@absent not_stated) => { $crate::versions::Absent::NotStated };
@@ -510,12 +503,10 @@ macro_rules! kind {
         $( $(#[$cd])* pub const $C: $ct = $cv; )*
         /// Each ADDED constant's `since`, in declaration order.
         const ADDED_CONST_SINCE: &[u32] = &[$($cs),*];
-        /// The ADDED constants' wire text: names, types, values and `since`.
-        const FP_ADDED_CONSTS: &str = stringify!($( $C: $ct = $cv, since = $cs; )*);
     };
 
     // ---- methods: one at a time, in declaration order (= slot = M_ bit) ----
-    (@methods $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($sigs:tt)*] [$($gen:tt)*]) => {
+    (@methods $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($gen:tt)*]) => {
         $crate::kind! { @trait $ctx [$($items)*] }
         /// Every method bit of the kind (`M_*` = `1 << slot`, in declaration order).
         pub const ALL: u64 = (1u64 << ($($slot)*)) - 1;
@@ -523,98 +514,78 @@ macro_rules! kind {
         pub const ENTRIES: usize = $($slot)*;
         const _: () = assert!(ENTRIES <= 56, "a kind has at most 56 methods (one mask)");
         const _: () = assert!(REQUIRED & !ALL == 0, "REQUIRED names a bit no method has");
-        /// The kind's wire fingerprint (interface revision C.4, C.7): the header line, the views, records,
-        /// tags and constants, and every method signature. Names, numbers, field types and order; never a
-        /// comment, never a default body. Then the layouts (designer 2A-move Z3b): every pod's size,
-        /// alignment and field offsets with each field type's size and alignment, then every view field type's
-        /// size and alignment, so an alias whose text is equal and whose layout is not moves it. This is what a
-        /// stamp carries for the kind.
-        pub const FP: u64 = $crate::fp::fold_words(
-            $crate::fp::fold_words(
-                $crate::fp::fp_parts(&[
-                    FP_HEAD.as_bytes(),
-                    FP_VIEWS.as_bytes(),
-                    FP_PODS.as_bytes(),
-                    tag::FP_TAGS.as_bytes(),
-                    FP_CONSTS.as_bytes(),
-                    stringify!($($sigs)*).as_bytes(),
-                ]),
-                &[FP_POD_LAYOUT],
-            ),
-            FP_VIEW_LAYOUT,
-        );
         $crate::kind! { @finish $ctx $($gen)* }
     };
     // ---- `extras { items }`, after the last method: hand-written module items (the typed helpers, the host-side
-    // proxies, unit tests). They sit in the kind's module beside the emitted ones and are not in the FP text ----
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    // proxies, unit tests). They sit in the kind's module beside the emitted ones and are not in the canonical text ----
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         extras { $($extra:item)* }
     ) => {
         $($extra)*
-        $crate::kind! { @methods $ctx $slot $items $sigs $gen }
+        $crate::kind! { @methods $ctx $slot $items $gen }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* sync open fn $name:ident ( & $slf:ident , $h:ident : &Host $($args:tt)* )
             -> Result<Session, Fail> $def:block
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [open $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [] [$def] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [open $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [] [$def] [$($rest)*]] [] $($args)* }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* sync open fn $name:ident ( & $slf:ident , $h:ident : &Host $($args:tt)* )
             -> Result<Session, Fail> ;
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [open $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [] [] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [open $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [] [] [$($rest)*]] [] $($args)* }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* sync end fn $name:ident ( & $slf:ident , $h:ident : &Host , $s:ident : Session $($args:tt)* )
             -> Result<(), Fail> ;
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [end $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [$s] [] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [end $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [$s] [] [$($rest)*]] [] $($args)* }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* sync fn $name:ident ( & $slf:ident , $h:ident : &Host , $s:ident : &mut Session $($args:tt)* )
             -> Result<(), Fail> $def:block
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [on $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [$s] [$def] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [on $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [$s] [$def] [$($rest)*]] [] $($args)* }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* sync fn $name:ident ( & $slf:ident , $h:ident : &Host , $s:ident : &mut Session $($args:tt)* )
             -> Result<(), Fail> ;
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [on $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [$s] [] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [on $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [$s] [] [$($rest)*]] [] $($args)* }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* sync fn $name:ident ( & $slf:ident , $h:ident : &Host $($args:tt)* )
             -> Result<(), Fail> $def:block
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [call $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [] [$def] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [call $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [] [$def] [$($rest)*]] [] $($args)* }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* sync fn $name:ident ( & $slf:ident , $h:ident : &Host $($args:tt)* )
             -> Result<(), Fail> ;
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [call $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [] [] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [call $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [] [] [$($rest)*]] [] $($args)* }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* async fn $name:ident ( & $slf:ident , $h:ident : &'static Host $($args:tt)* )
             -> Result<Reply, Fail> $def:block
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [start $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [] [$def] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [start $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [] [$def] [$($rest)*]] [] $($args)* }
     };
-    (@methods $ctx:tt $slot:tt $items:tt $sigs:tt $gen:tt
+    (@methods $ctx:tt $slot:tt $items:tt $gen:tt
         $(#[$md:meta])* async fn $name:ident ( & $slf:ident , $h:ident : &'static Host $($args:tt)* )
             -> Result<Reply, Fail> ;
         $($rest:tt)*
     ) => {
-        $crate::kind! { @args [start $ctx $slot $items $sigs $gen [$(#[$md])*] $name $slf $h [] [] [$($rest)*]] [] $($args)* }
+        $crate::kind! { @args [start $ctx $slot $items $gen [$(#[$md])*] $name $slf $h [] [] [$($rest)*]] [] $($args)* }
     };
 
     // ---- arguments: each shape as (name mode [the author's type] [the read type] [the host's type]);
@@ -650,8 +621,8 @@ macro_rules! kind {
         $crate::kind! { @args $st [$($acc)* ($a view [&$V<'_>] [$V<'_>] [&$V<'_>])] $($rest)* }
     };
 
-    // ---- one method: its trait item, its FP text and its generation record (accumulated) and its adapter (emitted) ----
-    (@gen [call $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($sigs:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [] [$($def:block)?] [$($rest:tt)*]]
+    // ---- one method: its trait item and its generation record (accumulated) and its adapter (emitted) ----
+    (@gen [call $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [] [$($def:block)?] [$($rest:tt)*]]
         [$(($a:ident $mode:ident [$($ty:tt)*] [$($rty:tt)*] [$($hty:tt)*]))*] [$o:ident]
     ) => {
         $crate::kind! { @adapter call $ctx [$($slot)*] $name [$(($a $mode [$($rty)*]))*] }
@@ -659,12 +630,11 @@ macro_rules! kind {
             [$($items)* $crate::kind! { @fn [$($def)?] $(#[$md])*
                 fn $name(&$slf, $h: &$crate::host::Host, $($a: $($ty)*,)* $o: &mut $crate::records::Out<'_>)
                     -> ::core::result::Result<(), $crate::fail::Fail> }]
-            [$($sigs)* sync fn $name($($a: $($ty)*),*) -> Result<(), Fail>;]
             [$($gen)* (plain $name [$($slot)*] [$(($a $mode [$($hty)*]))*])]
             $($rest)*
         }
     };
-    (@gen [on $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($sigs:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [$s:ident] [$($def:block)?] [$($rest:tt)*]]
+    (@gen [on $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [$s:ident] [$($def:block)?] [$($rest:tt)*]]
         [$(($a:ident $mode:ident [$($ty:tt)*] [$($rty:tt)*] [$($hty:tt)*]))*] [$o:ident]
     ) => {
         $crate::kind! { @adapter on $ctx [$($slot)*] $name [$(($a $mode [$($rty)*]))*] }
@@ -672,12 +642,11 @@ macro_rules! kind {
             [$($items)* $crate::kind! { @fn [$($def)?] $(#[$md])*
                 fn $name(&$slf, $h: &$crate::host::Host, $s: &mut Self::Session, $($a: $($ty)*,)* $o: &mut $crate::records::Out<'_>)
                     -> ::core::result::Result<(), $crate::fail::Fail> }]
-            [$($sigs)* sync fn $name(s: &mut Session $(, $a: $($ty)*)*) -> Result<(), Fail>;]
             [$($gen)* (on_session $name [$($slot)*] [$(($a $mode [$($hty)*]))*])]
             $($rest)*
         }
     };
-    (@gen [end $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($sigs:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [$s:ident] [] [$($rest:tt)*]]
+    (@gen [end $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [$s:ident] [] [$($rest:tt)*]]
         [] [$o:ident]
     ) => {
         $crate::kind! { @adapter end $ctx [$($slot)*] $name [] }
@@ -685,12 +654,11 @@ macro_rules! kind {
             [$($items)* $crate::kind! { @fn [] $(#[$md])*
                 fn $name(&$slf, $h: &$crate::host::Host, $s: Self::Session, $o: &mut $crate::records::Out<'_>)
                     -> ::core::result::Result<(), $crate::fail::Fail> }]
-            [$($sigs)* sync end fn $name(s: Session) -> Result<(), Fail>;]
             [$($gen)* (ends $name [$($slot)*] [])]
             $($rest)*
         }
     };
-    (@gen [open $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($sigs:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [] [$($def:block)?] [$($rest:tt)*]]
+    (@gen [open $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [] [$($def:block)?] [$($rest:tt)*]]
         [$(($a:ident $mode:ident [$($ty:tt)*] [$($rty:tt)*] [$($hty:tt)*]))*] [$o:ident]
     ) => {
         $crate::kind! { @adapter open $ctx [$($slot)*] $name [$(($a $mode [$($rty)*]))*] }
@@ -698,12 +666,11 @@ macro_rules! kind {
             [$($items)* $crate::kind! { @fn [$($def)?] $(#[$md])*
                 fn $name(&$slf, $h: &$crate::host::Host, $($a: $($ty)*,)* $o: &mut $crate::records::Out<'_>)
                     -> ::core::result::Result<Self::Session, $crate::fail::Fail> }]
-            [$($sigs)* sync open fn $name($($a: $($ty)*),*) -> Result<Session, Fail>;]
             [$($gen)* (opens $name [$($slot)*] [$(($a $mode [$($hty)*]))*])]
             $($rest)*
         }
     };
-    (@gen [start $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($sigs:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [] [$($def:block)?] [$($rest:tt)*]]
+    (@gen [start $ctx:tt [$($slot:tt)*] [$($items:tt)*] [$($gen:tt)*] [$(#[$md:meta])*] $name:ident $slf:ident $h:ident [] [$($def:block)?] [$($rest:tt)*]]
         [$(($a:ident $mode:ident [$($ty:tt)*] [$($rty:tt)*] [$($hty:tt)*]))*] []
     ) => {
         $crate::kind! { @adapter start $ctx [$($slot)*] $name [$(($a $mode [$($rty)*]))*] }
@@ -713,7 +680,6 @@ macro_rules! kind {
                     -> impl ::core::future::Future<
                         Output = ::core::result::Result<$crate::records::Reply, $crate::fail::Fail>,
                     > + Send }]
-            [$($sigs)* async fn $name($($a: $($ty)*),*) -> Result<Reply, Fail>;]
             [$($gen)* (starts $name [$($slot)*] [$(($a $mode [$($hty)*]))*])]
             $($rest)*
         }
@@ -1706,16 +1672,17 @@ pub mod tests {
         }
     }
 
-    /// Z3: each pod's size and alignment are folded into the kind fingerprint, so two kinds whose text is equal
-    /// and whose pod layout differs have different fingerprints.
+    /// Z3: each pod's size and alignment are in the kind's layout words, which tools/abi-canon holds equal to
+    /// the layouts its canonical section states (and so to the fingerprint), so two kinds whose text is equal and
+    /// whose pod layout differs cannot share a section.
     #[test]
-    fn a_pods_layout_moves_the_fingerprint_where_its_text_does_not() {
+    fn a_pods_layout_moves_its_layout_words_where_its_text_does_not() {
         assert_eq!(core::mem::size_of::<lay_a::secret::P>(), 4);
         assert_eq!(core::mem::size_of::<lay_b::secret::P>(), 8);
         assert_ne!(
-            lay_a::secret::FP,
-            lay_b::secret::FP,
-            "a pod's size and alignment are in the kind fingerprint"
+            lay_a::secret::POD_LAYOUT,
+            lay_b::secret::POD_LAYOUT,
+            "a pod's size and alignment are in the layout words"
         );
     }
 
@@ -1755,7 +1722,7 @@ pub mod tests {
     /// Z3b: each pod field's offset is folded into the kind fingerprint: equal size and alignment do not make
     /// two layouts equal.
     #[test]
-    fn a_pod_fields_offset_moves_the_fingerprint_where_size_and_alignment_do_not() {
+    fn a_pod_fields_offset_moves_its_layout_words_where_size_and_alignment_do_not() {
         assert_eq!(
             core::mem::size_of::<lay_c::secret::P>(),
             core::mem::size_of::<lay_d::secret::P>()
@@ -1769,9 +1736,9 @@ pub mod tests {
             core::mem::offset_of!(lay_d::secret::P, b)
         );
         assert_ne!(
-            lay_c::secret::FP,
-            lay_d::secret::FP,
-            "a pod field's offset is in the kind fingerprint"
+            lay_c::secret::POD_LAYOUT,
+            lay_d::secret::POD_LAYOUT,
+            "a pod field's offset is in the layout words"
         );
     }
 
@@ -1808,17 +1775,18 @@ pub mod tests {
         }
     }
 
-    /// Z3b, views: each view field's type size and alignment are folded into the kind fingerprint.
+    /// Z3b, views: each view field's type size and alignment are in the layout words tools/abi-canon holds
+    /// equal to the call layouts the kind's section states.
     #[test]
-    fn a_view_fields_type_moves_the_fingerprint_where_its_text_does_not() {
+    fn a_view_fields_type_moves_its_layout_words_where_its_text_does_not() {
         assert_ne!(
             core::mem::size_of::<lay_e::Inner>(),
             core::mem::size_of::<lay_f::Inner>()
         );
         assert_ne!(
-            lay_e::secret::FP,
-            lay_f::secret::FP,
-            "a view field's type layout is in the kind fingerprint"
+            lay_e::secret::VIEW_LAYOUT,
+            lay_f::secret::VIEW_LAYOUT,
+            "a view field's type layout is in the layout words"
         );
     }
 
@@ -1849,7 +1817,9 @@ pub mod tests {
         }
     }
 
-    /// Row 24 (A): an ADDED item is not in the kind fingerprint and moves the kind's additions hash.
+    /// Row 24 (A): an ADDED item is declared apart from the BASE items. Its text lands in the kind's `.added`
+    /// section (ADDITIONS_FP) and never in the kind's own (FP): tools/abi-canon
+    /// `an_added_item_moves_the_added_section_not_the_kind` proves it on the rendering.
     #[test]
     fn an_added_item_moves_the_additions_hash_not_the_fingerprint() {
         assert_eq!(
@@ -1858,9 +1828,9 @@ pub mod tests {
             "an ADDED item is not hashed into the kind fingerprint"
         );
         assert_ne!(
-            fp_a::secret::ADDITIONS_FP,
-            fp_d::secret::ADDITIONS_FP,
-            "an ADDED item moves the additions hash"
+            fp_a::secret::tag::ADDED,
+            fp_d::secret::tag::ADDED,
+            "an ADDED item is an addition"
         );
         assert_eq!(fp_a::secret::ADDITIONS_FP, fp_b::secret::ADDITIONS_FP);
         assert_eq!(fp_d::secret::tag::LATER, 0x0300);
@@ -1908,7 +1878,7 @@ pub mod tests {
     }
 
     // `fp_d` with its authority item read `not_stated` instead of `strict`: the downgrade d2A binding (b)
-    // forbids, which the `.added` pin in `ci/abi.pin` must catch (d2A R1).
+    // forbids, which the `.added` pin in `crates/busbar-plugin-sdk/abi.pin` must catch (d2A R1).
     pub mod fp_e {
         crate::kind! {
             @at_revision 2
@@ -1934,15 +1904,17 @@ pub mod tests {
         }
     }
 
-    /// d2A R1: an ADDED item's `absent` reading is in the additions hash, so flipping `strict` to
-    /// `not_stated` moves the pinned value (and never the kind fingerprint).
+    /// d2A R1: an ADDED item's `absent` reading is part of the item, so flipping `strict` to `not_stated` changes
+    /// it (and never the kind's own items). Its text is in the `.added` section, so the flip moves the pinned
+    /// additions hash: tools/abi-canon `an_added_item_moves_the_added_section_not_the_kind`.
     #[test]
     fn a_flip_of_an_added_items_absent_reading_moves_the_additions_hash() {
         assert_eq!(fp_d::secret::FP, fp_e::secret::FP);
-        assert_ne!(fp_d::secret::ADDITIONS_FP, fp_e::secret::ADDITIONS_FP);
+        assert_ne!(fp_d::secret::tag::ADDED, fp_e::secret::tag::ADDED);
     }
 
-    /// The default bodies are not hashed; the signatures and docs are (IF §7.5).
+    /// Neither a default body nor a doc line is wire (IF §7.5): the canonical text has neither (tools/abi-canon
+    /// `a_default_body_or_a_comment_moves_nothing`), so the fingerprints stay equal.
     #[test]
     fn the_fingerprint_covers_signatures_not_default_bodies() {
         // a and b differ only in a default body; b and c only by one doc line. Neither is wire: a wording

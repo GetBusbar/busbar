@@ -12,7 +12,7 @@
 use crate::types::KindCode;
 
 /// The core (generic) contract's numbers and the stamp's engine-range type are identity, so they are declared in
-/// the stamp's core contract block (rc.2 HANDSHAKE: hashed by `fp::CORE_FP`) and re-exported here.
+/// the stamp's core contract block (hashed by `fp::GENERIC_FP`) and re-exported here.
 pub use crate::stamp::{CORE, CORE_MINOR, ENGINE_ANY_MAX, ENGINE_ANY_MIN, EngineVersion};
 /// Each kind's first number is its 1.5.5 number plus one (store 2, secret 1, auth 2, hook 1, export 2 in
 /// 1.5.5); a kind 1.5.5 did not have (plane, transport) starts at 1.
@@ -531,7 +531,7 @@ pub const CORE_CONTRACT: Contract = Contract {
         first: CORE,
         second: CORE_MINOR,
     },
-    wire: crate::fp::CORE_FP,
+    wire: crate::fp::GENERIC_FP,
     released: &[],
 };
 

@@ -315,7 +315,7 @@ fn a_dropped_transport_is_selected_by_the_claims_its_rendering_states() {
 }
 
 /// ABI-MECH: the pack tool's renderer stamps busbar-plugin-sdk's `versions::CORE` (the mechanism a
-/// native stamp carries and `ci/abi.pin` pins), and admission reads back only that exact number: a
+/// native stamp carries and `crates/busbar-plugin-sdk/abi.pin` pins), and admission reads back only that exact number: a
 /// rendering stamped with the previous or the next mechanism is refused.
 #[test]
 fn a_rendering_stamped_with_another_mechanism_is_refused_and_core_is_admitted() {

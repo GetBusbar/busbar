@@ -6,7 +6,7 @@
 //! The C-layout values live in busbar-ffi (UNSAFE-MIN r3.1), the plugin boundary and the only crate that
 //! reads a view through a raw pointer. This module re-exports them under their frozen paths, so
 //! `crate::types::Bytes` is `crate::ffi::Bytes`. Their `mechanism!` blocks are busbar-ffi's, and
-//! `fp::CORE_FP` folds them after this crate's own (UNSAFE-MIN §4.5).
+//! `fp::GENERIC_FP` folds them after this crate's own (UNSAFE-MIN §4.5).
 
 use crate::need::ChainBytes;
 
