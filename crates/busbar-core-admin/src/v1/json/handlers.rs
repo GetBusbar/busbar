@@ -3012,8 +3012,7 @@ pub(crate) async fn apply_config(
     }
 
     let ApplyConfigReq { config, providers } = req;
-    let parse: BodyParser =
-        |config, grammar| busbar_kernel::config::deploy_from_deserializer(config, grammar);
+    let parse: BodyParser = busbar_kernel::config::deploy_from_deserializer;
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if let Some(e) = stale_if_match(expected, current.config_version) {
@@ -4326,8 +4325,7 @@ pub(crate) async fn validate_config(
         return err_json(&AdminError::Validation(refusal));
     }
 
-    let parse: BodyParser =
-        |config, grammar| busbar_kernel::config::deploy_from_deserializer(config, grammar);
+    let parse: BodyParser = busbar_kernel::config::deploy_from_deserializer;
     match service(&handle)
         .validate_config(req.config, req.providers, parse)
         .await

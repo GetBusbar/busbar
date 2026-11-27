@@ -164,11 +164,10 @@ impl Upstream {
         let Self::Open { sending, .. } = self else {
             return Err(Refusal::NotOpen);
         };
-        match (message.kind, *sending) {
-            (Kind::Continuation, false) | (Kind::Text | Kind::Binary, true) => {
-                return Err(Refusal::Sequence)
-            }
-            _ => {}
+        if let (Kind::Continuation, false) | (Kind::Text | Kind::Binary, true) =
+            (message.kind, *sending)
+        {
+            return Err(Refusal::Sequence);
         }
         *sending = !message.fin;
         Ok(message.flags())

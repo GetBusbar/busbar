@@ -185,10 +185,7 @@ fn a_cycle_is_found_at_the_second_hop_and_depth_5_is_refused() {
         base: Instant::now(),
     }));
     let wired = Arc::new(OnceLock::new());
-    wired
-        .set(Arc::downgrade(&custody))
-        .ok()
-        .expect("wired once");
+    wired.set(Arc::downgrade(&custody)).expect("wired once");
     let inner = Arc::new(Mutex::new(None));
     // A (instance 1) names B, B (instance 2) names A: A -> B -> A.
     let a = Arc::new(Nested {
