@@ -7,8 +7,6 @@
 //! argument read, the `ChainBytes` read and `Send`/`Sync` for `Shared` (the one impl pair the views and the
 //! `Plugin` header derive theirs from).
 
-#![allow(unsafe_code)]
-
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
@@ -131,7 +129,7 @@ pub struct Host { size: u32, count: u32, ctx: usize, fns: HostFns }
 /// `Bytes`, `Str`, `Slice`, `Pair` and `Plugin` derive them structurally. `repr(transparent)`: the layout
 /// is that of `*const T`.
 #[repr(transparent)]
-pub(crate) struct Shared<T>(*const T);
+pub struct Shared<T>(*const T);
 
 impl<T> Clone for Shared<T> {
     fn clone(&self) -> Self {
@@ -141,10 +139,10 @@ impl<T> Clone for Shared<T> {
 impl<T> Copy for Shared<T> {}
 
 impl<T> Shared<T> {
-    pub(crate) const fn new(p: *const T) -> Self {
+    pub const fn new(p: *const T) -> Self {
         Shared(p)
     }
-    pub(crate) const fn get(self) -> *const T {
+    pub const fn get(self) -> *const T {
         self.0
     }
 }

@@ -43,10 +43,7 @@
     "crates/busbar-core-admin/src/lib.rs",
     "crates/busbar-core-connector/src/tls/mod.rs",
     "crates/busbar-core-oauth2/src/lib.rs",
-    "crates/busbar-count/src/json_span.rs",
-    "crates/busbar-count/src/lib.rs",
     "crates/busbar-crypto/src/lib.rs",
-    "crates/busbar-json/src/lib.rs",
     "crates/busbar-kernel-audit/src/bin/busbar-audit-verify.rs",
     "crates/busbar-kernel-audit/src/lib.rs",
     "crates/busbar-kernel-breaker/src/lib.rs",
@@ -58,12 +55,14 @@
     "crates/busbar-kernel-ledger/src/usage/mod.rs",
     "crates/busbar-kernel-wal/src/lib.rs",
     "crates/busbar-migrate/src/lib.rs",
-    "crates/busbar-plugin-abi/src/lib.rs",
     "crates/busbar-plugin-bench/src/lib.rs",
+    "crates/busbar-plugin-sdk/src/count/json_span.rs",
+    "crates/busbar-plugin-sdk/src/count/mod.rs",
+    "crates/busbar-plugin-sdk/src/json/mod.rs",
+    "crates/busbar-plugin-sdk/src/secure.rs",
     "crates/busbar-plugin-test/src/lib.rs",
     "crates/busbar-ports/src/lib.rs",
     "crates/busbar-seal/src/lib.rs",
-    "crates/busbar-secure/src/lib.rs",
     "crates/busbar/src/main.rs",
     "tools/ci-checks/src/main.rs",
     "tools/openapi-diff/src/main.rs",
@@ -72,5 +71,10 @@
     "tools/release-tools/src/main.rs"
   ],
   "admitted": {
+    "crates/busbar-count/src/json_span.rs": "owner, SDK-CRATE-DESIGN rev 3 BUILD GO (27 Nov 2026): one crate busbar-plugin-sdk; moved to crates/busbar-plugin-sdk/src/count/json_span.rs, forbid kept",
+    "crates/busbar-count/src/lib.rs": "owner, SDK-CRATE-DESIGN rev 3 BUILD GO (27 Nov 2026): one crate busbar-plugin-sdk; moved to crates/busbar-plugin-sdk/src/count/mod.rs, forbid kept",
+    "crates/busbar-json/src/lib.rs": "owner, SDK-CRATE-DESIGN rev 3 BUILD GO (27 Nov 2026): one crate busbar-plugin-sdk; moved to crates/busbar-plugin-sdk/src/json/mod.rs, forbid kept",
+    "crates/busbar-plugin-abi/src/lib.rs": "owner, SDK-CRATE-DESIGN rev 3 BUILD GO (27 Nov 2026): one crate busbar-plugin-sdk, whose root holds the ffi module; it denies unsafe_code crate-wide and only ffi allows it (unsafe.yaml)",
+    "crates/busbar-secure/src/lib.rs": "owner, SDK-CRATE-DESIGN rev 3 BUILD GO (27 Nov 2026): one crate busbar-plugin-sdk; moved to crates/busbar-plugin-sdk/src/secure.rs, forbid kept"
   }
 }

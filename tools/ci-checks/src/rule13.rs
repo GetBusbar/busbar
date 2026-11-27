@@ -48,7 +48,7 @@ pub(crate) const IMAGE_TABLE: &str = "crates/plugin-loader/src/instance.rs";
 pub(crate) const ADMIT: &str = "crates/plugin-loader/src/admit.rs";
 /// The unload of exit (b).
 const EXIT_B: &str = "dlclose_on_worker";
-/// Exit (b) over a `busbar_ffi::image::Opened` (admit steps 8-9): stage.rs's other unload function.
+/// Exit (b) over a `busbar_plugin_loader::image::Opened` (admit steps 8-9): stage.rs's other unload function.
 const EXIT_B_OPENED: &str = "close_on_worker";
 /// Both spellings of exit (b).
 const EXITS: [&str; 2] = [EXIT_B, EXIT_B_OPENED];
@@ -322,7 +322,7 @@ impl Probe<'_> {
     }
 }
 
-/// `busbar_ffi::image::Opened`, the handle that owns an opened library in the new admit path.
+/// `busbar_plugin_loader::image::Opened`, the handle that owns an opened library in the new admit path.
 fn opened_handle(path: &syn::Path) -> bool {
     path.segments.last().is_some_and(|s| s.ident == "Opened")
         && path.segments.iter().any(|s| s.ident == "image")
@@ -712,8 +712,8 @@ impl Registry {
     fn a_raw_unload_is_found_anywhere() {
         let planted = "fn raw(h: *mut c_void) { unsafe { libc::dlclose(h) }; }\n";
         found(
-            &[("crates/busbar-ffi/src/lib.rs", planted)],
-            "crates/busbar-ffi/src/lib.rs",
+            &[("crates/busbar-plugin-sdk/src/ffi/mod.rs", planted)],
+            "crates/busbar-plugin-sdk/src/ffi/mod.rs",
             "dlclose",
         );
         let planted = "extern \"C\" { fn dlclose(h: *mut c_void) -> i32; }\n";
@@ -766,8 +766,8 @@ impl Registry {
     fn a_drop_impl_for_an_image_is_found() {
         let planted = "impl Drop for Image { fn drop(&mut self) {} }\n";
         found(
-            &[("crates/busbar-plugin-abi/src/host_side/driver.rs", planted)],
-            "crates/busbar-plugin-abi/src/host_side/driver.rs",
+            &[("crates/busbar-plugin-sdk/src/host_side/driver.rs", planted)],
+            "crates/busbar-plugin-sdk/src/host_side/driver.rs",
             "Drop",
         );
         let planted = "impl core::ops::Drop for LoadedImage { fn drop(&mut self) {} }\n";
@@ -786,15 +786,15 @@ impl Registry {
     /// The `Opened` form of exit (b) (admit steps 8-9): `close_on_worker` alone may close one.
     #[test]
     fn an_opened_handle_closes_only_in_close_on_worker() {
-        let exit = "pub(crate) fn close_on_worker(o: busbar_ffi::image::Opened) {\n    let _ = on_plugin_thread(move || o.close());\n}\n";
+        let exit = "pub(crate) fn close_on_worker(o: busbar_plugin_loader::image::Opened) {\n    let _ = on_plugin_thread(move || o.close());\n}\n";
         assert_eq!(
             unload_findings(&tree(&[(STAGE, exit)])),
             Vec::<String>::new()
         );
-        let planted = "fn quiet(o: busbar_ffi::image::Opened) { o.close(); }\n";
+        let planted = "fn quiet(o: busbar_plugin_loader::image::Opened) { o.close(); }\n";
         found(&[(STAGE, planted)], STAGE, "close");
         let planted =
-            "fn refuse(o: busbar_ffi::image::Opened) { crate::stage::close_on_worker(o); }\n";
+            "fn refuse(o: busbar_plugin_loader::image::Opened) { crate::stage::close_on_worker(o); }\n";
         found(
             &[("crates/plugin-loader/src/registry.rs", planted)],
             "crates/plugin-loader/src/registry.rs",

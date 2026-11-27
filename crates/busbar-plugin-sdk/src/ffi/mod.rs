@@ -35,7 +35,9 @@
 //! `clippy::undocumented_unsafe_blocks` and `clippy::multiple_unsafe_ops_per_block` are denied here and
 //! never allowed below. No `build.rs`, no `include!`, no proc macro of this crate's own.
 
-#![deny(unsafe_code)]
+// The one module of the crate that holds `unsafe`: the crate root denies `unsafe_code`, and this one allow lowers
+// it for this module's files only (pinned in unsafe.yaml); the other three lints stay denied.
+#![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::multiple_unsafe_ops_per_block)]

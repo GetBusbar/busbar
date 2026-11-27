@@ -3,7 +3,7 @@
 
 //! `abi-frozen <from> <to>` (INTERFACE-MOVE freeze; designer 2A: on the dev pipeline AND on the green-tag
 //! move): after the one interface move the plugin interface is frozen at `ci/abi.frozen` (the crate test
-//! `busbar-plugin-abi/tests/abi_frozen.rs` keeps `ci/abi.pin` byte-equal to it). A commit in the pushed range
+//! `busbar-plugin-sdk/tests/abi_frozen.rs` keeps `ci/abi.pin` byte-equal to it). A commit in the pushed range
 //! `<from>..<to>` that changes any [`GUARDED`] path is a finding unless its message carries an
 //! `Owner-Ruling: <inbox id>` trailer naming the owner's ruling for that change. The guarded paths are the
 //! frozen file, the pin, the tests that compare them to the code, the fingerprint code, versions.rs (the
@@ -32,14 +32,14 @@ pub(crate) const FROZEN: &str = "ci/abi.frozen";
 pub(crate) const GUARDED: [&str; 13] = [
     FROZEN,
     "ci/abi.pin",
-    "crates/busbar-plugin-abi/tests/abi_frozen.rs",
-    "crates/busbar-plugin-abi/tests/fingerprint.rs",
-    "crates/busbar-plugin-abi/tests/kind_fingerprints.rs",
-    "crates/busbar-plugin-abi/tests/kind_additions.rs",
-    "crates/busbar-plugin-abi/src/fp.rs",
-    "crates/busbar-plugin-abi/src/kind.rs",
-    "crates/busbar-plugin-abi/src/versions.rs",
-    "crates/busbar-plugin-abi/tests/c_header/asserts.rs",
+    "crates/busbar-plugin-sdk/tests/abi_frozen.rs",
+    "crates/busbar-plugin-sdk/tests/fingerprint.rs",
+    "crates/busbar-plugin-sdk/tests/kind_fingerprints.rs",
+    "crates/busbar-plugin-sdk/tests/kind_additions.rs",
+    "crates/busbar-plugin-sdk/src/fp.rs",
+    "crates/busbar-plugin-sdk/src/kind.rs",
+    "crates/busbar-plugin-sdk/src/versions.rs",
+    "crates/busbar-plugin-sdk/tests/c_header/asserts.rs",
     "tools/ci-checks/src/abi_frozen.rs",
     "tools/ci-checks/src/abi_frozen_tests.rs",
     "pins",

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-CRYPTO-SELFTEST (ABI-MIN3-INTERFACE §14 rounds 20, 21, 23). The two source arms over `host_vt.rs` are
+//! C-CRYPTO-SELFTEST (ABI-MIN3-INTERFACE §14 rounds 20, 21, 23). The two source arms over `host_fns.rs` are
 //! W1-H0's (merged). Everything run against the stub backend needs A2's `HOST` and safe layer, so it is not H0's
 //! (W1-H0 handoff, design hole 1): arms (a)-(c) are W1-A2's; the audit row and metric are the registry
 //! watchdog's (W1-L2); (e), the refusal path through the ports, `RefusalMap` and `RetryPolicy`, is the last of
@@ -19,12 +19,14 @@ use busbar_plugin_sdk::host::{
 };
 use busbar_plugin_sdk::types::Status;
 
+/// The production half of core's crypto bodies (busbar-plugin-loader `host_fns.rs`, the HostCrypto the sdk's
+/// host_vt is built over): `random` and the status map live there.
 fn host_vt() -> String {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../busbar-plugin-sdk/src/host_side/host_vt.rs"
+        "/../plugin-loader/src/host_fns.rs"
     );
-    let source = std::fs::read_to_string(path).expect("host_vt.rs");
+    let source = std::fs::read_to_string(path).expect("host_fns.rs");
     // The production half: the file's own test module names the banned words it checks for.
     let end = source
         .find("#[cfg(test)]\nmod tests")
