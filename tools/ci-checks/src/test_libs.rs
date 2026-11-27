@@ -517,7 +517,7 @@ fn build_product(
             row.repo
         ));
     }
-    let image = target.join("debug").join(&pin.image);
+    let image = target.join("debug").join(host_image(&pin.image));
     if !image.is_file() {
         return Err(format!("{} built no {}", pin.package, pin.image));
     }
@@ -623,7 +623,11 @@ fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     )?;
     let mut images = Vec::new();
     for set in &EXAMPLES {
-        let image = target.join(format!("debug/examples/lib{}.so", set.example));
+        let image = target.join(format!(
+            "debug/examples/lib{}{}",
+            set.example,
+            std::env::consts::DLL_SUFFIX
+        ));
         if !image.is_file() {
             return Err(format!("busbar-plugin-test built no {}", image.display()));
         }
@@ -711,6 +715,15 @@ pub(crate) fn with_test_libs(args: &[String]) -> Result<i32, String> {
         .status()
         .map_err(|error| format!("{program}: {error}"))?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// The pins name the Linux image (`lib<name>.so`); cargo names the cdylib for the host it builds on
+/// (`lib<name>.dylib` on macOS, the native Mac CI lane).
+fn host_image(image: &str) -> String {
+    match image.strip_suffix(".so") {
+        Some(stem) => format!("{stem}{}", std::env::consts::DLL_SUFFIX),
+        None => image.to_owned(),
+    }
 }
 
 #[cfg(test)]
