@@ -21,7 +21,7 @@
 #![recursion_limit = "256"]
 // RAM-IS-A-BUG (unit-test shards, build.rs): every unit-test module keeps a plain `#[cfg(test)]` (the core-lines
 // counter reads it as test code) with `#[cfg(busbar_unit_tests = "<shard>")]` beneath it. The build script sets
-// every shard by default, the ones BUSBAR_KERNEL_TEST_SHARD names, or none under the loom cfg flag (CI job `loom`:
+// every shard by default, the ones BUSBAR_KERNEL_TEST_SHARD names, or none under `--cfg busbar_loom` (CI job `loom`:
 // the loom tests at opt-level 3, not the 6287-test harness). Test-only helpers stay compiled and may be unused in a
 // shard or loom build (warnings there, never in the full build the lint job checks).
 
