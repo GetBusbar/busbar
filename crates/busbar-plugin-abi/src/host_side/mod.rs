@@ -8,6 +8,7 @@ pub mod caller;
 pub mod driver;
 pub mod entry;
 pub mod host_vt;
+pub mod lend;
 pub mod needs;
 pub mod out_bufs;
 pub mod proxy;

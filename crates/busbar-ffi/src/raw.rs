@@ -212,7 +212,9 @@ impl<'a> Bytes<'a> {
             return &[];
         }
         // SAFETY: a non-empty `Bytes<'a>` is built only by `new` from a `&'a [u8]` (or by the trusted
-        // foreign caller under the same contract), so `ptr` is valid for `len` bytes for `'a`.
+        // foreign caller under the same contract), so `ptr` is valid for `len` bytes for `'a`. SR5c: the
+        // one other builder is `HeldBytes::get`, whose `'a` is its own borrow of a value the host retains
+        // (an OK HOLD of exactly that address and length) until the value drops and RELEASEs it.
         unsafe { core::slice::from_raw_parts(self.ptr.get(), self.len) }
     }
     /// A pair list as one blob of a call: the borrowed array itself (its length is `32 * n`). The read
@@ -706,6 +708,103 @@ impl ChainBytes {
     /// Checked copy: the way to keep bytes across an `.await` or past the chain.
     pub fn to_vec(&self) -> Vec<u8> {
         self.with(<[u8]>::to_vec)
+    }
+}
+
+/// Core host service 2, HOLD (SR5c): retain the memory of one lent call blob past the call. blobs: `[0]`
+/// = the blob, exactly as the host lent it (the same address and length). head and texts: none. OK
+/// answers one `u64` handle (little-endian, 8 bytes) and promises that `blob` stays valid and unchanged
+/// until a RELEASE of that handle; REFUSED (the host lends no such memory now) and FAULT answer nothing
+/// and promise nothing. Plugins reach it only through [`HeldBytes::hold`].
+pub const SERVICE_HOLD: u64 = 2;
+/// Core host service 3, RELEASE (SR5c): end one HOLD. head: the handle (`u64`). blobs: `[0]` = the held
+/// blob (address and length as held). OK, or FAULT for a handle the host does not hold for that blob.
+pub const SERVICE_RELEASE: u64 = 3;
+
+/// Host memory the host retains for this value (SR5c, the plane's lent request body): the bytes of one
+/// lent call blob, kept past its call with no copy, given back to the host (RELEASE) on drop. Made only by
+/// [`HeldBytes::hold`], from the host's own OK answer to HOLD for that exact blob, so it never outlives
+/// the host's promise. `Send` and `Sync`: the bytes are immutable host memory and RELEASE is callable from
+/// any thread.
+pub struct HeldBytes {
+    ptr: Shared<u8>,
+    len: usize,
+    handle: u64,
+    host: &'static Host,
+}
+
+impl HeldBytes {
+    /// Ask `host` to retain `blob` (HOLD). None: an empty blob, a host without the service, or a host
+    /// that does not lend that memory now (it answered other than OK with one handle): copy instead.
+    pub fn hold(host: &'static Host, blob: Bytes<'_>) -> Option<HeldBytes> {
+        if blob.len == 0 {
+            return None;
+        }
+        let service = host.fns.service?;
+        let blobs = [blob];
+        let call = crate::vt::Call::new(0, &[], &[], &blobs);
+        let mut answer = [0u8; RawOut::MIN];
+        let mut out = RawOut::over(&mut answer);
+        let status = host.scoped(|ctx| service(ctx, SERVICE_HOLD, &call, &mut out));
+        if status != Status::OK || out.len() != 8 {
+            return None;
+        }
+        let word: [u8; 8] = answer.get(..8)?.try_into().ok()?;
+        Some(HeldBytes {
+            ptr: blob.ptr,
+            len: blob.len,
+            handle: u64::from_le_bytes(word),
+            host,
+        })
+    }
+    /// The held bytes, for as long as this value lives.
+    pub fn get(&self) -> &[u8] {
+        Bytes {
+            ptr: self.ptr,
+            len: self.len,
+            _l: PhantomData,
+        }
+        .get()
+    }
+    pub fn len(&self) -> usize {
+        self.len
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl AsRef<[u8]> for HeldBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.get()
+    }
+}
+
+impl core::fmt::Debug for HeldBytes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HeldBytes")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for HeldBytes {
+    fn drop(&mut self) {
+        let Some(service) = self.host.fns.service else {
+            return;
+        };
+        let head = self.handle.to_le_bytes();
+        let blobs = [Bytes {
+            ptr: self.ptr,
+            len: self.len,
+            _l: PhantomData,
+        }];
+        let call = crate::vt::Call::new(0, &head, &[], &blobs);
+        let mut answer = [0u8; RawOut::MIN];
+        let mut out = RawOut::over(&mut answer);
+        let _ = self
+            .host
+            .scoped(|ctx| service(ctx, SERVICE_RELEASE, &call, &mut out));
     }
 }
 
