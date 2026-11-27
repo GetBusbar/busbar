@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The seven typed faces over the one crossing place: one function per method of each kind, holding
-//! that method's table index, its head record and its text and blob positions, exactly as the contract's
-//! method table states them (`LAYOUT.tsv`: kind, slot, method, role, head, texts, blobs). Nothing here
-//! builds a call or invokes an entry: each function fills a `Frame` and hands it to one of `call`'s five.
-//!
-//! A head record is `#[repr(C)]`, little-endian on every supported target, each number at its natural
-//! alignment from the start of the head; where the table's alignment leaves a gap the record names it
-//! (`_gap`, always zero) so the record has no hidden padding and its bytes can be lent as they stand.
+//! The seven typed faces over the one crossing place: one function per method of each kind. A face builds
+//! no call of its own: it hands its arguments to the sdk's packer of the method (`<kind>::pack::<method>`,
+//! the host half the `kind!` declaration generates, the reciprocal of the plugin's generated reader) and the
+//! call that packer builds to one of `call`'s five. The table index is the sdk's (`<kind>::slot`). One
+//! alphabet, one codec: the loader restates no head record, no text or blob position, no slot number.
 
 pub mod auth;
 pub mod export;
@@ -47,86 +44,21 @@ macro_rules! proxy {
 }
 pub(crate) use proxy;
 
-/// The head records against the contract's method table (`LAYOUT.tsv`, column `head`): each number at
-/// its natural alignment from the start of the head, in the table's order. A record that drifts from
-/// the table is a call the plugin's generated reader faults on, so the drift is caught here, with no
-/// plugin and no build of anything else.
+/// The faces' table indexes are the sdk's slots, and every row of the crossing witness's method table
+/// (`call::layout`) is the call the sdk's packer builds (converted from the hand head-record and
+/// face-against-packer tests: the heads and positions are the sdk's now, so the table is held to the sdk).
 #[cfg(test)]
-mod layout_tests {
+mod tests {
     use super::*;
-    use core::mem::{offset_of, size_of};
+    use crate::call::record::Seen;
+    use crate::call::{layout, Call};
+    use busbar_plugin_sdk::types::{Bytes, KindCode, Pair, Slice, Str};
+    use busbar_plugin_sdk::{
+        auth as a, export as x, hook as h, plane as p, secret as s, store as st, transport as t,
+    };
 
-    #[test]
-    fn auth_heads() {
-        // verify: flags:u32,_r:u32,now_s:u64
-        assert_eq!(size_of::<auth::VerifyHead>(), 16);
-        assert_eq!(offset_of!(auth::VerifyHead, flags), 0);
-        assert_eq!(offset_of!(auth::VerifyHead, now_s), 8);
-        // login: step:u32
-        assert_eq!(size_of::<auth::LoginHead>(), 4);
-    }
-
-    #[test]
-    fn hook_heads() {
-        // on, on_io: point:u32
-        assert_eq!(size_of::<hook::PointHead>(), 4);
-    }
-
-    #[test]
-    fn export_heads() {
-        // deliver: stream:u32,delivery:u64,attempt:u32,lines:u32
-        assert_eq!(size_of::<export::DeliverHead>(), 24);
-        assert_eq!(offset_of!(export::DeliverHead, stream), 0);
-        assert_eq!(offset_of!(export::DeliverHead, delivery), 8);
-        assert_eq!(offset_of!(export::DeliverHead, attempt), 16);
-        assert_eq!(offset_of!(export::DeliverHead, lines), 20);
-        // render: scope:u32; confirm: delivery:u64
-        assert_eq!(size_of::<export::ScopeHead>(), 4);
-        assert_eq!(size_of::<export::ConfirmHead>(), 8);
-    }
-
-    #[test]
-    fn plane_heads() {
-        // request: route:u32,flags:u32,auth:u32,_r:u32,request_id:u64,carrier:u64
-        assert_eq!(size_of::<plane::RequestHead>(), 32);
-        assert_eq!(offset_of!(plane::RequestHead, auth), 8);
-        assert_eq!(offset_of!(plane::RequestHead, request_id), 16);
-        assert_eq!(offset_of!(plane::RequestHead, carrier), 24);
-        // render: the request head, then what:u32 (36 bytes sent)
-        assert_eq!(offset_of!(plane::RenderHead, what), 32);
-        assert_eq!(plane::RENDER_HEAD_LEN, 36);
-        assert!(plane::RENDER_HEAD_LEN <= size_of::<plane::RenderHead>());
-        // select_resources: mode:u32,route:u32,flags:u32,auth:u32,_r:u32,request_id:u64,carrier:u64
-        assert_eq!(size_of::<plane::SelectHead>(), 40);
-        assert_eq!(offset_of!(plane::SelectHead, mode), 0);
-        assert_eq!(offset_of!(plane::SelectHead, route), 4);
-        assert_eq!(offset_of!(plane::SelectHead, auth), 12);
-        assert_eq!(offset_of!(plane::SelectHead, request_id), 24);
-        assert_eq!(offset_of!(plane::SelectHead, carrier), 32);
-        // upstream, probe, channel: attempt:u32,flags:u32
-        assert_eq!(size_of::<plane::TargetHead>(), 8);
-        // piece: from:u32,exchange:u32,flags:u32
-        assert_eq!(size_of::<plane::PieceHead>(), 12);
-        assert_eq!(offset_of!(plane::PieceHead, flags), 8);
-        // admin: op:u32
-        assert_eq!(size_of::<plane::AdminHead>(), 4);
-    }
-
-    #[test]
-    fn transport_heads() {
-        // begin: role:u32,flags:u32,mono_ns:u64
-        assert_eq!(size_of::<transport::BeginHead>(), 16);
-        assert_eq!(offset_of!(transport::BeginHead, mono_ns), 8);
-        // emit: stream:u64,pieces:u32,arg:u32,credit:u64
-        assert_eq!(size_of::<transport::EmitHead>(), 24);
-        assert_eq!(offset_of!(transport::EmitHead, pieces), 8);
-        assert_eq!(offset_of!(transport::EmitHead, arg), 12);
-        assert_eq!(offset_of!(transport::EmitHead, credit), 16);
-        // datagram: path:u32,flags:u32; event: ev:u32; offer: role:u32
-        assert_eq!(size_of::<transport::DatagramHead>(), 8);
-        assert_eq!(size_of::<transport::EventHead>(), 4);
-        assert_eq!(size_of::<transport::OfferHead>(), 4);
-    }
+    /// A live session's token (bit 63 set).
+    const SESSION: u64 = (1 << 63) | 7;
 
     #[test]
     fn the_table_indexes_are_the_contracts_slots() {
@@ -192,9 +124,6 @@ mod layout_tests {
     /// the index the crossing place calls.
     #[test]
     fn a_method_bit_is_one_shifted_by_its_slot() {
-        use busbar_plugin_sdk::auth as a;
-        use busbar_plugin_sdk::plane as p;
-        use busbar_plugin_sdk::transport as t;
         assert_eq!(1u64 << auth::SERVE, a::M_SERVE);
         assert_eq!(1u64 << auth::FRAME, a::M_FRAME);
         assert_eq!(1u64 << auth::VERIFY_IO, a::M_VERIFY_IO);
@@ -203,175 +132,62 @@ mod layout_tests {
         assert_eq!(1u64 << transport::EMIT, t::M_EMIT);
         assert_eq!(1u64 << transport::OFFER, t::M_OFFER);
     }
-}
 
-/// SIDE BY SIDE with the contract's own packers. The contract crate generates, from each kind's
-/// declaration, the host's half of every method (`<kind>::pack::<method>`) and each method's table
-/// position (`<kind>::slot::<method>`). These tests build the same call both ways from the same
-/// arguments and require the two to be one call: the same head bytes, and the same lent memory in every
-/// text and blob position. A face that drifts from the contract fails here, with no plugin and no
-/// engine.
-#[cfg(test)]
-mod against_the_contract {
-    use super::*;
-    use crate::call::frame::{Frame, Mono};
-    use crate::call::Call;
-    use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Str};
-
-    /// The two calls are one call: equal heads, and position by position the same address and length.
-    fn same(mine: &Call<'_>, theirs: &Call<'_>) {
-        assert_eq!(mine.head(), theirs.head(), "head");
-        assert_eq!(mine.mono_ns(), theirs.mono_ns(), "mono_ns");
-        assert_eq!(mine.texts().len(), theirs.texts().len(), "texts");
-        for (at, (a, b)) in mine.texts().iter().zip(theirs.texts()).enumerate() {
-            assert!(
-                core::ptr::eq(a.get().as_ptr(), b.get().as_ptr()),
-                "text {at}"
-            );
-            assert_eq!(a.len(), b.len(), "text {at}");
-        }
-        assert_eq!(mine.blobs().len(), theirs.blobs().len(), "blobs");
-        for (at, (a, b)) in mine.blobs().iter().zip(theirs.blobs()).enumerate() {
-            assert!(
-                core::ptr::eq(a.get().as_ptr(), b.get().as_ptr()),
-                "blob {at}"
-            );
-            assert_eq!(a.len(), b.len(), "blob {at}");
-        }
-        // FFI-ARGS-PAIRS-UNSOUND: both mark the same blobs pair lists.
-        assert_eq!(mine.pair_mask(), theirs.pair_mask(), "pair mask");
-    }
-
-    /// My frame against the contract's packer, at one clock reading.
-    fn check<H: zerocopy::IntoBytes + zerocopy::Immutable, const T: usize, const B: usize>(
-        frame: &Frame<'_, H, T, B>,
-        theirs: impl FnOnce(u64, &mut dyn FnMut(&Call<'_>)),
-    ) {
-        let mine = frame.call(Mono(77));
-        let mut crossed = 0;
-        theirs(77, &mut |call: &Call<'_>| {
-            crossed += 1;
-            same(&mine, call);
-        });
-        assert_eq!(crossed, 1, "the contract's packer crossed once");
-    }
-
+    /// The loader's own table of the 36 methods, and the watchdog, name every slot as the contract does.
     #[test]
-    fn the_slots_are_the_contracts() {
-        use busbar_plugin_sdk::{
-            auth as a, export as x, hook as h, plane as p, secret as s, store as st, transport as t,
-        };
-        let u = usize::from;
-        assert_eq!(
-            [
-                u(store::READ),
-                u(store::SCAN),
-                u(store::COMMIT),
-                u(store::CLOCK),
-                u(store::INFO)
-            ],
-            [
-                st::slot::read,
-                st::slot::scan,
-                st::slot::commit,
-                st::slot::clock,
-                st::slot::info
-            ]
-        );
-        assert_eq!(u(secret::RESOLVE), s::slot::resolve);
-        assert_eq!(
-            [
-                u(auth::VERIFY),
-                u(auth::LOGIN),
-                u(auth::OUTBOUND),
-                u(auth::REFRESH),
-                u(auth::SERVE),
-                u(auth::FRAME),
-                u(auth::VERIFY_IO)
-            ],
-            [
-                a::slot::verify,
-                a::slot::login,
-                a::slot::outbound,
-                a::slot::refresh,
-                a::slot::serve,
-                a::slot::frame,
-                a::slot::verify_io
-            ]
-        );
-        assert_eq!([u(hook::ON), u(hook::ON_IO)], [h::slot::on, h::slot::on_io]);
-        assert_eq!(
-            [u(export::DELIVER), u(export::RENDER), u(export::CONFIRM)],
-            [x::slot::deliver, x::slot::render, x::slot::confirm]
-        );
-        assert_eq!(
-            [
-                u(plane::REQUEST),
-                u(plane::UPSTREAM),
-                u(plane::PIECE),
-                u(plane::END),
-                u(plane::REWRITE),
-                u(plane::RENDER),
-                u(plane::ADMIN),
-                u(plane::PROBE),
-                u(plane::DEMUX),
-                u(plane::SELECT_RESOURCES),
-                u(plane::CHANNEL)
-            ],
-            [
-                p::slot::request,
-                p::slot::upstream,
-                p::slot::piece,
-                p::slot::end,
-                p::slot::rewrite,
-                p::slot::render,
-                p::slot::admin,
-                p::slot::probe,
-                p::slot::demux,
-                p::slot::select_resources,
-                p::slot::channel
-            ]
-        );
-        assert_eq!(
-            [
-                u(transport::BEGIN),
-                u(transport::INGEST),
-                u(transport::EMIT),
-                u(transport::TIMER),
-                u(transport::DATAGRAM),
-                u(transport::EVENT),
-                u(transport::OFFER)
-            ],
-            [
-                t::slot::begin,
-                t::slot::ingest,
-                t::slot::emit,
-                t::slot::timer,
-                t::slot::datagram,
-                t::slot::event,
-                t::slot::offer
-            ]
-        );
-        // And the loader's own table of the 36 methods names them as the contract does.
+    fn the_method_table_names_each_slot_as_the_contract_does() {
         for (kind, names) in [
-            (busbar_plugin_sdk::types::KindCode::Store, &st::METHODS[..]),
-            (busbar_plugin_sdk::types::KindCode::Secret, &s::METHODS[..]),
-            (busbar_plugin_sdk::types::KindCode::Auth, &a::METHODS[..]),
-            (busbar_plugin_sdk::types::KindCode::Hook, &h::METHODS[..]),
-            (busbar_plugin_sdk::types::KindCode::Export, &x::METHODS[..]),
-            (busbar_plugin_sdk::types::KindCode::Plane, &p::METHODS[..]),
-            (
-                busbar_plugin_sdk::types::KindCode::Transport,
-                &t::METHODS[..],
-            ),
+            (KindCode::Store, &st::METHODS[..]),
+            (KindCode::Secret, &s::METHODS[..]),
+            (KindCode::Auth, &a::METHODS[..]),
+            (KindCode::Hook, &h::METHODS[..]),
+            (KindCode::Export, &x::METHODS[..]),
+            (KindCode::Plane, &p::METHODS[..]),
+            (KindCode::Transport, &t::METHODS[..]),
         ] {
             for (slot, name) in names.iter().enumerate() {
-                let row = crate::call::layout::method(kind, slot as u8).expect("a row");
+                let row = layout::method(kind, slot as u8).expect("a row");
                 assert_eq!(row.name, *name, "{} slot {slot}", kind.word());
                 assert_eq!(crate::watchdog::entry_name(kind, slot as u8), *name);
             }
-            assert!(crate::call::layout::method(kind, names.len() as u8).is_none());
+            assert!(layout::method(kind, names.len() as u8).is_none());
         }
+    }
+
+    /// The sdk's packer crossed exactly once, with the call `kind`'s row `slot` states (head bytes, texts,
+    /// blobs, and a session exactly when the method runs on one). Answers the call's pair mask.
+    fn crosses_as_its_row(
+        kind: KindCode,
+        slot: u8,
+        pack: impl FnOnce(u64, &mut dyn FnMut(&Call<'_>)),
+    ) -> u64 {
+        let row = layout::method(kind, slot).expect("a row");
+        let session = match row.role {
+            layout::Role::OnSession | layout::Role::Ends => SESSION,
+            _ => 0,
+        };
+        let mut crossed = 0;
+        let mut mask = 0;
+        pack(77, &mut |call: &Call<'_>| {
+            crossed += 1;
+            assert_eq!(call.mono_ns(), 77, "{} {}: mono_ns", kind.word(), row.name);
+            assert_eq!(
+                layout::check(kind, slot, &Seen::of(session, call, &[])),
+                Ok(()),
+                "{} {}",
+                kind.word(),
+                row.name
+            );
+            mask = call.pair_mask();
+        });
+        assert_eq!(
+            crossed,
+            1,
+            "{} {}: the packer crossed once",
+            kind.word(),
+            row.name
+        );
+        mask
     }
 
     fn headers() -> [Pair<'static>; 2] {
@@ -387,32 +203,8 @@ mod against_the_contract {
         ]
     }
 
-    #[test]
-    fn auth_verify_is_the_contracts_call() {
-        let headers = headers();
-        let req = busbar_plugin_sdk::auth::AuthReq {
-            flags: busbar_plugin_sdk::auth::REQ_ISSUED_LOOKED_UP,
-            _r: 0,
-            method: Str::new("POST"),
-            path: Str::new("/v1/chat"),
-            query: Str::new("a=b"),
-            authority: Str::new("gw.example"),
-            headers: Slice::new(&headers),
-            peer: Str::new("10.0.0.9:443"),
-            tls_peer_cert: Bytes::new(b"cert"),
-            body: Bytes::new(b"body"),
-            issued: Bytes::new(b"issued"),
-            now_s: 1_800_000_000,
-        };
-        check(&auth::verify_frame(&req), |at, cross| {
-            busbar_plugin_sdk::auth::pack::verify(at, &req, |call| cross(call));
-        });
-        // The headers (blob 0) are the one pair list, and marked so.
-        assert_eq!(auth::verify_frame(&req).call(Mono::NONE).pair_mask(), 0b1);
-    }
-
-    fn plane_req<'a>(headers: &'a [Pair<'a>]) -> busbar_plugin_sdk::plane::PlaneReq<'a> {
-        busbar_plugin_sdk::plane::PlaneReq {
+    fn plane_req<'a>(headers: &'a [Pair<'a>]) -> p::PlaneReq<'a> {
+        p::PlaneReq {
             route: 3,
             flags: 1,
             auth: 2,
@@ -430,40 +222,79 @@ mod against_the_contract {
     }
 
     #[test]
-    fn plane_request_render_and_select_are_the_contracts_calls() {
-        let headers = headers();
-        let req = plane_req(&headers);
-        let body = b"{\"model\":\"m\"}";
-        assert_eq!(
-            plane::request_frame(&req, body)
-                .call(Mono::NONE)
-                .pair_mask(),
-            0b1,
-            "the headers (blob 0) are the one pair list"
-        );
-        check(&plane::request_frame(&req, body), |at, cross| {
-            busbar_plugin_sdk::plane::pack::request(at, &req, Bytes::new(body), |call| cross(call));
+    fn every_store_secret_hook_and_export_row_is_the_sdks_call() {
+        let bytes = Bytes::new(b"records");
+        let k = KindCode::Store;
+        crosses_as_its_row(k, store::READ, |at, f| st::pack::read(at, bytes, |c| f(c)));
+        crosses_as_its_row(k, store::SCAN, |at, f| st::pack::scan(at, bytes, |c| f(c)));
+        crosses_as_its_row(k, store::COMMIT, |at, f| {
+            st::pack::commit(at, bytes, |c| f(c))
         });
-        check(&plane::render_frame(&req, 4, body), |at, cross| {
-            busbar_plugin_sdk::plane::pack::render(at, &req, 4, Bytes::new(body), |call| {
-                cross(call)
-            });
+        crosses_as_its_row(k, store::CLOCK, |at, f| {
+            st::pack::clock(at, bytes, |c| f(c))
         });
-        check(&plane::select_frame(2, &req, body), |at, cross| {
-            busbar_plugin_sdk::plane::pack::select_resources(
-                at,
-                2,
-                &req,
-                Bytes::new(body),
-                |call| cross(call),
-            );
+        crosses_as_its_row(k, store::INFO, |at, f| st::pack::info(at, |c| f(c)));
+        crosses_as_its_row(KindCode::Secret, secret::RESOLVE, |at, f| {
+            s::pack::resolve(at, bytes, |c| f(c))
+        });
+        let k = KindCode::Hook;
+        crosses_as_its_row(k, hook::ON, |at, f| h::pack::on(at, 3, bytes, |c| f(c)));
+        crosses_as_its_row(k, hook::ON_IO, |at, f| {
+            h::pack::on_io(at, 3, bytes, |c| f(c))
+        });
+        let k = KindCode::Export;
+        crosses_as_its_row(k, export::DELIVER, |at, f| {
+            x::pack::deliver(at, 4, 0x1122_3344_5566_7788, 2, 9, bytes, |c| f(c))
+        });
+        crosses_as_its_row(k, export::RENDER, |at, f| {
+            x::pack::render(at, 2, bytes, |c| f(c))
+        });
+        crosses_as_its_row(k, export::CONFIRM, |at, f| {
+            x::pack::confirm(at, 8, |c| f(c))
         });
     }
 
     #[test]
-    fn plane_target_calls_are_the_contracts_calls() {
-        let params = headers();
-        let target = busbar_plugin_sdk::plane::Target {
+    fn every_auth_row_is_the_sdks_call_and_verify_marks_its_headers() {
+        let headers = headers();
+        let req = a::AuthReq {
+            flags: a::REQ_ISSUED_LOOKED_UP,
+            _r: 0,
+            method: Str::new("POST"),
+            path: Str::new("/v1/chat"),
+            query: Str::new("a=b"),
+            authority: Str::new("gw.example"),
+            headers: Slice::new(&headers),
+            peer: Str::new("10.0.0.9:443"),
+            tls_peer_cert: Bytes::new(b"cert"),
+            body: Bytes::new(b"body"),
+            issued: Bytes::new(b"issued"),
+            now_s: 1_800_000_000,
+        };
+        let k = KindCode::Auth;
+        let mask = crosses_as_its_row(k, auth::VERIFY, |at, f| a::pack::verify(at, &req, |c| f(c)));
+        assert_eq!(mask, 0b1, "the headers (blob 0) are the one pair list");
+        let bytes = Bytes::new(b"records");
+        crosses_as_its_row(k, auth::LOGIN, |at, f| {
+            a::pack::login(at, 2, bytes, |c| f(c))
+        });
+        crosses_as_its_row(k, auth::OUTBOUND, |at, f| {
+            a::pack::outbound(at, bytes, |c| f(c))
+        });
+        crosses_as_its_row(k, auth::REFRESH, |at, f| a::pack::refresh(at, |c| f(c)));
+        crosses_as_its_row(k, auth::SERVE, |at, f| a::pack::serve(at, bytes, |c| f(c)));
+        crosses_as_its_row(k, auth::FRAME, |at, f| a::pack::frame(at, bytes, |c| f(c)));
+        crosses_as_its_row(k, auth::VERIFY_IO, |at, f| {
+            a::pack::verify_io(at, bytes, |c| f(c))
+        });
+    }
+
+    #[test]
+    fn every_plane_row_is_the_sdks_call_and_the_pair_lists_are_marked() {
+        let headers = headers();
+        let req = plane_req(&headers);
+        let body = Bytes::new(b"{\"model\":\"m\"}");
+        let target = p::Target {
             attempt: 2,
             flags: 1,
             protocol: Str::new("openai"),
@@ -471,52 +302,49 @@ mod against_the_contract {
             base_path: Str::new("/v1"),
             upstream: Str::new("primary"),
             provider: Str::new("mock"),
-            params: Slice::new(&params),
+            params: Slice::new(&headers),
             admission: Bytes::new(b"admission"),
         };
-        let frame = plane::target_frame(&target);
-        assert_eq!(
-            frame.call(Mono::NONE).pair_mask(),
-            0b1,
-            "the params (blob 0) are the one pair list"
-        );
-        check(&frame, |at, cross| {
-            busbar_plugin_sdk::plane::pack::upstream(at, &target, |call| cross(call));
+        let k = KindCode::Plane;
+        let mask = crosses_as_its_row(k, plane::REQUEST, |at, f| {
+            p::pack::request(at, &req, body, |c| f(c))
         });
-        check(&frame, |at, cross| {
-            busbar_plugin_sdk::plane::pack::probe(at, &target, |call| cross(call));
+        assert_eq!(mask, 0b1, "the headers (blob 0) are the one pair list");
+        crosses_as_its_row(k, plane::RENDER, |at, f| {
+            p::pack::render(at, &req, 4, body, |c| f(c))
         });
-        check(&frame, |at, cross| {
-            busbar_plugin_sdk::plane::pack::channel(at, &target, |call| cross(call));
+        crosses_as_its_row(k, plane::SELECT_RESOURCES, |at, f| {
+            p::pack::select_resources(at, 2, &req, body, |c| f(c))
         });
+        for slot in [plane::UPSTREAM, plane::PROBE, plane::CHANNEL] {
+            let mask = crosses_as_its_row(k, slot, |at, f| match slot {
+                plane::UPSTREAM => p::pack::upstream(at, &target, |c| f(c)),
+                plane::PROBE => p::pack::probe(at, &target, |c| f(c)),
+                _ => p::pack::channel(at, &target, |c| f(c)),
+            });
+            assert_eq!(mask, 0b1, "the params (blob 0) are the one pair list");
+        }
+        crosses_as_its_row(k, plane::PIECE, |at, f| {
+            p::pack::piece(at, 1, 2, 4, body, |c| f(c))
+        });
+        crosses_as_its_row(k, plane::END, |at, f| p::pack::end(at, |c| f(c)));
+        crosses_as_its_row(k, plane::REWRITE, |at, f| {
+            p::pack::rewrite(at, body, |c| f(c))
+        });
+        crosses_as_its_row(k, plane::ADMIN, |at, f| {
+            p::pack::admin(at, 5, body, |c| f(c))
+        });
+        let mask = crosses_as_its_row(k, plane::DEMUX, |at, f| {
+            p::pack::demux(at, Str::new("session-key"), body, |c| f(c))
+        });
+        assert_eq!(mask, 0, "a byte blob is never marked a pair list");
     }
 
     #[test]
-    fn plane_piece_and_demux_are_the_contracts_calls() {
-        let bytes = b"chunk";
-        let head = plane::PieceHead {
-            from: 1,
-            exchange: 2,
-            flags: 4,
-        };
-        check(&Frame::new(head, [], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_sdk::plane::pack::piece(at, 1, 2, 4, Bytes::new(bytes), |call| {
-                cross(call)
-            });
-        });
-        let key = "session-key";
-        check(&Frame::new((), [key], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_sdk::plane::pack::demux(at, Str::new(key), Bytes::new(bytes), |call| {
-                cross(call)
-            });
-        });
-    }
-
-    #[test]
-    fn transport_begin_and_emit_are_the_contracts_calls() {
-        let conn = busbar_plugin_sdk::transport::ConnInfo {
-            role: busbar_plugin_sdk::transport::ROLE_SERVER,
-            flags: busbar_plugin_sdk::transport::CONN_ACCEPT,
+    fn every_transport_row_is_the_sdks_call_and_emit_carries_one_blob_per_piece() {
+        let conn = t::ConnInfo {
+            role: t::ROLE_SERVER,
+            flags: t::CONN_ACCEPT,
             alpn: Str::new("h2"),
             sni: Str::new("gw.example"),
             peer: Str::new("10.0.0.9:51000"),
@@ -527,137 +355,32 @@ mod against_the_contract {
             local_fingerprint: Str::new("sha256:ab"),
             mono_ns: 77,
         };
-        check(&transport::begin_frame(&conn), |at, cross| {
-            busbar_plugin_sdk::transport::pack::begin(at, &conn, |call| cross(call));
+        let k = KindCode::Transport;
+        let bytes = Bytes::new(b"bytes");
+        crosses_as_its_row(k, transport::BEGIN, |at, f| {
+            t::pack::begin(at, &conn, |c| f(c))
         });
-        // A whole small answer in one call: head, body and the end.
-        use busbar_plugin_sdk::transport::{E_BODY, E_END, E_HEAD};
-        let (head, body) = (b"head-records".as_slice(), b"payload".as_slice());
-        let parts = transport::Pieces {
-            head: Some(head),
-            body: Some(body),
-            trailers: None,
-            end: Some(&[]),
-            refuse: None,
-        };
+        crosses_as_its_row(k, transport::INGEST, |at, f| {
+            t::pack::ingest(at, bytes, |c| f(c))
+        });
         let lent = [
-            Bytes::new(head),
-            Bytes::new(body),
-            Bytes::new(parts.end.unwrap()),
+            Bytes::new(b"head"),
+            Bytes::new(b"body"),
+            Bytes::EMPTY,
+            Bytes::EMPTY,
         ];
-        let pieces = E_HEAD | E_BODY | E_END;
-        check(
-            &transport::emit_frame(5, pieces, 0, 0, parts),
-            |at, cross| {
-                busbar_plugin_sdk::transport::pack::emit(
-                    at,
-                    5,
-                    pieces,
-                    0,
-                    0,
-                    Slice::new(&lent),
-                    |call| cross(call),
-                );
-            },
-        );
-        // Credit alone: no blob.
-        let consumed = busbar_plugin_sdk::transport::E_CONSUMED;
-        check(
-            &transport::emit_frame(5, consumed, 0, 4096, transport::Pieces::default()),
-            |at, cross| {
-                busbar_plugin_sdk::transport::pack::emit(
-                    at,
-                    5,
-                    consumed,
-                    0,
-                    4096,
-                    Slice::new(&[]),
-                    |call| cross(call),
-                );
-            },
-        );
-    }
-
-    #[test]
-    fn the_one_number_heads_are_the_contracts_calls() {
-        let bytes = b"records";
-        check(
-            &Frame::new(hook::PointHead { point: 3 }, [], [bytes.as_slice()]),
-            |at, cross| {
-                busbar_plugin_sdk::hook::pack::on(at, 3, Bytes::new(bytes), |call| cross(call));
-            },
-        );
-        check(
-            &Frame::new(export::ScopeHead { scope: 2 }, [], [bytes.as_slice()]),
-            |at, cross| {
-                busbar_plugin_sdk::export::pack::render(at, 2, Bytes::new(bytes), |call| {
-                    cross(call)
-                });
-            },
-        );
-        let deliver = export::DeliverHead {
-            stream: 4,
-            _gap: 0,
-            delivery: 0x1122_3344_5566_7788,
-            attempt: 2,
-            lines: 9,
-        };
-        check(&Frame::new(deliver, [], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_sdk::export::pack::deliver(
-                at,
-                4,
-                0x1122_3344_5566_7788,
-                2,
-                9,
-                Bytes::new(bytes),
-                |call| cross(call),
-            );
+        for n in 0..=lent.len() {
+            crosses_as_its_row(k, transport::EMIT, |at, f| {
+                t::pack::emit(at, 5, t::E_HEAD, 0, 0, Slice::new(&lent[..n]), |c| f(c))
+            });
+        }
+        crosses_as_its_row(k, transport::TIMER, |at, f| t::pack::timer(at, |c| f(c)));
+        crosses_as_its_row(k, transport::DATAGRAM, |at, f| {
+            t::pack::datagram(at, 6, 1, bytes, |c| f(c))
         });
-        check(
-            &Frame::new(export::ConfirmHead { delivery: 8 }, [], []),
-            |at, cross| {
-                busbar_plugin_sdk::export::pack::confirm(at, 8, |call| cross(call));
-            },
-        );
-        check(
-            &Frame::new(transport::OfferHead { role: 1 }, [], []),
-            |at, cross| {
-                busbar_plugin_sdk::transport::pack::offer(at, 1, |call| cross(call));
-            },
-        );
-        check(
-            &Frame::new(
-                transport::DatagramHead { path: 6, flags: 1 },
-                [],
-                [bytes.as_slice()],
-            ),
-            |at, cross| {
-                busbar_plugin_sdk::transport::pack::datagram(at, 6, 1, Bytes::new(bytes), |call| {
-                    cross(call)
-                });
-            },
-        );
-        check(
-            &Frame::new(plane::AdminHead { op: 5 }, [], [bytes.as_slice()]),
-            |at, cross| {
-                busbar_plugin_sdk::plane::pack::admin(at, 5, Bytes::new(bytes), |call| cross(call));
-            },
-        );
-        check(
-            &Frame::new(auth::LoginHead { step: 2 }, [], [bytes.as_slice()]),
-            |at, cross| {
-                busbar_plugin_sdk::auth::pack::login(at, 2, Bytes::new(bytes), |call| cross(call));
-            },
-        );
-        // D-AUTH-VERIFY-IO: verify_io is one blob, the Q_* request records, no head.
-        check(&Frame::new((), [], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_sdk::auth::pack::verify_io(at, Bytes::new(bytes), |call| cross(call));
+        crosses_as_its_row(k, transport::EVENT, |at, f| {
+            t::pack::event(at, 1, bytes, |c| f(c))
         });
-        check(&Frame::new((), [], [bytes.as_slice()]), |at, cross| {
-            busbar_plugin_sdk::secret::pack::resolve(at, Bytes::new(bytes), |call| cross(call));
-        });
-        check(&Frame::new((), [], []), |at, cross| {
-            busbar_plugin_sdk::kinds::store::store::pack::info(at, |call| cross(call));
-        });
+        crosses_as_its_row(k, transport::OFFER, |at, f| t::pack::offer(at, 1, |c| f(c)));
     }
 }
