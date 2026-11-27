@@ -726,6 +726,42 @@ fn the_request_cap_numbers_are_retired_and_never_reused() {
     }
 }
 
+/// PT2b F12: the plane kind's wants and facts are generic. The wants and facts with one plane's meaning (a
+/// capability word, the older sticky name W_AFFINITY, the member fact that was F_MODEL, an agent task id) are
+/// retired: a plane states its own facts under a `D_FACT_KEY` it declares (0x300..=0x3FF). Their numbers are on
+/// the retired list and never reused; the generic wants and facts stay live.
+#[test]
+fn the_plane_specific_wants_and_facts_are_retired_and_never_reused() {
+    for retired in [
+        ("W_CAPABILITY", 0x102),
+        ("W_AFFINITY", 0x105),
+        ("F_MEMBER", 0x200),
+        ("F_TASK_ID", 0x206),
+    ] {
+        assert!(plane::RETIRED_VALUES.contains(&retired), "{retired:?}");
+    }
+    for live in [
+        plane::W_STREAM,
+        plane::W_UPSTREAM,
+        plane::W_MEMBER,
+        plane::W_NEEDS,
+        plane::W_STICKY,
+        plane::W_SIGHT,
+        plane::W_PROVIDER,
+        plane::F_NAMED_UNIT,
+        plane::F_UPSTREAM_REQUEST_ID,
+        plane::F_UPSTREAM_STATUS,
+        plane::F_PROBE_OK,
+        plane::F_TRANSLATION_FROM,
+        plane::F_TRANSLATION_TO,
+    ] {
+        assert!(
+            plane::RETIRED_VALUES.iter().all(|(_, v)| *v != live),
+            "{live:#x}"
+        );
+    }
+}
+
 /// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. Every counted class is `UNIT_COUNT`
 /// (or a physical unit); a total of classes is a `D_UNIT_SUM` the plane names.
 #[test]

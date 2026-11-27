@@ -5530,6 +5530,40 @@ mod tests {
         }
     }
 
+    /// PT2b F12: the plane-specific wants W_CAPABILITY and W_AFFINITY are retired (`RETIRED_VALUES`). Beside an
+    /// accept only the wants core reads are stated: a retired one, in either shape, is a fault, never a sticky
+    /// key or a constraint read under the generic name.
+    #[test]
+    fn a_retired_want_beside_an_accept_is_a_fault() {
+        for name in ["W_CAPABILITY", "W_AFFINITY"] {
+            let key = p::RETIRED_VALUES
+                .iter()
+                .find(|(retired, _)| *retired == name)
+                .map(|(_, number)| *number)
+                .unwrap_or_else(|| panic!("{name} is on the plane retired list"));
+            let accept = |r: &mut Reply| {
+                r.put_pod_tail(
+                    t::RENDEZVOUS,
+                    &p::RendezvousRec {
+                        exchange: 1,
+                        flags: p::RV_ACCEPT,
+                    },
+                    b"offer",
+                )
+                .unwrap();
+                r.put_fact_text(p::W_MEMBER, "m").unwrap();
+            };
+            let mut text = Reply::new();
+            accept(&mut text);
+            text.put_fact_text(key, "k").unwrap();
+            assert_eq!(run(Call::Request, &text), Err(bad(g::FACT_TEXT)), "{name}");
+            let mut number = Reply::new();
+            accept(&mut number);
+            number.put_fact(key, 1).unwrap();
+            assert_eq!(run(Call::Request, &number), Err(bad(g::FACT)), "{name}");
+        }
+    }
+
     /// INTERFACE-MOVE row 25, MC5: an accept's walk never stands beside an ATTEMPT. The accept's wants are read in a
     /// `request` or `piece(FROM_CORE)` answer only, and an ATTEMPT stands only in an `upstream` or
     /// `piece(FROM_UPSTREAM)` answer: the pair cannot arrive, so the kernel skips nothing. In a
