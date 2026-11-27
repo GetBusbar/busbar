@@ -2278,56 +2278,57 @@ async fn continuously_ready_caller_and_far_end_take_turns() {
 /// ended or failed by itself. Counted on the rig's wire (`Wire::closes`), one carrier per session.
 #[test]
 fn every_end_of_a_session_ends_its_carrier_once() {
-    let mut cases: Vec<(&str, Ran, usize)> = Vec::new();
-    cases.push((
-        "the plane's UP_END",
-        Session::new(
-            vec![Step::Caller(ClientEvent::Closed)],
-            vec![commit(), over()],
-        )
-        .run(),
-        1,
-    ));
-    cases.push((
-        "a FINISH without UP_END",
-        Session::new(
-            vec![Step::Caller(ClientEvent::Closed)],
-            vec![commit(), vec![It::End, It::Finish]],
-        )
-        .run(),
-        1,
-    ));
-    cases.push((
-        "the far end closed",
-        Session::new(
-            vec![answers(TEXT, b"bye"), Step::Far(Ok(None))],
-            vec![
-                commit(),
-                vec![It::Msg(TEXT, b"bye")],
-                vec![It::End, It::Finish],
-            ],
-        )
-        .run(),
-        0,
-    ));
-    cases.push((
-        "the far end failed",
-        Session::new(
-            vec![Step::Far(Err(SendFailed))],
-            vec![commit(), vec![It::End, It::Finish]],
-        )
-        .run(),
-        0,
-    ));
-    cases.push((
-        "the caller is gone",
-        Session::new(
-            vec![says(TEXT, b"a"), Step::Caller(ClientEvent::Gone)],
-            vec![commit(), vec![It::UpMsg(TEXT, b"a")], over()],
-        )
-        .run(),
-        1,
-    ));
+    let mut cases: Vec<(&str, Ran, usize)> = vec![
+        (
+            "the plane's UP_END",
+            Session::new(
+                vec![Step::Caller(ClientEvent::Closed)],
+                vec![commit(), over()],
+            )
+            .run(),
+            1,
+        ),
+        (
+            "a FINISH without UP_END",
+            Session::new(
+                vec![Step::Caller(ClientEvent::Closed)],
+                vec![commit(), vec![It::End, It::Finish]],
+            )
+            .run(),
+            1,
+        ),
+        (
+            "the far end closed",
+            Session::new(
+                vec![answers(TEXT, b"bye"), Step::Far(Ok(None))],
+                vec![
+                    commit(),
+                    vec![It::Msg(TEXT, b"bye")],
+                    vec![It::End, It::Finish],
+                ],
+            )
+            .run(),
+            0,
+        ),
+        (
+            "the far end failed",
+            Session::new(
+                vec![Step::Far(Err(SendFailed))],
+                vec![commit(), vec![It::End, It::Finish]],
+            )
+            .run(),
+            0,
+        ),
+        (
+            "the caller is gone",
+            Session::new(
+                vec![says(TEXT, b"a"), Step::Caller(ClientEvent::Gone)],
+                vec![commit(), vec![It::UpMsg(TEXT, b"a")], over()],
+            )
+            .run(),
+            1,
+        ),
+    ];
     let mut failing = Session::new(
         vec![says(TEXT, b"a"), says(TEXT, b"b")],
         vec![commit(), vec![It::UpMsg(TEXT, b"a")]],

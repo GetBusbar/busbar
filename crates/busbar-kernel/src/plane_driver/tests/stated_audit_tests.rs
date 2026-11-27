@@ -825,7 +825,7 @@ fn the_nodes_stop_writes_every_open_count_before_its_last_audit_flush() {
         };
         let anonymous_books = Stated {
             books: &unbilled,
-            limiter: &*limiter,
+            limiter: &limiter,
             sink: &*rows,
             principal: None,
         };
@@ -835,7 +835,7 @@ fn the_nodes_stop_writes_every_open_count_before_its_last_audit_flush() {
         };
         let alice = Stated {
             books: &alice_books,
-            limiter: &*limiter,
+            limiter: &limiter,
             sink: &*rows,
             principal: Some("alice"),
         };

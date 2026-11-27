@@ -147,6 +147,13 @@ impl SessionUsage {
     /// A session's usage bounded by the plane's declared classes: it keeps only those, so its kept
     /// set is sized once at open (one value per declared class and source) and never grows.
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::needless_pass_by_value,
+            reason = "public signature shared with busbar-plugin-test (tests/c_usage.rs, tests/c_cancel_bill.rs), which hand over an owned Arc; the Arc is dropped at return, a borrow would be a cross-crate API change"
+        )
+    )]
     pub fn declared(classes: Arc<[UsageClass]>) -> Self {
         let mut declared = foldhash::HashMap::<Box<str>, usize>::default();
         for (at, class) in classes.iter().enumerate() {
@@ -559,7 +566,7 @@ impl UnitEstimates {
     #[must_use]
     pub fn of<'a>(
         classes: &Arc<[UsageClass]>,
-        stated: impl Iterator<Item = (&'a str, u64, u32)> + Clone,
+        stated: &(impl Iterator<Item = (&'a str, u64, u32)> + Clone),
     ) -> Self {
         let mut counts = smallvec::SmallVec::new();
         for (at, class) in classes.iter().enumerate() {

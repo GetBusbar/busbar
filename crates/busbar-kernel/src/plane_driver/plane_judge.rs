@@ -69,7 +69,6 @@ impl JudgeAllowance {
     #[cfg_attr(
         not(test),
         expect(
-            clippy::disallowed_macros,
             clippy::disallowed_methods,
             reason = "construction: once per configured plane instance, sized by its configured name"
         )
@@ -253,7 +252,7 @@ impl PlaneJudge {
     #[cfg_attr(
         not(test),
         expect(
-            clippy::disallowed_macros,
+            clippy::disallowed_methods,
             reason = "cold refusal: at most one audit row per instance audit window, sized by the configured instance name and one counter"
         )
     )]

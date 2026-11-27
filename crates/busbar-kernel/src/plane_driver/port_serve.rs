@@ -695,7 +695,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             let restated = stage.as_ref().map_or(&[][..], |stage| stage.expects());
             super::usage::UnitEstimates::of(
                 &classes,
-                answers
+                &answers
                     .iter()
                     .flat_map(|answer| answer.expects.iter())
                     .chain(restated.iter())

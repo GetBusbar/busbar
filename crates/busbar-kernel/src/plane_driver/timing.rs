@@ -216,7 +216,7 @@ pub(super) fn record_labels(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVa
     };
     for (key, value) in facts {
         let Some((_, _, name)) = keys.iter().find(|(declared, flags, name)| {
-            declared == key && flags & FK_LABEL != 0 && !core_field(&**name)
+            declared == key && flags & FK_LABEL != 0 && !core_field(name)
         }) else {
             continue;
         };

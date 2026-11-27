@@ -1042,7 +1042,7 @@ fn an_expect_wins_over_the_declared_default_and_a_class_with_neither_has_none() 
         ("widgets", 5, 0),
         ("undeclared", 7, 0),
     ];
-    let estimates = UnitEstimates::of(&declared, stated.iter().copied());
+    let estimates = UnitEstimates::of(&declared, &stated.iter().copied());
     let each: Vec<(&str, Count)> = estimates.each().collect();
     assert_eq!(
         each,
@@ -1055,7 +1055,7 @@ fn an_expect_wins_over_the_declared_default_and_a_class_with_neither_has_none() 
             unit: 0,
             expected_units: None,
         }]),
-        std::iter::empty(),
+        &std::iter::empty(),
     );
     assert!(none.is_empty(), "settle-only: nothing is reserved");
 }

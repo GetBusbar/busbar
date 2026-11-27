@@ -670,7 +670,7 @@ impl Egress {
     #[cfg_attr(
         not(test),
         expect(
-            clippy::disallowed_macros,
+            clippy::disallowed_methods,
             reason = "config validation: once per seat assembly; the refusal text is sized by one configured member-set name"
         )
     )]
