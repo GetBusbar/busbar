@@ -427,13 +427,6 @@ impl CallerRoutes {
     /// The routes of `members` (the member set each is walked in, its source). `None` when no member is a Caller
     /// source: such a seat holds no routes (rule 9).
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "construction: once per seat assembly, bounded by the configured passthrough members and their carrier fields"
-        )
-    )]
     pub fn of<'s>(
         members: impl IntoIterator<
             Item = (
@@ -455,17 +448,38 @@ impl CallerRoutes {
                 .iter()
                 .any(|field| field.eq_ignore_ascii_case(carrier.field()))
             {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "construction: once per seat assembly, bounded by the configured passthrough members and their carrier fields"
+                    )
+                )]
                 fields.push(carrier.field().to_ascii_lowercase().into());
             }
         }
         (!sets.is_empty()).then(|| {
             Arc::new(Self {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "construction: once per seat assembly, bounded by the configured passthrough members and their carrier fields"
+                    )
+                )]
                 routes: sets
                     .into_iter()
                     .map(|(set, fields)| {
                         (
                             Box::<str>::from(set),
                             CallerRoute {
+                                #[cfg_attr(
+                                    not(test),
+                                    expect(
+                                        clippy::disallowed_methods,
+                                        reason = "construction: once per seat assembly, bounded by the configured passthrough members and their carrier fields"
+                                    )
+                                )]
                                 fields: fields.into_boxed_slice(),
                                 refusals: CallerRefusals::default(),
                             },
@@ -667,14 +681,6 @@ impl Egress {
     ///
     /// # Errors
     /// The refusal text naming the first such set with no route.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_macros,
-            clippy::disallowed_methods,
-            reason = "config validation: once per seat assembly; the refusal text is sized by one configured member-set name"
-        )
-    )]
     pub fn caller_routes_cover(&self) -> Result<(), String> {
         let routed = |set: &str| {
             self.caller_fields
@@ -686,6 +692,20 @@ impl Egress {
                 continue;
             };
             if let Some(set) = rows.caller_sets().find(|&set| !routed(set)) {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_macros,
+                        reason = "config validation: once per seat assembly; the refusal text is sized by one configured member-set name"
+                    )
+                )]
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "config validation: once per seat assembly; the refusal text is sized by one configured member-set name"
+                    )
+                )]
                 return Err(format!(
                     "member set `{set}` holds a passthrough member but the seat assembled no caller route for it"
                 ));
@@ -2605,13 +2625,6 @@ impl EgressFarEnd<'_> {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
-        )
-    )]
     async fn send_attempt(&self, token: &Pass<Route>, mut request: OutboundRequest) -> bool {
         let e = self.egress;
 
@@ -2833,6 +2846,13 @@ impl EgressFarEnd<'_> {
         // A configured binding's answer list is taken over as it is.
         let mut auth = smallvec::SmallVec::<[AuthField; 1]>::new();
         if request.open_body {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+                )
+            )]
             request
                 .fields
                 .retain(|(name, _)| !name.eq_ignore_ascii_case(CONTENT_LENGTH));
@@ -2849,6 +2869,13 @@ impl EgressFarEnd<'_> {
             scheme.carrier(CARRIER_DEFAULT) == Ok(busbar_ports::plane::core_carrier::HTTP)
         });
         if http {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+                )
+            )]
             request.fields.push((
                 ACCEPT_ENCODING.as_bytes().to_vec(),
                 IDENTITY_CODING.to_vec(),
@@ -3117,6 +3144,13 @@ impl EgressFarEnd<'_> {
             push_lossy(name, &f.name);
             *value = std::mem::take(&mut f.value).into_exposed(&crate::seal::lend());
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+            )
+        )]
         head.extend(auth.iter().filter(|f| f.query).map(|f| {
             (
                 busbar_contract::conn::SEALED_QUERY_FIELD.to_owned(),
@@ -3620,13 +3654,6 @@ impl EgressFarEnd<'_> {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block is the PAIR records of one framer answer, read under that transport instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: Ceilings::max_out, 1 MiB default, plugin-loader/src/instance.rs) and reserved against the session's storage credit before it is held (busbar-core-connector framed_stream/session_storage.rs Payload::copy); the piece owns its bytes past the lent scratch"
-        )
-    )]
     async fn next_piece(&self, token: &Pass<Route>) -> Option<FarPiece> {
         let e = self.egress;
         let now = millis_of(e.clock.now());
@@ -3775,7 +3802,15 @@ impl EgressFarEnd<'_> {
 
             PieceKind::Fields if !answered => self.head(token, &piece, &buf[..piece.len], at),
 
-            PieceKind::Fields | PieceKind::HookReply => {
+            PieceKind::Fields | PieceKind::HookReply =>
+            {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block is the PAIR records of one framer answer, read under that transport instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: Ceilings::max_out, 1 MiB default, plugin-loader/src/instance.rs) and reserved against the session's storage credit before it is held (busbar-core-connector framed_stream/session_storage.rs Payload::copy); the piece owns its bytes past the lent scratch"
+                    )
+                )]
                 self.trailers(&piece, buf[..piece.len].to_vec())
             }
             PieceKind::Body if answered => {
@@ -3783,6 +3818,13 @@ impl EgressFarEnd<'_> {
                 // from the transport's own mark; its kind from the connection table, where it states one).
                 let messages = self.lock().live.as_ref().is_some_and(|l| l.messages);
                 self.capped(FarPiece {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block is the PAIR records of one framer answer, read under that transport instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: Ceilings::max_out, 1 MiB default, plugin-loader/src/instance.rs) and reserved against the session's storage credit before it is held (busbar-core-connector framed_stream/session_storage.rs Payload::copy); the piece owns its bytes past the lent scratch"
+                        )
+                    )]
                     bytes: buf[..piece.len].to_vec(),
                     message: messages.then(|| FarMessage {
                         text: e.conns.message_text(e.caller, conn),
@@ -3791,6 +3833,13 @@ impl EgressFarEnd<'_> {
                     ..FarPiece::default()
                 })
             }
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block is the PAIR records of one framer answer, read under that transport instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: Ceilings::max_out, 1 MiB default, plugin-loader/src/instance.rs) and reserved against the session's storage credit before it is held (busbar-core-connector framed_stream/session_storage.rs Payload::copy); the piece owns its bytes past the lent scratch"
+                )
+            )]
             PieceKind::Body => self.first_piece(token, &piece, buf[..piece.len].to_vec(), at),
         };
 

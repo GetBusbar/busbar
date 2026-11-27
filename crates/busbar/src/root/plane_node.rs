@@ -1181,18 +1181,20 @@ impl NodeEndPost {
     /// A row about unit `unit`: kept in the unit's own custody (PERF-1-AUDIT C.2), else held by
     /// the admin audit queue. Never dropped, never waited for. The row carries the unit's id as
     /// its `request_id` (the unit id IS the request id, ADMIN-API-1.6 §3.4 C5), stamped here once.
-    #[cfg_attr(
-        all(not(test), busbar_request_lints),
-        expect(
-            clippy::disallowed_methods,
-            reason = "UnitId::fmt in busbar-kernel-audit/record.rs emits at most 75 bytes (node_ + 16 hex + dot + 32 hex + dot + 20 decimal); one owned request_id is retained with this audit row"
-        )
-    )]
     fn keep_unit_row(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
         let row = match self.node() {
             Some(node) => match node.hold_unit_row(
                 unit,
-                row.of_unit(node.unit_id(unit).map(|id| id.to_string())),
+                {
+                    #[cfg_attr(
+                        all(not(test), busbar_request_lints),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "UnitId::fmt in busbar-kernel-audit/record.rs emits at most 75 bytes (node_ + 16 hex + dot + 32 hex + dot + 20 decimal); one owned request_id is retained with this audit row"
+                        )
+                    )]
+                    row.of_unit(node.unit_id(unit).map(|id| id.to_string()))
+                },
             ) {
                 Ok(()) => return,
                 Err(row) => row,
@@ -1222,14 +1224,14 @@ impl busbar_kernel::plane_driver::AuditSink for NodeEndPost {
     /// A row about unit `unit` the chain takes at once (a held media session's open): never kept
     /// in the unit's custody, handed to the queue now (queued or held in order, never dropped),
     /// carrying the unit's id as its `request_id` as a kept row does.
-    #[cfg_attr(
-        all(not(test), busbar_request_lints),
-        expect(
-            clippy::disallowed_methods,
-            reason = "UnitId::fmt in busbar-kernel-audit/record.rs emits at most 75 bytes (node_ + 16 hex + dot + 32 hex + dot + 20 decimal); one owned request_id travels with this immediately queued audit row"
-        )
-    )]
     fn record_unit_now(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        #[cfg_attr(
+            all(not(test), busbar_request_lints),
+            expect(
+                clippy::disallowed_methods,
+                reason = "UnitId::fmt in busbar-kernel-audit/record.rs emits at most 75 bytes (node_ + 16 hex + dot + 32 hex + dot + 20 decimal); one owned request_id travels with this immediately queued audit row"
+            )
+        )]
         let request_id = self
             .node()
             .and_then(|node| node.unit_id(unit))

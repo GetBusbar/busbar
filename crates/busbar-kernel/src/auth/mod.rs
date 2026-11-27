@@ -669,17 +669,24 @@ pub(crate) fn principal_from_vkey(key: &crate::governance::VirtualKey) -> Princi
 /// The principal a verified identity is: its subject, its roles (the identity's groups) and the
 /// cache life it states. The one place an identity's names are copied into the principal the
 /// request carries on (`Principal` owns them).
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-abi host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
-    )
-)]
 pub(crate) fn principal_of_identity(identity: &busbar_ports::auth::Identity) -> Principal {
     Principal {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-abi host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
+            )
+        )]
         id: identity.subject().to_owned(),
         name: None,
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-abi host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
+            )
+        )]
         roles: identity.groups().map(str::to_owned).collect(),
         ttl_secs: identity.cache_s().map(u64::from),
     }
@@ -780,17 +787,17 @@ fn candidate_from_metadata(
     carried_credential(carriers, headers).map(busbar_contract::redacted::Secret::new)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "x2 (2A A4): one copy of one carried header value, so at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Both callers (candidate_from_metadata, AuthMiddleware::extract_client_token -> auth_middleware_held) move it at once into busbar_contract::redacted::Secret, whose Drop zeroizes the value"
-    )
-)]
 pub fn carried_credential(carriers: &[HeaderName], headers: &HeaderMap) -> Option<String> {
     let token = carriers
         .iter()
         .find_map(|carrier| carried_token(headers.get(carrier)?, *carrier == AUTHORIZATION))?;
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "x2 (2A A4): one copy of one carried header value, so at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Both callers (candidate_from_metadata, AuthMiddleware::extract_client_token -> auth_middleware_held) move it at once into busbar_contract::redacted::Secret, whose Drop zeroizes the value"
+        )
+    )]
     Some(token.to_owned())
 }
 
@@ -2101,13 +2108,6 @@ pub(crate) async fn auth_middleware(
     clippy::result_large_err,
     reason = "axum middleware answers a response on either side"
 )]
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "x2 (2A A4): the one copy of a proven token (a plain request's, borrowed from its authorization header) into busbar_contract::redacted::Secret, whose Drop zeroizes it; at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Once per request"
-    )
-)]
 async fn auth_middleware_held(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
     handle: std::sync::Arc<crate::state::AppHandle>,
@@ -2269,6 +2269,13 @@ async fn auth_middleware_held(
                 proof_proven = true;
                 // A unit's proven token is lent from the unit below. A plain request's is lent
                 // from `req`, which is rewritten below: its one copy, into the wiping type.
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "x2 (2A A4): the one copy of a proven token (a plain request's, borrowed from its authorization header) into busbar_contract::redacted::Secret, whose Drop zeroizes it; at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Once per request"
+                    )
+                )]
                 held = inbound
                     .is_none()
                     .then(|| busbar_contract::redacted::Secret::new(token.to_owned()));

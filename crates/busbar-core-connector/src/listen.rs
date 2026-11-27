@@ -192,16 +192,16 @@ pub trait Admits: Send {
 /// The root's stream listener as the root's accept source (`busbar::root::listener`): each
 /// admitted socket is handed up with the slot it holds.
 impl Admits for Listening {
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the accept stamp: one clock read per admitted connection, taken before any operation exists to share a reading with"
-        )
-    )]
     async fn admit(&mut self) -> Admitted {
         let (stream, peer, slot) = futures::future::poll_fn(|cx| self.poll_accept_stream(cx)).await;
         Admitted {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "the accept stamp: one clock read per admitted connection, taken before any operation exists to share a reading with"
+                )
+            )]
             accepted_at: std::time::Instant::now(),
             stream,
             peer,

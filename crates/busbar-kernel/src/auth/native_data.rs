@@ -1903,14 +1903,14 @@ impl NativeDataEffectGate {
     pub(crate) fn records(&self) -> Option<Arc<crate::plane_driver::port_hooks::HookRecords>> {
         self.records.clone()
     }
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one monotonic clock read per effect gate check against the request deadline fixed at admission; no allocation, and an earlier op reading could let an effect start past its deadline"
-        )
-    )]
     pub(crate) fn effects_allowed(&self) -> bool {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one monotonic clock read per effect gate check against the request deadline fixed at admission; no allocation, and an earlier op reading could let an effect start past its deadline"
+            )
+        )]
         self.ready.load(Ordering::Acquire)
             // MEDIA-OWNED: a call whose life is its media session's is not bounded by its request's
             // deadline ([`RequestBinding::media_owns`]); a cancel still ends its effects.
@@ -2151,13 +2151,6 @@ impl NativeDataAllocation {
         ))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one monotonic clock read at the money-accepted commit, against the authorization deadline fixed at admission; no allocation, and an earlier op reading could commit past the deadline"
-        )
-    )]
     fn into_pending_using<D: Send + 'static>(
         self,
         commit: impl FnOnce(RequestMemberSetReceipt, D) -> Result<AdmittedUnit, ClientRefusal>
@@ -2238,6 +2231,13 @@ impl NativeDataAllocation {
                     let mut custody = commit_custody.lock().map_err(|_| refuse())?;
                     custody.phase = DataCommitPhase::MoneyAccepted;
                     let bundle = custody.bundle.as_ref().ok_or_else(refuse)?;
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "one monotonic clock read at the money-accepted commit, against the authorization deadline fixed at admission; no allocation, and an earlier op reading could commit past the deadline"
+                        )
+                    )]
                     if !admitted
                         .request
                         .context()
@@ -2674,13 +2674,6 @@ pub async fn verify_core_key_for(
 /// is lent to any plane and nothing is claimed: the caller decides what the identity earns and
 /// wins its replay claim ([`PreparedNativeIdentity::claim_classified`]) as the last step of its
 /// own admission.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "one monotonic clock read per data-chain judgement, against the request deadline fixed at admission; no allocation"
-    )
-)]
 pub async fn judge_head(
     app: &App,
     chain: &Arc<NativeChain>,
@@ -2689,6 +2682,13 @@ pub async fn judge_head(
     proof_url: Option<&str>,
     cx: CallCx,
 ) -> Result<Arc<PreparedNativeIdentity>, DataRefused> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one monotonic clock read per data-chain judgement, against the request deadline fixed at admission; no allocation"
+        )
+    )]
     if !chain.is_data()
         || app.config_generation.load(Ordering::Acquire) != chain.epoch()
         || Instant::now() >= cx.deadline

@@ -30,13 +30,6 @@ pub(crate) fn scope_refusal() -> ClientRefusal {
 /// (owner rule 42, RFC 6750 §3.1): `WWW-Authenticate: Bearer error="insufficient_scope"`, the same
 /// bytes core's row 10 answers with, whatever wire format the plane wrote the body in. The listener
 /// writes the route's declared challenge parameters into it where the route declares one.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "cold refusal: once per insufficient-scope refusal; the sweep runs over the refusal head the plane wrote, and the pushed field is a fixed 16-byte name"
-    )
-)]
 pub(crate) fn challenge_scope_refusal(
     refusal: &ClientRefusal,
     items: &mut [super::port_session::ToClient],
@@ -51,7 +44,21 @@ pub(crate) fn challenge_scope_refusal(
         return;
     };
     if let Some(super::port_session::ToClient::Head { fields, .. }) = items.first_mut() {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold refusal: once per insufficient-scope refusal; the sweep runs over the refusal head the plane wrote, and the pushed field is a fixed 16-byte name"
+            )
+        )]
         fields.retain(|(name, _)| !name.eq_ignore_ascii_case(b"www-authenticate"));
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold refusal: once per insufficient-scope refusal; the sweep runs over the refusal head the plane wrote, and the pushed field is a fixed 16-byte name"
+            )
+        )]
         fields.push((b"www-authenticate".to_vec(), value));
     }
 }

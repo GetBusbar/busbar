@@ -644,13 +644,6 @@ impl Walk {
         self.park_wait(ports, std::borrow::Cow::Owned(wait), token, at)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the queue exhaustion terminal, parked at most once per member set and only after it refused every member: the waiting list and the owned wait (name, kept members) are moved into the returned Parked, and the eligible set is bounded by the set's members"
-        )
-    )]
     fn park_wait<'p>(
         &mut self,
         ports: &WalkPorts<'p>,
@@ -663,11 +656,25 @@ impl Walk {
             return Err(set_shed(ports, &wait.set, &[], now, token));
         };
         let members = wait.members.members(set.admissible_members());
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the queue exhaustion terminal, parked at most once per member set and only after it refused every member: the waiting list and the owned wait (name, kept members) are moved into the returned Parked, and the eligible set is bounded by the set's members"
+            )
+        )]
         let mut eligible: std::collections::BTreeSet<_> = members
             .iter()
             .filter(|member| member.weight != 0)
             .map(|member| member.destination)
             .collect();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the queue exhaustion terminal, parked at most once per member set and only after it refused every member: the waiting list and the owned wait (name, kept members) are moved into the returned Parked, and the eligible set is bounded by the set's members"
+            )
+        )]
         let waiting = self
             .ctx
             .excluded_reasons()
@@ -684,6 +691,13 @@ impl Walk {
         }
         let until =
             Deadline::after(at, Duration::from_millis(wait.max_ms)).min(self.ctx.deadline());
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the queue exhaustion terminal, parked at most once per member set and only after it refused every member: the waiting list and the owned wait (name, kept members) are moved into the returned Parked, and the eligible set is bounded by the set's members"
+            )
+        )]
         let wait = wait.into_owned();
         Ok(Parked {
             breaker: ports.breaker,

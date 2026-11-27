@@ -137,17 +137,17 @@ pub(super) fn lends_caller(call: &Call) -> bool {
 
 /// Each actual call has its own grants and confirmed content read, including fallbacks. Every call is
 /// counted and timed here (`busbar_hook_call*`), by the hook's configured name and the call point.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "no allocation: one clock read at each end of a hook call, only when the hook call meter is on"
-    )
-)]
 pub(super) async fn one(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Reply, Failed> {
     let meter = call.meter.at(&call.name, point);
     let started = meter.map(|meter| {
         meter.began();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "no allocation: one clock read at each end of a hook call, only when the hook call meter is on"
+            )
+        )]
         Instant::now()
     });
     let result = prepare(call, point, input).await;
@@ -158,18 +158,18 @@ pub(super) async fn one(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Resu
             Err(Failed::Unprojected) => Some(1),
             Err(Failed::Port) => Some(2),
         };
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "no allocation: one clock read at each end of a hook call, only when the hook call meter is on"
+            )
+        )]
         meter.ended(&call.name, started.elapsed(), failed);
     }
     result
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "once per granted hook call: the lent copies are bounded by the plane's declared projection fact keys and PROJECT_FIELD names (each name kept once)"
-    )
-)]
 async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Reply, Failed> {
     // The node's monotonic clock, read once for this call: the deadline is set from it and the
     // hook is handed it.
@@ -216,6 +216,13 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
     // and its exact generation, until a timed-out worker actually returns. A call is lent the
     // conversation and the caller only when it is granted them.
     let projection = Projection {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per granted hook call: the lent copies are bounded by the plane's declared projection fact keys and PROJECT_FIELD names (each name kept once)"
+            )
+        )]
         facts: input
             .projection
             .facts
@@ -223,6 +230,13 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             .filter(|(key, _)| identity || *key != busbar_plugin_abi::fail::fact::PJ_END_USER)
             .cloned()
             .collect(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per granted hook call: the lent copies are bounded by the plane's declared projection fact keys and PROJECT_FIELD names (each name kept once)"
+            )
+        )]
         fields: input
             .projection
             .fields
@@ -651,13 +665,6 @@ pub(super) async fn chain(
 /// stage can hand an answer it could not apply on to the calls after the one that gave it. The
 /// position returned is the one after the call that answered (past the last when `on_error`
 /// answered): the `from` that goes on to the next.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "one clock read at each end of a routing hook call only (the timeout is told apart for routing alone); the on_error order is bounded by the route walk's configured candidate members"
-    )
-)]
 pub(super) async fn chain_from(
     call: &Arc<Call>,
     from: usize,
@@ -669,6 +676,13 @@ pub(super) async fn chain_from(
     let calls = std::iter::once(call).chain(call.fallbacks.iter());
     for (at, attempted) in calls.enumerate().skip(from) {
         // Only a routing hook's failure is told apart as a timeout, so only it reads the clock.
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one clock read at each end of a routing hook call only (the timeout is told apart for routing alone); the on_error order is bounded by the route walk's configured candidate members"
+            )
+        )]
         let started = routing.then(Instant::now);
         let answer = one(attempted, point, input).await;
         ran.extend(std::iter::once(record(
@@ -693,6 +707,13 @@ pub(super) async fn chain_from(
             return Err(error);
         }
         if let Some(started) = started {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "one clock read at each end of a routing hook call only (the timeout is told apart for routing alone); the on_error order is bounded by the route walk's configured candidate members"
+                )
+            )]
             route_hook_failed(call, attempted, started.elapsed() >= attempted.timeout);
         }
     }
@@ -700,6 +721,13 @@ pub(super) async fn chain_from(
         crate::config::PolicyOnError::Reject => return Err(Failed::Port),
         crate::config::PolicyOnError::First if point == abi::POINT_ROUTE => (
             abi::VERB_PREFER,
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "one clock read at each end of a routing hook call only (the timeout is told apart for routing alone); the on_error order is bounded by the route walk's configured candidate members"
+                )
+            )]
             input
                 .candidates
                 .iter()

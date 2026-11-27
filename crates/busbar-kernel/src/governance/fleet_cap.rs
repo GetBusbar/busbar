@@ -616,13 +616,6 @@ impl FleetCaps {
     /// for the window), which every merge seeds with the window's committed rows, this node's own
     /// included: the lease measures it from here on ([`Lease::cell`]), so a lease whose cell was
     /// lost judges again.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "cold read only (hydrate's merge_others): the held-merge list is capped at MERGES_HELD and its order is load-bearing, so the drop shifts at most MERGES_HELD entries"
-        )
-    )]
     pub(crate) fn others_merged(
         &self,
         bucket: &str,
@@ -652,6 +645,13 @@ impl FleetCaps {
                 .position(|(before, after)| !lowers(before.as_ref(), after, window));
             match droppable {
                 Some(at) => {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "cold read only (hydrate's merge_others): the held-merge list is capped at MERGES_HELD and its order is load-bearing, so the drop shifts at most MERGES_HELD entries"
+                        )
+                    )]
                     lease.merged.pending.remove(at);
                 }
                 None => {
@@ -669,13 +669,6 @@ impl FleetCaps {
 
     /// c12: add the others' change `before` -> `after` of `window` on `bucket` to [`OthersNet`]
     /// (a later window starts afresh; an earlier one is ignored). Under the cell's shard lock.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "cold read only (hydrate's merge_others): one owned key per configured capped bucket, copied when the bucket's others entry is first made"
-        )
-    )]
     fn record_others(
         &self,
         bucket: &str,
@@ -685,6 +678,13 @@ impl FleetCaps {
     ) {
         let change = super::batch::hydrate::segment_change(before, after, window);
         let mut others = self.others.lock().unwrap_or_else(|p| p.into_inner());
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold read only (hydrate's merge_others): one owned key per configured capped bucket, copied when the bucket's others entry is first made"
+            )
+        )]
         let seen = others.entry(bucket.to_owned()).or_default();
         if window < seen.window {
             return;
@@ -890,13 +890,6 @@ impl GovState {
     /// after admission (or cancellation) lets the next request prepare against the new usage.
     /// Public for the stdio line admission (root `serve_lines`), which admits outside a
     /// `RequestAllocation` and must hold the same lock through its own `try_admit`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one owned key per configured capped bucket: copied only when the bucket opens its first lease (the leases map outlives the cost scheme it borrows from)"
-        )
-    )]
     pub async fn prepare_fleet_admission(
         &self,
         cost: &crate::cost::CostBasis,
@@ -954,39 +947,19 @@ impl GovState {
                 self.fleet.retire_others_before(bucket_id, window);
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
                 // map with its own copy of the id (the map outlives the cost scheme it came from).
-                let (base, granted, floored, exhausted, refused, generation) =
-                    match leases.get_mut(bucket_id) {
-                        Some(lease) => {
-                            // SW-FLEET: the merges held are moved into the old base before
-                            // a restart carries it.
-                            lease.settle(cost);
-                            if !lease.serves(window, caps, unit, &extras) {
-                                // A new window, or a changed cap list: the lease restarts.
-                                // In the same window each metric keeps its base, a count by
-                                // its unit's name, and its grant up to what the new cap
-                                // allows ([`Lease::reopened`]).
-                                *lease = lease.reopened(
-                                    window,
-                                    bucket.window,
-                                    caps,
-                                    unit,
-                                    extras.clone(),
-                                    current.clone(),
-                                );
-                            }
-                            lease.settle(cost);
-                            // A blind lease claims nothing more: admission refuses on it anyway.
-                            (
-                                lease.base.clone(),
-                                lease.granted.clone(),
-                                lease.floored,
-                                lease.exhausted,
-                                lease.refused || lease.blind,
-                                lease.generation,
-                            )
-                        }
-                        None => {
-                            let lease = Lease::open_with(
+                let (base, granted, floored, exhausted, refused, generation) = match leases
+                    .get_mut(bucket_id)
+                {
+                    Some(lease) => {
+                        // SW-FLEET: the merges held are moved into the old base before
+                        // a restart carries it.
+                        lease.settle(cost);
+                        if !lease.serves(window, caps, unit, &extras) {
+                            // A new window, or a changed cap list: the lease restarts.
+                            // In the same window each metric keeps its base, a count by
+                            // its unit's name, and its grant up to what the new cap
+                            // allows ([`Lease::reopened`]).
+                            *lease = lease.reopened(
                                 window,
                                 bucket.window,
                                 caps,
@@ -994,18 +967,46 @@ impl GovState {
                                 extras.clone(),
                                 current.clone(),
                             );
-                            let opened = (
-                                lease.base.clone(),
-                                lease.granted.clone(),
-                                lease.floored,
-                                lease.exhausted,
-                                lease.refused,
-                                lease.generation,
-                            );
-                            leases.insert(bucket_id.to_owned(), lease);
-                            opened
                         }
-                    };
+                        lease.settle(cost);
+                        // A blind lease claims nothing more: admission refuses on it anyway.
+                        (
+                            lease.base.clone(),
+                            lease.granted.clone(),
+                            lease.floored,
+                            lease.exhausted,
+                            lease.refused || lease.blind,
+                            lease.generation,
+                        )
+                    }
+                    None => {
+                        let lease = Lease::open_with(
+                            window,
+                            bucket.window,
+                            caps,
+                            unit,
+                            extras.clone(),
+                            current.clone(),
+                        );
+                        let opened = (
+                            lease.base.clone(),
+                            lease.granted.clone(),
+                            lease.floored,
+                            lease.exhausted,
+                            lease.refused,
+                            lease.generation,
+                        );
+                        #[cfg_attr(
+                            not(test),
+                            expect(
+                                clippy::disallowed_methods,
+                                reason = "one owned key per configured capped bucket: copied only when the bucket opens its first lease (the leases map outlives the cost scheme it borrows from)"
+                            )
+                        )]
+                        leases.insert(bucket_id.to_owned(), lease);
+                        opened
+                    }
+                };
                 // FX-FLEET2: a lease whose cell is lost claims nothing (admission refuses on it
                 // until the cold read re-seeds the cell); otherwise it measures the cell read here.
                 let measured = leases
@@ -1352,13 +1353,6 @@ impl GovState {
     /// restarted in memory (nothing when the bucket caps nothing). The cell read and the lease
     /// open are ONE section, the shard lock then the leases, as the cold read's merge takes them
     /// (FX-FLEET, BLOCKER 3; see [`Self::prepare_fleet_admission`]).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one owned key per configured capped bucket: copied only when the bucket opens its first lease (the leases map outlives the cost scheme it borrows from)"
-        )
-    )]
     fn open_lease(
         &self,
         cost: &crate::cost::CostBasis,
@@ -1396,6 +1390,13 @@ impl GovState {
             }
             None => {
                 let lease = Lease::open_with(window, bucket.window, caps, unit, extras, current);
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one owned key per configured capped bucket: copied only when the bucket opens its first lease (the leases map outlives the cost scheme it borrows from)"
+                    )
+                )]
                 leases.insert(bucket.bucket_id.to_owned(), lease);
             }
         }
@@ -1528,15 +1529,15 @@ impl GovState {
     /// replaced, so no cold-read merge lands between the read and the new `base`. No await and
     /// no store call. Its one caller is [`Self::renew_fleet_grants`] (single flight), which hands
     /// what each re-base forfeited ([`Forfeit`]) to [`Self::return_unspent_forfeits`] (c12).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "tick only (renew_fleet_grants): snapshots the blind lease ids, at most one per configured capped bucket, so the leases lock is retaken per bucket"
-        )
-    )]
     fn rebase_blind_leases(&self, cost: &crate::cost::CostBasis, now: u64) -> Vec<Forfeit> {
         let mut forfeits = Vec::new();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "tick only (renew_fleet_grants): snapshots the blind lease ids, at most one per configured capped bucket, so the leases lock is retaken per bucket"
+            )
+        )]
         let blind: Vec<String> = self
             .fleet
             .leases()
@@ -1854,15 +1855,15 @@ impl GovState {
     /// puts it back on the lease it left, while that lease is still the same generation (otherwise
     /// the credit stays counted unspent: the fleet admits less, never more). A return in doubt
     /// ([`Given::InDoubt`]) is never put back (R10-LEASE2, 1A BLOCKER 1).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "tick only (renew_fleet_grants): snapshots the lease ids, at most one per configured capped bucket, so the leases lock is not held across the store awaits"
-        )
-    )]
     async fn return_idle(&self, ledger: &FleetCapStore, cost: &crate::cost::CostBasis, now: u64) {
         let refresh = super::batch::ColdReadPolicy::default().refresh_ticks.max(1);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "tick only (renew_fleet_grants): snapshots the lease ids, at most one per configured capped bucket, so the leases lock is not held across the store awaits"
+            )
+        )]
         let ids: Vec<String> = self
             .fleet
             .leases()
@@ -2851,13 +2852,6 @@ fn shifted(figure: u128, by: i128) -> u128 {
 }
 
 /// R10-LEASE: per figure `ceil(figure / nodes)` (`nodes` at least 1): a node's share of `room`.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "tick only (first_share in renew_fleet_grants, a restarted lease's first claim): one figure per unit cap the bucket's config names"
-    )
-)]
 fn share_of(room: &Figures, nodes: usize) -> Figures {
     let nodes = u128::try_from(nodes.max(1)).unwrap_or(u128::MAX);
     let part = |figure: u128| figure.div_ceil(nodes);
@@ -2865,6 +2859,13 @@ fn share_of(room: &Figures, nodes: usize) -> Figures {
         requests: u64::try_from(part(u128::from(room.requests))).unwrap_or(u64::MAX),
         tokens_micros: part(room.tokens_micros),
         spend: part(room.spend),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "tick only (first_share in renew_fleet_grants, a restarted lease's first claim): one figure per unit cap the bucket's config names"
+            )
+        )]
         units: room.units.iter().map(|&figure| part(figure)).collect(),
     }
 }

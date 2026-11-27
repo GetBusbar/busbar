@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_contract::auth_calls::{AuthCalls, Strip, VerifiedIdentity};
 use busbar_contract::kept::Text;
-use busbar_contract::redacted::Secret;
 use busbar_contract::services::codes::{REFUSE_CHECK_FAILED, REFUSE_STOPPED};
 
 use crate::guest::{GuestList, Line};
@@ -159,14 +158,14 @@ impl From<Vec<(String, Vec<u8>)>> for Fields {
 }
 
 impl FromIterator<(String, Vec<u8>)> for Fields {
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "test and built-head constructor, never the listener's path (it fills Fields::with_room against its capped head): one descriptor per owned line the caller already allocated, sized once into the exact copy"
-        )
-    )]
     fn from_iter<I: IntoIterator<Item = (String, Vec<u8>)>>(lines: I) -> Self {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "test and built-head constructor, never the listener's path (it fills Fields::with_room against its capped head): one descriptor per owned line the caller already allocated, sized once into the exact copy"
+            )
+        )]
         Self::from(lines.into_iter().collect::<Vec<_>>())
     }
 }
@@ -461,11 +460,6 @@ pub(crate) struct AdmittedRequest {
     line: u32,
     table: Arc<Table>,
     pub(crate) admitted: Option<Admitted>,
-    #[expect(
-        dead_code,
-        reason = "TODO(lint-debt): written at admission, no reader yet (test or non-test)"
-    )]
-    pub(crate) credential: Option<Secret<String>>,
 
     pub(crate) signed: bool,
     /// The unit's heads, shared with it rather than copied (SINGLE-PATH SP-A2).

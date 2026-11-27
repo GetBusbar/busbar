@@ -2060,13 +2060,6 @@ impl KernelServices {
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the chain scope moves into the worker task that observes its life: one copy per observe call, at most MAX_GUEST_KEY (host_services.rs, = plugin_records::MAX_KEY 1024) bytes: a longer guest scope is refused at this fn's entry, before the copy"
-        )
-    )]
     pub fn observe_chain_life(
         &self,
         caller: &Caller,
@@ -2091,6 +2084,13 @@ impl KernelServices {
         }
         let scope =
             crate::host_chains::scope_of(scope).ok_or(crate::host_chains::CHAIN_SCOPE_UNFIT)?;
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the chain scope moves into the worker task that observes its life: one copy per observe call, at most MAX_GUEST_KEY (host_services.rs, = plugin_records::MAX_KEY 1024) bytes: a longer guest scope is refused at this fn's entry, before the copy"
+            )
+        )]
         let scope = scope.to_string();
         if self.persistence.as_ref().is_some() {
             let rows = self
@@ -2124,13 +2124,6 @@ impl KernelServices {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "each distinct chain scope is held owned by its ConditionalChain for the write task: one copy per distinct (schema, scope), at most MAX_TRANSACTION_CHAINS (host_services.rs, = commit::MAX_OPS 64) of them, each at most MAX_GUEST_KEY (host_services.rs, = plugin_records::MAX_KEY 1024) bytes: transaction_fits refuses a transaction over either cap at this fn's entry, before any copy"
-        )
-    )]
     pub fn record_transaction(
         &self,
         caller: &Caller,
@@ -2271,6 +2264,13 @@ impl KernelServices {
             chains.reserve(1);
             chains.push(crate::host_chains::ConditionalChain {
                 schema,
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "each distinct chain scope is held owned by its ConditionalChain for the write task: one copy per distinct (schema, scope), at most MAX_TRANSACTION_CHAINS (host_services.rs, = commit::MAX_OPS 64) of them, each at most MAX_GUEST_KEY (host_services.rs, = plugin_records::MAX_KEY 1024) bytes: transaction_fits refuses a transaction over either cap at this fn's entry, before any copy"
+                    )
+                )]
                 scope: scope.to_string(),
                 framing,
                 life: life.clone(),
@@ -2775,13 +2775,6 @@ pub fn demotion_key(instance: &str, counterparty: &str) -> String {
 /// loader's dispatcher for every instance it opened.
 impl KernelServices {
     /// Negotiated generic host observations (work handles, carrier sessions) of `caller`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one fixed-size SessionObservation per session the query names: the owned answer, at most MAX_INSPECT_SESSIONS (host_services.rs, = MAX_SPANS 1024) of them: a query naming more is refused (InspectionError::Invalid) before the answer is built"
-        )
-    )]
     pub fn inspect(
         &self,
         caller: &Caller,
@@ -2822,6 +2815,13 @@ impl KernelServices {
                 if sessions.len() > MAX_INSPECT_SESSIONS {
                     return Err(InspectionError::Invalid);
                 }
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one fixed-size SessionObservation per session the query names: the owned answer, at most MAX_INSPECT_SESSIONS (host_services.rs, = MAX_SPANS 1024) of them: a query naming more is refused (InspectionError::Invalid) before the answer is built"
+                    )
+                )]
                 let observations = sessions
                     .iter()
                     .map(|session| SessionObservation {
@@ -3024,13 +3024,6 @@ impl KernelServices {
     }
 
     /// `ticket.mint`: mint a ticket for the principal of `unit`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the ticket record moves into the mint task under custody (Secret): one copy per ticket.mint call, copied only after the press ceiling (MAX_TICKET_RECORD 65536, host_services.rs) admitted it: a longer record is refused as the press refuses a record it does not keep, before the copy"
-        )
-    )]
     pub fn ticket_mint(
         &self,
         caller: &Caller,
@@ -3071,6 +3064,13 @@ impl KernelServices {
             return Ran::Now(stored);
         }
         let caller = caller.clone();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the ticket record moves into the mint task under custody (Secret): one copy per ticket.mint call, copied only after the press ceiling (MAX_TICKET_RECORD 65536, host_services.rs) admitted it: a longer record is refused as the press refuses a record it does not keep, before the copy"
+            )
+        )]
         let record = busbar_contract::Secret::new(record.to_vec());
         let now = (self.wall_ms)() / 1000;
         submit_async(workers, later, async move {
@@ -3196,13 +3196,6 @@ impl KernelServices {
     }
 
     /// `work.open`: open a durable work handle of `kind` (a record kind `caller` declared).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the opened record moves into the worker task that writes it; capped at svc::MAX_WORK_RECORD before the copy"
-        )
-    )]
     pub fn work_open(
         &self,
         caller: &Caller,
@@ -3240,6 +3233,13 @@ impl KernelServices {
                 let wall_ms = Arc::clone(&self.wall_ms);
                 // The kind by its declared schema's own fixed name: named, never copied.
                 let kind = busbar_contract::kept::Text::fixed(schema.as_str());
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "the opened record moves into the worker task that writes it; capped at svc::MAX_WORK_RECORD before the copy"
+                    )
+                )]
                 let record = record.to_vec();
                 let owed = Owed(Some(later));
                 let workers = Arc::clone(&writer.workers);
@@ -3408,13 +3408,6 @@ impl KernelServices {
     }
 
     /// `work.settle`: settle `caller`'s live handle `handle` with its final `record`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the settled record moves into the work book as its owned row; capped at svc::MAX_WORK_RECORD before the copy"
-        )
-    )]
     pub fn work_settle(
         &self,
         caller: &Caller,
@@ -3431,6 +3424,13 @@ impl KernelServices {
                 }
                 let owner = self.owner_of_unit(caller, unit);
                 let in_flight = |unit| self.units.get(unit).is_some();
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "the settled record moves into the work book as its owned row; capped at svc::MAX_WORK_RECORD before the copy"
+                    )
+                )]
                 let record = record.to_vec();
                 let settled = match self.work.settle(
                     caller.namespace(),

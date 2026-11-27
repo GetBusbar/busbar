@@ -384,14 +384,6 @@ fn audit_exchange_refusal(
 /// [`audit_exchange_refusal`] at the monotonic second `now` (the clock a test injects).
 #[cold]
 #[inline(never)]
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        reason = "cold refusal audit, at most once per (module, principal, reason) per window: the row's resource is the configured module name and a static reason class, so its size is bounded by configuration, never by the request"
-    )
-)]
 fn audit_exchange_refusal_at(
     refusals: &LoginGuard,
     error: &ExchangeError,
@@ -415,6 +407,20 @@ fn audit_exchange_refusal_at(
     // passed. A new subject the budget or a full gate holds back is counted under the subject-less
     // latch of (module, reason), so a flood of distinct subjects is never written or warned
     // unlimited.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "cold refusal audit, at most once per (module, principal, reason) per window: the row's resource is the configured module name and a static reason class, so its size is bounded by configuration, never by the request"
+        )
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold refusal audit, at most once per (module, principal, reason) per window: the row's resource is the configured module name and a static reason class, so its size is bounded by configuration, never by the request"
+        )
+    )]
     let resource = format!("exchange:{module}#{reason}");
     let decision =
         refusals.admit_exchange_refusal(&resource, principal, REFUSAL_AUDIT_WINDOW_SECS, now);
@@ -439,18 +445,24 @@ fn audit_exchange_refusal_at(
 /// The one `self_serve.mint` rejected row on `resource` (`exchange:<module>#<reason>`) for
 /// `principal`, with the repeats its key suppressed (`;suppressed=<n>` when there were any). An
 /// empty principal (an unsafe subject, or the subject-less latch) is written as the host.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        reason = "cold refusal audit row, written at most once per latch window: the resource is the configured module plus a static reason class and a u64 count, bounded by configuration"
-    )
-)]
 fn write_refusal_row(resource: &str, principal: &str, suppressed: u64) {
     let resource: std::borrow::Cow<'_, str> = if suppressed == 0 {
         resource.into()
     } else {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "cold refusal audit row, written at most once per latch window: the resource is the configured module plus a static reason class and a u64 count, bounded by configuration"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold refusal audit row, written at most once per latch window: the resource is the configured module plus a static reason class and a u64 count, bounded by configuration"
+            )
+        )]
         format!("{resource};suppressed={suppressed}").into()
     };
     crate::audit::auditlog::emit_admin_hostless_now(

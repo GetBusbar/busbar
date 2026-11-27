@@ -455,27 +455,80 @@ struct Calls<'a> {
     target: &'a str,
     in_fn: Option<String>,
     callers: BTreeSet<String>,
+    parser_bindings: BTreeSet<String>,
 }
 
 impl<'ast> Visit<'ast> for Calls<'_> {
     fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
         let outer = self.in_fn.replace(f.sig.ident.to_string());
+        let bindings = std::mem::take(&mut self.parser_bindings);
         syn::visit::visit_item_fn(self, f);
+        self.parser_bindings = bindings;
         self.in_fn = outer;
     }
-    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
-        if let syn::Expr::Path(p) = &*c.func {
-            if p.path
-                .segments
-                .last()
-                .is_some_and(|s| s.ident == self.target)
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let outer = self.parser_bindings.clone();
+        syn::visit::visit_block(self, block);
+        self.parser_bindings = outer;
+    }
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        // Admin passes a typed parser into the shared apply/validate service. A binding alone
+        // does not satisfy the rule: a later call must actually consume it.
+        let binding = match &local.pat {
+            syn::Pat::Ident(binding) => Some(binding),
+            syn::Pat::Type(typed) => match &*typed.pat {
+                syn::Pat::Ident(binding) => Some(binding),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(binding) = binding {
+            self.parser_bindings.remove(&binding.ident.to_string());
+        }
+        if let syn::Pat::Type(typed) = &local.pat {
+            if let (syn::Pat::Ident(binding), syn::Type::Path(ty), Some(init)) =
+                (&*typed.pat, &*typed.ty, &local.init)
             {
-                if let Some(f) = &self.in_fn {
-                    self.callers.insert(f.clone());
+                if binding.mutability.is_none() && ty.path.is_ident("BodyParser") {
+                    if let syn::Expr::Path(path) = &*init.expr {
+                        if path
+                            .path
+                            .segments
+                            .last()
+                            .is_some_and(|s| s.ident == self.target)
+                        {
+                            self.parser_bindings.insert(binding.ident.to_string());
+                        }
+                    }
                 }
             }
         }
+        syn::visit::visit_local(self, local);
+    }
+    fn visit_expr_call(&mut self, c: &'ast syn::ExprCall) {
+        let direct = matches!(&*c.func, syn::Expr::Path(p)
+            if p.path.segments.last().is_some_and(|s| s.ident == self.target));
+        if direct || c.args.iter().any(|arg| self.is_parser_binding(arg)) {
+            if let Some(f) = &self.in_fn {
+                self.callers.insert(f.clone());
+            }
+        }
         syn::visit::visit_expr_call(self, c);
+    }
+    fn visit_expr_method_call(&mut self, c: &'ast syn::ExprMethodCall) {
+        if c.args.iter().any(|arg| self.is_parser_binding(arg)) {
+            if let Some(f) = &self.in_fn {
+                self.callers.insert(f.clone());
+            }
+        }
+        syn::visit::visit_expr_method_call(self, c);
+    }
+}
+
+impl Calls<'_> {
+    fn is_parser_binding(&self, expr: &syn::Expr) -> bool {
+        matches!(expr, syn::Expr::Path(p)
+            if p.path.get_ident().is_some_and(|name| self.parser_bindings.contains(&name.to_string())))
     }
 }
 
@@ -485,9 +538,52 @@ fn callers_of(rel: &str, target: &str) -> BTreeSet<String> {
         target,
         in_fn: None,
         callers: BTreeSet::new(),
+        parser_bindings: BTreeSet::new(),
     };
     v.visit_file(&src.file);
     v.callers
+}
+
+#[test]
+fn parser_rule_requires_the_selected_parser_to_reach_a_call() {
+    let file = syn::parse_file(
+        r#"
+        fn direct() { deploy_from_deserializer(input); }
+        fn apply() {
+            let parse: BodyParser = config::deploy_from_deserializer;
+            read_apply_body(input, parse);
+        }
+        fn validate() {
+            let parse: BodyParser = config::deploy_from_deserializer;
+            service.validate_config(input, parse);
+        }
+        fn unused() { let parse: BodyParser = config::deploy_from_deserializer; }
+        fn wrong() { let parse: BodyParser = other_parser; read_apply_body(input, parse); }
+        fn another_function() { read_apply_body(input, parse); }
+        fn shadowed() {
+            let parse: BodyParser = config::deploy_from_deserializer;
+            let parse = other_parser;
+            read_apply_body(input, parse);
+        }
+        fn mutable() {
+            let mut parse: BodyParser = config::deploy_from_deserializer;
+            parse = other_parser;
+            read_apply_body(input, parse);
+        }
+        "#,
+    )
+    .unwrap();
+    let mut scan = Calls {
+        target: "deploy_from_deserializer",
+        in_fn: None,
+        callers: BTreeSet::new(),
+        parser_bindings: BTreeSet::new(),
+    };
+    scan.visit_file(&file);
+    assert_eq!(
+        scan.callers,
+        BTreeSet::from(["direct".into(), "apply".into(), "validate".into()])
+    );
 }
 
 #[test]

@@ -1660,11 +1660,7 @@ async fn run(
 
     #[cfg(distribution_root)]
     if let Some(book) = &book {
-        let ctx = root::linked::BookCtx {
-            book,
-            #[cfg(test)]
-            app: &app_handle.load(),
-        };
+        let ctx = root::linked::BookCtx { book };
         for step in ROOT_UNITS.iter().filter_map(|u| u.on_book) {
             step(&ctx);
         }

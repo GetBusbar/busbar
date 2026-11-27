@@ -45,13 +45,6 @@ const BEARER: &str = "Bearer";
 /// origin of the route's public URL and the path as received, with no query and no fragment.
 /// `None` where that URL cannot be stated: `public` is not an `http(s)` URL with a host and no
 /// userinfo, or `path` is not an origin-form path.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "x2 (2A A5): one URL per proof-of-possession check, at most the configured public URL's origin plus the received path; the path is capped at ingress: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) before it is copied, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server)"
-    )
-)]
 pub(crate) fn received_at(public: &str, path: &str) -> Option<String> {
     let end = public.find(['?', '#']).unwrap_or(public.len());
     let (scheme, rest) = public[..end].split_once("://")?;
@@ -65,6 +58,13 @@ pub(crate) fn received_at(public: &str, path: &str) -> Option<String> {
     if !path.starts_with('/') || path.contains(['?', '#']) {
         return None;
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "x2 (2A A5): one URL per proof-of-possession check, at most the configured public URL's origin plus the received path; the path is capped at ingress: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) before it is copied, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server)"
+        )
+    )]
     Some([scheme, "://", authority, path].concat())
 }
 

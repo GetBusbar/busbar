@@ -693,7 +693,8 @@ path = "tests/e2e_no_phone_home.rs"
 # plugins pinned below. This is the only workspace that names a plugin; the upgrade tests run the
 # 1.5.5 baselines against its release build.
 resolver = "2"
-members = ["."]
+members = [".", "airgap-proof"]
+default-members = ["."]
 
 [workspace.dependencies]
 busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "442b3cab58cd907a521bcc313a11f8ad3d68da98" }

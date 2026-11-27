@@ -4731,7 +4731,6 @@ mod native_images {
     use busbar_plugin_loader::instance::{
         Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
     };
-    #[allow(unused_imports)] // shared module; some includers do not use it
     use busbar_ports::auth::{AuthIn, AuthPort};
 
     use super::*;

@@ -161,16 +161,16 @@ impl SourceTable {
     }
 
     /// Return a reservation: the attempt was not a failure.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the sweep is bounded by configuration: a bucket holds at most the source policy's configured failure ceilings (failures.max, aggregate_48, aggregate_32; reserve refuses past them), and it runs once per refunded submission"
-        )
-    )]
     pub(crate) fn refund(&mut self, ticket: &SourceTicket) {
         for b in judged_buckets(ticket.ip, ticket.shared) {
             if let Some(bucket) = self.buckets.get_mut(&b) {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "the sweep is bounded by configuration: a bucket holds at most the source policy's configured failure ceilings (failures.max, aggregate_48, aggregate_32; reserve refuses past them), and it runs once per refunded submission"
+                    )
+                )]
                 bucket.failures.retain(|(_, id)| *id != ticket.id);
             }
         }

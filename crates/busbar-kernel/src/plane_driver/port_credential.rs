@@ -32,14 +32,6 @@ impl BoundCredential<'_> {
             })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_macros,
-            clippy::disallowed_methods,
-            reason = "once per delegate mint the plane asks for, sized by the configured instance name"
-        )
-    )]
     async fn perform(&self, flags: u32, argument: &[u8]) -> Result<Option<MintedDelegate>, u32> {
         let core = self.data.credential_key().ok_or(status::DENIED)?;
         let instance = self.data.context().instance();
@@ -67,6 +59,20 @@ impl BoundCredential<'_> {
                 {
                     return Err(status::DENIED);
                 }
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_macros,
+                        reason = "once per delegate mint the plane asks for, sized by the configured instance name"
+                    )
+                )]
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "once per delegate mint the plane asks for, sized by the configured instance name"
+                    )
+                )]
                 let via = format!("plugin:{instance}");
                 // Only core-signed bbk_/bbd_ bearers produce CoreKey. A proven sender-constraint
                 // presentation is an issuer identity and never reaches this point.

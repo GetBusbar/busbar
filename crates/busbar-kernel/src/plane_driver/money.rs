@@ -1121,13 +1121,6 @@ impl PlaneMoney {
     }
 
     /// Must run inside the source cell's `with_admitted_call` transaction and once latch.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per ticket reservation, sized by the core-issued ticket id (prefix plus core-minted id); the reservation owns it past the borrowed identity"
-        )
-    )]
     pub fn reserve_ticket_admission(
         &self,
         parent: UnitKey,
@@ -1143,6 +1136,13 @@ impl PlaneMoney {
         let reserved = self.reserve_admission(parent, expected_key)?;
         Ok(TicketReservation {
             money: reserved,
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per ticket reservation, sized by the core-issued ticket id (prefix plus core-minted id); the reservation owns it past the borrowed identity"
+                )
+            )]
             id: identity.id().to_owned(),
             expires_at: identity.expires_at(),
             key: identity.principal().clone(),
@@ -1615,13 +1615,6 @@ impl PlaneMoney {
     /// settlement posts them, its negative classes returned to the cells and metering rows they
     /// were published to (`GovState::record_session_returned`), so the session's tails sum to
     /// exactly this bill. With nothing published the counts post unchanged.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per unit settlement: the sweep splits its own signed remainder, bounded by the route's declared money classes, into what posts and what returns"
-        )
-    )]
     fn bill(
         &self,
         m: &UnitMoney,
@@ -1645,6 +1638,13 @@ impl PlaneMoney {
                 tracing::error!("a held session's remainder out of range refused at settlement");
                 return;
             };
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per unit settlement: the sweep splits its own signed remainder, bounded by the route's declared money classes, into what posts and what returns"
+                )
+            )]
             signed.retain(|class, n| {
                 if n.is_negative() {
                     returned.insert(class.clone(), *n);
@@ -2081,14 +2081,14 @@ fn named(
     Some(units)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "once per plane usage report: at most one count per usage class the plane declared at describe (SessionUsage::declared, usage.rs: one kept row per declared class and source, sized at open, never grown; a declared list over MAX_CLASSES 64 is refused with FB_ATTEMPT_USAGE|FB_PREPARED_ESTIMATES, busbar-ports codec/fallback_wire.rs, otherwise bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the billing counts a usage fold and a settlement own"
-    )
-)]
 pub(super) fn reported(units: &[UnitCount]) -> Vec<(u32, Count)> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per plane usage report: at most one count per usage class the plane declared at describe (SessionUsage::declared, usage.rs: one kept row per declared class and source, sized at open, never grown; a declared list over MAX_CLASSES 64 is refused with FB_ATTEMPT_USAGE|FB_PREPARED_ESTIMATES, busbar-ports codec/fallback_wire.rs, otherwise bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the billing counts a usage fold and a settlement own"
+        )
+    )]
     units
         .iter()
         .filter(|u| units_bill(u.source))
@@ -2099,13 +2099,6 @@ pub(super) fn reported(units: &[UnitCount]) -> Vec<(u32, Count)> {
 impl MoneySeam for PlaneMoney {
     /// SHUTDOWN-HANG F4: every open unit of the 16 shards, read once at exit. Each entry shares
     /// the unit's money facts and, for a governed unit, a clone of its grant.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "off-path: once at exit (SHUTDOWN-HANG F4), bounded by the open unit count; the evidence owns each unit's last report"
-        )
-    )]
     fn open_units(&self, out: &mut Vec<super::OpenUnitEvidence>) {
         for shard in &self.units {
             let all = locked(shard);
@@ -2114,6 +2107,13 @@ impl MoneySeam for PlaneMoney {
                     unit: *key,
                     checkpoint: open.checkpoint_id,
                     money: Arc::clone(&open.money),
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "off-path: once at exit (SHUTDOWN-HANG F4), bounded by the open unit count; the evidence owns each unit's last report"
+                        )
+                    )]
                     reported: open.last.to_vec(),
                     ledgered: open.ledgered,
                     finished: open.finished,
@@ -2494,14 +2494,14 @@ impl MoneySeam for PlaneMoney {
         first
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one copy of the unit's serving lane, sized by the configured instance and member names"
-        )
-    )]
     fn lane(&self, ctx: &UnitCtx) -> Option<String> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one copy of the unit's serving lane, sized by the configured instance and member names"
+            )
+        )]
         self.serving(ctx.key, str::to_owned)
     }
 }

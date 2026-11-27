@@ -118,15 +118,21 @@ fn negative() -> RecordStoreError {
 fn corrupt_era() -> RecordStoreError {
     RecordStoreError::fixed("a per-node row names an era that is not a canonical dated cohort")
 }
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned error text per failed observation read"
-    )
-)]
 fn observation_error(error: impl std::fmt::Display) -> RecordStoreError {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned error text per failed observation read"
+        )
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned error text per failed observation read"
+        )
+    )]
     RecordStoreError::from(format!("observation read: {error}"))
 }
 
@@ -171,14 +177,6 @@ const MICROS: i128 = 1_000_000;
 
 /// The key a segment's deficit is noted under, and the factor its deficit is noted at (a dated
 /// fee era's in micro-units, as its dated lane stores it; every other in the segment's own unit).
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        clippy::disallowed_macros,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned deficit key per segment noted below zero, at most one per segment of a configured bucket's cell"
-    )
-)]
 fn segment_at(segment: &Segment) -> (DeficitAt, i128) {
     let at = |dated: bool, lane: String, counter: Counter| DeficitAt::Usage {
         dated,
@@ -189,7 +187,16 @@ fn segment_at(segment: &Segment) -> (DeficitAt, i128) {
         Segment::Requests => (at(false, String::new(), Counter::Requests), 1),
         Segment::Fee { era: None } => (at(false, String::new(), Counter::BillableRequests), 1),
         Segment::Fee { era: Some(tag) } => (
-            at(true, tag.clone(), Counter::Unit(ERA_FEE_UNIT.to_owned())),
+            {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned deficit key per segment noted below zero, at most one per segment of a configured bucket's cell"
+                    )
+                )]
+                at(true, tag.clone(), Counter::Unit(ERA_FEE_UNIT.to_owned()))
+            },
             MICROS,
         ),
         Segment::Unit {
@@ -204,7 +211,23 @@ fn segment_at(segment: &Segment) -> (DeficitAt, i128) {
         } => (
             at(
                 true,
-                format!("{tag}{ERA_LANE_SEP}{lane}"),
+                {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned deficit key per segment noted below zero, at most one per segment of a configured bucket's cell"
+                        )
+                    )]
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_macros,
+                            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned deficit key per segment noted below zero, at most one per segment of a configured bucket's cell"
+                        )
+                    )]
+                    format!("{tag}{ERA_LANE_SEP}{lane}")
+                },
                 Counter::Unit(unit.clone()),
             ),
             1,
@@ -437,18 +460,31 @@ fn node_era(tag: &str) -> RecordStoreResult<Option<&str>> {
 struct Shape(Vec<LaneTokens>);
 
 impl Shape {
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            clippy::disallowed_macros,
-            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one copy of one row's base lanes (the configured lanes of the cell) and one owned error text on a bad scale"
-        )
-    )]
     fn of(base: &[LaneTokens]) -> RecordStoreResult<Self> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one copy of one row's base lanes (the configured lanes of the cell) and one owned error text on a bad scale"
+            )
+        )]
         let mut lanes = base.to_vec();
         for row in &mut lanes {
             if row.scale != COUNT_SCALE {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one copy of one row's base lanes (the configured lanes of the cell) and one owned error text on a bad scale"
+                    )
+                )]
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_macros,
+                        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one copy of one row's base lanes (the configured lanes of the cell) and one owned error text on a bad scale"
+                    )
+                )]
                 row.normalize_scale6()
                     .map_err(|error| RecordStoreError::from(format!("usage row scale: {error}")))?;
             }
@@ -457,25 +493,32 @@ impl Shape {
     }
 
     /// Name `unit` on `lane` (added at 0 when new).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name"
-        )
-    )]
     fn name(&mut self, lane: &str, unit: &str) {
         let at = match self.0.iter().position(|row| row.lane == lane) {
             Some(at) => at,
             None => {
                 self.0.push(LaneTokens {
                     scale: COUNT_SCALE,
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name"
+                        )
+                    )]
                     lane: lane.to_owned(),
                     usage_units: BTreeMap::new(),
                 });
                 self.0.len() - 1
             }
         };
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name"
+            )
+        )]
         self.0[at].usage_units.entry(unit.to_owned()).or_insert(0);
     }
 
@@ -535,14 +578,6 @@ fn whole(base: u64, add: i128) -> RecordStoreResult<u64> {
 /// kept as stored. Nothing is added when no node row exists, so a shared-only store reads back
 /// byte for byte. Read back as a cell (`durable_cell`), the rows are exactly the segment totals:
 /// the cold read ([`others_and_own`]) and this facade read one total.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        clippy::disallowed_macros,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
-    )
-)]
 pub(crate) fn with_node_sums(
     plain: &UsageLedger,
     dated: &UsageLedger,
@@ -571,7 +606,23 @@ pub(crate) fn with_node_sums(
             Counter::Unit(unit) => {
                 lanes.name(&cell.lane, unit);
                 if let Some(tag) = era {
-                    eras.name(&format!("{tag}{ERA_LANE_SEP}{}", cell.lane), unit);
+                    {
+                        #[cfg_attr(
+                            not(test),
+                            expect(
+                                clippy::disallowed_methods,
+                                reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
+                            )
+                        )]
+                        #[cfg_attr(
+                            not(test),
+                            expect(
+                                clippy::disallowed_macros,
+                                reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
+                            )
+                        )]
+                        eras.name(&format!("{tag}{ERA_LANE_SEP}{}", cell.lane), unit)
+                    };
                 }
             }
         }
@@ -592,7 +643,16 @@ pub(crate) fn with_node_sums(
                     let micros = total.checked_mul(MICROS).ok_or_else(overflow)?;
                     add_to(
                         &mut dated_units,
-                        (tag.clone(), ERA_FEE_UNIT.to_owned()),
+                        {
+                            #[cfg_attr(
+                                not(test),
+                                expect(
+                                    clippy::disallowed_methods,
+                                    reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
+                                )
+                            )]
+                            (tag.clone(), ERA_FEE_UNIT.to_owned())
+                        },
                         micros,
                     )?;
                 }
@@ -602,7 +662,23 @@ pub(crate) fn with_node_sums(
                 if let Some(tag) = era {
                     add_to(
                         &mut dated_units,
-                        (format!("{tag}{ERA_LANE_SEP}{lane}"), unit.clone()),
+                        {
+                            #[cfg_attr(
+                                not(test),
+                                expect(
+                                    clippy::disallowed_methods,
+                                    reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
+                                )
+                            )]
+                            #[cfg_attr(
+                                not(test),
+                                expect(
+                                    clippy::disallowed_macros,
+                                    reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned lane and unit name per lane and unit the stored rows of one bucket-window name (the configured lanes, units and eras)"
+                                )
+                            )]
+                            (format!("{tag}{ERA_LANE_SEP}{lane}"), unit.clone())
+                        },
                         total,
                     )?;
                 }
@@ -632,13 +708,6 @@ struct MeterSum {
 
 type MeterId = (String, String, String, u64, String, String);
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one bucket-day's metering rows, at most one per configured key, lane and provider metered that day, ordered once per read"
-    )
-)]
 fn with_meters(
     mut rows: Vec<MeteringRow>,
     nodes: &BTreeMap<MeterCell, i128>,
@@ -716,6 +785,13 @@ fn with_meters(
             })
         };
         let (at_requests, at_billable) = (cell(Counter::Requests), cell(Counter::BillableRequests));
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one bucket-day's metering rows, at most one per configured key, lane and provider metered that day, ordered once per read"
+            )
+        )]
         let at_units: Vec<(String, i128, DeficitAt)> = sum
             .units
             .into_iter()
@@ -738,6 +814,13 @@ fn with_meters(
         }
     }
     // `list_metering`'s order.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one bucket-day's metering rows, at most one per configured key, lane and provider metered that day, ordered once per read"
+        )
+    )]
     rows.sort_by(|a, b| {
         (
             &a.key_id,
@@ -871,18 +954,18 @@ impl ColdReads {
     }
 
     /// Track a bucket budgeted after boot (a new key or group), read at its next tick.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "cold read tracking only (boot hydrate and track_budgeted on the tick): one owned bucket and period per configured budgeted bucket, copied when first tracked"
-        )
-    )]
     pub fn track(&mut self, bucket: &str, period: &str) {
         // Looked up before the id is copied: a tracked bucket costs no allocation per tick.
         if self.buckets.contains_key(bucket) {
             return;
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold read tracking only (boot hydrate and track_budgeted on the tick): one owned bucket and period per configured budgeted bucket, copied when first tracked"
+            )
+        )]
         self.buckets.insert(
             bucket.to_owned(),
             Tracked {
@@ -895,13 +978,6 @@ impl ColdReads {
 
 /// A cell's counts per segment (`cur`), or its flushed watermarks (`flushed`). The fee base's
 /// undated remainder is the billable total less the dated eras, as `FeeEras::split` reads it.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request (and fleet_cap's cold-read merge): one owned lane name per lane of one cell, at most one per configured lane"
-    )
-)]
 fn segments(cell: &BudgetCell, flushed: bool) -> RecordStoreResult<BTreeMap<Segment, i128>> {
     let mut out: BTreeMap<Segment, i128> = BTreeMap::new();
     let mut put = |segment: Segment, count: i128| -> RecordStoreResult<()> {
@@ -939,6 +1015,13 @@ fn segments(cell: &BudgetCell, flushed: bool) -> RecordStoreResult<BTreeMap<Segm
         for (unit, count) in counts {
             put(
                 Segment::Unit {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request (and fleet_cap's cold-read merge): one owned lane name per lane of one cell, at most one per configured lane"
+                        )
+                    )]
                     lane: lane.lane.to_string(),
                     unit: unit.clone(),
                     era: era.clone(),
@@ -1007,13 +1090,6 @@ fn cohort_of(era: Option<&String>) -> RecordStoreResult<BudgetEra> {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned unit name per shifted unit count, at most one per configured unit of the cell"
-    )
-)]
 fn shift_count(
     counts: &mut BTreeMap<String, Count>,
     unit: &str,
@@ -1024,22 +1100,29 @@ fn shift_count(
     if next < 0 {
         return Err(negative());
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned unit name per shifted unit count, at most one per configured unit of the cell"
+        )
+    )]
     counts.insert(unit.to_owned(), Count::from_micros(next));
     Ok(())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one copy of one cell's dated era list (the configured rate-card eras of the window)"
-    )
-)]
 fn shift_fee(
     eras: &FeeEras<BudgetEra>,
     cohort: BudgetEra,
     by: i128,
 ) -> RecordStoreResult<FeeEras<BudgetEra>> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one copy of one cell's dated era list (the configured rate-card eras of the window)"
+        )
+    )]
     let mut list = eras.dated().to_vec();
     match list.iter_mut().find(|(era, _)| *era == cohort) {
         Some((_, n)) => *n = whole(*n, by)?,
@@ -1100,14 +1183,14 @@ fn shift(cell: &mut BudgetCell, segment: &Segment, by: i128) -> RecordStoreResul
 }
 
 /// A node row's segment: the B1 cell segment its counter and era name.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned era tag per stored row, and node_era admits only a canonical cohort tag (cohort_tag of a parsed BudgetEra), so the copy is one formatted era number"
-    )
-)]
 fn segment_of(cell: &UsageCell) -> RecordStoreResult<Segment> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one owned era tag per stored row, and node_era admits only a canonical cohort tag (cohort_tag of a parsed BudgetEra), so the copy is one formatted era number"
+        )
+    )]
     let era = node_era(&cell.era)?.map(str::to_owned);
     Ok(match &cell.counter {
         Counter::Requests => Segment::Requests,
@@ -1142,13 +1225,6 @@ async fn others_of(
 /// SW-CORR round 3: beside the others, THIS node's own correction totals per segment (its
 /// correction rows, admin corrections and below-zero repairs alike): no accrual of this node ever
 /// put them in its cell, so the merge shifts the cell by their change ([`shift_own_corrections`]).
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one sweep of one bucket-window's correction totals, at most one entry per segment of the cell"
-    )
-)]
 async fn others_and_own(
     store: &CoreStore,
     bucket: &str,
@@ -1165,6 +1241,13 @@ async fn others_and_own(
     for (cell, count) in read.cell.own_corrections(node) {
         add_to(&mut corrections, segment_of(&cell)?, count)?;
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one sweep of one bucket-window's correction totals, at most one entry per segment of the cell"
+        )
+    )]
     corrections.retain(|_, count| *count != 0);
     // This node's own rows (usage AND correction rows: its own committed counts) per segment.
     let mut own: BTreeMap<Segment, i128> = BTreeMap::new();
@@ -1262,15 +1345,15 @@ impl OwnShift {
 
     /// Record it: the cell's entry is replaced (any earlier window of it goes), and every entry of
     /// a dropped cell is let go.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one sweep of the own-held list, at most one entry per live budgeted cell of the configured buckets"
-        )
-    )]
     pub(crate) fn keep(self) {
         let mut held = own_held_lock();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one sweep of the own-held list, at most one entry per live budgeted cell of the configured buckets"
+            )
+        )]
         held.retain(|entry| {
             entry.cell.strong_count() != 0 && !std::ptr::eq(entry.cell.as_ptr(), self.cell.as_ptr())
         });
@@ -1308,13 +1391,6 @@ pub(crate) enum OwnTotals<'a> {
 /// acknowledgement sets it to the count). The count stops at zero too: only a cell that does not
 /// hold this node's committed counts (made again by admission after the sweep dropped it) can hold
 /// less than a refund lowers, and refusing would stop every later merge of the others' spend.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one sweep of one cell's own correction totals, at most one entry per segment of the cell"
-    )
-)]
 pub(crate) fn shift_own_corrections(
     cell: &mut BudgetCell,
     totals: OwnTotals<'_>,
@@ -1335,6 +1411,13 @@ pub(crate) fn shift_own_corrections(
             to
         }
     };
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one sweep of one cell's own correction totals, at most one entry per segment of the cell"
+        )
+    )]
     to.retain(|_, count| *count != 0);
     for (segment, by) in difference(&from, &to)? {
         shift_own(cell, &segment, by)?;
@@ -1380,13 +1463,6 @@ impl GovState {
     /// cache is copied only when the cost scheme, or the cache's size or revision, changed since
     /// the last call, so an unchanged tick costs one read lock. Answers how many buckets it newly
     /// tracked.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "cold read tick only (durability loop, before each cold_read_tick): copies the key cache only when the cost scheme or the cache changed; one key per configured key"
-        )
-    )]
     pub fn track_budgeted(
         &self,
         reads: &mut ColdReads,
@@ -1402,6 +1478,13 @@ impl GovState {
                 return 0;
             }
             reads.budgeted = Some((Arc::downgrade(cost), size, revision));
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "cold read tick only (durability loop, before each cold_read_tick): copies the key cache only when the cost scheme or the cache changed; one key per configured key"
+                )
+            )]
             caches
                 .by_id
                 .values()
@@ -1423,13 +1506,6 @@ impl GovState {
     /// (BUSBAR-9029) is root boot's, before the journal opens (module doc, BOOT ORDER step 2): it
     /// is not repeated here. The `ColdReads` returned is the tick's state; on `Err` no cell
     /// was installed by the refusal and admission must not open.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "boot hydrate only (once per boot): one owned period per budgeted bucket of the configured cost scheme"
-        )
-    )]
     pub async fn hydrate_node_budgets(
         &self,
         cost: &crate::cost::CostBasis,
@@ -1469,6 +1545,13 @@ impl GovState {
             reads.buckets.insert(
                 bucket_id.clone(),
                 Tracked {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "boot hydrate only (once per boot): one owned period per budgeted bucket of the configured cost scheme"
+                        )
+                    )]
                     period: period.to_owned(),
                     seen: Some(Seen {
                         window,
@@ -1533,13 +1616,6 @@ impl GovState {
     /// (one generation probe per partition, two point reads, two prefix scans, one guard check).
     /// Nothing here is per request; a tick over many tracked buckets delays the next tick, never
     /// an admission.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "cold read tick only (durability loop): the due buckets, at most one per tracked budgeted bucket of the configured cost scheme, ordered once per tick"
-        )
-    )]
     pub async fn cold_read_tick(
         &self,
         reads: &mut ColdReads,
@@ -1604,6 +1680,13 @@ impl GovState {
                 }
             }
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold read tick only (durability loop): the due buckets, at most one per tracked budgeted bucket of the configured cost scheme, ordered once per tick"
+            )
+        )]
         let mut due: Vec<(String, u64)> = tick
             .deficits
             .iter()
@@ -1617,6 +1700,13 @@ impl GovState {
                     .map(|found| (found.bucket.clone(), found.window)),
             );
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold read tick only (durability loop): the due buckets, at most one per tracked budgeted bucket of the configured cost scheme, ordered once per tick"
+            )
+        )]
         due.sort();
         due.dedup();
         for (bucket, window) in due {
@@ -1655,13 +1745,6 @@ impl GovState {
     /// instance) holds none of it and takes the whole of `to`, and this node's own committed rows
     /// of the window it lacks (FX-FLEET2, as hydrate seeds a cell). This node's own correction totals
     /// `own` (in `total` too) are shifted in by [`shift_own_corrections`], the one shift they have.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one sweep of one bucket's per-segment seed, at most one entry per segment of its cell"
-        )
-    )]
     fn merge_others(
         &self,
         bucket: &str,
@@ -1766,6 +1849,13 @@ impl GovState {
             let committed = difference(own, &rows)?;
             let holds_own = difference(&own_held(&cell), &segments(&cell, false)?)?;
             let mut seed = difference(&holds_own, &committed)?;
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "cold read only (the durability loop's cold_read_tick, boot hydrate and the off-path correction readers), never per request: one sweep of one bucket's per-segment seed, at most one entry per segment of its cell"
+                )
+            )]
             seed.retain(|_, by| *by > 0);
             seed
         } else {

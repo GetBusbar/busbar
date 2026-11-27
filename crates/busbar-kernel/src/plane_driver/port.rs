@@ -421,21 +421,28 @@ impl PortSeat {
 
     /// The tick timer task (§8.6 `tick_s`): `tick_once` every period until the task is dropped. A plane that
     /// states no period is never ticked (the task returns at once).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "off the request path: the plane's tick timer, one clock read per configured tick_s period"
-        )
-    )]
     pub async fn tick_task(self, queue: Arc<StorePushQueue>) {
         let Some(period) = self.driver.tick_s().filter(|s| *s > 0) else {
             return;
         };
         let period = Duration::from_secs(period);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "off the request path: the plane's tick timer, one clock read per configured tick_s period"
+            )
+        )]
         let mut started = tokio::time::Instant::now();
         while let Some(deadline) = started.checked_add(period) {
             tokio::time::sleep_until(deadline).await;
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "off the request path: the plane's tick timer, one clock read per configured tick_s period"
+                )
+            )]
             started = tokio::time::Instant::now();
             // The node's monotonic clock, read once as this tick fires: the deadline is set from
             // it and the plane is handed it.
@@ -576,17 +583,17 @@ impl PortDriver {
     /// counted unit charges none) reports none, so the fee charged at its admission is refunded
     /// at its end, whatever it reports: it settles at nothing.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "bounded by the plane's declared fee unit classes; the Arc is the unit's owned charge set"
-        )
-    )]
     pub fn fee_units_charged(&self, charges: &crate::auth::route_record::Charges) -> Arc<[u32]> {
         use crate::auth::route_record::Charges;
         match charges {
             Charges::Every => self.fee_units(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "bounded by the plane's declared fee unit classes; the Arc is the unit's owned charge set"
+                )
+            )]
             Charges::Only(names) => self
                 .fee_units()
                 .iter()
@@ -1032,15 +1039,15 @@ impl PortDriver {
     /// before the media service, `KernelIntents::with_media_routes`), fixed for the generation. Read once at
     /// boot; empty when the image declares none.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "construction: read once at boot, bounded by the plane image's declared route count"
-        )
-    )]
     pub fn media_routes(&self) -> Box<[(u32, busbar_ports::plane::RouteMedia)]> {
         let port = self.port.as_ref();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "construction: read once at boot, bounded by the plane image's declared route count"
+            )
+        )]
         port.routes()
             .iter()
             .filter_map(|route| {

@@ -780,14 +780,6 @@ pub enum SelfKeyIssue {
 /// (`login:<method>` for a hosted sign-in, the token exchange for a headless one) and its group.
 /// It takes no key, so it can carry none. A refused self mint is audited by the mint itself
 /// (`GovState::refuse_self_mint`), never here.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        clippy::disallowed_macros,
-        reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
-    )
-)]
 pub fn self_key_minted_row(
     subject: &str,
     group: &str,
@@ -797,9 +789,44 @@ pub fn self_key_minted_row(
     let verb = if refresh { "rotated" } else { "issued" };
     crate::audit::auditlog::AuditRowInput {
         action: crate::off_path::governance::self_serve::SELF_SERVE_MINT_ACTION.into(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
         resource: format!("subject:{subject}"),
         outcome: crate::audit_ring::OUTCOME_APPLIED.into(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
         principal: subject.to_owned(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
         message: format!("self-serve key {verb} through {through} (group {group})"),
         ..Default::default()
     }

@@ -220,44 +220,6 @@ pub(crate) async fn bootstrap_fresh_application_store(
     bootstrap_fresh_unmarked(cfg, plugins, directory).await
 }
 
-/// Provision and initialize a genuinely new store fixture for a deployment that admits a marked
-/// auth image (its admitted schema states `x-busbar-principal-format`, e.g. an auth plugin's
-/// live schema): the creation witness and the fresh-namespace continuity receipt, through
-/// `initialize_principal_format`. An unmarked deployment uses `bootstrap_fresh_application_store`.
-#[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
-pub(crate) async fn bootstrap_fresh_marked(
-    cfg: &busbar_kernel::config::RootCfg,
-    plugins: &busbar_kernel::config::PluginsCfg,
-    directory: &Path,
-) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
-    provision_fresh_application_store(cfg, plugins, directory)
-        .await?
-        .initialize_principal_format(cfg, plugins)
-        .await
-}
-
-/// `bootstrap_fresh_marked`, also returning serving over the same admitted Store and open owners,
-/// for a fixture that opens its configured (marked) auth instances as serving opens them.
-#[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
-pub(crate) async fn bootstrap_fresh_marked_serving(
-    cfg: &busbar_kernel::config::RootCfg,
-    plugins: &busbar_kernel::config::PluginsCfg,
-    directory: &Path,
-) -> Result<
-    (
-        crate::root::min3_boot::fixture::Admitted,
-        crate::root::min3_boot::fixture::ServingFixture,
-    ),
-    String,
-> {
-    let fresh = provision_fresh_application_store(cfg, plugins, directory).await?;
-    let serving = fresh.serving();
-    Ok((
-        fresh.initialize_principal_format(cfg, plugins).await?,
-        serving,
-    ))
-}
-
 /// DESIGN-REFINE R17 (option b): the new namespace of a deployment whose admitted auth images
 /// declare no principal format. It writes the creation witness only, and asserts that no
 /// requirement names a format: a marked image here would need the continuity receipt the marked

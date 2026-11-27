@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 // shared by several test binaries; each uses a subset
-#![allow(dead_code, unused_imports)]
 
 use busbar_plugin_loader::{
     list_plugin_files, plugin_library_filename, scan_and_validate,

@@ -1,0 +1,25 @@
+[package]
+name = "busbar-airgap-proof"
+version = "1.6.0"
+edition = "2021"
+rust-version = "1.97"
+publish = false
+autobins = false
+autotests = false
+
+# Reuse the mandatory test verbatim. There is no product target in this package,
+# so test-support dependencies cannot alter or rebuild the shipped binary.
+[[test]]
+name = "e2e_no_phone_home"
+path = "../tests/e2e_no_phone_home.rs"
+
+[dev-dependencies]
+base64 = { workspace = true }
+busbar-contract = { path = "../../../crates/busbar-contract", features = ["tls", "test-support"] }
+hex = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+serde_json = { workspace = true }
+socket2 = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }

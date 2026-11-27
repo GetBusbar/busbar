@@ -187,32 +187,6 @@ impl AdminServing {
         self
     }
 
-    /// The serving App configures the plane section `section` (a fixture plane's).
-    #[must_use]
-    #[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
-    pub(crate) fn probe_plane(self, section: &'static str) -> Self {
-        self.edit(move |app| {
-            app.plane_sections
-                .get_or_insert_with(Default::default)
-                .insert(section);
-        })
-    }
-
-    /// The files the App was started from, in `directory`, are edited on disk into a document
-    /// that cannot be read: what a reload reads is that, not the serving generation.
-    #[must_use]
-    #[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
-    pub(crate) fn broken_disk(self, directory: &std::path::Path) -> Self {
-        let config_path = directory.join("config.yaml");
-        let providers_path = directory.join("providers.yaml");
-        std::fs::write(&config_path, "this: [is not: valid: yaml\n").expect("write config");
-        std::fs::write(&providers_path, "providers: {}\n").expect("write providers");
-        self.edit(move |app| {
-            app.config_path = Some(config_path);
-            app.providers_path = Some(providers_path);
-        })
-    }
-
     /// Apply `edit` to the built boot App before it is served.
     #[must_use]
     pub(crate) fn edit(
@@ -331,10 +305,6 @@ pub(crate) struct Kept {
     book: Option<crate::root::durability::NodeBook>,
     node: Arc<crate::root::plane_node::Node>,
     workers: Arc<crate::root::min3_candidate::Workers>,
-    /// The boot the deployment serves: the owner of the retained upstream breakers.
-    #[allow(dead_code)]
-    // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
-    booted: Arc<crate::root::min3_boot::Booted>,
     /// The key replay cache the admin surface answers mints and rotations from.
     replays: Arc<busbar_core_admin::keys::KeyReplayCache>,
     _owners: Vec<Box<dyn std::any::Any>>,
@@ -406,13 +376,6 @@ impl Kept {
     /// The published App handle (an admin apply publishes its next generation here).
     pub(crate) fn handle(&self) -> &Arc<busbar_kernel::state::AppHandle> {
         &self.app
-    }
-
-    /// Take every upstream lane the deployment serves down at Unix second `now`, through the
-    /// retained breakers `/readyz` and `/info` read (an upstream that refuses every call).
-    #[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
-    pub(crate) fn hard_down_every_lane(&self, now: u64) {
-        self.booted.hard_down_every_lane(now);
     }
 
     /// The key replay cache the served admin surface answers mints and rotations from.
@@ -539,14 +502,6 @@ impl Kept {
             })
             .await;
         published
-    }
-
-    /// The money book the application Store bound before activation.
-    #[allow(dead_code)] // TODO(lint-debt): test helper with no remaining caller; delete with its callers.
-    pub(crate) fn book(&self) -> &crate::root::durability::NodeBook {
-        self.book
-            .as_ref()
-            .expect("the served deployment bound its money book")
     }
 
     /// The node the listeners post every unit to.
@@ -1583,7 +1538,6 @@ impl Prepared {
                 node,
                 workers,
                 replays,
-                booted: Arc::clone(&native),
                 _owners: vec![
                     Box::new(exports),
                     Box::new(native),

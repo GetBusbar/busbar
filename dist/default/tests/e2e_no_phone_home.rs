@@ -28,6 +28,7 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "common/no_phone_home.rs"]
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
