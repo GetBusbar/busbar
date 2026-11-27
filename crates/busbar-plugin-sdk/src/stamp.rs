@@ -11,6 +11,9 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 use crate::types::{KindCode, Str};
 use crate::versions::{CORE, CORE_MINOR, ENGINE_ANY_MAX, ENGINE_ANY_MIN, EngineVersion};
 
+// rc.2 HANDSHAKE: the stamp is the generic part's "who", identical for every kind, so it is a core contract block
+// (`fp::CORE_FP` folds it after need.rs's): a field, a flag or the format moving moves the generic fingerprint.
+mechanism! {
 #[repr(C)] // 272 bytes, align 8, little-endian (round 28: was 320)
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct Stamp {
@@ -56,6 +59,11 @@ pub const STAMP_LOCAL_BUILD: u32 = 1;
 /// New (r4 §3.1): runs only in busbar-plugin-host, network denied (rung 3).
 pub const STAMP_OUT_OF_PROCESS: u32 = 8;
 pub const STAMP_FLAGS_KNOWN: u32 = 9;
+/// The stamp format this source writes and its loader accepts (interface revision C.4): per contract a
+/// first number, a second number and the wire fingerprint of exactly that version; no duplicate words. 1.6.0 ships it
+/// as format 1 (RULE VERSIONS-ARE-155-PLUS-ONE: 1.5.5 had no stamp; the dev builds wrote 2 and 3, which are refused).
+pub const STAMP_FORMAT: u32 = 1;
+}
 const fn build_id_of(hex: Option<&str>) -> ([u8; 32], u32) {
     // const-panics on bad hex (r10)
     let Some(hex) = hex else {
@@ -341,11 +349,6 @@ const fn valid_crypto(crypto: &str) -> bool {
     }
     true
 }
-
-/// The stamp format this source writes and its loader accepts (interface revision C.4): per contract a
-/// first number, a second number and the wire fingerprint of exactly that version; no duplicate words. 1.6.0 ships it
-/// as format 1 (RULE VERSIONS-ARE-155-PLUS-ONE: 1.5.5 had no stamp; the dev builds wrote 2 and 3, which are refused).
-pub const STAMP_FORMAT: u32 = 1;
 
 /// Whether `a` is a later engine version than `b`.
 const fn engine_above(a: EngineVersion, b: EngineVersion) -> bool {

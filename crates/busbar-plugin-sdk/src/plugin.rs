@@ -32,8 +32,9 @@ use zerocopy::IntoBytes;
 /// under their frozen paths; their `mechanism!` block is busbar-ffi's, folded into `CORE_FP` after this crate's.
 pub use crate::ffi::header::{
     ENTRIES_MAX, EntryFn, OPEN_DRY_RUN, OPEN_NARRATE, PLUGIN_CANCEL_AT, PLUGIN_CLOSE_AT,
-    PLUGIN_DESCRIBE_AT, PLUGIN_ENTRIES_AT, PLUGIN_FORMER_NAMES_AT, PLUGIN_OPEN_AT,
-    PLUGIN_RESUME_AT, PLUGIN_SIZE_AT, PLUGIN_STAMP_AT, PLUGIN_TABLE_AT, Plugin, SYMBOL,
+    PLUGIN_DESCRIBE_AT, PLUGIN_DRAIN_AT, PLUGIN_ENTRIES_AT, PLUGIN_FORMER_NAMES_AT,
+    PLUGIN_HEALTH_AT, PLUGIN_OPEN_AT, PLUGIN_RESUME_AT, PLUGIN_SIZE_AT, PLUGIN_STAMP_AT,
+    PLUGIN_TABLE_AT, Plugin, SYMBOL,
 };
 
 /// What the macros name, under one hidden path, so a plugin crate needs no busbar-ffi dependency of its own.
@@ -131,6 +132,32 @@ pub trait Open: Sized + Send + Sync + 'static {
     fn describe(d: &mut Describe<'_>) {
         let _ = d;
     }
+    /// rc.2 HANDSHAKE, the generic lifecycle (the same for every kind), provided: this instance's health, read
+    /// by core whenever it wants it (sync, no Need, no I/O: answer from state the instance already holds). The
+    /// default is [`Health::Ok`]. The reason is a fixed text (never request or secret data), at most
+    /// `records::HEALTH_REASON_MAX` bytes.
+    fn health(&self, h: &Host) -> Health {
+        let _ = h;
+        Health::Ok
+    }
+    /// rc.2 HANDSHAKE, the generic lifecycle, provided: core is about to stop this instance and gives it
+    /// `deadline_ms` before `close`. Stop starting new work of the instance's own (timers, refreshes,
+    /// background sync); calls core still makes are answered as usual. Sync, no Need; may be called more than
+    /// once. The default does nothing.
+    fn drain(&self, h: &Host, deadline_ms: u64) {
+        let _ = (h, deadline_ms);
+    }
+}
+
+/// rc.2 HANDSHAKE: what [`Open::health`] answers, written as the one HEALTH record (`records::HealthRec`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// HEALTH_OK: the instance serves.
+    Ok,
+    /// HEALTH_DEGRADED: the instance serves, impaired; the text says how.
+    Degraded(&'static str),
+    /// HEALTH_DOWN: the instance cannot serve now; the text says why.
+    Down(&'static str),
 }
 
 /// D295: one lane `narrate` is told of: its name and the base URL core holds for it, userinfo stripped.
@@ -324,11 +351,6 @@ impl Describe<'_> {
         let rec = crate::records::CeilingRec { method, micros };
         self.write(|w| w.put_pod(tag::D_CEILING, &rec))
     }
-    /// Plane registration map (D_UPSTREAM_PATH): RFC 6901 pointer ending in an object-member `*`.
-    /// Core strips its upstream fields from each registration before schema/check/open.
-    pub fn upstream_path(&mut self, pointer: &'static str) -> &mut Self {
-        self.write(|w| w.put_text(crate::plane::tag::D_UPSTREAM_PATH, pointer))
-    }
     /// A config position that holds a secret reference.
     pub fn secret_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(tag::D_SECRET_PATH, pointer))
@@ -336,22 +358,6 @@ impl Describe<'_> {
     /// A config position that holds an operator PEM CA (D_TRUST_PATH).
     pub fn trust_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(tag::D_TRUST_PATH, pointer))
-    }
-    /// Round 7, export only: a config position that holds a file-sink destination (D_DEST_PATH; `""` = the
-    /// whole bag). Core binds it to `{"$dest": n}` (§12.7); embed `DEST_SCHEMA` there in D_SCHEMA.
-    pub fn dest_path(&mut self, pointer: &'static str) -> &mut Self {
-        self.write(|w| w.put_text(crate::export::tag::D_DEST_PATH, pointer))
-    }
-    /// 1.6 growth, export only: the config position where core writes the pull scopes its metric producers
-    /// declare (D_SCOPES_PATH, `[{"scope": n, "path": "/.."}]`); state no D_SCOPE with it. D_SCHEMA states
-    /// `{"type": "array", "items": {"type": "object"}}` there.
-    pub fn scopes_path(&mut self, pointer: &'static str) -> &mut Self {
-        self.write(|w| w.put_text(crate::export::tag::D_SCOPES_PATH, pointer))
-    }
-    /// Export only: this image runs as one instance (D_ONE_INSTANCE). `words` is the reason core gives the operator
-    /// who configures a second one.
-    pub fn one_instance(&mut self, words: &'static str) -> &mut Self {
-        self.write(|w| w.put_text(crate::export::tag::D_ONE_INSTANCE, words))
     }
     /// Round 13: a config position whose plain value the operator may write as a secret reference (D_REF_PATH);
     /// core hands the plugin the resolved plain string (§12.7). D_SCHEMA states the plain type there.
@@ -366,34 +372,6 @@ impl Describe<'_> {
     pub fn endpoint_path(&mut self, purpose: u32, pointer: &'static str) -> &mut Self {
         let rec = crate::records::EndpointPathRec { purpose, _r: 0 };
         self.write(|w| w.put_pod_tail(tag::D_ENDPOINT_PATH, &rec, pointer.as_bytes()))
-    }
-    /// Round 14, plane only: the config position where core writes its top-level `public_url` (D_PUBLIC_URL_PATH,
-    /// a JSON string or `null`). D_SCHEMA states `{"type": ["string", "null"]}` there.
-    pub fn public_url_path(&mut self, pointer: &'static str) -> &mut Self {
-        self.write(|w| w.put_text(crate::plane::tag::D_PUBLIC_URL_PATH, pointer))
-    }
-    /// Round 22, plane only: the config position where core writes the caller-connection upstream names
-    /// (D_CALLER_UPSTREAMS_PATH). FB_UPSTREAM_BINDING_FACTS additionally accepts the object
-    /// containing both caller and scoped token-exchange registration names at the same position.
-    pub fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self {
-        self.write(|w| w.put_text(crate::plane::tag::D_CALLER_UPSTREAMS_PATH, pointer))
-    }
-    /// 1.6 growth, plane only: the config position where core writes the auth facts its configuration binds
-    /// to this instance's routes (D_ROUTE_AUTH_PATH). D_SCHEMA states `{"type": "object"}` there.
-    pub fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self {
-        self.write(|w| w.put_text(crate::plane::tag::D_ROUTE_AUTH_PATH, pointer))
-    }
-    /// Plane only: this plane's default outbound binding for keyed provider entries of protocol `word`
-    /// (D_PROTOCOL_AUTH, at most one per word): nested TEXT protocol word, TEXT style word, TEXT settings
-    /// (one JSON object, <= 4096 bytes). Core binds it opaque.
-    pub fn protocol_auth(&mut self, word: &str, style: &str, settings_json: &str) -> &mut Self {
-        self.write(|w| {
-            w.put_nested(crate::plane::tag::D_PROTOCOL_AUTH, |n| {
-                n.put_text(tag::TEXT, word)?;
-                n.put_text(tag::TEXT, style)?;
-                n.put_text(tag::TEXT, settings_json)
-            })
-        })
     }
     /// A metric this plugin reports through METRIC records (D_METRIC, §12.17). kind = metric::MX_*.
     pub fn metric(
@@ -639,6 +617,50 @@ fn narrate<T: Open>(h: &Host, request: &[u8], out: &mut crate::ffi::Out<'_>) -> 
         crate::fail::in_check(|| T::narrate(h, config, Lanes { recs: lanes }, &mut lines))
     };
     bridge::answer_sync(out, written.map_err(Fail::from))
+}
+
+/// rc.2 HANDSHAKE, the `health` entry of every kind: [`Open::health`] as the one HEALTH record. A reason over
+/// `HEALTH_REASON_MAX` bytes is cut at a char boundary; an answer that does not fit is FAILED F_LIMIT.
+#[doc(hidden)]
+pub fn health<T: Open>(p: &T, h: &Host, out: &mut crate::ffi::Out<'_>) -> Status {
+    use crate::records::{HEALTH_DEGRADED, HEALTH_DOWN, HEALTH_OK, HEALTH_REASON_MAX, HealthRec};
+    let (state, reason) = match p.health(h) {
+        Health::Ok => (HEALTH_OK, ""),
+        Health::Degraded(why) => (HEALTH_DEGRADED, why),
+        Health::Down(why) => (HEALTH_DOWN, why),
+    };
+    let mut cut = reason.len().min(HEALTH_REASON_MAX);
+    while !reason.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let rec = HealthRec { state, _r: 0 };
+    let written =
+        Out::from(out.reborrow()).put_pod_tail(tag::HEALTH, &rec, &reason.as_bytes()[..cut]);
+    match written {
+        Ok(()) => Status::OK,
+        Err(_) => bridge::answer_sync(out, Err(Fail::failed(failed::F_LIMIT))),
+    }
+}
+
+/// rc.2 HANDSHAKE, the `drain` entry of every kind: head = `records::DrainHead` (a shorter head is FAULT), then
+/// [`Open::drain`]; the answer is OK with no records.
+#[doc(hidden)]
+pub fn drain<T: Open>(
+    p: &T,
+    h: &Host,
+    args: crate::ffi::Args<'_>,
+    _out: &mut crate::ffi::Out<'_>,
+) -> Status {
+    let Some(deadline_ms) = args
+        .head()
+        .get(..8)
+        .and_then(|b| <[u8; 8]>::try_from(b).ok())
+        .map(u64::from_le_bytes)
+    else {
+        return Status::FAULT;
+    };
+    p.drain(h, deadline_ms);
+    Status::OK
 }
 
 /// The byte offset of a record's body: after its 8-byte head.

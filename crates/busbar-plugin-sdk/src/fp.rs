@@ -48,7 +48,7 @@ pub const fn fold_words(mut hash: u64, lists: &[&[u64]]) -> u64 {
     }
     hash
 }
-/// The core contract's wire fingerprint: this crate's three core blocks (records, host, need), then
+/// The core contract's wire fingerprint: this crate's four core blocks (records, host, need, stamp), then
 /// busbar-ffi's three (raw types, header, the call record and entry aliases). It contains no kind's items:
 /// single-kind tags, steps and host services live in their kind's own fingerprint, and the vocabularies two
 /// or three kinds share are versioned modules with fingerprints of their own (`crate::vocab`), folded into
@@ -66,7 +66,12 @@ const AFTER_NEED: u64 = fold(
     separate(AFTER_HOST),
     crate::need::MECHANISM_BLOCK.as_bytes(),
 );
-const AFTER_FFI_RAW: u64 = fold(separate(AFTER_NEED), crate::ffi::MECHANISM[0].as_bytes());
+/// rc.2 HANDSHAKE: the stamp (the generic "who") is a core block too, folded after need.rs's.
+const AFTER_STAMP: u64 = fold(
+    separate(AFTER_NEED),
+    crate::stamp::MECHANISM_BLOCK.as_bytes(),
+);
+const AFTER_FFI_RAW: u64 = fold(separate(AFTER_STAMP), crate::ffi::MECHANISM[0].as_bytes());
 const AFTER_FFI_HEADER: u64 = fold(separate(AFTER_FFI_RAW), crate::ffi::MECHANISM[1].as_bytes());
 
 const fn is_space(byte: u8) -> bool {
@@ -181,6 +186,7 @@ mod tests {
             crate::records::MECHANISM_BLOCK.as_bytes(),
             crate::host::MECHANISM_BLOCK.as_bytes(),
             crate::need::MECHANISM_BLOCK.as_bytes(),
+            crate::stamp::MECHANISM_BLOCK.as_bytes(),
             ffi_raw,
             ffi_header,
             ffi_vt,
@@ -191,6 +197,12 @@ mod tests {
         assert!(crate::host::MECHANISM_BLOCK.contains("crypto_status"));
         assert!(crate::need::MECHANISM_BLOCK.contains("NeedResRec"));
         assert!(crate::ffi::MECHANISM[1].contains("former_names"));
+        assert!(
+            crate::ffi::MECHANISM[1].contains("health")
+                && crate::ffi::MECHANISM[1].contains("drain")
+        );
+        assert!(crate::stamp::MECHANISM_BLOCK.contains("STAMP_FORMAT"));
+        assert!(crate::records::MECHANISM_BLOCK.contains("HealthRec"));
         assert!(crate::ffi::MECHANISM[2].contains("Call"));
     }
 

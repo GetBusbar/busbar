@@ -45,6 +45,7 @@ impl Open for RefDest {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::export::DescribeExt as _;
         d.methods(export::M_DELIVER)
             .schema(DEST_SCHEMA)
             .dest_path("")

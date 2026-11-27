@@ -56,6 +56,7 @@ pub mod count;
 pub mod fail;
 pub mod ffi;
 pub mod fp;
+pub mod generic;
 pub mod host;
 #[cfg(feature = "host")]
 pub mod host_side;

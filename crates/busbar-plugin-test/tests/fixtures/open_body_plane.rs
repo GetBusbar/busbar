@@ -29,6 +29,7 @@ impl Open for OpenBodyPlane {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::plane::DescribeExt as _;
         d.schema(r#"{"type":"object"}"#)
             .item_text(t::D_ROOT_TERM, "framing")
             .upstream_path("/members/*")

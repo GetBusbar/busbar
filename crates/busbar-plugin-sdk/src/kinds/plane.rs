@@ -1671,6 +1671,52 @@ crate::kind! {
         sync fn channel(&self, h: &Host, s: &mut Session, target: &Target<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, target, out); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// rc.2 HANDSHAKE ("a plugin is generic + kind"): the plane's own describe items, written through the
+            /// generic `Describe` (which holds no kind item). A plane plugin writes
+            /// `use busbar_plugin_sdk::plane::DescribeExt as _;` and calls them on its `Describe` as before.
+            pub trait DescribeExt {
+                /// Plane registration map (D_UPSTREAM_PATH): RFC 6901 pointer ending in an object-member `*`.
+                /// Core strips its upstream fields from each registration before schema/check/open.
+                fn upstream_path(&mut self, pointer: &'static str) -> &mut Self;
+                /// Round 14: the config position where core writes its top-level `public_url` (D_PUBLIC_URL_PATH,
+                /// a JSON string or `null`). D_SCHEMA states `{"type": ["string", "null"]}` there.
+                fn public_url_path(&mut self, pointer: &'static str) -> &mut Self;
+                /// Round 22: the config position where core writes the caller-connection upstream names
+                /// (D_CALLER_UPSTREAMS_PATH). FB_UPSTREAM_BINDING_FACTS additionally accepts the object
+                /// containing both caller and scoped token-exchange registration names at the same position.
+                fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self;
+                /// 1.6 growth: the config position where core writes the auth facts its configuration binds
+                /// to this instance's routes (D_ROUTE_AUTH_PATH). D_SCHEMA states `{"type": "object"}` there.
+                fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self;
+                /// This plane's default outbound binding for keyed provider entries of protocol `word`
+                /// (D_PROTOCOL_AUTH, at most one per word): nested TEXT protocol word, TEXT style word, TEXT
+                /// settings (one JSON object, <= 4096 bytes). Core binds it opaque.
+                fn protocol_auth(&mut self, word: &str, style: &str, settings_json: &str) -> &mut Self;
+            }
+
+            impl DescribeExt for crate::plugin::Describe<'_> {
+                fn upstream_path(&mut self, pointer: &'static str) -> &mut Self {
+                    self.item_text(tag::D_UPSTREAM_PATH, pointer)
+                }
+                fn public_url_path(&mut self, pointer: &'static str) -> &mut Self {
+                    self.item_text(tag::D_PUBLIC_URL_PATH, pointer)
+                }
+                fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self {
+                    self.item_text(tag::D_CALLER_UPSTREAMS_PATH, pointer)
+                }
+                fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self {
+                    self.item_text(tag::D_ROUTE_AUTH_PATH, pointer)
+                }
+                fn protocol_auth(&mut self, word: &str, style: &str, settings_json: &str) -> &mut Self {
+                    use crate::records::Writer;
+                    self.item_nested(tag::D_PROTOCOL_AUTH, |n| {
+                        n.put_text(crate::records::tag::TEXT, word)?;
+                        n.put_text(crate::records::tag::TEXT, style)?;
+                        n.put_text(crate::records::tag::TEXT, settings_json)
+                    })
+                }
+            }
+
             /// Whether `name` is one D_HEAD_READ body: `[a-z0-9-]{1,128}`, or the same ending in one `*` (a prefix,
             /// at least one byte before it).
             pub fn head_read_ok(name: &str) -> bool {

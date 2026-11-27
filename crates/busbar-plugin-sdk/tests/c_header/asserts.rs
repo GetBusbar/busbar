@@ -15,8 +15,9 @@ use abi::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
 use abi::host::{level, CryptoReq, CryptoRet, DeploymentId};
 use abi::plugin::{OPEN_DRY_RUN, OPEN_NARRATE};
 use abi::records::{
-    tag, BootLineRec, EndpointRec, FailRec, InstanceRec, MaskRec, RecHead, U32Rec, BOOT_LINE_INFO,
-    BOOT_LINE_STDERR,
+    tag, BootLineRec, DrainHead, EndpointRec, FailRec, HealthRec, InstanceRec, MaskRec, RecHead,
+    U32Rec, BOOT_LINE_INFO, BOOT_LINE_STDERR, HEALTH_DEGRADED, HEALTH_DOWN, HEALTH_OK,
+    HEALTH_REASON_MAX,
 };
 use abi::stamp::Stamp;
 use abi::types::{Bytes, KindCode, RawOut, Status, Str, Token};
@@ -122,6 +123,8 @@ pub fn generate() -> String {
     layout!("bb_u32_rec" = U32Rec { value = value, _r = _r });
     layout!("bb_endpoint_rec" = EndpointRec { op = op, flags = flags });
     layout!("bb_boot_line_rec" = BootLineRec { kind = kind, _r = _r });
+    layout!("bb_health_rec" = HealthRec { state = state, _r = _r });
+    layout!("bb_drain_head" = DrainHead { deadline_ms = deadline_ms });
     layout!("bb_engine_version" = EngineVersion {
         major = major, minor = minor, patch = patch, _reserved = _reserved
     });
@@ -196,6 +199,14 @@ pub fn generate() -> String {
         "offsetof(bb_plugin, former_names)",
         abi::plugin::PLUGIN_FORMER_NAMES_AT as u64,
     );
+    eq(
+        "offsetof(bb_plugin, health)",
+        abi::plugin::PLUGIN_HEALTH_AT as u64,
+    );
+    eq(
+        "offsetof(bb_plugin, drain)",
+        abi::plugin::PLUGIN_DRAIN_AT as u64,
+    );
     eq("sizeof(bb_plugin)", size_of::<abi::plugin::Plugin>() as u64);
     eq("offsetof(bb_host, ctx)", abi::host::HOST_CTX_AT as u64);
     macro_rules! host_fns {
@@ -253,6 +264,9 @@ pub fn generate() -> String {
         ("BB_OPEN_NARRATE", OPEN_NARRATE),
         ("BB_BOOT_LINE_STDERR", BOOT_LINE_STDERR),
         ("BB_BOOT_LINE_INFO", BOOT_LINE_INFO),
+        ("BB_HEALTH_OK", HEALTH_OK),
+        ("BB_HEALTH_DEGRADED", HEALTH_DEGRADED),
+        ("BB_HEALTH_DOWN", HEALTH_DOWN),
     ] {
         eq(name, v.into());
     }
@@ -267,12 +281,14 @@ pub fn generate() -> String {
         ("BB_TAG_D_ERRORS", tag::D_ERRORS),
         ("BB_TAG_ENDPOINT", tag::ENDPOINT),
         ("BB_TAG_BOOT_LINE", tag::BOOT_LINE),
+        ("BB_TAG_HEALTH", tag::HEALTH),
         ("BB_TAG_SECRET_VALUE", abi::secret::tag::VALUE),
         ("BB_TAG_SECRET_D_REF_SCHEMA", abi::secret::tag::D_REF_SCHEMA),
     ] {
         eq(name, t.into());
     }
     eq("BB_FAIL_TEXT_WIRE_MAX", FAIL_TEXT_WIRE_MAX as u64);
+    eq("BB_HEALTH_REASON_MAX", HEALTH_REASON_MAX as u64);
     eq("BB_SECRET_REQUIRED", abi::secret::M_RESOLVE);
     c
 }
