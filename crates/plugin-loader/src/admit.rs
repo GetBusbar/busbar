@@ -606,8 +606,18 @@ pub const LOADS_DROPPED_IN_PLUGINS: bool = cfg!(target_os = "linux");
 /// `None` where dropped-in images load ([`LOADS_DROPPED_IN_PLUGINS`]: Linux). 1.6.0-rc.1 loads bundled plugins only
 /// on macOS and Windows, so a dropped-in image there refuses the boot, naming the platform; it is never ignored.
 #[must_use]
-pub fn dropped_in_refusal(_os: &str, _plugin: &str) -> Option<String> {
-    None
+pub fn dropped_in_refusal(os: &str, plugin: &str) -> Option<String> {
+    let platform = match os {
+        "linux" => return None,
+        "macos" => "macOS",
+        "windows" => "Windows",
+        other => other,
+    };
+    Some(format!(
+        "plugin `{plugin}` is dropped into the plugins directory, and in 1.6.0-rc.1 dropped-in plugins load on \
+         Linux only: {platform} loads bundled plugins only (dropped-in plugin loading on macOS and Windows arrives \
+         in 1.6.0-rc.2). Remove it from the plugins directory, or run busbar on Linux"
+    ))
 }
 
 /// `admit` over library bytes the caller already holds (the plugins directory's scan read them once): a sealed
