@@ -602,6 +602,14 @@ pub fn admit(
 /// test that needs a dropped-in library ends early (`test_host::needs_dropped_in_plugins`).
 pub const LOADS_DROPPED_IN_PLUGINS: bool = cfg!(target_os = "linux");
 
+/// The boot refusal for the dropped-in plugin `plugin` on the platform `os` (a [`std::env::consts::OS`] value);
+/// `None` where dropped-in images load ([`LOADS_DROPPED_IN_PLUGINS`]: Linux). 1.6.0-rc.1 loads bundled plugins only
+/// on macOS and Windows, so a dropped-in image there refuses the boot, naming the platform; it is never ignored.
+#[must_use]
+pub fn dropped_in_refusal(_os: &str, _plugin: &str) -> Option<String> {
+    None
+}
+
 /// `admit` over library bytes the caller already holds (the plugins directory's scan read them once): a sealed
 /// memfd of exactly those bytes, then every `admit` step, so the bytes verified and the bytes loaded are the same.
 #[cfg(target_os = "linux")]

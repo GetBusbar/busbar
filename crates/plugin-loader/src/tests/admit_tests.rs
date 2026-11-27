@@ -858,3 +858,34 @@ fn a_stated_engine_range_that_excludes_this_engine_is_refused_and_the_default_is
     });
     assert_eq!(refusal.code, RefusalCode::EngineRange);
 }
+
+#[test]
+fn rc1_drop_in_refuses_the_boot_on_macos_and_windows_naming_the_platform() {
+    for (os, platform) in [("macos", "macOS"), ("windows", "Windows")] {
+        let refusal = dropped_in_refusal(os, "acme-store")
+            .unwrap_or_else(|| panic!("{os} must refuse a boot that names a dropped-in plugin"));
+        for said in [
+            platform,
+            "`acme-store`",
+            "dropped-in plugins load on Linux only",
+            "loads bundled plugins only",
+            "1.6.0-rc.2",
+        ] {
+            assert!(
+                refusal.contains(said),
+                "{os}: {refusal:?} must say {said:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn rc1_drop_in_loads_on_linux_alone_as_loads_dropped_in_plugins_says() {
+    assert_eq!(dropped_in_refusal("linux", "acme-store"), None);
+    assert_eq!(
+        dropped_in_refusal(std::env::consts::OS, "acme-store").is_none(),
+        LOADS_DROPPED_IN_PLUGINS,
+        "this platform ({}) refuses a dropped-in plugin exactly where it does not load one",
+        std::env::consts::OS
+    );
+}
