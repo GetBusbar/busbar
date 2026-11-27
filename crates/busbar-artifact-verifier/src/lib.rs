@@ -127,7 +127,7 @@ mod abi_tests {
     }
 
     /// ABI-MECH: the mechanism a Statement rendering is stamped with is busbar-plugin-sdk's
-    /// `versions::CORE` (the number `ci/abi.pin` pins and the loader admits a native stamp at), and
+    /// `versions::CORE` (the number `crates/busbar-plugin-sdk/abi.pin` pins and the loader admits a native stamp at), and
     /// only that exact number reads back: the previous generation and the next are refused.
     #[test]
     fn a_statement_stamped_with_another_mechanism_is_refused_and_core_is_admitted() {

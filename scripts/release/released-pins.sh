@@ -3,16 +3,16 @@
 #
 # WHY. An engine built for release (`release-engine`) admits only released contract lines, compiled in from
 # pins/ (crates/plugin-loader/src/released.rs). A released line of a contract (core and the seven kinds) is
-# (the version the source speaks at this commit, the wire fingerprint of that contract in ci/abi.frozen at
+# (the version the source speaks at this commit, the wire fingerprint of that contract in crates/busbar-plugin-sdk/abi.frozen at
 # this commit) (designer 2A-move 2026-11-24 15:55). This script is the only writer: it reads the version from
 # crates/busbar-plugin-sdk/src/versions.rs (`<NAME>: u32` and `<NAME>_MINOR: u32`) and the fingerprint from
-# ci/abi.frozen (`mechanism` for core, the kind word otherwise); no value is typed.
+# crates/busbar-plugin-sdk/abi.frozen (`generic` for core, the kind word otherwise); no value is typed.
 #
 # A lock file that does not exist, or is empty (no released line yet, as pins/ lands: designer 2B-console
 # 22:03 P1), gets that one line (the first release); --check reports an empty one as lacking it. One whose last line
 # is that line is left alone. A new version is appended (a later release). A version that already has a
 # line with another fingerprint is refused: a released line is never edited. A 0x0 fingerprint (the move pin
-# commit's placeholder) in ci/abi.frozen or in a lock file is refused.
+# commit's placeholder) in crates/busbar-plugin-sdk/abi.frozen or in a lock file is refused.
 #
 # A new released line is the owner's act (designer 2A-move 19:54 B3): pins/ is on the abi-frozen guarded list
 # (MOVE-Z), so the commit that carries this script's output, an appended line too, needs an
@@ -33,7 +33,7 @@ case "${1:-}" in
 esac
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-frozen="$root/ci/abi.frozen"
+frozen="$root/crates/busbar-plugin-sdk/abi.frozen"
 versions="$root/crates/busbar-plugin-sdk/src/versions.rs"
 pins="$root/pins"
 [ -f "$frozen" ] || { echo "released-pins: $frozen is missing (run after the interface move's pin commit)" >&2; exit 1; }
@@ -62,27 +62,27 @@ line_shape='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) 0x[0-9a-f]{16}$'
 zero='0x0000000000000000'
 # 0x0 is the move pin commit's placeholder, never a fingerprint (designer 2B-console 19:41 B2): refused before
 # anything is written.
-placeholder="$(grep -E "^(mechanism|store|secret|auth|hook|export|plane|transport) [0-9]+ ${zero}\$" "$frozen" || true)"
+placeholder="$(grep -E "^(generic|store|secret|auth|hook|export|plane|transport) [0-9]+ ${zero}\$" "$frozen" || true)"
 if [ -n "$placeholder" ]; then
-  echo "released-pins: ci/abi.frozen holds the 0x0 placeholder (${placeholder//$'\n'/; }): write the pins once CI has computed the real values" >&2
+  echo "released-pins: crates/busbar-plugin-sdk/abi.frozen holds the 0x0 placeholder (${placeholder//$'\n'/; }): write the pins once CI has computed the real values" >&2
   exit 1
 fi
 stale=0
 mkdir -p "$pins"
-# contract word : ci/abi.frozen word : versions.rs name
-for row in core:mechanism:CORE store:store:STORE secret:secret:SECRET auth:auth:AUTH hook:hook:HOOK \
+# contract word : crates/busbar-plugin-sdk/abi.frozen word : versions.rs name
+for row in core:generic:CORE store:store:STORE secret:secret:SECRET auth:auth:AUTH hook:hook:HOOK \
            export:export:EXPORT plane:plane:PLANE transport:transport:TRANSPORT; do
   IFS=: read -r word frozen_word name <<<"$row"
   frozen_lines="$(grep -E "^${frozen_word} [0-9]+ 0x[0-9a-f]{16}\$" "$frozen" || true)"
   if [ -z "$frozen_lines" ] || [ "$(printf '%s\n' "$frozen_lines" | wc -l | tr -d ' ')" != 1 ]; then
-    echo "released-pins: ci/abi.frozen has no single \`${frozen_word} <first> 0x<16 hex>\` line" >&2
+    echo "released-pins: crates/busbar-plugin-sdk/abi.frozen has no single \`${frozen_word} <first> 0x<16 hex>\` line" >&2
     exit 1
   fi
   read -r _ frozen_first wire <<<"$frozen_lines"
   first="$(source_number "$name")"
   second="$(source_number "${name}_MINOR")"
   if [ "$frozen_first" != "$first" ]; then
-    echo "released-pins: ${word}: ci/abi.frozen states first number ${frozen_first}, the source speaks ${first}" >&2
+    echo "released-pins: ${word}: crates/busbar-plugin-sdk/abi.frozen states first number ${frozen_first}, the source speaks ${first}" >&2
     exit 1
   fi
   want="${first}.${second} ${wire}"

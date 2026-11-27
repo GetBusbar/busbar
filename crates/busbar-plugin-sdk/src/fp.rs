@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The wire fingerprints (interface revision C.4, C.7): FNV-1a over a contract's tokens, whitespace-blind
-//! and **comment-blind**. A fingerprint covers names, numbers, field types and order. A wording fix in a
-//! doc comment moves no fingerprint, refuses no plugin and moves no pin (the lock file's separate `text`
-//! hash is what makes a change of meaning visible).
+//! The wire fingerprints (SDK-CRATE-DESIGN §4): each is the FNV-1a 64 of one canonical contract section, the
+//! language-neutral C file `include/busbar/<section>.h` this crate ships ([`fp_text`]: every byte but ASCII
+//! whitespace). tools/abi-canon renders the sections from this crate's `mechanism!`, `vocab!` and `kind!`
+//! blocks and its test holds the files equal to that rendering, so a contract change moves its section and
+//! its fingerprint, while a Rust-only change (a trait, argument or module renamed, a doc comment, `async`, a
+//! lifetime) moves neither. A C, Go or JS plugin recomputes every fingerprint from the header alone.
+//!
+//! [`GENERIC_FP`] is the generic part every kind speaks (identity, describe, settings, lifecycle and the
+//! call / record / answer mechanism); [`KIND_FP`] one kind's calls, records, tags and constants;
+//! [`KIND_ADDITIONS_FP`] a kind's ADDED items; the shared vocabularies are in the generic section (one alphabet). [`fp`] and [`fp_parts`] are
+//! the token hashes other pins restate (busbar-crypto's contract pin).
 
 const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -40,53 +47,68 @@ pub const fn fp_parts(parts: &[&[u8]]) -> u64 {
     }
     hash
 }
-/// Folds lists of layout numbers (sizes, alignments, field offsets) into `hash` (designer 2A-move Z3b): each
-/// list after a separator, each number as its eight little-endian bytes, every byte folded. Text skips
-/// whitespace; a number does not, so a size of 32 (a space byte) is never lost.
-pub const fn fold_words(mut hash: u64, lists: &[&[u64]]) -> u64 {
-    let mut l = 0;
-    while l < lists.len() {
-        hash = separate(hash);
-        let words = lists[l];
-        let mut w = 0;
-        while w < words.len() {
-            let bytes = words[w].to_le_bytes();
-            let mut b = 0;
-            while b < 8 {
-                hash = (hash ^ bytes[b] as u64).wrapping_mul(PRIME);
-                b += 1;
-            }
-            w += 1;
-        }
-        l += 1;
-    }
-    hash
+/// The canonical contract sections this crate ships (`include/busbar/<section>.h`), byte for byte.
+pub mod section {
+    pub const GENERIC: &str = include_str!("../include/busbar/generic.h");
+    pub const STORE: &str = include_str!("../include/busbar/store.h");
+    pub const STORE_ADDED: &str = include_str!("../include/busbar/store.added.h");
+    pub const SECRET: &str = include_str!("../include/busbar/secret.h");
+    pub const SECRET_ADDED: &str = include_str!("../include/busbar/secret.added.h");
+    pub const AUTH: &str = include_str!("../include/busbar/auth.h");
+    pub const AUTH_ADDED: &str = include_str!("../include/busbar/auth.added.h");
+    pub const HOOK: &str = include_str!("../include/busbar/hook.h");
+    pub const HOOK_ADDED: &str = include_str!("../include/busbar/hook.added.h");
+    pub const EXPORT: &str = include_str!("../include/busbar/export.h");
+    pub const EXPORT_ADDED: &str = include_str!("../include/busbar/export.added.h");
+    pub const PLANE: &str = include_str!("../include/busbar/plane.h");
+    pub const PLANE_ADDED: &str = include_str!("../include/busbar/plane.added.h");
+    pub const TRANSPORT: &str = include_str!("../include/busbar/transport.h");
+    pub const TRANSPORT_ADDED: &str = include_str!("../include/busbar/transport.added.h");
 }
-/// The core contract's wire fingerprint: this crate's four core blocks (records, host, need, stamp), then
-/// busbar-ffi's three (raw types, header, the call record and entry aliases). It contains no kind's items:
-/// single-kind tags, steps and host services live in their kind's own fingerprint, and the vocabularies two
-/// or three kinds share are versioned modules with fingerprints of their own (`crate::vocab`), folded into
-/// the kinds that use them. So a change to one kind's contract cannot move it.
-pub const CORE_FP: u64 = fold(
-    separate(AFTER_FFI_HEADER),
-    crate::ffi::MECHANISM[2].as_bytes(),
-);
-const AFTER_RECORDS: u64 = fold(OFFSET, crate::records::MECHANISM_BLOCK.as_bytes());
-const AFTER_HOST: u64 = fold(
-    separate(AFTER_RECORDS),
-    crate::host::MECHANISM_BLOCK.as_bytes(),
-);
-const AFTER_NEED: u64 = fold(
-    separate(AFTER_HOST),
-    crate::need::MECHANISM_BLOCK.as_bytes(),
-);
-/// rc.2 HANDSHAKE: the stamp (the generic "who") is a core block too, folded after need.rs's.
-const AFTER_STAMP: u64 = fold(
-    separate(AFTER_NEED),
-    crate::stamp::MECHANISM_BLOCK.as_bytes(),
-);
-const AFTER_FFI_RAW: u64 = fold(separate(AFTER_STAMP), crate::ffi::MECHANISM[0].as_bytes());
-const AFTER_FFI_HEADER: u64 = fold(separate(AFTER_FFI_RAW), crate::ffi::MECHANISM[1].as_bytes());
+
+/// The generic contract's fingerprint: identity, describe, settings, lifecycle
+/// and the call / record / answer mechanism, the same for every kind. It holds no kind's items.
+pub const GENERIC_FP: u64 = fp_text(section::GENERIC.as_bytes());
+
+// One const per section, so each is evaluated on its own.
+const STORE_FP: u64 = fp_text(section::STORE.as_bytes());
+const SECRET_FP: u64 = fp_text(section::SECRET.as_bytes());
+const AUTH_FP: u64 = fp_text(section::AUTH.as_bytes());
+const HOOK_FP: u64 = fp_text(section::HOOK.as_bytes());
+const EXPORT_FP: u64 = fp_text(section::EXPORT.as_bytes());
+const PLANE_FP: u64 = fp_text(section::PLANE.as_bytes());
+const TRANSPORT_FP: u64 = fp_text(section::TRANSPORT.as_bytes());
+const STORE_ADDED_FP: u64 = fp_text(section::STORE_ADDED.as_bytes());
+const SECRET_ADDED_FP: u64 = fp_text(section::SECRET_ADDED.as_bytes());
+const AUTH_ADDED_FP: u64 = fp_text(section::AUTH_ADDED.as_bytes());
+const HOOK_ADDED_FP: u64 = fp_text(section::HOOK_ADDED.as_bytes());
+const EXPORT_ADDED_FP: u64 = fp_text(section::EXPORT_ADDED.as_bytes());
+const PLANE_ADDED_FP: u64 = fp_text(section::PLANE_ADDED.as_bytes());
+const TRANSPORT_ADDED_FP: u64 = fp_text(section::TRANSPORT_ADDED.as_bytes());
+
+/// Each kind's fingerprint, by kind code (`KindCode as usize`; index 0 is no kind): its section's FNV. This is
+/// what `<kind>::FP` is and what a stamp carries for the kind.
+pub const KIND_FP: [u64; 8] = [
+    0,
+    STORE_FP,
+    SECRET_FP,
+    AUTH_FP,
+    HOOK_FP,
+    EXPORT_FP,
+    PLANE_FP,
+    TRANSPORT_FP,
+];
+/// Each kind's additions hash (row 24 A), by kind code: its `.added` section's FNV (`<kind>::ADDITIONS_FP`).
+pub const KIND_ADDITIONS_FP: [u64; 8] = [
+    0,
+    STORE_ADDED_FP,
+    SECRET_ADDED_FP,
+    AUTH_ADDED_FP,
+    HOOK_ADDED_FP,
+    EXPORT_ADDED_FP,
+    PLANE_ADDED_FP,
+    TRANSPORT_ADDED_FP,
+];
 
 const fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\x0C' | b'\r')
@@ -193,31 +215,50 @@ const fn separate(hash: u64) -> u64 {
 mod tests {
     use super::*;
 
+    /// Every fingerprint is its section file's FNV over the non-whitespace bytes; the generic section holds
+    /// the mechanism's items (records, host services, need, raw types, header, call)
+    /// and no kind's.
     #[test]
-    fn a_block_chain_is_fp_parts() {
-        let [ffi_raw, ffi_header, ffi_vt] = crate::ffi::MECHANISM.map(str::as_bytes);
-        let blocks = [
-            crate::records::MECHANISM_BLOCK.as_bytes(),
-            crate::host::MECHANISM_BLOCK.as_bytes(),
-            crate::need::MECHANISM_BLOCK.as_bytes(),
-            crate::stamp::MECHANISM_BLOCK.as_bytes(),
-            ffi_raw,
-            ffi_header,
-            ffi_vt,
-        ];
-        assert_eq!(CORE_FP, fp_parts(&blocks));
-        assert!(crate::ffi::MECHANISM[0].contains("TOKEN_SESSION"));
-        assert!(crate::records::MECHANISM_BLOCK.contains("D_ERRORS"));
-        assert!(crate::host::MECHANISM_BLOCK.contains("crypto_status"));
-        assert!(crate::need::MECHANISM_BLOCK.contains("NeedResRec"));
-        assert!(crate::ffi::MECHANISM[1].contains("former_names"));
-        assert!(
-            crate::ffi::MECHANISM[1].contains("health")
-                && crate::ffi::MECHANISM[1].contains("drain")
+    fn every_fingerprint_is_its_sections_fnv() {
+        assert_eq!(GENERIC_FP, fp_text(section::GENERIC.as_bytes()));
+        assert_eq!(KIND_FP[2], fp_text(section::SECRET.as_bytes()));
+        assert_eq!(
+            KIND_ADDITIONS_FP[6],
+            fp_text(section::PLANE_ADDED.as_bytes())
         );
-        assert!(crate::stamp::MECHANISM_BLOCK.contains("STAMP_FORMAT"));
-        assert!(crate::records::MECHANISM_BLOCK.contains("HealthRec"));
-        assert!(crate::ffi::MECHANISM[2].contains("Call"));
+        assert!(
+            section::GENERIC.contains("BBC_GENERIC_VOCAB_ROUTE1_"),
+            "the vocabularies are generic"
+        );
+        assert_eq!(fp_text(b" a\tb\nc\r\x0Cd "), fp_text(b"abcd"));
+        assert_eq!(fp_text(b"foobar"), 0x8594_4171_f739_67e8);
+        for item in [
+            "BBC_GENERIC_TOKEN_SESSION",
+            "BBC_GENERIC_D_ERRORS",
+            "BBC_GENERIC_CRYPTO_STATUS_OK",
+            "BBC_GENERIC_STRUCT_NEED_RES_REC",
+            "former_names:",
+            "BBC_GENERIC_STRUCT_CALL",
+        ] {
+            assert!(section::GENERIC.contains(item), "{item}");
+        }
+        for kind in [
+            "STORE",
+            "SECRET",
+            "AUTH",
+            "HOOK",
+            "EXPORT",
+            "PLANE",
+            "TRANSPORT",
+        ] {
+            assert!(
+                !section::GENERIC.contains(&format!("BBC_{kind}_")),
+                "no {kind} item is generic"
+            );
+        }
+        for (code, fp) in KIND_FP.iter().enumerate().skip(1) {
+            assert_ne!(*fp, GENERIC_FP, "kind {code}");
+        }
     }
 
     #[test]
@@ -258,9 +299,8 @@ mod tests {
         );
     }
 
-    /// Every comma is wire, a trailing one included: the built plugins carry CORE_FP over the blocks'
-    /// exact token stream (FP-COMPAT). rustfmt never rewrites a `mechanism!` body (a brace-delimited macro
-    /// call), so only a hand edit adds or drops one, and the pin in `ci/abi.pin` refuses it in that MR.
+    /// Every comma is wire, a trailing one included, in the token hash [`fp`] (the pins that restate it hash
+    /// exact token streams, FP-COMPAT).
     #[test]
     fn a_trailing_comma_is_wire() {
         assert_ne!(
@@ -271,16 +311,18 @@ mod tests {
         assert_ne!(fp(b"(u32,)"), fp(b"(u32)"));
     }
 
-    /// Z3b: every byte of a layout number is folded (a whitespace byte included), list boundaries count, and
-    /// an empty list of lists leaves the hash as it was.
+    /// Z3b: every layout number is text now: a record's size, alignment and each field's type and offset are
+    /// in its section, so a layout change moves the text and the fingerprint (no separate word folding).
     #[test]
-    fn a_layout_number_folds_every_byte() {
-        let h = fp(b"x");
-        assert_eq!(fold_words(h, &[]), h);
-        assert_ne!(fold_words(h, &[&[32]]), fold_words(h, &[&[0]]));
-        assert_ne!(fold_words(h, &[&[10]]), fold_words(h, &[&[9]]));
-        assert_ne!(fold_words(h, &[&[1, 2]]), fold_words(h, &[&[1], &[2]]));
-        assert_ne!(fold_words(h, &[&[]]), h);
+    fn a_layout_number_is_in_the_text() {
+        assert!(
+            section::SECRET.contains("size=8;align=4;role:u32@0;flags:u32@4"),
+            "{}",
+            section::SECRET
+        );
+        assert!(section::GENERIC.contains(
+            "BBC_GENERIC_STRUCT_REC_HEAD \"size=8;align=4;tag:u16@0;_r:u16@2;len:u32@4\""
+        ));
     }
 
     #[test]

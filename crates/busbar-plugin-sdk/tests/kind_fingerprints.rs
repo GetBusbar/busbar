@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The per-kind FP pin tests (IF §17 round 35, R1): `kind!` computes `<kind>::FP` from the block's header, docs,
-//! four sections and method signatures, and `ci/abi.pin` pins it on the kind's line (`<kind> <ABI> 0x<FP>`), so a
+//! four sections and method signatures, and `crates/busbar-plugin-sdk/abi.pin` pins it on the kind's line (`<kind> <ABI> 0x<FP>`), so a
 //! token or doc change in a kind block fails here until the pin moves with it. A13 fills `BB_SECRET_FP` from the
 //! secret line.
 
@@ -10,17 +10,17 @@ use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_sdk::{auth, export, hook, plane, secret, store, transport};
 
 fn pinned(word: &str, abi: u32, fp: u64) {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/abi.pin");
-    let pin = std::fs::read_to_string(path).expect("ci/abi.pin is readable");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/abi.pin");
+    let pin = std::fs::read_to_string(path).expect("crates/busbar-plugin-sdk/abi.pin is readable");
     let line = pin
         .lines()
         .find(|line| line.split(' ').next() == Some(word))
-        .unwrap_or_else(|| panic!("ci/abi.pin has a {word} line"));
+        .unwrap_or_else(|| panic!("crates/busbar-plugin-sdk/abi.pin has a {word} line"));
     assert_ne!(fp, 0, "{word}::FP is computed by kind!, never the stub 0");
     assert_eq!(
         line,
         format!("{word} {abi} 0x{fp:016x}"),
-        "ci/abi.pin must pin {word}::FP; set the line to the right-hand side above"
+        "crates/busbar-plugin-sdk/abi.pin must pin {word}::FP; set the line to the right-hand side above"
     );
 }
 

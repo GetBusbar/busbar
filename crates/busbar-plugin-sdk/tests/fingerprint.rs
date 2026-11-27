@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The fingerprint and versions (ABI-MIN3-INTERFACE §7.3, §7.5): `fp` is FNV-1a 64 over the non-whitespace
-//! bytes, `fp_parts` folds parts with a 0xFF separator, and `CORE_FP` (the `mechanism!` blocks) is the value
-//! `ci/abi.pin` pins on its `mechanism` line, so any token or doc change inside a block fails here until the pin
+//! bytes, `fp_parts` folds parts with a 0xFF separator, and `GENERIC_FP` (the FNV of the generic section) is the value
+//! `crates/busbar-plugin-sdk/abi.pin` pins on its `generic` line, so any token or doc change inside a block fails here until the pin
 //! is moved in the same MR.
 
 use busbar_plugin_sdk as abi;
 
-use abi::fp::{CORE_FP, fp, fp_parts};
+use abi::fp::{GENERIC_FP, fp, fp_parts};
 use abi::versions::{CORE, ENGINE};
 
 #[test]
@@ -30,24 +30,24 @@ fn fp_parts_separates_its_parts() {
     assert_eq!(fp_parts(&[b"foo", b"bar"]), fp(b"foo\xFFbar"));
 }
 
-/// The FP pin test (W1-A1): `ci/abi.pin`'s `mechanism` line is `mechanism <MECHANISM> 0x<CORE_FP>`, and
-/// CORE_FP is computed from the blocks, never the wave-0 stub value 0.
+/// The FP pin test (W1-A1): `crates/busbar-plugin-sdk/abi.pin`'s `generic` line is `generic <CORE> 0x<GENERIC_FP>`, and
+/// GENERIC_FP is computed from the blocks, never the wave-0 stub value 0.
 #[test]
 fn the_core_fingerprint_is_pinned_in_ci_abi_pin() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/abi.pin");
-    let pin = std::fs::read_to_string(path).expect("ci/abi.pin is readable");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/abi.pin");
+    let pin = std::fs::read_to_string(path).expect("crates/busbar-plugin-sdk/abi.pin is readable");
     let line = pin
         .lines()
-        .find(|line| line.starts_with("mechanism "))
-        .expect("ci/abi.pin has a mechanism line");
-    let want = format!("mechanism {CORE} 0x{CORE_FP:016x}");
+        .find(|line| line.starts_with("generic "))
+        .expect("crates/busbar-plugin-sdk/abi.pin has a generic line");
+    let want = format!("generic {CORE} 0x{GENERIC_FP:016x}");
     assert_eq!(
         line, want,
-        "ci/abi.pin must pin CORE_FP; move the pin with the block"
+        "crates/busbar-plugin-sdk/abi.pin must pin GENERIC_FP; move the pin with the block"
     );
     assert_ne!(
-        CORE_FP, 0,
-        "CORE_FP is the fingerprint of the mechanism! blocks"
+        GENERIC_FP, 0,
+        "GENERIC_FP is the FNV of the generic section"
     );
 }
 

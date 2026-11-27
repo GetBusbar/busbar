@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The per-kind additions pin (INTERFACE-MOVE row 24, designer 2A R1, 15:28; designer 2A-move Z6). Beside each
-//! kind's `<kind> <ABI> 0x<FP>` line, `ci/abi.pin` carries one
+//! kind's `<kind> <ABI> 0x<FP>` line, `crates/busbar-plugin-sdk/abi.pin` carries one
 //! `<kind>.added revision=<REVISION> floor=<MIN_REVISION> minor=<MINOR> 0x<ADDITIONS_FP>` line: the kind's
 //! interface revision, the lowest revision the engine admits, the contract's second number, and the hash of its
 //! ADDED items (names, numbers, `since` and `absent`). So an accidental addition, a moved `since`, a flip of
@@ -59,10 +59,10 @@ fn parse_additions_line(line: &str) -> Option<Pinned<'_>> {
     ))
 }
 
-/// Every additions line of `ci/abi.pin`: a line whose first field ends in `.added` must parse.
+/// Every additions line of `crates/busbar-plugin-sdk/abi.pin`: a line whose first field ends in `.added` must parse.
 fn pinned_additions() -> Vec<(String, u32, u32, u32, u64)> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/abi.pin");
-    let pin = std::fs::read_to_string(path).expect("ci/abi.pin is readable");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/abi.pin");
+    let pin = std::fs::read_to_string(path).expect("crates/busbar-plugin-sdk/abi.pin is readable");
     pin.lines()
         .filter(|line| {
             line.split(' ')
@@ -73,7 +73,7 @@ fn pinned_additions() -> Vec<(String, u32, u32, u32, u64)> {
             let (word, revision, floor, minor, fp) =
                 parse_additions_line(line).unwrap_or_else(|| {
                     panic!(
-                        "ci/abi.pin: {line:?} is not `<kind>.added revision=<n> floor=<n> minor=<n> 0x<16 hex>`"
+                        "crates/busbar-plugin-sdk/abi.pin: {line:?} is not `<kind>.added revision=<n> floor=<n> minor=<n> 0x<16 hex>`"
                     )
                 });
             (word.to_owned(), revision, floor, minor, fp)
@@ -111,8 +111,8 @@ fn the_additions_pin_line_has_one_form() {
     );
     for other in [
         "plane 1 0x2f231dfbd518ed11",
-        "mechanism 2 0x4e5578754a73faf0",
-        "mechanism.minor 0",
+        "generic 2 0x4e5578754a73faf0",
+        "generic.minor 0",
         "rustc 1.98.0",
         "plane.added 1 0x00abcdef01234567",
         ".added revision=1 floor=1 minor=0 0x00abcdef01234567",
@@ -134,7 +134,7 @@ fn the_additions_pin_line_has_one_form() {
 }
 
 /// d2A R1, Z6: each kind's REVISION, floor (`versions::min_revision_of`), second number (`MINOR`) and
-/// ADDITIONS_FP equal its `.added` line in `ci/abi.pin`, exactly one line per kind, and no line names a kind
+/// ADDITIONS_FP equal its `.added` line in `crates/busbar-plugin-sdk/abi.pin`, exactly one line per kind, and no line names a kind
 /// this source does not have.
 #[test]
 fn every_kinds_revision_and_additions_hash_are_pinned() {
@@ -153,19 +153,19 @@ fn every_kinds_revision_and_additions_hash_are_pinned() {
         assert_eq!(
             lines.len(),
             1,
-            "ci/abi.pin must hold exactly one line: {want}"
+            "crates/busbar-plugin-sdk/abi.pin must hold exactly one line: {want}"
         );
         assert_eq!(
             (lines[0].1, lines[0].2, lines[0].3, lines[0].4),
             (revision, floor, minor, fp),
-            "ci/abi.pin must pin {word}'s revision, floor, second number and additions hash; set the line to: \
+            "crates/busbar-plugin-sdk/abi.pin must pin {word}'s revision, floor, second number and additions hash; set the line to: \
              {want}"
         );
     }
     for (word, _, _, _, _) in &pinned {
         assert!(
             code_additions().iter().any(|c| c.0.word() == word.as_str()),
-            "ci/abi.pin names an additions line for {word:?}, which is not a kind"
+            "crates/busbar-plugin-sdk/abi.pin names an additions line for {word:?}, which is not a kind"
         );
     }
 }

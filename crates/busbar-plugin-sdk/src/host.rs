@@ -1727,7 +1727,7 @@ mod tests {
     }
 
     /// The core services are part of the core contract: the id, the most parts and the stated layout live
-    /// in the block `fp::CORE_FP` folds, so moving any of them moves the fingerprint and the pin. A core id
+    /// in the generic section `fp::GENERIC_FP` hashes, so moving any of them moves the fingerprint and the pin. A core id
     /// has no kind code, so it can never be a kind's own service; and the largest answer (a status and a
     /// 64-byte tag) fits the smallest block a plugin may hand.
     #[test]
@@ -1742,8 +1742,11 @@ mod tests {
         for kind in crate::types::KindCode::ALL {
             assert_ne!(service_id(kind, 1), core_service::HMAC_PARTS, "{kind:?}");
         }
-        for token in ["core_service", "HMAC_PARTS", "HMAC_PARTS_MAX"] {
-            assert!(MECHANISM_BLOCK.contains(token), "{token}");
+        for item in [
+            "#define BBC_GENERIC_CORE_SERVICE_HMAC_PARTS ((uint64_t)0x1ull)",
+            "#define BBC_GENERIC_CORE_SERVICE_HMAC_PARTS_MAX ((size_t)0x8ull)",
+        ] {
+            assert!(crate::fp::section::GENERIC.contains(item), "{item}");
         }
         const { assert!(4 + 64 <= crate::ffi::RawOut::MIN) };
     }

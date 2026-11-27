@@ -1,39 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The vocabularies two or three kinds share (interface revision C.5), each a **versioned module** with its
-//! own wire fingerprint, outside the core fingerprint.
+//! The vocabularies two or three kinds share (interface revision C.5), each a **versioned module**. They are
+//! part of the generic contract (one alphabet, SDK-CRATE-DESIGN §4a): their items render into the generic
+//! section, `include/busbar/generic.h`, so each module's `FP` is `fp::GENERIC_FP`.
 //!
 //! Some record sets cross between kinds through the engine: request and response heads (plane and
 //! transport), verified identity (written by auth, read by plane and hook), the conversation (plane to
 //! hook), the route record (plane, export, hook). A kind contract states which vocabulary versions it uses
-//! (a `USES_*` line in its `consts`). The kind fingerprint hashes that line's TEXT (the path
-//! `crate::vocab::head1::FP`), never the value it names, so a vocabulary's content is pinned on its own:
-//! each module's `FP` is on a `vocab.<name> 0x<FP>` line of `ci/abi.pin` ([`PINNED`]; designer 2A-move Z2),
-//! and editing a vocabulary in place moves that pinned value. Changing a vocabulary is a new module
-//! beside the old one (`head2` beside `head1`); each kind adopts it in its own next version (its `USES_*`
-//! text moves its fingerprint), and the fingerprints of kinds that do not use it do not move. A module is
-//! deleted only when no supported kind version uses it.
+//! (a `USES_*` line in its `consts`, rendered in the kind's section by the vocabulary's name). Editing a
+//! vocabulary in place moves the generic section and `GENERIC_FP`, never a kind fingerprint; a vocabulary has
+//! no pin line of its own in `crates/busbar-plugin-sdk/abi.pin`. Changing a vocabulary is a new module beside
+//! the old one (`head2` beside `head1`); each kind adopts it in its own next version (its `USES_*` line moves
+//! its fingerprint). A module is deleted only when no supported kind version uses it.
 //!
 //! `net1` (the network steps OPEN, STARTTLS, WRITE, READ, CLOSE, FETCH), `records1` (the record store step)
 //! and `custody1` (the secret step) name the step sets of `crate::need` as they stand; their definitions
 //! have not been lifted out of that file's block yet (see the revision's notes).
 
-/// A vocabulary module's body: its items unchanged, their wire text, and the fingerprint of that text
-/// (names, numbers, field types and order; comments are not hashed, `crate::fp`).
+/// A vocabulary module's body: its items unchanged. tools/abi-canon renders them into the generic section
+/// (`BBC_GENERIC_VOCAB_<MODULE>_*`), whose FNV is `crate::fp::GENERIC_FP`.
 macro_rules! vocab {
     ($($item:tt)*) => {
         $($item)*
-        /// This vocabulary version's wire text.
-        pub const TEXT: &str = stringify!($($item)*);
-        /// This vocabulary version's wire fingerprint.
-        pub const FP: u64 = $crate::fp::fp(TEXT.as_bytes());
     };
 }
 
-/// Every vocabulary module with its fingerprint, in declaration order: `ci/abi.pin` carries one
-/// `vocab.<name> 0x<FP>` line for each (designer 2A-move Z2; `tests/abi_frozen.rs` compares them and checks
-/// this list against every `vocab!` module of this file).
+/// Every vocabulary module with its fingerprint (`GENERIC_FP` for each), in declaration order
+/// (`tests/abi_frozen.rs` checks this list against every `vocab!` module of this file and that the generic
+/// section renders each; no module has a pin line of its own).
 pub const PINNED: [(&str, u64); 5] = [
     ("head1", head1::FP),
     ("identity1", identity1::FP),
@@ -44,6 +39,8 @@ pub const PINNED: [(&str, u64); 5] = [
 
 /// Head records, version 1: HTTP-like request and response heads, shared by plane and transport.
 pub mod head1 {
+    /// The fingerprint covering this vocabulary: GENERIC_FP (one alphabet; its items are in the generic section).
+    pub const FP: u64 = crate::fp::GENERIC_FP;
     use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
     vocab! {
@@ -86,6 +83,8 @@ pub mod head1 {
 /// Verified identity, version 1: written by auth, read by plane (`PlaneReq.identity`) and hook. One
 /// ID_SUBJECT (text), then ID_GROUP* (text), then ID_CLAIM* (pair shape).
 pub mod identity1 {
+    /// The fingerprint covering this vocabulary: GENERIC_FP (one alphabet; its items are in the generic section).
+    pub const FP: u64 = crate::fp::GENERIC_FP;
     vocab! {
     pub mod tag {
         pub const ID_SUBJECT: u16 = 0x0050;
@@ -102,6 +101,8 @@ pub mod identity1 {
 /// the plane's whole-answer limit (`request_body_max_bytes` bounds what it carries), not by 4 MiB. A hook's
 /// REWRITE is held to the same whole-answer limit.
 pub mod conversation1 {
+    /// The fingerprint covering this vocabulary: GENERIC_FP (one alphabet; its items are in the generic section).
+    pub const FP: u64 = crate::fp::GENERIC_FP;
     vocab! {
     pub mod tag {
         pub const CONVERSATION: u16 = 0x0030;
@@ -112,6 +113,8 @@ pub mod conversation1 {
 /// The network steps, version 1 (OPEN, STARTTLS, WRITE, READ, CLOSE, FETCH): store, auth, export, hook,
 /// secret. The step numbers and records are `crate::need`'s; this module names the set and its one addition.
 pub mod net1 {
+    /// The fingerprint covering this vocabulary: GENERIC_FP (one alphabet; its items are in the generic section).
+    pub const FP: u64 = crate::fp::GENERIC_FP;
     pub use crate::need::op::{CLOSE, FETCH, OPEN, READ, STARTTLS, WRITE};
     vocab! {
     /// FETCH flag: "status only, discard the body". The engine reads and discards the response body and
@@ -130,6 +133,8 @@ pub mod net1 {
 /// the plugin at load, naming the route. That is what makes an unadmitted route impossible to mount: it
 /// cannot be declared.
 pub mod route1 {
+    /// The fingerprint covering this vocabulary: GENERIC_FP (one alphabet; its items are in the generic section).
+    pub const FP: u64 = crate::fp::GENERIC_FP;
     use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
     vocab! {

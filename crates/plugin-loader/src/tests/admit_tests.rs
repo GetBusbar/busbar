@@ -65,7 +65,7 @@ static STAMP: busbar_plugin_sdk::ffi::StampBytes = emit(&spec(false, "host"));
 static STAMP_OOP: busbar_plugin_sdk::ffi::StampBytes = emit(&spec(true, "host"));
 static TABLE: busbar_plugin_sdk::ffi::Table<secret::Shim<Fx>, { secret::ENTRIES }> =
     secret::table::<Fx>();
-/// A compiled-in secret image stamped with the engine's own secret FP and CORE_FP.
+/// A compiled-in secret image stamped with the engine's own secret FP and GENERIC_FP.
 static REGISTERED: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
     secret::Shim<Fx>,
     secret::Marker,
@@ -79,7 +79,7 @@ static OUT_OF_PROCESS: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk:
 >(&TABLE, &STAMP_OOP, Str::EMPTY);
 
 /// The core fingerprint every image built against the 64-byte call record carries (core 2.0 before move
-/// row 14 appended the pair mask; ci/abi.pin's `mechanism` line at origin/dev f617b038dc).
+/// row 14 appended the pair mask; crates/busbar-plugin-sdk/abi.pin's `mechanism` line at origin/dev f617b038dc).
 const CORE_FP_CALL_64: u64 = 0x4e55_7875_4a73_faf0;
 /// The fixture's stamp as an image built against that layout writes it: everything the engine's own,
 /// but `core_layout` (stamp offset 48) is the 64-byte record's fingerprint.
@@ -537,14 +537,14 @@ fn the_engines_own_versions_agree_and_are_remembered() {
 }
 
 /// The d72b7282 development line predates the optional binding facts on this wire. Its fingerprints are the
-/// interface move's (CORE_FP, plane::FP): an image built before the move is refused by fingerprint.
+/// interface move's (GENERIC_FP, plane::FP): an image built before the move is refused by fingerprint.
 #[test]
 fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
     let mut stamp = own_stamp();
     stamp.kind = KindCode::Plane as u32;
     stamp.core_abi = 2;
     stamp.core_minor = 0;
-    stamp.core_layout = busbar_plugin_sdk::fp::CORE_FP;
+    stamp.core_layout = busbar_plugin_sdk::fp::GENERIC_FP;
     stamp.kind_abi = 1;
     stamp.kind_minor = 0;
     stamp.layout = busbar_plugin_sdk::plane::FP;
@@ -678,7 +678,7 @@ fn another_core_first_number_is_refused_before_the_kind_is_read() {
 
 #[test]
 fn an_image_built_against_the_call_record_without_the_pair_mask_is_refused_by_fingerprint() {
-    // Move row 14 (FFI-ARGS-PAIRS-UNSOUND): the 72-byte record moves CORE_FP, so the 64-byte layout's
+    // Move row 14 (FFI-ARGS-PAIRS-UNSOUND): the 72-byte record moves GENERIC_FP, so the 64-byte layout's
     // fingerprint is no longer this engine's.
     assert_ne!(
         CORE_CONTRACT.wire, CORE_FP_CALL_64,

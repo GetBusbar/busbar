@@ -1,15 +1,45 @@
 /* SPDX-License-Identifier: Apache-2.0
  * Copyright (C) 2026 Busbar Inc and contributors */
-/* busbar_plugin.h: plugin surface for C (core contract 2.0, secret kind 2.0). Little-endian, LP64/LLP64-safe
- * (every field is fixed-width or a pointer/size_t, as the Rust #[repr(C)] side). Frozen: ABI-MIN3-INTERFACE §7.8.
- * Hand-written (§16.103); C-HEADER (§14, tests/c_header) asserts every size, offset and constant below against
- * the Rust items, so a change on either side fails CI until both move in one MR (owner W1-A13). */
+/* busbar_plugin.h: plugin surface for C. Little-endian, LP64/LLP64-safe (every field is fixed-width or a
+ * pointer/size_t, as the Rust #[repr(C)] side). Frozen: ABI-MIN3-INTERFACE §7.8.
+ *
+ * The canonical contract (SDK-CRATE-DESIGN §4) is the busbar/<section>.h files included below, one per part:
+ * busbar/generic.h (identity, describe, settings, lifecycle, the call / record / answer mechanism and the shared
+ * vocabularies, every kind alike) and, per kind, busbar/<kind>.h (its calls, records, tags and constants) and
+ * busbar/<kind>.added.h (its ADDED items). tools/abi-canon renders them from the sdk's source and its test holds
+ * them equal to that rendering; never edit them by hand. Their names are BBC_<SECTION>_*: each record's layout
+ * (size, align, every field's type and offset) and each method's call (slot, role, head offsets, text and blob
+ * positions) are descriptor strings, plain records are typedefs with their _Static_assert.
+ *
+ * Every fingerprint is FNV-1a 64 (offset basis 0xcbf29ce484222325, prime 0x100000001b3) over its section file's
+ * bytes with ASCII whitespace (space, tab, LF, FF, CR) skipped: a plugin in any language recomputes BB_GENERIC_FP
+ * and each BB_<KIND>_FP below from these files alone.
+ *
+ * The rest of this file is the hand-written C surface (§16.103) over that contract; C-HEADER (§14,
+ * tests/c_header) asserts every size, offset, constant and fingerprint here against the Rust items, so a change
+ * on either side fails CI until both move in one MR (owner W1-A13). */
 #ifndef BUSBAR_PLUGIN_H
 #define BUSBAR_PLUGIN_H
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+#include "busbar/generic.h"
+#include "busbar/store.h"
+#include "busbar/store.added.h"
+#include "busbar/secret.h"
+#include "busbar/secret.added.h"
+#include "busbar/auth.h"
+#include "busbar/auth.added.h"
+#include "busbar/hook.h"
+#include "busbar/hook.added.h"
+#include "busbar/export.h"
+#include "busbar/export.added.h"
+#include "busbar/plane.h"
+#include "busbar/plane.added.h"
+#include "busbar/transport.h"
+#include "busbar/transport.added.h"
 
 /* A version is first.second per contract: the first number moves when something is changed or removed, the
  * second when something is added. An image carries the core's and its kind's (interface revision C.4). */
@@ -22,8 +52,16 @@
  * bb_stamp.kind_revision: a stamp stating 0 is refused. */
 #define BB_SECRET_REVISION 1u
 #define BB_KIND_SECRET 2u
-#define BB_CORE_FP   0xefab66ec2c66df71ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
-#define BB_SECRET_FP 0xc9bc1d134bc2ce7dull /* C-HEADER asserts == secret::FP */
+/* The fingerprints a stamp carries: the FNV of busbar/generic.h (core_layout) and of the kind's section (layout).
+ * C-HEADER asserts each == the Rust value (GENERIC_FP, <kind>::FP). */
+#define BB_GENERIC_FP   0xb80fd7004d6ec6baull
+#define BB_STORE_FP     0x30d421e9e4756a50ull
+#define BB_SECRET_FP    0x0134a70f6eafb221ull
+#define BB_AUTH_FP      0x871494ba5aa6da6full
+#define BB_HOOK_FP      0x8bdae8280d43a846ull
+#define BB_EXPORT_FP    0xf54eee83c93199ffull
+#define BB_PLANE_FP     0x9901ca484715c01full
+#define BB_TRANSPORT_FP 0x4d311699dfb91ee3ull
 
 /* §2 */
 typedef struct { const uint8_t *ptr; size_t len; } bb_bytes;  /* ptr may be NULL only when len == 0; {NULL,0} is empty everywhere (round 17, C-NULL-EMPTY) */

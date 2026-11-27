@@ -29,13 +29,12 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::multiple_unsafe_ops_per_block)]
 
-/// The `mechanism!` block (IF §7.5), as busbar-plugin-sdk has it: the items unchanged, plus their tokens as
-/// `stringify!` spells them, which `CORE_FP` folds after the sdk's own blocks (UNSAFE-MIN §4.5).
+/// The `mechanism!` block (IF §7.5), as busbar-plugin-sdk has it: it emits its items unchanged and marks them
+/// generic contract. tools/abi-canon renders every block into the sdk's `include/busbar/generic.h`, whose FNV
+/// is `GENERIC_FP` (SDK-CRATE-DESIGN §4); the Rust tokens themselves are hashed nowhere.
 macro_rules! mechanism {
     ($($item:tt)*) => {
         $($item)*
-        /// This block's tokens, doc comments included; `MECHANISM` lists it for CORE_FP.
-        pub(crate) const MECHANISM_BLOCK: &str = stringify!($($item)*);
     };
 }
 
@@ -69,12 +68,3 @@ pub use raw::{
 };
 pub use slots::{ChainBox, ChainRef, Inst, OwnedSlot, Slots, pack, unpack};
 pub use vt::{Args, Call, CancelFn, ChainArgs, CloseFn, Entry, Kind, Slot, Table, kind};
-
-/// `ffi`'s `mechanism!` blocks in their fixed order (raw types, header, the call record and the
-/// entry aliases). `fp::CORE_FP` folds the root's blocks first, then these, so a layout
-/// change here moves CORE_FP (UNSAFE-MIN §4.5; W1-A1F re-pins `ci/abi.pin`).
-pub const MECHANISM: [&str; 3] = [
-    raw::MECHANISM_BLOCK,
-    header::MECHANISM_BLOCK,
-    vt::MECHANISM_BLOCK,
-];

@@ -41,7 +41,7 @@
 //! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
-//! - `abi-frozen <from> <to>`: after the freeze, no commit of the pushed range changes `ci/abi.frozen` (the
+//! - `abi-frozen <from> <to>`: after the freeze, no commit of the pushed range changes `crates/busbar-plugin-sdk/abi.frozen` (the
 //!   frozen plugin interface) or any other guarded path (the pin, the freeze and pin tests, fp.rs, kind.rs,
 //!   versions.rs, the C header asserts, this rule and its tests (a test there holds this file's abi-frozen
 //!   arm), `pins/`) without an `Owner-Ruling: <inbox id>` trailer (INTERFACE-MOVE freeze; `abi_frozen.rs` `GUARDED`). Run on
