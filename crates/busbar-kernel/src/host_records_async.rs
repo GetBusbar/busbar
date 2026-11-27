@@ -28,6 +28,13 @@ pub(crate) struct AsyncRecords {
     schemas: Vec<std::borrow::Cow<'static, str>>,
 }
 impl AsyncRecords {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one schema entry per record kind the instance declared at admission (plus the chain-life schema), held for the call's store access"
+        )
+    )]
     pub(crate) fn authorized<S: Into<std::borrow::Cow<'static, str>>>(
         store: Arc<CoreStore>,
         instance: &str,
