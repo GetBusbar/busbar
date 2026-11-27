@@ -1,45 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Export: `deliver` (async), `render` (plain), `confirm` (async, no bytes).
+//! Export: `deliver` (async), `render` (plain), `confirm` (async, no bytes). Every call is the sdk's
+//! (`export::pack`, `export::slot`).
 
+use busbar_plugin_sdk::export::{pack, slot};
 use busbar_plugin_sdk::fail::CallError;
 use busbar_plugin_sdk::host_side::answer::{Answer, OwnedAnswer};
 use busbar_plugin_sdk::host_side::driver::Driver;
 use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::HostOut;
-use zerocopy::{Immutable, IntoBytes};
+use busbar_plugin_sdk::types::Bytes;
 
-use crate::call::{self, Frame, Mono};
+use crate::call::{self, Mono};
 
-pub const DELIVER: u8 = 0;
-pub const RENDER: u8 = 1;
-pub const CONFIRM: u8 = 2;
-
-/// The head of `deliver`: `stream:u32, delivery:u64, attempt:u32, lines:u32`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct DeliverHead {
-    pub stream: u32,
-    pub _gap: u32,
-    pub delivery: u64,
-    pub attempt: u32,
-    pub lines: u32,
-}
-
-/// The head of `render`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct ScopeHead {
-    pub scope: u32,
-}
-
-/// The head of `confirm`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct ConfirmHead {
-    pub delivery: u64,
-}
+pub const DELIVER: u8 = slot::deliver as u8;
+pub const RENDER: u8 = slot::render as u8;
+pub const CONFIRM: u8 = slot::confirm as u8;
 
 super::proxy!(Export);
 
@@ -56,14 +33,17 @@ impl Proxy {
         attempt: u32,
         lines: u32,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
-        let head = DeliverHead {
-            stream,
-            _gap: 0,
-            delivery,
-            attempt,
-            lines,
-        };
-        call::chain(&self.to, drv, DELIVER, at, head, batch, true)
+        call::chain(
+            &self.to,
+            drv,
+            DELIVER,
+            at,
+            batch,
+            true,
+            move |mono, batch, cross| {
+                pack::deliver(mono, stream, delivery, attempt, lines, batch, cross)
+            },
+        )
     }
 
     pub fn render<'o>(
@@ -73,14 +53,9 @@ impl Proxy {
         scope: u32,
         snapshot: &[u8],
     ) -> Result<Answer<'o>, CallError> {
-        call::plain(
-            &self.to,
-            RENDER,
-            at,
-            &Frame::new(ScopeHead { scope }, [], [snapshot]),
-            &[],
-            buf,
-        )
+        pack::render(at.0, scope, Bytes::new(snapshot), |call| {
+            call::plain(&self.to, RENDER, call, &[], buf)
+        })
     }
 
     /// No bytes: `work` is only the chain's working block.
@@ -96,9 +71,9 @@ impl Proxy {
             drv,
             CONFIRM,
             at,
-            ConfirmHead { delivery },
             work,
             false,
+            move |mono, _, cross| pack::confirm(mono, delivery, cross),
         )
     }
 }

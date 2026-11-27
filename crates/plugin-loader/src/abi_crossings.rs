@@ -287,9 +287,9 @@ impl Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::frame::{Frame, Mono};
-    use crate::call::kinds;
     use crate::call::record::{Place, Recorder, Seen, Who};
+    use crate::call::{kinds, Call};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
 
     const PROVIDER_KEY: &[u8] = b"sk-live-planted-7c41d09be2f6a8-upstream-provider-key";
     const RESOLVED: &[u8] = b"resolved-secret-51f0aa93c7de4b12-from-the-vault";
@@ -322,36 +322,24 @@ mod tests {
         who(KindCode::Hook, "busbar-hook-ranking", "ranking", 5)
     }
 
-    /// One call toward `to`: `head` as the method's numbers, `blob` as its one byte argument.
-    fn cross<H: zerocopy::IntoBytes + zerocopy::Immutable>(
-        rec: &Crossings,
-        to: &Who<'_>,
-        method: u8,
-        session: u64,
-        head: H,
-        blob: &[u8],
-    ) {
-        let frame = Frame::new(head, [], [blob]);
-        let call = frame.call(Mono::NONE);
+    /// One call toward `to`: `head` as the method's numbers, `blob` as its one byte argument. Built by hand on
+    /// purpose: the recorder is under test here (a drifted call included), not a face, whose calls are the sdk's.
+    fn cross(rec: &Crossings, to: &Who<'_>, method: u8, session: u64, head: &[u8], blob: &[u8]) {
+        let blobs = [Bytes::new(blob)];
+        let call = Call::new(0, head, &[], &blobs);
         rec.toward(to, method, &Seen::of(session, &call, &[]));
     }
 
     /// The engine hands a transport the head of a request to write.
     fn emit_head(rec: &Crossings, head_bytes: &[u8]) {
-        let head = kinds::transport::EmitHead {
-            stream: 1,
-            pieces: 1,
-            arg: 0,
-            credit: 0,
-        };
-        cross(
-            rec,
-            &http(),
-            kinds::transport::EMIT,
-            SESSION,
-            head,
-            head_bytes,
-        );
+        let lent = [Bytes::new(head_bytes)];
+        busbar_plugin_sdk::transport::pack::emit(0, 1, 1, 0, 0, Slice::new(&lent), |call| {
+            rec.toward(
+                &http(),
+                kinds::transport::EMIT,
+                &Seen::of(SESSION, call, &[]),
+            );
+        });
     }
 
     /// The run every case starts from: the vault resolves a reference, the auth plugin that owns the
@@ -365,7 +353,7 @@ mod tests {
             &vault(),
             kinds::secret::RESOLVE,
             0,
-            (),
+            &[],
             b"vault://kv/provider",
         );
         cross(
@@ -373,7 +361,7 @@ mod tests {
             &operator_auth(),
             kinds::auth::OUTBOUND,
             0,
-            (),
+            &[],
             PROVIDER_KEY,
         );
         cross(
@@ -381,7 +369,7 @@ mod tests {
             &models(),
             kinds::plane::REWRITE,
             SESSION,
-            (),
+            &[],
             b"{\"model\":\"m\"}",
         );
         emit_head(
@@ -432,11 +420,12 @@ mod tests {
             &models(),
             kinds::plane::REWRITE,
             SESSION,
-            (),
+            &[],
             RESOLVED,
         );
-        let point = kinds::hook::PointHead { point: 1 };
-        cross(&rec, &ranking(), kinds::hook::ON, 0, point, RESOLVED);
+        busbar_plugin_sdk::hook::pack::on(0, 1, Bytes::new(RESOLVED), |call| {
+            rec.toward(&ranking(), kinds::hook::ON, &Seen::of(0, call, &[]));
+        });
         let verdict = Verdict::of(&rec);
         let failures = verdict.failures(&KINDS);
         assert_eq!(failures.len(), 2, "{failures:?}");
@@ -468,7 +457,7 @@ mod tests {
     #[test]
     fn a_run_that_planted_nothing_or_missed_a_kind_is_a_failure() {
         let rec = Crossings::new();
-        cross(&rec, &models(), kinds::plane::REWRITE, SESSION, (), b"{}");
+        cross(&rec, &models(), kinds::plane::REWRITE, SESSION, &[], b"{}");
         let failures = Verdict::of(&rec).failures(&KINDS);
         assert!(failures
             .iter()
@@ -490,7 +479,7 @@ mod tests {
         let rec = Crossings::new();
         honest_run(&rec);
         // `piece` with no head record and no session.
-        cross(&rec, &models(), kinds::plane::PIECE, 0, (), b"chunk");
+        cross(&rec, &models(), kinds::plane::PIECE, 0, &[], b"chunk");
         let failures = Verdict::of(&rec).failures(&KINDS);
         assert_eq!(
             failures,
@@ -535,7 +524,7 @@ mod tests {
     fn a_drift_survives_the_file() {
         let rec = Crossings::new();
         rec.plant("provider-key", PROVIDER_KEY, &["vault"]);
-        cross(&rec, &http(), kinds::transport::EMIT, SESSION, (), b"x");
+        cross(&rec, &http(), kinds::transport::EMIT, SESSION, &[], b"x");
         let text = Verdict::of(&rec).to_text();
         let failures = Verdict::failures_of_text(&text, 1, &["transport"]);
         assert_eq!(

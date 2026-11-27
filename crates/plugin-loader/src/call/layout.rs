@@ -4,10 +4,10 @@
 //! The contract's method table as data, and the check of one crossing against it.
 //!
 //! One row per method of every kind: its table slot, how it is called, the bytes of its head, how many
-//! texts and how many blobs it carries. The kind faces (`call::kinds`) are written to this table by hand;
-//! this module lets the crossing recorder hold every real call to it, so a face that drifts from the
-//! table is named at the crossing (kind, method, which part, what was sent, what the table says) and
-//! not found later as a plugin's fault on a call it could not read.
+//! texts and how many blobs it carries. Every call is built by the sdk's packer (`call::kinds`); this module
+//! lets the crossing recorder hold every real call to its row, so a call that is not the method's (a
+//! session where none belongs, the wrong slot) is named at the crossing (kind, method, which part, what was
+//! sent, what the table says) and not found later as a plugin's fault on a call it could not read.
 
 use busbar_plugin_sdk::types::KindCode;
 
@@ -63,47 +63,340 @@ const fn row(
     }
 }
 
+use busbar_plugin_sdk::{
+    auth as a, export as x, hook as h, plane as p, secret as s, store as st, transport as t,
+};
 use KindCode::{Auth, Export, Hook, Plane, Secret, Store, Transport};
 use Role::{Ends, OnSession, Opens, Plain, Start};
 
-/// The 36 methods, in the contract's order.
+/// The 36 methods, in the contract's order. Each slot and name is the sdk's own (`<kind>::slot`, `<kind>::METHODS`);
+/// the head, text and blob counts are what the crossing witness holds a call to, and the tests hold every row to
+/// the call the sdk's packer builds (`call::kinds` tests).
 pub const TABLE: [Method; 36] = [
-    row(Store, 0, "read", Start, 0, 0, (1, 1)),
-    row(Store, 1, "scan", Start, 0, 0, (1, 1)),
-    row(Store, 2, "commit", Start, 0, 0, (1, 1)),
-    row(Store, 3, "clock", Start, 0, 0, (1, 1)),
-    row(Store, 4, "info", Plain, 0, 0, (0, 0)),
-    row(Secret, 0, "resolve", Start, 0, 0, (1, 1)),
-    row(Auth, 0, "verify", Plain, 16, 5, (4, 4)),
-    row(Auth, 1, "login", Start, 4, 0, (1, 1)),
-    row(Auth, 2, "outbound", Start, 0, 0, (1, 1)),
-    row(Auth, 3, "refresh", Start, 0, 0, (0, 0)),
-    row(Auth, 4, "serve", Start, 0, 0, (1, 1)),
-    row(Auth, 5, "frame", Start, 0, 0, (1, 1)),
-    row(Auth, 6, "verify_io", Start, 0, 0, (1, 1)),
-    row(Hook, 0, "on", Plain, 4, 0, (1, 1)),
-    row(Hook, 1, "on_io", Start, 4, 0, (1, 1)),
-    row(Export, 0, "deliver", Start, 24, 0, (1, 1)),
-    row(Export, 1, "render", Plain, 4, 0, (1, 1)),
-    row(Export, 2, "confirm", Start, 8, 0, (0, 0)),
-    row(Plane, 0, "request", Opens, 32, 4, (4, 4)),
-    row(Plane, 1, "upstream", OnSession, 8, 5, (2, 2)),
-    row(Plane, 2, "piece", OnSession, 12, 0, (1, 1)),
-    row(Plane, 3, "end", Ends, 0, 0, (0, 0)),
-    row(Plane, 4, "rewrite", OnSession, 0, 0, (1, 1)),
-    row(Plane, 5, "render", Plain, 36, 4, (4, 4)),
-    row(Plane, 6, "admin", Start, 4, 0, (1, 1)),
-    row(Plane, 7, "probe", Opens, 8, 5, (2, 2)),
-    row(Plane, 8, "demux", Plain, 0, 1, (1, 1)),
-    row(Plane, 9, "select_resources", Plain, 40, 4, (4, 4)),
-    row(Plane, 10, "channel", OnSession, 8, 5, (2, 2)),
-    row(Transport, 0, "begin", Opens, 16, 5, (3, 3)),
-    row(Transport, 1, "ingest", OnSession, 0, 0, (1, 1)),
-    row(Transport, 2, "emit", OnSession, 24, 0, (0, 4)),
-    row(Transport, 3, "timer", OnSession, 0, 0, (0, 0)),
-    row(Transport, 4, "datagram", OnSession, 8, 0, (1, 1)),
-    row(Transport, 5, "event", OnSession, 4, 0, (1, 1)),
-    row(Transport, 6, "offer", Plain, 4, 0, (0, 0)),
+    row(
+        Store,
+        st::slot::read as u8,
+        st::METHODS[st::slot::read],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Store,
+        st::slot::scan as u8,
+        st::METHODS[st::slot::scan],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Store,
+        st::slot::commit as u8,
+        st::METHODS[st::slot::commit],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Store,
+        st::slot::clock as u8,
+        st::METHODS[st::slot::clock],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Store,
+        st::slot::info as u8,
+        st::METHODS[st::slot::info],
+        Plain,
+        0,
+        0,
+        (0, 0),
+    ),
+    row(
+        Secret,
+        s::slot::resolve as u8,
+        s::METHODS[s::slot::resolve],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Auth,
+        a::slot::verify as u8,
+        a::METHODS[a::slot::verify],
+        Plain,
+        16,
+        5,
+        (4, 4),
+    ),
+    row(
+        Auth,
+        a::slot::login as u8,
+        a::METHODS[a::slot::login],
+        Start,
+        4,
+        0,
+        (1, 1),
+    ),
+    row(
+        Auth,
+        a::slot::outbound as u8,
+        a::METHODS[a::slot::outbound],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Auth,
+        a::slot::refresh as u8,
+        a::METHODS[a::slot::refresh],
+        Start,
+        0,
+        0,
+        (0, 0),
+    ),
+    row(
+        Auth,
+        a::slot::serve as u8,
+        a::METHODS[a::slot::serve],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Auth,
+        a::slot::frame as u8,
+        a::METHODS[a::slot::frame],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Auth,
+        a::slot::verify_io as u8,
+        a::METHODS[a::slot::verify_io],
+        Start,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Hook,
+        h::slot::on as u8,
+        h::METHODS[h::slot::on],
+        Plain,
+        4,
+        0,
+        (1, 1),
+    ),
+    row(
+        Hook,
+        h::slot::on_io as u8,
+        h::METHODS[h::slot::on_io],
+        Start,
+        4,
+        0,
+        (1, 1),
+    ),
+    row(
+        Export,
+        x::slot::deliver as u8,
+        x::METHODS[x::slot::deliver],
+        Start,
+        24,
+        0,
+        (1, 1),
+    ),
+    row(
+        Export,
+        x::slot::render as u8,
+        x::METHODS[x::slot::render],
+        Plain,
+        4,
+        0,
+        (1, 1),
+    ),
+    row(
+        Export,
+        x::slot::confirm as u8,
+        x::METHODS[x::slot::confirm],
+        Start,
+        8,
+        0,
+        (0, 0),
+    ),
+    row(
+        Plane,
+        p::slot::request as u8,
+        p::METHODS[p::slot::request],
+        Opens,
+        32,
+        4,
+        (4, 4),
+    ),
+    row(
+        Plane,
+        p::slot::upstream as u8,
+        p::METHODS[p::slot::upstream],
+        OnSession,
+        8,
+        5,
+        (2, 2),
+    ),
+    row(
+        Plane,
+        p::slot::piece as u8,
+        p::METHODS[p::slot::piece],
+        OnSession,
+        12,
+        0,
+        (1, 1),
+    ),
+    row(
+        Plane,
+        p::slot::end as u8,
+        p::METHODS[p::slot::end],
+        Ends,
+        0,
+        0,
+        (0, 0),
+    ),
+    row(
+        Plane,
+        p::slot::rewrite as u8,
+        p::METHODS[p::slot::rewrite],
+        OnSession,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Plane,
+        p::slot::render as u8,
+        p::METHODS[p::slot::render],
+        Plain,
+        36,
+        4,
+        (4, 4),
+    ),
+    row(
+        Plane,
+        p::slot::admin as u8,
+        p::METHODS[p::slot::admin],
+        Start,
+        4,
+        0,
+        (1, 1),
+    ),
+    row(
+        Plane,
+        p::slot::probe as u8,
+        p::METHODS[p::slot::probe],
+        Opens,
+        8,
+        5,
+        (2, 2),
+    ),
+    row(
+        Plane,
+        p::slot::demux as u8,
+        p::METHODS[p::slot::demux],
+        Plain,
+        0,
+        1,
+        (1, 1),
+    ),
+    row(
+        Plane,
+        p::slot::select_resources as u8,
+        p::METHODS[p::slot::select_resources],
+        Plain,
+        40,
+        4,
+        (4, 4),
+    ),
+    row(
+        Plane,
+        p::slot::channel as u8,
+        p::METHODS[p::slot::channel],
+        OnSession,
+        8,
+        5,
+        (2, 2),
+    ),
+    row(
+        Transport,
+        t::slot::begin as u8,
+        t::METHODS[t::slot::begin],
+        Opens,
+        16,
+        5,
+        (3, 3),
+    ),
+    row(
+        Transport,
+        t::slot::ingest as u8,
+        t::METHODS[t::slot::ingest],
+        OnSession,
+        0,
+        0,
+        (1, 1),
+    ),
+    row(
+        Transport,
+        t::slot::emit as u8,
+        t::METHODS[t::slot::emit],
+        OnSession,
+        24,
+        0,
+        (0, 4),
+    ),
+    row(
+        Transport,
+        t::slot::timer as u8,
+        t::METHODS[t::slot::timer],
+        OnSession,
+        0,
+        0,
+        (0, 0),
+    ),
+    row(
+        Transport,
+        t::slot::datagram as u8,
+        t::METHODS[t::slot::datagram],
+        OnSession,
+        8,
+        0,
+        (1, 1),
+    ),
+    row(
+        Transport,
+        t::slot::event as u8,
+        t::METHODS[t::slot::event],
+        OnSession,
+        4,
+        0,
+        (1, 1),
+    ),
+    row(
+        Transport,
+        t::slot::offer as u8,
+        t::METHODS[t::slot::offer],
+        Plain,
+        4,
+        0,
+        (0, 0),
+    ),
 ];
 
 /// The row of `kind`'s table slot `slot`.
@@ -204,8 +497,11 @@ pub fn check(kind: KindCode, slot: u8, seen: &Seen<'_>) -> Result<(), Drift> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::frame::{Frame, Mono};
-    use crate::call::kinds;
+    use crate::call::{kinds, Call};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+
+    /// A live session's token (bit 63 set).
+    const SESSION: u64 = 1 << 63;
 
     #[test]
     fn every_kind_has_its_methods_in_slot_order_with_no_gap() {
@@ -233,148 +529,56 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_rows_state_the_head_records_the_faces_send() {
-        let head = |kind, slot: u8| method(kind, slot).unwrap().head;
-        assert_eq!(
-            head(Auth, kinds::auth::VERIFY),
-            size_of::<kinds::auth::VerifyHead>()
-        );
-        assert_eq!(
-            head(Auth, kinds::auth::LOGIN),
-            size_of::<kinds::auth::LoginHead>()
-        );
-        assert_eq!(
-            head(Hook, kinds::hook::ON),
-            size_of::<kinds::hook::PointHead>()
-        );
-        assert_eq!(
-            head(Hook, kinds::hook::ON_IO),
-            size_of::<kinds::hook::PointHead>()
-        );
-        assert_eq!(
-            head(Export, kinds::export::DELIVER),
-            size_of::<kinds::export::DeliverHead>()
-        );
-        assert_eq!(
-            head(Export, kinds::export::RENDER),
-            size_of::<kinds::export::ScopeHead>()
-        );
-        assert_eq!(
-            head(Export, kinds::export::CONFIRM),
-            size_of::<kinds::export::ConfirmHead>()
-        );
-        assert_eq!(
-            head(Plane, kinds::plane::REQUEST),
-            size_of::<kinds::plane::RequestHead>()
-        );
-        assert_eq!(
-            head(Plane, kinds::plane::RENDER),
-            kinds::plane::RENDER_HEAD_LEN
-        );
-        assert_eq!(
-            head(Plane, kinds::plane::SELECT_RESOURCES),
-            size_of::<kinds::plane::SelectHead>()
-        );
-        for slot in [
-            kinds::plane::UPSTREAM,
-            kinds::plane::PROBE,
-            kinds::plane::CHANNEL,
-        ] {
-            assert_eq!(head(Plane, slot), size_of::<kinds::plane::TargetHead>());
-        }
-        assert_eq!(
-            head(Plane, kinds::plane::PIECE),
-            size_of::<kinds::plane::PieceHead>()
-        );
-        assert_eq!(
-            head(Plane, kinds::plane::ADMIN),
-            size_of::<kinds::plane::AdminHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::BEGIN),
-            size_of::<kinds::transport::BeginHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::EMIT),
-            size_of::<kinds::transport::EmitHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::DATAGRAM),
-            size_of::<kinds::transport::DatagramHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::EVENT),
-            size_of::<kinds::transport::EventHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::OFFER),
-            size_of::<kinds::transport::OfferHead>()
-        );
-    }
-
+    /// The sdk's `piece` passes its row; a call that is not the row's is named by the part that differs
+    /// (the drifted calls are built by hand here on purpose: no face can build one any more).
     #[test]
     fn a_call_that_matches_its_row_passes_and_each_drift_is_named() {
-        let piece = kinds::plane::PieceHead {
-            from: 1,
-            exchange: 2,
-            flags: 0,
-        };
-        let frame = Frame::new(piece, [], [b"body".as_slice()]);
-        let call = frame.call(Mono::NONE);
-        let on_session = Seen::of(SESSION | 7, &call, &[]);
-        assert_eq!(check(Plane, kinds::plane::PIECE, &on_session), Ok(()));
-
-        let no_session = Seen::of(0, &call, &[]);
-        let drift = check(Plane, kinds::plane::PIECE, &no_session).unwrap_err();
-        assert_eq!(
-            drift.to_string(),
-            "plane piece (slot 2): called with no session token; the method runs on a session"
-        );
-
-        let two = Frame::new(piece, [], [b"a".as_slice(), b"b".as_slice()]);
-        let call = two.call(Mono::NONE);
-        let drift = check(
-            Plane,
-            kinds::plane::PIECE,
-            &Seen::of(SESSION | 7, &call, &[]),
-        )
-        .unwrap_err();
-        assert_eq!(drift.what, "2 blobs; the table says 1");
-
-        let short = Frame::new(piece, [], [b"a".as_slice()]).known(8, 0, 1);
-        let call = short.call(Mono::NONE);
-        let drift = check(
-            Plane,
-            kinds::plane::PIECE,
-            &Seen::of(SESSION | 7, &call, &[]),
-        )
-        .unwrap_err();
-        assert_eq!(drift.what, "the head is 8 bytes; the table says 12");
-
-        let drift = check(Secret, 3, &Seen::of(0, &call, &[])).unwrap_err();
-        assert_eq!(drift.name, "unknown");
+        let body = Bytes::new(b"body");
+        p::pack::piece(0, 1, 2, 0, body, |call| {
+            let on_session = Seen::of(SESSION | 7, call, &[]);
+            assert_eq!(check(Plane, kinds::plane::PIECE, &on_session), Ok(()));
+            let no_session = Seen::of(0, call, &[]);
+            let drift = check(Plane, kinds::plane::PIECE, &no_session).unwrap_err();
+            assert_eq!(
+                drift.to_string(),
+                "plane piece (slot 2): called with no session token; the method runs on a session"
+            );
+            let blobs = [call.blobs()[0], call.blobs()[0]];
+            let two = Call::new(0, call.head(), &[], &blobs);
+            let drift = check(
+                Plane,
+                kinds::plane::PIECE,
+                &Seen::of(SESSION | 7, &two, &[]),
+            )
+            .unwrap_err();
+            assert_eq!(drift.what, "2 blobs; the table says 1");
+            let short = Call::new(0, &call.head()[..8], &[], call.blobs());
+            let drift = check(
+                Plane,
+                kinds::plane::PIECE,
+                &Seen::of(SESSION | 7, &short, &[]),
+            )
+            .unwrap_err();
+            assert_eq!(drift.what, "the head is 8 bytes; the table says 12");
+            let drift = check(Secret, 3, &Seen::of(0, &short, &[])).unwrap_err();
+            assert_eq!(drift.name, "unknown");
+        });
     }
 
     #[test]
     fn emit_carries_one_blob_per_byte_carrying_piece() {
-        let head = kinds::transport::EmitHead {
-            stream: 1,
-            pieces: 0,
-            arg: 0,
-            credit: 0,
-        };
+        let lent = [Bytes::EMPTY; 4];
         for n in 0..=4usize {
-            let frame = Frame::new(head, [], [b"".as_slice(); 4]).known(24, 0, n);
-            let call = frame.call(Mono::NONE);
-            assert_eq!(
-                check(
-                    Transport,
-                    kinds::transport::EMIT,
-                    &Seen::of(SESSION | 1, &call, &[])
-                ),
-                Ok(())
-            );
+            t::pack::emit(0, 1, 0, 0, 0, Slice::new(&lent[..n]), |call| {
+                assert_eq!(
+                    check(
+                        Transport,
+                        kinds::transport::EMIT,
+                        &Seen::of(SESSION | 1, call, &[])
+                    ),
+                    Ok(())
+                );
+            });
         }
     }
 }

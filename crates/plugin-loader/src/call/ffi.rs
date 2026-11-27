@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE BOLT: the only file of the loader that names the boundary crate's call shape and its host entry
-//! points. Everything else in `call` (the frame builder, the crossing place, the seven kind faces, the
-//! recorder) is written against the items here, so a signature that differs in `busbar-ffi` or in the
+//! points. Everything else in `call` (the crossing place, the seven kind faces, the recorder) is written
+//! against the items here, so a signature that differs in `busbar-ffi` or in the
 //! host half is fitted in this file and nowhere else.
 //!
 //! What it bolts onto (each line is one row of the design's `ASSUMED.tsv`):
@@ -29,7 +29,7 @@ use busbar_plugin_sdk::host_side::answer::OwnedAnswer;
 use busbar_plugin_sdk::host_side::driver::{Driver, First, Instance};
 use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::HostOut;
-use busbar_plugin_sdk::types::{Bytes, Pair, Status, Str};
+use busbar_plugin_sdk::types::Status;
 
 pub use busbar_plugin_sdk::ffi::host::{ChainBufs, OutLease};
 pub use busbar_plugin_sdk::ffi::vt::Call;
@@ -39,30 +39,6 @@ pub use busbar_plugin_sdk::ffi::Kind;
 pub type Live<K> = busbar_plugin_sdk::ffi::host::Instance<K>;
 /// The boundary crate's live session: one token, one caller at a time, cancelled on drop.
 pub type LiveSession<K> = busbar_plugin_sdk::ffi::host::Session<K>;
-
-/// Build the one call record. The only place a `Call` is made in the engine.
-#[inline(always)]
-pub(crate) fn call<'a>(
-    mono_ns: u64,
-    head: &'a [u8],
-    texts: &'a [Str<'a>],
-    blobs: &'a [Bytes<'a>],
-) -> Call<'a> {
-    Call::new(mono_ns, head, texts, blobs)
-}
-
-/// A pair list as one blob position.
-#[inline(always)]
-pub(crate) fn lend_pairs<'a>(list: &'a [Pair<'a>]) -> Bytes<'a> {
-    Bytes::of_pairs(list)
-}
-
-/// The call with blob `at` marked the pair list `list` (the boundary crate marks it only when that blob
-/// is `list` itself); the plugin reads no unmarked blob as pairs (FFI-ARGS-PAIRS-UNSOUND).
-#[inline(always)]
-pub(crate) fn mark_pairs<'a>(call: &Call<'a>, at: usize, list: &'a [Pair<'a>]) -> Call<'a> {
-    call.pairs_at(at, list)
-}
 
 /// The live instance of kind `K` behind a host instance record; None when the record is another kind's.
 pub(crate) fn live<K: Kind>(inst: &Instance) -> Option<Arc<Live<K>>> {
@@ -121,31 +97,16 @@ pub(crate) fn token<K: Kind>(session: &LiveSession<K>) -> u64 {
     session.token()
 }
 
-/// Shim 5 of 5: start an async chain on table entry `method`. `head` is read during the call only;
-/// `bufs` is kept by the chain until it retires, and `blob_at` names the one buffer of `bufs` lent as
-/// `blobs[0]` (None: the method takes no bytes).
+/// Shim 5 of 5: start an async chain on table entry `method`. `bufs` is kept by the chain until it retires;
+/// `pack` builds the one call from them (the sdk's packer of the method) and hands it to the crossing.
 pub(crate) fn starts<'i, K: Kind>(
     live: &'i Live<K>,
     method: u8,
-    mono_ns: u64,
-    head: &[u8],
     bufs: ChainBufs,
-    blob_at: Option<usize>,
+    pack: impl FnOnce(&ChainBufs, &mut dyn FnMut(&Call<'_>) -> Status) -> Status,
     lease: &mut OutLease<'_>,
 ) -> First<'i, K> {
-    live.start(
-        usize::from(method),
-        bufs,
-        |bufs, cross| match blob_at {
-            Some(at) => {
-                let blobs = [bufs.get(at)];
-                cross(&Call::new(mono_ns, head, &[], &blobs))
-            }
-            None => cross(&Call::new(mono_ns, head, &[], &[])),
-        },
-        lease,
-    )
-    .into()
+    live.start(usize::from(method), bufs, pack, lease).into()
 }
 
 /// The chain's request block lent as buffer 0 (no copy, given back when the token retires).
