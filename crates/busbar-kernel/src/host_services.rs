@@ -2057,6 +2057,13 @@ impl KernelServices {
         })
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the chain scope moves into the worker task that observes its life: one copy per observe call, sized by the guest scope key (x2 open: no kernel cap on scope length before this copy)"
+        )
+    )]
     pub fn observe_chain_life(
         &self,
         caller: &Caller,
@@ -2111,6 +2118,13 @@ impl KernelServices {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "each distinct chain scope is held owned by its ConditionalChain for the write task: one copy per distinct (schema, scope) the guest transaction names, sized by its scope key (x2 open: no kernel cap on chain count or scope length before this copy)"
+        )
+    )]
     pub fn record_transaction(
         &self,
         caller: &Caller,
@@ -2700,6 +2714,13 @@ pub fn demotion_key(instance: &str, counterparty: &str) -> String {
 /// loader's dispatcher for every instance it opened.
 impl KernelServices {
     /// Negotiated generic host observations (work handles, carrier sessions) of `caller`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one observation per session the query names: the owned answer, the same length as the query's own sessions Vec (x2 open: no kernel cap on the session count)"
+        )
+    )]
     pub fn inspect(
         &self,
         caller: &Caller,
@@ -2933,6 +2954,13 @@ impl KernelServices {
     }
 
     /// `ticket.mint`: mint a ticket for the principal of `unit`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the ticket record moves into the mint task under custody (Secret): one copy per ticket.mint call, sized by the guest record (x2 open: the press applies its record ceiling only after this copy)"
+        )
+    )]
     pub fn ticket_mint(
         &self,
         caller: &Caller,
@@ -3092,6 +3120,13 @@ impl KernelServices {
     }
 
     /// `work.open`: open a durable work handle of `kind` (a record kind `caller` declared).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the opened record moves into the worker task that writes it; capped at svc::MAX_WORK_RECORD before the copy"
+        )
+    )]
     pub fn work_open(
         &self,
         caller: &Caller,
@@ -3297,6 +3332,13 @@ impl KernelServices {
     }
 
     /// `work.settle`: settle `caller`'s live handle `handle` with its final `record`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the settled record moves into the work book as its owned row; capped at svc::MAX_WORK_RECORD before the copy"
+        )
+    )]
     pub fn work_settle(
         &self,
         caller: &Caller,
