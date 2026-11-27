@@ -1182,7 +1182,7 @@ impl NodeEndPost {
     /// the admin audit queue. Never dropped, never waited for. The row carries the unit's id as
     /// its `request_id` (the unit id IS the request id, ADMIN-API-1.6 §3.4 C5), stamped here once.
     #[cfg_attr(
-        not(test),
+        all(not(test), busbar_request_lints),
         expect(
             clippy::disallowed_methods,
             reason = "UnitId::fmt in busbar-kernel-audit/record.rs emits at most 75 bytes (node_ + 16 hex + dot + 32 hex + dot + 20 decimal); one owned request_id is retained with this audit row"
@@ -1223,7 +1223,7 @@ impl busbar_kernel::plane_driver::AuditSink for NodeEndPost {
     /// in the unit's custody, handed to the queue now (queued or held in order, never dropped),
     /// carrying the unit's id as its `request_id` as a kept row does.
     #[cfg_attr(
-        not(test),
+        all(not(test), busbar_request_lints),
         expect(
             clippy::disallowed_methods,
             reason = "UnitId::fmt in busbar-kernel-audit/record.rs emits at most 75 bytes (node_ + 16 hex + dot + 32 hex + dot + 20 decimal); one owned request_id travels with this immediately queued audit row"
