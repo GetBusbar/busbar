@@ -287,7 +287,8 @@ async fn a_line_top_up_racing_the_boot_renewal_admits_on_the_renewal_s_grant() {
         ROOM,
         "the boot renewal's first ask on a fleet of one holds the whole room"
     );
-    let first = match *in_gap.lock().unwrap() {
+    let seen = *in_gap.lock().unwrap();
+    let first = match seen {
         Some(admitted) => admitted,
         None => {
             a.prepare_fleet_caps(&cm, &k, "", NOW).await;

@@ -287,7 +287,7 @@ async fn a_day_old_batch_after_eight_unknown_outcomes_resends_the_identical_atte
     let (store, faults) = fault_store().await;
     let mut node = Node::fresh(&store, 14).await;
     faults.script([Reply::Lost]);
-    faults.script(std::iter::repeat(Reply::Unknown).take(7));
+    faults.script(std::iter::repeat_n(Reply::Unknown, 7));
     assert_eq!(node.flush(&yesterday(2)).await.unwrap(), Flushed::Uncertain);
     // The ATTEMPT is a day and a second old before it is resent (metering_flush_custody:489).
     tokio::time::advance(std::time::Duration::from_secs(24 * 60 * 60 + 1)).await;

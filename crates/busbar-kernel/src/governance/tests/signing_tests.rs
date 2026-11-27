@@ -200,7 +200,7 @@ fn malformed_tokens_rejected() {
 fn generated_key_persists_and_reloads() {
     let s = TokenSigner::generate(DEFAULT_KID).unwrap();
     let bytes = s.secret_bytes();
-    let reloaded = TokenSigner::from_secret_bytes(&bytes, DEFAULT_KID);
+    let reloaded = TokenSigner::from_secret_bytes(bytes, DEFAULT_KID);
     let tok = s.mint("vk_x", 2000, None);
 
     let v = TokenVerifier::single(DEFAULT_KID, reloaded.verifying_key());
@@ -307,7 +307,7 @@ fn derived_subkey_seed_is_the_free_function_over_the_root_secret() {
     );
     assert_eq!(
         s.derived_subkey_seed("example-plane/artifact-signing/v1"),
-        subkey_seed(&s.secret_bytes(), "example-plane/artifact-signing/v1"),
+        subkey_seed(s.secret_bytes(), "example-plane/artifact-signing/v1"),
         "the method must be exactly the free function over the root secret, with no second path"
     );
 }

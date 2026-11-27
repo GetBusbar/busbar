@@ -350,7 +350,7 @@ async fn a_day_old_metering_batch_after_eight_unknown_outcomes_applies_once_with
     let day = metering_bucket(NOW - 86_400);
     let version = version_of(5);
     faults.script([Reply::Lost]);
-    faults.script(std::iter::repeat(Reply::Unknown).take(7));
+    faults.script(std::iter::repeat_n(Reply::Unknown, 7));
     assert_eq!(
         node.flush(&[metered_on(KEY, day, &version)]).await.unwrap(),
         Flushed::Uncertain

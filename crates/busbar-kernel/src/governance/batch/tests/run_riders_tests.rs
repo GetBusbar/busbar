@@ -301,7 +301,7 @@ async fn bound_on_seven(store: &Arc<CoreStore>) -> (RunBook, MoneyWriter, MoneyT
     let mut money = writer(store, 7).await;
     book.bind(run(), binding());
     let fee = unit(250_000);
-    let outcome = tick(&mut book, &mut money, &[fee.clone()]).await;
+    let outcome = tick(&mut book, &mut money, std::slice::from_ref(&fee)).await;
     assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
     assert!(
         book.bound(INSTANCE, &REFERENCE),
@@ -339,8 +339,8 @@ async fn a_final_stated_on_two_nodes_at_once_rides_one_candidate_with_w_and_bill
     };
     let (a, b, ()) = tokio::time::timeout(PATIENCE, async {
         tokio::join!(
-            left_money.tick(ids(&[ordinary.clone()])),
-            right_money.tick(ids(&[ordinary.clone()])),
+            left_money.tick(ids(std::slice::from_ref(&ordinary))),
+            right_money.tick(ids(std::slice::from_ref(&ordinary))),
             release
         )
     })
@@ -426,7 +426,12 @@ async fn another_final_on_a_second_node_is_refused_and_its_node_tail_still_commi
     assert_eq!(a.end, TickEnd::Applied);
     right.close(stated(2, 9_000_000, 8));
     let ordinary = unit(250_000);
-    let b = tick(&mut right, &mut right_money, &[ordinary.clone()]).await;
+    let b = tick(
+        &mut right,
+        &mut right_money,
+        std::slice::from_ref(&ordinary),
+    )
+    .await;
     assert_eq!(b.end, TickEnd::Applied, "{b:?}");
     assert_eq!(
         b.committed.len(),

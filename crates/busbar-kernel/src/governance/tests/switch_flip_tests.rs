@@ -684,14 +684,13 @@ async fn differential_the_cold_bill_equals_the_old_bill_for_every_cell_over_one_
     drop(cells);
     // METERING, PER IDENTITY (never summed by class): the old bill is the pending metering map the
     // deleted metering flight wrote row by row; the cold bill is the batch's metering rows.
-    let mut old_meters: BTreeMap<
-        crate::governance::MeterIdentity,
-        (
-            Option<busbar_contract::records::MeteringPricingV1>,
-            u64,
-            BTreeMap<String, Count>,
-        ),
-    > = BTreeMap::new();
+    // One identity's old bill: its pricing, its requests and its counts by class.
+    type OldMeter = (
+        Option<busbar_contract::records::MeteringPricingV1>,
+        u64,
+        BTreeMap<String, Count>,
+    );
+    let mut old_meters: BTreeMap<crate::governance::MeterIdentity, OldMeter> = BTreeMap::new();
     for shard in gov.pending_metering.shards.iter() {
         for (identity, counts) in shard.lock().unwrap().iter() {
             if !counts.is_zero() {
