@@ -106,8 +106,9 @@ pub(crate) mod stub_host_vt {
         Path::new(env!("CARGO_MANIFEST_DIR"))
     }
 
-    /// Writes the scratch workspace once per process (the arms run in parallel and share its target dir,
-    /// which cargo's lock serialises) and returns its directory.
+    /// Writes the scratch workspace once per process (the arms run in parallel and share its build dir,
+    /// which cargo's build lock serialises; see [`probe`] for the per-run artifact dir) and returns its
+    /// directory.
     fn workspace() -> &'static Path {
         static DIR: OnceLock<PathBuf> = OnceLock::new();
         DIR.get_or_init(|| {
@@ -235,8 +236,22 @@ missing = []
     /// Runs the probe in `mode` with the stub's `fill` answering `fill` (`BUSBAR_STUB_FILL`: "" fills, `rng`
     /// fails the generator, `crngt` fails its self-test) and hmac_sha256 / ECDSA P-256 signing each succeeding
     /// `pct_after` times before `SelfTest("pct")` (`BUSBAR_STUB_PCT_AFTER`); its stdout, after a clean exit.
+    ///
+    /// Every run has its own artifact dir (`--target-dir`) over the one shared build dir
+    /// (`CARGO_BUILD_BUILD_DIR`): the probe compiles once, under cargo's exclusive build-dir lock, and each run
+    /// executes a `probe` binary no other run touches. A shared artifact dir is not enough: cargo re-uplifts
+    /// `target/debug/probe` on every `cargo run`, fresh or not, and releases its lock before it execs the
+    /// binary, so one arm's cargo replaced the file another arm was exec'ing. On macOS that uplift is a remove
+    /// then `fs::copy` (cargo-util `link_or_copy`, rust-lang/cargo#7821, #10060), and exec'ing a Mach-O that is
+    /// being replaced is killed by the kernel before `main` (native Mac engine lane, job 195139: C-RANDOM's
+    /// probe died SIGKILL with empty stdout while C-UNAVAILABLE's and C-CRYPTO-SELFTEST's, in the same
+    /// target dir at the same time, passed). On Linux the uplift is a hard link of the same inode, which is why
+    /// the race never showed there.
     pub(crate) fn probe(mode: &str, fill: &str, pct_after: &str) -> String {
+        static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = workspace();
+        let nth = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let artifacts = dir.join(format!("run-{}-{nth}", std::process::id()));
         let mut command = Command::new(env!("CARGO"));
         command
             .args([
@@ -249,9 +264,10 @@ missing = []
             ])
             .arg(dir.join("Cargo.toml"))
             .arg("--target-dir")
-            .arg(dir.join("target"))
+            .arg(&artifacts)
             .arg("--")
             .arg(mode)
+            .env("CARGO_BUILD_BUILD_DIR", dir.join("target"))
             .env("BUSBAR_STUB_FILL", fill)
             .env("BUSBAR_STUB_PCT_AFTER", pct_after);
         let run = crate::arena_rig::output_with_deadline(
