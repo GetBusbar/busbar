@@ -66,8 +66,8 @@ pub mod vt;
 
 pub use header::{LinkedPlugin, Plugin, StampBytes, plugin};
 pub use raw::{
-    Bytes, ChainBytes, CryptoReq, CryptoRet, Ctx, DeploymentId, EntryScope, Host, HostFns,
-    KindCode, Out, Pair, RawLent, RawOut, Slice, Status, Str, TOKEN_SESSION, Token, View,
+    Bytes, ChainBytes, CryptoReq, CryptoRet, Ctx, DeploymentId, EntryScope, HeldBytes, Host,
+    HostFns, KindCode, Out, Pair, RawLent, RawOut, Slice, Status, Str, TOKEN_SESSION, Token, View,
 };
 pub use slots::{ChainBox, ChainRef, Inst, OwnedSlot, Slots, pack, unpack};
 pub use vt::{Args, Call, CancelFn, ChainArgs, CloseFn, Entry, Kind, Slot, Table, kind};
