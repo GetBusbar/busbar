@@ -1,3 +1,5 @@
+# PT1 remaining operation scopes: PM named scope ACK (2026-11-27), two sites and redundant block.
+# Exact count 422845 -> 422857 (+12); no added headroom or lint waiver.
 # PT1 stable statement attributes: PM named scope ACK (2026-11-27), 16 required bindings.
 # Exact count 422829 -> 422845 (+16); no added headroom or lint waiver.
 # PT1 mandatory narrow lint scopes: PM named scope ACK (2026-11-27), 233 findings repaired.
@@ -105,4 +107,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	422845
+total	422857
