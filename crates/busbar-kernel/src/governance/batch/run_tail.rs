@@ -942,6 +942,7 @@ pub async fn read_bindings(
     not(test),
     expect(
         clippy::disallowed_methods,
+        clippy::disallowed_macros,
         reason = "run book on the batch writer's side (beside the money tick, never per request): one value per asked binding or receipt row (at most MAX_BOOK_RUNS) and one owned error text"
     )
 )]

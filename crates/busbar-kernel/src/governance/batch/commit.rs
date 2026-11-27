@@ -182,6 +182,7 @@ pub fn watermark_address(node: u64) -> Result<Address, MoneyCommitError> {
     not(test),
     expect(
         clippy::disallowed_methods,
+        clippy::disallowed_macros,
         reason = "batch writer only (the writer's watermark and rider reads, one point read per tick): one value per asked address and one owned error text"
     )
 )]
@@ -673,6 +674,7 @@ impl TickOutcome {
     #[cfg_attr(
         not(test),
         expect(
+            clippy::disallowed_macros,
             clippy::disallowed_methods,
             reason = "once per final-flush pass of a refused tick (B6, shutdown): one owned terminal reason"
         )
@@ -1019,6 +1021,7 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
+            clippy::disallowed_macros,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one clock read per tick phase for the money latch and one owned refusal reason when the batch cannot be built"
         )
     )]
@@ -1155,6 +1158,7 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
+            clippy::disallowed_macros,
             reason = "once per terminal (fenced or refused): one BUSBAR-8036 line per held tail, then the writer never writes again"
         )
     )]
@@ -1355,6 +1359,7 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
+            clippy::disallowed_macros,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one refusal per culprit rider of an invalid candidate (at most MAX_RUNS_PER_CANDIDATE) and one owned reason"
         )
     )]
@@ -1433,6 +1438,7 @@ impl MoneyWriter {
     #[cfg_attr(
         not(test),
         expect(
+            clippy::disallowed_macros,
             clippy::disallowed_methods,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned refusal reason when a rider cannot be checked alone (terminal, once)"
         )
@@ -1471,6 +1477,7 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
+            clippy::disallowed_macros,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one rider's check alone (its predicates and Puts, at most MAX_RUNS_PER_CANDIDATE riders per batch) and its owned refusal text"
         )
     )]
@@ -1556,6 +1563,7 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
+            clippy::disallowed_macros,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned reason per tick end or refusal, the read rows bounded by the batch's riders (at most MAX_RUNS_PER_CANDIDATE)"
         )
     )]
@@ -1998,6 +2006,7 @@ fn unbilled_rider(node: u64, rider: &Rider, reason: &str, in_doubt: bool) -> u64
     not(test),
     expect(
         clippy::disallowed_methods,
+        clippy::disallowed_macros,
         reason = "once per terminal: the BUSBAR-8036 unbilled line of one tail, bounded by MAX_TAIL_CELLS cells and MAX_TAIL_METERS meters"
     )
 )]
@@ -2038,6 +2047,7 @@ fn money_lines(money: &MoneyTail) -> (String, String) {
 #[cfg_attr(
     not(test),
     expect(
+        clippy::disallowed_macros,
         clippy::disallowed_methods,
         reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned reason per tick that must be sent again"
     )
@@ -2197,6 +2207,7 @@ impl Sizing {
 #[cfg_attr(
     not(test),
     expect(
+        clippy::disallowed_macros,
         clippy::disallowed_methods,
         reason = "once per writer open (MoneyWriter::open's fresh-node take, at most TAKE_ATTEMPTS reads): the owned error text of a failed take"
     )
