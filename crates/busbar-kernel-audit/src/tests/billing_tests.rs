@@ -305,7 +305,7 @@ fn every_tampering_of_a_v9_chain_is_detected() {
     );
 
     let mut edited = lines.clone();
-    edited[2].prev_hash = lines[0].hash.clone();
+    edited[2].prev_hash.clone_from(&lines[0].hash);
     assert!(
         kind(&edited).is_err(),
         "edit a prev link to another real line"
