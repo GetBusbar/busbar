@@ -583,19 +583,9 @@ fn admit_dropped_images(
 ) -> Result<(), String> {
     let policy = super::boot::trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|error| format!("plugins.trust is invalid: {error}"))?;
-    // Decision 16: an image of a retired carrier plugin (tcp, stdio) left in the plugins directory is accepted
-    // and ignored, with one notice per carrier. It is never admitted, and never a refusal of the boot.
     let mut told = Vec::new();
     for row in scanned.loadable() {
-        if let Some(carrier) = super::retired_carriers::retired(&row.manifest.name) {
-            if !told.contains(&carrier) {
-                told.push(carrier);
-                tracing::warn!(
-                    plugin = %row.manifest.name,
-                    "{}",
-                    carrier.notice("an image in the plugins directory")
-                );
-            }
+        if retired_image(&row.manifest.name, &mut told) {
             continue;
         }
         // Owner rule (drop in or compiled in is the same to core): an image that does not admit refuses the boot
@@ -608,14 +598,47 @@ fn admit_dropped_images(
     Ok(())
 }
 
-/// Only Linux loads dropped-in plugin images ([`busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS`]).
+/// Only Linux loads dropped-in plugin images ([`busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS`]): 1.6.0-rc.1
+/// loads bundled plugins only on macOS and Windows. A dropped-in image here refuses the boot, naming the platform
+/// ([`busbar_plugin_loader::admit::dropped_in_refusal`]); it is never ignored. A retired carrier's image is ignored
+/// with its notice, as on Linux.
 #[cfg(not(target_os = "linux"))]
 fn admit_dropped_images(
     _plugins: &PluginsCfg,
-    _scanned: &super::loader::PluginRegistry,
+    scanned: &super::loader::PluginRegistry,
     _admitted: &mut Vec<(Admitted, String)>,
 ) -> Result<(), String> {
+    let mut told = Vec::new();
+    for row in scanned.loadable() {
+        if retired_image(&row.manifest.name, &mut told) {
+            continue;
+        }
+        if let Some(refusal) = busbar_plugin_loader::admit::dropped_in_refusal(
+            std::env::consts::OS,
+            &row.manifest.name,
+        ) {
+            return Err(refusal);
+        }
+    }
     Ok(())
+}
+
+/// Decision 16: an image of a retired carrier plugin (tcp, stdio) left in the plugins directory is accepted and
+/// ignored, with one notice per carrier (`told`). It is never admitted, and never a refusal of the boot. Answers
+/// whether `name` is such an image.
+fn retired_image(name: &str, told: &mut Vec<super::retired_carriers::Retired>) -> bool {
+    let Some(carrier) = super::retired_carriers::retired(name) else {
+        return false;
+    };
+    if !told.contains(&carrier) {
+        told.push(carrier);
+        tracing::warn!(
+            plugin = %name,
+            "{}",
+            carrier.notice("an image in the plugins directory")
+        );
+    }
+    true
 }
 
 /// One configured instance, owned until the plan borrows it.
