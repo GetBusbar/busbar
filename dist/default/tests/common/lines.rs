@@ -7,7 +7,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub struct LineChild {
     pub child: super::boot::Reap,
@@ -91,23 +91,9 @@ pub fn wait_bounded(child: &mut Child, bound: Duration) -> i32 {
     try_wait_bounded(child, bound).unwrap_or_else(|e| panic!("{e}"))
 }
 
-pub fn try_wait_bounded(child: &mut Child, bound: Duration) -> Result<i32, String> {
-    let deadline = Instant::now() + bound;
-    loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|e| format!("cannot wait on the child: {e}"))?
-        {
-            return Ok(status.code().unwrap_or(-1));
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("the child did not exit within {bound:?}"));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
+#[path = "process_wait.rs"]
+mod process_wait;
+pub use process_wait::try_wait_bounded;
 
 #[cfg(unix)]
 #[test]

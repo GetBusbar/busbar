@@ -327,7 +327,6 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-pki-types",
- "serde_json",
  "socket2",
  "tokio",
 ]
