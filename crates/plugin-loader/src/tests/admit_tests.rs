@@ -310,7 +310,7 @@ mod dropped {
 
 /// DES-NATIVE-FIRST-PARTY r3 §2.1-§2.2 and §5 L1, L2: an admitted image carries this admission's signer and its
 /// proof, from `evaluate_with_verification` over these bytes, on both the fresh load and the resident hit.
-#[cfg(target_os = "linux")]
+#[cfg(any(unix, windows))]
 mod signer {
     use super::*;
     use crate::sign::{AllowReason, Manifest, TrustPolicy, Verdict, FIRST_PARTY_PUBLISHER};
@@ -452,6 +452,57 @@ mod signer {
             "{:?}",
             second.signer()
         );
+    }
+
+    /// DROPIN: on every release platform (Linux, macOS, Windows) a dropped-in image is admitted from the bytes
+    /// the plugins directory's scan read, through `admit_bytes`, and refused with Linux's own codes and fields
+    /// when another key signed it, when the bytes are not the signed ones, or when its stamp states a fingerprint
+    /// this engine never released (signed over the altered image). No refused image becomes resident.
+    #[test]
+    fn a_dropped_in_image_admits_and_a_tampered_one_is_refused_on_every_platform() {
+        let (bytes, manifest) = fixture(crate::test_host::TEST_PUBLISHER);
+        let trust = crate::test_host::test_trust("native-pack-fixture");
+        let signed = crate::test_host::test_sign(manifest.clone(), &bytes);
+        let admitted = admit_bytes(&bytes, &signed, &trust).expect("the signed fixture admits");
+        assert!(admitted.trusted() && !admitted.first_party());
+        assert!(is_resident(&busbar_contract::crypto::sha256(&bytes)));
+
+        let other_key = crate::sign::sign(
+            &crate::sign::SigningKey::from_bytes(&[0x11; 32]),
+            manifest.clone(),
+            &bytes,
+        );
+        let refusal = admit_bytes(&bytes, &other_key, &trust).expect_err("not the trusted key");
+        assert_eq!(
+            (refusal.code, refusal.field),
+            (RefusalCode::Signature, "signature")
+        );
+
+        let mut swapped = bytes.clone();
+        let last = swapped.len() - 1;
+        swapped[last] ^= 0xff;
+        let refusal = admit_bytes(&swapped, &signed, &trust).expect_err("not the signed bytes");
+        assert_eq!(
+            (refusal.code, refusal.field),
+            (RefusalCode::Integrity, "sha256")
+        );
+        assert!(!is_resident(&busbar_contract::crypto::sha256(&swapped)));
+
+        let mut altered = bytes.clone();
+        let at = altered
+            .windows(crate::scan::STAMP_SIZE)
+            .position(|w| w.starts_with(&busbar_plugin_abi::stamp::STAMP_MAGIC))
+            .expect("the fixture carries a stamp");
+        // Stamp offset 40: the kind fingerprint (`layout`).
+        altered[at + 40] ^= 1;
+        let resigned = crate::test_host::test_sign(manifest, &altered);
+        let refusal =
+            admit_bytes(&altered, &resigned, &trust).expect_err("an unreleased fingerprint");
+        assert_eq!(
+            (refusal.code, refusal.field),
+            (RefusalCode::Layout, "layout")
+        );
+        assert!(!is_resident(&busbar_contract::crypto::sha256(&altered)));
     }
 }
 
