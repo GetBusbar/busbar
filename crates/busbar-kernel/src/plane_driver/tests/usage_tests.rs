@@ -357,3 +357,59 @@ fn every_declared_unit_has_its_estimate_read_the_same_way() {
         );
     }
 }
+
+/// SDK rc.2 money ruling: a plane states its ledger as generic LEDGER rows `{thing, count}`, per answer and
+/// ADDITIVE: core sums every row of a thing over the session and posts the sum once, at its end. A thing the
+/// plane did not declare is refused; a sum past the count range is refused, never wrapped.
+#[test]
+fn ledger_rows_add_per_thing() {
+    let mut usage = SessionUsage::declaring(&["tokens.out", "connections"]);
+    usage.ledger("tokens.out", 7).unwrap();
+    usage.ledger("connections", 1).unwrap();
+    usage.ledger("tokens.out", 5).unwrap();
+    let kept: Vec<(String, u64)> = usage
+        .last()
+        .iter()
+        .map(|r| (r.class.to_string(), r.amount))
+        .collect();
+    assert_eq!(
+        kept,
+        vec![("tokens.out".into(), 12), ("connections".into(), 1)]
+    );
+    let revision = usage.revision();
+    usage.ledger("connections", 0).unwrap();
+    assert_eq!(usage.revision(), revision, "a zero row changes nothing");
+    assert_eq!(
+        usage.ledger("tokens.out", u64::MAX),
+        Err(UsageInvalid::Overflow)
+    );
+    assert_eq!(usage.ledger("images", 1), Err(UsageInvalid::Class));
+    assert_eq!(usage.last()[0].amount, 12, "a refused row keeps nothing");
+}
+
+/// SDK rc.2 money ruling: the expectation a hook's cost term and the budget reserve read is the OPERATOR's
+/// (`<plane>.expected_units.<thing>`), never the plane's: the plane states none. A thing the operator gives
+/// no expectation has none; an expectation of a thing the plane does not ledger, or one that is not a
+/// finite count at or above zero, is refused.
+#[test]
+fn expectations_are_the_operators() {
+    let classes = plane_declares(&["tokens.in", "tokens.out"]);
+    let mut expected = std::collections::BTreeMap::new();
+    expected.insert(String::from("tokens.in"), 1500.0);
+    let filled = with_expected(&classes, &expected).expect("a declared thing");
+    assert_eq!(filled[0].expected_units, Some(1500.0));
+    assert_eq!(filled[1].expected_units, None);
+    let estimates = UnitEstimates::of(&filled);
+    assert_eq!(
+        estimates.each().collect::<Vec<_>>(),
+        vec![("tokens.in", Count::from_micros(1_500_000_000))]
+    );
+    let mut undeclared = expected.clone();
+    undeclared.insert(String::from("images"), 1.0);
+    assert!(with_expected(&classes, &undeclared).is_err());
+    for bad in [f64::NAN, f64::INFINITY, -1.0] {
+        let mut wrong = std::collections::BTreeMap::new();
+        wrong.insert(String::from("tokens.out"), bad);
+        assert!(with_expected(&classes, &wrong).is_err(), "{bad}");
+    }
+}

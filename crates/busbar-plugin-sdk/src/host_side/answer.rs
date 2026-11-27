@@ -910,4 +910,81 @@ mod tests {
         assert_eq!(decode_metrics(&a, &mut |_| calls += 1), Ok(()));
         assert_eq!(calls, 0);
     }
+
+    /// SDK rc.2 money ruling: LEDGER rows are generic (any kind, any OK answer), additive per answer, read once
+    /// and all or nothing; LEDGER_UNREAD is one reason byte, at most once per answer.
+    #[test]
+    fn ledger_rows_are_decoded_all_or_nothing() {
+        use crate::records::{LedgerRec, ledger};
+        let mut r = Reply::new();
+        r.put_ledger("tokens.out", 7).expect("ledger");
+        r.put(tag::TEXT, b"other").expect("text");
+        r.put_ledger("tokens.out", 5).expect("ledger");
+        r.put_ledger("connections", 1).expect("ledger");
+        let a = Answer::parse(Status::OK, r.as_bytes()).expect("valid");
+        let mut seen = Vec::new();
+        let unread = decode_ledger(&a, &mut |row| seen.push((row.thing.to_owned(), row.count)))
+            .expect("well formed");
+        assert_eq!(unread, None);
+        assert_eq!(
+            seen,
+            [
+                (String::from("tokens.out"), 7),
+                (String::from("tokens.out"), 5),
+                (String::from("connections"), 1)
+            ]
+        );
+
+        let mut r = Reply::new();
+        r.put_ledger("tokens.out", 3).expect("ledger");
+        r.put_ledger_unread(ledger::LU_TRUNCATED).expect("unread");
+        let a = Answer::parse(Status::OK, r.as_bytes()).expect("valid");
+        let mut calls = 0;
+        assert_eq!(
+            decode_ledger(&a, &mut |_| calls += 1),
+            Ok(Some(ledger::LU_TRUNCATED))
+        );
+        assert_eq!(calls, 1);
+
+        // Malformed: a nonzero reserved word, a thing outside the grammar, an unknown reason, two LEDGER_UNREAD.
+        let bad_r = {
+            let mut r = Reply::new();
+            r.put_ledger("ok", 1).expect("ledger");
+            r.put_pod_tail(tag::LEDGER, &LedgerRec { count: 1, _r: 1 }, b"ok")
+                .expect("raw");
+            r
+        };
+        let bad_thing = {
+            let mut r = Reply::new();
+            r.put_ledger("ok", 1).expect("ledger");
+            r.put_pod_tail(tag::LEDGER, &LedgerRec { count: 1, _r: 0 }, b"Not Ok")
+                .expect("raw");
+            r
+        };
+        let bad_reason = {
+            let mut r = Reply::new();
+            r.put(tag::LEDGER_UNREAD, &[9]).expect("raw");
+            r
+        };
+        let twice = {
+            let mut r = Reply::new();
+            r.put_ledger_unread(ledger::LU_UNREADABLE).expect("unread");
+            r.put_ledger_unread(ledger::LU_UNREADABLE).expect("unread");
+            r
+        };
+        for bad in [bad_r, bad_thing, bad_reason, twice] {
+            let a = Answer::parse(Status::OK, bad.as_bytes()).expect("framing is fine");
+            let mut taken = 0;
+            assert!(decode_ledger(&a, &mut |_| taken += 1).is_err());
+            assert_eq!(
+                taken, 0,
+                "nothing is taken when one ledger record is malformed"
+            );
+        }
+
+        let refused = fail(Status::REFUSED, 1, "no");
+        let a = Answer::parse(Status::REFUSED, refused.as_bytes()).expect("valid");
+        assert_eq!(decode_ledger(&a, &mut |_| calls += 1), Ok(None));
+        assert_eq!(calls, 1);
+    }
 }
