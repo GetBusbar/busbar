@@ -581,7 +581,6 @@ mod nest_custody {
             .into_iter()
             .map(|class| UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect()

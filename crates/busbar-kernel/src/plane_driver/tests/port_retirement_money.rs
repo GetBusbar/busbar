@@ -22,7 +22,7 @@ use busbar_contract::records::VirtualKey;
 use busbar_contract::vocab::OUTCOME_APPLIED;
 use busbar_contract::{Count, UnitKey};
 use busbar_plugin_sdk::host_side::caller::BoxFut;
-use busbar_plugin_sdk::plane::{UsageRec, AUDIT_APPLIED, SRC_REPORTED, W_MEMBER};
+use busbar_plugin_sdk::plane::{AUDIT_APPLIED, W_MEMBER};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -307,11 +307,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpMethod(m) => PlaneOut::UpMethod(m),
             It::UpPath(p) => PlaneOut::UpPath(p),
             It::UpEnd => PlaneOut::UpEnd,
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: SRC_REPORTED,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                count: *amount,
             },
             It::Audit(action, resource) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
@@ -349,7 +347,6 @@ impl Calls for Plane {
     fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
         let classes: Vec<busbar_ports::plane::UsageClass> = vec![busbar_ports::plane::UsageClass {
             class: INPUT.into(),
-            unit: 0,
             expected_units: None,
         }];
         (0, classes.into(), Arc::default())
@@ -633,16 +630,7 @@ async fn session(
 
 fn usage_of(amount: u64) -> SessionUsage {
     let mut usage = SessionUsage::declaring(&[INPUT]);
-    usage
-        .answer(
-            INPUT,
-            UsageRec {
-                amount,
-                scale: 0,
-                source: SRC_REPORTED,
-            },
-        )
-        .expect("a valid report");
+    usage.ledger(INPUT, amount).expect("a valid report");
     usage
 }
 

@@ -138,6 +138,7 @@ fn check_with(
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     };
     h.block_on(h.registry().check_endpoints(&spec))
 }

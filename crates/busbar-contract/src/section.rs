@@ -27,11 +27,17 @@ pub const PLANE_RESERVED_WORDS: &[&str] = &[
     ENTRY_TIMEOUT_KEY,
     "rate_card",
     "fees",
+    PLANE_EXPECTED_UNITS_KEY,
 ];
 
 /// Reserved host configuration keys at every plane section's top level: the head of
 /// [`PLANE_RESERVED_WORDS`] a section split takes off before its registrations.
 pub const RESERVED_SECTION_KEYS: &[&str] = PLANE_RESERVED_WORDS.split_at(3).0;
+
+/// SDK rc.2 (money ruling): the operator's expectation per request of each ledger thing the plane declares
+/// (`expected_units: {<thing>: <count>}`): what core fills a hook's `CostTermRec.expected_units` and a budget
+/// reserve with. Core's, never part of the plane's settings; the plane states no expectation.
+pub const PLANE_EXPECTED_UNITS_KEY: &str = "expected_units";
 
 /// The `hooks:` word: at a block's top level the all-section attach list; inside one registration
 /// (at each `D_UPSTREAM_PATH` member) that registration's own attach list. Core consumes both.

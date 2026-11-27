@@ -283,6 +283,32 @@ fn decode_metric(rec: &Rec<'_>, seen: &[MetricInfo]) -> Result<MetricInfo, Refus
     })
 }
 
+/// SDK rc.2 (generic part): each D_LEDGER_SUM names itself once and adds only things this image declares
+/// (D_LEDGER), at most `ledger::SUMS_MAX` of them (the sdk's one reader, `unit_sum::read`).
+fn ledger_sums_judged(things: &[&str], sums: &[&[u8]]) -> Result<(), Refusal> {
+    use busbar_plugin_sdk::{records::ledger, unit_sum};
+    let bad = |have: &str| {
+        invalid(
+            "describe.ledger_sum",
+            have,
+            "at most 16 sums, each a name [a-z][a-z0-9_]{0,31} once, then 1..=64 of the image's D_LEDGER things",
+        )
+    };
+    if sums.len() > ledger::SUMS_MAX {
+        return Err(bad("more than 16 sums"));
+    }
+    let declared = |thing: &str| things.contains(&thing);
+    let mut names: Vec<&str> = Vec::with_capacity(sums.len());
+    for body in sums {
+        let sum = unit_sum::read(body, &declared).map_err(|_| bad("a sum breaking a load rule"))?;
+        if names.contains(&sum.name) {
+            return Err(bad("a repeated sum name"));
+        }
+        names.push(sum.name);
+    }
+    Ok(())
+}
+
 /// §8 / §11.2 `add`: the describe answer's items as `Described`, checked against the kind the stamp names. The
 /// generic items (D_METHODS, D_FACTS, D_SCHEMA, D_METRIC) are decoded; every item is also kept in `items`, in
 /// answer order, for the kind decoders and the path lists. A missing or oversized method mask, a method bit the
@@ -297,6 +323,9 @@ pub(crate) fn decode_described(
     let (mut methods, mut facts, mut schema) = (None, None, None);
     let mut metrics: Vec<MetricInfo> = Vec::new();
     let mut formats_seen = false;
+    // SDK rc.2: the image's D_LEDGER things and D_LEDGER_SUM bodies (sums judged once the things are known).
+    let mut ledger_things: Vec<&str> = Vec::new();
+    let mut ledger_sums: Vec<&[u8]> = Vec::new();
     let mut items = Vec::new();
     for rec in describe {
         let rec =
@@ -348,10 +377,32 @@ pub(crate) fn decode_described(
                 let metric = decode_metric(&rec, &metrics)?;
                 metrics.push(metric);
             }
+            // SDK rc.2 (money ruling, generic part): every kind's ledger things are judged here alike, by the
+            // sdk's one decoder; the kind adapter that posts them (the plane's, today) reads the same items.
+            tag::D_LEDGER => {
+                let bad = |have: &str| {
+                    invalid(
+                        "describe.ledger",
+                        have,
+                        "LedgerDeclRec (flags LD_PRICE_OPTIONAL at most, _r 0) + a thing [a-z0-9_.:]{1,64}, \
+                         each thing once, at most 64",
+                    )
+                };
+                let (_, thing) = busbar_plugin_sdk::host_side::answer::decode_ledger_decl(rec.body)
+                    .map_err(|_| bad("a malformed item"))?;
+                if ledger_things.len() >= busbar_plugin_sdk::records::ledger::THINGS_MAX
+                    || ledger_things.contains(&thing)
+                {
+                    return Err(bad("a repeated thing or more than 64"));
+                }
+                ledger_things.push(thing);
+            }
+            tag::D_LEDGER_SUM => ledger_sums.push(rec.body),
             _ => {}
         }
         items.push((rec.tag, rec.body.to_vec()));
     }
+    ledger_sums_judged(&ledger_things, &ledger_sums)?;
     let methods = methods.ok_or_else(|| {
         invalid(
             "describe.methods",
@@ -797,6 +848,7 @@ pub(crate) struct OwnedSpec {
     caller_upstreams: Vec<Box<str>>,
     token_exchange_upstreams: Vec<Box<str>>,
     route_auth: Option<json::Value>,
+    expected_units: Option<std::collections::BTreeMap<String, f64>>,
 }
 
 impl OwnedSpec {
@@ -818,6 +870,7 @@ impl OwnedSpec {
             caller_upstreams: s.caller_upstreams.to_vec(),
             token_exchange_upstreams: s.token_exchange_upstreams.to_vec(),
             route_auth: s.route_auth.cloned(),
+            expected_units: s.expected_units.cloned(),
         }
     }
 
@@ -833,6 +886,7 @@ impl OwnedSpec {
             caller_upstreams: &self.caller_upstreams,
             token_exchange_upstreams: &self.token_exchange_upstreams,
             route_auth: self.route_auth.as_ref(),
+            expected_units: self.expected_units.as_ref(),
         }
     }
 }

@@ -1920,6 +1920,7 @@ for them. A plane that declares no member-set path has no member sets.
 | `timeout` | A registration's wall-clock bound on one attempt to reach it. |
 | `rate_card` | The plane's rate card, one lane per entry. See [Per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). |
 | `fees` | The plane's `per_request` and `per_session` fees. |
+| `expected_units` | The operator's expectation per request of each ledger thing the plane declares (`{<thing>: <count>}`, each a finite number at or above zero): what Busbar shows a hook as a cost term's expected units and reserves on a budget before the call. A thing with none is left out of cost recipes and its budget is settle-only. Busbar's, never part of the plane's settings; a thing the plane does not ledger is refused when the plane opens. |
 
 ---
 

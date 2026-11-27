@@ -16,12 +16,13 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use super::usage::SRC_REPORTED;
 use busbar_contract::caps::{PrincipalId, ReasonCode};
 use busbar_contract::measurement::UnitCount;
 use busbar_contract::measurement::UNITS_REPORTED;
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
-use busbar_plugin_sdk::plane::{AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED, SRC_REPORTED};
+use busbar_plugin_sdk::plane::{AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::usage::{
@@ -512,8 +513,7 @@ impl PortMoney {
                 resource.push_str(" refused:");
                 resource.push_str(match why {
                     UsageInvalid::Class => "class",
-                    UsageInvalid::Scale => "scale",
-                    UsageInvalid::Source => "source",
+                    UsageInvalid::Overflow => "overflow",
                 });
             }
         }

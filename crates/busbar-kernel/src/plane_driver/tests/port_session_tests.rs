@@ -10,14 +10,14 @@ use std::sync::{Arc, Mutex};
 
 use busbar_plugin_sdk::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_REJECTED, FROM_CLIENT,
-    FROM_CORE, FROM_UPSTREAM, SRC_REPORTED,
+    FROM_CORE, FROM_UPSTREAM,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
 
 use super::{render, run_local, Calls, Effects, Origin, SessionError, Task, ToClient, Violation};
 use crate::plane_driver::port_auth::refuse;
-use crate::plane_driver::usage::UsageInvalid;
+use crate::plane_driver::usage::{UsageInvalid, SRC_REPORTED};
 
 #[path = "port_translation_tests.rs"]
 mod translation;
@@ -58,8 +58,7 @@ enum It {
     Lookup,
     /// WORK(WORK_OPEN) with its target and run lifetime.
     WorkOpen,
-    Usage(&'static str, u64, u32, u32),
-    Expect(&'static str),
+    Usage(&'static str, u64),
     Attempt(u32),
     Audit(u32, &'static str, &'static str),
 }
@@ -159,16 +158,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 reference: None,
                 lifetime_s: Some(3_600),
             },
-            It::Usage(class, amount, scale, source) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: *scale,
-                source: *source,
-            },
-            It::Expect(class) => PlaneOut::Expect {
-                class,
-                amount: 10,
-                scale: 0,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                count: *amount,
             },
             It::Attempt(verdict) => PlaneOut::Attempt {
                 verdict: *verdict,
@@ -237,11 +229,7 @@ fn unadmitted_attempt_records_cannot_release_an_answer_prefix() {
     for record in [It::AttemptUsage, It::SelectedResource] {
         let script = Script {
             classes: declared(&["tokens"]),
-            request: vec![
-                It::Emit(1, b"held"),
-                It::Usage("tokens", 3, 0, SRC_REPORTED),
-                record,
-            ],
+            request: vec![It::Emit(1, b"held"), It::Usage("tokens", 3), record],
             ..Script::default()
         };
         let effects = Emitted::default();
@@ -302,7 +290,7 @@ fn an_unsolicited_upstream_echo_releases_neither_emits_nor_usage() {
         classes: declared(&["requests"]),
         upstream_items: Mutex::new(VecDeque::from([vec![
             It::Emit(5, b"must stay private"),
-            It::Usage("requests", 3, 0, SRC_REPORTED),
+            It::Usage("requests", 3),
             It::ResourceEcho,
         ]])),
         ..Script::default()
@@ -337,7 +325,6 @@ fn complete_preparation_requires_every_declared_class_before_any_effect() {
                 .into_iter()
                 .map(|class| busbar_ports::plane::UsageClass {
                     class: class.into(),
-                    unit: 0,
                     expected_units: None,
                 })
                 .collect(),
@@ -379,11 +366,10 @@ fn later_forward_rejects_prior_attempt_owned_session_usage() {
         facts: busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
         classes: vec![busbar_ports::plane::UsageClass {
             class: "tokens".into(),
-            unit: busbar_plugin_sdk::plane::UNIT_COUNT,
             expected_units: None,
         }],
         attempt_classes: vec!["tokens".into()],
-        request: vec![It::Usage("tokens", 0, 0, SRC_REPORTED)],
+        request: vec![It::Usage("tokens", 0)],
         pieces: Mutex::new(VecDeque::from([vec![It::Emit(1, b"held"), It::Forward]])),
         ..Script::default()
     };
@@ -1156,15 +1142,15 @@ fn target() -> TargetIn<'static> {
 }
 
 #[test]
-fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
+fn usage_is_additive_across_answers_and_the_sum_stands() {
     let script = Script {
         classes: declared(&[TOKENS]),
-        request: vec![It::Usage(TOKENS, 5, 0, SRC_REPORTED)],
-        // INTERFACE-MOVE row 20 (doctor-authorised): reported is the one source; the last value stands.
-        end: vec![It::Usage(TOKENS, 9, 0, SRC_REPORTED)],
+        request: vec![It::Usage(TOKENS, 5)],
+        // A LEDGER row ADDS: 5, then 2 (7), then 2 (9); reported is the one source.
+        end: vec![It::Usage(TOKENS, 2)],
         ..Script::default()
     };
-    pieces(&script, vec![vec![It::Usage(TOKENS, 7, 0, SRC_REPORTED)]]);
+    pieces(&script, vec![vec![It::Usage(TOKENS, 2)]]);
     let fx = Emitted::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
     assert_eq!(first.usage.len(), 1);
@@ -1186,7 +1172,6 @@ fn declared(classes: &[&str]) -> Vec<busbar_ports::plane::UsageClass> {
         .iter()
         .map(|class| busbar_ports::plane::UsageClass {
             class: (*class).into(),
-            unit: 0,
             expected_units: None,
         })
         .collect()
@@ -1201,7 +1186,7 @@ fn a_usage_of_a_class_the_plane_did_not_declare_is_refused_and_never_kept() {
     for classes in [declared(&[TOKENS]), Vec::new()] {
         let script = Script {
             classes,
-            request: vec![It::Usage("requests", 1, 0, SRC_REPORTED)],
+            request: vec![It::Usage("requests", 1)],
             ..Script::default()
         };
         let fx = Emitted::default();
@@ -1220,14 +1205,16 @@ fn a_usage_of_a_class_the_plane_did_not_declare_is_refused_and_never_kept() {
 
 #[test]
 fn a_usage_the_session_may_not_keep_ends_it() {
-    for (item, why) in [
-        (It::Usage("Tokens", 1, 0, SRC_REPORTED), UsageInvalid::Class),
-        (It::Usage(TOKENS, 1, 10, SRC_REPORTED), UsageInvalid::Scale),
-        (It::Usage(TOKENS, 1, 0, 9), UsageInvalid::Source),
+    for (items, why) in [
+        (vec![It::Usage("Tokens", 1)], UsageInvalid::Class),
+        (
+            vec![It::Usage(TOKENS, u64::MAX), It::Usage(TOKENS, 1)],
+            UsageInvalid::Overflow,
+        ),
     ] {
         let script = Script {
             classes: declared(&[TOKENS]),
-            request: vec![item],
+            request: items,
             ..Script::default()
         };
         let fx = Emitted::default();
@@ -1241,22 +1228,20 @@ fn a_usage_the_session_may_not_keep_ends_it() {
 }
 
 #[test]
-fn an_expect_rides_a_forward_and_is_out_of_place_after_upstream_has_answered() {
+fn a_ledger_row_rides_any_session_answer_including_an_upstream_one() {
     let script = Script {
-        request: vec![It::Forward, It::Expect(TOKENS)],
+        classes: declared(&[TOKENS]),
+        request: vec![It::Usage(TOKENS, 10)],
         ..Script::default()
     };
-    pieces(&script, vec![vec![It::Expect(TOKENS)]]);
+    pieces(&script, vec![vec![It::Usage(TOKENS, 5)]]);
     let fx = Emitted::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
-    assert_eq!(first.expects.len(), 1);
-    assert_eq!(&*first.expects[0].class, TOKENS);
-    assert_eq!(first.expects[0].amount, 10);
-    let err = task.piece(FROM_UPSTREAM, 1, 0, b"", &fx).unwrap_err();
-    assert!(matches!(
-        err,
-        SessionError::Violation(Violation::ForwardOutOfPlace(Origin::Piece(FROM_UPSTREAM)))
-    ));
+    assert_eq!(first.usage.len(), 1);
+    assert_eq!(&*first.usage[0].class, TOKENS);
+    assert_eq!(first.usage[0].amount, 10);
+    task.piece(FROM_UPSTREAM, 0, 0, b"", &fx).unwrap();
+    assert_eq!(task.usage().last()[0].amount, 15, "the rows add");
 }
 
 #[test]

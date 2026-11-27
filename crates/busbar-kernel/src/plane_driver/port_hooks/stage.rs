@@ -279,11 +279,6 @@ impl Stage {
         }
         self.context.hook_grant()
     }
-    /// The EXPECTs the request's projection holds now: the plane's own, as a rewrite restated
-    /// them. Read before the money is asked, for the unit of work's estimates (design d).
-    pub(crate) fn expects(&self) -> &[crate::plane_driver::port_session::ExpectItem] {
-        &self.projection.expects
-    }
     /// The request's hooks allowed it and its money then refused it at `status`: the response
     /// taps, which saw the request, are told how it ended (`failed`). v1.5.5 asked the money
     /// first and so never showed a hook such a request; now that a hook is heard before the
@@ -654,7 +649,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         // A rewrite is shown the unit facts the request's own answers state; every call after
         // the rewrites is shown them again with what the rewrites restated.
         if !stage.selected.rewrites.is_empty() {
-            lend_units(&mut stage, &invocation.classes, answers.as_slice(), &lane);
+            lend_units(&mut stage, &invocation.classes, &lane);
         }
         // The stage is rewritten inside the loop, so each rewrite call is held by its own Arc.
         for at in 0..stage.selected.rewrites.len() {
@@ -770,8 +765,8 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         // rewrite's timed-out worker that still holds the empty one keeps it: the stage then
         // takes an empty one of its own, which holds no allocation until it is written).
         let held = Arc::make_mut(&mut stage.quantities);
-        super::quantities(&invocation.classes, &stage.projection.expects, &mut held.0)?;
-        lend_units(&mut stage, &invocation.classes, answers.as_slice(), &lane);
+        super::quantities(&invocation.classes, &mut held.0);
+        lend_units(&mut stage, &invocation.classes, &lane);
         stage.taps(&stage.selected.taps.request, call::StageFacts::new(), None);
         let input = stage.input(None, None);
         let gate_results = futures::future::join_all(stage.selected.gates.iter().map(|gate| {
@@ -947,18 +942,11 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
 }
 
 /// Lend the stage's calls the request's unit facts ([`super::lend_unit_facts`]): the unit of
-/// work's estimates from every EXPECT of `answers` (the request's own and the ones its rewrites
-/// restated), else each declared class's default, exactly as its admission reserves them
-/// (`port_serve`), the sums judged on `lane`; and what is left of each unit's budgets on the
-/// selected chain.
-fn lend_units(stage: &mut Stage, classes: &Arc<[UsageClass]>, answers: &[Answer], lane: &str) {
-    let estimates = super::super::usage::UnitEstimates::of(
-        classes,
-        &answers
-            .iter()
-            .flat_map(|answer| answer.expects.iter())
-            .map(|item| (&*item.class, item.amount, item.scale)),
-    );
+/// work's estimates, the operator's expectation of each declared thing (SDK rc.2), exactly as its
+/// admission reserves them (`port_serve`), the sums judged on `lane`; and what is left of each unit's
+/// budgets on the selected chain.
+fn lend_units(stage: &mut Stage, classes: &Arc<[UsageClass]>, lane: &str) {
+    let estimates = super::super::usage::UnitEstimates::of(classes);
     super::lend_unit_facts(
         &mut stage.projection,
         &estimates,

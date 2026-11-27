@@ -266,19 +266,10 @@ impl FileImages {
         busbar_kernel::plugin_routes::publish_described_plane_routes(&claims);
     }
 
-    /// The unit family a declared usage class counts in, from the ABI unit it states
-    /// (`D_USAGE_CLASS`): the family words of the contract's billable classes (`count`, `byte`,
-    /// `duration`, `character`). A total over classes is the plane's own `D_UNIT_SUM`, never a family.
-    fn unit_family(unit: u32) -> &'static str {
-        use busbar_plugin_sdk::plane as p;
-        match unit {
-            p::UNIT_BYTES => "byte",
-            p::UNIT_MILLISECONDS => "duration",
-            p::UNIT_CHARACTERS => "character",
-            // UNIT_COUNT; the describe decode admits no other unit.
-            _ => "count",
-        }
-    }
+    /// The unit family every declared ledger thing counts in (SDK rc.2): a generic LEDGER row is an opaque
+    /// count of its thing (no byte, duration or character unit crosses the interface), so every thing is the
+    /// contract's `count` family. A total over things is the image's own `D_LEDGER_SUM`, never a family.
+    const THING_FAMILY: &'static str = "count";
 
     /// Publish these images' plane rows as the process plane list (R19): each admitted plane
     /// image's describe (its instance name, the section its block is read under, its route walk
@@ -331,7 +322,7 @@ impl FileImages {
                 kinds.iter().map(|kind| Box::from(*kind)).collect(),
             ));
             let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
-                .map(|class| (&*class.class, Self::unit_family(class.unit)))
+                .map(|class| (&*class.class, Self::THING_FAMILY))
                 .collect();
             let required: Vec<&str> = describe.required_sections.iter().map(|s| &**s).collect();
             // The facts its records carry: each fact key it declared for core to fill.
