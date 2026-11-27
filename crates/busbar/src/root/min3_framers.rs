@@ -174,7 +174,10 @@ impl Carriers<Arc<str>> {
     /// admitted transport with the carrier's role, the client role for every stream carrier and the datagram
     /// role for `CARRIER_DATAGRAM`. `described` answers an identity's kind and describe facts, `None` when it is
     /// not admitted.
-    fn check(&self, described: impl Fn(&str) -> Option<(KindCode, u64)>) -> Result<(), String> {
+    pub(crate) fn check(
+        &self,
+        described: impl Fn(&str) -> Option<(KindCode, u64)>,
+    ) -> Result<(), String> {
         for (carrier, word) in CARRIERS {
             let Ok(identity) = self.get(carrier) else {
                 continue;

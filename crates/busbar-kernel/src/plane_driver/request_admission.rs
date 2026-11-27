@@ -1030,7 +1030,7 @@ impl CommittingRequest {
         }
         if !Arc::ptr_eq(&money.key, self.key())
             || !Arc::ptr_eq(&money.cost, self.cost())
-            || money.member_set != self.member_set()
+            || money.member_set.as_ref() != self.member_set()
             || money.arrived != self.arrived()
             || money.charge != *grant.charge()
             || money.charge.chain().is_none()
@@ -1164,6 +1164,10 @@ impl AdmittedRequest {
     }
     pub fn member_set(&self) -> &str {
         &self.money.member_set
+    }
+    /// Share the admitted walk with retained audit inputs without copying its bytes.
+    pub fn member_set_text(&self) -> Text {
+        Text::Shared(self.money.member_set.clone())
     }
     pub fn arrived(&self) -> u64 {
         self.money.arrived

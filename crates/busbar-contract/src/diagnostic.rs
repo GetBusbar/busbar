@@ -533,7 +533,7 @@ mod tests {
     fn the_usage_tap_decode_code_is_retired_and_keeps_its_number() {
         assert_eq!(USAGE_TAP_DECODE_FAILED.code, 5029);
         assert_eq!(USAGE_TAP_DECODE_FAILED.slug, "usage-tap-decode-failed");
-        assert!(USAGE_TAP_DECODE_FAILED.retired);
+        const { assert!(USAGE_TAP_DECODE_FAILED.retired) };
         assert!(USAGE_TAP_DECODE_FAILED.title.ends_with("— RETIRED"));
         assert!(USAGE_TAP_DECODE_FAILED.summary.starts_with("RETIRED."));
         assert!(!USAGE_TAP_DECODE_FAILED

@@ -7,8 +7,7 @@
 //! authorization server, the configured upstream table, and the production intent host (`KernelIntents`) over
 //! K10's services, so a plane answer resolves exactly as a served plane's does.
 
-#[path = "../../busbar-kernel/src/tests/memory_backend.rs"]
-mod memory_backend;
+use crate::memory_backend;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

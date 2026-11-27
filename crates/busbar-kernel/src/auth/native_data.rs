@@ -1772,10 +1772,10 @@ impl DataAuthorization {
 
     /// Who minted the credential this request was admitted on, when core's issuer did: its
     /// reserved provider name and the client the grant was issued to. `None` otherwise.
-    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+    pub fn minted_via(&self) -> Option<(&'static str, &busbar_contract::kept::Text)> {
         self.prepared
             .issued()
-            .map(|issued| (super::native_chain::ISSUED, issued.client.as_str()))
+            .map(|issued| (super::native_chain::ISSUED, &issued.client))
     }
 
     /// The delegate tail of the unit's record, when a delegated `bbd_` token admitted the request
@@ -2061,7 +2061,7 @@ impl NativeDataAllocation {
     /// Who minted the credential this request was admitted on, when core's issuer did (the
     /// core-issuer design S14): the issuing provider's reserved name and the client the grant was
     /// issued to, as the issuer asserts it. `None` for every other credential. What the unit's record seals.
-    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+    pub fn minted_via(&self) -> Option<(&'static str, &busbar_contract::kept::Text)> {
         self.authorization.minted_via()
     }
 

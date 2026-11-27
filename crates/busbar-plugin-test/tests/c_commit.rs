@@ -8,8 +8,7 @@
 //! in-memory store, the contract busbar-store-memory serves. The separate auth_record_host test exercises
 //! FakeNeeds' in-memory CAS fixture; it does not replace these native record-custody assertions.
 
-#[path = "../../busbar-kernel/src/tests/memory_backend.rs"]
-mod memory_backend;
+use crate::memory_backend;
 
 use std::sync::{Arc, Barrier};
 

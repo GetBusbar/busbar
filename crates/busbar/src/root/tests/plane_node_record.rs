@@ -121,7 +121,7 @@ impl Rig {
                     &ctx,
                     outcome,
                     facts,
-                    admitted.map(|(walk, _)| walk),
+                    admitted.map(|(walk, _)| walk.into()).as_ref(),
                     open,
                     admitted.map(|(_, report)| report),
                 )

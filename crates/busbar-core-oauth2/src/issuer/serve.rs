@@ -332,7 +332,8 @@ impl Issuer {
         IssuerVerdict::Live(Issued {
             // A client-only grant keeps `None`: it acts for the client itself (`Issued::subject`).
             subject: issued.subject.clone(),
-            client: String::from(issued.client_id.as_str()),
+            // This is the original owning verdict allocation; later audit custody shares it.
+            client: busbar_contract::kept::Text::Shared(Arc::from(issued.client_id.as_str())),
             scopes,
             audience: String::from(audience),
             bound,

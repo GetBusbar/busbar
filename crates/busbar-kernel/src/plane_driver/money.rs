@@ -105,7 +105,7 @@ pub struct UnitMoney {
     /// The generation's cost table (the rate card and the budget chain).
     pub cost: Arc<CostBasis>,
     /// The member set the unit routes over (a member set-scoped budget applies only to it).
-    pub member_set: String,
+    pub member_set: Arc<str>,
     /// The lane the unit's counts are priced, ledgered and metered under: the serving member's
     /// name, or the ledger lane the plane named ([`MoneySeam::laned`]). An opaque key to the
     /// kernel; the rate card and the metering row are keyed by it.

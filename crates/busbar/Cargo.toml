@@ -13,9 +13,13 @@ autotests = false
 autobenches = false
 autoexamples = false
 
-# CORE: the composition root with no plugin linked. It names no plugin; every plugin arrives dropped
-# into `plugins/`. The default distribution (dist/default) compiles this same source with the
-# standard plugins linked, and runs its tests there.
+# CORE: the composition root with no plugin linked; every plugin arrives dropped into `plugins/`.
+# Packaging assigns the HTTP carrier to its separately installed image. This grants no admission:
+# boot requires the signed image and checks its transport kind and role before serving claims.
+# The default distribution (dist/default) compiles this same source with standard plugins linked.
+[package.metadata.busbar.installed-carriers]
+http = "busbar-transport-http"
+
 [[bin]]
 name = "busbar"
 path = "src/main.rs"

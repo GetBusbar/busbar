@@ -799,7 +799,7 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
                 UnitMoney {
                     key: Arc::clone(&key),
                     cost,
-                    member_set: String::new(),
+                    member_set: Default::default(),
                     lane: ROUTE_ENTRY.into(),
                     classes: classes(),
                     arrived: NOW,

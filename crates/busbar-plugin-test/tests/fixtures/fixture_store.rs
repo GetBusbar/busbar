@@ -54,6 +54,10 @@ use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::store as wire;
 use busbar_plugin_abi::Store;
 
+#[path = "fixture_store_bootstrap.rs"]
+mod bootstrap;
+use bootstrap::{bootstrap, framed, limit, MAGIC};
+
 /// The settings schema: every shape `check` accepts.
 const SETTINGS_SCHEMA: &str = r#"{"type":"object","required":["path"],"additionalProperties":false,"properties":{"path":{"type":"string","minLength":1},"lock_wait_ms":{"type":["integer","null"],"minimum":0,"maximum":60000},"input_budget_bytes":{"type":"integer","minimum":1}}}"#;
 
@@ -65,9 +69,6 @@ const OUT_MAX: u64 = 16 << 20;
 
 /// `InfoRec.physical_version`: the slot-era physical format (STORE-TRANSACTIONS r39), as the shipped stores state.
 const PHYSICAL_VERSION: u32 = 3;
-
-/// The header frame's magic.
-const MAGIC: &[u8; 16] = b"busbar.fixture.1";
 
 /// The default and largest wait for the file's lock.
 const DEFAULT_WAIT: Duration = Duration::from_secs(10);
@@ -116,10 +117,6 @@ fn config_refused() -> Fail {
 
 fn invalid(text: &'static str) -> Fail {
     Fail::refused_because(refused::R_INVALID, text)
-}
-
-fn limit() -> Fail {
-    Fail::failed(failed::F_LIMIT)
 }
 
 fn corrupt() -> Fail {
@@ -223,15 +220,6 @@ fn frame(bytes: &[u8]) -> Option<(&[u8], usize)> {
     let len = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
     let end = 4usize.checked_add(usize::try_from(len).ok()?)?;
     Some((bytes.get(4..end)?, end))
-}
-
-/// `body` framed.
-fn framed(body: &[u8]) -> Result<Vec<u8>, Fail> {
-    let len = u32::try_from(body.len()).map_err(|_| limit())?;
-    let mut out = Vec::with_capacity(body.len() + 4);
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(body);
-    Ok(out)
 }
 
 /// The bytes of `file` from `at` to its end.
@@ -412,25 +400,6 @@ fn permits(guard: &wire::TimeGuard, now: u64) -> Result<bool, Fail> {
 /// generation record it reads: the plain lookup, since the record sits in that namespace).
 fn condition_holds(state: &State, c: &Cond<'_>) -> bool {
     slot::holds(c.tag, c.expected, state.get(c.namespace, c.key))
-}
-
-/// The exact bootstrap frame this writer can place. Recover an incomplete bootstrap only when
-/// every existing byte agrees with it. A previous writer's partially written random identities may
-/// differ; preserve that file for explicit recovery rather than guessing its intended header.
-fn bootstrap(bytes: &[u8], fresh: [[u8; 16]; 3]) -> Result<Vec<u8>, Fail> {
-    let mut header = Vec::with_capacity(MAGIC.len() + 48);
-    header.extend_from_slice(MAGIC);
-    for id in &fresh {
-        header.extend_from_slice(id);
-    }
-    let header = framed(&header)?;
-    if !header.starts_with(bytes) {
-        return Err(Fail::refused_because(
-            refused::R_CONFIG,
-            "the settings path holds an incomplete or unrelated fixture store header; preserve it and recover explicitly",
-        ));
-    }
-    Ok(header)
 }
 
 /// Open (creating it when new) the file at `path`, under its lock: its identities (the header's, or `fresh` written
@@ -884,30 +853,5 @@ impl Store for FixtureStore {
     fn info(&self, _h: &Host, out: &mut Out<'_>) -> Result<(), Fail> {
         out.put_pod(wire::tag::INFO, &self.info_rec())?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod bootstrap_tests {
-    use super::*;
-
-    #[test]
-    fn only_exact_bootstrap_prefixes_can_be_replaced() {
-        let identities = [[1; 16], [2; 16], [3; 16]];
-        let header = bootstrap(&[], identities).expect("new file");
-        for end in 0..header.len() {
-            assert_eq!(bootstrap(&header[..end], identities).unwrap(), header);
-        }
-        for unrelated in [
-            b"operator-owned config".as_slice(),
-            b"x",
-            &[255, 255, 255, 255],
-        ] {
-            assert!(bootstrap(unrelated, identities).is_err());
-        }
-        // Valid-looking framing and magic do not authorize guessing another writer's IDs.
-        let mut other = header[..21].to_vec();
-        other[20] = 9;
-        assert!(bootstrap(&other, identities).is_err());
     }
 }
