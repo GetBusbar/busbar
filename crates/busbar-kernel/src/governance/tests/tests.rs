@@ -5818,6 +5818,10 @@ async fn a_both_units_planes_request_route_pays_its_request_fee_and_its_session_
 ) {
     use busbar_kernel_ledger::cost::FeeUnits;
     let pool = plane_pool("bp", "call");
+    #[expect(
+        clippy::result_large_err,
+        reason = "test helper: it hands back try_admit_route's own Result unchanged"
+    )]
     let route = |gov: &GovState, cost: &crate::cost::CostBasis, k: &VirtualKey, units| {
         gov.try_admit_route(cost, k, &pool, AT, None, units, true, &[])
     };
