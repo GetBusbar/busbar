@@ -96,6 +96,7 @@ mod verdict;
 /// Checks over core's own tree: with no argument every one runs.
 const CHECKS: [&str; 22] = [
     "no-getrandom",
+    "sdk-self-contained",
     "no-known-red",
     "no-stubs",
     "spdx-headers",
@@ -224,6 +225,7 @@ fn main() -> ExitCode {
             "no-uncompiled-tests" => uncompiled_tests::no_uncompiled_tests(&root),
             "one-codec" => one_codec::one_codec(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
+            "sdk-self-contained" => sdk_crate::sdk_self_contained(&root),
             "c-alias" => fleet::c_alias(&root, rest),
             "c-transport" => core_src::c_transport(&root),
             "export-stream" => core_src::export_stream(&root),
