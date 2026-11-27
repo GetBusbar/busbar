@@ -91,8 +91,11 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
         };
         w.put_pair(tag::P_FIELD, name, text)?;
     }
+    // One name buffer for every capacity attribute of the view; nothing is allocated for a view
+    // whose members state no capacity.
+    let mut name = String::new();
     for c in v.candidates {
-        candidate(w, c)?;
+        candidate(w, c, &mut name)?;
     }
     for b in v.budgets {
         budget(w, b)?;
@@ -118,7 +121,10 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
     Ok(())
 }
 
-fn candidate(w: &mut impl Writer, c: &CandidateIn<'_>) -> Result<(), Full> {
+/// The prefix of a capacity attribute's name (C_TAG_PAIR `capacity.<name>`), the operator's tag form.
+pub const CAPACITY_PREFIX: &str = "capacity.";
+
+fn candidate(w: &mut impl Writer, c: &CandidateIn<'_>, name: &mut String) -> Result<(), Full> {
     w.put_pod_nested(tag::CANDIDATE, &c.rec, |tail| {
         tail.put_text(tag::C_MEMBER, c.member)?;
         tail.put_text(tag::C_PROVIDER, c.provider)?;
@@ -127,6 +133,14 @@ fn candidate(w: &mut impl Writer, c: &CandidateIn<'_>) -> Result<(), Full> {
         }
         for t in c.tags {
             tail.put_text(tag::C_TAG, t)?;
+        }
+        // Each capacity the member states, as one generic named attribute; core reads no name.
+        for (capacity, amount) in c.capacity {
+            name.clear();
+            name.push_str(CAPACITY_PREFIX);
+            name.push_str(capacity);
+            let mut buf = [0u8; 20];
+            tail.put_pair(tag::C_TAG_PAIR, name, decimal(*amount, &mut buf))?;
         }
         for t in c.cost_terms {
             cost_term(tail, t)?;
@@ -250,8 +264,6 @@ mod tests {
         CandidateRec {
             index,
             flags,
-            context_max: 8000,
-            cost_per_mtok_micros: 3,
             latency_ms: 40,
             budget_remaining_micros: -5,
             error_rate_ppm: 7,
@@ -289,11 +301,12 @@ mod tests {
         ];
         let cands = [
             CandidateIn {
-                rec: cand(0, abi::C_HAS_LATENCY | abi::C_HAS_COST),
+                rec: cand(0, abi::C_HAS_LATENCY | abi::C_HAS_BUDGET),
                 member: "m0",
                 provider: "p0",
                 tier: Some("gold"),
                 tags: &tags,
+                capacity: &[],
                 cost_terms: &terms,
             },
             CandidateIn {
@@ -302,6 +315,7 @@ mod tests {
                 provider: "p1",
                 tier: None,
                 tags: &[],
+                capacity: &[],
                 cost_terms: &[],
             },
         ];
@@ -381,7 +395,7 @@ mod tests {
         );
         let (rec0, tail0) = all[6].pod_tail::<CandidateRec>().unwrap();
         assert_eq!(rec0.index, 0);
-        assert_eq!(rec0.flags, abi::C_HAS_LATENCY | abi::C_HAS_COST);
+        assert_eq!(rec0.flags, abi::C_HAS_LATENCY | abi::C_HAS_BUDGET);
         assert_eq!(rec0.weight, 2);
         let inner = recs(tail0);
         let inner_tags: Vec<u16> = inner.iter().map(|r| r.0).collect();
@@ -472,6 +486,7 @@ mod tests {
             provider: "p0",
             tier: None,
             tags: &[],
+            capacity: &[],
             cost_terms: &[],
         }];
         let v = HookView {

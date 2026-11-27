@@ -1793,7 +1793,7 @@ impl HookPort for Screen {
         1 << abi::POINT_ROUTE
     }
     fn facts(&self) -> u64 {
-        abi::FB_WANTS_PROMPT
+        abi::FB_WANTS_CONTENT
     }
     fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
         let seen = view.conversation.unwrap_or_default();

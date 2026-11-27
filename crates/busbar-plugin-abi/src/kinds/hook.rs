@@ -10,7 +10,8 @@ crate::kind! {
         }
         pods {
         /// One routing candidate as core sees it. Tail = nested: C_MEMBER text, C_PROVIDER text (a config name,
-        /// never a plugin), C_TIER text? (the member's configured tier, verbatim), C_TAG* text, C_COST_TERM*
+        /// never a plugin), C_TIER text? (the member's configured tier, verbatim), C_TAG* text, C_TAG_PAIR* (the
+        /// member's stated capacities, generic named amounts), C_COST_TERM*
         /// (CostTermRec + class text). weight = the operator's configured weight; available_concurrency = free
         /// concurrency permits now, u32::MAX for a member with no cap (1.5.5's unbounded lane) (today's
         /// DecodedCandidate fields, busbar-contract abi/sdk/hook.rs:161-179).
@@ -19,10 +20,6 @@ crate::kind! {
         pub struct CandidateRec {
             pub index: u32,
             pub flags: u32,
-            pub context_max: u64,
-            /// Never set in 1.6.0 (C_HAS_COST stays clear): core holds no per-member price; a member's price
-            /// reaches a hook only as its C_COST_TERM* recipe.
-            pub cost_per_mtok_micros: u64,
             pub latency_ms: u64,
             /// Under C_HAS_BUDGET: the REQUESTS left of the member's lifetime request budget, a count and
             /// not money despite the name (kept: the record is pinned). Clear for a member with no cap.
@@ -65,7 +62,7 @@ crate::kind! {
         }
         tags {
             /// view (core-built): FACT/FACT_TEXT signals (generic PJ_* request projection copied from the plane,
-            /// plus the S_* keys below), CANDIDATE*, generic CONVERSATION (only if FB_WANTS_PROMPT),
+            /// plus the S_* keys below), CANDIDATE*, generic CONVERSATION (only if FB_WANTS_CONTENT),
             /// Hook 3.0: the raw client body and the verified identity are not part of the view. FB_WANTS_BODY
             /// and FB_WANTS_IDENTITY were read by no engine file and set by no image; they are removed.
             CANDIDATE = 0x0100;
@@ -96,11 +93,13 @@ crate::kind! {
             /// served by this hook, and the view carries the word as FACT_TEXT(S_ROUTING_POLICY) (§12.25).
             D_WORD = 0x0181;
             /// 1.6 growth, nested in CANDIDATE: C_MEMBER (TEXT, the member's name); C_TAG_PAIR* (pair shape, one
-            /// opaque member tag, e.g. `capacity.<name>`).
+            /// generic member attribute: `capacity.<name>` = the amount as decimal text, one per capacity the member
+            /// states under a want key its plane declares or a `capacity.<name>=<n>` tag, in name order; core reads
+            /// no name). PT2b F5: a context window reaches a hook only this way, never as a record field.
             C_MEMBER = 0x010C;
             C_TAG_PAIR = 0x010D;
             /// 1.6 growth, view: P_FIELD* (pair shape, one plane projection field) and CONTENT (bytes, the
-            /// plane's content document of type S_CONTENT_TYPE, only with FB_WANTS_PROMPT).
+            /// plane's content document of type S_CONTENT_TYPE, only with FB_WANTS_CONTENT).
             P_FIELD = 0x0115;
             CONTENT = 0x0116;
         }
@@ -155,9 +154,8 @@ crate::kind! {
             C_HAS_LATENCY: u32 = 1;
             C_HAS_BUDGET: u32 = 2;
             C_HAS_RATE_HEADROOM: u32 = 4;
-            C_HAS_CONTEXT_MAX: u32 = 8;
-        /// C_HAS_COST is never set in 1.6.0: core holds no per-member price (see cost_per_mtok_micros).
-            C_HAS_COST: u32 = 16;
+        /// 8 (C_HAS_CONTEXT_MAX) and 16 (C_HAS_COST) are retired with their record fields (PT2b F5,
+        /// RETIRED_VALUES): core holds no window and no per-token price of a member.
         /// The three opt-in candidate signals (DES-NATIVE-HOOKS-PARITY §E, #459): set only for a call whose hook
         /// declared the signal, and only when a sample exists. C_HAS_ERROR_RATE: error_rate_ppm holds the
         /// breaker's recent error rate (`candidate_error_rate`, owner UD-07). C_HAS_BREAKER: breaker holds one of
@@ -172,7 +170,9 @@ crate::kind! {
             BREAKER_HALF_OPEN: u32 = 3;
         /// BudgetRec.flags.
             B_HAS_SPEND: u32 = 1;
-            FB_WANTS_PROMPT: u64 = 1;
+        /// The hook asks to be lent the plane's content document (CONTENT, of type S_CONTENT_TYPE), when the
+        /// operator grants it. Bit 1, formerly FB_WANTS_PROMPT: a rename moves no number (PT2b F5).
+            FB_WANTS_CONTENT: u64 = 1;
         /// Fact bits 2 (FB_WANTS_BODY) and 4 (FB_WANTS_IDENTITY) are retired with hook 2.0.
             FB_RETIRED: u64 = 2 | 4;
         /// The conversation vocabulary this version of the hook contract uses (in the hook fingerprint).
@@ -189,7 +189,13 @@ crate::kind! {
             S_GROUP: u32 = 0x118;
         /// Signal keys this kind once named and never will again (D9): 0x119 was the plane's root term,
         /// withdrawn before it shipped (a hook knows no plane).
-            RETIRED_VALUES: &[(&str, u32)] = &[("S_PLANE", 0x119), ("S_STAGE_MODEL", 0x115)];
+        /// PT2b F5: the CandidateRec presence bits 8 and 16 left with context_max and cost_per_mtok_micros.
+            RETIRED_VALUES: &[(&str, u32)] = &[
+                ("S_PLANE", 0x119),
+                ("S_STAGE_MODEL", 0x115),
+                ("C_HAS_CONTEXT_MAX", 8),
+                ("C_HAS_COST", 16),
+            ];
         }
         // 0x0101 (the old candidate member tag; the member is C_MEMBER now) and 0x010B (the old budget member-set
         // tag) left with E01 phase 2 (D9).

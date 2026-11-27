@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use busbar_plugin_abi::kinds::hook::hook::{
-    FB_WANTS_PROMPT, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE,
+    FB_WANTS_CONTENT, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE,
 };
 
 use crate::audit::amend::NodeAmendments;
@@ -558,7 +558,7 @@ impl Calls<'_> {
     fn one(&self, name: &str, hook: &HookCfg, point: u32) -> Result<Call, String> {
         let opened = self.port(name, point)?;
         if point == POINT_REWRITE
-            && (!hook.prompt.can_rewrite() || opened.port.facts() & FB_WANTS_PROMPT == 0)
+            && (!hook.prompt.can_rewrite() || opened.port.facts() & FB_WANTS_CONTENT == 0)
         {
             return Err(format!(
                 "hook attachment `{name}` cannot represent the granted rewrite"

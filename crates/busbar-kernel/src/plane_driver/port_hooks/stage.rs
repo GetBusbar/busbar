@@ -1432,7 +1432,7 @@ mod tests {
                 1 << abi::POINT_ROUTE
             }
             fn facts(&self) -> u64 {
-                abi::FB_WANTS_PROMPT
+                abi::FB_WANTS_CONTENT
             }
             fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
                 let stage = view.signals.iter().find_map(|(key, value)| match value {
@@ -1582,7 +1582,7 @@ mod tests {
                 1 << abi::POINT_ROUTE
             }
             fn facts(&self) -> u64 {
-                abi::FB_WANTS_PROMPT
+                abi::FB_WANTS_CONTENT
             }
             fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
                 HookCall::Done(Ok(HookAnswer {
