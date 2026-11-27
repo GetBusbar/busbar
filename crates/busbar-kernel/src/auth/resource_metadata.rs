@@ -31,6 +31,14 @@ static WELL_KNOWN: OnceLock<Box<str>> = OnceLock::new();
 /// under (the suffix after `/.well-known/`), once, at the composition root, by the issuer crate
 /// that serves the protocol. Declaring the same name again is a no-op; `false` when another name
 /// was already declared, or `name` is empty or holds a byte a path segment cannot carry.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_macros,
+        reason = "once, at the composition root (OnceLock), not per request: bounded by the declared well-known name"
+    )
+)]
 pub fn declare(name: &str) -> bool {
     if name.is_empty() || !quotable(name) || name.contains('/') {
         return false;
@@ -50,6 +58,13 @@ pub fn well_known() -> Option<&'static str> {
 /// well-known name is declared, or the audience is not that URL or a path below it, or holds a
 /// byte that is neither a path byte nor quotable in a challenge (a query, a fragment, a quote, a
 /// backslash, a space or a control).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_macros,
+        reason = "at route bind (NativeDataRoute::bind, listener plan or reload) and the root metadata mount, not per request: bounded by the configured public URL and the seat's configured audience"
+    )
+)]
 pub fn path(audience: &str, public_url: &str) -> Option<String> {
     let base = public_url.trim_end_matches('/');
     let authority = base
@@ -92,6 +107,14 @@ fn quotable(text: &str) -> bool {
 /// serves for it (RFC 6750 section 3, RFC 9728 section 5.1): `Bearer resource_metadata="<url>"`.
 /// `None` where core serves none ([`path`]): no public URL, no audience, or an audience under
 /// another URL.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_macros,
+        reason = "at route bind (NativeDataRoute::bind, listener plan or reload), not per request: the challenge is built once per route, bounded by the configured public URL and audience"
+    )
+)]
 pub fn challenge(public_url: Option<&str>, audience: Option<&str>) -> Option<Box<str>> {
     let public_url = public_url?;
     let path = path(audience?, public_url)?;
