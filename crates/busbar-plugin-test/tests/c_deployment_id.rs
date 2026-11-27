@@ -98,7 +98,113 @@ fn injection_arm() {
 #[path = "../../busbar/src/root/boot/walk.rs"]
 mod root_boot_walk;
 
-/// (f), over the root-owned boot walk and its RegistryBoot, the
+// The registry adapter belongs to this fixture; production supplies its own BootSteps.
+mod registry_boot {
+    use super::root_boot_walk::{BootSteps, DeploymentRead};
+    use busbar_plugin_abi::host_side::{caller::BoxFut, needs::Needs};
+    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_loader::instance::{InstanceSpec, OpenError, OpenedPort, Registry};
+
+    /// The fixture registry as the walk's steps: `instances[i]` is configured instance `i` with its kind, exactly the
+    /// slice `Registry::boot_plan` was given. The kind picks the registry's typed `open_<kind>`; this table is the
+    /// fixture's kind dispatch.
+    pub struct RegistryBoot<'r, N: Needs> {
+        pub registry: &'r Registry,
+        pub needs: &'r std::sync::Arc<N>,
+        pub refs: &'r std::sync::Arc<dyn busbar_ports::binder::RefSource>,
+        pub store_seal: busbar_plugin_loader::instance::StoreSeal,
+        pub instances: &'r [(KindCode, InstanceSpec<'r>)],
+        /// Reads or writes the deployment row through the opened store (the root's `BootIdentity` over that store,
+        /// then `deployment_bytes`).
+        pub deployment: &'r DeploymentRead,
+    }
+
+    fn wrap_open<'a, T: 'a>(
+        fut: BoxFut<'a, Result<T, OpenError>>,
+        wrap: fn(T) -> OpenedPort,
+    ) -> BoxFut<'a, Result<OpenedPort, OpenError>> {
+        Box::pin(async move { fut.await.map(wrap) })
+    }
+
+    impl<N: Needs> RegistryBoot<'_, N> {
+        fn spec(&self, index: u32) -> Option<&(KindCode, InstanceSpec<'_>)> {
+            usize::try_from(index)
+                .ok()
+                .and_then(|at| self.instances.get(at))
+        }
+    }
+
+    /// The refusal of a plan step that names an instance the boot was not given.
+    fn unconfigured(index: u32) -> OpenError {
+        OpenError::Unknown(format!(
+            "the boot plan names instance {index}, which is not configured"
+        ))
+    }
+
+    impl<N: Needs> BootSteps for RegistryBoot<'_, N> {
+        type Opened = OpenedPort;
+
+        fn open(&self, index: u32) -> BoxFut<'_, Result<OpenedPort, OpenError>> {
+            let Some((kind, spec)) = self.spec(index) else {
+                return Box::pin(core::future::ready(Err(unconfigured(index))));
+            };
+            let registry = self.registry;
+            match kind {
+                KindCode::Store => wrap_open(
+                    registry.open_store(
+                        spec,
+                        self.needs,
+                        self.refs,
+                        std::sync::Arc::clone(&self.store_seal),
+                    ),
+                    OpenedPort::Store,
+                ),
+                KindCode::Secret => wrap_open(
+                    registry.open_secret(spec, self.needs, self.refs),
+                    OpenedPort::Secret,
+                ),
+                KindCode::Auth => wrap_open(
+                    registry.open_auth(spec, self.needs, self.refs),
+                    OpenedPort::Auth,
+                ),
+                KindCode::Hook => wrap_open(
+                    registry.open_hook(spec, self.needs, self.refs),
+                    OpenedPort::Hook,
+                ),
+                KindCode::Export => wrap_open(
+                    registry.open_export(spec, self.needs, self.refs),
+                    OpenedPort::Export,
+                ),
+                KindCode::Plane => wrap_open(
+                    registry.open_plane(spec, self.needs, self.refs),
+                    OpenedPort::Plane,
+                ),
+                KindCode::Transport => wrap_open(
+                    registry.open_transport(spec, self.needs, self.refs),
+                    OpenedPort::Transport,
+                ),
+            }
+        }
+
+        fn check(&self, index: u32) -> BoxFut<'_, Result<(), OpenError>> {
+            match self.spec(index) {
+                Some((_, spec)) => self.registry.check(spec),
+                None => Box::pin(core::future::ready(Err(unconfigured(index)))),
+            }
+        }
+
+        fn deployment<'a>(&'a self, store: &'a OpenedPort) -> BoxFut<'a, Result<[u8; 16], String>> {
+            match store {
+                OpenedPort::Store(handle) => (self.deployment)(handle),
+                _ => Box::pin(core::future::ready(Err(
+                    "the step-2b instance did not open as a store".to_owned(),
+                ))),
+            }
+        }
+    }
+}
+
+/// (f), over the root-owned boot walk and the fixture RegistryBoot, the
 /// steps the root's boot runs) and a real registry: a 2a secret probe, the 2b inline store and a 2c secret probe,
 /// each recording what `Host::deployment_id` answered in `open` and in `check`. The 2a and 2b opens see None;
 /// after the walk publishes the id (`set_deployment`), the re-check of 2a then 2b sees Some(id), and only then
@@ -151,8 +257,9 @@ fn own_process(name: &str, arm: impl FnOnce()) {
 fn recheck_arm(ids: bool, handover: bool) {
     use std::sync::Mutex;
 
+    use self::registry_boot::RegistryBoot;
     use self::root_boot_walk::{
-        bootstrap, deployment_bytes, walk, BootRefused, BootSteps, DeploymentRead, RegistryBoot,
+        bootstrap, deployment_bytes, walk, BootRefused, BootSteps, DeploymentRead,
     };
     use busbar_plugin_abi::fail::refused::R_CONFIG;
     use busbar_plugin_abi::host_side::caller::BoxFut;
