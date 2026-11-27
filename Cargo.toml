@@ -38,6 +38,8 @@ members = [
     "tools/openapi-gen",
     # The release scripts' evidence tools, ported from scripts/release/*.py (NOPY-RELEASE-SCRIPTS).
     "tools/release-tools",
+    # The canonical contract text of the plugin ABI and its diff (SDK-CRATE-DESIGN §4).
+    "tools/abi-canon",
     # ci/hop: no thread hop around a plugin entry (IF §15 rule 10), one CI job line.
     "ci/hop",
 ]
