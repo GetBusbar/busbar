@@ -711,15 +711,16 @@ impl ChainBytes {
     }
 }
 
-/// Core host service 2, HOLD (SR5c): retain the memory of one lent call blob past the call. blobs: `[0]`
+/// Plane host service 1, HOLD (SR5c; `plane::SVC_HOLD_BODY`, `service_id(Plane, 1)`): retain the memory of one
+/// lent call blob past the call. blobs: `[0]`
 /// = the blob, exactly as the host lent it (the same address and length). head and texts: none. OK
 /// answers one `u64` handle (little-endian, 8 bytes) and promises that `blob` stays valid and unchanged
 /// until a RELEASE of that handle; REFUSED (the host lends no such memory now) and FAULT answer nothing
 /// and promise nothing. Plugins reach it only through [`HeldBytes::hold`].
-pub const SERVICE_HOLD: u64 = 2;
-/// Core host service 3, RELEASE (SR5c): end one HOLD. head: the handle (`u64`). blobs: `[0]` = the held
+pub const SERVICE_HOLD: u64 = ((KindCode::Plane as u64) << 32) | 1;
+/// Plane host service 2, RELEASE (SR5c; `plane::SVC_RELEASE_BODY`): end one HOLD. head: the handle (`u64`). blobs: `[0]` = the held
 /// blob (address and length as held). OK, or FAULT for a handle the host does not hold for that blob.
-pub const SERVICE_RELEASE: u64 = 3;
+pub const SERVICE_RELEASE: u64 = ((KindCode::Plane as u64) << 32) | 2;
 
 /// Host memory the host retains for this value (SR5c, the plane's lent request body): the bytes of one
 /// lent call blob, kept past its call with no copy, given back to the host (RELEASE) on drop. Made only by

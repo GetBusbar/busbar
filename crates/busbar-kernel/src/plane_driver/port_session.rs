@@ -2494,11 +2494,19 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             ..Once::default()
         };
         let mut answer = Answer::default();
+        // SR5c: lend the plane the admitted body for this call: it may hold it past the call (no copy)
+        // through one more reference to the snapshot, given back when the plane drops the hold.
+        let lend = data.as_ref().map(|data| {
+            busbar_plugin_abi::host_side::lend::Offer::set(
+                Arc::clone(data.snapshot()) as busbar_plugin_abi::host_side::lend::Owner
+            )
+        });
         let session = calls
             .request(req, body, &mut |out| {
                 answer.take(&out, Origin::Request, &mut once, &buffered);
             })
             .map_err(SessionError::Port)?;
+        drop(lend);
         // The request answer's label facts, onto the session's `forward` span.
         super::timing::record_labels(calls.fact_keys(), &answer.facts);
         // The same facts, kept for the unit's records (`port_serve::Ran::labels`).
