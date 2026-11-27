@@ -1304,6 +1304,8 @@ crate::kind! {
                 ("W_AFFINITY", 0x105),
                 ("F_MEMBER", 0x200),
                 ("F_TASK_ID", 0x206),
+                ("F_UPSTREAM_REQUEST_ID", 0x208),
+                ("F_UPSTREAM_STATUS", 0x209),
                 ("UNIT_TOKENS", 2),
                 ("SRC_ESTIMATED", 2),
                 ("SRC_FLOOR", 3),
@@ -1319,9 +1321,9 @@ crate::kind! {
         /// 0x200 (F_MEMBER, formerly F_MODEL) and 0x206 (F_TASK_ID) are retired (PT2b F12, RETIRED_VALUES), never
         /// reused: a fact only one plane means (its task id, its member word) is a key that plane declares
         /// (D_FACT_KEY, 0x300..=0x3FF) under its own name; core reads no word of it.
+        /// 0x208 (F_UPSTREAM_REQUEST_ID) and 0x209 (F_UPSTREAM_STATUS) are retired the same way (PT2b F12, PM
+        /// ruling): core read neither; what a plane learns of the far end is a key it declares.
             F_NAMED_UNIT: u32 = 0x207;
-            F_UPSTREAM_REQUEST_ID: u32 = 0x208;
-            F_UPSTREAM_STATUS: u32 = 0x209;
             F_PROBE_OK: u32 = 0x20B;
         /// STREAMS-P3 s2.9: the session bridges two protocols. FACT_TEXT, both in one answer, each one of the
         /// stating image's D_PROVIDER_PROTOCOL words: F_TRANSLATION_FROM = the caller's protocol, F_TRANSLATION_TO = the far

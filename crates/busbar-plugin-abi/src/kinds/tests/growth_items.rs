@@ -747,8 +747,6 @@ fn the_plane_specific_wants_and_facts_are_retired_and_never_reused() {
         plane::W_SIGHT,
         plane::W_PROVIDER,
         plane::F_NAMED_UNIT,
-        plane::F_UPSTREAM_REQUEST_ID,
-        plane::F_UPSTREAM_STATUS,
         plane::F_PROBE_OK,
         plane::F_TRANSLATION_FROM,
         plane::F_TRANSLATION_TO,
