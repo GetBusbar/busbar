@@ -388,6 +388,7 @@ dependencies = [
  "serde",
  "sonic-rs",
  "url",
+ "zeroize",
 ]
 
 [[package]]
