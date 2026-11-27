@@ -58,6 +58,13 @@ impl DelegatedMintPolicy {
     /// The runtime policy of `cfg`, or `None` when nothing may delegate (disabled, or a duration
     /// validation would have refused: fail closed).
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config construction and reload only: one owned name per configured instance"
+        )
+    )]
     pub fn from_cfg(cfg: &DelegatedMintCfg) -> Option<Self> {
         if !cfg.enabled {
             return None;
@@ -213,6 +220,13 @@ pub(crate) struct MintRate {
 
 impl MintRate {
     /// Charge one mint to `root` at `now`, or refuse it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "capped at RATE_TRACKED_MAX roots: the owned root is copied only for a root's first mint in its window, and the sweep runs only when the table holds RATE_TRACKED_MAX entries"
+        )
+    )]
     pub(super) fn charge(
         &self,
         root: &str,
@@ -443,6 +457,14 @@ pub fn sc_digest_hex(scopes: &DelegateScopes) -> String {
 
 /// The `credential.delegate` row: who minted what, never the token. `sc_digest` is the digest
 /// every audit record of a unit admitted on the token seals in its delegate tail.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_macros,
+        reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
+    )
+)]
 fn audit_mint(
     root: &str,
     minted: &MintedDelegate,
