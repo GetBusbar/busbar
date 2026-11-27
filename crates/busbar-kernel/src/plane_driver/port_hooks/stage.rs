@@ -700,6 +700,19 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                         return kept(invalid);
                     };
                     let bytes = busbar_contract::secure::SecureVec::from(bytes);
+                    // F13G (Z2-35 old-key bypass): a REWRITE that is not one object of keys the plane
+                    // declared rewritable never reaches the plane. It is this call's failure, as a
+                    // rewrite the plane cannot apply is (below): its fallbacks, then `on_error`.
+                    if !rewrite_keys_declared(&bytes, task.rewrite_keys()) {
+                        rewrite_refused(&called);
+                        if let Some(row) = records.last_mut() {
+                            row.failed = true;
+                        }
+                        invalid = true;
+                        from = next;
+                        continue;
+                    }
+                    REWRITE_REFUSALS.close(&called.name, "");
                     // `chain_from` recorded the answering call last; the plane's answer decides
                     // what that record says, never the hook's request alone.
                     match task.rewrite(&bytes, effects) {
@@ -1128,6 +1141,52 @@ fn unavailable() -> SessionError {
             "A required gate could not complete. Please retry shortly.",
         ),
     })
+}
+
+/// The rewriting hooks whose REWRITE core refused for a key their plane did not declare (BUSBAR-6021):
+/// warned once per hook until one of its REWRITEs passes again, at debug in between.
+static REWRITE_REFUSALS: call::Windows = call::Windows::new();
+
+/// F13G (SECURITY, Z2-35 old-key bypass): whether a hook's REWRITE `body` is one JSON object (only
+/// whitespace around it) whose every top-level key is one the plane declared rewritable (D_REWRITE_KEY,
+/// decided at load). Core reads no word of a key: it compares each with the plane's own list. A key
+/// written without escapes is compared in place, so a well-formed REWRITE costs no allocation. A plane
+/// that declared none takes no REWRITE (fail closed).
+pub(super) fn rewrite_keys_declared(body: &[u8], declared: &[Box<str>]) -> bool {
+    if declared.is_empty() {
+        return false;
+    }
+    let mut all = true;
+    let Some((_, close)) = busbar_contract::spans::scan(body, 0, |member| {
+        all = all && declared.iter().any(|key| member.is(key));
+    }) else {
+        return false;
+    };
+    all && body.get(close + 1..).is_some_and(|rest| {
+        rest.iter()
+            .all(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+    })
+}
+
+/// A REWRITE core refused before the plane (BUSBAR-6021): counted every time, logged with the hook's
+/// name (never the body) once per hook's fault window, at debug after that.
+fn rewrite_refused(hook: &super::Call) {
+    use crate::diagnostics::HOOK_REWRITE_UNDECLARED_KEY;
+    metrics::counter!(crate::snapshot::HOOK_REWRITE_REFUSED_TOTAL).increment(1);
+    let hook = &*hook.name;
+    if REWRITE_REFUSALS.open(hook, "") {
+        crate::diag_warn!(
+            HOOK_REWRITE_UNDECLARED_KEY,
+            hook,
+            "a hook's REWRITE names a key its plane did not declare: refused before the plane; the hook's fallbacks and on_error decide"
+        );
+    } else {
+        crate::diag_debug!(
+            HOOK_REWRITE_UNDECLARED_KEY,
+            hook,
+            "a hook's REWRITE names a key its plane did not declare: refused before the plane; the hook's fallbacks and on_error decide"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1683,5 +1742,48 @@ mod tests {
                 "a hook the operator did not expose adds nothing to core's text (asked {asked:?})"
             );
         }
+    }
+
+    /// F13G (Z2-35 old-key bypass): a REWRITE reaches the plane only as one JSON object, whitespace around it
+    /// only, whose every top-level key the plane declared (escapes read as the key they spell); a plane that
+    /// declared none takes none.
+    #[test]
+    fn a_rewrite_reaches_the_plane_only_with_declared_top_level_keys() {
+        use super::rewrite_keys_declared;
+        let declared: Vec<Box<str>> = vec!["messages".into(), "system".into()];
+        for ok in [
+            &br#"{"messages":[]}"#[..],
+            br#" {"system":"s","messages":[{"role":"user","content":"x"}]} "#,
+            br#"{"messages":[{"tools":[]}]}"#,
+            br#"{"\u006dessages":[]}"#,
+            b"{}",
+        ] {
+            assert!(
+                rewrite_keys_declared(ok, &declared),
+                "{}",
+                String::from_utf8_lossy(ok)
+            );
+        }
+        for bad in [
+            &br#"{"messages":[],"tools":[]}"#[..],
+            br#"{"tools":[]}"#,
+            br#"{"\u0074ools":[]}"#,
+            br#"{"Messages":[]}"#,
+            br#"["messages"]"#,
+            br#""messages""#,
+            br#"{"messages":[]} x"#,
+            br#"{"messages":[]}{"tools":[]}"#,
+            br#"{"messages":[]"#,
+            b"",
+            b"not json",
+        ] {
+            assert!(
+                !rewrite_keys_declared(bad, &declared),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert!(!rewrite_keys_declared(br#"{"messages":[]}"#, &[]));
+        assert!(!rewrite_keys_declared(b"{}", &[]));
     }
 }

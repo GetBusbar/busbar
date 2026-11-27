@@ -251,6 +251,7 @@ fn selecting(
 fn answering_locally() -> Plane {
     Plane {
         request: vec![It::Respond(200), It::End],
+        rewrite_keys: vec!["messages".into()],
         ..Plane::default()
     }
 }
@@ -424,7 +425,7 @@ async fn a_hook_that_rewrites_changes_the_planes_request_before_the_money() {
                 "rewrite",
                 &order,
                 Ok(HookAnswer {
-                    rewrite: Some(b"rewritten".to_vec()),
+                    rewrite: Some(REWRITTEN.to_vec()),
                     ..verdict(abi::VERB_REWRITE, None)
                 }),
             )),
@@ -445,7 +446,7 @@ async fn a_hook_that_rewrites_changes_the_planes_request_before_the_money() {
         assert_eq!(ordered(&order), ["rewrite", "money"]);
         let rewrites = plane.rewrites.lock().unwrap().clone();
         if applied {
-            assert_eq!(rewrites, [b"rewritten".to_vec()]);
+            assert_eq!(rewrites, [REWRITTEN.to_vec()]);
         } else {
             assert!(rewrites.is_empty(), "a hook granted `ro` rewrites nothing");
         }
@@ -1465,6 +1466,11 @@ async fn a_route_that_opens_no_unit_and_has_no_hook_pays_nothing() {
     assert!(request.records.rows().is_empty());
 }
 
+/// A REWRITE of only the key the test planes declare rewritable (`messages`, D_REWRITE_KEY): core hands
+/// it to the plane (F13G).
+const REDACTED: &[u8] = br#"{"messages":["[REDACTED]"]}"#;
+const REWRITTEN: &[u8] = br#"{"messages":["rewritten"]}"#;
+
 /// A `prompt: rw` hook, configured as `rewrite` under the operator's `on_error`, that asks the
 /// plane to take `to` in place of the request's conversation.
 fn rewriter(order: &Order, to: &'static [u8], on_error: PolicyOnError) -> Arc<Call> {
@@ -1493,6 +1499,7 @@ fn projecting(conversation: &'static [u8], unfit: bool) -> Plane {
     Plane {
         request: vec![It::Conversation(conversation), It::Respond(200), It::End],
         rewrite_unfit: unfit,
+        rewrite_keys: vec!["messages".into()],
         ..Plane::default()
     }
 }
@@ -1561,7 +1568,7 @@ async fn a_rewrite_the_plane_cannot_apply_refuses_the_request_under_on_error_rej
     let (result, records) = Box::pin(serve_recorded(
         &plane,
         &request,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Reject)],
         Vec::new(),
     ))
     .await;
@@ -1602,7 +1609,7 @@ async fn a_rewrite_the_plane_cannot_apply_refuses_the_request_under_on_error_rej
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rewrite_the_plane_cannot_apply_is_answered_by_its_fallbacks_then_its_on_error() {
     let with_fallback = |order: &Order, on_error: PolicyOnError, answer: HookAnswer| {
-        let mut call = rewriter(order, b"[REDACTED]", on_error);
+        let mut call = rewriter(order, REDACTED, on_error);
         Arc::get_mut(&mut call)
             .unwrap()
             .fallbacks
@@ -1732,7 +1739,7 @@ async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it(
     let (result, records) = Box::pin(serve_recorded(
         &plane,
         &kept_original,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Weighted)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Weighted)],
         Vec::new(),
     ))
     .await;
@@ -1758,7 +1765,7 @@ async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it(
     let (result, records) = Box::pin(serve_recorded(
         &plane,
         &applied,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Weighted)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Weighted)],
         Vec::new(),
     ))
     .await;
@@ -1766,7 +1773,7 @@ async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it(
         matches!(result, Err(SessionError::AdmissionRefused(_))),
         "{result:?}"
     );
-    assert_eq!(*plane.rewrites.lock().unwrap(), [b"[REDACTED]".to_vec()]);
+    assert_eq!(*plane.rewrites.lock().unwrap(), [REDACTED.to_vec()]);
     assert_eq!(
         kept(&records),
         [(
@@ -1815,7 +1822,7 @@ async fn gates_screen_the_rewritten_conversation() {
     let (result, _) = Box::pin(serve_recorded(
         &projecting(b"card 4111-1111", false),
         &redacted,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Reject)],
         vec![screen(b"4111")],
     ))
     .await;
@@ -1829,7 +1836,7 @@ async fn gates_screen_the_rewritten_conversation() {
     let (result, _) = Box::pin(serve_recorded(
         &projecting(b"card 4111-1111", false),
         &screened,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Reject)],
         vec![screen(b"REDACTED")],
     ))
     .await;

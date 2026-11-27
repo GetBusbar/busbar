@@ -181,6 +181,10 @@ pub struct PlaneDescribe {
     /// a name ending in one `*` as a prefix; at most 64, none twice). Empty: the plane states none, and core
     /// lends it no client head field (fail closed).
     pub head_read: Vec<Box<str>>,
+    /// D_REWRITE_KEY*: the top-level keys a hook's REWRITE may carry for this plane, in describe order (at most
+    /// `plane::REWRITE_KEYS_MAX`, none twice, each `plane::rewrite_key_ok`). Empty: the plane states none, and core
+    /// hands it no REWRITE (fail closed).
+    pub rewrite_keys: Vec<Box<str>>,
     /// D_ROUTE_ISSUES*: the declared data routes (caller class CALLER_HOLDER) whose units issue a credential,
     /// each once. Empty: no route of the plane issues, and core refuses an issue on any of them.
     pub issue_routes: Vec<u32>,
@@ -715,6 +719,17 @@ pub fn decode_describe(
                     return Err(bad);
                 }
                 d.head_read.push(name.into());
+            }
+            t::D_REWRITE_KEY => {
+                let bad = DescribeInvalid("describe.rewrite_key");
+                let key = rec.text().map_err(|_| bad)?;
+                if !p::rewrite_key_ok(key)
+                    || d.rewrite_keys.len() == p::REWRITE_KEYS_MAX
+                    || d.rewrite_keys.iter().any(|have| &**have == key)
+                {
+                    return Err(bad);
+                }
+                d.rewrite_keys.push(key.into());
             }
             t::D_MOUNT => {
                 let bad = DescribeInvalid("describe.mount");
@@ -3402,6 +3417,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn head_read(&self) -> &[Box<str>] {
         &self.describe.head_read
+    }
+
+    fn rewrite_keys(&self) -> &[Box<str>] {
+        &self.describe.rewrite_keys
     }
 
     fn upstream_carriers(&self) -> &[Box<str>] {

@@ -1049,6 +1049,15 @@ crate::kind! {
             /// PUSH_TARGET or held PUSH it states is answered R_UNSUPPORTED. A body or a second item is
             /// DescribeInvalid (`describe.held_push`). A describe written without it still loads.
             D_HELD_PUSH = 0x01CE;
+            /// PT2b F13G (SECURITY, Z2-35 old-key bypass), describe, at most 16 (`REWRITE_KEYS_MAX`): one top-level
+            /// key a hook's REWRITE document may carry for this plane, a key the plane's `rewrite` applies. Body:
+            /// TEXT, `[A-Za-z][A-Za-z0-9_-]{0,63}` (`rewrite_key_ok`), no duplicate. Core hands the plane a REWRITE
+            /// only when it is one JSON object (whitespace around it only) whose every top-level key is one stated
+            /// here; any other REWRITE is the rewriting hook's failure (its fallbacks, then its `on_error`), counted,
+            /// coded BUSBAR-6021 and never handed to the plane. Core reads no word of a key. A plane that states
+            /// none is handed no REWRITE at all (fail closed). A bad body, a 17th item or a duplicate is
+            /// DescribeInvalid (`describe.rewrite_key`).
+            D_REWRITE_KEY = 0x01CF;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1611,6 +1620,7 @@ crate::kind! {
         /// Apply a hook's REWRITE (CONVERSATION JSON) to the request held in the session, in the client's
         /// protocol; the next `upstream` encodes the rewritten request. Called after `request`, before the first
         /// `upstream`. Answer: FACT* or nothing. REFUSED R_INVALID = does not fit; core keeps the original.
+        /// Core calls it only with one JSON object whose every top-level key the plane stated as D_REWRITE_KEY.
         sync fn rewrite(&self, h: &Host, s: &mut Session, conversation: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, conversation, out); Err(crate::fail::Fail::unsupported()) }
         /// Sessionless rendering of a core decision in the client's protocol (derived from route, path and
         /// headers). RENDER_REFUSAL: arg = one REFUSAL (auth deny, budget, hook VERB_REJECT, no candidate).
@@ -1731,6 +1741,25 @@ crate::kind! {
                     dots += 1;
                 }
                 dots == 1 || dots == 2
+            }
+
+            /// The most D_REWRITE_KEY items one plane may state (see the tag).
+            pub const REWRITE_KEYS_MAX: usize = 16;
+
+            /// Whether `key` is one D_REWRITE_KEY body: `[A-Za-z][A-Za-z0-9_-]{0,63}`.
+            pub fn rewrite_key_ok(key: &str) -> bool {
+                let b = key.as_bytes();
+                (1..=64).contains(&b.len())
+                    && b[0].is_ascii_alphabetic()
+                    && b
+                        .iter()
+                        .all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+            }
+
+            /// States one D_REWRITE_KEY item: a top-level key of a hook's REWRITE this plane applies (see the
+            /// tag).
+            pub fn rewrite_key(d: &mut crate::plugin::Describe<'_>, key: &str) {
+                d.item(tag::D_REWRITE_KEY, key.as_bytes());
             }
 
             /// States D_HELD_PUSH: this plane's sessions state PUSH_TARGET and the held PUSH (see the tag).

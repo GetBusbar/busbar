@@ -184,6 +184,8 @@ struct Plane {
     /// `rewrite` answers R_INVALID: the hook's rewrite does not fit this request (IF 8.6), and the
     /// plane keeps the original.
     rewrite_unfit: bool,
+    /// The top-level keys a hook's REWRITE may carry for this plane (D_REWRITE_KEY); none = it takes no REWRITE.
+    rewrite_keys: Vec<Box<str>>,
     /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
     fact_keys: Vec<(u32, u32, Box<str>)>,
     /// Every route declares one media session per request (one RV_ACCEPT, no remote leg); else none (closed).
@@ -202,6 +204,10 @@ fn nope() -> PortError {
 
 impl Calls for Plane {
     type Session = Live;
+
+    fn rewrite_keys(&self) -> &[Box<str>] {
+        &self.rewrite_keys
+    }
 
     fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
         let classes: Vec<busbar_ports::plane::UsageClass> = self

@@ -20,6 +20,7 @@ mod pull_scopes;
 mod requires_section;
 mod retain_max;
 mod retired_items;
+mod rewrite_key;
 mod route_charges;
 mod route_issues;
 mod route_media;
