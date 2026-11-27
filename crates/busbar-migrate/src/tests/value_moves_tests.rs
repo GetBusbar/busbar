@@ -51,7 +51,10 @@ fn the_shipped_value_moves_parse_and_hold_the_ruled_rows() {
         ),
         ("hooks.*.signals", "request_tool_count", None),
         ("export.*.streams", "decisions", Some("routing")),
-        ("export.*.fields", "tokens_in", Some("units_in")),
+        ("export.*.fields", "tokens_in", None),
+        ("export.*.fields", "provider", None),
+        ("export.*.fields", "finish_reason", None),
+        ("export.*.fields", "model", Some("member")),
         (
             "auth.*.style",
             "oauth-token-exchange",
@@ -275,7 +278,7 @@ export:
   logs:
     module: request-log-file
     streams: [routing, request_content, response_content]   # all three
-    fields: [member_set, member_requested, member_served, member, units_in, units_out, request_items, end_reason, cost]
+    fields: [member_set, member_requested, member_served, member, cost]
 auth:
   chain: [keys]
   a-outbound: {style: token-exchange, credential: c}   # exchange
@@ -372,7 +375,7 @@ auth:
         "{hits:?}"
     );
     assert!(
-        has("export.logs.fields", "tokens_in", "units_in"),
+        has("export.logs.fields", "tokens_in", "Remove it"),
         "{hits:?}"
     );
     assert!(
