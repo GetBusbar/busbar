@@ -173,6 +173,13 @@ pub fn price(view: &HistoryView<'_>, posting: &Posting) -> Result<Priced, Unpric
 }
 
 /// The lookup with the resolution already done — the same arithmetic, reached by a caller that
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "Priced owns its lines (pub lines: Vec<PricedLine>): the one collect builds the answer"
+    )
+)]
 pub fn price_at_rate_card(
     rate_card_seq: EntryKey,
     rate_card: &RateCard,

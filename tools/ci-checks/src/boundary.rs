@@ -1499,6 +1499,7 @@ fn emit(findings: &mut Vec<String>, rel: &str, hits: Vec<(usize, String)>, rule:
 /// Every rule S1-S6 over one core source file (`rel` from the repository root); `roots` are the names of the
 /// repository's top-level directories (S3: a table of them is paths, not words). The file's crate is taken
 /// to depend on no third-party crate (see [`core_file_findings_in`]).
+#[cfg(test)] // the tests' entry point; the check calls core_file_findings_in
 pub(crate) fn core_file_findings(
     rel: &str,
     text: &str,
@@ -1508,7 +1509,7 @@ pub(crate) fn core_file_findings(
     core_file_findings_in(rel, text, vocab, roots, &BTreeSet::new())
 }
 
-/// [`core_file_findings`] for a file whose crate depends on the third-party crates `external` (as code names
+/// `core_file_findings` for a file whose crate depends on the third-party crates `external` (as code names
 /// them, [`external_crates`]): S2 does not read a `use` path into one of them (G15).
 pub(crate) fn core_file_findings_in(
     rel: &str,
