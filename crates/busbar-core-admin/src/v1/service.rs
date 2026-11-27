@@ -1034,7 +1034,7 @@ pub(crate) fn hook_candidate_refusal(edited: Option<&str>, refused: AdminError) 
     let AdminError::Validation(text) = refused else {
         return refused;
     };
-    let hook = busbar_plugin_abi::types::KindCode::Hook.word();
+    let hook = busbar_plugin_sdk::types::KindCode::Hook.word();
     if let Some(own) = edited.and_then(|name| open_refusal::own(&text, hook, name)) {
         return AdminError::plugin_text(
             crate::v1::contract::taxonomy::Cond::HookNoAck,

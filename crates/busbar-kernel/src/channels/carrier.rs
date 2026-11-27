@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{
     CARRIER_STDIO, CH_PER_CALLER, CH_SERIAL, DX_BROADCAST, DX_FINAL, DX_OUTSTANDING, DX_RESIGHT,
     P_SIGNAL, P_TEXT,
 };

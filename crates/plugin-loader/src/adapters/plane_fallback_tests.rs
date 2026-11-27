@@ -273,7 +273,7 @@ fn attempt_describe() -> Reply {
     reply
         .put(
             t::D_UNIT_SUM,
-            &busbar_plugin_abi::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
+            &busbar_plugin_sdk::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
         )
         .unwrap();
     reply

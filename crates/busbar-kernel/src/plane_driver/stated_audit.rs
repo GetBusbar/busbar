@@ -35,7 +35,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use busbar_plugin_abi::plane::AUDIT_REJECTED;
+use busbar_plugin_sdk::plane::AUDIT_REJECTED;
 
 use super::port_money::{write_audit, AuditRow};
 use super::port_serve::Books;

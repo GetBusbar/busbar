@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_plugin_abi::host_side::watch::{
+use busbar_plugin_sdk::host_side::watch::{
     ENTRY_CANCEL, ENTRY_CLOSE, ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESUME,
 };
-use busbar_plugin_abi::records::CEIL_OPEN;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::records::CEIL_OPEN;
+use busbar_plugin_sdk::types::KindCode;
 
 use crate::instance::SlotTable;
 
@@ -42,7 +42,7 @@ impl Holder<'static> {
 
 impl<'a> Holder<'a> {
     /// From the watch table's record of the claim.
-    pub fn of(held: &'a busbar_plugin_abi::host_side::watch::Held) -> Holder<'a> {
+    pub fn of(held: &'a busbar_plugin_sdk::host_side::watch::Held) -> Holder<'a> {
         Holder {
             name: held.thread_name.as_deref(),
             id: held.thread_id,
@@ -158,7 +158,7 @@ pub(crate) fn hard_limit_us(entry: u8, ceiling_us: u32) -> u32 {
 /// opened). The scan reports a method entry at its hard limit, not at its soft ceiling: a call that runs past
 /// the ceiling and returns changes no state.
 pub(crate) fn scan_once(table: &SlotTable) {
-    busbar_plugin_abi::host_side::watch::scan_held(
+    busbar_plugin_sdk::host_side::watch::scan_held(
         |slot, entry| {
             let (ceiling_us, epoch) = table.watch_view(slot, entry);
             (hard_limit_us(entry, ceiling_us), epoch)
@@ -352,7 +352,7 @@ mod holder_tests {
 
     #[test]
     fn a_report_carries_the_thread_the_watch_table_recorded() {
-        let held = busbar_plugin_abi::host_side::watch::Held {
+        let held = busbar_plugin_sdk::host_side::watch::Held {
             thread_name: Some("busbar-worker-3".into()),
             thread_id: 41,
             word: 7,
@@ -367,8 +367,8 @@ mod holder_tests {
 mod soft_ceiling_tests {
     use std::sync::atomic::AtomicBool;
 
-    use busbar_plugin_abi::host_side::scrub::Scrub;
-    use busbar_plugin_abi::host_side::watch::{enter, init, leave};
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::host_side::watch::{enter, init, leave};
 
     use super::*;
     use crate::call::kinds;

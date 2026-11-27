@@ -11,19 +11,19 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
-use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::{decode_metrics, Answer};
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::host_side::driver::Driver;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_abi::kinds::hook::hook::{
+use busbar_plugin_sdk::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
+use busbar_plugin_sdk::fail::{failed, CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::{decode_metrics, Answer};
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::driver::Driver;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::{sync_bufs, BufQueues};
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::kinds::hook::hook::{
     tag, Verdict as VerdictRec, M_ON_IO, VERB_REJECT, VERB_REWRITE,
 };
-use busbar_plugin_abi::records::{tag as gtag, RecErr, Records};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::records::{tag as gtag, RecErr, Records};
+use busbar_plugin_sdk::types::Status;
 
 use crate::call::kinds::hook::Proxy;
 use crate::instance::ErrorBook;
@@ -226,7 +226,7 @@ pub fn decode_answer(recs: Records<'_>, scrub: &Scrub) -> Result<HookAnswer, Rec
         for rec in recs {
             let rec = rec?;
             if rec.tag == gtag::METRIC {
-                busbar_plugin_abi::host_side::answer::decode_metric(rec.body)?;
+                busbar_plugin_sdk::host_side::answer::decode_metric(rec.body)?;
             }
         }
     }
@@ -325,12 +325,12 @@ pub fn port_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::fail::failed;
-    use busbar_plugin_abi::fail::refused::R_POLICY;
-    use busbar_plugin_abi::kinds::hook::hook::{
+    use busbar_plugin_sdk::fail::failed;
+    use busbar_plugin_sdk::fail::refused::R_POLICY;
+    use busbar_plugin_sdk::kinds::hook::hook::{
         tag, VERB_ABSTAIN, VERB_PREFER, VERB_REJECT, VERB_RESTRICT,
     };
-    use busbar_plugin_abi::records::{Reply, Writer};
+    use busbar_plugin_sdk::records::{Reply, Writer};
 
     fn scrub_with(secret: &[u8]) -> Scrub {
         Scrub::from_needles([secret])
@@ -351,8 +351,8 @@ mod tests {
     /// order; a malformed METRIC records nothing and is a FAULT.
     #[test]
     fn an_answers_metric_records_reach_the_sink() {
-        use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
-        use busbar_plugin_abi::types::KindCode;
+        use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
+        use busbar_plugin_sdk::types::KindCode;
         use busbar_ports::metric::{Family, MetricDecl, Recorder, Sample, Scope, Value};
         /// Every observation here fits its declaration: an audited refusal is a failure.
         fn no_refusal(kind: &'static str, instance: &str, reason: &str) {

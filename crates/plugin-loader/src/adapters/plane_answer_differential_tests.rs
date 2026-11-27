@@ -22,9 +22,9 @@
 //! Runs in CI on every pipeline (it is an ordinary unit test) until the old judge is deleted.
 
 use super::*;
-use busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S;
-use busbar_plugin_abi::fail::{refused, FAIL_TEXT_WIRE_MAX};
-use busbar_plugin_abi::records::{FailRec, TokenRec};
+use busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S;
+use busbar_plugin_sdk::fail::{refused, FAIL_TEXT_WIRE_MAX};
+use busbar_plugin_sdk::records::{FailRec, TokenRec};
 
 use super::old_judge;
 
@@ -317,7 +317,7 @@ fn fail_tail(rng: &mut Rng, status: Status, r: &mut Reply) {
             0 => r
                 .put_pod(
                     g::ERROR,
-                    &busbar_plugin_abi::records::U32Rec { value: 7, _r: 0 },
+                    &busbar_plugin_sdk::records::U32Rec { value: 7, _r: 0 },
                 )
                 .unwrap(),
             1 | 2 => r.put_fact(FACT_RETRY_AFTER_S, rng.below(9)).unwrap(),
@@ -614,19 +614,19 @@ mod live {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Mutex, OnceLock};
 
-    use busbar_ffi::host::{OpenAnswer, OutLease};
-    use busbar_ffi::image::Admitted;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::host_side::caller::InstanceLimits;
-    use busbar_plugin_abi::host_side::driver::{Image, Instance, InstanceParts};
-    use busbar_plugin_abi::host_side::HOST;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plane::{self as kind, PlaneReq, Target};
-    use busbar_plugin_abi::plugin::{Endpoints, Open};
-    use busbar_plugin_abi::records::Out;
-    use busbar_plugin_abi::types::KindCode;
-    use busbar_plugin_abi::Plane;
+    use crate::host_fns::HOST;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+    use busbar_plugin_sdk::ffi::image::Admitted;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+    use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts};
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plane::{self as kind, PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::{Endpoints, Open};
+    use busbar_plugin_sdk::records::Out;
+    use busbar_plugin_sdk::types::KindCode;
+    use busbar_plugin_sdk::Plane;
     use busbar_ports::plane::{PlaneIn, PlanePort};
 
     use crate::instance::SlotRecord;
@@ -735,7 +735,7 @@ mod live {
             }
         }
 
-        busbar_plugin_abi::plugin!(Plane, Scripted);
+        busbar_plugin_sdk::plugin!(Plane, Scripted);
     }
 
     /// A fresh instance of the scripted image on a slot of the process slot table (whose fault sink

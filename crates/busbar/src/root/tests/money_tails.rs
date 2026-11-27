@@ -535,8 +535,8 @@ mod run_book_commit {
     use busbar_kernel::plane_driver::port_intents::DurableWork;
     use busbar_kernel::plane_driver::port_work::Binder;
     use busbar_kernel::plane_driver::port_work::{governed_binder, StoreWork};
-    use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-    use busbar_plugin_abi::records::{tag, Reply, Writer};
+    use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+    use busbar_plugin_sdk::records::{tag, Reply, Writer};
 
     use super::{tail, TailBook, NOW};
     use crate::root::store_double::NativeFaults;
@@ -762,7 +762,7 @@ mod run_book_commit {
     fn widgets() -> Caller<'static> {
         Caller {
             plugin: "plane-widgets",
-            kind: busbar_plugin_abi::types::KindCode::Plane,
+            kind: busbar_plugin_sdk::types::KindCode::Plane,
             name: "widgets",
             instance: 7,
             slot: 0,

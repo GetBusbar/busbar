@@ -15,14 +15,14 @@ use std::sync::Arc;
 
 use busbar_contract::secret_ref::Sugars;
 use busbar_kernel::plugin_config::Binder;
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::host_side::caller::InstanceLimits;
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::admit::admit_linked;
+use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{
     BootPhase, Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry,
 };
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+use busbar_plugin_sdk::types::KindCode;
 
 use crate::{min3_second as probe, min3_store as store};
 

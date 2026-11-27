@@ -10,8 +10,8 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use busbar_plugin_abi::host::level;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host::level;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 
 use crate::min3_second::{self as fx, CLOSE_LINE};

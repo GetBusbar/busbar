@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::transport::{END_FAILED, END_FLUSH, MSG_BINARY, MSG_FIN, MSG_TEXT};
+use busbar_plugin_sdk::transport::{END_FAILED, END_FLUSH, MSG_BINARY, MSG_FIN, MSG_TEXT};
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -456,16 +456,16 @@ fn native_close_answer_takes_parts_the_end_marks_and_one_close() {
 // leftover and each subsequent input as a complete binary message. Wire bytes expose native calls.
 mod fixture {
     use super::*;
-    use busbar_plugin_abi::fail::{failed, Fail};
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{Out, Records};
-    use busbar_plugin_abi::transport::{
+    use busbar_plugin_sdk::fail::{failed, Fail};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Records};
+    use busbar_plugin_sdk::transport::{
         self as tp, tag as tt, CloseRec, ConnInfo, StreamBody, StreamFlow, WakeAt,
     };
-    use busbar_plugin_abi::types::{Bytes, Slice};
-    use busbar_plugin_abi::Transport;
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+    use busbar_plugin_sdk::Transport;
     use std::sync::atomic::AtomicUsize;
 
     pub static LOCK: Mutex<()> = Mutex::new(());
@@ -494,7 +494,7 @@ mod fixture {
         let value = u32::try_from(n).unwrap_or(u32::MAX);
         out.put_pod(
             tt::TAKEN,
-            &busbar_plugin_abi::records::U32Rec { value, _r: 0 },
+            &busbar_plugin_sdk::records::U32Rec { value, _r: 0 },
         )
         .map_err(full)
     }
@@ -689,7 +689,7 @@ mod fixture {
             Ok(())
         }
     }
-    busbar_plugin_abi::plugin!(Transport, Framer, name: "fixture-native-stream");
+    busbar_plugin_sdk::plugin!(Transport, Framer, name: "fixture-native-stream");
     pub fn reset() {
         for count in [&BEGINS, &CLOSES, &EOFS, &DROPS, &TIMERS, &CREDIT] {
             count.store(0, Ordering::SeqCst);

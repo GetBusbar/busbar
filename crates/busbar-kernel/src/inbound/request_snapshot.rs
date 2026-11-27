@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_ports::auth::AuthIn;
 use busbar_ports::PortError;
 
@@ -53,7 +53,7 @@ impl std::error::Error for SnapshotError {}
 impl From<SnapshotError> for PortError {
     fn from(_: SnapshotError) -> Self {
         Self::Failed {
-            code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+            code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
             text: "request snapshot unavailable".into(),
             retry_after_s: None,
             backend_status: None,
@@ -114,7 +114,7 @@ fn append(
 
 /// SR5c: a plane may hold the admitted body past its `request` call (`host_side::lend`); the hold is one more
 /// reference to this snapshot, so the body stays charged and unchanged until the plane gives it back.
-impl busbar_plugin_abi::host_side::lend::Lendable for ChargedRequestSnapshot {
+impl busbar_plugin_sdk::host_side::lend::Lendable for ChargedRequestSnapshot {
     fn lent(&self) -> &[u8] {
         self.body()
     }

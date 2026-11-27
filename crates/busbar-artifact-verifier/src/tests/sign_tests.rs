@@ -118,7 +118,7 @@ fn trust_configuration_reports_invalid_embedded_roots_even_with_opt_in() {
 
 #[test]
 fn canonical_fields_match_the_wire_manifest_with_only_signature_omitted() {
-    use busbar_json::JsonValueMutTrait;
+    use busbar_plugin_sdk::json::JsonValueMutTrait;
     for manifest in [
         Manifest::default(),
         Manifest {

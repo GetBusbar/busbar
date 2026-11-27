@@ -3,4 +3,4 @@
 
 mod ref_auth;
 use ref_auth::PLUGIN;
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::export!(PLUGIN);

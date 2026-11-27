@@ -388,7 +388,7 @@ fn native_schema(
         lib,
         manifest,
         policy,
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &busbar_plugin_loader::host_fns::HOST,
         process.slots(),
         late,
     );

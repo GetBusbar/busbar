@@ -611,10 +611,10 @@ fn selected_rig_kind(
         catalog: false,
         resource_kinds: vec![Box::<str>::from("pool")].into(),
     };
-    let mut wire = busbar_plugin_abi::records::Reply::new();
-    busbar_plugin_abi::resource_admission::write_selection(
+    let mut wire = busbar_plugin_sdk::records::Reply::new();
+    busbar_plugin_sdk::resource_admission::write_selection(
         &mut wire,
-        &[busbar_plugin_abi::resource_admission::Scope {
+        &[busbar_plugin_sdk::resource_admission::Scope {
             kind: "pool",
             value: selected,
         }],

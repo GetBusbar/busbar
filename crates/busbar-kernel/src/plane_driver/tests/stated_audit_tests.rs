@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::caps::PrincipalId;
 use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_REJECTED};
-use busbar_plugin_abi::plane::{AUDIT_APPLIED, AUDIT_REJECTED};
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::plane::{AUDIT_APPLIED, AUDIT_REJECTED};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_ports::plane::{route_who, PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
@@ -485,7 +485,7 @@ fn never_admitted() -> crate::plane_driver::port_admission::Pending {
         allocation,
         Arc::new(RequestRoutes::new("seat", None, None, None).unwrap()),
         None,
-        |_| Err(CoreRefusals::new().for_core(0, busbar_plugin_abi::fail::refused::R_POLICY)),
+        |_| Err(CoreRefusals::new().for_core(0, busbar_plugin_sdk::fail::refused::R_POLICY)),
     )
 }
 

@@ -16,7 +16,7 @@
 //! dev-dependency opt-in, STH-ROWS D-7); without it the suite panics with that instruction.
 
 use crate::fake_needs::FakeNeeds;
-use busbar_plugin_abi::plugin::Plugin;
+use busbar_plugin_sdk::plugin::Plugin;
 
 #[cfg(feature = "test-seal")]
 pub(crate) fn run_parameterized(
@@ -51,7 +51,7 @@ mod cases {
     };
     use busbar_contract::plugin::TestKernelSeal;
     use busbar_contract::Secret;
-    use busbar_plugin_abi::plugin::Plugin;
+    use busbar_plugin_sdk::plugin::Plugin;
     use busbar_ports::store::StoreHandle;
 
     use crate::fake_needs::FakeNeeds;

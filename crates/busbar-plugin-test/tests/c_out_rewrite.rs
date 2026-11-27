@@ -8,7 +8,7 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 //!
 //! W1-H1: only a C plugin can rewrite the raw channel, so the fixture is C, built from `busbar_plugin.h` alone
-//! (busbar-plugin-abi/tests/c_header/out_rewrite.c) as a shared library, admitted through the loader's own
+//! (busbar-plugin-sdk/tests/c_header/out_rewrite.c) as a shared library, admitted through the loader's own
 //! `admit` (as C-HEADER's admit arm admits fixture.c) and driven through busbar-ffi's safe host API with the real
 //! `HOST` (its `grow` is the host's). What the authority means is IF §2 (`RawOut` "carries no authority: the host
 //! keeps the real pointer, capacity and max_out in its own OutBuf and rewrites `ptr`/`cap` on `grow`") and §5
@@ -17,9 +17,9 @@
 //! `grow` hands the plugin the host's pointer and capacity back.
 
 #[cfg(unix)]
-use busbar_plugin_abi::secret::tag::VALUE;
+use busbar_plugin_sdk::secret::tag::VALUE;
 #[cfg(unix)]
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::types::Status;
 
 /// The fixture built from the header alone as a shared library for this host (its stamp's `target` is the host's
 /// `<arch>-<os>-<env>`), with `$CC` (default `cc`) under `-std=c11 -Wall -Werror -shared -fPIC`; built once.
@@ -28,8 +28,8 @@ fn fixture_library() -> &'static [u8] {
     static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     BYTES.get_or_init(|| {
         let abi =
-            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../busbar-plugin-abi"));
-        let target = busbar_plugin_abi::stamp::target_now();
+            std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../busbar-plugin-sdk"));
+        let target = busbar_plugin_sdk::stamp::target_now();
         let end = target.iter().position(|&b| b == 0).unwrap_or(target.len());
         let target = std::str::from_utf8(&target[..end]).expect("an ASCII target");
         let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -61,11 +61,11 @@ fn fixture_library() -> &'static [u8] {
 /// (the fixture's FIXTURE_MAX_OUT): the final status and the answer's records as the host's buffer holds them.
 #[cfg(unix)]
 fn resolve(name: &str) -> (Status, Vec<(u16, Vec<u8>)>) {
-    use busbar_plugin_abi::host_side::HOST;
-    use busbar_plugin_abi::plugin::__rt::host::{ChainBufs, OpenAnswer, OutLease, Started};
-    use busbar_plugin_abi::plugin::__rt::kind as marker;
-    use busbar_plugin_abi::records::Records;
+    use busbar_plugin_loader::host_fns::HOST;
     use busbar_plugin_loader::test_native::{admit_bytes, test_manifest};
+    use busbar_plugin_sdk::plugin::__rt::host::{ChainBufs, OpenAnswer, OutLease, Started};
+    use busbar_plugin_sdk::plugin::__rt::kind as marker;
+    use busbar_plugin_sdk::records::Records;
 
     let lease = || OutLease::new(vec![0; 4096], 1 << 20).expect("a free ACTIVE slot");
     let bytes = fixture_library();
@@ -86,9 +86,9 @@ fn resolve(name: &str) -> (Status, Vec<(u16, Vec<u8>)>) {
     let mut bufs = ChainBufs::new();
     let at = bufs.push(format!("{{\"name\":\"{name}\"}}").into_bytes());
     let status = match inst.start(
-        busbar_plugin_abi::secret::slot::resolve,
+        busbar_plugin_sdk::secret::slot::resolve,
         bufs,
-        |bufs, cross| busbar_plugin_abi::secret::pack::resolve(0, bufs.get(at), cross),
+        |bufs, cross| busbar_plugin_sdk::secret::pack::resolve(0, bufs.get(at), cross),
         &mut out,
     ) {
         Started::Done(status) => status,

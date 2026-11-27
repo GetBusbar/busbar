@@ -21,8 +21,8 @@ use busbar_contract::measurement::UnitCount;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::vocab::OUTCOME_APPLIED;
 use busbar_contract::{Count, UnitKey};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{UsageRec, AUDIT_APPLIED, SRC_REPORTED, W_MEMBER};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{UsageRec, AUDIT_APPLIED, SRC_REPORTED, W_MEMBER};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 

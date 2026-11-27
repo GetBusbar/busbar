@@ -3,10 +3,10 @@
 
 use crate::fake_needs::{ConnScript, FakeNeeds};
 use crate::sockets::{Limits, Security, SocketTargets};
-use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::{ConnId, NeedErr, Needs, OpenNeed, TlsMode};
-use busbar_plugin_abi::need::open_flag;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{ConnId, NeedErr, Needs, OpenNeed, TlsMode};
+use busbar_plugin_sdk::need::open_flag;
+use busbar_plugin_sdk::types::KindCode;
 use std::future::Future;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

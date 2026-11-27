@@ -10,9 +10,9 @@ use crate::adapters::plane::{
     decode_answer, decode_describe, retired_word, Call, DescribeInvalid, PlaneDescribe,
     RetiredRefusals, RetiredWord,
 };
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{RecErr, Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::Declaration;
 
 // Row 8: the SIGN intent (SignRec { check, flags } + payload), retired by the move.
@@ -43,7 +43,7 @@ const FB_PREPARED_ESTIMATES: u32 = 1 << 2;
 const SIZE: FaultReason = FaultReason::BadRecords(RecErr::Size);
 
 /// The number of items `r` decodes to as an answer of `call`, or the fault.
-fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_abi::fail::FaultReason> {
+fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_sdk::fail::FaultReason> {
     let mut items = 0usize;
     decode_answer(
         call,

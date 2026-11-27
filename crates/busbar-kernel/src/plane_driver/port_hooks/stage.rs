@@ -11,7 +11,7 @@ use super::{
     call, CandidateView, Candidates, Invocation, Projection, RouteCounters, Selected, Selection,
 };
 use crate::host_services::{HookGrant, InvocationContext};
-use busbar_plugin_abi::kinds::hook::hook as abi;
+use busbar_plugin_sdk::kinds::hook::hook as abi;
 use busbar_ports::{
     plane::{PlaneIn, UsageClass},
     FactVal, PortError,
@@ -747,7 +747,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                         // refuses the request, so content the hook was granted to change never
                         // goes on unchanged; any other keeps the original.
                         Err(SessionError::Port(PortError::Refused {
-                            code: busbar_plugin_abi::fail::refused::R_INVALID,
+                            code: busbar_plugin_sdk::fail::refused::R_INVALID,
                             ..
                         })) => {
                             if let Some(row) = records.last_mut() {
@@ -1136,7 +1136,7 @@ fn normalize(answer: &mut busbar_ports::hook::HookAnswer, candidates: &[Candidat
 fn unavailable() -> SessionError {
     SessionError::HookRefused(crate::refusal::ClientRefusal {
         status: 503,
-        code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+        code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
         text: std::borrow::Cow::Borrowed(
             "A required gate could not complete. Please retry shortly.",
         ),
@@ -1323,7 +1323,7 @@ mod tests {
         use crate::plane_driver::port_hooks::tests::{configured, Fixture};
         use crate::plane_driver::port_hooks::{Candidates, Projection};
         use crate::plane_driver::port_session::Effects;
-        use busbar_plugin_abi::kinds::hook::hook as abi;
+        use busbar_plugin_sdk::kinds::hook::hook as abi;
         use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
         use busbar_ports::{CallCx, FactRef, FactVal};
         use std::sync::Arc;
@@ -1419,7 +1419,7 @@ mod tests {
         use crate::plane_driver::port_hooks::tests::{configured, Fixture};
         use crate::plane_driver::port_hooks::{Candidates, Projection};
         use crate::plane_driver::port_session::{Effects, SessionError};
-        use busbar_plugin_abi::kinds::hook::hook as abi;
+        use busbar_plugin_sdk::kinds::hook::hook as abi;
         use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
         use busbar_ports::{CallCx, FactRef};
         use std::sync::{Arc, Mutex};
@@ -1570,7 +1570,7 @@ mod tests {
         use crate::plane_driver::port_hooks::tests::{configured, Fixture};
         use crate::plane_driver::port_hooks::{Candidates, Projection};
         use crate::plane_driver::port_session::{Effects, SessionError};
-        use busbar_plugin_abi::kinds::hook::hook as abi;
+        use busbar_plugin_sdk::kinds::hook::hook as abi;
         use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
         use busbar_ports::CallCx;
         use std::sync::Arc;
@@ -1684,8 +1684,8 @@ mod tests {
         use crate::config::{PromptAccess, UserAccess};
         use crate::plane_driver::port_session::SessionError;
         use crate::refusal::CoreRefusals;
-        use busbar_plugin_abi::fail::refused::R_POLICY;
-        use busbar_plugin_abi::kinds::hook::hook as abi;
+        use busbar_plugin_sdk::fail::refused::R_POLICY;
+        use busbar_plugin_sdk::kinds::hook::hook as abi;
         use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
         use std::sync::Arc;
 

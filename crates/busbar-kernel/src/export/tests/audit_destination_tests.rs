@@ -5,7 +5,7 @@
 //! audit stream; any other is refused with the published BUSBAR-3131.
 
 use crate::export::audit_destination::{audit_to, declares_audit, AuditTo};
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::export::{
     AuditBatch, AuditBounds, AuditError, Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds,
     ScopeInfo,
@@ -19,7 +19,7 @@ struct Sink {
 
 impl ExportPort for Sink {
     fn streams(&self) -> u32 {
-        1 << busbar_plugin_abi::export::STREAM_LOGS
+        1 << busbar_plugin_sdk::export::STREAM_LOGS
     }
     fn scopes(&self) -> &[ScopeInfo] {
         &[]
@@ -138,7 +138,7 @@ fn a_port_that_states_nothing_carries_no_audit_stream_and_refuses_a_batch() {
     assert!(matches!(
         answer,
         Err(AuditError::Port(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared
+            busbar_plugin_sdk::fail::CallError::NotDeclared
         )))
     ));
 }

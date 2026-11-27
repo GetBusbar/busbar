@@ -9,7 +9,7 @@
 //! Original cases not recovered here are named in the card report with what they wait on.
 
 use super::*;
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::records::Records;
 
 #[cfg(unix)]
 #[path = "native_listener_observer.rs"]
@@ -618,7 +618,7 @@ async fn abort_before_first_poll_retires_the_inflow_while_its_sibling_stays_live
 async fn final_fields_follow_data_and_are_acknowledged_before_the_producer_returns() {
     use axum::http::{HeaderMap, HeaderValue};
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
-    use busbar_plugin_abi::transport::{E_BODY, E_HEAD, E_TRAILERS};
+    use busbar_plugin_sdk::transport::{E_BODY, E_HEAD, E_TRAILERS};
     use bytes::Bytes;
 
     struct Frames(std::collections::VecDeque<http_body::Frame<Bytes>>);
@@ -701,7 +701,7 @@ async fn an_early_closing_field_declaration_keeps_an_exact_body_from_becoming_si
     let fields: Vec<(String, Vec<u8>)> = Records::new(head.bytes.as_slice())
         .filter_map(|record| {
             let record = record.unwrap();
-            (record.tag == busbar_plugin_abi::records::tag::PAIR).then(|| {
+            (record.tag == busbar_plugin_sdk::records::tag::PAIR).then(|| {
                 let (name, value) = record.pair().unwrap();
                 (name.to_owned(), value.to_vec())
             })

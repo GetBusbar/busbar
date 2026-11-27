@@ -10,16 +10,16 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::{fact, refused, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::host_side::driver::Driver;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_abi::kinds::secret::secret::{tag, F_LEASE_S};
-use busbar_plugin_abi::records::{FactRec, RecErr, Records};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::fail::{fact, refused, CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::driver::Driver;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::kinds::secret::secret::{tag, F_LEASE_S};
+use busbar_plugin_sdk::records::{FactRec, RecErr, Records};
+use busbar_plugin_sdk::types::Status;
 
 use crate::call::kinds::secret::Proxy;
 use busbar_ports::codec::secret::encode_reference;
@@ -161,13 +161,13 @@ pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
     for rec in recs {
         let rec = rec?;
         match rec.tag {
-            busbar_plugin_abi::records::tag::METRIC => {}
+            busbar_plugin_sdk::records::tag::METRIC => {}
             tag::VALUE if value.is_none() => {
                 let mut v = SecureVec::new();
                 v.extend_from_slice(rec.body);
                 value = Some(v);
             }
-            busbar_plugin_abi::records::tag::FACT if lease_s.is_none() => {
+            busbar_plugin_sdk::records::tag::FACT if lease_s.is_none() => {
                 let f = rec.pod::<FactRec>()?;
                 if f._r != 0 {
                     return Err(RecErr::Reserved);
@@ -177,7 +177,7 @@ pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
                 }
                 lease_s = Some(f.value);
             }
-            tag::VALUE | busbar_plugin_abi::records::tag::FACT => return Err(RecErr::Size),
+            tag::VALUE | busbar_plugin_sdk::records::tag::FACT => return Err(RecErr::Size),
             other => return Err(RecErr::Unknown(other)),
         }
     }

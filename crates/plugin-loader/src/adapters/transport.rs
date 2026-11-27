@@ -13,20 +13,20 @@
 
 use std::sync::atomic::AtomicBool;
 
-use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
-use busbar_plugin_abi::fail::failed::F_LIMIT;
-use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::out_bufs::{sync_out, HostOut};
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_abi::records::{tag as generic, Rec, RecErr, Records, Reply, U32Rec, Writer};
-use busbar_plugin_abi::transport::{
+use busbar_plugin_sdk::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
+use busbar_plugin_sdk::fail::failed::F_LIMIT;
+use busbar_plugin_sdk::fail::{CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::out_bufs::{sync_out, HostOut};
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::records::{tag as generic, Rec, RecErr, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::transport::{
     self as t, tag, ConnInfo, CLOSE_ABORT, CLOSE_GRACEFUL, DG_SECURED, EV_KEYING, EV_PATH,
     EV_RENDEZVOUS, E_HEAD, FB_CLIENT, FB_SERVER, MSG_BINARY, MSG_FIN, MSG_TEXT, ROLE_CLIENT,
     ROLE_SERVER, SH_END_STREAM,
 };
-use busbar_plugin_abi::types::{Bytes, Status, Str};
-use busbar_plugin_abi::wire::{Breach, Wire};
+use busbar_plugin_sdk::types::{Bytes, Status, Str};
+use busbar_plugin_sdk::wire::{Breach, Wire};
 
 use crate::call::kinds::transport::{self as session_calls, Pieces, Proxy};
 use crate::call::Mono;
@@ -374,7 +374,7 @@ impl TransportPort for TransportAdapter {
 /// own fault, refused before any call (the plugin is not charged).
 fn emit_misuse() -> PortError {
     PortError::Failed {
-        code: busbar_plugin_abi::fail::failed::F_LIMIT,
+        code: busbar_plugin_sdk::fail::failed::F_LIMIT,
         text: Box::from("the engine built an emit whose pieces and parts disagree"),
         retry_after_s: None,
         backend_status: None,
@@ -386,7 +386,7 @@ fn emit_misuse() -> PortError {
 /// or H_SEALED_QUERY record among the head's sealed records). Handed to `f` from this stack: a head
 /// with more sealed values than fit inline spills to the heap, once, for that call.
 fn sealed_lengths(head: &[u8], f: impl FnOnce(&[u32])) -> Result<(), RecErr> {
-    use busbar_plugin_abi::vocab::head1::{tag as h, SealedPairRec};
+    use busbar_plugin_sdk::vocab::head1::{tag as h, SealedPairRec};
     const INLINE: usize = 8;
     let mut inline = [0u32; INLINE];
     let mut spill: Vec<u32> = Vec::new();
@@ -428,7 +428,7 @@ fn too_big() -> PortError {
 }
 
 /// The EV_* code and its one-record argument.
-fn event_arg(ev: &TransportEvent<'_>) -> Result<(u32, Reply), busbar_plugin_abi::records::Full> {
+fn event_arg(ev: &TransportEvent<'_>) -> Result<(u32, Reply), busbar_plugin_sdk::records::Full> {
     /// Record head, the 8-byte pod and the padding to the next multiple of 8.
     const ROOM: usize = 8 + 8 + 7;
     match *ev {
@@ -682,7 +682,7 @@ fn walk(
         let rec = rec?;
         if rec.tag == generic::METRIC {
             if wire.is_some() {
-                busbar_plugin_abi::host_side::answer::decode_metric(rec.body)?;
+                busbar_plugin_sdk::host_side::answer::decode_metric(rec.body)?;
             }
             continue;
         }
@@ -974,10 +974,10 @@ fn pairs(tail: &[u8]) -> Result<Records<'_>, Bad> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::fail::refused::R_DENIED;
-    use busbar_plugin_abi::host_side::scrub::FAIL_TEXT_SHOWN;
-    use busbar_plugin_abi::records::Full;
-    use busbar_plugin_abi::transport::{
+    use busbar_plugin_sdk::fail::refused::R_DENIED;
+    use busbar_plugin_sdk::host_side::scrub::FAIL_TEXT_SHOWN;
+    use busbar_plugin_sdk::records::Full;
+    use busbar_plugin_sdk::transport::{
         CloseRec, PathReqRec, SecureRec, SendTo, StreamBody, StreamFlow, StreamHead, StreamReset,
         WakeAt, E_BODY, FB_DATAGRAM, ROLE_DATAGRAM,
     };
@@ -1270,7 +1270,7 @@ mod tests {
     /// never reaches the sink, and the breach names its rule.
     #[test]
     fn a_breach_of_the_output_model_gives_the_sink_nothing_and_names_its_rule() {
-        use busbar_plugin_abi::wire::Rule;
+        use busbar_plugin_sdk::wire::Rule;
         type Build = fn(&mut Reply) -> Result<(), Full>;
         let cases: [(Rule, Build); 7] = [
             // L2: a part on a stream that is not open.
@@ -1327,7 +1327,7 @@ mod tests {
     /// L5: a transport cannot declare an end the engine did not ask for.
     #[test]
     fn an_end_the_engine_did_not_ask_for_is_a_breach() {
-        use busbar_plugin_abi::wire::Rule;
+        use busbar_plugin_sdk::wire::Rule;
         let mut wire = Wire::new();
         opened_by_head(&mut wire, 7);
         wire.asked(7, E_HEAD | E_BODY, 7, &[]);

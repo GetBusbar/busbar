@@ -510,7 +510,7 @@ pub fn described_plane_routes<'a>(
     instance: &'a str,
     routes: &'a [busbar_ports::plane::RouteInfo],
 ) -> Vec<PlaneRoute<'a>> {
-    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY};
+    use busbar_plugin_sdk::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY};
     routes
         .iter()
         .filter(|route| route.flags & (ROUTE_ADMIN | ROUTE_LINE | ROUTE_RECOVERY) == 0)

@@ -8,8 +8,8 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::plane::{
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };

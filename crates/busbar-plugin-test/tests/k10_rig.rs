@@ -23,10 +23,10 @@ use busbar_kernel::plane_grants::{GrantResolver, RequestGrants, SealedTickets};
 use busbar_kernel::plugin_records::StoreRecords;
 use busbar_kernel::push::StorePushQueue;
 use busbar_kernel::upstreams::{UpstreamAuth, UpstreamDef, UpstreamTls, Upstreams};
-use busbar_plugin_abi::auth::{FB_LOGIN_REDIRECT, SECURITY_CHECK};
-use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::auth::{FB_LOGIN_REDIRECT, SECURITY_CHECK};
+use busbar_plugin_sdk::fail::refused::R_UNSUPPORTED;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::auth::{
     AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify,
 };
@@ -382,7 +382,7 @@ pub fn resolve(rt: &tokio::runtime::Runtime, host: &KernelIntents<StoreRecords>)
     let answer = vec![
         Intent::Issue {
             check: 3,
-            flags: busbar_plugin_abi::plane::ISSUE_ONCE,
+            flags: busbar_plugin_sdk::plane::ISSUE_ONCE,
             ttl_s: 60,
             resource: lent.put(b"realtime:calls"),
             record: None,
@@ -430,7 +430,7 @@ pub fn order(pieces: &[Piece]) -> Vec<u32> {
 
 /// The §8.6 order of the result kinds this answer produces.
 pub fn if_order() -> Vec<u32> {
-    use busbar_plugin_abi::plane::{P_ENTITLE, P_ISSUED, P_LOOKUP};
+    use busbar_plugin_sdk::plane::{P_ENTITLE, P_ISSUED, P_LOOKUP};
     vec![P_LOOKUP, P_ENTITLE, P_ISSUED]
 }
 
@@ -444,8 +444,8 @@ pub fn piece(pieces: &[Piece], flags: u32) -> &[u8] {
 }
 
 /// The (pod, tail) of every record of `tag` in `bytes`.
-pub fn records_of<T: busbar_plugin_abi::records::Pod>(bytes: &[u8], tag: u16) -> Vec<(T, Vec<u8>)> {
-    busbar_plugin_abi::records::Records::new(bytes)
+pub fn records_of<T: busbar_plugin_sdk::records::Pod>(bytes: &[u8], tag: u16) -> Vec<(T, Vec<u8>)> {
+    busbar_plugin_sdk::records::Records::new(bytes)
         .map(|rec| rec.expect("well-framed records"))
         .filter(|rec| rec.tag == tag)
         .map(|rec| {

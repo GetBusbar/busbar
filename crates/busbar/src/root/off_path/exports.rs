@@ -80,14 +80,14 @@ fn export_image(
     let (images, identity) = native(module, read)?;
     images
         .described(&identity)
-        .filter(|described| described.kind == busbar_plugin_abi::types::KindCode::Export)
+        .filter(|described| described.kind == busbar_plugin_sdk::types::KindCode::Export)
 }
 
 /// What an export image's describe states, as the kernel's config admission asks it (§8.5): its
 /// D_STREAMS ids (the stream bytes of [`Probed`]; absent = none) and its D_RECORDER needs. Settings are
 /// the instance's own and are judged by its open, as for every other kind.
 fn probed(instance: &str, described: &busbar_plugin_loader::instance::Described) -> Probed {
-    use busbar_plugin_abi::kinds::export::export::{tag, RecorderRec};
+    use busbar_plugin_sdk::kinds::export::export::{tag, RecorderRec};
     let mut problems = Vec::new();
     let stream_ids = described
         .items
@@ -100,7 +100,7 @@ fn probed(instance: &str, described: &busbar_plugin_loader::instance::Described)
         .iter()
         .find(|(t, _)| *t == tag::D_RECORDER)
         .and_then(|(t, body)| {
-            let rec = busbar_plugin_abi::records::Rec { tag: *t, body };
+            let rec = busbar_plugin_sdk::records::Rec { tag: *t, body };
             let needs = match rec.pod::<RecorderRec>() {
                 Ok(needs) => needs,
                 Err(e) => {
@@ -160,7 +160,7 @@ impl ExportAxis for RootExports {
         read: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Option<String> {
         export_image(module, read)?
-            .paths(busbar_plugin_abi::kinds::export::export::tag::D_ONE_INSTANCE)
+            .paths(busbar_plugin_sdk::kinds::export::export::tag::D_ONE_INSTANCE)
             .next()
             .map(str::to_owned)
     }
@@ -176,7 +176,7 @@ impl ExportAxis for RootExports {
             .identities()
             .filter(|identity| {
                 images.described(identity).is_some_and(|described| {
-                    described.kind == busbar_plugin_abi::types::KindCode::Export
+                    described.kind == busbar_plugin_sdk::types::KindCode::Export
                 })
             })
             .flat_map(|identity| images.names(identity))

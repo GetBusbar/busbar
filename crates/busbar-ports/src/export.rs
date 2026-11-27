@@ -3,7 +3,7 @@
 
 //! The export port (IF §11.3, round 33 §49); `adapters::export::ExportAdapter` is its one implementation.
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 use crate::{CallCx, PortError};
 
@@ -39,11 +39,11 @@ pub struct PullScope {
 /// these at open and serves them; it names no scope of its own.
 pub const PRODUCER_SCOPES: &[PullScope] = &[
     PullScope {
-        scope: busbar_plugin_abi::export::SCOPE_METRICS,
+        scope: busbar_plugin_sdk::export::SCOPE_METRICS,
         path: "/metrics",
     },
     PullScope {
-        scope: busbar_plugin_abi::export::SCOPE_HOOKS,
+        scope: busbar_plugin_sdk::export::SCOPE_HOOKS,
         path: "/metrics/hooks",
     },
 ];
@@ -270,7 +270,7 @@ pub trait ExportPort: Send + Sync + 'static {
         let _ = (cx, batch);
         Box::pin(async {
             Err(AuditError::Port(PortError::Call(
-                busbar_plugin_abi::fail::CallError::NotDeclared,
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
             )))
         })
     }

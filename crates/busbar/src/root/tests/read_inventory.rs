@@ -20,7 +20,7 @@ impl Drop for Scratch {
 }
 
 fn archive(dir: &Path, version: &str, error: u16) -> (Vec<u8>, [u8; 32]) {
-    let source = include_str!("../../../../busbar-plugin-abi/tests/c_header/fixture.c")
+    let source = include_str!("../../../../busbar-plugin-sdk/tests/c_header/fixture.c")
         .replace(".version = \"1.6.0\"", &format!(".version = \"{version}\""))
         .replace("FIXTURE_ERROR 7071u", &format!("FIXTURE_ERROR {error}u"));
     let input = dir.join(format!("fixture-{version}.c"));
@@ -28,10 +28,10 @@ fn archive(dir: &Path, version: &str, error: u16) -> (Vec<u8>, [u8; 32]) {
     std::fs::write(&input, source).unwrap();
     std::fs::write(
         dir.join("busbar_plugin.h"),
-        include_str!("../../../../busbar-plugin-abi/include/busbar_plugin.h"),
+        include_str!("../../../../busbar-plugin-sdk/include/busbar_plugin.h"),
     )
     .unwrap();
-    let target = busbar_plugin_abi::stamp::target_now();
+    let target = busbar_plugin_sdk::stamp::target_now();
     let end = target.iter().position(|&b| b == 0).unwrap_or(target.len());
     let target = std::str::from_utf8(&target[..end]).unwrap();
     let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
@@ -101,7 +101,7 @@ fn assert_image(files: &FileImages, version: &str, digest: [u8; 32], error: u16)
         described
             .items
             .iter()
-            .find(|(tag, _)| *tag == busbar_plugin_abi::records::tag::D_ERRORS)
+            .find(|(tag, _)| *tag == busbar_plugin_sdk::records::tag::D_ERRORS)
             .unwrap()
             .1,
         error.to_le_bytes(),

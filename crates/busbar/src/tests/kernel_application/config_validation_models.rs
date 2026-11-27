@@ -388,7 +388,7 @@ fn test_validate_model_without_provider_error() {
 
 /// The explicit plaintext acceptance the root-listener fixtures write (#359 SEC-L1).
 fn fixture_plaintext() -> busbar_kernel::config::min3::InsecureTransport {
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
     busbar_kernel::config::min3::InsecureTransport {
         accept: Accept(Accept::PLAINTEXT),
         reason: "test fixture listener".into(),

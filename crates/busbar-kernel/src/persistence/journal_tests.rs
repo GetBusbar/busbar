@@ -215,7 +215,7 @@ impl PersistenceBackend for Backend {
         let limit = self.commit_byte_limit.load(Ordering::SeqCst);
         if limit != 0 {
             let mut out =
-                busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(limit);
+                busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(limit);
             if busbar_ports::codec::store::encode_candidate(
                 &mut out,
                 &prepared,
@@ -231,7 +231,7 @@ impl PersistenceBackend for Backend {
         let accepted = self.accepted_byte_limit.load(Ordering::SeqCst);
         if accepted != 0 {
             let mut out =
-                busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(accepted);
+                busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(accepted);
             if busbar_ports::codec::store::encode_candidate(
                 &mut out,
                 &prepared,
@@ -1818,7 +1818,7 @@ async fn groups_are_cut_to_the_store_declared_commit_bound_and_none_is_refused_o
     );
     assert_eq!(sent.iter().map(record_puts).sum::<usize>(), 6);
     for candidate in &sent {
-        let mut out = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(bound);
+        let mut out = busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(bound);
         let key = busbar_contract::persistence::CommitKey::slotted(
             1,
             1,

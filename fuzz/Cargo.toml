@@ -23,10 +23,9 @@ busbar-artifact-verifier = { path = "../crates/busbar-artifact-verifier", featur
 busbar-contract = { path = "../crates/busbar-contract" }
 busbar-core-admin = { path = "../crates/busbar-core-admin", features = ["fuzz"] }
 busbar-core-oauth2 = { path = "../crates/busbar-core-oauth2", features = ["fuzz"] }
-busbar-json = { path = "../crates/busbar-json" }
 busbar-kernel-audit = { path = "../crates/busbar-kernel-audit" }
 busbar-kernel-wal = { path = "../crates/busbar-kernel-wal" }
-busbar-plugin-abi = { path = "../crates/busbar-plugin-abi" }
+busbar-plugin-sdk = { path = "../crates/busbar-plugin-sdk", features = ["json"] }
 # The differential oracle, as the root workspace names it.
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 

@@ -21,7 +21,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     ADMIN_HYDRATE, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
     RQ_RECOVERY,
 };
@@ -256,7 +256,7 @@ pub fn plan(
                 || auth != route_who::PRINCIPAL
                 || r.resource_kinds.len() > 8
                 || r.resource_kinds.iter().any(|kind| {
-                    !busbar_plugin_abi::resource_admission::valid_kind(kind) || !kinds.insert(kind)
+                    !busbar_plugin_sdk::resource_admission::valid_kind(kind) || !kinds.insert(kind)
                 })
             {
                 return Err(RouteRefused::Resources { route: r.route });

@@ -11,8 +11,8 @@ use busbar_contract::auth::{
 };
 use busbar_contract::auth_calls::{LoginCallback, RejectHint};
 use busbar_contract::redacted::Secret;
-use busbar_plugin_abi::auth::{LOGIN_BEGIN, LOGIN_COMPLETE, LOGIN_CREDENTIAL};
-use busbar_plugin_abi::fail::CallError;
+use busbar_plugin_sdk::auth::{LOGIN_BEGIN, LOGIN_COMPLETE, LOGIN_CREDENTIAL};
+use busbar_plugin_sdk::fail::CallError;
 use busbar_ports::auth::{AuthPort, LoginAnswer, LoginIn};
 use busbar_ports::{CallCx, PortError};
 

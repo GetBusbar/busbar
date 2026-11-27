@@ -1,0 +1,94 @@
+[package]
+name = "busbar-plugin-sdk"
+version = "1.6.0-rc.2"
+# Never published: plugins name it by the engine's git tag `sdk-v<version>` (SDK-CRATE-DESIGN §3).
+publish = false
+edition = "2024"
+rust-version = "1.97"
+description = "The busbar plugin ABI and its one codec, used identically by core and every plugin: the C-layout boundary and entry glue (`ffi`, the one module holding `unsafe`), the records, Host services, Need steps, the plugin header and the seven kind traits; core's calling side behind `host`; the shared helpers `secure`, `json`, `count` and `memio`."
+license = "Apache-2.0"
+
+[lib]
+name = "busbar_plugin_sdk"
+path = "src/lib.rs"
+
+# Self-contained (SDK-CRATE-DESIGN §2): every dependency is a registry crate spelled here, never a `busbar-*`
+# crate, a path outside this directory or a workspace row, so a copy of this directory builds alone (CI job
+# `sdk-standalone`). A dependency that has a fork in the engine (sonic-rs, hyper) resolves to the fork only
+# through the consuming workspace's `[patch.crates-io]`.
+[features]
+default = []
+# Core's side (IF §10): answers, the buffer pool, the Need driver, the entry guard, the host table glue (over
+# core's injected crypto bodies) and the scrubber. Plugins never enable it.
+host = ["dep:crossbeam-queue", "dep:arc-swap", "dep:base64", "dep:percent-encoding", "dep:hex"]
+# Dev-only, like busbar-kernel's `conformance`: exposes host_vt's panic injection point (`host_vt::conformance`)
+# to the conformance crate's dev edge (C-PANIC-HOST, C-DEPLOYMENT-ID (c)). Never in a release build.
+conformance = ["host"]
+# Test code only: the allocation watch (`ffi::test_watch`) and `secure`'s wipe counters.
+test-support = []
+# Exact decimal counts and their JSON span grammar (`count`).
+count = ["dep:serde", "dep:sonic-rs"]
+# THE JSON SEAM (DEP-3): sonic-rs behind `json`, with the strict document check plugins use (`json::is_document`).
+json = ["count", "dep:serde", "dep:sonic-rs", "dep:memchr", "dep:serde_path_to_error"]
+# `json::SchemaCheck`: JSON Schema over the facade.
+json-schema = ["json", "dep:jsonschema"]
+# `json::Body`: an axum answer over the facade.
+json-axum = ["json", "dep:axum-core", "dep:http"]
+# DESIGN-REFINE R8: the transport images' hyper/h2 helper (`memio`); never in `default` or `host`.
+memio = ["dep:hyper"]
+
+[dependencies]
+zerocopy = { version = "0.8", features = ["derive"] }
+# 1.9: `optimization_barrier`, the barrier after every block-store wipe (`secure`), and the volatile wipe of a
+# Reply block before it is freed (I11). Never `Zeroizing`.
+zeroize = "1.9"
+# Feature `host`: the buffer pool's per-class queues, the scrubber's lock-free snapshot swap and the encodings its
+# needles are matched in.
+crossbeam-queue = { version = "0.3", default-features = false, features = ["std"], optional = true }
+arc-swap = { version = "1", optional = true }
+base64 = { version = "0.22", optional = true }
+percent-encoding = { version = "2.3.2", optional = true }
+hex = { version = "0.4.3", optional = true }
+# Features `count` and `json`. `arbitrary_precision` keeps every number's lexeme (SERDE-NUMBERS r17); `sort_keys`
+# keeps a built or edited object in key order.
+serde = { version = "1", features = ["derive"], optional = true }
+sonic-rs = { version = "0.5", features = ["arbitrary_precision", "sort_keys"], optional = true }
+# Feature `json`: the depth guard's string skip, and an unknown key's document path in a refusal.
+memchr = { version = "2", optional = true }
+serde_path_to_error = { version = "0.1.20", optional = true }
+# Feature `json-schema`: validation is offline (no default features: no reqwest, no second crypto backend).
+jsonschema = { version = "0.49", default-features = false, optional = true }
+# Feature `json-axum`.
+axum-core = { version = "0.5", optional = true }
+http = { version = "1", optional = true }
+# Feature `memio`: the HTTP library the helper's executor, timer and byte pipes serve.
+hyper = { version = "1", default-features = false, features = ["server", "client", "http1", "http2"], optional = true }
+
+# The slot model check (ffi::slots::loom_tests) swaps the slot atomics only under `--cfg loom`.
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[dev-dependencies]
+futures = "0.3"
+
+[[test]]
+name = "json_body"
+required-features = ["json-axum"]
+
+# The workspace's lint rows, spelled here so a copy of this directory builds alone.
+[lints.rust]
+# cfg(loom): the slot model check. cfg(busbar_abi_test_bare_current): C-STALE-PANIC's bare-store negative control.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(busbar_abi_test_bare_current)"] }
+
+[lints.clippy]
+too_many_arguments = "allow"
+disallowed_macros = "allow"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+assigning_clones = "deny"
+cloned_instead_of_copied = "deny"
+unnecessary_to_owned = "deny"
+mutex_atomic = "deny"
+rc_buffer = "deny"
+large_stack_arrays = "deny"
+large_futures = "deny"

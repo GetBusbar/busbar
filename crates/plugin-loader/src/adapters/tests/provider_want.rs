@@ -11,11 +11,11 @@
 //! The want is named by its number here: these tests state the rule before the item exists.
 
 use crate::adapters::plane::{decode_answer, Call};
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{additions_of, Additions};
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{additions_of, Additions};
 use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::plane::PlaneOut;
 use busbar_ports::FactRef;

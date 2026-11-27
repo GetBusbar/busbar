@@ -42,17 +42,17 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use busbar_contract::json::{self as facade, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use busbar_plugin_abi::fail::{failed, refused, Fail};
-use busbar_plugin_abi::host::{Digest, Hash, Host, HostExt};
-use busbar_plugin_abi::kinds::store::plumbing::{
+use busbar_plugin_sdk::fail::{failed, refused, Fail};
+use busbar_plugin_sdk::host::{Digest, Hash, Host, HostExt};
+use busbar_plugin_sdk::kinds::store::plumbing::{
     self as slot, CommitErr, CommitSlot, Cond, Judgement, SlotRow, Verdict,
 };
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Out, Rec, RecErr, Records, Reply, Writer};
-use busbar_plugin_abi::secure::SecureVec;
-use busbar_plugin_abi::store as wire;
-use busbar_plugin_abi::Store;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag, Out, Rec, RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::store as wire;
+use busbar_plugin_sdk::Store;
 
 #[path = "fixture_store_bootstrap.rs"]
 mod bootstrap;
@@ -787,7 +787,7 @@ impl FixtureStore {
 }
 
 /// A one-record answer.
-fn answer<T: busbar_plugin_abi::records::Pod>(tag: u16, record: &T) -> Result<Reply, Fail> {
+fn answer<T: busbar_plugin_sdk::records::Pod>(tag: u16, record: &T) -> Result<Reply, Fail> {
     let mut reply = Reply::new();
     reply.put_pod(tag, record)?;
     Ok(reply)

@@ -17,8 +17,8 @@ use busbar_kernel::host_services::KernelServices;
 use busbar_kernel::plane_driver::port::{PortDriver, PortSeat};
 use busbar_kernel::plane_driver::port_intents::{IntentHost, Looked, Namespace};
 use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::plane::{
     route_who::{PRINCIPAL, PUBLIC},
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
@@ -34,7 +34,7 @@ const RESOURCE: &str = "https://gw.example/example";
 const PUBLIC_ROUTE: u32 = 3;
 
 fn refused() -> PortError {
-    PortError::Call(busbar_plugin_abi::fail::CallError::NotDeclared)
+    PortError::Call(busbar_plugin_sdk::fail::CallError::NotDeclared)
 }
 
 /// A plane that states routes, optionally a mount, and serves nothing.
@@ -45,7 +45,7 @@ struct Mounted {
 
 impl PlanePort for Mounted {
     fn route_admission(&self, route: u32) -> Option<(u32, u32, u32, &str)> {
-        use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, MONEY_UNIT, SCOPE_NONE};
+        use busbar_plugin_sdk::plane::{CALLERS_SHARED, MONEY_NONE, MONEY_UNIT, SCOPE_NONE};
         // The public route moves no money; the credential routes open a unit.
         let money = if route == PUBLIC_ROUTE {
             MONEY_NONE

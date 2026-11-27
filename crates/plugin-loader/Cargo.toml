@@ -4,7 +4,7 @@ version = "1.6.0"
 publish = false            # internal workspace crate; never goes to crates.io
 edition = "2021"
 rust-version = "1.97"
-description = "The busbar plugin subsystem: signed-tarball discovery, in-memory unpack + verification, the three-phase (structural/trust/conflict) load validation, the name/alias registry, and the memfd/private-temp dynamic loader over the plugin C ABI. The engine crate keeps its forbid(unsafe_code) invariant: the boundary unsafe lives in busbar-ffi, and this crate holds only the interim sites registered in unsafe.yaml."
+description = "The busbar plugin subsystem: signed-tarball discovery, in-memory unpack + verification, the three-phase (structural/trust/conflict) load validation, the name/alias registry, and the memfd/private-temp dynamic loader over the plugin C ABI. The plugin boundary's unsafe lives in busbar-plugin-sdk `ffi` and this crate's `image` (dlopen, symbol resolve, the bounds check), each pinned in unsafe.yaml, plus the interim sites registered there."
 license = "Apache-2.0"
 
 [features]
@@ -58,15 +58,15 @@ foldhash = { workspace = true }
 busbar-contract = { path = "../busbar-contract" }
 hex = { workspace = true }
 # The MIN-3 plugin interface, core side (ABI-MIN3-INTERFACE §10, §11).
-busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host"] }
-# The plugin boundary (UNSAFE-MIN r3.1): admit opens, bounds-checks and admits images through its `image` module
-# (the `host` dependent role in unsafe.yaml).
-busbar-ffi = { path = "../busbar-ffi", features = ["host"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host"] }
 # The call builder lends a method's numbers as the bytes of a plain record (`call::frame`): zerocopy
 # proves at compile time that the record has no padding and no pointer. Already in the lock (the
 # contract crate's).
 zerocopy = { version = "0.8", features = ["derive"] }
+# The loader's door to an image (`image`, core's one loading module in unsafe.yaml): dlopen and symbol resolve, and
+# H4's read-only parse of the bytes the loader already holds (segments and the `busbar_plugin` symbol).
 libloading = { workspace = true }
+object = { version = "0.37", default-features = false, features = ["read", "std"] }
 # The host counter an over-cap projection is refused under (busbar_hook_project_over_cap_total).
 metrics = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "sync"] }
@@ -85,7 +85,7 @@ jsonschema = { workspace = true, optional = true }
 busbar-artifact-verifier = { path = "../busbar-artifact-verifier", features = ["test-support"] }
 # A test's direct move of a slot word (`SlotCell::quarantine`, dev-only `conformance`: never shipped, PLUGIN-FAULT-POLICY
 # v3 point 9). A dev edge only.
-busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host", "conformance"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "conformance"] }
 base64 = { workspace = true }
 tracing-core = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "io-util"] }

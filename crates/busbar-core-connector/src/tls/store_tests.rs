@@ -760,7 +760,7 @@ fn native_cached_config_cannot_survive_operator_anchor_withdrawal() {
     store.sweep(at_2030() + Duration::from_secs(2 * 24 * 3600));
     assert_eq!(
         cache.get("secret.internal", &plan, &[]).err(),
-        Some(busbar_plugin_abi::host_side::needs::NeedErr::Tls)
+        Some(busbar_plugin_sdk::host_side::needs::NeedErr::Tls)
     );
 }
 

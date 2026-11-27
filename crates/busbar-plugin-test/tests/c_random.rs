@@ -14,12 +14,12 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-use busbar_plugin_abi::fail::{failed, Fail};
-use busbar_plugin_abi::host::{crypto_status, CryptoErr, CryptoRet, Ctx, Host, HostExt, HostFns};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::fail::{failed, Fail};
+use busbar_plugin_sdk::host::{crypto_status, CryptoErr, CryptoRet, Ctx, Host, HostExt, HostFns};
+use busbar_plugin_sdk::types::Status;
 
 /// The probe: the edges 1 and 65,536 build; feature `zero` or `over` adds the out-of-range call.
-const PROBE: &str = r#"use busbar_plugin_abi::host::{Host, HostExt, HostFns};
+const PROBE: &str = r#"use busbar_plugin_sdk::host::{Host, HostExt, HostFns};
 static HOST: Host = Host::new(0, HostFns {
     now: None, mono: None, random: None, crypto: None, log: None, log_level: None, grow: None,
     deployment: None, service: None,
@@ -44,7 +44,7 @@ fn shown(o: &Output) -> String {
 }
 
 /// `random::<0>` and `random::<65_537>` are compile errors (IF §5.1: the `const` assert in the body). A scratch
-/// crate over this tree's busbar-plugin-abi (default features) is built offline with the workspace's lock, the
+/// crate over this tree's busbar-plugin-sdk (default features) is built offline with the workspace's lock, the
 /// fips_gate.rs pattern; `cargo build`, not `check`, because the assert fires at monomorphisation.
 #[test]
 fn random_0_and_65_537_fail_to_compile() {
@@ -53,8 +53,8 @@ fn random_0_and_65_537_fail_to_compile() {
     std::fs::create_dir_all(dir.join("src")).unwrap();
     let manifest = format!(
         "[package]\nname = \"c-random-bounds\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
-         [dependencies]\nbusbar-plugin-abi = {{ path = '{}' }}\n\n[features]\nzero = []\nover = []\n\n[workspace]\n",
-        here.join("../busbar-plugin-abi").display()
+         [dependencies]\nbusbar-plugin-sdk = {{ path = '{}' }}\n\n[features]\nzero = []\nover = []\n\n[workspace]\n",
+        here.join("../busbar-plugin-sdk").display()
     );
     std::fs::write(dir.join("Cargo.toml"), manifest).unwrap();
     std::fs::copy(here.join("../../Cargo.lock"), dir.join("Cargo.lock")).unwrap();

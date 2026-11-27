@@ -45,8 +45,8 @@ use busbar_kernel::plugin_config::{Binder, ConfigBinder};
 use busbar_kernel::plugin_records::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope,
 };
-use busbar_plugin_abi::host_side::caller::{Accept, BoxFut, Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
+use busbar_plugin_sdk::host_side::caller::{Accept, BoxFut, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
 };
@@ -451,7 +451,7 @@ impl OidcRig {
             .expect("the dropped-in OIDC image admits");
         assert_eq!(admitted.identity(), OIDC, "the image is the OIDC product");
         let mut images = ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::HOST,
+            &busbar_plugin_loader::host_fns::HOST,
             Arc::clone(process.slots()),
             Ceilings::DEFAULT,
         );
@@ -628,7 +628,7 @@ mod oidc_private_address {
             "the issuer's discovery document, the key set and the token endpoint: {declared:?}"
         );
         for (op, class, dest) in &declared {
-            assert_eq!(*op, busbar_plugin_abi::need::op::FETCH, "{dest}");
+            assert_eq!(*op, busbar_plugin_sdk::need::op::FETCH, "{dest}");
             assert_eq!(
                 *class, EGRESS_OPERATOR_INFRASTRUCTURE,
                 "{dest}: an operator-written URL is an operator-infrastructure fetch"
@@ -639,7 +639,7 @@ mod oidc_private_address {
         assert_eq!(
             declared,
             [(
-                busbar_plugin_abi::need::op::FETCH,
+                busbar_plugin_sdk::need::op::FETCH,
                 EGRESS_OPERATOR_INFRASTRUCTURE,
                 "https://idp.example/.well-known/openid-configuration".to_owned()
             )],

@@ -8,8 +8,8 @@
 //! nonzero reserved word. A describe stating none loads with none (core then refuses every issue).
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, U32Rec, Writer};
 
 const BAD: DescribeInvalid = DescribeInvalid("describe.route_issues");
 

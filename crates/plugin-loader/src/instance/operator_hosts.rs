@@ -37,9 +37,9 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonType, JsonValueTr
 use busbar_contract::net::{IpAddr, Ipv6Addr};
 use busbar_contract::secure::{decode_json_string, SecureString, SecureVec};
 use busbar_contract::spans::{resolve_pointer, Resolved};
-use busbar_plugin_abi::fail::refused;
-use busbar_plugin_abi::need::egress;
-use busbar_plugin_abi::records::tag;
+use busbar_plugin_sdk::fail::refused;
+use busbar_plugin_sdk::need::egress;
+use busbar_plugin_sdk::records::tag;
 use busbar_ports::binder::{BindError, NetworkEndpoint, RefSource};
 use busbar_ports::codec::endpoint_paths::{pointer_tokens, EndpointPath, Purpose};
 

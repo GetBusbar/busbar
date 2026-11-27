@@ -2,22 +2,22 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-DESCRIBE-PATHS: the `Describe` methods a plugin calls to say where in its config core must act, driven the
-//! way a plugin drives them (`busbar_plugin_abi::plugin::Describe`) and judged by what the host did because the
+//! way a plugin drives them (`busbar_plugin_sdk::plugin::Describe`) and judged by what the host did because the
 //! plugin called them: `trust_path` (a PEM CA becomes a trust handle), `ref_path` (a secret reference is resolved
 //! before open), `public_url_path` and `caller_upstreams_path` (core writes its values only there) and
 //! `protocol_auth` (a nested binding reaches the registry typed).
-use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::records::{Full, Out};
+use busbar_plugin_sdk::fail::{refused, Fail};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::records::{Full, Out};
 use busbar_plugin_test::suites::harness::{Harness, OpenError};
 use busbar_plugin_test::FakeNeeds;
 
 mod paths_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_sdk::plugin::Describe;
 
     /// Opens only when the node at `ca_cert_pem` is a trust handle (`{"$trust": n}`) and the node at `url` is the
     /// resolved reference text.
@@ -61,16 +61,16 @@ mod paths_fixture {
         }
     }
 
-    impl busbar_plugin_abi::Auth for Fixture {}
-    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-describe-paths");
+    impl busbar_plugin_sdk::Auth for Fixture {}
+    busbar_plugin_sdk::plugin!(Auth, Fixture, name: "fixture-describe-paths");
 }
 
 mod plane_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
-    use busbar_plugin_abi::plane::{PlaneReq, Target};
-    use busbar_plugin_abi::plugin::Describe;
-    use busbar_plugin_abi::types::Bytes;
+    use busbar_plugin_sdk::plane::{PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::Describe;
+    use busbar_plugin_sdk::types::Bytes;
 
     pub const CALLERS: &str = "/plane~1settings/caller~0upstreams";
 
@@ -113,11 +113,11 @@ mod plane_fixture {
         }
 
         fn describe(d: &mut Describe<'_>) {
-            use busbar_plugin_abi::plane::tag as pt;
+            use busbar_plugin_sdk::plane::tag as pt;
             d.schema(r#"{"type":"object"}"#)
                 .public_url_path("/public_url")
                 .caller_upstreams_path(CALLERS)
-                .facts(busbar_plugin_abi::plane::FB_UPSTREAM_BINDING_FACTS)
+                .facts(busbar_plugin_sdk::plane::FB_UPSTREAM_BINDING_FACTS)
                 .item_text(pt::D_PROVIDER_PROTOCOL, "fixture-protocol")
                 .protocol_auth(
                     "fixture-protocol",
@@ -127,11 +127,11 @@ mod plane_fixture {
         }
 
         fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
-            busbar_plugin_abi::records::settled::config(out, &self.0)
+            busbar_plugin_sdk::records::settled::config(out, &self.0)
         }
     }
 
-    impl busbar_plugin_abi::Plane for Fixture {
+    impl busbar_plugin_sdk::Plane for Fixture {
         type Session = ();
         fn request(
             &self,
@@ -168,7 +168,7 @@ mod plane_fixture {
         }
     }
 
-    busbar_plugin_abi::plugin!(Plane, Fixture, name: "fixture-describe-plane");
+    busbar_plugin_sdk::plugin!(Plane, Fixture, name: "fixture-describe-plane");
 }
 
 const TRUSTED: &[u8] = br#"{"ca_cert_pem":"PEM","url":"https://resolved.example"}"#;
@@ -319,8 +319,8 @@ fn normalization_respects_authored_caller_slots_and_rejects_conflicting_answers(
 
 #[test]
 fn a_nested_describe_item_reaches_the_registry_typed() {
-    use busbar_plugin_abi::plane::tag as pt;
-    use busbar_plugin_abi::records::{tag as rt, Records};
+    use busbar_plugin_sdk::plane::tag as pt;
+    use busbar_plugin_sdk::records::{tag as rt, Records};
     let h = plane_harness();
     let described = h
         .registry()

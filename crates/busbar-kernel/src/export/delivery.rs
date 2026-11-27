@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use busbar_contract::export_stream::ExportStream;
 use busbar_kernel_breaker::cell::{BreakerCell, ProbeAdmit};
 use busbar_kernel_breaker::cfg::{BreakerCfg, TripConfig, TripMode};
-use busbar_plugin_abi::export::{CUSTODY_ACCEPTED, CUSTODY_DURABLE, CUSTODY_INDEXED};
-use busbar_plugin_abi::fail::failed::F_BUSY;
+use busbar_plugin_sdk::export::{CUSTODY_ACCEPTED, CUSTODY_DURABLE, CUSTODY_INDEXED};
+use busbar_plugin_sdk::fail::failed::F_BUSY;
 
 /// The metric family custody answers are counted in.
 pub const EXPORT_CUSTODY_TOTAL: &str = "busbar_export_custody_total";

@@ -9,8 +9,8 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::plugin::Plugin;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::plugin::Plugin;
 use busbar_ports::export::{Delivered, ExportPort, FamilyIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -277,7 +277,7 @@ mod tests {
         check_optional_delivery(
             "before resend",
             Err(PortError::Call(
-                busbar_plugin_abi::fail::CallError::Deadline,
+                busbar_plugin_sdk::fail::CallError::Deadline,
             )),
             &[b"line"],
             None,

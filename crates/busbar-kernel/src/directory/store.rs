@@ -15,8 +15,8 @@ use busbar_contract::Secret;
 
 use crate::persistence::facade::CoreStore;
 use crate::persistence::scoped::{self, Expected, Mutation, Predicate, Request, ScopedStore};
-use busbar_plugin_abi::host_side::needs::NeedErr;
-use busbar_plugin_abi::need::dir;
+use busbar_plugin_sdk::host_side::needs::NeedErr;
+use busbar_plugin_sdk::need::dir;
 
 /// The directory keys (subjects, groups, indexes, memberships, counts, guard).
 pub(super) const DIR: &str = "busbar.dir.v1";

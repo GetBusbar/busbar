@@ -14,7 +14,7 @@ fn plane(path: Option<&str>) -> Described {
         items: path
             .map(|path| {
                 (
-                    busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
+                    busbar_plugin_sdk::plane::tag::D_ROUTE_AUTH_PATH,
                     path.as_bytes().to_vec(),
                 )
             })

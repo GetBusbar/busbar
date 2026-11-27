@@ -12,7 +12,7 @@
 //! unmounted (OPEN-3 24, the parked default).
 
 use busbar_contract::route::{path_matches, METHOD_GET, PATH_PATTERN};
-use busbar_plugin_abi::plane::CALLER_PUBLIC;
+use busbar_plugin_sdk::plane::CALLER_PUBLIC;
 use busbar_ports::plane::route_who;
 
 use crate::auth::admission_table::{

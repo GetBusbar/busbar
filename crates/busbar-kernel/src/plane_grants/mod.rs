@@ -8,7 +8,7 @@
 //! `crate::ingress::replay`. Core holds no signed-ingress verifier (D6): a signed route is verified only by its
 //! bound auth instance, whose REPLAY answer is claimed through [`ReplayGuard`].
 
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 use busbar_ports::auth::Identity;
 
 use crate::plugin_records::RecordsDenied;

@@ -5,7 +5,7 @@
 //! suites and name the suite case-input types from outside this crate. Nothing runs; it must compile.
 #![forbid(unsafe_code)]
 
-use busbar_ffi::LinkedPlugin;
+use busbar_plugin_sdk::ffi::LinkedPlugin;
 use busbar_plugin_test::suites::{
     self, AuthCase, AuthIn, Expect, MigrateExpect, Pair, PlaneCase, PlaneIn, TransportCase,
 };

@@ -28,7 +28,7 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::auth::FB_NEEDS_BODY;
+use busbar_plugin_sdk::auth::FB_NEEDS_BODY;
 use busbar_ports::CallCx;
 
 use super::admission_table::{Admission, BodyRead, Facts, Verified, VerifyBy};

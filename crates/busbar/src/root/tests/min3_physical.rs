@@ -11,9 +11,9 @@ use busbar_kernel::guest::{Claimant, Line, LineAuth, Route};
 use busbar_kernel::host_services::KernelServices;
 use busbar_kernel::plane_driver::port_egress::MemberTarget;
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamDef, UpstreamTls};
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::records::Reply;
 use busbar_ports::plane::*;
 use busbar_ports::{CallCx, PortError};
 
@@ -22,11 +22,11 @@ struct InventoryPlane {
     seen: Mutex<Vec<(u32, u32)>>,
 }
 fn refused() -> PortError {
-    PortError::Call(busbar_plugin_abi::fail::CallError::NotDeclared)
+    PortError::Call(busbar_plugin_sdk::fail::CallError::NotDeclared)
 }
 impl PlanePort for InventoryPlane {
     fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
-        use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_UNIT, SCOPE_SELECTED};
+        use busbar_plugin_sdk::plane::{CALLERS_SHARED, MONEY_UNIT, SCOPE_SELECTED};
         Some((SCOPE_SELECTED, MONEY_UNIT, CALLERS_SHARED, ""))
     }
     fn routes(&self) -> &[RouteInfo] {
@@ -58,12 +58,12 @@ impl PlanePort for InventoryPlane {
         body: &[u8],
         _: usize,
     ) -> Result<Vec<u8>, PortError> {
-        assert_eq!(mode, busbar_plugin_abi::plane::RESOURCE_INVENTORY);
+        assert_eq!(mode, busbar_plugin_sdk::plane::RESOURCE_INVENTORY);
         assert_eq!(req.route, 7);
         assert_eq!(req.auth, 0);
         assert!(req.identity.is_empty() && req.headers.is_empty() && body.is_empty());
         self.seen.lock().unwrap().push((mode, req.route));
-        use busbar_plugin_abi::resource_admission::{write_resource, Forward, Resource, Scope};
+        use busbar_plugin_sdk::resource_admission::{write_resource, Forward, Resource, Scope};
         let mut wire = Reply::new();
         write_resource(
             &mut wire,
@@ -220,7 +220,7 @@ fn inventory_uses_actual_route_and_registration_inputs() {
     assert_eq!(inventory.epoch(), 37);
     assert_eq!(
         *port.seen.lock().unwrap(),
-        vec![(busbar_plugin_abi::plane::RESOURCE_INVENTORY, 7)]
+        vec![(busbar_plugin_sdk::plane::RESOURCE_INVENTORY, 7)]
     );
 }
 

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use busbar_contract::records::{ScopeRef, VirtualKey};
-use busbar_plugin_abi::plane::LK_CALLER;
+use busbar_plugin_sdk::plane::LK_CALLER;
 
 use crate::host_services::{
     InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone, NestRoute,
@@ -388,7 +388,7 @@ fn request(unit: u64, key: VirtualKey) -> Request {
             .push(format!("money {:?}", receipt.domain()));
         Err(ClientRefusal {
             status: 402,
-            code: busbar_plugin_abi::fail::refused::R_BUDGET,
+            code: busbar_plugin_sdk::fail::refused::R_BUDGET,
             text: "budget exhausted".into(),
         })
     });
@@ -945,7 +945,7 @@ impl Calls for Opener {
         _: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, Reply, Writer};
+        use busbar_plugin_sdk::records::{commit, tag, RecDelRec, RecPredRec, Reply, Writer};
         match self.opening {
             Opening::HandleStoreRespond => {
                 sink(PlaneOut::Handle(MINE));
@@ -979,7 +979,7 @@ impl Calls for Opener {
                 .unwrap();
                 sink(PlaneOut::Commit {
                     check: 1,
-                    ops: busbar_plugin_abi::records::Records::new(ops.as_bytes()),
+                    ops: busbar_plugin_sdk::records::Records::new(ops.as_bytes()),
                 });
             }
         }

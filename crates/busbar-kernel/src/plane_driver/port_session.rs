@@ -80,7 +80,7 @@ impl<T> Owned<T> {
     }
 }
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     UsageRec, ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED,
     AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, F_TRANSLATION_FROM, F_TRANSLATION_TO,
     JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, WORK_OPEN, W_NEEDS,
@@ -274,7 +274,7 @@ pub trait Calls {
         _sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         Err(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+            code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
             text: "".into(),
             error: None,
         })
@@ -581,8 +581,8 @@ pub struct ResourceEcho {
 }
 
 impl ResourceEcho {
-    pub fn borrowed(&self) -> busbar_plugin_abi::resource_admission::DescriptorEcho<'_> {
-        busbar_plugin_abi::resource_admission::DescriptorEcho {
+    pub fn borrowed(&self) -> busbar_plugin_sdk::resource_admission::DescriptorEcho<'_> {
+        busbar_plugin_sdk::resource_admission::DescriptorEcho {
             invocation: self.invocation,
             generation: self.generation,
             route: self.route,
@@ -793,16 +793,16 @@ pub(crate) struct Buffered<'a> {
 
 fn expected_resource_echo(
     bytes: &[u8],
-) -> Result<Option<busbar_plugin_abi::resource_admission::DescriptorEcho<'_>>, ()> {
+) -> Result<Option<busbar_plugin_sdk::resource_admission::DescriptorEcho<'_>>, ()> {
     let mut expected = None;
-    for rec in busbar_plugin_abi::records::Records::new(bytes) {
+    for rec in busbar_plugin_sdk::records::Records::new(bytes) {
         let rec = rec.map_err(|_| ())?;
-        if rec.tag == busbar_plugin_abi::plane::tag::RESOURCE_ECHO {
+        if rec.tag == busbar_plugin_sdk::plane::tag::RESOURCE_ECHO {
             if expected.is_some() {
                 return Err(());
             }
             expected =
-                Some(busbar_plugin_abi::resource_admission::echo_record(rec).map_err(|_| ())?);
+                Some(busbar_plugin_sdk::resource_admission::echo_record(rec).map_err(|_| ())?);
         }
     }
     Ok(expected)
@@ -1020,7 +1020,7 @@ pub trait ClientSink: Send + Sync {
 pub fn within_budget(effects: &dyn Effects) -> Result<(), SessionError> {
     if effects.budget_cut() {
         return Err(SessionError::CoreRefused(
-            busbar_plugin_abi::fail::refused::R_BUDGET,
+            busbar_plugin_sdk::fail::refused::R_BUDGET,
         ));
     }
     Ok(())
@@ -1051,7 +1051,7 @@ pub async fn hand_out(effects: &dyn Effects, items: &mut Vec<ToClient>) -> bool 
 #[derive(Default)]
 pub struct OutputWindow {
     /// The window's output document: the previous window's last OUTPUT (the overlap), then every OUTPUT the
-    /// plane stated with the held items, concatenated in order (busbar-plugin-abi `kinds/plane.rs` OUTPUT).
+    /// plane stated with the held items, concatenated in order (busbar-plugin-sdk `kinds/plane.rs` OUTPUT).
     document: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
     /// The length of the last OUTPUT appended (the tail of `document`): the next window's overlap.
     last: usize,
@@ -1207,7 +1207,7 @@ pub(super) async fn policy_end<K: Calls + ?Sized>(
     window: &mut OutputWindow,
     effects: &dyn Effects,
 ) -> Vec<ToClient> {
-    let Some(mut last) = task.ending(busbar_plugin_abi::plane::END_POLICY_BLOCKED, effects) else {
+    let Some(mut last) = task.ending(busbar_plugin_sdk::plane::END_POLICY_BLOCKED, effects) else {
         return Vec::new();
     };
     // The refused window never reached the client. Its overlap must not become part of the
@@ -1300,7 +1300,7 @@ impl Once {
             .any(|intent| matches!(intent, Intent::Rendezvous { .. }));
         let legs_opened = exchanges
             .iter()
-            .any(|exchange| exchange.carrier == busbar_plugin_abi::plane::CARRIER_DATAGRAM);
+            .any(|exchange| exchange.carrier == busbar_plugin_sdk::plane::CARRIER_DATAGRAM);
         if !stated && !legs_opened {
             return Ok(());
         }
@@ -1326,7 +1326,7 @@ impl Once {
         intents: &[Intent],
         exchanges: &[UpExchange],
     ) -> Result<(), &'static str> {
-        use busbar_plugin_abi::plane::{
+        use busbar_plugin_sdk::plane::{
             CARRIER_DATAGRAM, MS_MIRROR_ONLY, MS_REMOTE, RV_ACCEPT, RV_REMOTE,
         };
         let remote_leg = policy.flags & MS_REMOTE != 0;
@@ -1449,7 +1449,7 @@ enum Walk {
 
 /// The status a far end's head piece states (its H_STATUS); `None` when it states none readable.
 fn head_status(bytes: &[u8]) -> Option<u16> {
-    use busbar_plugin_abi::records::{tag, Records, U32Rec};
+    use busbar_plugin_sdk::records::{tag, Records, U32Rec};
     Records::new(bytes)
         .filter_map(Result::ok)
         .find(|rec| rec.tag == tag::H_STATUS)
@@ -1474,7 +1474,7 @@ impl Once {
     /// END, its failure (P_ERROR); the walk exhausted (P_EXHAUSTED from core) fails it. Pieces of
     /// any other exchange say nothing of it.
     fn walk_piece(&mut self, from: u32, exchange: u32, flags: u32, bytes: &[u8]) {
-        use busbar_plugin_abi::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
+        use busbar_plugin_sdk::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
         if from == FROM_CORE {
             if flags & P_EXHAUSTED != 0 {
                 self.walk = Walk::Failed;
@@ -1631,7 +1631,7 @@ impl Answer {
         if origin == Origin::Channel {
             match out {
                 PlaneOut::Channel { carrier, .. }
-                    if *carrier == busbar_plugin_abi::plane::CARRIER_STDIO
+                    if *carrier == busbar_plugin_sdk::plane::CARRIER_STDIO
                         && self.intents.is_empty() => {}
                 PlaneOut::Fact(_, _) => {}
                 _ => return Err(Violation::BadRecords),
@@ -1829,7 +1829,7 @@ impl Answer {
             PlaneOut::UpProtocol(word) => {
                 upstream_placed(origin)?;
                 let at = self.up_open.ok_or(Violation::BadRecords)?;
-                if self.exchanges[at].carrier != busbar_plugin_abi::plane::CARRIER_DEFAULT {
+                if self.exchanges[at].carrier != busbar_plugin_sdk::plane::CARRIER_DEFAULT {
                     return Err(Violation::BadRecords);
                 }
                 self.exchanges[at].carrier =
@@ -1858,7 +1858,7 @@ impl Answer {
                 let formed = exchange
                     .path
                     .as_deref()
-                    .is_some_and(|path| busbar_plugin_abi::plane::origin_path_ok(path.as_bytes()));
+                    .is_some_and(|path| busbar_plugin_sdk::plane::origin_path_ok(path.as_bytes()));
                 if !formed || core::mem::replace(&mut exchange.origin_path, true) {
                     return Err(Violation::BadRecords);
                 }
@@ -2497,8 +2497,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // SR5c: lend the plane the admitted body for this call: it may hold it past the call (no copy)
         // through one more reference to the snapshot, given back when the plane drops the hold.
         let lend = data.as_ref().map(|data| {
-            busbar_plugin_abi::host_side::lend::Offer::set(
-                Arc::clone(data.snapshot()) as busbar_plugin_abi::host_side::lend::Owner
+            busbar_plugin_sdk::host_side::lend::Offer::set(
+                Arc::clone(data.snapshot()) as busbar_plugin_sdk::host_side::lend::Owner
             )
         });
         let session = calls
@@ -2754,7 +2754,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     fn accept_walk(&mut self, answer: &Answer, accepted_before: usize) -> Result<(), &'static str> {
         let accepts = answer.intents.iter().any(|intent| {
             matches!(intent, Intent::Rendezvous { flags, .. }
-                    if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
+                    if *flags == busbar_plugin_sdk::plane::RV_ACCEPT)
         });
         if !accepts
             || answer.forward.is_some()
@@ -2821,12 +2821,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if !self.calls.ending() || std::mem::replace(&mut self.told_ending, true) {
             return Ok(None);
         }
-        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_sdk::plane::EndingRec>()];
         rec[..4].copy_from_slice(&reason.to_le_bytes());
         let answer = self.piece(
             FROM_CORE,
             0,
-            busbar_plugin_abi::plane::P_ENDING,
+            busbar_plugin_sdk::plane::P_ENDING,
             &rec,
             effects,
         )?;
@@ -2900,9 +2900,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             return None;
         }
         // EndingRec, little-endian: the unchanged reason/reserved prefix, then the drain window.
-        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_sdk::plane::EndingRec>()];
         rec[..4].copy_from_slice(&reason.to_le_bytes());
-        if reason == busbar_plugin_abi::plane::END_DRAINING {
+        if reason == busbar_plugin_sdk::plane::END_DRAINING {
             let millis = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
             rec[8..16].copy_from_slice(&millis.to_le_bytes());
         }
@@ -2910,7 +2910,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             .piece(
                 FROM_CORE,
                 0,
-                busbar_plugin_abi::plane::P_ENDING,
+                busbar_plugin_sdk::plane::P_ENDING,
                 &rec,
                 effects,
             )
@@ -2995,7 +2995,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // This exception belongs only to rewrite; other failed operations cancel the session.
         if let Err(
             error @ PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_INVALID,
+                code: busbar_plugin_sdk::fail::refused::R_INVALID,
                 ..
             },
         ) = called
@@ -3306,7 +3306,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         "a DATA unit's issue was refused: outside its rule"
                     );
                     return Err(SessionError::CoreRefused(
-                        busbar_plugin_abi::fail::refused::R_NOT_TRUSTED,
+                        busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED,
                     ));
                 }
             }

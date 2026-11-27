@@ -91,7 +91,7 @@ pub const CARRIER_KEYS: &[(&str, &str)] = &[
     ("http", "::busbar_ports::plane::core_carrier::HTTP"),
     ("framed-messages", "::busbar_ports::plane::core_carrier::FRAMED_MESSAGES"),
     ("framed-duplex", "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX"),
-    ("rtc", "::busbar_plugin_abi::plane::CARRIER_DATAGRAM"),
+    ("rtc", "::busbar_plugin_sdk::plane::CARRIER_DATAGRAM"),
 ];
 
 /// The carrier constant [`CARRIER_KEYS`] names for `key` of `table`. Refused: a key that is no carrier (the

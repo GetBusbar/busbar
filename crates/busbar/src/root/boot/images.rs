@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use busbar_kernel::config::grammar::PhaseOneIn;
 use busbar_kernel::config::{Grammar, GrammarRefusal};
-use busbar_plugin_abi::host_side::host_vt::HOST;
+use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{Ceilings, Images, ImagesBuilder};
 use busbar_plugin_loader::process::ProcessResources;
 
@@ -141,7 +141,7 @@ fn schema_takes_settings(schema: &str) -> bool {
 
 #[derive(Clone, PartialEq, Eq)]
 struct ImageProof {
-    kind: busbar_plugin_abi::types::KindCode,
+    kind: busbar_plugin_sdk::types::KindCode,
     // A linked image cannot be replaced within the running process.
     digest: Option<[u8; 32]>,
 }
@@ -166,7 +166,7 @@ impl FileImages {
                 .keys()
                 .filter(|identity| {
                     self.images.described(identity).is_some_and(|described| {
-                        described.kind == busbar_plugin_abi::types::KindCode::Secret
+                        described.kind == busbar_plugin_sdk::types::KindCode::Secret
                             && described
                                 .schema
                                 .as_deref()
@@ -270,7 +270,7 @@ impl FileImages {
     /// (`D_USAGE_CLASS`): the family words of the contract's billable classes (`count`, `byte`,
     /// `duration`, `character`). A total over classes is the plane's own `D_UNIT_SUM`, never a family.
     fn unit_family(unit: u32) -> &'static str {
-        use busbar_plugin_abi::plane as p;
+        use busbar_plugin_sdk::plane as p;
         match unit {
             p::UNIT_BYTES => "byte",
             p::UNIT_MILLISECONDS => "duration",
@@ -339,7 +339,7 @@ impl FileImages {
                 (describe.fact_keys.iter())
                     .filter_map(|(_, flags, name)| {
                         use busbar_contract::plane::AttributeSource;
-                        use busbar_plugin_abi::plane::{FK_CORE_NAMED, FK_CORE_SERVED};
+                        use busbar_plugin_sdk::plane::{FK_CORE_NAMED, FK_CORE_SERVED};
                         let source = if flags & FK_CORE_SERVED != 0 {
                             AttributeSource::Served
                         } else if flags & FK_CORE_NAMED != 0 {
@@ -459,7 +459,7 @@ impl FileImages {
             .iter()
             .filter_map(|(identity, alias)| {
                 let described = self.images.described(identity)?;
-                (described.kind == busbar_plugin_abi::types::KindCode::Auth).then(|| {
+                (described.kind == busbar_plugin_sdk::types::KindCode::Auth).then(|| {
                     NativeAuthImage {
                         identity: identity.clone(),
                         alias: alias.clone(),
@@ -479,7 +479,7 @@ impl FileImages {
     pub(crate) fn transport_images(&self) -> BTreeMap<String, Option<[u8; 32]>> {
         self.proofs
             .iter()
-            .filter(|(_, proof)| proof.kind == busbar_plugin_abi::types::KindCode::Transport)
+            .filter(|(_, proof)| proof.kind == busbar_plugin_sdk::types::KindCode::Transport)
             .map(|(name, proof)| (name.clone(), proof.digest))
             .collect()
     }
@@ -507,11 +507,11 @@ impl FileImages {
             let Some(described) = self
                 .images
                 .described(identity)
-                .filter(|d| d.kind == busbar_plugin_abi::types::KindCode::Plane)
+                .filter(|d| d.kind == busbar_plugin_sdk::types::KindCode::Plane)
             else {
                 continue;
             };
-            for word in described.paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL) {
+            for word in described.paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_PROTOCOL) {
                 if !declared.iter().any(|w| w == word) {
                     declared.push(word.to_owned());
                 }
@@ -535,7 +535,7 @@ impl FileImages {
         let proof = self
             .proofs
             .get(canonical)
-            .filter(|proof| proof.kind == busbar_plugin_abi::types::KindCode::Plane)
+            .filter(|proof| proof.kind == busbar_plugin_sdk::types::KindCode::Plane)
             .ok_or_else(|| format!("plane `{canonical}` has no retained admitted image proof"))?;
         busbar_kernel::plane_driver::image_identity::PlaneImageIdentity::new(
             canonical.into(),
@@ -575,7 +575,7 @@ impl FileImages {
         &self,
         cfg: &busbar_kernel::config::RootCfg,
     ) -> Result<BootImages, String> {
-        use busbar_plugin_abi::types::KindCode;
+        use busbar_plugin_sdk::types::KindCode;
         // UD-09: a config that names no store protects no store image (none is admitted for it).
         let Some(identity) = self.store_identity(cfg)? else {
             let proofs = self
@@ -613,7 +613,7 @@ impl BootImages {
             }
         }
         for (name, proof) in candidate {
-            if proof.kind == busbar_plugin_abi::types::KindCode::Secret
+            if proof.kind == busbar_plugin_sdk::types::KindCode::Secret
                 && !self.proofs.contains_key(name)
             {
                 return Err(format!("overlay-only image {name} contributes secret reference grammar; restart required"));
@@ -626,7 +626,7 @@ impl BootImages {
 #[cfg(test)]
 mod pin_tests {
     use super::*;
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::types::KindCode;
 
     #[test]
     fn unchanged_grammar_does_not_authorize_replacing_its_image() {
@@ -809,19 +809,19 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
             // remaining cooldown as its Retry-After.
             busbar_kernel::auth::set_open_auth_cooldown(|| {
                 busbar_plugin_loader::instance::open_cooldown_remaining(
-                    busbar_plugin_abi::types::KindCode::Auth,
+                    busbar_plugin_sdk::types::KindCode::Auth,
                 )
             });
             // Designer 2A-sec-B K2: a stopped auth provider's no-verdict 503 states no Retry-After.
             busbar_kernel::auth::set_stopped_auth(|| {
                 busbar_plugin_loader::instance::kind_stopped(
-                    busbar_plugin_abi::types::KindCode::Auth,
+                    busbar_plugin_sdk::types::KindCode::Auth,
                 )
             });
             // PLUGIN-FAULT-POLICY v3 N7: an open plane instance's 503 states its remaining cooldown as Retry-After.
             busbar_kernel::refusal::set_open_plane_cooldown(|| {
                 busbar_plugin_loader::instance::open_cooldown_remaining(
-                    busbar_plugin_abi::types::KindCode::Plane,
+                    busbar_plugin_sdk::types::KindCode::Plane,
                 )
             });
             // PLUGIN-FAULT-POLICY v3 N8: each instance's breaker on /metrics.
@@ -968,7 +968,7 @@ fn with_http_instances(
         .filter(|(identity, _)| {
             proofs
                 .get(identity)
-                .is_some_and(|proof| proof.kind == busbar_plugin_abi::types::KindCode::Plane)
+                .is_some_and(|proof| proof.kind == busbar_plugin_sdk::types::KindCode::Plane)
         })
         .map(|(identity, alias)| {
             let root_term = images

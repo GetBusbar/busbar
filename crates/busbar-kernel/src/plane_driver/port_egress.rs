@@ -37,9 +37,9 @@ use busbar_contract::transport::codes::{
 use busbar_kernel_egress::ports::{
     Breaker, DestinationId, Outcome, ProbeDispatch, ReportedHardDown,
 };
-use busbar_plugin_abi::host_side::caller::Accept;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::Accept;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{
     ATT_HARD, CARRIER_DEFAULT, FC_AUTH, FC_BILLING, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
 };
@@ -961,21 +961,21 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         // No member of the walk is served by the provider the request names (W_PROVIDER): not found, alike on
         // every plane, which renders it in its own words.
         if s.unserved.get() {
-            return Some(busbar_plugin_abi::fail::refused::R_NOT_FOUND);
+            return Some(busbar_plugin_sdk::fail::refused::R_NOT_FOUND);
         }
         // No verified member remained: the unit is refused as not trusted, alike on every plane.
         if s.untrusted.get() && !s.verified.get() {
-            return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
+            return Some(busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED);
         }
         // A member's far end was refused at its handshake as not the destination configured (its key moved
         // from its pin, its certificate does not name the host, or it chains to no root the destination trusts): a possible interception is refused as not
         // trusted, never answered as an outage (OWNER RULING 6).
         if s.far.get().is_some_and(|far| far.untrusted(s.token)) {
-            return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
+            return Some(busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED);
         }
         // The last member wanted the caller's own connection, which the caller does not hold.
         self.connect_required()
-            .map(|_| busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED)
+            .map(|_| busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED)
             // The last member was a Caller source refused for the caller's own key (CALLER-KEY rule 7): 401, its
             // cause as the far end stated it: the key on the carrier refused, or no key on it.
             .or_else(|| {
@@ -984,9 +984,9 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         .get()
                         .is_some_and(|far| far.caller_key_refused(s.token))
                     {
-                        busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL
+                        busbar_plugin_sdk::fail::refused::R_BAD_CREDENTIAL
                     } else {
-                        busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED
+                        busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED
                     }
                 })
             })

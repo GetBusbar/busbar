@@ -14,7 +14,7 @@
 //! `busbar_core_connector::off_path::egress::proxy::scrub_one::config_validate_egress_and_connector_masking_agree_on_the_corpus`
 //! (config_validate renders through kernel-egress `redact_userinfo`, which is `mask_url`).
 
-use busbar_plugin_abi::host_side::scrub::{mask_url, strip_userinfo, Scrub};
+use busbar_plugin_sdk::host_side::scrub::{mask_url, strip_userinfo, Scrub};
 
 const CORPUS: &[&str] = &[
     "https://user:pa55@db.test:5432/app",

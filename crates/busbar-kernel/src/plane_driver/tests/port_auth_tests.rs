@@ -5,11 +5,11 @@
 //! and ticket record the plane is handed, and the refusal a denial becomes.
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::refused::{
     R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_EXPIRED, R_POLICY, R_REPLAYED,
 };
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::records::{tag as g, Records};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_ports::auth::Identity;
 use busbar_ports::plane::route_who;
 
@@ -180,7 +180,7 @@ async fn principal_without_an_identity_is_refused_and_a_bad_credential_is_named(
         .unwrap_err();
     assert_eq!((r.code, r.status), (R_AUTH_REQUIRED, 401));
     let creds = Credentials {
-        principal: Principal::Rejected(busbar_plugin_abi::kinds::auth::auth::BAD_CREDENTIAL),
+        principal: Principal::Rejected(busbar_plugin_sdk::kinds::auth::auth::BAD_CREDENTIAL),
         ..anonymous()
     };
     let r = run(route_who::PRINCIPAL, creds, &d).await.unwrap_err();
@@ -217,7 +217,7 @@ async fn optional_and_public_admit_without_credentials_and_with_an_empty_identit
 async fn optional_refuses_a_credential_that_was_presented_and_rejected() {
     let d = door(Err(TicketDenied::Invalid));
     let creds = Credentials {
-        principal: Principal::Rejected(busbar_plugin_abi::kinds::auth::auth::EXPIRED),
+        principal: Principal::Rejected(busbar_plugin_sdk::kinds::auth::auth::EXPIRED),
         ..anonymous()
     };
     let r = run(route_who::OPTIONAL, creds, &d).await.unwrap_err();
@@ -320,7 +320,7 @@ async fn a_ticket_denial_is_final_and_maps_to_the_generic_codes() {
         (TicketDenied::Replayed, R_REPLAYED, 409),
         (
             TicketDenied::Unavailable,
-            busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+            busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
             502,
         ),
     ] {
@@ -567,7 +567,7 @@ async fn an_operator_route_refuses_every_caller_that_is_not_the_operator() {
             ..anonymous()
         },
         Credentials {
-            principal: Principal::Rejected(busbar_plugin_abi::kinds::auth::auth::BAD_CREDENTIAL),
+            principal: Principal::Rejected(busbar_plugin_sdk::kinds::auth::auth::BAD_CREDENTIAL),
             ..anonymous()
         },
         Credentials {
@@ -639,13 +639,13 @@ mod carriers {
     use busbar_contract::measurement::UnitCount;
     use busbar_contract::services::Caller;
     use busbar_contract::UnitKey;
-    use busbar_plugin_abi::fail::FaultReason;
-    use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::{
+    use busbar_plugin_sdk::fail::FaultReason;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
+    use busbar_plugin_sdk::plane::{
         AUDIT_APPLIED, CALLERS_SHARED, MONEY_NONE, RENDER_CATALOG, ROUTE_CATALOG, ROUTE_LINE,
         SCOPE_NONE, SCOPE_WALK,
     };
-    use busbar_plugin_abi::records::{tag as g, Records};
+    use busbar_plugin_sdk::records::{tag as g, Records};
     use busbar_ports::plane::route_who;
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
@@ -1262,7 +1262,7 @@ mod carriers {
 
     #[test]
     fn a_catalog_refusal_is_rendered_with_its_original_code() {
-        use busbar_plugin_abi::fail::refused::R_RATE_LIMITED;
+        use busbar_plugin_sdk::fail::refused::R_RATE_LIMITED;
         let plane = Recording::new(vec![route(
             CATALOG,
             ROUTE_CATALOG,
@@ -1294,7 +1294,7 @@ mod carriers {
         let calls = plane.take();
         assert_eq!(
             calls.iter().map(|c| c.what).collect::<Vec<_>>(),
-            [RENDER_CATALOG, busbar_plugin_abi::plane::RENDER_REFUSAL]
+            [RENDER_CATALOG, busbar_plugin_sdk::plane::RENDER_REFUSAL]
         );
     }
 
@@ -1358,18 +1358,18 @@ mod carriers {
                 },
                 crate::refusal::ClientRefusal {
                     status: 429,
-                    code: busbar_plugin_abi::fail::refused::R_RATE_LIMITED,
+                    code: busbar_plugin_sdk::fail::refused::R_RATE_LIMITED,
                     text: "limit".into(),
                 },
             ))
             .unwrap();
         let crossed = plane.take();
         assert_eq!(crossed.len(), 1);
-        assert_eq!(crossed[0].what, busbar_plugin_abi::plane::RENDER_REFUSAL);
+        assert_eq!(crossed[0].what, busbar_plugin_sdk::plane::RENDER_REFUSAL);
         assert!(
-            busbar_plugin_abi::records::Records::new(&crossed[0].arg).any(|item| {
+            busbar_plugin_sdk::records::Records::new(&crossed[0].arg).any(|item| {
                 item.is_ok_and(|record| {
-                    record.tag == busbar_plugin_abi::plane::tag::BODY && record.body == refused_body
+                    record.tag == busbar_plugin_sdk::plane::tag::BODY && record.body == refused_body
                 })
             })
         );

@@ -1173,7 +1173,7 @@ fn path_claim_plane_route_inside_a_plugin_namespace_is_refused_at_assembly() {
 /// refused by the check too.
 #[test]
 fn path_claim_described_plane_routes_are_judged_by_the_configuration_check() {
-    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE};
+    use busbar_plugin_sdk::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE};
     let info = |route: u32, flags: u32, pattern: &str| busbar_ports::plane::RouteInfo {
         route,
         methods: GET_BIT,

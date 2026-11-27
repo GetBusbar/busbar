@@ -5,15 +5,15 @@
 //! STREAM_METRICS and M_RENDER, one pull scope, and keeps the SDK's default `deliver` (REFUSED R_UNSUPPORTED),
 //! because core never pushes on the metrics stream. No `unsafe`: the glue is `plugin!`'s output.
 
-use busbar_plugin_abi::export::{tag, M_RENDER, SCOPE_METRICS, STREAM_METRICS};
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Out, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::Export;
+use busbar_plugin_sdk::export::{tag, M_RENDER, SCOPE_METRICS, STREAM_METRICS};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Out, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::Export;
 
 /// The metrics-only exporter.
 pub struct MetricsOnly;
@@ -67,4 +67,4 @@ impl Export for MetricsOnly {
     }
 }
 
-busbar_plugin_abi::plugin!(Export, MetricsOnly, name: "fixture-export-metrics");
+busbar_plugin_sdk::plugin!(Export, MetricsOnly, name: "fixture-export-metrics");

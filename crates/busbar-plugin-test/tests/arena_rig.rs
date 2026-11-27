@@ -8,11 +8,11 @@
 //! from an enclosing `HOST.scoped`: the guard's exit zeroes them in place (`host_vt::reset_arena`), which is what
 //! the arm reads back. A fresh thread starts with an empty arena and no watch claim.
 
-use busbar_plugin_abi::host::{alg, key_form, CryptoReq, CryptoRet, Ctx};
-use busbar_plugin_abi::host_side::entry;
-use busbar_plugin_abi::host_side::host_vt::HOST;
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::types::Bytes;
+use busbar_plugin_loader::host_fns::HOST;
+use busbar_plugin_sdk::host::{alg, key_form, CryptoReq, CryptoRet, Ctx};
+use busbar_plugin_sdk::host_side::entry;
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::types::Bytes;
 
 /// The arena's fixed size for one outermost entry: 1 MiB + 64 (r4 H3, §10.7).
 pub const ARENA_CAP: usize = (1 << 20) + 64;

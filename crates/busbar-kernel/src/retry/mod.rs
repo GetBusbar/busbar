@@ -11,7 +11,7 @@ pub use busbar_ports::PortError;
 
 use std::time::Duration;
 
-use busbar_plugin_abi::fail::{failed, CallError};
+use busbar_plugin_sdk::fail::{failed, CallError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetrySite {

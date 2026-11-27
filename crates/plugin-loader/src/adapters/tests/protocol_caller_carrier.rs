@@ -8,9 +8,9 @@
 //! flag and a body off the grammar. A describe stating none loads with none.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
-use busbar_plugin_abi::auth::{self as a, CarrierRec};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{tag as g, Records, Reply, Writer};
+use busbar_plugin_sdk::auth::{self as a, CarrierRec};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer};
 
 const BAD: DescribeInvalid = DescribeInvalid("describe.protocol_caller_carrier");
 

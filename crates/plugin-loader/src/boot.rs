@@ -27,8 +27,8 @@ pub const fn kind_of(code: KindCode) -> Kind {
 
 /// [`kind_of`] for the ABI's kind code (a slot record's, an admitted image's): the same seven kinds.
 #[must_use]
-pub const fn abi_kind_of(code: busbar_plugin_abi::types::KindCode) -> Kind {
-    use busbar_plugin_abi::types::KindCode as Abi;
+pub const fn abi_kind_of(code: busbar_plugin_sdk::types::KindCode) -> Kind {
+    use busbar_plugin_sdk::types::KindCode as Abi;
     match code {
         Abi::Store => Kind::Store,
         Abi::Secret => Kind::Secret,

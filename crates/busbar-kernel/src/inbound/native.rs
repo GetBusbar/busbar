@@ -593,9 +593,9 @@ impl PhysicalConnection {
         owner.state.ending.send_if_modified(|ending| {
             // r5 (2A-sec): a revocation outranks a drain per call: a call told END_DRAINING is told
             // END_REVOKED (with the time given, zero) when its key is revoked; never the reverse.
-            let upgrade = reason == busbar_plugin_abi::plane::END_REVOKED
+            let upgrade = reason == busbar_plugin_sdk::plane::END_REVOKED
                 && (*ending)
-                    .is_some_and(|told| told.reason == busbar_plugin_abi::plane::END_DRAINING);
+                    .is_some_and(|told| told.reason == busbar_plugin_sdk::plane::END_DRAINING);
             if ending.is_some() && !upgrade {
                 return false;
             }

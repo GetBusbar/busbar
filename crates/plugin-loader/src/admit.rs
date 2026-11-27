@@ -4,7 +4,7 @@
 //! Admission: read once, verify, load those bytes (IF §11.1, r4 §3.6, MIN-3 §3.2).
 //!
 //! W1-L1, under UNSAFE-MIN r3.1 (owner-approved, after IF r34): every pointer step is busbar-ffi's. Step 8's
-//! dlopen and step 9's `busbar_plugin()` call and H4 bounds check are `busbar_ffi::image::Opened::open`, run on
+//! dlopen and step 9's `busbar_plugin()` call and H4 bounds check are `crate::image::Opened::open`, run on
 //! the loader's permanent ffi worker; exit a is `Opened::admit` (the library is leaked, never unloaded, I13) and
 //! exit b is `stage::close_on_worker`. An `Admitted` holds busbar-ffi's `Admitted` (an address of the immutable
 //! `'static` header) in place of the IF's `NonNull<Plugin>`, so it is `Send + Sync` with no `unsafe impl`.
@@ -16,16 +16,16 @@ use std::sync::Arc;
 #[cfg(any(unix, windows))]
 use std::sync::{Mutex, OnceLock};
 
-use busbar_ffi::image::{Admitted as Header, ImageError};
-use busbar_ffi::{LinkedPlugin, Plugin};
+use busbar_plugin_sdk::ffi::image::{Admitted as Header, ImageError};
+use busbar_plugin_sdk::ffi::{LinkedPlugin, Plugin};
 
 use busbar_artifact_metadata::release;
-use busbar_plugin_abi::host_side::driver::Image;
+use busbar_plugin_sdk::host_side::driver::Image;
 #[cfg(any(unix, windows))]
-use busbar_plugin_abi::host_side::driver::LoadedImage;
-use busbar_plugin_abi::stamp::{Stamp, STAMP_OUT_OF_PROCESS};
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{Additions, EngineVersion, Version};
+use busbar_plugin_sdk::host_side::driver::LoadedImage;
+use busbar_plugin_sdk::stamp::{Stamp, STAMP_OUT_OF_PROCESS};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{Additions, EngineVersion, Version};
 
 use crate::agree::{Agreed, Claim, Claims};
 use crate::refusal::{Refusal, RefusalCode};
@@ -232,7 +232,7 @@ impl core::fmt::Debug for Admitted {
     }
 }
 
-// W0-ABI: `LoadedImage` (§11.1) is `busbar_plugin_abi::host_side::driver::LoadedImage` (§10.4), not redefined here.
+// W0-ABI: `LoadedImage` (§11.1) is `busbar_plugin_sdk::host_side::driver::LoadedImage` (§10.4), not redefined here.
 
 /// What step 6 decides from: the crypto facade's two answers, and whether this build has an out-of-process
 /// plugin host (it has none: no busbar-plugin-host ships, so an out-of-process image is never loaded).
@@ -290,13 +290,13 @@ pub use busbar_artifact_verifier::kind_word;
 /// The fingerprint this engine's source computes for a kind's contract (`<kind>::FP`).
 pub(crate) const fn kind_fp(kind: KindCode) -> u64 {
     match kind {
-        KindCode::Store => busbar_plugin_abi::kinds::store::store::FP,
-        KindCode::Secret => busbar_plugin_abi::secret::FP,
-        KindCode::Auth => busbar_plugin_abi::auth::FP,
-        KindCode::Hook => busbar_plugin_abi::hook::FP,
-        KindCode::Export => busbar_plugin_abi::export::FP,
-        KindCode::Plane => busbar_plugin_abi::plane::FP,
-        KindCode::Transport => busbar_plugin_abi::transport::FP,
+        KindCode::Store => busbar_plugin_sdk::kinds::store::store::FP,
+        KindCode::Secret => busbar_plugin_sdk::secret::FP,
+        KindCode::Auth => busbar_plugin_sdk::auth::FP,
+        KindCode::Hook => busbar_plugin_sdk::hook::FP,
+        KindCode::Export => busbar_plugin_sdk::export::FP,
+        KindCode::Plane => busbar_plugin_sdk::plane::FP,
+        KindCode::Transport => busbar_plugin_sdk::transport::FP,
     }
 }
 
@@ -372,13 +372,13 @@ pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Add
         kind.word(),
         claims(stamp, kind).of_kind,
         stamp.kind_revision,
-        busbar_plugin_abi::versions::min_revision_of(kind),
-        busbar_plugin_abi::versions::revision_of(kind),
-        busbar_plugin_abi::versions::base_of(kind),
-        busbar_plugin_abi::versions::added_of(kind),
+        busbar_plugin_sdk::versions::min_revision_of(kind),
+        busbar_plugin_sdk::versions::revision_of(kind),
+        busbar_plugin_sdk::versions::base_of(kind),
+        busbar_plugin_sdk::versions::added_of(kind),
     )
     .map_err(|no| no.refusal().named(name))?;
-    let target = busbar_plugin_abi::stamp::target_now();
+    let target = busbar_plugin_sdk::stamp::target_now();
     if stamp.target != target {
         return refuse(
             RefusalCode::Target,
@@ -418,8 +418,8 @@ fn image_refusal(e: &ImageError) -> Refusal {
         ImageError::Load(e) => Refusal::new(
             RefusalCode::Target,
             "dlopen",
-            crate::stage::loader_error(e),
-            scan::text(&busbar_plugin_abi::stamp::target_now()).to_string(),
+            crate::stage::loader_error(&**e),
+            scan::text(&busbar_plugin_sdk::stamp::target_now()).to_string(),
         ),
         ImageError::NoSymbol => Refusal::new(
             RefusalCode::DoorStampMismatch,
@@ -852,7 +852,7 @@ pub(crate) fn verify_bytes(
 #[cfg(any(unix, windows))]
 pub(crate) fn open_checked(
     v: &Verified,
-) -> Result<(busbar_ffi::image::Opened, crate::stage::Staged), Refusal> {
+) -> Result<(crate::image::Opened, crate::stage::Staged), Refusal> {
     // 8: stage and open on the permanent worker (busbar-ffi runs dlopen, `busbar_plugin()` and the H4 checks).
     let (opened, staged) = crate::stage::open_image(&v.bytes, &v.name).map_err(|e| {
         match e {
