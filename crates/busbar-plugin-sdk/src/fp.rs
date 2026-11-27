@@ -13,6 +13,20 @@ const PRIME: u64 = 0x0000_0100_0000_01b3;
 pub const fn fp(bytes: &[u8]) -> u64 {
     fold(OFFSET, bytes)
 }
+/// The fingerprint of one canonical contract section (`include/busbar/<section>.h`, SDK-CRATE-DESIGN §4):
+/// FNV-1a 64 over the file's bytes, ASCII whitespace (space, tab, LF, FF, CR) skipped and nothing else, so a
+/// plugin in any language recomputes every fingerprint from the header files alone.
+pub const fn fp_text(bytes: &[u8]) -> u64 {
+    let mut hash = OFFSET;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !is_space(bytes[i]) {
+            hash = (hash ^ bytes[i] as u64).wrapping_mul(PRIME);
+        }
+        i += 1;
+    }
+    hash
+}
 /// The fingerprint of several texts, each separated from the next (so `["ab", "c"]` is not `["a", "bc"]`).
 pub const fn fp_parts(parts: &[&[u8]]) -> u64 {
     let mut hash = OFFSET;
