@@ -5513,6 +5513,30 @@ mod tests {
         assert!(accepting(&[(p::W_MEMBER, "m"), (p::W_STICKY, &bounded)]).is_ok());
     }
 
+    /// PT2b F12: a retired plane fact (F_MEMBER 0x200, F_TASK_ID 0x206, F_UPSTREAM_REQUEST_ID 0x208,
+    /// F_UPSTREAM_STATUS 0x209) is no want: an answer stating one stays an opaque fact no reader of core takes
+    /// (it is no declared key, so no label, no attribute), never a walk constraint.
+    #[test]
+    fn a_retired_fact_is_read_as_nothing() {
+        for name in [
+            "F_MEMBER",
+            "F_TASK_ID",
+            "F_UPSTREAM_REQUEST_ID",
+            "F_UPSTREAM_STATUS",
+        ] {
+            let key = p::RETIRED_VALUES
+                .iter()
+                .find(|(retired, _)| *retired == name)
+                .map(|(_, number)| *number)
+                .unwrap_or_else(|| panic!("{name} is on the plane retired list"));
+            assert!(!is_want(key), "{name}");
+            assert!(
+                matches!(fact(key, FactRef::Text("x")), PlaneOut::Fact(k, _) if k == key),
+                "{name}"
+            );
+        }
+    }
+
     /// PT2b F12: the plane-specific wants W_CAPABILITY and W_AFFINITY are retired (`RETIRED_VALUES`). Beside an
     /// accept only the wants core reads are stated: a retired one, in either shape, is a fault, never a sticky
     /// key or a constraint read under the generic name.
