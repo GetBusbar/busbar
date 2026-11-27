@@ -93,7 +93,7 @@ impl GovState {
     expect(
         clippy::disallowed_methods,
         clippy::disallowed_macros,
-        reason = "once per applied revocation (an admin action, not per request): three short owned strings of the audit row, the id bounded by the token id format"
+        reason = "once per applied revocation (an admin action, not per request): three owned strings of the audit row. The id is fixed-size: revoke_delegate admits it only after decode_token_id (delegate_token.rs, via token_id_belongs_to and token_id_exp) parsed it as DELEGATE_ID_PREFIX `dt_` plus URL-safe unpadded base64 decoding to exactly ID_LEN (40) bytes, i.e. 57 bytes of that charset, with a valid root MAC; root is the caller's verified stored key id and by the verified delegate token's own id (signed by this keyset, the token inside MAX_DELEGATE_TOKEN_BYTES 4096, delegate_token.rs)"
     )
 )]
 fn audit_revoke(root: &str, by: Option<&str>, id: &str, now: u64) {

@@ -1956,6 +1956,9 @@ impl KernelServices {
         value: RecordBytes,
         acked: Acked,
     ) -> Result<(), &'static str> {
+        if key.len() > MAX_GUEST_KEY {
+            return Err(KEY_TOO_LARGE);
+        }
         let native = self.persistence.as_ref();
         let native_facts = if native.is_some() {
             Some(self.facts(caller).ok_or(NOT_ADMITTED)?)
@@ -2061,7 +2064,7 @@ impl KernelServices {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "the chain scope moves into the worker task that observes its life: one copy per observe call, sized by the guest scope key (x2 open: no kernel cap on scope length before this copy)"
+            reason = "the chain scope moves into the worker task that observes its life: one copy per observe call, at most MAX_GUEST_KEY (host_services.rs, = plugin_records::MAX_KEY 1024) bytes: a longer guest scope is refused at this fn's entry, before the copy"
         )
     )]
     pub fn observe_chain_life(
@@ -2071,6 +2074,9 @@ impl KernelServices {
         scope: &[u8],
         done: crate::host_records::ChainLifeAcked,
     ) -> Result<(), &'static str> {
+        if scope.len() > MAX_GUEST_KEY {
+            return Err(KEY_TOO_LARGE);
+        }
         let facts = self.facts(caller).ok_or(NOT_A_KIND)?;
         if !facts.conditional_record_kinds.contains(&kind) {
             return Err("this record kind did not negotiate conditional publication");
@@ -2122,7 +2128,7 @@ impl KernelServices {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "each distinct chain scope is held owned by its ConditionalChain for the write task: one copy per distinct (schema, scope) the guest transaction names, sized by its scope key (x2 open: no kernel cap on chain count or scope length before this copy)"
+            reason = "each distinct chain scope is held owned by its ConditionalChain for the write task: one copy per distinct (schema, scope), at most MAX_TRANSACTION_CHAINS (host_services.rs, = commit::MAX_OPS 64) of them, each at most MAX_GUEST_KEY (host_services.rs, = plugin_records::MAX_KEY 1024) bytes: transaction_fits refuses a transaction over either cap at this fn's entry, before any copy"
         )
     )]
     pub fn record_transaction(
@@ -2133,6 +2139,7 @@ impl KernelServices {
         acked: crate::host_records::ConditionalAcked,
     ) -> Result<(), &'static str> {
         let candidate = crate::host_chains::CandidateCustody(candidate);
+        transaction_fits(&candidate)?;
         use crate::host_records::{
             ChainMutation, ConditionalOwed, ConditionalWrite, RecordMutation,
         };
@@ -2582,6 +2589,60 @@ pub const NOT_A_KIND: &str = "not a record kind the instance declared";
 
 pub const NO_STORE: &str = "no store is bound";
 
+/// The largest record key, list prefix or chain scope a host service takes from a guest, in
+/// bytes: the records interface's own key cap ([`crate::plugin_records::MAX_KEY`]). A larger one
+/// is refused ([`KEY_TOO_LARGE`]) at the service's entry, before any copy of it is made.
+pub const MAX_GUEST_KEY: usize = crate::plugin_records::MAX_KEY;
+
+pub const KEY_TOO_LARGE: &str = "the record key, list prefix or chain scope is over the key cap";
+
+/// The most chain operations one record transaction names: the commit cap of the records
+/// interface (`busbar_plugin_abi::records::commit::MAX_OPS`). More is refused
+/// ([`TOO_MANY_CHAINS`]) before any chain scope is copied.
+pub const MAX_TRANSACTION_CHAINS: usize = busbar_plugin_abi::records::commit::MAX_OPS as usize;
+
+pub const TOO_MANY_CHAINS: &str = "the record transaction names more chains than the chain cap";
+
+/// The most carrier sessions one inspection names: as many as one result carries items
+/// ([`MAX_SPANS`]). Each answer is one fixed-size `SessionObservation`
+/// (`busbar_contract::services::codes`), so an answer is at most this many of them. More is
+/// refused (`InspectionError::Invalid`) before any answer is built.
+pub const MAX_INSPECT_SESSIONS: usize = MAX_SPANS as usize;
+
+/// The largest ticket record `ticket.mint` takes: the IR_RECORD bound (IF §12.11,
+/// `MAX_ISSUED_RECORD`) a plane's ticket desk applies (`plane_grants/tickets.rs` `MAX_RECORD`). A
+/// larger one is refused, as the press refuses a record it does not keep
+/// ([`crate::governance::TicketRefusal::NotKept`]), before it is copied.
+pub const MAX_TICKET_RECORD: usize = 65_536;
+
+/// Whether every guest key a record transaction names fits [`MAX_GUEST_KEY`] and its chains fit
+/// [`MAX_TRANSACTION_CHAINS`]: checked before anything of it is copied.
+fn transaction_fits(
+    candidate: &crate::host_records::ConditionalCandidate,
+) -> Result<(), &'static str> {
+    use crate::host_records::{ChainMutation, RecordMutation};
+    if candidate.chains.len() > MAX_TRANSACTION_CHAINS {
+        return Err(TOO_MANY_CHAINS);
+    }
+    let predicates = candidate.predicates.iter().map(|p| p.key.len());
+    let mutations = candidate.mutations.iter().map(|m| match m {
+        RecordMutation::Put { key, .. } | RecordMutation::Delete { key, .. } => key.len(),
+    });
+    let scopes = candidate.chains.iter().map(|c| match c {
+        ChainMutation::Append { scope, .. }
+        | ChainMutation::Drop { scope, .. }
+        | ChainMutation::Check { scope, .. } => scope.len(),
+    });
+    if predicates
+        .chain(mutations)
+        .chain(scopes)
+        .any(|len| len > MAX_GUEST_KEY)
+    {
+        return Err(KEY_TOO_LARGE);
+    }
+    Ok(())
+}
+
 pub const NOT_A_COUNTERPARTY: &str = "not a counterparty the instance declares";
 
 /// A sighting of an item whose name is over the name cap, or a new item past the per-counterparty
@@ -2718,7 +2779,7 @@ impl KernelServices {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "one observation per session the query names: the owned answer, the same length as the query's own sessions Vec (x2 open: no kernel cap on the session count)"
+            reason = "one fixed-size SessionObservation per session the query names: the owned answer, at most MAX_INSPECT_SESSIONS (host_services.rs, = MAX_SPANS 1024) of them: a query naming more is refused (InspectionError::Invalid) before the answer is built"
         )
     )]
     pub fn inspect(
@@ -2758,6 +2819,9 @@ impl KernelServices {
                 }))
             }
             InspectionQuery::CarrierSessions { sessions } => {
+                if sessions.len() > MAX_INSPECT_SESSIONS {
+                    return Err(InspectionError::Invalid);
+                }
                 let observations = sessions
                     .iter()
                     .map(|session| SessionObservation {
@@ -2772,6 +2836,9 @@ impl KernelServices {
 
     /// `records.get`: `caller`'s record of `kind` under `key`, its own queued writes first.
     pub fn records_get(&self, caller: &Caller, kind: &str, key: &[u8], later: Later) -> Ran {
+        if key.len() > MAX_GUEST_KEY {
+            return Ran::Now(Stored::refused(KEY_TOO_LARGE));
+        }
         match self.native_records(caller, kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
@@ -2803,6 +2870,9 @@ impl KernelServices {
 
     /// `records.list`: `caller`'s records of `kind` under `prefix`, after `after`, in key order.
     pub fn records_list(&self, caller: &Caller, list: RecordsList, later: Later) -> Ran {
+        if list.prefix.len() > MAX_GUEST_KEY {
+            return Ran::Now(Stored::refused(KEY_TOO_LARGE));
+        }
         match self.native_records(caller, &list.kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
@@ -2958,7 +3028,7 @@ impl KernelServices {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "the ticket record moves into the mint task under custody (Secret): one copy per ticket.mint call, sized by the guest record (x2 open: the press applies its record ceiling only after this copy)"
+            reason = "the ticket record moves into the mint task under custody (Secret): one copy per ticket.mint call, copied only after the press ceiling (MAX_TICKET_RECORD 65536, host_services.rs) admitted it: a longer record is refused as the press refuses a record it does not keep, before the copy"
         )
     )]
     pub fn ticket_mint(
@@ -2994,6 +3064,12 @@ impl KernelServices {
         let Some(workers) = self.workers() else {
             return Ran::Now(Stored::refused(NO_WORKERS));
         };
+        if record.len() > MAX_TICKET_RECORD {
+            let refusal = crate::governance::TicketRefusal::NotKept;
+            let mut stored = Stored::refused(refusal.reason());
+            stored.value = svc::ticket_refused(refusal.code(), refusal.retry_after_secs());
+            return Ran::Now(stored);
+        }
         let caller = caller.clone();
         let record = busbar_contract::Secret::new(record.to_vec());
         let now = (self.wall_ms)() / 1000;
