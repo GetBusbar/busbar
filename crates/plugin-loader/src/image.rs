@@ -11,17 +11,19 @@
 //! (exit a) and hands the sdk its admitted header; `Opened::close` drops it, on the loader's ffi worker
 //! (exit b). Calling the image (describe, open, the kind entries) is the sdk's codec, never here.
 //!
-//! `unsafe` here: `Library::new`, `Library::get`, the opened header view, `Send` and `Sync` for `Opened`
-//! and the hand-off of an admitted header (`Admitted::leaked`).
+//! `unsafe` here (pinned in unsafe.yaml's `loader` row): `Library::new`, `Library::get`, the opened header view and
+//! the admitted header view (`'static` once the library is leaked).
 
-#![allow(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(clippy::undocumented_unsafe_blocks)]
+#![deny(clippy::multiple_unsafe_ops_per_block)]
 
 use std::ffi::OsStr;
 
 use busbar_plugin_sdk::ffi::header::{stamp_kind, EntryFn, Plugin, StampBytes, STAMP_SIZE, SYMBOL};
 use busbar_plugin_sdk::ffi::host::{describe_header, OutLease};
 use busbar_plugin_sdk::ffi::image::{null_field_of, stamp_of, Admitted, ImageError};
-use busbar_plugin_sdk::ffi::raw::{Bytes, Host, KindCode, Status};
+use busbar_plugin_sdk::ffi::raw::{Bytes, Host, KindCode, Shared, Status};
 use busbar_plugin_sdk::ffi::vt::Entry;
 
 /// The size in bytes of a table of `entries` entries. None: more than a kind may have.
@@ -79,14 +81,8 @@ impl Segments {
 pub struct Opened {
     lib: libloading::Library,
     /// The header `busbar_plugin` returned, kept as that pointer (its provenance intact) for the views.
-    plugin: *const Plugin,
+    plugin: Shared<Plugin>,
 }
-
-// SAFETY: `plugin` points into the image `lib` keeps mapped, at an immutable header, and is only read through
-// a shared `&Plugin` borrowed from `self`; `Plugin` is `Sync` and `libloading::Library` is `Send`.
-unsafe impl Send for Opened {}
-// SAFETY: as above; sharing an `Opened` shares only reads of the header, and `Library` is `Sync`.
-unsafe impl Sync for Opened {}
 
 impl Opened {
     /// dlopen `path` (the staged image whose verified bytes are `bytes`), call `busbar_plugin` and
@@ -112,7 +108,10 @@ impl Opened {
             size_of::<Plugin>(),
             align_of::<Plugin>(),
         )?;
-        let opened = Opened { lib, plugin };
+        let opened = Opened {
+            lib,
+            plugin: Shared::new(plugin),
+        };
         let header = opened.header();
         segments.check(
             "stamp",
@@ -140,7 +139,7 @@ impl Opened {
 
     /// The header (bounds-checked by `open`), borrowed from `self`.
     pub fn header(&self) -> &Plugin {
-        let p = self.plugin;
+        let p = self.plugin.get();
         // SAFETY: `p` is the pointer `busbar_plugin` returned. `open` checked that the header lies, aligned,
         // inside the image's mapped segments; the image stays mapped while `self` holds the library, and
         // the view borrows `self`. The header is immutable.
@@ -167,15 +166,19 @@ impl Opened {
     /// Exit a: the image is admitted and never unloaded (I13). A null header or table entry refuses it
     /// and hands the image back for `close`.
     pub fn admit(self) -> Result<Admitted, (Opened, ImageError)> {
-        if let Some(field) = self.null_field() {
-            return Err((self, ImageError::Null(field)));
+        let p = self.plugin.get();
+        // SAFETY: `p` is the header `busbar_plugin` returned; `open` bounds-checked it, its stamp, its table and
+        // `former_names` against the image's segments. On the one path that keeps the view (OK), the library is
+        // leaked before this returns, so the image is never unloaded (I13) and the immutable header lives for the
+        // rest of the process; on a refusal the view is dropped here, before the image goes back for `close`.
+        let header: &'static Plugin = unsafe { &*p };
+        match Admitted::from_header(header) {
+            Ok(admitted) => {
+                core::mem::forget(self.lib);
+                Ok(admitted)
+            }
+            Err(refused) => Err((self, refused)),
         }
-        let plugin = self.plugin;
-        core::mem::forget(self.lib);
-        // SAFETY: `plugin` is the header `busbar_plugin` returned; `open` bounds-checked it, its stamp, its
-        // table and `former_names` against the image's segments, the null check above found no null field,
-        // and the library was just leaked, so the image is never unloaded (I13).
-        Ok(unsafe { Admitted::leaked(plugin) })
     }
 
     /// Exit b: unload a refused image. Call it on the loader's ffi worker.

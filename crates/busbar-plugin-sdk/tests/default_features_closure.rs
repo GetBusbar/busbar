@@ -27,10 +27,7 @@ fn the_default_dependency_set_is_unchanged() {
         .filter(|l| !l.contains("optional = true"))
         .map(|l| l.split([' ', '=']).next().unwrap_or(""))
         .collect();
-    assert_eq!(
-        required,
-        ["busbar-secure", "zerocopy", "busbar-ffi", "zeroize"]
-    );
+    assert_eq!(required, ["zerocopy", "zeroize"]);
 }
 
 #[test]
@@ -44,15 +41,15 @@ fn the_helpers_dependencies_stay_behind_their_features() {
             .unwrap_or_else(|| panic!("feature {name}"))
     };
     assert_eq!(feature("default"), "default = []");
-    for dep in ["hyper", "busbar-json", "serde"] {
+    for dep in ["hyper", "sonic-rs", "serde"] {
         assert!(
             !feature("host").contains(&format!("dep:{dep}")),
             "{dep} is not in host"
         );
     }
     assert!(feature("memio").contains("dep:hyper"));
-    assert!(feature("json").contains("dep:busbar-json"));
-    for dep in ["hyper", "busbar-json", "serde"] {
+    assert!(feature("json").contains("dep:sonic-rs"));
+    for dep in ["hyper", "sonic-rs", "serde"] {
         let line = section("dependencies")
             .into_iter()
             .find(|l| l.starts_with(&format!("{dep} =")))

@@ -6,12 +6,10 @@
 //!
 //! Opening an image is the loader's alone (busbar-plugin-loader `image`): it dlopens the staged image, calls
 //! `busbar_plugin`, bounds-checks the header, the stamp, the entry table and `former_names` against the image's
-//! own segments, and leaks the library on admission, so the header it hands [`Admitted::leaked`] is never
-//! unmapped. Every view here reads only a checked header.
+//! own segments, and leaks the library on admission, so the `'static` header it hands [`Admitted::from_header`] is
+//! never unmapped. Every view here reads only a checked header.
 //!
 //! `unsafe` here: the stamp view, the admitted header view and the entry table view.
-
-#![allow(unsafe_code)]
 
 use crate::ffi::header::{LinkedPlugin, Plugin, StampBytes, stamp_kind};
 use crate::ffi::raw::{Bytes, KindCode, Shared};
@@ -95,19 +93,6 @@ impl core::fmt::Debug for Admitted {
 }
 
 impl Admitted {
-    /// A dropped-in image the loader admitted (exit a: its library is leaked, never unloaded, I13).
-    ///
-    /// # Safety
-    ///
-    /// `plugin` is the header `busbar_plugin` returned for an image whose library is never unloaded, and the
-    /// loader bounds-checked the header, its stamp, its entry table and `former_names` against the image's
-    /// mapped segments and found no null field ([`null_field_of`]).
-    pub unsafe fn leaked(plugin: *const Plugin) -> Admitted {
-        Admitted {
-            plugin: Shared::new(plugin),
-        }
-    }
-
     /// A compiled-in plugin (replaces r34's `admit_linked(&'static Plugin)`).
     pub fn linked(plugin: &'static LinkedPlugin) -> Result<Admitted, ImageError> {
         let admitted = Admitted {
@@ -119,9 +104,10 @@ impl Admitted {
         }
     }
 
-    /// A compiled-in header held as the `&'static Plugin` the SDK suites' frozen signatures take (IF §14).
-    /// Safe: `Plugin`'s fields are private, so a `'static` one is a `LinkedPlugin`'s (`plugin()`). It runs the
-    /// null check `linked` runs, and the loader's admission still scans the stamp (A1).
+    /// A `'static` header: a compiled-in one, held as the `&'static Plugin` the SDK suites' frozen signatures take
+    /// (IF §14), or a dropped-in image's once the loader leaked its library (exit a, I13). Safe: `Plugin`'s fields are
+    /// private, so a `'static` one is a `LinkedPlugin`'s (`plugin()`) or the loader's bounds-checked view of a
+    /// never-unloaded image. It runs the null check `linked` runs, and the loader's admission still scans the stamp (A1).
     pub fn from_header(plugin: &'static Plugin) -> Result<Admitted, ImageError> {
         let admitted = Admitted {
             plugin: Shared::new(core::ptr::from_ref(plugin)),
@@ -136,7 +122,7 @@ impl Admitted {
     pub fn header(&self) -> &'static Plugin {
         let p = self.plugin.get();
         // SAFETY: `p` is derived from a `&'static LinkedPlugin` / `&'static Plugin`, or is the bounds-checked
-        // header `busbar_plugin` returned for an image whose library the loader leaked (`leaked`), so it is never unmapped
+        // header `busbar_plugin` returned for an image whose library the loader leaked, so it is never unmapped
         // (I13); the header is immutable.
         unsafe { &*p }
     }

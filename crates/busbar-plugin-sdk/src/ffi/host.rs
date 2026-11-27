@@ -16,8 +16,6 @@
 //! `unsafe` here: the one `invoke` call block, the `describe`, `open`, `resume`, `cancel` and `close`
 //! calls, and `Arena::lend`'s append.
 
-#![allow(unsafe_code)]
-
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::marker::PhantomData;

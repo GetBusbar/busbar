@@ -97,10 +97,10 @@ const KEYED_READS: [&str; 8] = [
     "pointer",
 ];
 /// S5: where the plugin interface declares its kinds.
-const KINDS_DIR: &str = "crates/busbar-plugin-abi/src/kinds";
+const KINDS_DIR: &str = "crates/busbar-plugin-sdk/src/kinds";
 /// S5's subject: the plane kind's ABI items.
 const PLANE_ABI: [&str; 2] = [
-    "crates/busbar-plugin-abi/src/kinds/plane",
+    "crates/busbar-plugin-sdk/src/kinds/plane",
     "crates/busbar-contract/src/plane/codes",
 ];
 /// Authn words (core's own vocabulary): S5 refuses them in the plane kind's ABI.

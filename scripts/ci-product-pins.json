@@ -388,6 +388,6 @@
     "sdk": "d46b4f7af654cb8d290fe43d32c6b074d0599f18",
     "kind": "secret",
     "language": "c",
-    "header": "crates/busbar-plugin-abi/include/busbar_plugin.h"
+    "header": "crates/busbar-plugin-sdk/include/busbar_plugin.h"
   }
 }

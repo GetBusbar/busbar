@@ -14,7 +14,10 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use busbar_plugin_sdk::host::{CryptoReq, Digest, Hash, HostExt, Key, SignAlg, alg, key_form};
 use busbar_plugin_sdk::host_side::entry;
-use busbar_plugin_loader::host_fns::HOST;
+// Core's crypto bodies and its `HOST`, compiled here over the stub backend.
+#[path = "../../../plugin-loader/src/host_fns.rs"]
+mod host_fns;
+use host_fns::HOST;
 use busbar_plugin_sdk::host_side::host_vt::HOST_FAULTS;
 use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 use busbar_plugin_sdk::types::Bytes;

@@ -7,8 +7,6 @@
 //! `unsafe` here: `export!`'s `#[unsafe(no_mangle)]`, the only `unsafe` token in
 //! any busbar-ffi macro body (E4).
 
-#![allow(unsafe_code)]
-
 use crate::ffi::raw::{Shared, Str};
 use crate::ffi::shim::{self, Image};
 use crate::ffi::vt::{CancelFn, CloseFn, Entry, Kind, Table};

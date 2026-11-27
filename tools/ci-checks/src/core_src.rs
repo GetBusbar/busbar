@@ -368,7 +368,7 @@ pub(crate) fn licence_header(source: &str) -> Vec<(usize, String)> {
 pub(crate) fn no_licence(root: &Path) -> Outcome {
     let mut findings = Vec::new();
     let mut files = Vec::new();
-    rust_files(&root.join("crates/busbar-plugin-abi"), &mut files)?;
+    rust_files(&root.join("crates/busbar-plugin-sdk"), &mut files)?;
     for name in ["admit", "scan", "refusal"] {
         let path = root.join(format!("crates/plugin-loader/src/{name}.rs"));
         if path.is_file() {
@@ -400,7 +400,7 @@ pub(crate) fn no_licence(root: &Path) -> Outcome {
             Err(error) => findings.push(format!("{}: {error}", rel(root, file))),
         }
     }
-    let header = root.join("crates/busbar-plugin-abi/include/busbar_plugin.h");
+    let header = root.join("crates/busbar-plugin-sdk/include/busbar_plugin.h");
     if header.is_file() {
         let text = std::fs::read_to_string(&header).map_err(|e| format!("busbar_plugin.h: {e}"))?;
         for (line, _) in licence_header(&text) {

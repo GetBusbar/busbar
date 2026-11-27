@@ -400,8 +400,8 @@ fn core_scan_s5_finds_an_authn_item_in_the_plane_kind_and_a_foreign_kind() {
     assert_eq!(
         at(&found, "(S5 abi-kind-neutral)"),
         [
-            "crates/busbar-plugin-abi/src/kinds/plane.rs:5",
-            "crates/busbar-plugin-abi/src/kinds/model.rs"
+            "crates/busbar-plugin-sdk/src/kinds/plane.rs:5",
+            "crates/busbar-plugin-sdk/src/kinds/model.rs"
         ],
         "{found:#?}"
     );
@@ -714,7 +714,7 @@ fn core_scan_s5_passes_only_the_listed_core_kind_items() {
         ]
     );
     let vocab = Vocab::new(&yaml, "");
-    let rel = "crates/busbar-plugin-abi/src/kinds/plane.rs";
+    let rel = "crates/busbar-plugin-sdk/src/kinds/plane.rs";
     let listed = "pub struct PlaneReq {\n    pub auth: u32,\n    pub ticket_record: u32,\n}\n\
                   pub const D_PROTOCOL_AUTH: u32 = 0x01BD;\n\
                   pub const D_ROUTE_AUTH_PATH: u32 = 0x4004;\n\
@@ -826,7 +826,7 @@ fn core_scan_s2_skips_only_a_retired_values_table() {
     let yaml =
         std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
     let vocab = Vocab::new(&yaml, "");
-    let rel = "crates/busbar-plugin-abi/src/kinds/hook.rs";
+    let rel = "crates/busbar-plugin-sdk/src/kinds/hook.rs";
     let text = "kind_values! {\n\
                 \x20   /// Values this kind once named.\n\
                 \x20   RETIRED_VALUES: &[(&str, u32)] = &[(\"W_MODEL\", 0x100), (\"UNIT_TOKENS\", 2)];\n\
@@ -1019,7 +1019,7 @@ fn core_scan_s2_exceptions_stay_red_for_first_party_core() {
         "{found:#?}"
     );
     // G13: the retired names as LIVE constants outside the table are findings; the table row is not.
-    let rel = "crates/busbar-plugin-abi/src/kinds/hook.rs";
+    let rel = "crates/busbar-plugin-sdk/src/kinds/hook.rs";
     let text = "pub const S_STAGE_MODEL: u32 = 0x115;\n\
                 pub const W_MODEL: u32 = 0x100;\n\
                 pub const RETIRED_VALUES: &[(&str, u32)] = &[(\"S_STAGE_MODEL\", 0x115)];\n";

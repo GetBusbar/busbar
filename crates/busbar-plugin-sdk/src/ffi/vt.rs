@@ -34,8 +34,6 @@
 //!
 //! `host::invoke`, `cancel_raw` and `Instance::drop` are the call sites; `shim` implements the callee side.
 
-#![allow(unsafe_code)]
-
 use core::ffi::c_void;
 use core::marker::PhantomData;
 

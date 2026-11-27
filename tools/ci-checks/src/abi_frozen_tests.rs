@@ -68,7 +68,7 @@ fn a_commit_changes_the_frozen_pin_only_when_it_differs_from_every_parent() {
 fn a_guarded_path_is_judged_only_once_the_interface_is_frozen() {
     let kind_rs = GUARDED
         .iter()
-        .position(|path| *path == "crates/busbar-plugin-abi/src/kind.rs")
+        .position(|path| *path == "crates/busbar-plugin-sdk/src/kind.rs")
         .expect("kind.rs is guarded");
     let with = |frozen: Option<String>, kind: &str| {
         let mut objects = only_frozen(frozen);
@@ -279,14 +279,14 @@ macro_rules! guarded {
 guarded! {
     guards_the_frozen_file: "ci/abi.frozen", "ci/abi.frozen";
     guards_the_pin: "ci/abi.pin", "ci/abi.pin";
-    guards_the_freeze_test: "crates/busbar-plugin-abi/tests/abi_frozen.rs", "crates/busbar-plugin-abi/tests/abi_frozen.rs";
-    guards_the_mechanism_pin_test: "crates/busbar-plugin-abi/tests/fingerprint.rs", "crates/busbar-plugin-abi/tests/fingerprint.rs";
-    guards_the_kind_pin_test: "crates/busbar-plugin-abi/tests/kind_fingerprints.rs", "crates/busbar-plugin-abi/tests/kind_fingerprints.rs";
-    guards_the_additions_pin_test: "crates/busbar-plugin-abi/tests/kind_additions.rs", "crates/busbar-plugin-abi/tests/kind_additions.rs";
-    guards_the_fingerprint_function: "crates/busbar-plugin-abi/src/fp.rs", "crates/busbar-plugin-abi/src/fp.rs";
-    guards_the_kind_macro: "crates/busbar-plugin-abi/src/kind.rs", "crates/busbar-plugin-abi/src/kind.rs";
-    guards_the_versions_and_floors: "crates/busbar-plugin-abi/src/versions.rs", "crates/busbar-plugin-abi/src/versions.rs";
-    guards_the_c_header_asserts: "crates/busbar-plugin-abi/tests/c_header/asserts.rs", "crates/busbar-plugin-abi/tests/c_header/asserts.rs";
+    guards_the_freeze_test: "crates/busbar-plugin-sdk/tests/abi_frozen.rs", "crates/busbar-plugin-sdk/tests/abi_frozen.rs";
+    guards_the_mechanism_pin_test: "crates/busbar-plugin-sdk/tests/fingerprint.rs", "crates/busbar-plugin-sdk/tests/fingerprint.rs";
+    guards_the_kind_pin_test: "crates/busbar-plugin-sdk/tests/kind_fingerprints.rs", "crates/busbar-plugin-sdk/tests/kind_fingerprints.rs";
+    guards_the_additions_pin_test: "crates/busbar-plugin-sdk/tests/kind_additions.rs", "crates/busbar-plugin-sdk/tests/kind_additions.rs";
+    guards_the_fingerprint_function: "crates/busbar-plugin-sdk/src/fp.rs", "crates/busbar-plugin-sdk/src/fp.rs";
+    guards_the_kind_macro: "crates/busbar-plugin-sdk/src/kind.rs", "crates/busbar-plugin-sdk/src/kind.rs";
+    guards_the_versions_and_floors: "crates/busbar-plugin-sdk/src/versions.rs", "crates/busbar-plugin-sdk/src/versions.rs";
+    guards_the_c_header_asserts: "crates/busbar-plugin-sdk/tests/c_header/asserts.rs", "crates/busbar-plugin-sdk/tests/c_header/asserts.rs";
     guards_the_rule: "tools/ci-checks/src/abi_frozen.rs", "tools/ci-checks/src/abi_frozen.rs";
     guards_the_rules_tests: "tools/ci-checks/src/abi_frozen_tests.rs", "tools/ci-checks/src/abi_frozen_tests.rs";
     guards_the_released_lines: "pins", "pins/core.pin";

@@ -32,8 +32,6 @@
 //! instance's chain table; completion, cancellation and instance teardown drop those futures before their
 //! plugin or host buffers. No shim other than `close` frees the instance.
 
-#![allow(unsafe_code)]
-
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::future::Future;
