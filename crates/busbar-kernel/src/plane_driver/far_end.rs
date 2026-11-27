@@ -1261,7 +1261,7 @@ pub struct EgressFarEnd<'e> {
     tiers: Mutex<Vec<(bool, u32)>>,
 }
 
-/// What the operator states of one member for the hooks: its tags, its tier and its cost.
+/// What the operator states of one member for the hooks: its tags and its tier.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MemberFacts {
     /// The member's wire name, as the hooks name it (empty = the member's name).
@@ -1270,8 +1270,6 @@ pub struct MemberFacts {
     pub tags: Arc<[String]>,
     /// The operator's tier.
     pub tier: Option<Text>,
-    /// The operator's cost per million tokens.
-    pub cost_per_mtok: Option<f64>,
 }
 
 impl EgressFarEnd<'_> {
@@ -4705,10 +4703,10 @@ impl FarEnd for EgressFarEnd<'_> {
                         .map(|r| r.provider.clone())
                         .unwrap_or_default(),
                     weight: m.weight,
-                    // Core keeps no window of a member: its capacities are opaque (`capacity`).
-                    context_max: None,
                     tier: facts.and_then(|f| f.tier.clone()),
-                    cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
+                    // Core keeps no window or price of a member: it shows the capacities the member
+                    // states, opaque and shared with the walk.
+                    capacity: Arc::clone(&m.capacity),
                     route_cost: busbar_contract::signal::SignalBag::new(),
                     tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
                     latency_ms: self.breaker.head_time_ms(m.destination),

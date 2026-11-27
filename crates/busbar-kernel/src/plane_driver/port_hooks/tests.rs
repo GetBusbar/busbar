@@ -245,10 +245,10 @@ fn projection() -> Projection {
 }
 
 /// Hook 3.0, what one call is lent. The conversation: the operator's `prompt` grant AND the
-/// image's `FB_WANTS_PROMPT`. The caller (here the end user the plane projected): the
+/// image's `FB_WANTS_CONTENT`. The caller (here the end user the plane projected): the
 /// operator's `user` grant alone, as v1.5.5 gave it; an image has no bit to ask for it (bit 4,
 /// the retired `FB_WANTS_IDENTITY`, changes nothing set or clear), which is what lets
-/// `hook-webrequest`, which declares `FB_WANTS_PROMPT` only, forward the caller a `user: ro`
+/// `hook-webrequest`, which declares `FB_WANTS_CONTENT` only, forward the caller a `user: ro`
 /// grant gives it. The raw body and the verified identity records: never, whatever is granted
 /// or declared.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -261,9 +261,9 @@ async fn a_call_is_lent_the_prompt_by_grant_and_demand_and_the_caller_by_the_ope
         for user in [UserAccess::No, UserAccess::Ro] {
             for demand in [
                 0,
-                abi::FB_WANTS_PROMPT,
+                abi::FB_WANTS_CONTENT,
                 RETIRED,
-                abi::FB_WANTS_PROMPT | RETIRED,
+                abi::FB_WANTS_CONTENT | RETIRED,
             ] {
                 let fixture = Fixture::new();
                 let spy = Arc::new(Spy {
@@ -276,7 +276,7 @@ async fn a_call_is_lent_the_prompt_by_grant_and_demand_and_the_caller_by_the_ope
                 assert_eq!(seen.len(), 1);
                 assert_eq!(
                     seen[0].prompt,
-                    prompt.sends_prompt() && demand & abi::FB_WANTS_PROMPT != 0
+                    prompt.sends_prompt() && demand & abi::FB_WANTS_CONTENT != 0
                 );
                 assert_eq!(
                     seen[0].end_user,
@@ -306,7 +306,7 @@ async fn a_hook_access_is_recorded_as_exactly_what_the_call_was_handed() {
             for user in [UserAccess::No, UserAccess::Ro] {
                 let (fixture, journal) = Fixture::recording().await;
                 let spy = Arc::new(Spy {
-                    facts: abi::FB_WANTS_PROMPT,
+                    facts: abi::FB_WANTS_CONTENT,
                     seen: Mutex::default(),
                 });
                 let call = configured(spy.clone(), prompt, user);
@@ -462,7 +462,7 @@ async fn an_unconfirmed_content_read_cannot_escape_through_weighted_fallback() {
     let mut fixture = Fixture::new();
     fixture.selected.reads = Arc::new(|_, _, _, _| Box::pin(std::future::pending()));
     let spy = Arc::new(Spy {
-        facts: abi::FB_WANTS_PROMPT,
+        facts: abi::FB_WANTS_CONTENT,
         seen: Mutex::default(),
     });
     let mut call = configured(spy.clone(), PromptAccess::Ro, UserAccess::No);
@@ -747,7 +747,7 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
             1 << abi::POINT_ROUTE
         }
         fn facts(&self) -> u64 {
-            abi::FB_WANTS_PROMPT
+            abi::FB_WANTS_CONTENT
         }
         fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
             assert!(view.conversation.is_none());
@@ -779,7 +779,7 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
         })
     };
     let spy = Arc::new(Spy {
-        facts: abi::FB_WANTS_PROMPT,
+        facts: abi::FB_WANTS_CONTENT,
         seen: Mutex::default(),
     });
     let mut fallback = configured(spy.clone(), PromptAccess::Ro, UserAccess::Ro);

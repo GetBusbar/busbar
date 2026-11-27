@@ -149,9 +149,9 @@ the plugin mints any protocol proof (PKCE) itself with the host `random` and dig
 | Name | Num | Shape | Meaning |
 |---|---|---|---|
 | `C_MEMBER` | 0x010C | TEXT | the candidate member's name (replaces C_MODEL) |
-| `C_TAG_PAIR` | 0x010D | pair shape key → value | one opaque member tag (`capacity.<name>`, `tier`, ...) |
+| `C_TAG_PAIR` | 0x010D | pair shape key → value | one generic member attribute: `capacity.<name>` = the amount as decimal text, one per capacity the member states (core reads no name) |
 | `P_FIELD` | 0x0115 | pair shape | view: one plane projection field (PROJECT_FIELD copied) |
-| `CONTENT` | 0x0116 | BYTES | view: the plane's content document (only with FB_WANTS_PROMPT); REWRITE's body is the same type |
+| `CONTENT` | 0x0116 | BYTES | view: the plane's content document (only with FB_WANTS_CONTENT); REWRITE's body is the same type |
 
 `C_PROVIDER` (0x0102) = the providers-library entry name (D2), reworded. `C_COST_TERM` (0x0104) is the plan's
 `C_COST_CLASS` (price per declared class; no new number).
@@ -165,7 +165,7 @@ content by `S_CONTENT_TYPE` only; `S_INGRESS_PROTOCOL` retires with no replaceme
 ### Superseded hook items
 
 Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRESS_PROTOCOL` 0x110, `S_STAGE_MODEL` 0x115,
-`C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16, `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0) and the `RequestView.max_tokens` member, with the C `RequestView` itself, which the 1.6.0 interface no longer carries (a hook reads the request through the hook kind's records and `S_*` signals); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
+`C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16 (PT2b F5: retired with `CandidateRec.context_max` and `cost_per_mtok_micros`, on `hook::RETIRED_VALUES`; a capacity is a `C_TAG_PAIR` attribute, a price is the cost terms; `FB_WANTS_PROMPT` is renamed `FB_WANTS_CONTENT`, bit 1 kept), `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0) and the `RequestView.max_tokens` member, with the C `RequestView` itself, which the 1.6.0 interface no longer carries (a hook reads the request through the hook kind's records and `S_*` signals); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
 `conversation1`) and the PJ_* chat keys leave the interface.
 
 ---

@@ -282,8 +282,6 @@ fn hook_route_hands_over_the_candidates_in_view_order() {
     let rec = |index| CandidateRec {
         index,
         flags: 0,
-        context_max: 0,
-        cost_per_mtok_micros: 0,
         latency_ms: 0,
         budget_remaining_micros: 0,
         error_rate_ppm: 0,
@@ -299,6 +297,7 @@ fn hook_route_hands_over_the_candidates_in_view_order() {
         provider: "p",
         tier: None,
         tags: &[],
+        capacity: &[],
         cost_terms: &[],
     };
     let candidates = [candidate(0, "m0"), candidate(1, "m1"), candidate(2, "m2")];
