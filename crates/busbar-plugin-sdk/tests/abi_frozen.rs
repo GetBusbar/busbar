@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE FREEZE (INTERFACE-MOVE, freeze test): after the one interface move the plugin interface is frozen.
-//! `ci/abi.frozen` is the pin the move ended at, and `ci/abi.pin` must stay byte-equal to it: a change to any
+//! `crates/busbar-plugin-sdk/abi.frozen` is the pin the move ended at, and `crates/busbar-plugin-sdk/abi.pin` must stay byte-equal to it: a change to any
 //! fingerprinted block moves the code's fingerprint, the pin tests (`fingerprint.rs`, `kind_fingerprints.rs`)
 //! then ask for the pin to move, and this test refuses the pin moving away from the frozen file. Moving both is
 //! an interface change: the `abi-frozen` repository check (tools/ci-checks) fails a pushed range whose commit
-//! changes `ci/abi.frozen` without an `Owner-Ruling: <inbox id>` trailer.
+//! changes `crates/busbar-plugin-sdk/abi.frozen` without an `Owner-Ruling: <inbox id>` trailer.
 //!
 //! Row 24 (designer 2A, join gate R1): the pin also carries, per kind, its interface REVISION and its ADDITIONS
 //! hash (`<kind>.added revision=<REVISION> floor=<MIN_REVISION> minor=<MINOR> 0x<ADDITIONS_FP>`; Z6 added the
@@ -15,14 +15,14 @@
 
 use busbar_plugin_sdk as abi;
 
-use abi::fp::CORE_FP;
+use abi::fp::GENERIC_FP;
 use abi::types::KindCode;
 use abi::versions::{self, CORE};
 use abi::{auth, export, hook, plane, secret, store, transport};
 
 fn read(name: &str) -> String {
-    let path = format!("{}/../../ci/{name}", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("ci/{name} is readable: {error}"))
+    let path = format!("{}/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{name} is readable: {error}"))
 }
 
 /// Every kind, in the pin's order (= `KindCode::ALL`, Z5): (word, KIND, ABI, FP, REVISION, ADDITIONS_FP).
@@ -93,13 +93,14 @@ fn added_line(word: &str, kind: KindCode, revision: u32, additions: u64) -> Stri
     format!("{word}.added revision={revision} floor={floor} minor={minor} 0x{additions:016x}")
 }
 
-/// The pin the code computes, line for line: the mechanism and the core's second number, every kind's
-/// fingerprint, every kind's `.added` line (revision, floor, second number, additions hash), every vocabulary's
-/// fingerprint (Z2), then the toolchain line: rust-toolchain.toml's channel (Z6: checked, never copied from the
-/// pin; `stringify!` spelling, and so every fingerprint, is the toolchain's).
+/// The pin the code computes, line for line: the generic contract (`generic`, GENERIC_FP) and the core's
+/// second number, every kind's fingerprint, every kind's `.added` line (revision, floor, second number,
+/// additions hash). Every fingerprint is the FNV of a canonical section (SDK-CRATE-DESIGN §4): the shared
+/// vocabularies are in the generic section (one alphabet, no line of their own), and no toolchain line is
+/// needed (no fingerprint depends on how the compiler spells tokens).
 fn computed() -> String {
-    let mut want = format!("mechanism {CORE} 0x{CORE_FP:016x}\n");
-    want.push_str(&format!("mechanism.minor {}\n", versions::CORE_MINOR));
+    let mut want = format!("generic {CORE} 0x{GENERIC_FP:016x}\n");
+    want.push_str(&format!("generic.minor {}\n", versions::CORE_MINOR));
     for (word, _, abi, fp, _, _) in KINDS {
         want.push_str(&format!("{word} {abi} 0x{fp:016x}\n"));
     }
@@ -107,10 +108,6 @@ fn computed() -> String {
         want.push_str(&added_line(word, kind, revision, additions));
         want.push('\n');
     }
-    for (name, fp) in abi::vocab::PINNED {
-        want.push_str(&format!("vocab.{name} 0x{fp:016x}\n"));
-    }
-    want.push_str(&format!("rustc {}\n", toolchain()));
     want
 }
 
@@ -120,20 +117,20 @@ fn the_pin_is_the_frozen_interface() {
     assert_eq!(
         read("abi.pin"),
         read("abi.frozen"),
-        "ci/abi.pin moved away from ci/abi.frozen: the plugin interface is frozen; an interface change moves \
+        "crates/busbar-plugin-sdk/abi.pin moved away from crates/busbar-plugin-sdk/abi.frozen: the plugin interface is frozen; an interface change moves \
          both in a commit carrying `Owner-Ruling: <inbox id>`"
     );
 }
 
-/// The whole pin is what the code computes (prints the complete file to write into ci/abi.pin AND
-/// ci/abi.frozen when it is not).
+/// The whole pin is what the code computes (prints the complete file to write into crates/busbar-plugin-sdk/abi.pin AND
+/// crates/busbar-plugin-sdk/abi.frozen when it is not).
 #[test]
 fn the_pin_states_every_fingerprint_revision_and_additions_hash() {
     let pin = read("abi.pin");
     let want = computed();
     assert_eq!(
         pin, want,
-        "ci/abi.pin must be the computed pin; write the right-hand side into ci/abi.pin and ci/abi.frozen \
+        "crates/busbar-plugin-sdk/abi.pin must be the computed pin; write the right-hand side into crates/busbar-plugin-sdk/abi.pin and crates/busbar-plugin-sdk/abi.frozen \
          (one commit, with an Owner-Ruling trailer)"
     );
 }
@@ -147,18 +144,22 @@ fn every_kind_states_its_additions_line() {
         let line = added_line(word, kind, revision, additions);
         assert!(
             pin.lines().any(|have| have == line),
-            "ci/abi.pin has no `{line}` line"
+            "crates/busbar-plugin-sdk/abi.pin has no `{line}` line"
         );
     }
 }
 
-/// Z2 (designer 2A-move 15:52): a kind's `USES_*` const hashes the PATH of a vocabulary's fingerprint, not its
-/// value, so editing a vocabulary moved no kind fingerprint. Each vocabulary's own fingerprint is pinned on a
-/// `vocab.<name> 0x<FP>` line.
+/// Z2, one alphabet: a kind names the vocabulary it uses (its `USES_*` line renders the name, never a value),
+/// and every vocabulary is part of the generic section, so a vocabulary edit moves GENERIC_FP (the pinned
+/// `generic` line) and no kind fingerprint. A vocabulary has no pin line of its own.
 #[test]
-fn every_vocabulary_fingerprint_is_pinned() {
+fn every_vocabulary_is_generic() {
     use abi::vocab;
     let pin = read("abi.pin");
+    assert!(
+        !pin.lines().any(|line| line.starts_with("vocab.")),
+        "a vocabulary has no pin line"
+    );
     for (name, fp) in [
         ("head1", vocab::head1::FP),
         ("identity1", vocab::identity1::FP),
@@ -166,11 +167,9 @@ fn every_vocabulary_fingerprint_is_pinned() {
         ("net1", vocab::net1::FP),
         ("route1", vocab::route1::FP),
     ] {
-        let line = format!("vocab.{name} 0x{fp:016x}");
-        assert!(
-            pin.lines().any(|have| have == line),
-            "ci/abi.pin has no `{line}` line"
-        );
+        assert_eq!(fp, GENERIC_FP, "{name} is covered by GENERIC_FP");
+        let prefix = format!("BBC_GENERIC_VOCAB_{}_", name.to_uppercase());
+        assert!(abi::fp::section::GENERIC.contains(&prefix), "{prefix}");
         assert!(
             vocab::PINNED.contains(&(name, fp)),
             "vocab::PINNED names {name}"
@@ -241,40 +240,26 @@ fn kinds_is_every_kind_code_in_order() {
         assert_eq!(abi, versions::abi_of(kind), "{word}::ABI");
         assert_eq!(revision, versions::revision_of(kind), "{word}::REVISION");
     }
-    // Every kind-shaped line of the pin (a first field with no `.`, not the mechanism or toolchain line)
+    // Every kind-shaped line of the pin (a first field with no `.`, not the generic line)
     // names a KindCode.
     let pin = read("abi.pin");
     for line in pin.lines() {
         let first = line.split(' ').next().unwrap_or("");
-        if !first.contains('.') && first != "mechanism" && !line.starts_with("rustc ") {
+        if !first.contains('.') && first != "generic" {
             assert!(
                 KindCode::ALL.iter().any(|kind| kind.word() == first),
-                "ci/abi.pin line {line:?} names no kind"
+                "crates/busbar-plugin-sdk/abi.pin line {line:?} names no kind"
             );
         }
     }
 }
 
-/// The repository's pinned toolchain: `channel = "<version>"` in rust-toolchain.toml (the one CI builds with).
-fn toolchain() -> String {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../rust-toolchain.toml");
-    let text = std::fs::read_to_string(path).expect("rust-toolchain.toml is readable");
-    let line = text
-        .lines()
-        .find(|line| line.trim_start().starts_with("channel"))
-        .expect("rust-toolchain.toml has a channel line");
-    line.split('"')
-        .nth(1)
-        .expect("the channel is a quoted version")
-        .to_owned()
-}
-
 /// Z6 (designer 2A-move 15:52): each kind's floor (`versions::min_revision_of`: raising one refuses old
 /// images) and its second number (`MINOR`) are on its `.added` line, the core's second number (`CORE_MINOR`)
-/// on the `mechanism.minor` line, and the toolchain line is the repository's pinned toolchain
-/// (rust-toolchain.toml), checked, not copied from the pin. Independent of the hash values.
+/// on the `generic.minor` line, and no toolchain line is left (a fingerprint is a section's FNV, whatever
+/// rustc builds it). Independent of the hash values.
 #[test]
-fn every_floor_and_second_number_is_pinned_and_the_toolchain_line_is_checked() {
+fn every_floor_and_second_number_is_pinned_and_no_toolchain_line_is() {
     let pin = read("abi.pin");
     for (word, kind, _, _, revision, _) in KINDS {
         let floor = versions::min_revision_of(kind);
@@ -282,17 +267,16 @@ fn every_floor_and_second_number_is_pinned_and_the_toolchain_line_is_checked() {
         let head = format!("{word}.added revision={revision} floor={floor} minor={minor} 0x");
         assert!(
             pin.lines().any(|line| line.starts_with(&head)),
-            "ci/abi.pin has no `{head}<ADDITIONS_FP>` line"
+            "crates/busbar-plugin-sdk/abi.pin has no `{head}<ADDITIONS_FP>` line"
         );
     }
-    let core = format!("mechanism.minor {}", versions::CORE_MINOR);
+    let core = format!("generic.minor {}", versions::CORE_MINOR);
     assert!(
         pin.lines().any(|line| line == core),
-        "ci/abi.pin has no `{core}` line"
+        "crates/busbar-plugin-sdk/abi.pin has no `{core}` line"
     );
-    let rustc = format!("rustc {}", toolchain());
     assert!(
-        pin.lines().any(|line| line == rustc),
-        "ci/abi.pin's toolchain line is not `{rustc}` (rust-toolchain.toml)"
+        !pin.lines().any(|line| line.starts_with("rustc ")),
+        "abi.pin carries no toolchain line: no fingerprint depends on the toolchain"
     );
 }

@@ -29,7 +29,7 @@ use zerocopy::IntoBytes;
 
 /// The plugin header, `OPEN_DRY_RUN` and the exported symbol name are busbar-ffi's (UNSAFE-MIN r3.1): the header
 /// holds `unsafe extern "C"` entries and raw table pointers, and only `plugin()` builds one. Re-exported here
-/// under their frozen paths; their `mechanism!` block is busbar-ffi's, folded into `CORE_FP` after this crate's.
+/// under their frozen paths; their `mechanism!` block is busbar-ffi's, folded into `GENERIC_FP` after this crate's.
 pub use crate::ffi::header::{
     ENTRIES_MAX, EntryFn, OPEN_DRY_RUN, OPEN_NARRATE, PLUGIN_CANCEL_AT, PLUGIN_CLOSE_AT,
     PLUGIN_DESCRIBE_AT, PLUGIN_DRAIN_AT, PLUGIN_ENTRIES_AT, PLUGIN_FORMER_NAMES_AT,
@@ -728,7 +728,7 @@ where
 ///   the `open` answer is INSTANCE then `Open::settled`.
 /// - **Linked plugins** (dist/default) register `&logic_crate::PLUGIN` with the loader (§11.2). There is no symbol.
 /// - **Stamp values:** kind and kind_abi from the kind module; mechanism = 2 (the core contract, `versions::CORE`); layout = semantic = `<kind>::FP`;
-///   mechanism_layout = mechanism_semantic = CORE_FP; crypto = `"host"`, except with `out_of_process`, where it is
+///   mechanism_layout = mechanism_semantic = GENERIC_FP; crypto = `"host"`, except with `out_of_process`, where it is
 ///   the build-time `env!("BUSBAR_PLUGIN_CRYPTO")`; name = the `name:` arm, else `BUSBAR_PLUGIN_NAME`, else the
 ///   logic crate's `CARGO_PKG_NAME`; version = its `CARGO_PKG_VERSION`; build id from `BUSBAR_BUILD_ID`. Every
 ///   field is checked while the static is evaluated: a bad one is a compile error.

@@ -58,7 +58,7 @@ fn key(seed: u8) -> SigningKey {
 fn supported_abi_is_one_version_per_kind() {
     use busbar_plugin_sdk::versions;
     let shipped: &[(&str, u32, u32)] = &[
-        // Each kind's first number is its 1.5.5 number plus one; plane and transport start at 1 (versions.rs; ci/abi.pin).
+        // Each kind's first number is its 1.5.5 number plus one; plane and transport start at 1 (versions.rs; crates/busbar-plugin-sdk/abi.pin).
         ("store", versions::STORE, 3),
         ("secret", versions::SECRET, 2),
         ("auth", versions::AUTH, 3),
