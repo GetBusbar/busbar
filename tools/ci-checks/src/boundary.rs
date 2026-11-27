@@ -35,8 +35,9 @@
 //! - S8 auth-no-planes: an auth plugin names no plane and no route;
 //! - S9 plugin-deps: `Cargo.lock` holds no other plugin's repository, no `busbar-ports`, one engine rev, and
 //!   no auth repo carries a `-<alias>-as` crate of an issuer entry or states `D_SERVE_PUBLIC` with one of
-//!   its `issuer_paths:`, and the repo's own crates depend on no engine crate but `busbar-plugin-abi`, `busbar-plugin-test`,
-//!   `busbar-crypto-backend`;
+//!   its `issuer_paths:`, the repo's own crates depend on no engine crate but `busbar-plugin-sdk`, and the engine
+//!   reaches the lock only as `busbar-plugin-sdk` from the forge at `?tag=sdk-v<its version>#<full commit>`
+//!   (SDK-CRATE-DESIGN §3; GitHub is mirror-only);
 //! - S10 fs-by-capability: file access only in a repo whose manifest declares the filesystem need
 //!   (`[package.metadata.busbar] needs = ["filesystem"]`), never by repo name (CC-64).
 //!
@@ -141,12 +142,8 @@ const PLANE_AUTH_WORDS: [&str; 7] = [
 const PAYLOAD_MODULES: [&str; 2] = ["payload", "payloads"];
 /// S8: what an auth plugin never names beside the planes themselves.
 const AUTH_NEVER: [&str; 4] = ["plane", "planes", "route", "routes"];
-/// S9: the only engine crates a plugin's own crates depend on.
-const PLUGIN_ENGINE_DEPS: [&str; 3] = [
-    "busbar-plugin-abi",
-    "busbar-plugin-test",
-    "busbar-crypto-backend",
-];
+/// S9: the only engine crate a plugin's own crates depend on (SDK-CRATE-DESIGN §2).
+const PLUGIN_ENGINE_DEPS: [&str; 1] = [super::plugin_rules::SDK];
 /// S9: an engine crate no plugin graph may hold at all.
 const NEVER_IN_PLUGIN: [&str; 1] = ["busbar-ports"];
 /// S10: the manifest need that grants file access.
@@ -1971,6 +1968,7 @@ pub(crate) fn core_boundary(root: &Path, args: &[String]) -> Outcome {
 struct LockPackage {
     line: usize,
     name: String,
+    version: String,
     source: Option<String>,
     deps: Vec<String>,
 }
@@ -2011,6 +2009,8 @@ fn parse_lock(text: &str) -> Vec<LockPackage> {
         if let Some(rest) = trimmed.strip_prefix("name = ") {
             package.name = quoted(rest);
             package.line = index + 1;
+        } else if let Some(rest) = trimmed.strip_prefix("version = ") {
+            package.version = quoted(rest);
         } else if let Some(rest) = trimmed.strip_prefix("source = ") {
             package.source = Some(quoted(rest));
         } else if let Some(rest) = trimmed.strip_prefix("dependencies = [") {
@@ -2033,6 +2033,44 @@ fn git_repo(source: &str) -> Option<(String, String)> {
     let path = url.split('?').next().unwrap_or(url);
     let repo = path.trim_end_matches('/').rsplit('/').next()?;
     Some((repo.trim_end_matches(".git").to_string(), rev.to_string()))
+}
+
+/// S9's source rule for one locked package: GetBusbar on GitHub is never a source (the mirror), and the engine
+/// is one only as `busbar-plugin-sdk` from [`ENGINE_GIT`](super::plugin_rules::ENGINE_GIT) at
+/// `?tag=sdk-v<the package's version>#<full commit>`. Which commit the tag names is busbar-release's
+/// `source-guard` (it asks the forge); this reads the lock alone.
+fn engine_source_finding(package: &LockPackage, source: &str) -> Option<String> {
+    use super::plugin_rules::{ENGINE_GIT, SDK, SDK_TAG_PREFIX};
+    let name = &package.name;
+    let url = source.strip_prefix("git+")?;
+    let place = url.split(['?', '#']).next().unwrap_or(url);
+    if place.contains("github.com/GetBusbar/") {
+        return Some(format!(
+            "{name} comes from {source}; GitHub is mirror-only, never a source"
+        ));
+    }
+    if git_repo(source).is_none_or(|(repo, _)| repo != "busbar") {
+        return None;
+    }
+    if name != SDK {
+        return Some(format!(
+            "{name} comes from the engine ({source}); the engine reaches a plugin only as {SDK}"
+        ));
+    }
+    let want = format!("git+{ENGINE_GIT}?tag={SDK_TAG_PREFIX}{}#", package.version);
+    let Some(commit) = source.strip_prefix(&want) else {
+        return Some(format!(
+            "{SDK} {} comes from {source}; its source is {want}<commit>",
+            package.version
+        ));
+    };
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(format!(
+            "{SDK} {}: the locked commit `{commit}` is not a full commit id",
+            package.version
+        ));
+    }
+    None
 }
 
 /// S9 over a plugin repo's `Cargo.lock`; `own_repo` is `busbar-<kind>-<name>`.
@@ -2067,6 +2105,13 @@ pub(crate) fn lock_findings(lock: &str, own_repo: &str) -> Vec<String> {
                 "{at}: {} is in the plugin's graph (S9 plugin-deps)",
                 package.name
             ));
+        }
+        if let Some(finding) = package
+            .source
+            .as_deref()
+            .and_then(|source| engine_source_finding(package, source))
+        {
+            findings.push(format!("{at}: {finding} (S9 plugin-deps)"));
         }
         if let Some((repo, rev)) = package.source.as_deref().and_then(git_repo) {
             if repo == "busbar" {
