@@ -467,15 +467,21 @@ fn the_generic_codes_and_projection_keys_are_frozen() {
         [
             fact::PJ_MEMBER,
             fact::PJ_TOTAL_CHARS,
-            fact::PJ_MESSAGE_COUNT,
-            fact::PJ_SYSTEM_CHARS,
             fact::PJ_STREAM,
             fact::PJ_END_USER,
             fact::PJ_TEXT_COMPLETE,
         ],
-        [0x10, 0x11, 0x12, 0x14, 0x15, 0x17, 0x18]
+        [0x10, 0x11, 0x15, 0x17, 0x18]
     );
-    assert_eq!(fact::RETIRED_VALUES, &[("PJ_MAX_TOKENS", 0x16)]);
+    assert_eq!(
+        fact::RETIRED_VALUES,
+        &[
+            ("PJ_MAX_TOKENS", 0x16),
+            ("PJ_MESSAGE_COUNT", 0x12),
+            ("PJ_TOOL_COUNT", 0x13),
+            ("PJ_SYSTEM_CHARS", 0x14),
+        ]
+    );
     let bytes = record(tag::TEXT, 0, b"one");
     let mut recs = Records::new(&bytes);
     assert_eq!(

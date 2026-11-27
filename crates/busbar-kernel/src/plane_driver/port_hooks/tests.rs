@@ -1439,3 +1439,27 @@ async fn an_open_hook_instance_applies_its_on_error_policy() {
         "and the pass is counted as the hook's failure"
     );
 }
+
+/// F4: 0x12 (the wire turn count), 0x13 (the declared-definition count) and 0x14 (the system text's
+/// chars) were chat-request shape, not kind vocabulary: retired, never reused. A plane that still
+/// states one states a fact core copies nowhere (so no hook is shown it); a plane that has such a
+/// count states it under its own `PROJECT_FIELD` name.
+#[test]
+fn the_chat_shape_projection_keys_are_retired_and_not_absorbed() {
+    use busbar_plugin_abi::fail::fact::*;
+    for retired in [0x12_u32, 0x13, 0x14] {
+        assert!(
+            RETIRED_VALUES.iter().any(|(_, value)| *value == retired),
+            "{retired:#x} is on the retired list"
+        );
+        let mut projected = projection();
+        let mut answer = Answer::default();
+        answer.facts = vec![(retired, FactVal::U(7)), (PJ_TOTAL_CHARS, FactVal::U(3))];
+        projected.absorb(&mut answer);
+        assert!(projected.facts.contains(&(PJ_TOTAL_CHARS, FactVal::U(3))));
+        assert!(
+            !projected.facts.iter().any(|(key, _)| *key == retired),
+            "{retired:#x} is not absorbed"
+        );
+    }
+}
