@@ -22,7 +22,7 @@
 //! Room and draining are what the transport states (`STREAM_BUSY`, `NO_NEW_STREAMS`, `CLOSE`),
 //! never a count the engine guessed.
 
-use super::records::Session;
+use super::records::{Session, SessionStated as _};
 
 /// What a connection in use has said about itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub(crate) struct InUse {
 
 impl InUse {
     /// From the `SESSION` record `begin` answered.
-    pub(crate) const fn begun(session: &Session) -> Self {
+    pub(crate) fn begun(session: &Session) -> Self {
         Self {
             multiplexes: session.multiplexes(),
             busy: false,
@@ -208,7 +208,7 @@ pub(crate) const fn idle_bound(stated: usize, cores: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::records::S_MULTIPLEX;
+    use super::super::records::{SessionStated as _, S_MULTIPLEX};
     use super::*;
 
     fn h2() -> Session {
@@ -221,7 +221,7 @@ mod tests {
     }
 
     fn h1() -> Session {
-        Session::default()
+        Session::stated(false, 0, 0)
     }
 
     #[test]

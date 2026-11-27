@@ -41,19 +41,19 @@ pub const TRUST_DRIFTED: u64 = 3;
 pub const TRUST_QUARANTINED: u64 = 4;
 
 /// THE ONE TRUST VOCABULARY (`trust.serves`'s value, and `abi::plane::RefusalIn::trust`): it serves.
-pub const DISTRUST_NONE: u64 = 0;
+pub const DISTRUST_NONE: u64 = busbar_plugin_sdk::plane::DISTRUST_NONE as u64;
 /// The instance declares no such counterparty.
-pub const DISTRUST_UNKNOWN: u64 = 1;
+pub const DISTRUST_UNKNOWN: u64 = busbar_plugin_sdk::plane::DISTRUST_UNKNOWN as u64;
 /// The counterparty was never sighted: nothing is pinned to judge by.
-pub const DISTRUST_UNSIGHTED: u64 = 2;
+pub const DISTRUST_UNSIGHTED: u64 = busbar_plugin_sdk::plane::DISTRUST_UNSIGHTED as u64;
 /// The counterparty is quarantined: its last sighting drifted from its pin.
-pub const DISTRUST_QUARANTINED: u64 = 3;
+pub const DISTRUST_QUARANTINED: u64 = busbar_plugin_sdk::plane::DISTRUST_QUARANTINED as u64;
 /// The item is known (sighted) and was never approved: a known item ungranted (a 403's case).
-pub const DISTRUST_NOT_APPROVED: u64 = 4;
+pub const DISTRUST_NOT_APPROVED: u64 = busbar_plugin_sdk::plane::DISTRUST_NOT_APPROVED as u64;
 /// The item is offered at another digest than the one approved (or at none).
-pub const DISTRUST_CHANGED: u64 = 5;
+pub const DISTRUST_CHANGED: u64 = busbar_plugin_sdk::plane::DISTRUST_CHANGED as u64;
 /// The item was never sighted at this counterparty: an unknown item (a 404's case).
-pub const DISTRUST_UNKNOWN_ITEM: u64 = 6;
+pub const DISTRUST_UNKNOWN_ITEM: u64 = busbar_plugin_sdk::plane::DISTRUST_UNKNOWN_ITEM as u64;
 
 /// A REFUSED `ticket.mint`'s code: no ticket is minted, for a reason the reason text gives.
 pub const TICKET_REFUSED_OTHER: u32 = 0;

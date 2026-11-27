@@ -421,7 +421,7 @@ fn record_attribute_fact_keys_load_once_per_source() {
 /// The number is the frozen ABI value of `D_OUTPUT_CONTENT_TYPE`.
 #[test]
 fn output_gate_describe_states_the_output_document_type_once() {
-    const D_OUTPUT_CONTENT_TYPE: u16 = 0x01B5;
+    use busbar_plugin_sdk::plane::tag::D_OUTPUT_CONTENT_TYPE;
     let stated = |names: &[&str]| {
         let mut r = Reply::new();
         route(&mut r, p::CALLER_HOLDER);

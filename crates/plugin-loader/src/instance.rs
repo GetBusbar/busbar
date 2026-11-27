@@ -2476,8 +2476,9 @@ fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, 
         if head.op != op::OPEN && head.op != op::FETCH {
             return Err(invalid("op"));
         }
-        let known = need_flag::TLS_MASK | (0xF << 16);
-        if head.flags & !known != 0 || (head.flags >> 16) & 0xF > egress::LOOPBACK_ALLOWED {
+        let known = need_flag::TLS_MASK | need_flag::EGRESS_MASK;
+        let class = (head.flags & need_flag::EGRESS_MASK) >> need_flag::EGRESS_SHIFT;
+        if head.flags & !known != 0 || class > egress::LOOPBACK_ALLOWED {
             return Err(invalid("flags"));
         }
         if dest.len() > ENDPOINT_DEST_MAX {

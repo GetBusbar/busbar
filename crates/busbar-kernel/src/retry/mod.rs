@@ -70,7 +70,7 @@ const PUSH_FIRST_WAIT: Duration = Duration::from_millis(250);
 /// The jitter a push wait carries on top of its base, as a fraction of it (the push delivery docs: "up to 20% jitter").
 const PUSH_JITTER: f64 = 0.2;
 /// The `STREAM_CONTENT` id (IF §8.5): bounded by the redelivery horizon, not by a count.
-const STREAM_CONTENT: u32 = 9;
+use busbar_plugin_sdk::export::STREAM_CONTENT;
 
 const EXPORT_BACKOFF: Backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(60));
 const CALL_BACKOFF: Backoff = Backoff::new(Duration::from_millis(200), Duration::from_secs(10));

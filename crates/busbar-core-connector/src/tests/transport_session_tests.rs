@@ -16,7 +16,9 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use super::*;
 use crate::framed_stream::STREAM_STALL_DEFAULT_MS;
-use crate::outbound::records::{END_FAILED, END_FLUSH, WIRE_CONTROL};
+use crate::outbound::records::{
+    ResetStated as _, SealedStated as _, SessionStated as _, END_FAILED, END_FLUSH, WIRE_CONTROL,
+};
 use busbar_plugin_sdk::transport::{
     CR_DRAIN, CR_NORMAL, E_BODY, E_CLOSE, E_END, E_HEAD, E_REFUSE, E_REFUSE_HEAD_SENT, E_RESET,
     RESET_STALLED,

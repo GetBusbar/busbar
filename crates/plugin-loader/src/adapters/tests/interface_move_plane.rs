@@ -27,14 +27,12 @@ const EXPECT: u16 = 0x013A;
 const USAGE_UNREAD: u16 = 0x0202;
 const D_USAGE_CLASS: u16 = 0x0183;
 const D_UNIT_SUM: u16 = 0x01C8;
-// Row 2: the run-usage answer record and its nested evidence digest; the run id rides WK_REF.
-const RUN_USAGE: u16 = 0x0201;
-const RU_EVIDENCE: u16 = 0x0203;
+// Row 2: the run-usage answer record and its nested evidence digest (the run id rides WK_REF) and the run
+// lifetime nested in WORK_OPEN (U32Rec seconds): the plane kind's own tags (one alphabet).
+use busbar_plugin_sdk::plane::tag::{RUN_USAGE, RU_EVIDENCE, WK_LIFETIME};
 // J1a: the run id is a work reference (32 lowercase hex digits).
 const RUN_A: &str = "00112233445566778899aabbccddeeff";
 const RUN_B: &str = "ffeeddccbbaa99887766554433221100";
-// Row 2: the run lifetime nested in WORK_OPEN (U32Rec seconds).
-const WK_LIFETIME: u16 = 0x0204;
 const THIRTY_DAYS_S: u32 = 2_592_000;
 // Row 1-I: the selected-session words, by number: SELECTED_RESOURCE, PREPARED_ESTIMATES, PREPARED_ESTIMATE,
 // ATTEMPT_USAGE, ATTEMPT_USAGE_END (answer records) and D_ATTEMPT_CLASS (describe); and the two fact bits.

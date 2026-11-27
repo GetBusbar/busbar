@@ -52,7 +52,7 @@ pub fn decode_declares<'a>(
     items: impl IntoIterator<Item = (u16, &'a [u8])>,
 ) -> Result<crate::transport::TransportDeclares, RecErr> {
     use busbar_plugin_sdk::transport::{SchemeRec, SCH_DATAGRAM, SCH_TLS};
-    let le32 = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    use zerocopy::FromBytes as _;
     let mut schemes: Vec<crate::transport::DeclaredScheme> = Vec::new();
     let mut words: Vec<Box<str>> = Vec::new();
     let mut owned: Vec<Box<str>> = Vec::new();
@@ -63,14 +63,10 @@ pub fn decode_declares<'a>(
     for (item, bytes) in items {
         match item {
             tag::D_SCHEME => {
-                let head = core::mem::size_of::<SchemeRec>();
-                bad(bytes.len() > head)?;
-                // SchemeRec: two little-endian u32 (default_port, flags), then the scheme text.
-                let rec = SchemeRec {
-                    default_port: le32(bytes, 0),
-                    flags: le32(bytes, 4),
-                };
-                let scheme = core::str::from_utf8(&bytes[head..]).map_err(|_| RecErr::Utf8)?;
+                bad(bytes.len() > core::mem::size_of::<SchemeRec>())?;
+                // The sdk's SchemeRec, then the scheme text.
+                let (rec, scheme) = SchemeRec::read_from_prefix(bytes).map_err(|_| RecErr::Size)?;
+                let scheme = core::str::from_utf8(scheme).map_err(|_| RecErr::Utf8)?;
                 let b = scheme.as_bytes();
                 bad(rec.default_port != 0
                     && rec.default_port <= 65_535

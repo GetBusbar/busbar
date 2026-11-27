@@ -97,7 +97,8 @@ pub mod words {
     impl busbar_plugin_sdk::records::Pod for AttemptUsageEndRec {}
 }
 
-pub const MAX_CLASSES: usize = 64;
+/// The most usage classes one plane declares (core's bound on the retired attempt words; not `unit_sum::MAX_CLASSES`).
+pub const MAX_USAGE_CLASSES: usize = 64;
 
 /// The usage sources the plane interface retired (INTERFACE-MOVE row 20; `plane::RETIRED_VALUES`), named here only
 /// for the attempt words of this module, which leave with INTERFACE-MOVE row 1 and have no writer. A plane's USAGE
@@ -292,10 +293,10 @@ pub fn decode_prepared(rec: Rec<'_>) -> Result<PreparedEstimates<'_>, RecErr> {
         exchange: head.exchange,
         entries: tail,
     };
-    let mut names = [None; MAX_CLASSES];
+    let mut names = [None; MAX_USAGE_CLASSES];
     for (index, entry) in view.entries().enumerate() {
         let entry = entry?;
-        check(index < MAX_CLASSES && !names.contains(&Some(entry.class)))?;
+        check(index < MAX_USAGE_CLASSES && !names.contains(&Some(entry.class)))?;
         names[index] = Some(entry.class);
     }
     Ok(view)
@@ -366,7 +367,7 @@ pub fn write_prepared_estimates(
     entries: &[Estimate<'_>],
 ) -> Result<(), EncodeError> {
     selected.validate()?;
-    check(entries.len() <= MAX_CLASSES)?;
+    check(entries.len() <= MAX_USAGE_CLASSES)?;
     let mut tail = Reply::new();
     for (index, entry) in entries.iter().enumerate() {
         class_text(entry.class.as_bytes())?;

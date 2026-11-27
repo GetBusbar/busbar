@@ -54,35 +54,6 @@ impl<'a> Holder<'a> {
 /// The name of a watchdog entry index: a kind's method by its table index (the same index the one
 /// crossing place calls), or one of the five header entries.
 pub fn entry_name(kind: KindCode, entry: u8) -> &'static str {
-    const STORE: [&str; 5] = ["read", "scan", "commit", "clock", "info"];
-    const SECRET: [&str; 1] = ["resolve"];
-    const AUTH: [&str; 7] = [
-        "verify",
-        "login",
-        "outbound",
-        "refresh",
-        "serve",
-        "frame",
-        "verify_io",
-    ];
-    const HOOK: [&str; 2] = ["on", "on_io"];
-    const EXPORT: [&str; 3] = ["deliver", "render", "confirm"];
-    const PLANE: [&str; 11] = [
-        "request",
-        "upstream",
-        "piece",
-        "end",
-        "rewrite",
-        "render",
-        "admin",
-        "probe",
-        "demux",
-        "select_resources",
-        "channel",
-    ];
-    const TRANSPORT: [&str; 7] = [
-        "begin", "ingest", "emit", "timer", "datagram", "event", "offer",
-    ];
     match entry {
         ENTRY_DESCRIBE => return "describe",
         ENTRY_OPEN => return "open",
@@ -94,13 +65,14 @@ pub fn entry_name(kind: KindCode, entry: u8) -> &'static str {
         _ => {}
     }
     let methods: &[&str] = match kind {
-        KindCode::Store => &STORE,
-        KindCode::Secret => &SECRET,
-        KindCode::Auth => &AUTH,
-        KindCode::Hook => &HOOK,
-        KindCode::Export => &EXPORT,
-        KindCode::Plane => &PLANE,
-        KindCode::Transport => &TRANSPORT,
+        // The kinds' own method tables (one alphabet): the same index the one crossing place calls.
+        KindCode::Store => &busbar_plugin_sdk::store::METHODS,
+        KindCode::Secret => &busbar_plugin_sdk::secret::METHODS,
+        KindCode::Auth => &busbar_plugin_sdk::auth::METHODS,
+        KindCode::Hook => &busbar_plugin_sdk::hook::METHODS,
+        KindCode::Export => &busbar_plugin_sdk::export::METHODS,
+        KindCode::Plane => &busbar_plugin_sdk::plane::METHODS,
+        KindCode::Transport => &busbar_plugin_sdk::transport::METHODS,
     };
     methods
         .get(usize::from(entry))

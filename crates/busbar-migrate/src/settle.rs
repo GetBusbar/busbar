@@ -34,11 +34,8 @@ use crate::{Env, Refusal};
 /// `abi::core_cfg::*` (IF §8.8): the sections a plugin's `open` may hand back. 1, 5 and 6 are retired
 /// and never reused.
 pub mod section {
-    // Section 1 (host-global upstream) is retired by UPSTREAMS-DECLARED r3.
-    pub const TRUST_APPROVAL: u32 = 2;
-    pub const ROUTE_MEDIA: u32 = 3;
-    pub const LIMITS: u32 = 4;
-    pub const LIFT: u32 = 7;
+    // Section 1 (host-global upstream) is retired by UPSTREAMS-DECLARED r3. The numbers are the sdk's own.
+    pub use busbar_contract::section::core_cfg::{LIFT, LIMITS, ROUTE_MEDIA, TRUST_APPROVAL};
 }
 
 /// One CORE_CFG fragment: the section, its name and its value in that section's grammar.

@@ -10,8 +10,8 @@ use super::*;
 use crate::framed_stream::session::{Flow, Payload, Task};
 use crate::outbound::delivery::{Breach, State};
 use crate::outbound::records::{
-    Session, WireSealed, END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN, WIRE_CONTROL,
-    WIRE_PAYLOAD,
+    SealedStated as _, Session, SessionStated as _, WireSealed, END_FAILED, END_FLUSH, END_NO_BODY,
+    END_SHUTDOWN, WIRE_CONTROL, WIRE_PAYLOAD,
 };
 use crate::response_delivery::{DeliveryRecord, ResponseHandles};
 use busbar_contract::response_delivery::{DeliveryTerminal, ResponseKey};

@@ -24,7 +24,7 @@ use busbar_contract::secure::SecureVec;
 use super::credit::{Credit, Overrun, StreamCredit};
 use super::delivery::{Breach, Delivery, Ledger, Reason, Role, State};
 use super::lend::InUse;
-use super::records::{Out, StreamReset, WIRE_PAYLOAD};
+use super::records::{Out, ResetStated as _, SessionStated as _, StreamReset, WIRE_PAYLOAD};
 use super::redial::Ended;
 use super::seal::{Covered, SealBreach, Slots};
 use super::tunnel::Dialling;
@@ -1410,7 +1410,9 @@ mod wire_check {
 
     use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 
-    use super::super::records::{Session, WireEnd, WirePart, END_FLUSH};
+    use super::super::records::{
+        PartStated as _, Session, SessionStated as _, WireEnd, WirePart, END_FLUSH,
+    };
     use super::*;
 
     /// A storage account that counts what it holds: the bytes charged to the connection.
