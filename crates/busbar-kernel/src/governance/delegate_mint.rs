@@ -461,7 +461,6 @@ pub fn sc_digest_hex(scopes: &DelegateScopes) -> String {
     not(test),
     expect(
         clippy::disallowed_methods,
-        clippy::disallowed_macros,
         reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
     )
 )]

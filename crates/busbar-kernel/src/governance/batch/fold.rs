@@ -75,7 +75,7 @@ pub enum FoldError {
     /// A cell's credits or debits left the exact range.
     CellOverflow(CellKey),
     /// A metering row's sum was refused (an overflow, or pricing on one side only).
-    Meter(MeterIdentity, CountError),
+    Meter(Box<MeterIdentity>, CountError),
 }
 
 impl std::fmt::Display for FoldError {
@@ -126,7 +126,7 @@ impl MoneyBatch {
         for (identity, delta) in tail.meters() {
             if let Some(held) = self.meters.get(identity) {
                 held.checked_sum(delta)
-                    .map_err(|error| FoldError::Meter(identity.clone(), error))?;
+                    .map_err(|error| FoldError::Meter(Box::new(identity.clone()), error))?;
             }
         }
         for (key, delta) in tail.cells() {
@@ -152,7 +152,7 @@ impl MoneyBatch {
         for (identity, delta) in &other.meters {
             if let Some(held) = self.meters.get(identity) {
                 held.checked_sum(delta)
-                    .map_err(|error| FoldError::Meter(identity.clone(), error))?;
+                    .map_err(|error| FoldError::Meter(Box::new(identity.clone()), error))?;
             }
         }
         for (key, sum) in &other.cells {

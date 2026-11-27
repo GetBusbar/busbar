@@ -277,11 +277,13 @@ pub(crate) struct FleetCaps {
 /// TEST ONLY: an async hook run once inside the tick's renewal, between the store commit of its
 /// grants and their adoption into this node's leases: the instant a request's top-up must not see
 /// (CLAIM-THROUGH-ADOPTION).
+/// TEST ONLY: the hook a [`RenewalGap`] holds.
+#[cfg(test)]
+type RenewalHook = Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()> + Send>;
+
 #[cfg(test)]
 #[derive(Default)]
-struct RenewalGap(
-    Mutex<Option<Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()> + Send>>>,
-);
+struct RenewalGap(Mutex<Option<RenewalHook>>);
 
 #[cfg(test)]
 impl std::fmt::Debug for RenewalGap {
@@ -2284,8 +2286,8 @@ impl Lease {
         lease.blind = self.blind;
         // FX-FLEET2: the carried bases are measured against the same cell: a lost one stays lost
         // until the cold read re-seeds the bucket's cell.
-        lease.cell = self.cell.clone();
-        lease.owed = self.owed.clone();
+        lease.cell.clone_from(&self.cell);
+        lease.owed.clone_from(&self.owed);
         // This lease's own metrics first: a key found here is newer than one it dropped. Each
         // metric kept answers its base, its grant and what it now owes the fleet.
         let judged = self.judged();
