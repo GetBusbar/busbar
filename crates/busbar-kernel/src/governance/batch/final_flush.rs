@@ -183,6 +183,13 @@ impl FinalFlush {
     /// always driven; between unavailable passes it waits `retry`, never past `until`). After an
     /// applied batch, and only then, `retire` runs once. Any later call drives nothing and
     /// answers the first call's outcome.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the final flush (shutdown, once per process): one clock read per unavailable pass, paced by retry"
+        )
+    )]
     pub async fn run<S, P, PF, R, RF>(
         &self,
         seal: S,
