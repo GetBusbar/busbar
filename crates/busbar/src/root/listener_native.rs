@@ -430,6 +430,11 @@ pub(crate) enum InputError {
     Invalid,
     Capacity,
     TooLarge,
+    /// The head the transport decoded is past core's head caps ([`MAX_HEAD_BYTES`],
+    /// [`MAX_HEAD_FIELDS`], [`MAX_REQUEST_TARGET_BYTES`]): refused before anything is charged or
+    /// copied. A transport answers an oversize head itself; one past these caps reaching core is
+    /// the transport's breach, so the connection stops, as on [`Self::Invalid`].
+    HeadTooLarge,
     /// The request carried trailers: refused 400 (the snapshot has no trailer authority field,
     /// and a trailer is never reinterpreted as a head field).
     Trailers,
@@ -453,6 +458,7 @@ impl std::fmt::Display for InputError {
             Self::Invalid => f.write_str("invalid native listener input"),
             Self::Capacity => f.write_str("native listener capacity exhausted"),
             Self::TooLarge => f.write_str("native request exceeds its body limit"),
+            Self::HeadTooLarge => f.write_str("native request head exceeds its caps"),
             Self::Trailers => f.write_str("native request carried trailers"),
             Self::Arrival(reason) => write!(f, "native physical arrival refused: {reason:?}"),
             Self::Io(error) => write!(f, "native carrier failed: {error}"),
@@ -482,6 +488,7 @@ impl InputError {
             Self::TooLarge => Some(Refusal::BodyTooLarge),
             Self::Trailers => Some(Refusal::Trailers),
             Self::Invalid
+            | Self::HeadTooLarge
             | Self::Arrival(_)
             | Self::Io(_)
             | Self::Transport(_)
@@ -913,8 +920,21 @@ fn text_copy(text: &str) -> Result<String, InputError> {
     Ok(copied)
 }
 
+/// The most encoded head records (method, target, authority, scheme and every field line, as the
+/// transport handed them) core takes for one request. Checked first, before any record is read.
+pub(crate) const MAX_HEAD_BYTES: usize = 64 * 1024;
+/// The most field lines core takes in one request head. Checked while counting, before the one
+/// field allocation is taken; it bounds every per-line collection made from the head after it.
+pub(crate) const MAX_HEAD_FIELDS: usize = 256;
+/// The longest request target (H_PATH: the path and its query, as received) core takes. Checked
+/// before the target is copied.
+pub(crate) const MAX_REQUEST_TARGET_BYTES: usize = 16 * 1024;
+
 /// Validate borrowed records and quote every destination allocation before copying any field.
 fn decode_head(bytes: &[u8], request: &RequestLease) -> Result<DecodedHead, InputError> {
+    if bytes.len() > MAX_HEAD_BYTES {
+        return Err(InputError::HeadTooLarge);
+    }
     let (mut method, mut path, mut authority, mut scheme) = (None, None, None, None);
     let mut fields = 0usize;
     let mut field_bytes = 0usize;
@@ -932,10 +952,16 @@ fn decode_head(bytes: &[u8], request: &RequestLease) -> Result<DecodedHead, Inpu
                 if destination.replace(text).is_some() {
                     return Err(InputError::Invalid);
                 }
+                if record.tag == tag::H_PATH && text.len() > MAX_REQUEST_TARGET_BYTES {
+                    return Err(InputError::HeadTooLarge);
+                }
             }
             tag::PAIR => {
                 let (name, value) = record.pair().map_err(|_| InputError::Invalid)?;
                 fields = add(fields, 1)?;
+                if fields > MAX_HEAD_FIELDS {
+                    return Err(InputError::HeadTooLarge);
+                }
                 field_bytes = add(add(field_bytes, name.len())?, value.len())?;
             }
             _ => return Err(InputError::Invalid),
