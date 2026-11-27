@@ -27,6 +27,7 @@ fn request(held: &HeldOp) -> conditional::Request {
     }
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn opaque_storage_preserves_missing_empty_large_and_host_isolation() {
     let backend = Arc::new(Backend::default());
@@ -74,6 +75,7 @@ async fn opaque_storage_preserves_missing_empty_large_and_host_isolation() {
     assert!(rows.get("schema", &raw(b"k")).await.unwrap().is_none());
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn conditional_unknown_replays_exact_candidate_and_reconnect_receipt() {
     let backend = Arc::new(Backend::default());
@@ -121,6 +123,7 @@ async fn conditional_unknown_replays_exact_candidate_and_reconnect_receipt() {
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn cancellation_and_same_request_retain_custody_before_crossing() {
     let backend = Arc::new(Backend::default());
@@ -142,6 +145,7 @@ async fn cancellation_and_same_request_retain_custody_before_crossing() {
     assert_eq!(state.sent[0].fingerprint(), state.sent[1].fingerprint());
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn atomic_range_translation_preserves_exact_raw_key_length_and_other_schemas() {
     let backend = Arc::new(Backend::default());
@@ -191,6 +195,7 @@ async fn atomic_range_translation_preserves_exact_raw_key_length_and_other_schem
     assert_eq!(*exact_key_length, (frame.len() + raw(b"ab").len()) as u64);
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn scan_pages_preserve_raw_prefix_order_and_reject_stale_continuations() {
     let backend = Arc::new(Backend::default());
@@ -233,6 +238,7 @@ async fn scan_pages_preserve_raw_prefix_order_and_reject_stale_continuations() {
     ));
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn conditional_bounds_and_scope_refuse_before_commit_and_conflicts_write_no_receipt() {
     let backend = Arc::new(Backend::default());
@@ -278,6 +284,7 @@ async fn conditional_bounds_and_scope_refuse_before_commit_and_conflicts_write_n
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn conditional_accepts_512_byte_values_and_many_tiny_mutations_without_item_cap() {
     let backend = Arc::new(Backend::default());
@@ -312,6 +319,7 @@ async fn conditional_accepts_512_byte_values_and_many_tiny_mutations_without_ite
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn unrelated_instance_schema_and_receipt_writes_preserve_scan_generation() {
     let backend = Arc::new(Backend::default());
@@ -400,6 +408,7 @@ async fn unrelated_instance_schema_and_receipt_writes_preserve_scan_generation()
     assert!(continued.next.is_none());
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn native_scoped_transactions_keep_large_secrets_and_replay_after_reconnect() {
     use crate::persistence::scoped::{self, ScopedStore};
@@ -456,6 +465,7 @@ async fn native_scoped_transactions_keep_large_secrets_and_replay_after_reconnec
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn native_write_queue_cancellation_requeues_exact_request_and_callback_after_shutdown() {
     use crate::host_records::{Owed, PendingRecords, Write, WriteBehind};
@@ -504,6 +514,7 @@ async fn native_write_queue_cancellation_requeues_exact_request_and_callback_aft
     assert_eq!(state.sent[0].fingerprint(), state.sent[1].fingerprint());
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
     use crate::audit::ChainedRecord;
@@ -604,6 +615,7 @@ async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
         .any(|mutation| matches!(mutation, Mutation::DeleteRange { .. })));
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_pool_work() {
     use crate::host_services::{InstanceFacts, KernelServices, OffloadWorkers};
@@ -663,6 +675,7 @@ async fn native_host_callbacks_write_and_read_without_legacy_rows_or_blocking_po
     assert_eq!(found.bytes, b"value");
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn native_ordinary_chain_continues_beyond_occupied_unreadable_tail() {
     use crate::host_records::{Owed, PendingRecords, Write, WriteBehind};
@@ -731,6 +744,7 @@ async fn native_ordinary_chain_continues_beyond_occupied_unreadable_tail() {
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn native_queue_keeps_newer_put_behind_cancelled_older_attempt() {
     use crate::host_records::{Owed, PendingRecords, Write, WriteBehind};
@@ -775,6 +789,7 @@ async fn native_queue_keeps_newer_put_behind_cancelled_older_attempt() {
     );
 }
 
+#[cfg(busbar_unit_tests = "b")]
 #[tokio::test]
 async fn maintenance_scan_resumes_after_removing_the_continuation_key() {
     let backend = Arc::new(Backend::default());

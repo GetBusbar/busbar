@@ -2736,11 +2736,11 @@ pub async fn judge_head(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_data_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_data_hooks_tests.rs"]
 mod hooks_tests;

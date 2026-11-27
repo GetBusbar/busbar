@@ -280,6 +280,6 @@ pub(crate) fn judge(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/restore_tests.rs"]
 mod tests;

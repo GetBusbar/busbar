@@ -175,6 +175,6 @@ fn host_of(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/library_view_tests.rs"]
 mod tests;

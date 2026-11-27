@@ -7,6 +7,7 @@ use busbar_contract::dest::DestinationId;
 use busbar_contract::secure::SecureVec;
 use busbar_ports::auth::OutboundAnswer;
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_selection_requires_exact_pool_member_and_destination() {
     let routes = NativeRouteBindings::new([
@@ -38,6 +39,7 @@ fn native_selection_requires_exact_pool_member_and_destination() {
         .is_err());
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_credentials_seal_names_and_require_secure_transport() {
     let credential = NativeCredential::Direct(OutboundAnswer {
@@ -61,6 +63,7 @@ fn native_credentials_seal_names_and_require_secure_transport() {
     assert_eq!(fields[1].1, b"key=a%20%26b");
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn empty_native_answer_does_not_require_credential_transport() {
     let credential = NativeCredential::Direct(OutboundAnswer {
@@ -255,6 +258,7 @@ fn input(scope: Option<&str>) -> UpstreamIn<'_> {
     }
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_scope_cache_key_preserves_sha256_bytes_and_identity() {
     let port = Arc::new(NativePort::default());
@@ -286,6 +290,7 @@ fn native_scope_cache_key_preserves_sha256_bytes_and_identity() {
     assert_eq!(unscoped.cache_key(Some("abc")), binding.cache_key(None));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn shared_native_mints_once_and_clamps_before_publication() {
     let port = Arc::new(NativePort::default());
@@ -307,6 +312,7 @@ async fn shared_native_mints_once_and_clamps_before_publication() {
     );
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn scoped_and_per_request_native_credentials_do_not_alias() {
     use busbar_plugin_abi::auth::{STYLE_PER_REQUEST, STYLE_SCOPE};
@@ -369,6 +375,7 @@ fn admitted(lines: &[(&str, &str)]) -> super::caller_source::AdmittedHead {
 /// BYOK-MODEL rule 5, the one resolution point: a Caller source reads the carrier assembly fixed from the
 /// admitted head, at the call, and lends exactly that value; the Busbar key in `authorization` is never
 /// lent. Never cached: every attempt reads and calls again.
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn rule5_a_caller_source_lends_the_fixed_carrier_value_from_the_admitted_head_uncached() {
     let port = Arc::new(NativePort {
@@ -404,6 +411,7 @@ async fn rule5_a_caller_source_lends_the_fixed_carrier_value_from_the_admitted_h
 /// BYOK-MODEL rules 5 and 7: no admitted head (a probe, an operator egress), no value or an empty one on the
 /// carrier: the attempt has no credential and is refused; the port is never called, so an empty credential
 /// is never sent. An Operator binding is never lent a caller value.
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn rule7_a_caller_source_without_a_value_is_refused_and_nothing_is_called() {
     let port = Arc::new(NativePort {
@@ -454,6 +462,7 @@ async fn rule7_a_caller_source_without_a_value_is_refused_and_nothing_is_called(
 /// BYOK-MODEL rule 9 at the one resolution point (designer 2A-sec T5), by the work counter: an Operator-source
 /// attempt reads no carrier of the admitted head, even one that holds the caller's key; a Caller-source attempt
 /// reads its one carrier once per attempt (the control).
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn rule9_an_operator_source_attempt_reads_nothing_of_the_admitted_head() {
     use super::caller_source::caller_work;
@@ -489,6 +498,7 @@ async fn rule9_an_operator_source_attempt_reads_nothing_of_the_admitted_head() {
     );
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn caller_and_passthrough_cannot_activate_without_authority_producers() {
     // A connection source is a separately held activation; a Caller source on a style that could cache or
@@ -507,6 +517,7 @@ fn caller_and_passthrough_cannot_activate_without_authority_producers() {
     .is_err());
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn two_route_policies_share_one_cache_without_sharing_credentials() {
     let port = Arc::new(NativePort::default());
@@ -540,6 +551,7 @@ async fn two_route_policies_share_one_cache_without_sharing_credentials() {
     assert_ne!(first.cache_key(None), second.cache_key(None));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test(start_paused = true)]
 async fn configured_cap_expires_the_cached_native_value() {
     let port = Arc::new(NativePort::default());
@@ -827,6 +839,7 @@ fn header(name: &str, value: &str) -> Option<Vec<(String, Vec<u8>)>> {
 }
 
 // TESTS.tsv:307
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test(start_paused = true)]
 async fn a_rotated_secret_is_presented_on_the_first_hop_after_the_next_refresh() {
     let port = scripted("authorization", &[Answer::Value("v1")]);
@@ -854,6 +867,7 @@ async fn a_rotated_secret_is_presented_on_the_first_hop_after_the_next_refresh()
 }
 
 // TESTS.tsv:308
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test(start_paused = true)]
 async fn a_rotated_header_credential_is_presented_in_the_same_header() {
     let port = scripted("X-Api-Key", &[Answer::Value("key-1")]);
@@ -876,6 +890,7 @@ async fn a_rotated_header_credential_is_presented_in_the_same_header() {
 }
 
 // TESTS.tsv:336
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test(start_paused = true)]
 async fn a_refresh_failure_emits_8026_once_per_streak_window_and_audits_degraded() {
     let report = Captured::leak();
@@ -946,6 +961,7 @@ async fn a_refresh_failure_emits_8026_once_per_streak_window_and_audits_degraded
 }
 
 // TESTS.tsv:337
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test(start_paused = true)]
 async fn a_lapse_emits_8027_once_and_audits_rejected() {
     let report = Captured::leak();
@@ -989,6 +1005,7 @@ async fn a_lapse_emits_8027_once_and_audits_rejected() {
 }
 
 // TESTS.tsv:338
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test(start_paused = true)]
 async fn recovery_after_failures_audits_applied_and_resets_the_schedule() {
     let report = Captured::leak();
@@ -1033,6 +1050,7 @@ async fn recovery_after_failures_audits_applied_and_resets_the_schedule() {
 }
 
 // TESTS.tsv:340: the owner-signed rule (2026-11-12, T-A1).
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test(start_paused = true)]
 async fn a_definitive_answer_drops_after_one_confirming_reread_and_an_outage_keeps() {
     for code in [R_NOT_FOUND, R_DENIED] {
@@ -1157,6 +1175,7 @@ async fn a_definitive_answer_drops_after_one_confirming_reread_and_an_outage_kee
 }
 
 // TESTS.tsv:343: many members on one source report once a minute, the rest counted.
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test(start_paused = true)]
 async fn members_failing_on_one_source_report_once_and_count_the_others() {
     let report = Captured::leak();

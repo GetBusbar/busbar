@@ -19,11 +19,11 @@ pub use store::{settle_outbound, ConnStatus, ConnectLogins, StoreConnections, LO
 
 pub mod grant;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "grant/owner_tests.rs"]
 mod grant_owner_tests;

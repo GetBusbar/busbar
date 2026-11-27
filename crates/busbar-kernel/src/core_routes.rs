@@ -262,6 +262,6 @@ fn route_matches(route: &str, path: &str) -> bool {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/core_routes_door_refusal.rs"]
 mod door_refusal_tests;

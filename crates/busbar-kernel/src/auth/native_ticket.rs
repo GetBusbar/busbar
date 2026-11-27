@@ -1191,14 +1191,14 @@ impl TicketDesk {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_ticket_tests.rs"]
 mod tests;
 
 /// The issued-credential step of the holder chain: a credential core issued for a resource is
 /// admitted on a holder data route of that resource, and on no other route.
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod issued_tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -40,17 +40,17 @@ pub use tail::{
 };
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/equivalence_tests.rs"]
 mod equivalence_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/seam_tests.rs"]
 mod seam_tests;
 
 /// The money assertions ported from the custody suites D1-D5 delete (M10 DEL).
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/mod.rs"]
 mod ported;

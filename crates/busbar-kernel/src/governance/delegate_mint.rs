@@ -554,6 +554,6 @@ fn audit_mint(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/delegate_mint_tests.rs"]
 mod tests;

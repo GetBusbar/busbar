@@ -739,11 +739,11 @@ fn build_header_map(head: &Head) -> axum::http::HeaderMap {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/inbound_owner_policies.rs"]
 mod owner_policies;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/inbound_fields_custody.rs"]
 mod fields_custody;

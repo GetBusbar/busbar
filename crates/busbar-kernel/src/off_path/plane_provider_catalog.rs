@@ -132,7 +132,7 @@ fn frame_len(digits: &str) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 mod walk_key_name_tests {
     use super::{walk_key, walk_key_name};
 
