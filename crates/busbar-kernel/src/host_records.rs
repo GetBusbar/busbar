@@ -52,6 +52,13 @@ pub trait RecordRows: Send + Sync {
 pub const CLAIM_KIND: &str = "busbar.record-claim";
 
 #[must_use]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "the scoped key is the owned answer: the store call or future it is moved into outlives the borrow; sized by the configured instance label (at most u16::MAX bytes) plus the writer key (x2 open: no cap on a records.get/list/write key before this copy)"
+    )
+)]
 pub fn record_key(instance: &str, key: &[u8]) -> Vec<u8> {
     let label = instance.as_bytes();
     let len = u16::try_from(label.len()).unwrap_or(u16::MAX);
@@ -135,6 +142,13 @@ impl PendingRecords {
     }
 
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one queued record value copied out from under the overlay lock as the owned answer; RecordBytes caps it at MAX_RECORD_BYTES (512)"
+        )
+    )]
     pub fn get(&self, instance: &str, kind: &str, key: &[u8]) -> Option<Vec<u8>> {
         self.lock()
             .get(instance)?
@@ -144,6 +158,13 @@ impl PendingRecords {
     }
 
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the queued rows under a prefix copied out from under the overlay lock as the owned answer the records.list merge takes; at most QUEUE_CAP (4096) queued writes, each value at most MAX_RECORD_BYTES (512)"
+        )
+    )]
     pub fn under(&self, instance: &str, kind: &str, prefix: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
         use std::ops::Bound;
         let map = self.lock();
