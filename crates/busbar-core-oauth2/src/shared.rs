@@ -376,6 +376,13 @@ impl<R: Record> Records<R> {
         self.0.into_iter().map(|r| r.0)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "revocation (family or consent grant) only: sweeps the one client bucket's records by a predicate no key indexes; the sweep is the operation"
+        )
+    )]
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&R) -> bool) {
         self.0.retain(|r| keep(&r.0));
     }

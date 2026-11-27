@@ -80,6 +80,13 @@ impl Judge {
     /// The `(matched entries, anchor fingerprints)` of `host` under this trust, as the record names them
     /// (empty = `-` and `roots`). Cold: read only for a record that is written.
     #[cold]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold: rendered only for a refusal record that is written; the owned names are the record's answer"
+        )
+    )]
     pub(crate) fn render(&self, host: &str) -> (Vec<String>, Vec<String>) {
         let of = |s: &TrustStore| (s.matched(host), s.fingerprints_for(host));
         match self {
