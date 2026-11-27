@@ -202,10 +202,15 @@ impl Projection {
     fn rewritten(&mut self, bytes: SecureVec, answer: &mut Answer) {
         use busbar_plugin_abi::fail::fact::*;
         self.conversation = Some(Arc::new(bytes));
-        // The kind-level facts of the content the rewrite replaced: each held at most once. A field
-        // the plane stated by its own name (PROJECT_FIELD) stands until the plane states it again.
+        // The kind-level facts of the content the rewrite replaced: each held at most once.
         for stale in [PJ_TOTAL_CHARS, PJ_TEXT_COMPLETE] {
             let _ = take_one(&mut self.facts, |(key, _)| *key == stale);
+        }
+        // Every field the plane stated by its own name (PROJECT_FIELD): core cannot tell which were
+        // derived from the replaced content, so none survives the rewrite unless the plane's rewrite
+        // answer states it again (absorbed below).
+        for field in self.fields.drain(..) {
+            wipe_field(Some(field));
         }
         self.absorb(answer);
     }
