@@ -126,7 +126,7 @@ impl CoreRouteTable {
             .and_then(|r| r.ticket_prefix.as_deref())
     }
 
-    #[allow(dead_code)] // TODO(lint-debt): used only by tests; cfg(test) would orphan its callees
+    #[cfg(test)]
     pub(crate) fn signed_ingress(&self, path: &str) -> bool {
         use busbar_contract::plane::codes::raw_affix_matches;
         self.door_refusals

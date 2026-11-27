@@ -167,13 +167,6 @@ impl MoneyBatch {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "batch writer tick only (MoneyBatch::add_tail in MoneyWriter, never per request): one sweep of one meter row summed from two tails' rows each checked at MAX_METER_UNITS classes, so at most 2 x MAX_METER_UNITS"
-        )
-    )]
     fn add_meter(&mut self, identity: &MeterIdentity, delta: &MeterDelta) {
         let mut row = match self.meters.get(identity) {
             Some(held) => held
@@ -182,6 +175,13 @@ impl MoneyBatch {
             None => delta.clone(),
         };
         // A signed session remainder can net a class, or the whole row, to zero (B2E).
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "batch writer tick only (MoneyBatch::add_tail in MoneyWriter, never per request): one sweep of one meter row summed from two tails' rows each checked at MAX_METER_UNITS classes, so at most 2 x MAX_METER_UNITS"
+            )
+        )]
         row.usage_units.retain(|_, n| !n.is_zero());
         if row.is_zero() {
             self.meters.remove(identity);

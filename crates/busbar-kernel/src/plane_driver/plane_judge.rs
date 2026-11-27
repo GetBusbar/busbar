@@ -66,19 +66,25 @@ pub struct JudgeAllowance {
 impl JudgeAllowance {
     /// A full allowance for the configured plane instance `instance`.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_macros,
-            clippy::disallowed_methods,
-            reason = "construction: once per configured plane instance, sized by its configured name"
-        )
-    )]
     pub fn new(instance: &str) -> Self {
         Self {
             paid_until: AtomicU64::new(0),
             audited: AtomicU64::new(0),
             held: AtomicU64::new(0),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_macros,
+                    reason = "construction: once per configured plane instance, sized by its configured name"
+                )
+            )]
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "construction: once per configured plane instance, sized by its configured name"
+                )
+            )]
             resource: format!("plane:{instance}").into_boxed_str(),
         }
     }
@@ -250,19 +256,25 @@ impl PlaneJudge {
     /// A lookup refused past `allowance` at `now_ns`, out of line: counted always, logged (BUSBAR-7114), and
     /// audited when the instance's audit window is due, the row stating the refusals held since its last.
     #[cold]
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_macros,
-            clippy::disallowed_methods,
-            reason = "cold refusal: at most one audit row per instance audit window, sized by the configured instance name and one counter"
-        )
-    )]
     fn rate_limited(&self, allowance: &JudgeAllowance, now_ns: u64) {
         self.refused.fetch_add(1, Ordering::Relaxed);
         metrics::counter!(crate::snapshot::PLANE_JUDGE_RATE_LIMITED_TOTAL).increment(1);
         warn_rate_limited(&self.rate_warned);
         if let Some(held) = allowance.audit_due(now_ns) {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_macros,
+                    reason = "cold refusal: at most one audit row per instance audit window, sized by the configured instance name and one counter"
+                )
+            )]
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "cold refusal: at most one audit row per instance audit window, sized by the configured instance name and one counter"
+                )
+            )]
             (self.audit)(&format!(
                 "{}:BUSBAR-7114:suppressed={held}",
                 allowance.resource

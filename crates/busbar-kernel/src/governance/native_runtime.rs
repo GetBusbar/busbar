@@ -244,17 +244,17 @@ impl GovState {
     /// cell when this node holds one, else the stored cell, the stored ones read in one
     /// observation per bucket; a window's buckets are read in `scan_items`-sized chunks
     /// (`stored_cells_async`). Off the request path: the /metrics scrape.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "off the request path (the /metrics scrape): one cell per configured bucket the scrape names, grouped per window"
-        )
-    )]
     pub(crate) async fn bucket_cells_async(
         &self,
         buckets: &[(&str, u64)],
     ) -> RecordStoreResult<Vec<BudgetCell>> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "off the request path (the /metrics scrape): one cell per configured bucket the scrape names, grouped per window"
+            )
+        )]
         let mut cells: Vec<Option<BudgetCell>> = buckets
             .iter()
             .map(|(bucket_id, window)| self.live_cell(bucket_id, *window))
@@ -271,6 +271,13 @@ impl GovState {
             }
         }
         for (window, slots) in stored {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "off the request path (the /metrics scrape): one cell per configured bucket the scrape names, grouped per window"
+                )
+            )]
             let ids: Vec<&str> = slots.keys().copied().collect();
             let read = self.stored_cells_async(&ids, window).await?;
             for (positions, cell) in slots.into_values().zip(read) {
@@ -279,6 +286,13 @@ impl GovState {
                 }
             }
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "off the request path (the /metrics scrape): one cell per configured bucket the scrape names, grouped per window"
+            )
+        )]
         cells
             .into_iter()
             .map(|cell| {
@@ -299,13 +313,6 @@ impl GovState {
     }
 
     /// Distinct buckets' stored cells of one window, in `bucket_ids` order.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "bounded by the configured buckets asked (one, on a live-cell miss; or the /metrics scrape's configured bucket list): one owned cell each, after the store read"
-        )
-    )]
     async fn stored_cells_async(
         &self,
         bucket_ids: &[&str],
@@ -322,6 +329,13 @@ impl GovState {
             &core, bucket_ids, window,
         )
         .await?;
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "bounded by the configured buckets asked (one, on a live-cell miss; or the /metrics scrape's configured bucket list): one owned cell each, after the store read"
+            )
+        )]
         bucket_ids
             .iter()
             .zip(read)

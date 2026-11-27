@@ -1357,13 +1357,6 @@ impl GovState {
         self.ordinary_budget_state_buckets(cost, chain.iter().copied(), now)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one owned BudgetBucketState per configured bucket on the key's chain and per configured unit budget of it (the hook contract owns its strings), built when a hook is given the budget state"
-        )
-    )]
     fn ordinary_budget_state_buckets<'a>(
         &self,
         cost: &crate::cost::CostBasis,
@@ -1426,12 +1419,26 @@ impl GovState {
                 Err(_) => (i64::MAX, bucket.budget_cap.map(|_| 0)),
             };
             let state = busbar_contract::hooks::BudgetBucketState {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one owned BudgetBucketState per configured bucket on the key's chain and per configured unit budget of it (the hook contract owns its strings), built when a hook is given the budget state"
+                    )
+                )]
                 bucket_id: bucket.bucket_id.to_string(),
                 budget_group: bucket.group_name.map(String::from),
                 member_set: bucket.scope.map(|s| s.value.clone()),
                 spend_micros_at_current_rate: spend_micros,
                 remaining_micros,
                 window_start: window,
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one owned BudgetBucketState per configured bucket on the key's chain and per configured unit budget of it (the hook contract owns its strings), built when a hook is given the budget state"
+                    )
+                )]
                 budget_period: bucket.window.to_string(),
                 unit: None,
                 used: None,

@@ -252,13 +252,6 @@ impl PlaneMoney {
 
     /// Freeze the admitted caller, budget chain, declared classes and original tariff.
     /// This entry point is host-only; the wire accepts neither policy nor prices.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per observation scope issued: subjects capped at 16 (rated_subjects.len() > 15 refused above) and budgets bounded by the key's configured budget chain"
-        )
-    )]
     pub async fn issue_observation_scope(
         &self,
         unit: UnitKey,
@@ -309,6 +302,13 @@ impl PlaneMoney {
             }
         }
         let lanes = || std::iter::once(&policy.serving_subject).chain(policy.rated_subjects.iter());
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per observation scope issued: subjects capped at 16 (rated_subjects.len() > 15 refused above) and budgets bounded by the key's configured budget chain"
+            )
+        )]
         let subjects = lanes()
             .enumerate()
             .map(
@@ -343,6 +343,13 @@ impl PlaneMoney {
         let ordinary = self
             .gov
             .ordinary_budget_state(&money.cost, &money.key, money.arrived);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per observation scope issued: subjects capped at 16 (rated_subjects.len() > 15 refused above) and budgets bounded by the key's configured budget chain"
+            )
+        )]
         let budgets = chain
             .iter()
             .filter(|b| b.applies_to(plane, set))

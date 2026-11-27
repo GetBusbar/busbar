@@ -158,18 +158,18 @@ impl DiskFaults {
 
     /// The fault's counter handle: the kept one, or a fresh registration (kept only once the process recorder
     /// is installed; a handle taken before that would count into the no-op recorder for good).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the configured export instance name, owned once per fault kind as the counter's label: the handle is kept after the recorder is installed, so this runs once per (instance, fault kind)"
-        )
-    )]
     fn counter(&self, fault: DiskFault, instance: &str) -> metrics::Counter {
         let kept = &self.counters[fault.slot()];
         if let Some(counter) = kept.get() {
             return counter.clone();
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the configured export instance name, owned once per fault kind as the counter's label: the handle is kept after the recorder is installed, so this runs once per (instance, fault kind)"
+            )
+        )]
         let counter = metrics::counter!(EXPORT_DISK_FAULTS_TOTAL, "instance" => instance.to_owned(), "fault" => fault.word());
         if crate::snapshot::recorder_installed() {
             let _ = kept.set(counter.clone());

@@ -291,16 +291,16 @@ impl LoginGuard {
     /// A refresher that did not start is logged: an owed count is then written only with a later
     /// record of its key or by a full gate's sweep (the shutdown pass is the refresher's too).
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "construction: one clock read when the node's login guard is built and handed to the refresher"
-        )
-    )]
     pub fn kept() -> Arc<Self> {
         let guard = Arc::new(Self::default());
         let kept = Arc::downgrade(&guard) as std::sync::Weak<dyn crate::refresh::Refreshable>;
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "construction: one clock read when the node's login guard is built and handed to the refresher"
+            )
+        )]
         if let Err(why) = crate::refresh::keep(kept, std::time::Instant::now() + AUDIT_SWEEP) {
             tracing::error!(
                 reason = why,
@@ -607,13 +607,6 @@ impl LoginGuard {
 
     /// Log, audit and count one credential submission a source's budget refused; its
     /// `Retry-After`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "throttle refusal, not the admitted path: the metric label is the configured login method name, bounded by configuration"
-        )
-    )]
     fn source_refused(
         &self,
         policy: &LoginLimitsPolicy,
@@ -639,6 +632,13 @@ impl LoginGuard {
                 "credential sign-in throttled: the source spent its budget");
         }
         crate::cold::auth::login::throttled_metric(method, "source");
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "throttle refusal, not the admitted path: the metric label is the configured login method name, bounded by configuration"
+            )
+        )]
         metrics::counter!(
             LOGIN_ATTEMPTS_TOTAL,
             "method" => method.to_owned(),
@@ -890,13 +890,6 @@ pub struct Canonical {
 pub struct DuplicateField(pub std::sync::Arc<str>);
 
 /// Reduce a posted form to the declared one.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "the forwarded list is collected once per credential submission and holds at most one entry per declared field of the configured login form (a duplicate is refused first), so its length is bounded by configuration"
-    )
-)]
 pub fn canonicalise(
     form: &LoginForm,
     posted: &[(String, String)],
@@ -915,6 +908,13 @@ pub fn canonicalise(
         }
     }
     // Each declared name is posted at most once (checked above), so the first match is the one.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the forwarded list is collected once per credential submission and holds at most one entry per declared field of the configured login form (a duplicate is refused first), so its length is bounded by configuration"
+        )
+    )]
     let forwarded = form
         .fields
         .iter()

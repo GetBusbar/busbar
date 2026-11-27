@@ -464,13 +464,6 @@ impl<'a> ProjectedRecord<'a> {
         self
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "sorts the record's label indexes in place in an inline SmallVec (no allocation): one per FK_LABEL key the plane declared (port_serve::labels_of keeps each name once), not a request-sized set"
-        )
-    )]
     pub(crate) fn finish(&self) -> Rendered {
         let size = self.span.map_or(0, <[u8]>::len) + 192;
         let mut out = JsonOut(Vec::with_capacity(size));
@@ -479,6 +472,13 @@ impl<'a> ProjectedRecord<'a> {
         // themselves; a name outside the declared grammar is never written.
         let mut labels: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
         labels.extend((0..self.attrs.len()).filter(|at| attr_name(&self.attrs[*at].0)));
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "sorts the record's label indexes in place in an inline SmallVec (no allocation): one per FK_LABEL key the plane declared (port_serve::labels_of keeps each name once), not a request-sized set"
+            )
+        )]
         labels.sort_by(|a, b| self.attrs[*a].0.cmp(&self.attrs[*b].0));
         let mut attrs_due = !labels.is_empty();
         let mut wrote = false;

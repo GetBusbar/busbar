@@ -5,7 +5,6 @@
 //! parks when idle and wakes on the next line; the request path moves its record and signs
 //! nothing; the book holds no signing capability.
 
-#[allow(unused_imports)] // used by some includers of this shared test module
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::JsonValueTrait as _;
 use std::sync::{Arc, Mutex};

@@ -1013,13 +1013,6 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 /// and it has no body (a handshake has none: an exchange that states one is not sent). The member's
 /// credential leads its head exactly as an HTTP request's does; the handshake's own lines are the
 /// transport's and are never taken from the plane's head (the connector drops them).
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "once per framed upstream attempt that states no method: a fixed 3-byte GET verb the outbound request owns"
-    )
-)]
 fn request_of(
     member: &Text,
     member_set: &Text,
@@ -1046,6 +1039,13 @@ fn request_of(
     }
     let verb = match method {
         Some(method) => method.into_boxed_bytes().into_vec(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per framed upstream attempt that states no method: a fixed 3-byte GET verb the outbound request owns"
+            )
+        )]
         None if framed => b"GET".to_vec(),
         None => return None,
     };
@@ -1515,13 +1515,6 @@ fn affinity_of(key: &str) -> u64 {
 }
 
 /// The route one session walks under, from what the plane wanted (§8.6).
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "once per walk built: one copy of the FORWARD's W_UPSTREAM name, a record of a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room); the route owns it for the walk"
-    )
-)]
 pub(crate) fn route_of(
     member_set: Text,
     unit: busbar_contract::UnitKey,
@@ -1529,6 +1522,13 @@ pub(crate) fn route_of(
     wants: &Wants,
 ) -> UnitRoute {
     UnitRoute {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per walk built: one copy of the FORWARD's W_UPSTREAM name, a record of a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room); the route owns it for the walk"
+            )
+        )]
         allowed_member: wants.upstream.as_deref().map(str::to_owned),
         provider: wants.provider.clone(),
         unit,

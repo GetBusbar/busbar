@@ -367,13 +367,6 @@ impl PortMoney {
     /// A session whose plane stated USAGE_UNREAD (row 11, [`SessionUsage::unread`]) leaves its unit unread
     /// the same way, once, before the unit is finished or its cancel is ledgered. The mark moves no count:
     /// the unit bills exactly what the plane stated, nothing when it stated nothing (LEDGER-PLANE-DECIDES).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per cancelled unit end: at most one line per usage class the plane declared at describe (the session's kept rows, SessionUsage::declared, usage.rs: sized at open, never grown; a declared list over MAX_CLASSES 64 is refused with FB_ATTEMPT_USAGE|FB_PREPARED_ESTIMATES, busbar-ports codec/fallback_wire.rs, otherwise bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the cancel's billed lines"
-        )
-    )]
     pub fn ended_taken(
         &self,
         ctx: &UnitCtx,
@@ -408,6 +401,13 @@ impl PortMoney {
                 let (disposition, billed) = match billed {
                     Bill::Usage(values) => {
                         let counted = self.counted(values.into_iter(), ctx, principal);
+                        #[cfg_attr(
+                            not(test),
+                            expect(
+                                clippy::disallowed_methods,
+                                reason = "once per cancelled unit end: at most one line per usage class the plane declared at describe (the session's kept rows, SessionUsage::declared, usage.rs: sized at open, never grown; a declared list over MAX_CLASSES 64 is refused with FB_ATTEMPT_USAGE|FB_PREPARED_ESTIMATES, busbar-ports codec/fallback_wire.rs, otherwise bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the cancel's billed lines"
+                            )
+                        )]
                         let lines: Vec<_> = counted
                             .counts
                             .iter()

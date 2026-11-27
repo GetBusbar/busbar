@@ -372,14 +372,6 @@ impl std::fmt::Debug for Booted {
 }
 
 impl Booted {
-    /// Take every upstream lane the seats walk down at Unix second `now`, through the retained
-    /// breakers `/readyz` and `/info` read.
-    #[cfg(test)]
-    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
-    pub(crate) fn hard_down_every_lane(&self, now: u64) {
-        self.channel_accounts.hard_down_every_route(now);
-    }
-
     /// Whether this generation's run work (its StoreWork with the node's governance) is attached
     /// to the node's money tick ([`attach_run_work`]).
     #[cfg(test)]
@@ -668,20 +660,6 @@ impl ChannelAccounts {
             member_slots: Mutex::default(),
             instances: Mutex::default(),
             breakers: Mutex::default(),
-        }
-    }
-
-    /// Trip every retained route of every plane instance hard-down at Unix second `now`.
-    #[cfg(test)]
-    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
-    fn hard_down_every_route(&self, now: u64) {
-        for breaker in self
-            .breakers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-        {
-            breaker.hard_down_every_route(now);
         }
     }
 
@@ -2089,34 +2067,6 @@ impl Steps<'_> {
             })?;
         self.staged_trust.stage(admission);
         Ok(())
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)] // TODO(lint-debt): test-only helper with no remaining caller; delete with its callers.
-    async fn open_plane(
-        &self,
-        spec: &InstanceSpec<'_>,
-        prepared: PreparedInstance,
-        hooks: &hooks::Environment,
-        opened_hooks: &std::collections::BTreeMap<String, hooks::Opened>,
-    ) -> Result<(), OpenError> {
-        let who = Namespace {
-            plugin: Arc::from(prepared.identity()),
-            name: Arc::from(prepared.name()),
-            instance: prepared.id(),
-            slot: prepared.slot(),
-        };
-        let prefix = self.prefix();
-        let needs = self.built.needs_for(
-            Arc::clone(&prefix),
-            self.shared.records.clone(),
-            self.directory.clone(),
-        );
-        let port = self
-            .registry
-            .open_plane_reserved(prepared, &needs, &prefix.refs())
-            .await?;
-        self.compose_plane(spec, who, port, hooks, opened_hooks)
     }
 
     /// Plane instance `instance`'s caller connections (`RF_CONNECT_URL`) over its own upstream table, sealed

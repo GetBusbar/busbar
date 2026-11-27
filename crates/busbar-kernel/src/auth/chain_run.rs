@@ -426,13 +426,6 @@ impl Drop for Request {
     }
 }
 impl Request {
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "x2 (2A A2): one owned entry per header line, so the Vec is bounded by the header COUNT cap and its copies by the header BYTES cap: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses more than MAX_HEAD_FIELDS (256) field lines and more than MAX_HEAD_BYTES (64 KiB) of head records before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB), and a restated proof head (native_sender::as_bearer) keeps at most those lines; the stdio line session (busbar/src/root/off_path/serve_lines.rs -> auth/admit.rs) presents one operator-set credential line, once per process"
-        )
-    )]
     pub fn new(req: &AuthIn<'_>) -> Self {
         let copy = |bytes: &[u8]| {
             let mut out = SecureVec::new();
@@ -444,6 +437,13 @@ impl Request {
             path: req.path.into(),
             query: req.query.into(),
             authority: req.authority.into(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "x2 (2A A2): one owned entry per header line, so the Vec is bounded by the header COUNT cap and its copies by the header BYTES cap: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses more than MAX_HEAD_FIELDS (256) field lines and more than MAX_HEAD_BYTES (64 KiB) of head records before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB), and a restated proof head (native_sender::as_bearer) keeps at most those lines; the stdio line session (busbar/src/root/off_path/serve_lines.rs -> auth/admit.rs) presents one operator-set credential line, once per process"
+                )
+            )]
             headers: req
                 .headers
                 .iter()
@@ -455,14 +455,14 @@ impl Request {
             now_s: req.now_s,
         }
     }
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "x2 (2A A2): one borrowed Pair per held header line (no byte is copied), so the Vec is bounded by the header COUNT cap, the lines it borrows by the header BYTES cap: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses more than MAX_HEAD_FIELDS (256) field lines and more than MAX_HEAD_BYTES (64 KiB) of head records before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB), and a restated proof head (native_sender::as_bearer) keeps at most those lines; the stdio line session (busbar/src/root/off_path/serve_lines.rs -> auth/admit.rs) presents one operator-set credential line, once per process"
-        )
-    )]
     pub fn view<R>(&self, f: impl FnOnce(&AuthIn<'_>) -> R) -> R {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A2): one borrowed Pair per held header line (no byte is copied), so the Vec is bounded by the header COUNT cap, the lines it borrows by the header BYTES cap: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses more than MAX_HEAD_FIELDS (256) field lines and more than MAX_HEAD_BYTES (64 KiB) of head records before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB), and a restated proof head (native_sender::as_bearer) keeps at most those lines; the stdio line session (busbar/src/root/off_path/serve_lines.rs -> auth/admit.rs) presents one operator-set credential line, once per process"
+            )
+        )]
         let headers: Vec<Pair<'_>> = self
             .headers
             .iter()

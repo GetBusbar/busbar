@@ -81,13 +81,6 @@ impl PreparationFacts {
         Ok(())
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per prepared attempt (a second estimates record is refused above): at most MAX_CLASSES (64) entries of at most 64 class bytes each, refused past it by decode_prepared (busbar-ports/src/codec/fallback_wire.rs) before the adapter hands the record to this sink; the Vec is the kept estimates"
-        )
-    )]
     pub(super) fn estimates(
         &mut self,
         estimates: wire::PreparedEstimates<'_>,
@@ -95,6 +88,13 @@ impl PreparationFacts {
         if self.estimates.is_some() {
             return Err(Violation::BadRecords);
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per prepared attempt (a second estimates record is refused above): at most MAX_CLASSES (64) entries of at most 64 class bytes each, refused past it by decode_prepared (busbar-ports/src/codec/fallback_wire.rs) before the adapter hands the record to this sink; the Vec is the kept estimates"
+            )
+        )]
         let entries = estimates
             .entries()
             .map(|entry| {

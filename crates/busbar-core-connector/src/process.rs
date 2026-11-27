@@ -391,13 +391,6 @@ impl OneJudge {
     }
 
     /// [`Self::pinned`], the pended answer naming the name's other admitted addresses on the same
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the pended answer filters the resolver's own address list in place (one name's handful of addresses, no copy): retain is the in-place filter, not a table sweep"
-        )
-    )]
     fn pinned_all(
         &self,
         class: u32,
@@ -413,6 +406,13 @@ impl OneJudge {
             // own list, in its order: nothing is copied.
             let also = match v {
                 Ok((at, mut addrs)) => {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "the pended answer filters the resolver's own address list in place (one name's handful of addresses, no copy): retain is the in-place filter, not a table sweep"
+                        )
+                    )]
                     addrs.retain(|ip| {
                         let other = SocketAddr::new(*ip, at.port());
                         other != at && not_the_node(class, &own, Ok(other)).is_ok()
