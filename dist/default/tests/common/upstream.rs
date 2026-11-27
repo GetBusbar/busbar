@@ -13,7 +13,24 @@ use serde_json::{json, Value};
 
 #[path = "http_io.rs"]
 mod http_io;
-pub use http_io::{dechunk, read_request, read_request_io, respond};
+
+// Forwarders rather than a re-export: each test binary uses a subset, and an unused `pub use`
+// is an unused import, while an unused function is covered by this file's `dead_code` allowance.
+pub fn read_request(conn: &mut TcpStream) -> Option<(String, Vec<u8>)> {
+    http_io::read_request(conn)
+}
+
+pub fn read_request_io(conn: &mut impl std::io::Read) -> Option<(String, Vec<u8>)> {
+    http_io::read_request_io(conn)
+}
+
+pub fn dechunk(raw: &[u8]) -> Option<Vec<u8>> {
+    http_io::dechunk(raw)
+}
+
+pub fn respond(conn: &mut impl std::io::Write, status: u16, body: &impl std::fmt::Display) {
+    http_io::respond(conn, status, body);
+}
 
 /// How one method answers.
 #[derive(Debug, Clone, PartialEq)]
