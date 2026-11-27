@@ -955,3 +955,12 @@ fn the_far_end_request_facts_are_retired_and_never_reused() {
         );
     }
 }
+
+/// PT2b F22R: D_UPSTREAM_CARRIER (0x01CC) is retired: nothing in core read it. Its number is reserved for ever,
+/// never reused, and an image still stating it is refused (`describe.retired`).
+#[test]
+fn the_upstream_carrier_item_is_retired_and_never_reused() {
+    assert!(plane::RETIRED_VALUES.contains(&("D_UPSTREAM_CARRIER", 0x01CC)));
+    assert!(plane::RETIRED_TAGS.contains(&0x01CC));
+    assert!(!plane::tag::LIST.contains(&0x01CC));
+}
