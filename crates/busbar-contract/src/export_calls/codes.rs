@@ -18,108 +18,109 @@ use serde::{Deserialize, Serialize};
 /// are separate fields because a failover or a router override means the caller did not get what
 /// they asked for, and an auditor reconstructing an incident needs both — collapsing them destroys
 /// that distinction permanently and silently.
+///
+/// KIND WORDS ONLY (F10). Core names what every plane's unit has (its member set, its member, its
+/// outcome, its spend, its sealed usage classes and record attributes); a value only one plane's
+/// record shape has is that plane's declared fact and reaches a sink as `attr.<name>`, `attributes`
+/// or `usage`, never under a name core defines. The 1.5.5 fields `provider` (bit 6), `tokens_in` and
+/// `tokens_out` (20, 21), `messages` (37), `content` (38) and `finish_reason` (39) were such values
+/// and are retired: their bits stay unused, never given to another field. The discriminant IS the
+/// field's bit ([`ExportField::bit`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[repr(u8)]
 pub enum ExportField {
     /// The join key across every per-request stream.
-    CorrelationId,
+    CorrelationId = 0,
     /// Record timestamp (epoch seconds).
-    Ts,
+    Ts = 1,
     /// The ingress protocol the request arrived on.
-    IngressProtocol,
+    IngressProtocol = 2,
     /// The member set that served the request.
-    MemberSet,
+    MemberSet = 3,
     /// The member the CALLER asked for.
-    MemberRequested,
+    MemberRequested = 4,
     /// The member that actually SERVED the request (may differ after a failover/override).
-    MemberServed,
-    /// The upstream provider.
-    Provider,
+    MemberServed = 5,
     /// The router's outcome classification.
-    Outcome,
+    Outcome = 7,
     /// The HTTP status returned to the caller.
-    Status,
+    Status = 8,
     /// End-to-end latency in milliseconds.
-    LatencyMs,
+    LatencyMs = 9,
     /// Trace id (span tree root identity).
-    TraceId,
+    TraceId = 10,
     /// Span id.
-    SpanId,
+    SpanId = 11,
     /// Parent span id (absent on a root span).
-    ParentSpanId,
+    ParentSpanId = 12,
     /// Span name.
-    Name,
+    Name = 13,
     /// Span start.
-    Start,
+    Start = 14,
     /// Span duration in microseconds.
-    DurationUs,
+    DurationUs = 15,
     /// Ingress, as a span attribute.
-    Ingress,
+    Ingress = 16,
     /// Operation, as a span attribute.
-    Op,
+    Op = 17,
     /// Lane, as a span attribute.
-    Lane,
-    /// The member, where a stream carries only one (costs/request_content/response_content/traces).
-    Member,
-    /// Units consumed in.
-    UnitsIn,
-    /// Units produced out.
-    UnitsOut,
+    Lane = 18,
+    /// The member, where a stream carries only one (costs/traces).
+    Member = 19,
     /// Spend, in cents.
-    CostCents,
+    CostCents = 22,
     /// The authenticated subject.
-    Subject,
+    Subject = 23,
     /// The identity provider that authenticated the subject.
-    IdentityProvider,
+    IdentityProvider = 24,
     /// The key id the request authenticated with.
-    KeyId,
+    KeyId = 25,
     /// The subject's groups.
-    Groups,
+    Groups = 26,
     /// The routing candidates considered.
-    Candidates,
+    Candidates = 27,
     /// The excluded candidates AND the reason each was excluded.
-    Excluded,
+    Excluded = 28,
     /// The selected candidate.
-    Selected,
+    Selected = 29,
     /// The failovers performed.
-    Failovers,
+    Failovers = 30,
     /// The hook verdicts (name, phase, verdict).
-    Hooks,
+    Hooks = 31,
     /// The event's position in the hash chain.
-    Seq,
+    Seq = 32,
     /// The previous event's hash — the chain link.
-    PrevHash,
+    PrevHash = 33,
     /// The event kind.
-    Kind,
+    Kind = 34,
     /// The actor that caused the event.
-    Actor,
+    Actor = 35,
     /// The resource the event acted on.
-    Resource,
-    /// The request items (role + content).
-    RequestItems,
-    /// The response content.
-    Content,
-    /// The reason the response ended.
-    EndReason,
+    Resource = 36,
     /// The deployment the line came from.
-    DeploymentId,
+    DeploymentId = 40,
     /// The node the line came from.
-    NodeId,
+    NodeId = 41,
     /// The read-time reference to the content a line carries.
-    ContentRef,
+    ContentRef = 42,
     /// The unit's RECORD ATTRIBUTES, as its sealed ledger line holds them (`GET /records`
     /// `attributes`): one object, each fact its plane declared (`FK_CORE_SERVED`,
     /// `FK_CORE_NAMED`) under its declared name. Beside, never instead of, the flat
     /// `attr.<key>` label members.
-    Attributes,
+    Attributes = 43,
     /// The unit's sealed usage: `{"classes":{<class>:<count as decimal text>}}`, the class
     /// counts of its ledger line (`GET /records` `usage.classes`). Beside, never instead of,
     /// the flat `usage.<class>` members.
-    Usage,
+    Usage = 44,
 }
 
+/// One past the highest field bit: the size of a table indexed by [`ExportField::bit`] (retired
+/// bits included, their slots never written).
+pub const FIELD_BITS: usize = ExportField::Usage as usize + 1;
+
 impl ExportField {
-    /// Every field in the frozen vocabulary — the ONE list every catalog walk iterates. Ordered to
+    /// Every field in the frozen vocabulary — the ONE list every catalog walk iterates, in bit order.
     pub const ALL: &'static [ExportField] = &[
         ExportField::CorrelationId,
         ExportField::Ts,
@@ -127,7 +128,6 @@ impl ExportField {
         ExportField::MemberSet,
         ExportField::MemberRequested,
         ExportField::MemberServed,
-        ExportField::Provider,
         ExportField::Outcome,
         ExportField::Status,
         ExportField::LatencyMs,
@@ -141,8 +141,6 @@ impl ExportField {
         ExportField::Op,
         ExportField::Lane,
         ExportField::Member,
-        ExportField::UnitsIn,
-        ExportField::UnitsOut,
         ExportField::CostCents,
         ExportField::Subject,
         ExportField::IdentityProvider,
@@ -158,9 +156,6 @@ impl ExportField {
         ExportField::Kind,
         ExportField::Actor,
         ExportField::Resource,
-        ExportField::RequestItems,
-        ExportField::Content,
-        ExportField::EndReason,
         ExportField::DeploymentId,
         ExportField::NodeId,
         ExportField::ContentRef,
@@ -177,7 +172,6 @@ impl ExportField {
             ExportField::MemberSet => "member_set",
             ExportField::MemberRequested => "member_requested",
             ExportField::MemberServed => "member_served",
-            ExportField::Provider => "provider",
             ExportField::Outcome => "outcome",
             ExportField::Status => "status",
             ExportField::LatencyMs => "latency_ms",
@@ -191,8 +185,6 @@ impl ExportField {
             ExportField::Op => "op",
             ExportField::Lane => "lane",
             ExportField::Member => "member",
-            ExportField::UnitsIn => "units_in",
-            ExportField::UnitsOut => "units_out",
             ExportField::CostCents => "cost_cents",
             ExportField::Subject => "subject",
             ExportField::IdentityProvider => "identity_provider",
@@ -208,9 +200,6 @@ impl ExportField {
             ExportField::Kind => "kind",
             ExportField::Actor => "actor",
             ExportField::Resource => "resource",
-            ExportField::RequestItems => "request_items",
-            ExportField::Content => "content",
-            ExportField::EndReason => "end_reason",
             ExportField::DeploymentId => "deployment_id",
             ExportField::NodeId => "node_id",
             ExportField::ContentRef => "content_ref",
@@ -227,14 +216,15 @@ impl ExportField {
             .find(|f| f.as_token() == tok)
     }
 
-    /// This field's stable BIT POSITION — its index in [`ExportField::ALL`]. The engine's projection
-    pub fn bit(self) -> u32 {
-        ExportField::ALL
-            .iter()
-            .position(|f| *f == self)
-            .expect("every field is in ExportField::ALL") as u32
+    /// This field's stable BIT POSITION — its discriminant, the 1.5.5 bit of every kept field. The
+    /// engine's projection masks and record tables are indexed by it; a retired bit is never held.
+    pub const fn bit(self) -> u32 {
+        self as u32
     }
 }
+
+// A projection mask is one u64, and FIELD_BITS sizes the tables indexed by bit.
+const _: () = assert!(FIELD_BITS <= 64);
 
 /// The point of the configuration's VALIDATION a sink's `check` is asked at — so a
 /// sink's lines land where the operator has always read them among the configuration's errors.
