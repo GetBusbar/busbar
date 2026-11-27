@@ -29,10 +29,10 @@
 
 use std::time::{Duration, Instant};
 
+use super::Source;
 use busbar_plugin_sdk::auth as abi;
 use busbar_plugin_sdk::fail::refused::R_UNSUPPORTED;
 use busbar_plugin_sdk::host_side::caller::CallStack;
-use busbar_plugin_sdk::plugin::Plugin;
 use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::auth::{
     AuthIn, AuthPort, FrameIn, FrameOut, OutboundAnswer, ServeIn, UpstreamIn, Verify, VerifyAnswer,
@@ -201,8 +201,8 @@ fn looked_up(
 }
 
 /// The plugin admitted under `needs`; its stamp must name the auth kind.
-fn admitted(plugin: &'static Plugin, needs: FakeNeeds) -> Harness {
-    let harness = match Harness::admit(plugin, needs) {
+fn admitted(source: &Source, needs: FakeNeeds) -> Harness {
+    let harness = match source.admit(needs) {
         Ok(h) => h,
         Err(refusal) => panic!("auth suite: admit refused the image: {refusal:?}"),
     };
@@ -216,20 +216,15 @@ fn admitted(plugin: &'static Plugin, needs: FakeNeeds) -> Harness {
     harness
 }
 
-pub(super) fn run(
-    plugin: &'static Plugin,
-    config: &[u8],
-    needs: FakeNeeds,
-    cases: &[AuthCase<'_>],
-) {
-    run_on(&admitted(plugin, needs), config, cases);
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds, cases: &[AuthCase<'_>]) {
+    run_on(&admitted(source, needs), config, cases);
 }
 
 /// The older `case.bag` opened and settled as the migrate suite's case 1 checks it (with the legacy marker at
 /// `legacy`, if any), each CORE_CFG(LIFT) literal moved into custody as core moves it, then every step of [`run`]
 /// on the settings core persisted: a literal secret in older settings verifies through the reference core wrote.
 pub(super) fn migrated(
-    plugin: &'static Plugin,
+    source: &Source,
     case: &MigrateCase<'_>,
     legacy: &[&str],
     needs: FakeNeeds,
@@ -239,7 +234,7 @@ pub(super) fn migrated(
     let MigrateExpect::Settled { config, core_cfg } = expect else {
         panic!("auth suite: an auth case runs on settings that open; a refused migration is the migrate suite's");
     };
-    let harness = admitted(plugin, needs);
+    let harness = admitted(source, needs);
     if !legacy.is_empty() {
         harness.mark_legacy("migrate", legacy);
     }

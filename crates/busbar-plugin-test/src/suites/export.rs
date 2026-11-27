@@ -9,8 +9,8 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use super::Source;
 use busbar_plugin_sdk::host_side::caller::CallStack;
-use busbar_plugin_sdk::plugin::Plugin;
 use busbar_ports::export::{Delivered, ExportPort, FamilyIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -100,8 +100,8 @@ fn check_optional_delivery(
     }
 }
 
-pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-    let h = match Harness::admit(plugin, needs) {
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
+    let h = match source.admit(needs) {
         Ok(h) => h,
         Err(refusal) => panic!("export suite: admission refused: {refusal:?}"),
     };

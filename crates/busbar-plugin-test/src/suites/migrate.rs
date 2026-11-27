@@ -19,11 +19,11 @@
 //!    version elsewhere (in its data, not its settings) has no settings-level case here and its own crate test
 //!    covers it.
 
+use super::Source;
 use busbar_contract::json::{
     self as facade, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value,
 };
 use busbar_plugin_sdk::fail::refused;
-use busbar_plugin_sdk::plugin::Plugin;
 
 use super::harness::{status_code, Harness, InstanceLimits, OpenError, OpenPurpose, OpenedPort};
 use super::{MigrateCase, MigrateExpect};
@@ -43,13 +43,13 @@ const VERSION_KEYS: [&str; 6] = [
 const NEWER: u64 = 1_000_000;
 
 pub(super) fn run(
-    plugin: &'static Plugin,
+    source: &Source,
     case: MigrateCase<'_>,
     legacy: &[&str],
     needs: FakeNeeds,
     expect: MigrateExpect<'_>,
 ) {
-    let harness = match Harness::admit(plugin, needs) {
+    let harness = match source.admit(needs) {
         Ok(harness) => harness,
         Err(refusal) => panic!("migrate: the plugin image was refused at admission: {refusal:?}"),
     };
