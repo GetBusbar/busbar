@@ -3949,9 +3949,7 @@ mod table_regressions {
         fixture.case("c1", r#", "before":[{"case":"c2"}]"#);
         fixture.case("c2", r#", "before":[{"case":"c3"}]"#);
         fixture.case("c3", "");
-        let error = Table::load(&fixture.table())
-            .err()
-            .expect("nested preloaded case refused");
+        let error = Table::load(&fixture.table()).expect_err("nested preloaded case refused");
         assert!(error.why().contains("prerequisites cannot nest"), "{error}");
     }
     #[test]
@@ -3962,9 +3960,7 @@ mod table_regressions {
             .expect("outside fixture doc");
         let case = r#"{"id":"c1","op":"generate","caller":{"a":{"whole":{}}},"upstream":{"b":{"whole":{}}},"facts":[{"id":"x","on":"request","at":{"a":"/body/x"}}],"dropped":[{"fact":"x","caller":"a","upstream":"b","doc":"../outside.md","says":"the stated limitation","audit":"fixture.dropped"}],"units":{}}"#;
         std::fs::write(fixture.table().join("cases/c1.json"), case).expect("case");
-        let error = Table::load(&fixture.table())
-            .err()
-            .expect("outside documentation refused");
+        let error = Table::load(&fixture.table()).expect_err("outside documentation refused");
         assert!(
             error.why().contains("outside the plane repository"),
             "{error}"

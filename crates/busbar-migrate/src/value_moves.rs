@@ -337,7 +337,7 @@ fn rewrite_value(
     match value {
         Value::Text(text) if *text == row.old => match &row.new {
             Some(new) => {
-                *text = new.clone();
+                text.clone_from(new);
                 report.push(format!(
                     "`{shown}`: `{old}` renamed `{}` ({note})",
                     escape_control(new)

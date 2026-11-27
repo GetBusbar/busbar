@@ -446,6 +446,9 @@ fn proven(path: &Path, now: Instant) -> Result<(), PathRefusal> {
     }
 }
 
+/// A PATH_PROVEN judge: whether the path is proven at the instant.
+type ProofFn = fn(&Path, Instant) -> Result<(), PathRefusal>;
+
 #[derive(Default)]
 struct Setup {
     dial: bool,
@@ -455,7 +458,7 @@ struct Setup {
     flush: bool,
     paced: bool,
     /// The PATH_PROVEN judge (default: the made-since rule [`proven`]).
-    proof: Option<fn(&Path, Instant) -> Result<(), PathRefusal>>,
+    proof: Option<ProofFn>,
 }
 
 struct Rig {

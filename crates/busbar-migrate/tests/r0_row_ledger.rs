@@ -1367,7 +1367,8 @@ fn r0_row_ledger_1_5_5_model_rows_read_back_as_lanes_with_identical_counts() {
         migrate(&store).expect("converts");
         let written = store.written.borrow().clone();
         let mut usage_lanes: Vec<(String, Vec<(String, u64)>)> = Vec::new();
-        let mut metering_rows: Vec<(String, u64, Vec<(String, u64)>)> = Vec::new();
+        type MeteringRow = (String, u64, Vec<(String, u64)>);
+        let mut metering_rows: Vec<MeteringRow> = Vec::new();
         for native in &written {
             match native {
                 Native::Usage(cell) => {
