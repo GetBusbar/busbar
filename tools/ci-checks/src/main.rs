@@ -153,6 +153,7 @@ mod known_red;
 mod plugin_rules;
 mod protocol_opaque;
 mod rule13;
+mod sdk_crate;
 mod supply;
 /// The crypto seam: `busbar-crypto` and `busbar-crypto-backend` (crate directories and packages).
 const SEAM: &str = "busbar-crypto";
