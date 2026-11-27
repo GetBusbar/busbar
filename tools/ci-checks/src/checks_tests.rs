@@ -588,7 +588,7 @@ fn one(path: &str, source: &str) -> Vec<(String, String)> {
 #[test]
 fn transport_verdict_is_unique_kindless_and_the_only_admission_path() {
     let good = one(
-        "crates/busbar-plugin-abi/src/host_side/caller.rs",
+        "crates/busbar-plugin-sdk/src/host_side/caller.rs",
         "pub fn transport_verdict(accept: Accept, tls: u32, dest: &str) -> Verdict { v() }",
     );
     assert!(
@@ -638,7 +638,7 @@ fn plaintext_fields_loopback_calls_and_unix_kind_tests_are_findings() {
         .any(|f| f.contains("limits.plaintext")));
     let loopback = format!("{verdict}fn admit(h: &str) -> bool {{ names_loopback(h) }}");
     assert!(transport_findings(&one(
-        "crates/busbar-plugin-abi/src/host_side/a.rs",
+        "crates/busbar-plugin-sdk/src/host_side/a.rs",
         &loopback
     ))
     .iter()
@@ -648,7 +648,7 @@ fn plaintext_fields_loopback_calls_and_unix_kind_tests_are_findings() {
     );
     let unix = format!("{verdict}fn admit_unix(k: Kind) -> bool {{ k == Kind::Store }}");
     assert!(
-        transport_findings(&one("crates/busbar-plugin-abi/src/host_side/u.rs", &unix))
+        transport_findings(&one("crates/busbar-plugin-sdk/src/host_side/u.rs", &unix))
             .iter()
             .any(|f| f.contains("unix admission"))
     );
@@ -714,7 +714,7 @@ fn licence_scratch(name: &str) -> std::path::PathBuf {
     std::fs::create_dir_all(&dir).expect("scratch tree");
     plant(
         &dir,
-        "crates/busbar-plugin-abi/src/lib.rs",
+        "crates/busbar-plugin-sdk/src/lib.rs",
         "pub fn abi() {}\n",
     );
     dir

@@ -21,8 +21,6 @@
 //! Test code only (feature `test-support`, which no release build enables). Moved here unchanged from
 //! busbar-contract's old SDK test support (`abi/sdk/test_support/watch.rs`, which stays until the old
 //! interface is cut), except that `realloc`'s copy and free are two blocks, as this crate's lints require.
-#![allow(unsafe_code)]
-
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Mutex;

@@ -5,7 +5,7 @@
 # pins/ (crates/plugin-loader/src/released.rs). A released line of a contract (core and the seven kinds) is
 # (the version the source speaks at this commit, the wire fingerprint of that contract in ci/abi.frozen at
 # this commit) (designer 2A-move 2026-11-24 15:55). This script is the only writer: it reads the version from
-# crates/busbar-plugin-abi/src/versions.rs (`<NAME>: u32` and `<NAME>_MINOR: u32`) and the fingerprint from
+# crates/busbar-plugin-sdk/src/versions.rs (`<NAME>: u32` and `<NAME>_MINOR: u32`) and the fingerprint from
 # ci/abi.frozen (`mechanism` for core, the kind word otherwise); no value is typed.
 #
 # A lock file that does not exist, or is empty (no released line yet, as pins/ lands: designer 2B-console
@@ -34,7 +34,7 @@ esac
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 frozen="$root/ci/abi.frozen"
-versions="$root/crates/busbar-plugin-abi/src/versions.rs"
+versions="$root/crates/busbar-plugin-sdk/src/versions.rs"
 pins="$root/pins"
 [ -f "$frozen" ] || { echo "released-pins: $frozen is missing (run after the interface move's pin commit)" >&2; exit 1; }
 [ -f "$versions" ] || { echo "released-pins: $versions is missing" >&2; exit 1; }

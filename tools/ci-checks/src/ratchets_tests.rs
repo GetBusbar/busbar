@@ -936,7 +936,7 @@ fn the_patch_points_every_engine_crate_at_its_directory() {
     let crates = vec![
         (
             "busbar-plugin-abi".to_owned(),
-            PathBuf::from("/builds/busbar/crates/busbar-plugin-abi"),
+            PathBuf::from("/builds/busbar/crates/busbar-plugin-sdk"),
         ),
         (
             "busbar-plugin-test".to_owned(),

@@ -62,7 +62,7 @@
       "crates/busbar-kernel/src/store/vocab.rs": ["LaneRuntime"],
       "crates/busbar-kernel/src/teller.rs": ["UnitTaps"],
       "crates/busbar-kernel/src/tick.rs": ["ClockWork"],
-      "crates/busbar-plugin-abi/src/host.rs": ["HostExt"],
+      "crates/busbar-plugin-sdk/src/host.rs": ["HostExt"],
       "crates/busbar/src/root/boot/walk.rs": ["BootSteps"],
       "crates/busbar/src/root/units_admin/mod.rs": ["AuditView"],
       "crates/busbar-ports/src/auth.rs": ["AuthPort"],
@@ -78,13 +78,13 @@
       "crates/busbar-contract/src/caps/step.rs": ["Sealed", "Step"],
       "crates/busbar-contract/src/plugin.rs": ["KindMarker", "KindSeal"],
       "crates/busbar-contract/src/redacted.rs": ["Minted", "OwnerSeal"],
-      "crates/busbar-ffi/src/raw.rs": ["Sealed"],
-      "crates/busbar-ffi/src/shim.rs": ["Image"],
+      "crates/busbar-plugin-sdk/src/ffi/raw.rs": ["Sealed"],
+      "crates/busbar-plugin-sdk/src/ffi/shim.rs": ["Image"],
       "crates/busbar-kernel-audit/src/record.rs": ["Sealed"],
       "crates/busbar-kernel-breaker/src/lib.rs": ["Sealed"],
       "crates/busbar-kernel/src/config/providers.rs": ["PlaneFields"],
-      "crates/busbar-plugin-abi/src/plugin.rs": ["Glue"],
-      "crates/busbar-plugin-abi/src/records.rs": ["Pod"]
+      "crates/busbar-plugin-sdk/src/plugin.rs": ["Glue"],
+      "crates/busbar-plugin-sdk/src/records.rs": ["Pod"]
     }
   },
   "a4_late_binding": {

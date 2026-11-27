@@ -90,11 +90,8 @@ busbar-contract	24752
 busbar-core-admin	22086
 busbar-core-connector	25659
 busbar-core-oauth2	8718
-busbar-count	935
 busbar-crypto	2653
 busbar-crypto-backend	1354
-busbar-ffi	4193
-busbar-json	638
 busbar-kernel	198941
 busbar-kernel-audit	8568
 busbar-kernel-breaker	1633
@@ -103,9 +100,8 @@ busbar-kernel-identity	505
 busbar-kernel-ledger	2424
 busbar-kernel-wal	713
 busbar-migrate	10734
-busbar-plugin-abi	15881
+busbar-plugin-sdk	21994
 busbar-ports	4406
 busbar-seal	41
-busbar-secure	347
 plugin-loader	21030
 total	422610

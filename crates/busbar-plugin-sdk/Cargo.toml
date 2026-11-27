@@ -71,9 +71,22 @@ loom = "0.7"
 [dev-dependencies]
 futures = "0.3"
 
+# The JSON facade's own tests (they came with it from busbar-json).
 [[test]]
 name = "json_body"
 required-features = ["json-axum"]
+
+[[test]]
+name = "json_depth_guard"
+required-features = ["json"]
+
+[[test]]
+name = "json_pointer"
+required-features = ["json"]
+
+[[test]]
+name = "json_unknown_key"
+required-features = ["json"]
 
 # The workspace's lint rows, spelled here so a copy of this directory builds alone.
 [lints.rust]

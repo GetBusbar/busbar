@@ -73,8 +73,8 @@ fn consumer_graph(host: bool, all_features: bool) {
     // This fixture checks topology with the same selected backend source tree. The separate
     // backend_pin test and published-consumer lock prove the immutable source recipe.
     let host_dependency = if host {
-        format!("busbar-plugin-abi = {{ path = {}, default-features = false, features = [\"host\"] }}\n",
-            quoted(root.join("crates/busbar-plugin-abi").to_str().unwrap()))
+        format!("busbar-plugin-sdk = {{ path = {}, default-features = false, features = [\"host\"] }}\n",
+            quoted(root.join("crates/busbar-plugin-sdk").to_str().unwrap()))
     } else {
         String::new()
     };
@@ -187,7 +187,7 @@ fn consumer_graph(host: bool, all_features: bool) {
                     .any(|feature| matches!(feature.as_str(), Some("tls" | "test-support"))),
                 "OEM consumer requested unsupported provider services: {id}"
             ),
-            "busbar-plugin-abi" | "busbar-ffi" => assert_eq!(
+            "busbar-plugin-sdk" => assert_eq!(
                 node["features"]
                     .as_array()
                     .unwrap()
