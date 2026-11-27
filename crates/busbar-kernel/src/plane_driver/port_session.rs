@@ -3351,7 +3351,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             });
             let accepted = self.once.accept_walk.as_ref();
             // The SAME walk, every want equal (MC2): the grant and the money were judged on the accept's walk alone, so a
-            // capability, a need, a sticky key, a stream or a sight stated now is a walk nobody judged.
+            // member, a need, a sticky key, a stream or a sight stated now is a walk nobody judged.
             let restated = accepted.is_none_or(|accepted| accepted == wants);
             if admitted.is_some() || !restated {
                 // Counted on the plane instance, and one line per instance per window (MC3): the plane writes the

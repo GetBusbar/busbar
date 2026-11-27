@@ -27,8 +27,8 @@ use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS, W_PROVIDER,
-    W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
+    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_MEMBER, W_NEEDS, W_PROVIDER, W_SIGHT, W_STICKY,
+    W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -60,11 +60,11 @@ pub struct Wants {
     /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one
     /// walk resolves).
     pub member: Option<Box<str>>,
+    /// W_STREAM: the client asked for a streamed answer.
     pub stream: bool,
-    pub capability: Option<Box<str>>,
     /// W_UPSTREAM: the walk tries only this member and never reroutes.
     pub upstream: Option<Box<str>>,
-    /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
+    /// W_STICKY: the sticky-routing key (≤ 256 bytes).
     pub sticky: Option<Box<str>>,
     /// W_SIGHT: the FORWARD is the operator's sighting fetch of its W_UPSTREAM member, never a
     /// forwarded request. Only an operator egress walks it (`port_egress`); every other walk that
@@ -192,13 +192,10 @@ impl Wants {
         #[cfg(test)]
         FROM_FACTS_READS.with(|reads| reads.set(reads.get() + 1));
         let mut wants = Wants::default();
-        // The older names count only where the plane states no new one, whatever their order.
-        let mut legacy_sticky = None;
         for (key, value) in facts {
             match (*key, value) {
                 (W_MEMBER, FactVal::Text(t)) => wants.member = Some(t.clone()),
                 (W_STREAM, FactVal::U(n)) => wants.stream = *n != 0,
-                (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
                 (W_SIGHT, FactVal::U(n)) => wants.sight = *n != 0,
                 (W_PROVIDER, FactVal::Text(t)) => wants.provider = Some(t.clone()),
@@ -210,13 +207,9 @@ impl Wants {
                 (W_STICKY, FactVal::Text(t)) if t.len() <= STICKY_KEY_MAX => {
                     wants.sticky = Some(t.clone());
                 }
-                (W_AFFINITY, FactVal::Text(t)) if t.len() <= STICKY_KEY_MAX => {
-                    legacy_sticky = Some(t.clone());
-                }
                 _ => {}
             }
         }
-        wants.sticky = wants.sticky.or(legacy_sticky);
         wants
     }
 

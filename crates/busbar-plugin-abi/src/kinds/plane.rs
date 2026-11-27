@@ -298,8 +298,8 @@ crate::kind! {
         /// any FORWARD, each W_* key at most once (W_NEEDS may repeat). A second W_MEMBER (another member or the same),
         /// wants beside two accepts, an accept after the wants, the wants of a later accept, and wants stated after
         /// the admission or after a FORWARD = FAULT (never resolved to the first or the last). Beside the accept stand
-        /// only the wants core reads, in their shape: W_MEMBER, W_CAPABILITY, W_UPSTREAM, W_STICKY, W_AFFINITY as
-        /// FACT_TEXT, W_STREAM, W_SIGHT as FACT, W_NEEDS as for a FORWARD; at most 16 W_NEEDS, so at most 23 wants.
+        /// only the wants core reads, in their shape: W_MEMBER, W_UPSTREAM, W_STICKY as FACT_TEXT, W_STREAM, W_SIGHT
+        /// as FACT, W_NEEDS as for a FORWARD; at most 16 W_NEEDS, so at most 21 wants.
         /// Any other W_* key, another shape or a 17th need = FAULT. No new tag.
         pub struct RendezvousRec {
             pub exchange: u32,
@@ -1142,7 +1142,7 @@ crate::kind! {
         /// this route needs them). Round 10: RQ_RECOVERY = core originated this request
         /// to recover durable work (§12.24): `work` names it, identity is the restored principal, no client.
         /// Round 13: RQ_AFFINITY = this route's member set has `affinity` configured and core found no key in the
-        /// configured `affinity.header_name` header: state W_AFFINITY with FORWARD if the protocol gives one.
+        /// configured `affinity.header_name` header: state W_STICKY with FORWARD if the protocol gives one.
             RQ_PROJECT: u32 = 1;
             RQ_RECOVERY: u32 = 2;
             RQ_AFFINITY: u32 = 4;
@@ -1290,17 +1290,20 @@ crate::kind! {
         /// Round 10: W_UPSTREAM (FACT_TEXT = a configured upstream name the plane saw in `Target.upstream`):
         /// core's walk tries only that member and never reroutes; RETRY/HARD then yield P_EXHAUSTED (a
         /// recovery poll must reach the member that holds the paid work, §12.24).
-        /// Round 13: W_AFFINITY (FACT_TEXT, ≤ 256 bytes) = the sticky-routing key the plane derived from the
-        /// request body in its protocol, stated only when the request has RQ_AFFINITY.
-        /// Core's walk prefers one stable member per key (the kept far_end.rs:260 rule, §8.6 affinity below).
+        /// W_STREAM (FACT, 1 = yes): the client asked for a streamed answer; core holds the far leg as a stream.
             W_STREAM: u32 = 0x101;
-            W_CAPABILITY: u32 = 0x102;
+        /// 0x102 was W_CAPABILITY and 0x105 W_AFFINITY (PT2b F12): retired, never reused. A capacity a member must
+        /// carry is a W_NEEDS; the sticky-routing key is W_STICKY 0x108.
         /// 0x100: retired, never reused (the requested member is W_MEMBER 0x106; the old name is in RETIRED_VALUES).
         /// 0x103 was W_MAX_TOKENS: retired (nothing read it). A request cap is a projection field the plane states under
         /// its own name (`PROJECT_FIELD`); the number is never reused and core reads no want of it.
             RETIRED_VALUES: &[(&str, u32)] = &[
                 ("W_MODEL", 0x100),
                 ("W_MAX_TOKENS", 0x103),
+                ("W_CAPABILITY", 0x102),
+                ("W_AFFINITY", 0x105),
+                ("F_MEMBER", 0x200),
+                ("F_TASK_ID", 0x206),
                 ("UNIT_TOKENS", 2),
                 ("SRC_ESTIMATED", 2),
                 ("SRC_FLOOR", 3),
@@ -1308,14 +1311,14 @@ crate::kind! {
                 ("FB_PREPARED_ESTIMATES", 1 << 2),
             ];
             W_UPSTREAM: u32 = 0x104;
-            W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is
         /// USAGE records now. F_PROBE_OK: `end` of a probe session, 1 = the member answered correctly.
         /// F_NAMED_UNIT (FACT_TEXT): the name of the unit of work the request asks the far end to run, in the
         /// protocol's own vocabulary (a callable's name, an operation's name); core reads no word of it. The
         /// number 0x207 is unchanged; only its name changed.
-            F_MEMBER: u32 = 0x200;
-            F_TASK_ID: u32 = 0x206;
+        /// 0x200 (F_MEMBER, formerly F_MODEL) and 0x206 (F_TASK_ID) are retired (PT2b F12, RETIRED_VALUES), never
+        /// reused: a fact only one plane means (its task id, its member word) is a key that plane declares
+        /// (D_FACT_KEY, 0x300..=0x3FF) under its own name; core reads no word of it.
             F_NAMED_UNIT: u32 = 0x207;
             F_UPSTREAM_REQUEST_ID: u32 = 0x208;
             F_UPSTREAM_STATUS: u32 = 0x209;

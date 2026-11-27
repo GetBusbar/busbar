@@ -5,7 +5,7 @@
 //! old `far_end.rs` walk ([`EgressFarEnd`], async and token-bound) ported onto the port driver's seams.
 //!
 //! [`WalkMembers`] is [`Members`] and [`WalkSend`] is [`UpSend`] over any [`FarEnd`]: `next` is the walk's own
-//! pick (breaker, permit, member set terminals, W_UPSTREAM through `allowed_member`, W_AFFINITY and the stream want
+//! pick (breaker, permit, member set terminals, W_UPSTREAM through `allowed_member`, W_STICKY and the stream want
 //! through the route), `open` is the far end's own `send` and `next` (the durable dispatch record, the member's
 //! auth fields, the connector's open) with the reply read piece by piece, and the plane's verdicts are the
 //! breaker's inputs (`failed` and `served` are `judged_stating`). Every step is awaited on the session's own task:
