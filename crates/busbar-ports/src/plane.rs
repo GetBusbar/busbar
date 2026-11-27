@@ -670,6 +670,12 @@ pub trait PlanePort: Send + Sync + 'static {
     fn head_read(&self) -> &[Box<str>] {
         &[]
     }
+    /// D_REWRITE_KEY (SECURITY, PT2b F13G): the top-level keys a hook's REWRITE may carry for this plane, at most
+    /// 16. Core hands the plane a REWRITE only when it is one JSON object whose every top-level key is one of
+    /// these. Empty (the default, and a port that predates the item): the plane is handed no REWRITE.
+    fn rewrite_keys(&self) -> &[Box<str>] {
+        &[]
+    }
     /// D_UPSTREAM_CARRIER: the head fields the plane's upstream protocol carries a credential in (lowercase exact
     /// names, at most 16). Core unions them into its declared carrier set: never lent, never labelled, never seen
     /// by a hook. Empty (the default, and a port that predates the item): the plane declares none.
