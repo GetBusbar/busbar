@@ -25,9 +25,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///   contract: adding a field to it widens what a `fields:`-less sink receives, so it is a
 ///   DISCLOSURE change and belongs in release notes as one.
 ///
-/// ONE TYPE, BOTH LANES: the discriminant is the stream's position in [`ExportStream::ALL`], the
-/// order the export kind's Statement tail (`streams[]`) and `DeliverIn` carry it in; the serde
-/// token is [`ExportStream::as_token`].
+/// ONE TYPE, BOTH LANES: the discriminant is the stream's id, the number the export kind's D_STREAMS
+/// and `deliver` carry it as ([`ExportStream::from_id`]); the serde token is [`ExportStream::as_token`].
+/// F10: ids 7 and 8 (1.5.5's `prompts` and `completions`) are retired, named by no stream and never
+/// reused, so the ids are not positions in [`ExportStream::ALL`].
 ///
 /// `audit` is deliberately NOT here. It was a USE CASE masquerading as a data type: an auditor is a
 /// SINK whose projection includes the right streams (`logs` + `identity` + `routing` + `events` +
@@ -52,15 +53,8 @@ pub enum ExportStream {
     /// Per-request WHO — the pseudonymization switch: a sink without it gets the same records with
     /// nobody's name attached.
     Identity = 6,
-    /// Reserved: request content, superseded by [`ExportStream::Content`] and never produced. The
-    /// number stays (never renumbered or reused); its token is refused at config load.
-    ReservedRequest = 7,
-    /// Reserved: response content, superseded by [`ExportStream::Content`] and never produced. The
-    /// number stays (never renumbered or reused); its token is refused at config load.
-    ReservedResponse = 8,
     /// Request and response content as chunked lines, one stream (IF r33 section 49). Highest
-    /// sensitivity. 7 and 8 stay reserved ([`ExportStream::ReservedRequest`],
-    /// [`ExportStream::ReservedResponse`]), which are never produced.
+    /// sensitivity. Ids 7 and 8 are retired (F10), never reused.
     /// No producer exists in 1.6.0, so a `content` subscription is refused at config load.
     Content = 9,
 }
@@ -75,8 +69,6 @@ impl ExportStream {
         ExportStream::Rulings,
         ExportStream::Events,
         ExportStream::Identity,
-        ExportStream::ReservedRequest,
-        ExportStream::ReservedResponse,
         ExportStream::Content,
     ];
 
@@ -91,10 +83,17 @@ impl ExportStream {
             ExportStream::Rulings => "routing",
             ExportStream::Events => "events",
             ExportStream::Identity => "identity",
-            ExportStream::ReservedRequest => "request_content",
-            ExportStream::ReservedResponse => "response_content",
             ExportStream::Content => "content",
         }
+    }
+
+    /// The stream an export id names: `None` for an id past the vocabulary and for a retired one (F10:
+    /// 7 and 8), which no stream ever holds again.
+    pub fn from_id(id: u32) -> Option<ExportStream> {
+        ExportStream::ALL
+            .iter()
+            .copied()
+            .find(|s| u32::from(*s as u8) == id)
     }
 
     /// Parse a config/wire token into a stream. `None` for anything not in the frozen vocabulary —
@@ -180,8 +179,6 @@ impl ExportStream {
                 F::KeyId,
                 F::Groups,
             ],
-            // Reserved slots: refused at config load and never produced, so they grant nothing.
-            ExportStream::ReservedRequest | ExportStream::ReservedResponse => &[],
             ExportStream::Content => &[
                 F::CorrelationId,
                 F::Ts,
@@ -196,9 +193,7 @@ impl ExportStream {
     pub const fn pinned_fields(self) -> &'static [ExportField] {
         use ExportField as F;
         match self {
-            ExportStream::Metrics
-            | ExportStream::ReservedRequest
-            | ExportStream::ReservedResponse => &[],
+            ExportStream::Metrics => &[],
 
             ExportStream::Logs
             | ExportStream::Costs

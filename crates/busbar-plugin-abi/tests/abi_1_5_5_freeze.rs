@@ -188,14 +188,6 @@ fn the_1_5_5_export_streams_keep_their_numbers() {
         ("routing", i64::from(abi::export::STREAM_ROUTING)),
         ("events", i64::from(abi::export::STREAM_EVENTS)),
         ("identity", i64::from(abi::export::STREAM_IDENTITY)),
-        (
-            "request_content",
-            i64::from(abi::export::STREAM_REQUEST_CONTENT),
-        ),
-        (
-            "response_content",
-            i64::from(abi::export::STREAM_RESPONSE_CONTENT),
-        ),
         ("content", i64::from(abi::export::STREAM_CONTENT)),
     ];
     // "content" is new in 1.6.0 and has no 1.5.5 name.
@@ -212,7 +204,9 @@ fn the_1_5_5_export_streams_keep_their_numbers() {
             )
         })
         .collect();
-    assert_frozen("stream", &now, &[]);
+    // F10: 1.5.5's prompts (7) and completions (8) are retired, their numbers held by no stream.
+    assert_eq!(abi::export::RETIRED_STREAMS, &[7, 8]);
+    assert_frozen("stream", &now, &["prompts", "completions"]);
 }
 
 /// 1.5.5's status codes were what its `busbar_call` returned. 1.6.0 exports none of 1.5.5's entry symbols (an

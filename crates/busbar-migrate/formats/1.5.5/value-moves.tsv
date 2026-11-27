@@ -26,8 +26,8 @@ config	hooks.*.signals	requested_model	requested_member	hook signal renamed (kin
 config	hooks.*.signals	response_tokens_out	response_units_out	hook signal renamed (kind-generic units wording)
 config	hooks.*.signals	request_tool_count	-	hook signal removed, so this hook's policy input is GONE and the operator must act: a plane states a count of its own definitions as its own projection field, and this hook must read that instead
 config	export.*.streams	decisions	routing	export stream renamed
-config	export.*.streams	prompts	request_content	export stream renamed
-config	export.*.streams	completions	response_content	export stream renamed
+config	export.*.streams	prompts	-	export stream removed from core: one plane's content shape, never produced (1.5.5 refused a subscription to it too); content export is the content stream, and the stream number stays retired
+config	export.*.streams	completions	-	export stream removed from core: one plane's content shape, never produced (1.5.5 refused a subscription to it too); content export is the content stream, and the stream number stays retired
 config	export.*.fields	pool	member_set	export field renamed
 config	export.*.fields	model_requested	member_requested	export field renamed
 config	export.*.fields	model_served	member_served	export field renamed

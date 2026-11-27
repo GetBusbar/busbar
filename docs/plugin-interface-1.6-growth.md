@@ -187,8 +187,10 @@ Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRES
   seals: `attributes` (an object, equal to `GET /records` `attributes`: each RECORD ATTRIBUTE, FK_CORE_SERVED /
   FK_CORE_NAMED, under its declared name) and `usage` (`{"classes":{<class>:<count as decimal text>}}`, equal to
   `GET /records` `usage.classes`). Fields `attributes` and `usage`; both in the `logs` default field set.
-- Superseded (still in the 1.6.0 interface): `STREAM_REQUEST_CONTENT` 7, `STREAM_RESPONSE_CONTENT` 8 (values); the fields Member, UnitsIn, UnitsOut,
-  RequestItems, EndReason; `D_DEST_PATH` 0x4000 rotate/keep keys (path only).
+- Retired (F10): stream ids 7 and 8 (`RETIRED_STREAMS`: 1.5.5's `prompts` and `completions`; an image naming either
+  in D_STREAMS is DescribeInvalid, the numbers are never reused); the core fields `provider`, `units_in`, `units_out`,
+  `request_items`, `content`, `end_reason` (bits unused). Superseded: the field Member; `D_DEST_PATH` 0x4000
+  rotate/keep keys (path only).
 
 ## Store (kind 1)
 - `R0_ROW: u8 = 8` — a generic legacy row. Key = `[8] ‖ TEXT table id ‖ PK cells`; value = first CELL TEXT table id

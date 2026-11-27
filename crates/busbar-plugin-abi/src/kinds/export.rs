@@ -136,9 +136,9 @@ crate::kind! {
             M_SAMPLE = 0x0113;
             M_LABEL = 0x0114;
             /// describe: D_STREAMS, D_SCOPE* (ScopeRec + path), D_RECORDER? (RecorderRec). Round 28: D_STREAMS has no
-            /// pod; its body is the declared streams as one `u8` STREAM_* id per byte, 1..=STREAM_COUNT bytes, strictly
-            /// ascending (the `ExportStream::ALL` order), the same ids dev's `Tail.streams[]` carried; any other body is
-            /// DescribeInvalid. At most one D_STREAMS; absent = none. Round 33: D_DELIVERY? (DeliveryRec), declared
+            /// pod; its body is the declared streams as one `u8` STREAM_* id per byte, strictly ascending, each below
+            /// STREAM_COUNT and none in RETIRED_STREAMS (so at most STREAM_COUNT - 2 bytes), the same ids dev's
+            /// `Tail.streams[]` carried; any other body is DescribeInvalid. At most one D_STREAMS; absent = none. Round 33: D_DELIVERY? (DeliveryRec), declared
             /// exactly when M_CONFIRM is, with STREAM_CONTENT in D_STREAMS and no D_DEST_PATH; else DescribeInvalid.
             D_STREAMS = 0x0180;
             D_SCOPE = 0x0181;
@@ -171,13 +171,13 @@ crate::kind! {
         }
         consts {
             REQUIRED: u64 = 0;
-        /// Round 28: streams = core's `ExportStream`, same names, same numbers: each id is the stream's position in
-        /// `ExportStream::ALL` (ascending sensitivity); round 29: the enum's one home is
+        /// Round 28: streams = core's `ExportStream`, same names, same numbers: each id is the stream's discriminant
+        /// (ascending sensitivity; a retired id names no stream); round 29: the enum's one home is
         /// `busbar_contract::export_stream::ExportStream` (moved out of the old abi tree by D1a, §8.5). METRICS is a
         /// snapshot; every other stream's batch is JSONL (Q7; TRACES = spans) with core's `fields:` projection
         /// already applied. EVENTS is the hash-chained engine lifecycle and audit chain; IDENTITY is the
-        /// pseudonymization switch (a sink without it gets the same records with no subject). Round 33: ids 7
-        /// and 8 are reserved and never produced; CONTENT is the one content stream (core-built content
+        /// pseudonymization switch (a sink without it gets the same records with no subject). F10: ids 7
+        /// and 8 are retired (RETIRED_STREAMS); CONTENT is the one content stream (core-built content
         /// events; content lines are `busbar.content.v2`). A subscription to a stream with no producer is refused at config load (dev's HAS NO
         /// PRODUCER rule), CONTENT included in 1.6.0. There is no SEALS or USAGE stream (spend = COSTS); the
         /// audit record is STREAM_AUDIT (row 21), outside D_STREAMS.
@@ -188,13 +188,15 @@ crate::kind! {
             STREAM_ROUTING: u32 = 4;
             STREAM_EVENTS: u32 = 5;
             STREAM_IDENTITY: u32 = 6;
-        /// Reserved (superseded by STREAM_CONTENT, still in the 1.6.0 interface): never produced and never routed;
-        /// an image may still name 7 or 8 in D_STREAMS, a subscription to either is refused at config load. The
-        /// numbers are never renumbered or reused.
-            STREAM_REQUEST_CONTENT: u32 = 7;
-            STREAM_RESPONSE_CONTENT: u32 = 8;
             STREAM_CONTENT: u32 = 9;
+        /// One past the highest stream id: the size of the dense id space (the `u8` D_STREAMS ids, the bit
+        /// `1 << id` of the stream mask, the `[_; STREAM_COUNT]` counters). Not a count of live streams: the
+        /// retired ids hold their slots.
             STREAM_COUNT: u32 = 10;
+        /// F10 (PM ruling): the stream ids retired from the interface, never given to another stream. 7 and 8
+        /// were 1.5.5's `prompts` and `completions` (one plane's content shape, never produced; CONTENT is the
+        /// one content stream). An image that names a retired id in D_STREAMS is DescribeInvalid.
+            RETIRED_STREAMS: &[u32] = &[7, 8];
         /// Row 21: the acknowledged audit stream. Declared by D_AUDIT, never in D_STREAMS (it is outside the
         /// `streams:` projection: `audit: { to: <instance> }` routes it). A `deliver` on it carries AUDIT_BATCH then
         /// the lines, `delivery` 0 and `attempt` 0 (the batch is named by (node, first) and a retry is the same
