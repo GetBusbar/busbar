@@ -81,7 +81,7 @@ container images. On ARM Linux there are two builds; the table in
 On Windows, install with Scoop:
 
 ```powershell
-scoop bucket add busbar https://github.com/GetBusbar/scoop-busbar
+scoop bucket add busbar https://github.com/GetBusbar/busbar-dist-scoop
 scoop install busbar
 ```
 
