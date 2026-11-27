@@ -264,13 +264,3 @@ impl RoutingDecision {
         }
     }
 }
-
-/// A parsed, validated `rewrite` reply: the replacement message body and any injected definitions. Both are
-/// opaque protocol-agnostic JSON arrays busbar re-renders per target protocol. FAIL-CLOSED —
-/// the engine's parser returns `None` for a malformed rewrite so the caller proceeds with the
-/// ORIGINAL body, never a corrupted one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RewriteReply {
-    pub messages: Vec<crate::json::Value>,
-    pub definitions: Vec<crate::json::Value>,
-}
