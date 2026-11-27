@@ -45,6 +45,59 @@ fn native_head_rejects_duplicate_identity_before_retaining_any_fields() {
     assert_eq!(budget.used(), (0, 0));
 }
 
+/// HEAD-CAPS (2A ENGINE-LINT-X2 A1/A2/A5): every transport's head reaches core through
+/// `decode_head`, so its caps bound every ingress: at most 256 field lines, at most 64 KiB of
+/// encoded head records, a request target (path and query, as received) of at most 16 KiB. A head
+/// past any of them is refused before anything is charged or copied; a head at each decodes.
+#[test]
+fn native_head_over_its_caps_is_refused_before_any_charge() {
+    fn head(target: &str, fields: usize, value: usize) -> Reply {
+        let mut wire = Reply::new();
+        wire.put_text(tag::H_METHOD, "GET").unwrap();
+        wire.put_text(tag::H_PATH, target).unwrap();
+        wire.put_text(tag::H_AUTHORITY, "a.test").unwrap();
+        let value = vec![b'v'; value];
+        for _ in 0..fields {
+            wire.put_pair(tag::PAIR, "x-f", &value).unwrap();
+        }
+        wire
+    }
+    fn decodes(wire: &Reply) -> bool {
+        let (budget, request) = request_budget(8 << 20);
+        let decoded = decode_head(wire.as_bytes(), &request);
+        let ok = decoded.is_ok();
+        drop(decoded);
+        assert_eq!(budget.used(), (0, 0), "nothing stays charged");
+        ok
+    }
+    let at_cap_target = format!("/{}", "t".repeat(16 * 1024 - 1));
+    let over_target = format!("/{}", "t".repeat(16 * 1024));
+    assert!(decodes(&head("/", 256, 1)), "256 field lines decode");
+    assert!(!decodes(&head("/", 257, 1)), "257 field lines are refused");
+    assert!(decodes(&head("/", 1, 32 * 1024)), "a 32 KiB head decodes");
+    assert!(
+        !decodes(&head("/", 1, 64 * 1024)),
+        "a head over 64 KiB of records is refused"
+    );
+    assert!(
+        !decodes(&head("/", 128, 1024)),
+        "128 KiB of field lines under the line cap are refused"
+    );
+    assert!(
+        decodes(&head(&at_cap_target, 0, 0)),
+        "a 16 KiB target decodes"
+    );
+    assert!(
+        !decodes(&head(&over_target, 0, 0)),
+        "a target over 16 KiB is refused"
+    );
+    let over_query = format!("/p?{}", "q".repeat(16 * 1024));
+    assert!(
+        !decodes(&head(&over_query, 0, 0)),
+        "the target cap counts the query"
+    );
+}
+
 #[test]
 fn native_input_window_is_not_a_total_body_limit_and_replacement_overlaps() {
     let (budget, request) = request_budget(2 * 1024 * 1024);
