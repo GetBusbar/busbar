@@ -14,6 +14,9 @@
 
 use super::*;
 
+/// One case's header lines: (name, value bytes).
+type HeaderLines<'a> = Vec<(&'a str, &'a [u8])>;
+
 /// The route's preparation of one request carrying exactly `fields` (any bytes).
 async fn outcome(f: &Fixture, stream: u64, fields: &[(&str, &[u8])]) -> Result<(), DataRefused> {
     let fields = fields
@@ -75,7 +78,7 @@ async fn every_edge_line_keeps_its_judges_outcome() {
     let padded_bound = format!(" {bound} ");
     let dpop = format!("DPoP {bound}");
     let not_text: &[u8] = b"\xff\xfe";
-    let rows: Vec<(&str, Vec<(&str, &[u8])>, Result<(), DataRefused>)> = vec![
+    let rows: Vec<(&str, HeaderLines<'_>, Result<(), DataRefused>)> = vec![
         // Non-UTF8: REFUSED on a chain carrier (the audience pre-filter: it states no audience).
         (
             "non-utf8 carrier",
@@ -416,7 +419,7 @@ async fn every_cell_of_every_edge_row_reads_as_before() {
     let not_text: &[u8] = b"\xff\xfe";
     let mut many_carriers: Vec<(&str, &[u8])> = vec![("authorization", own_bearer.as_bytes())];
     many_carriers.extend(std::iter::repeat_n(("x-api-key", own.as_bytes()), 300));
-    let rows: Vec<(&str, Vec<(&str, &[u8])>)> = vec![
+    let rows: Vec<(&str, HeaderLines<'_>)> = vec![
         ("no credential", vec![("x-other", &b"v"[..])]),
         (
             "non-utf8 carrier",

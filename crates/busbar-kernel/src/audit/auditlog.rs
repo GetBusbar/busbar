@@ -2928,10 +2928,7 @@ impl PendingAuditQueue {
 
     /// Move held originals into the bound while they fit, oldest first.
     fn refill(&self, q: &mut PendingAuditRows) {
-        loop {
-            let Some(class) = q.held.front().map(|p| p.class) else {
-                break;
-            };
+        while let Some(class) = q.held.front().map(|p| p.class) {
             if !self.fits(q, class) {
                 break;
             }

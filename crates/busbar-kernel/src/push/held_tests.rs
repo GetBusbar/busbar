@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_contract::persistence::PersistenceBackend as _;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::refused::{

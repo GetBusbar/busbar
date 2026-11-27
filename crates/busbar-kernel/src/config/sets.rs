@@ -455,7 +455,7 @@ impl<'de> Deserialize<'de> for OnExhaustedCfg {
                 let fallback: Vec<(String, busbar_contract::yaml::Value)> = entries
                     .iter()
                     .filter_map(|(key, target)| key.as_text().map(|key| (key, target)))
-                    .filter(|(key, _)| is_fallback_key(*key))
+                    .filter(|(key, _)| is_fallback_key(key))
                     .map(|(key, target)| (key.to_string(), target.clone()))
                     .collect();
                 match (fallback.as_slice(), has_queue, entries.len()) {

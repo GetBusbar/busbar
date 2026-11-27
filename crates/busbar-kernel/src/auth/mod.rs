@@ -428,8 +428,10 @@ pub(crate) fn without_query_text_where(
         return None;
     }
     let mut pairs = query.split('&').filter(|p| !named(p));
-    let mut kept = pairs.next().map_or_else(String::new, str::to_owned);
-    kept.reserve(query.len().saturating_sub(kept.len()));
+    let mut kept = String::with_capacity(query.len());
+    if let Some(first) = pairs.next() {
+        kept.push_str(first);
+    }
     for pair in pairs {
         kept.push('&');
         kept.push_str(pair);

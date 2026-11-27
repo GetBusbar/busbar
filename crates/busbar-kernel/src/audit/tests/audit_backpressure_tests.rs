@@ -75,9 +75,8 @@ fn a_full_queue_refuses_the_operator_before_the_act_and_holds_every_unit_row() {
         .collect();
     // No place left: the mutation is refused before it runs; its effect is absent.
     let mut effect = false;
-    match q.reserve() {
-        Ok(_) => effect = true,
-        Err(AuditUnavailable { .. }) => {}
+    if q.reserve().is_ok() {
+        effect = true;
     }
     assert!(!effect, "a mutation with no audit place is never performed");
     for (at, place) in places.into_iter().enumerate() {

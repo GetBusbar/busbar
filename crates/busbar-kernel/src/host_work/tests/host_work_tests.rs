@@ -1759,7 +1759,7 @@ fn a_run_row_needs_a_live_binding_and_a_lifetime_within_the_ceiling() {
 
     let instance: Arc<str> = Arc::from("inst");
     let mut row = w.run_row(60).unwrap().into_vec();
-    let at = 1 + 1 + 8 + 8 + 32 + 1 + w.kind.as_bytes().len() + 2 + w.record.len();
+    let at = 1 + 1 + 8 + 8 + 32 + 1 + w.kind.len() + 2 + w.record.len();
     row[at..at + 4].copy_from_slice(&0u32.to_be_bytes());
     assert_eq!(Work::read_run(&instance, [7; 16], &row), None);
     row[at..at + 4].copy_from_slice(&(MAX_RUN_LIFETIME_S + 1).to_be_bytes());
