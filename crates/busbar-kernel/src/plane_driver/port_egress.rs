@@ -1521,7 +1521,7 @@ fn affinity_of(key: &str) -> u64 {
     not(test),
     expect(
         clippy::disallowed_methods,
-        reason = "once per walk built: one copy of the FORWARD's W_UPSTREAM name, a record of the plane's call output (capped by max_out, at most REPLY_CAP); the route owns it for the walk"
+        reason = "once per walk built: one copy of the FORWARD's W_UPSTREAM name, a record of a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room); the route owns it for the walk"
     )
 )]
 pub(crate) fn route_of(

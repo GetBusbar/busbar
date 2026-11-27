@@ -2608,7 +2608,7 @@ impl EgressFarEnd<'_> {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (capped with its call output by max_out, at most REPLY_CAP), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+            reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
         )
     )]
     async fn send_attempt(&self, token: &Pass<Route>, mut request: OutboundRequest) -> bool {
@@ -3623,7 +3623,7 @@ impl EgressFarEnd<'_> {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block at most the connector's atomic field block; the piece owns its bytes past the lent scratch"
+            reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block is the PAIR records of one framer answer, read under that transport instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: Ceilings::max_out, 1 MiB default, plugin-loader/src/instance.rs) and reserved against the session's storage credit before it is held (busbar-core-connector framed_stream/session_storage.rs Payload::copy); the piece owns its bytes past the lent scratch"
         )
     )]
     async fn next_piece(&self, token: &Pass<Route>) -> Option<FarPiece> {

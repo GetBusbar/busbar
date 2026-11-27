@@ -371,7 +371,7 @@ impl PortMoney {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "once per cancelled unit end, bounded by the plane's counted unit rows; the Vec is the cancel's billed lines"
+            reason = "once per cancelled unit end: at most one line per usage class the plane declared at describe (the session's kept rows, SessionUsage::declared, usage.rs: sized at open, never grown; a declared list over MAX_CLASSES 64 is refused with FB_ATTEMPT_USAGE|FB_PREPARED_ESTIMATES, busbar-ports codec/fallback_wire.rs, otherwise bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the cancel's billed lines"
         )
     )]
     pub fn ended_taken(

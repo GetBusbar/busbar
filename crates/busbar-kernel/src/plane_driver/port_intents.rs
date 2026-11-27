@@ -162,7 +162,7 @@ impl RunFees<'_> {
     not(test),
     expect(
         clippy::disallowed_methods,
-        reason = "once per run-usage answer, bounded by the distinct usage classes the plane's rows name (kept once per class above); the Vec is the intent's owned rows"
+        reason = "once per run-usage answer: the Vecs split and move the USAGE rows this one answer already holds (each one record of a plane answer read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), and the kept rows are one per distinct class, so they are at most the held rows; the row count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2); the Vec is the intent's owned rows"
     )
 )]
 pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Violation> {
@@ -2582,7 +2582,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "only for an answer holding writes, at most MAX_ROUNDS (64) rounds per stage; the Vecs are split off the plane answer's own intent list"
+            reason = "only for an answer holding writes, at most MAX_ROUNDS (64, port_intents.rs, refused as IntentStorm past it) rounds per stage: each Vec is a subset split off one held plane answer's own intents (read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), so at most that answer's size; the intent count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2)"
         )
     )]
     async fn resolve_stage(

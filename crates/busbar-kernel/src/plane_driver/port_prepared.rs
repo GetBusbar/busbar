@@ -85,7 +85,7 @@ impl PreparationFacts {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "once per prepared attempt (a second estimates record is refused above), bounded by the plane's stated estimate entries; the Vec is the kept estimates"
+            reason = "once per prepared attempt (a second estimates record is refused above): at most MAX_CLASSES (64) entries of at most 64 class bytes each, refused past it by decode_prepared (busbar-ports/src/codec/fallback_wire.rs) before the adapter hands the record to this sink; the Vec is the kept estimates"
         )
     )]
     pub(super) fn estimates(
