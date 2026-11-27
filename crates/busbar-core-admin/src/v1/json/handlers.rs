@@ -2004,11 +2004,11 @@ async fn get_audit_as(
     let mint = |at: &AuditPosition| {
         at.mint(&scope)
             .map(|key| cursor::encode_key("audit", &filter, &key))
-            .ok_or_else(cursor::capacity)
+            .ok_or(())
     };
     let restart_at = |at: &AuditPosition| match mint(at) {
         Ok(restart) => cursor::expired(restart),
-        Err(refused) => refused,
+        Err(()) => cursor::capacity(),
     };
     let w = ok_or_respond!(boxed cursor::window_with(
         &q,
@@ -2151,7 +2151,7 @@ async fn get_audit_as(
     };
     let next_cursor = match minted {
         Ok(next_cursor) => next_cursor,
-        Err(refused) => return refused,
+        Err(()) => return cursor::capacity(),
     };
     let mut body = json!(page);
     body["next_cursor"] = json!(next_cursor);

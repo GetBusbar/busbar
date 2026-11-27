@@ -220,7 +220,6 @@ fn a_usage_rows_classes_serialize_keyed_by_class_each_count_and_cost() {
                     cost: 60_000,
                 },
             )]),
-            ..Default::default()
         },
     };
     let v = serde_json::to_value(&row).expect("serialize");

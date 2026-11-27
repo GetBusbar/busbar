@@ -798,7 +798,7 @@ async fn a_fresh_node_after_restart_starts_its_own_watermark() {
         let mut money = open(&store, 81).await;
         for tail in &old {
             assert_eq!(
-                money.tick(ids(std::slice::from_ref(&tail))).await.end,
+                money.tick(ids(std::slice::from_ref(tail))).await.end,
                 TickEnd::Applied
             );
         }
