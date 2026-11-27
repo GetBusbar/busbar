@@ -1156,6 +1156,10 @@ mod former_builtins_tests;
 #[path = "tests/chain_tests.rs"]
 mod chain_tests;
 
+#[cfg(test)]
+#[path = "tests/export_load_tests.rs"]
+mod export_load_tests;
+
 /// Serialize recovery of pending legacy records with publication of an upgrade attempt.
 ///
 /// # Errors
