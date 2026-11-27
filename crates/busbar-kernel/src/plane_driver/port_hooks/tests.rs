@@ -1462,3 +1462,27 @@ fn the_chat_shape_projection_keys_are_retired_and_not_absorbed() {
         );
     }
 }
+
+/// F4 (lead ruling): a rewrite replaces the content, and core cannot tell which of the plane's own
+/// fields (PROJECT_FIELD) were derived from it, so it drops every one of them: no stale count
+/// survives a rewrite. A field the plane restates in its rewrite answer stands.
+#[test]
+fn a_rewrite_drops_every_plane_field_the_plane_does_not_restate() {
+    let mut projected = projection();
+    projected.fields = vec![
+        ("message_count".into(), "7".into()),
+        ("system_chars".into(), "4".into()),
+        ("max_tokens".into(), "64".into()),
+    ];
+    let mut answer = Answer::default();
+    answer.fields = vec![("max_tokens".into(), "32".into())];
+    projected.rewritten(b"new".to_vec().into(), &mut answer);
+    assert_eq!(
+        projected
+            .fields
+            .iter()
+            .map(|(name, value)| (&**name, &**value))
+            .collect::<Vec<_>>(),
+        [("max_tokens", "32")]
+    );
+}
