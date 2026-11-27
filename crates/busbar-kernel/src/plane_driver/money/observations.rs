@@ -252,6 +252,13 @@ impl PlaneMoney {
 
     /// Freeze the admitted caller, budget chain, declared classes and original tariff.
     /// This entry point is host-only; the wire accepts neither policy nor prices.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per observation scope issued: subjects capped at 16 (rated_subjects.len() > 15 refused above) and budgets bounded by the key's configured budget chain"
+        )
+    )]
     pub async fn issue_observation_scope(
         &self,
         unit: UnitKey,

@@ -217,6 +217,13 @@ fn stated_record(
 ///
 /// # Errors
 /// A [`RouteRefused`] naming the first route that cannot be mounted.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "construction: once per instance open, bounded by the plane image's declared route count"
+    )
+)]
 pub fn plan(
     port: &dyn PlanePort,
     configured: &dyn Fn(u32) -> Option<u32>,
@@ -340,6 +347,13 @@ fn refuse_reserved<'a>(
 /// under a shared method, or two patterns the router could not both mount. The data and upgrade
 /// routes are claims of the data listeners, judged by the same rule with the plugin routes when
 /// the generation is assembled (`plugin_routes::build_route_table_beside`).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "construction: once per instance open, bounded by the plane image's declared admin route count"
+    )
+)]
 fn refuse_admin_overlap(admin: &[Mounted]) -> Result<(), RouteRefused> {
     use crate::path_claims::{first_overlap, Claimant, ListenerId, PathClaim};
     let claims: Vec<PathClaim<'_>> = admin
@@ -379,6 +393,13 @@ fn method_bit_of(op: &str) -> u32 {
 /// method of an admin route whose pattern is that key; any other refuses the plane, so a
 /// declaration never silently fails to hold a verb to its budget. A fragment that is not a JSON
 /// object declares nothing.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "construction: once per instance open, bounded by the plane image's declared admin route count; the Vec is the table's owned answer"
+    )
+)]
 fn declared_rates(
     admin: &[Mounted],
     openapi: Option<&str>,
@@ -482,6 +503,13 @@ fn declare_kind_names<'a>(names: impl Iterator<Item = &'a str>) {
 /// [`declare_described_kinds`] may declare, read off the same items. The root refuses a describe stating core's
 /// grant kind among them (`auth_bindings::caller_source::reserved_kind_refusal`) at every door.
 #[must_use]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "construction: once per loaded image describe, bounded by its declared route, admission and checked-kind counts"
+    )
+)]
 pub fn described_kinds(
     routes: &[RouteInfo],
     admissions: &[wire::AdmissionItem<'_>],
@@ -512,6 +540,13 @@ pub fn described_kinds(
 /// `root_term` is the describe's `D_ROOT_TERM`: the plane's grant is named `allowed_<root term>`
 /// and grants every kind declared here, its routes' kinds first
 /// ([`crate::plane_grants::grant::declare_root_term`]). A describe without one names no grant.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "construction: once per loaded image describe, bounded by its declared route count"
+    )
+)]
 pub fn declare_described_kinds(
     root_term: Option<&str>,
     routes: &[RouteInfo],

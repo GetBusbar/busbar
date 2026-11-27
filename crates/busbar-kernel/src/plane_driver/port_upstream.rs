@@ -46,7 +46,7 @@ use super::port_session::{
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
 
-/// Test support: how many times this thread read a FORWARD's wants ([`Wants::from_facts`]).
+// Test support: how many times this thread read a FORWARD's wants ([`Wants::from_facts`]).
 #[cfg(test)]
 thread_local! {
     pub(crate) static FROM_FACTS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
