@@ -1177,13 +1177,13 @@ async fn cold_principal_transition_enumerates_exact_scoped_windows_and_eras() {
             .is_err()
     );
     authorization.identity_outputs_unchanged = true;
-    authorization.requirements = changed.clone();
+    authorization.requirements.clone_from(&changed);
     assert!(
         super::reauthorize(&authorization, fresh.clone(), &sha(), &changed)
             .await
             .is_err()
     );
-    authorization.requirements = next.clone();
+    authorization.requirements.clone_from(&next);
     authorization.previous_requirements_sha256 = "b".repeat(64);
     assert!(
         super::reauthorize(&authorization, fresh.clone(), &sha(), &next)

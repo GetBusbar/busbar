@@ -102,7 +102,7 @@ fn a_bar_moved_between_two_caller_named_fields_of_the_new_record_changes_its_dig
     );
 
     let mut forged = right.clone();
-    forged.hash = left.hash.clone();
+    forged.hash.clone_from(&left.hash);
     assert_ne!(
         AuditChain::digest_of(&forged),
         forged.hash,

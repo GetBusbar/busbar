@@ -538,7 +538,7 @@ async fn host_binding_precedes_publication_and_failed_binding_removes_the_record
                 identity.store(),
                 &g.core_store_handle().unwrap()
             ));
-            bound_id = identity.id().to_owned();
+            identity.id().clone_into(&mut bound_id);
             Err(TicketRefusal::NotKept)
         })
         .await;
