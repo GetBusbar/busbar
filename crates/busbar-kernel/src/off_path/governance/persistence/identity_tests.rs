@@ -976,7 +976,7 @@ async fn migration_encoder_rows_land_at_live_read_addresses() {
     assert_eq!(stored.revision, 3);
     // R for keys: the revision index the hydration delta follows.
     let since = identity.list_keys_since(0).await.unwrap();
-    assert_eq!(since, [stored.clone()]);
+    assert_eq!(since, std::slice::from_ref(&stored));
     // S: the slot index lists both credentials of the key.
     let metas = identity.list_credentials("owner").await.unwrap();
     assert_eq!(metas, [live.meta.clone(), retired.meta.clone()]);

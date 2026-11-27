@@ -113,10 +113,10 @@ async fn an_unmarked_store_admits_any_config() {
 fn judge_requires_every_marked_id_to_be_held() {
     let (a, b) = ("aaaa".to_string(), "bbbb".to_string());
     assert!(judge(&[], &[]).is_ok());
-    assert!(judge(&[a.clone()], &[a.clone()]).is_ok());
-    assert!(judge(&[a.clone()], &[b.clone(), a.clone()]).is_ok());
-    assert!(judge(&[a.clone()], &[]).is_err());
-    assert!(judge(&[a.clone()], &[b.clone()]).is_err());
+    assert!(judge(std::slice::from_ref(&a), std::slice::from_ref(&a)).is_ok());
+    assert!(judge(std::slice::from_ref(&a), &[b.clone(), a.clone()]).is_ok());
+    assert!(judge(std::slice::from_ref(&a), &[]).is_err());
+    assert!(judge(std::slice::from_ref(&a), std::slice::from_ref(&b)).is_err());
     assert!(judge(&[a.clone(), b.clone()], &[b]).is_err());
 }
 
@@ -188,7 +188,7 @@ async fn a_pending_pass_names_its_previous_key_again() {
         marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
         "another node's completed pass drops OLD"
     );
-    assert_eq!(marker.marked().await.unwrap(), [new.clone()]);
+    assert_eq!(marker.marked().await.unwrap(), std::slice::from_ref(&new));
     assert!(
         !marker.keep(&new, Some(old.as_str()), false).await.unwrap(),
         "a pending pass drops nothing"
@@ -279,7 +279,7 @@ async fn the_new_key_and_its_previous_are_named_before_they_seal() {
         .unwrap();
     assert_eq!(
         marker.marked().await.unwrap(),
-        [old.clone()],
+        std::slice::from_ref(&old),
         "a first key is named before anything is sealed under it"
     );
     marker
@@ -339,7 +339,7 @@ async fn a_failed_build_restores_what_it_named() {
     );
     assert_eq!(
         marker.marked().await.unwrap(),
-        [old.clone()],
+        std::slice::from_ref(&old),
         "the marker names what it named before the failed build"
     );
     marker
@@ -378,11 +378,11 @@ async fn naming_writes_nothing_when_the_current_key_is_already_named() {
         marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
         "the first completed pass drops the previous key"
     );
-    assert_eq!(marker.marked().await.unwrap(), [new.clone()]);
+    assert_eq!(marker.marked().await.unwrap(), std::slice::from_ref(&new));
     let named = marker.name_before_sealing(&rotation).await.unwrap();
     assert_eq!(
         marker.marked().await.unwrap(),
-        [new.clone()],
+        std::slice::from_ref(&new),
         "no marker write when the current key is already named"
     );
     assert!(
