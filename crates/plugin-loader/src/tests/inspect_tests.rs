@@ -153,10 +153,20 @@ fn an_image_is_opened_once_unloaded_and_then_answered_from_the_cache() {
             other.err()
         ),
     };
-    assert_eq!(outcome.outcome, Outcome::Unloaded, "{outcome:?}");
+    if cfg!(target_os = "linux") {
+        assert_eq!(outcome.outcome, Outcome::Unloaded, "{outcome:?}");
+        assert!(!pinned(&sha256));
+    } else {
+        // dyld and the Windows loader may keep a closed Rust image mapped (thread-local storage): the probe says
+        // which, and the count records it.
+        assert!(
+            matches!(outcome.outcome, Outcome::Unloaded | Outcome::Pinned),
+            "{outcome:?}"
+        );
+        assert_eq!(pinned(&sha256), outcome.outcome == Outcome::Pinned);
+    }
     assert!(outcome.opened);
     assert_eq!(opens(&sha256), 1);
-    assert!(!pinned(&sha256));
     assert!(
         !crate::admit::is_resident(&sha256),
         "an inspected image is not left resident"

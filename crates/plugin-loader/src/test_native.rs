@@ -110,3 +110,18 @@ pub fn admit_bytes(
         &test_trust(expected_scope),
     )
 }
+
+/// A dropped-in MIN-3 image on Windows, admitted through the loader's `admit_bytes` (the boot's own path: the
+/// bytes verified, then staged in the pinned private temp file and loaded) under [`test_trust`] for the explicit
+/// expected plugin scope.
+///
+/// # Errors
+/// The loader's refusal.
+#[cfg(windows)]
+pub fn admit_bytes(
+    bytes: &[u8],
+    manifest: &crate::admit::SignedManifest,
+    expected_scope: &str,
+) -> Result<crate::admit::Admitted, crate::refusal::Refusal> {
+    crate::admit::admit_bytes(bytes, manifest, &test_trust(expected_scope))
+}

@@ -289,23 +289,14 @@ fn admit(pack: &Path) -> Result<busbar_plugin_loader::admit::Admitted, String> {
     admit_image(&package, &policy)
 }
 
-/// `admit::admit_bytes`: a sealed memfd of exactly the verified bytes, then every admission step.
-#[cfg(target_os = "linux")]
+/// `admit::admit_bytes`: the verified bytes staged unchanged (a sealed memfd on Linux, else the pinned private temp
+/// file), then every admission step.
 fn admit_image(
     package: &busbar_plugin_loader::tarball::UnpackedPlugin,
     policy: &busbar_plugin_loader::admit::TrustConfig,
 ) -> Result<busbar_plugin_loader::admit::Admitted, String> {
     busbar_plugin_loader::admit::admit_bytes(&package.lib_bytes, &package.manifest, policy)
         .map_err(|refusal| format!("admission refused the pack: {refusal}"))
-}
-
-/// Only Linux loads plugin images.
-#[cfg(not(target_os = "linux"))]
-fn admit_image(
-    _: &busbar_plugin_loader::tarball::UnpackedPlugin,
-    _: &busbar_plugin_loader::admit::TrustConfig,
-) -> Result<busbar_plugin_loader::admit::Admitted, String> {
-    Err("only Linux loads plugin images".into())
 }
 
 /// The suite verdict the conformance job binds (busbar-release `common.yml` `verdict_bind`): a suite

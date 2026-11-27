@@ -113,7 +113,7 @@ fn locate(lib_name: &str) -> PathBuf {
 }
 
 /// The test signer and dropped-in admission, moved to [`crate::test_native`]; named here until this file goes.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use crate::test_native::admit_bytes;
 pub use crate::test_native::{test_key, test_manifest, test_sign, test_trust, TEST_PUBLISHER};
 

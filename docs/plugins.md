@@ -701,8 +701,13 @@ get code executed, and a compromised or replayed plugin must not load.
    cannot be created or loaded, busbar logs a warning and falls back to the private staging
    directory described next. On macOS
    and Windows the verified bytes are written to a fresh file inside a per-process private
-   staging directory and loaded from there. On macOS that directory is created `0700` and the file
-   `0600`. **On Windows it is neither**: mode bits do not exist there, so the staging directory and
+   staging directory and loaded from there, and the file is checked against the verified bytes at its
+   name immediately before the load and again after it (a change unloads the image and refuses it). On
+   macOS that directory is created `0700`, the file is created new without following a symlink and
+   made `0400` before the load, and the check also requires this process's uid, mode `0400`, a single
+   link and the same inode at the name. On Windows the file is created new and exclusively, then held
+   open read-only with read sharing only while it is loaded and for the life of the process, so nothing
+   can open it to write, rename or delete it. Mode bits do not exist there, so the staging directory and
    file are created with whatever the inherited ACL grants — in practice the per-user ACL on
    `%TEMP%`, which is narrower than a world-writable `/tmp` but is NOT the `0700` guarantee, and an
    operator running busbar as a user whose `%TEMP%` is shared does not get one. The properties that

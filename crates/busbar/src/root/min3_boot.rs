@@ -575,7 +575,8 @@ fn admit_linked_images(
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+/// Admit every loadable image of the plugins directory, on Linux, macOS and Windows alike
+/// ([`busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS`]).
 fn admit_dropped_images(
     plugins: &PluginsCfg,
     scanned: &super::loader::PluginRegistry,
@@ -605,16 +606,6 @@ fn admit_dropped_images(
                 .map_err(|refusal| format!("plugin `{}`: {refusal}", row.manifest.name))?;
         admitted.push((image, row.manifest.alias.clone()));
     }
-    Ok(())
-}
-
-/// Only Linux loads dropped-in plugin images ([`busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS`]).
-#[cfg(not(target_os = "linux"))]
-fn admit_dropped_images(
-    _plugins: &PluginsCfg,
-    _scanned: &super::loader::PluginRegistry,
-    _admitted: &mut Vec<(Admitted, String)>,
-) -> Result<(), String> {
     Ok(())
 }
 
