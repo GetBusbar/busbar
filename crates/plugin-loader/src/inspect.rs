@@ -4,7 +4,7 @@
 //! Describe-only admission for inspection (DES-443 r3, #443): read a Trusted native candidate's describe without
 //! admitting it for life.
 //!
-//! Steps 1-7 are `admit`'s own ([`crate::admit::verify`]), then:
+//! Steps 1-7 are `admit`'s own ([`crate::admit::verify_held`]), then:
 //! - **Cache hit** (same sha256 and `former_names`): the cached describe answers on the request thread. Nothing is
 //!   opened and no slot is taken.
 //! - **Resident hit** (the bytes are already installed): the resident image is described on a permanent worker and
@@ -227,20 +227,12 @@ pub fn describe(
             },
         )
     };
-    let fd = match crate::stage::sealed_memfd(bytes) {
-        Ok(fd) => fd,
-        Err(e) => {
-            return refused(
-                Refusal::new(RefusalCode::Integrity, "file", e, "a readable image")
-                    .named(manifest.name.as_str()),
-                false,
-            );
-        }
-    };
-    let v = match crate::admit::verify(fd, manifest, trust, &crate::admit::CryptoFacts::FACADE) {
-        Ok(v) => v,
-        Err(refusal) => return refused(refusal, false),
-    };
+    let v =
+        match crate::admit::verify_held(bytes, manifest, trust, &crate::admit::CryptoFacts::FACADE)
+        {
+            Ok(v) => v,
+            Err(refusal) => return refused(refusal, false),
+        };
     let key = (v.sha256, v.former_names.clone());
     if let Some(entry) = locked().answers.get(&key).cloned() {
         return answer_hit(&v, entry);

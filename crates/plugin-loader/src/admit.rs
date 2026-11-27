@@ -10,10 +10,10 @@
 //! `'static` header) in place of the IF's `NonNull<Plugin>`, so it is `Send + Sync` with no `unsafe impl`.
 //! `admit_linked` takes busbar-ffi's `LinkedPlugin` (UNSAFE-MIN A1: a bare `&'static Plugin` is forgeable).
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::collections::HashMap;
 use std::sync::Arc;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::sync::{Mutex, OnceLock};
 
 use busbar_ffi::image::{Admitted as Header, ImageError};
@@ -21,7 +21,7 @@ use busbar_ffi::{LinkedPlugin, Plugin};
 
 use busbar_artifact_metadata::release;
 use busbar_plugin_abi::host_side::driver::Image;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use busbar_plugin_abi::host_side::driver::LoadedImage;
 use busbar_plugin_abi::stamp::{Stamp, STAMP_OUT_OF_PROCESS};
 use busbar_plugin_abi::types::KindCode;
@@ -462,14 +462,14 @@ fn image_refusal(e: &ImageError) -> Refusal {
 /// The process-wide resident image table (I13): one entry per distinct image admitted, keyed by SHA-256, never
 /// shrunk. Touched only by `admit`, on its cold path; the lock is held across a load so identical bytes are
 /// loaded once.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct Resident {
     image: Arc<Image>,
     plugin: Header,
     former_names: String,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn resident() -> &'static Mutex<HashMap<[u8; 32], Resident>> {
     static TABLE: OnceLock<Mutex<HashMap<[u8; 32], Resident>>> = OnceLock::new();
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -477,7 +477,7 @@ fn resident() -> &'static Mutex<HashMap<[u8; 32], Resident>> {
 
 /// The resident image with this SHA-256, if any: its admitted header and the `former_names` it was admitted under.
 /// The table lock is released before this returns (DES-443 r2 §3.1: inspect never holds it across a call).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn resident_header(sha256: &[u8; 32]) -> Option<(Header, String)> {
     resident()
         .lock()
@@ -487,7 +487,7 @@ pub(crate) fn resident_header(sha256: &[u8; 32]) -> Option<(Header, String)> {
 }
 
 /// Whether the image with this SHA-256 is resident: admitted, and never unloaded (I13).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[must_use]
 pub fn is_resident(sha256: &[u8; 32]) -> bool {
     resident()
@@ -497,13 +497,13 @@ pub fn is_resident(sha256: &[u8; 32]) -> bool {
 }
 
 /// The manifest's signed `former_names`, joined as the header states them.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn joined(manifest: &SignedManifest) -> String {
     manifest.former_names.join(",")
 }
 
 /// Step 7: the signed manifest's name, version, kind and abi equal the verified stamp's (round 28: nothing else).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn manifest_matches(
     stamp: &Stamp,
     kind: KindCode,
@@ -594,33 +594,56 @@ pub fn admit(
     manifest: &SignedManifest,
     trust: &TrustConfig,
 ) -> Result<Admitted, Refusal> {
-    admit_with(fd, manifest, trust, &CryptoFacts::FACADE)
+    admit_verified(verify(fd, manifest, trust, &CryptoFacts::FACADE)?)
 }
 
-/// Whether this platform loads plugin images dropped into the plugins directory: [`admit_bytes`], the one way a
-/// dropped-in image is admitted, exists on Linux only. Elsewhere the boot admits compiled-in images alone, and a
-/// test that needs a dropped-in library ends early (`test_host::needs_dropped_in_plugins`).
-pub const LOADS_DROPPED_IN_PLUGINS: bool = cfg!(target_os = "linux");
+/// Whether this platform loads plugin images dropped into the plugins directory through [`admit_bytes`]: every
+/// platform with the staged-image loader (Linux, macOS, Windows: every release platform). Elsewhere the boot
+/// admits compiled-in images alone, and a test that needs a dropped-in library ends early
+/// (`test_host::needs_dropped_in_plugins`).
+pub const LOADS_DROPPED_IN_PLUGINS: bool = cfg!(any(unix, windows));
 
-/// `admit` over library bytes the caller already holds (the plugins directory's scan read them once): a sealed
-/// memfd of exactly those bytes, then every `admit` step, so the bytes verified and the bytes loaded are the same.
-#[cfg(target_os = "linux")]
+/// `admit` over library bytes the caller already holds (the plugins directory's scan read them once): steps 1-7
+/// on exactly those bytes ([`verify_held`]), then steps 8-9 on the same bytes, staged under the native load guard
+/// (a sealed memfd on Linux, else the pinned private temp file re-verified at its name before and after the
+/// load), so the bytes verified and the bytes loaded are the same on every platform.
+#[cfg(any(unix, windows))]
 pub fn admit_bytes(
     bytes: &[u8],
     manifest: &SignedManifest,
     trust: &TrustConfig,
 ) -> Result<Admitted, Refusal> {
-    let fd = crate::stage::sealed_memfd(bytes).map_err(|e| {
-        Refusal::new(RefusalCode::Integrity, "file", e, "a readable image")
-            .named(manifest.name.as_str())
-    })?;
-    admit(fd, manifest, trust)
+    admit_verified(verify_held(bytes, manifest, trust, &CryptoFacts::FACADE)?)
+}
+
+/// Steps 1-7 over bytes the caller holds. Linux reads them back from a sealed memfd of exactly those bytes, through
+/// the descriptor path [`verify`] (unchanged); macOS and Windows verify the held bytes themselves
+/// ([`verify_bytes`]). Either way the verified copy is the one [`open_checked`] stages and loads.
+#[cfg(any(unix, windows))]
+pub(crate) fn verify_held(
+    bytes: &[u8],
+    manifest: &SignedManifest,
+    trust: &TrustConfig,
+    facts: &CryptoFacts,
+) -> Result<Verified, Refusal> {
+    #[cfg(target_os = "linux")]
+    {
+        let fd = crate::stage::sealed_memfd(bytes).map_err(|e| {
+            Refusal::new(RefusalCode::Integrity, "file", e, "a readable image")
+                .named(manifest.name.as_str())
+        })?;
+        verify(fd, manifest, trust, facts)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        verify_bytes(bytes.to_vec(), manifest, trust, facts)
+    }
 }
 
 /// Steps 1-7, shared by install and inspection (DES-443 r3 §3.1, B-M2): the read, sha256 against the manifest,
 /// the trust evaluation, the stamp scan, `compatible` and `manifest_matches`. Nothing is opened before all of them
 /// pass, in either mode.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) struct Verified {
     pub(crate) bytes: Vec<u8>,
     pub(crate) sha256: [u8; 32],
@@ -636,14 +659,10 @@ pub(crate) struct Verified {
     pub(crate) additions: Additions,
 }
 
-#[cfg(unix)]
-fn admit_with(
-    fd: std::os::fd::OwnedFd,
-    manifest: &SignedManifest,
-    trust: &TrustConfig,
-    facts: &CryptoFacts,
-) -> Result<Admitted, Refusal> {
-    let v = verify(fd, manifest, trust, facts)?;
+/// Steps 8-9 on bytes steps 1-7 passed: the resident image for these bytes, else stage and open them on the
+/// permanent worker ([`open_checked`]) and admit the header for life (I13).
+#[cfg(any(unix, windows))]
+fn admit_verified(v: Verified) -> Result<Admitted, Refusal> {
     let mut table = resident().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(r) = table.get(&v.sha256) {
         if r.former_names != v.former_names {
@@ -692,7 +711,7 @@ fn admit_with(
     })
 }
 
-/// Steps 1-7 over `fd` (see [`Verified`]).
+/// Step 1 over `fd`: one regular file of at most 256 MiB, read once; then steps 2-7 on what it read ([`verify_bytes`]).
 #[cfg(unix)]
 pub(crate) fn verify(
     fd: std::os::fd::OwnedFd,
@@ -744,6 +763,30 @@ pub(crate) fn verify(
             RefusalCode::Integrity,
             "file",
             format!("over {MAX_IMAGE_BYTES} bytes"),
+            "a regular file of at most 256 MiB",
+        )
+        .named(manifest_name));
+    }
+    verify_bytes(bytes, manifest, trust, facts)
+}
+
+/// Steps 1-7 over image bytes already held (see [`Verified`]): at most 256 MiB (as an fstat of a descriptor holding
+/// exactly them answers), then the sha256 and the one trust evaluation over these bytes, the stamp scan, agreement
+/// and the manifest checks. The returned `Verified` owns these bytes; they are what step 8 stages and loads.
+#[cfg(any(unix, windows))]
+pub(crate) fn verify_bytes(
+    bytes: Vec<u8>,
+    manifest: &SignedManifest,
+    trust: &TrustConfig,
+    facts: &CryptoFacts,
+) -> Result<Verified, Refusal> {
+    let manifest_name = manifest.name.as_str();
+    // 1: at most 256 MiB.
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(Refusal::new(
+            RefusalCode::Integrity,
+            "file",
+            format!("{} bytes", bytes.len()),
             "a regular file of at most 256 MiB",
         )
         .named(manifest_name));
@@ -806,7 +849,7 @@ pub(crate) fn verify(
 /// Steps 8-9, shared by install and inspection: stage and open the verified bytes on a permanent worker, then
 /// check the header's stamp, `former_names` and null entries on the borrowed `Opened` (no admission). A refusal
 /// closes the image on a worker before it returns.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn open_checked(
     v: &Verified,
 ) -> Result<(busbar_ffi::image::Opened, crate::stage::Staged), Refusal> {
@@ -865,7 +908,7 @@ pub(crate) fn open_checked(
 }
 
 /// A header's `former_names` as a refusal may print it: only when every word passes `valid_name`.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn printable_names(names: &str) -> String {
     if names.is_empty() || names.split(',').all(crate::sign::valid_name) {
         names.to_string()
@@ -875,7 +918,7 @@ fn printable_names(names: &str) -> String {
 }
 
 /// The 272 little-endian bytes of a stamp (format 1 offsets), to compare with the header's own.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn stamp_bytes(s: &Stamp) -> [u8; scan::STAMP_SIZE] {
     let mut b = [0u8; scan::STAMP_SIZE];
     let mut put = |at: usize, src: &[u8]| b[at..at + src.len()].copy_from_slice(src);

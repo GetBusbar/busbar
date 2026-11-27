@@ -112,7 +112,7 @@ pub mod answer;
 #[deny(unsafe_code)]
 pub mod call;
 mod chains;
-#[cfg(target_os = "linux")]
+#[cfg(any(unix, windows))]
 #[deny(unsafe_code)]
 pub mod inspect;
 #[deny(unsafe_code)]
