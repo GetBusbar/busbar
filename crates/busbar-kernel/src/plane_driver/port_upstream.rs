@@ -92,6 +92,15 @@ pub struct Need {
 pub struct Needs(indexmap::IndexMap<Box<str>, u64, foldhash::fast::RandomState>);
 
 impl Needs {
+    /// Every need of `needs` raised into one set, in order (what `FromIterator` and the `From`s build).
+    fn raised(needs: impl IntoIterator<Item = Need>) -> Self {
+        let mut held = Self::default();
+        for need in needs {
+            held.raise(need);
+        }
+        held
+    }
+
     /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
     pub fn raise(&mut self, need: Need) {
         let least = self.0.entry(need.name).or_insert(need.at_least);
@@ -145,23 +154,19 @@ impl PartialEq<Vec<Need>> for Needs {
 
 impl FromIterator<Need> for Needs {
     fn from_iter<I: IntoIterator<Item = Need>>(needs: I) -> Self {
-        let mut held = Self::default();
-        for need in needs {
-            held.raise(need);
-        }
-        held
+        Self::raised(needs)
     }
 }
 
 impl From<Vec<Need>> for Needs {
     fn from(needs: Vec<Need>) -> Self {
-        needs.into_iter().collect()
+        Self::raised(needs)
     }
 }
 
 impl<const N: usize> From<[Need; N]> for Needs {
     fn from(needs: [Need; N]) -> Self {
-        needs.into_iter().collect()
+        Self::raised(needs)
     }
 }
 

@@ -314,6 +314,13 @@ impl ClientMessages {
     /// Whether the session's limit has passed (while this side holds it), and its plane's last messages
     /// are not being written ([`Self::last_words`]).
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "no allocation: one clock read per check, taken only when the held session states a limit deadline and is not already reached"
+        )
+    )]
     pub fn past_limit(&self) -> bool {
         let writing_last = self.end().last_words;
         !writing_last
@@ -610,7 +617,7 @@ impl<R: UpChunks> Relay<'_, R> {
                 // The session is ending: a message for a far end that closed has nowhere to go.
                 continue;
             }
-            let (kind, mut whole) = self.partial.take().unwrap_or((flags, Vec::new()));
+            let (kind, mut whole) = self.partial.take().unwrap_or_else(|| (flags, Vec::new()));
             if whole.is_empty() {
                 whole = bytes;
             } else {

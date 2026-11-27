@@ -454,6 +454,13 @@ pub struct Mapped {
 
 impl DeclaredClasses {
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: once per plane open, bounded by the plane's declared usage classes"
+        )
+    )]
     pub fn new(classes: Vec<DeclaredClass>) -> Self {
         let mut by_name = foldhash::HashMap::<String, usize>::default();
         for (at, declared) in classes.iter().enumerate() {
