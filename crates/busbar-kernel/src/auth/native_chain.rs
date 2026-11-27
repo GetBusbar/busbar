@@ -114,13 +114,6 @@ struct InstanceFacts {
 }
 
 impl InstanceFacts {
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "chain assembly at boot or config apply, not per request: the names are collected once per chain, bounded by the configured auth instance count"
-        )
-    )]
     fn of(instances: &[Arc<AuthInstance>]) -> Self {
         Self {
             challenge_at: instances
@@ -138,6 +131,13 @@ impl InstanceFacts {
                     .iter()
                     .map(|header| &**header)
             })),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "chain assembly at boot or config apply, not per request: the names are collected once per chain, bounded by the configured auth instance count"
+                )
+            )]
             names: instances
                 .iter()
                 .map(|instance| Arc::clone(&instance.opened.who.name))
@@ -343,13 +343,6 @@ impl NativeChain {
         Self::assemble(epoch, instances, owners, members)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "chain assembly at boot or config apply, not per request: the responders are boxed once per chain, bounded by the configured auth instance count"
-        )
-    )]
     fn assemble(
         epoch: u64,
         instances: Vec<Arc<AuthInstance>>,
@@ -404,6 +397,13 @@ impl NativeChain {
         Ok(Self {
             facts: InstanceFacts::of(&instances),
             instances,
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "chain assembly at boot or config apply, not per request: the responders are boxed once per chain, bounded by the configured auth instance count"
+                )
+            )]
             responders: responders.into_boxed_slice(),
             policy: ChainPolicy::new(epoch, Vec::new()),
             owners,
@@ -1058,14 +1058,14 @@ impl PreparedNativeIdentity {
         Arc::ptr_eq(&self.chain, chain)
     }
     /// Refreshes expiry/hold facts without resolving or discarding a governed key.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one monotonic clock read per re-judge of a prepared identity against its request deadline (fixed at admission); no allocation, and an earlier op reading could admit a passed deadline"
-        )
-    )]
     pub(crate) fn fresh(&self, now_s: u64) -> Result<(), u32> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one monotonic clock read per re-judge of a prepared identity against its request deadline (fixed at admission); no allocation, and an earlier op reading could admit a passed deadline"
+            )
+        )]
         if self.identity.subject().is_empty()
             || self
                 .identity

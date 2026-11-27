@@ -318,6 +318,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "busbar-airgap-proof"
+version = "1.6.0"
+dependencies = [
+ "base64 0.22.1",
+ "busbar-contract",
+ "hex",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "socket2",
+ "tokio",
+]
+
+[[package]]
 name = "busbar-artifact-metadata"
 version = "1.6.0"
 dependencies = [

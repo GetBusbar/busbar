@@ -517,16 +517,16 @@ impl MetricWords {
 
 /// One series' `(name, value)` pairs in core's order, each label whose name is `None` (a plane slot
 /// the fallback plane states no word for) left out.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "at most N (the call site's compile-time label count) pairs per series, built where a series slot is registered, not per recorded value"
-    )
-)]
 pub(crate) fn stated_pairs<'a, const N: usize>(
     pairs: [(Option<&'static str>, &'a str); N],
 ) -> Vec<(&'static str, &'a str)> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "at most N (the call site's compile-time label count) pairs per series, built where a series slot is registered, not per recorded value"
+        )
+    )]
     pairs
         .into_iter()
         .filter_map(|(name, value)| Some((name?, value)))
@@ -534,16 +534,16 @@ pub(crate) fn stated_pairs<'a, const N: usize>(
 }
 
 /// [`stated_pairs`] as recorder labels.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "at most N (the call site's compile-time label count) owned recorder labels per series, built where a series is registered: slot construction, the cold refusal module and the snapshot scrape"
-    )
-)]
 pub(crate) fn stated_labels<const N: usize>(
     pairs: [(Option<&'static str>, &str); N],
 ) -> Vec<metrics::Label> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "at most N (the call site's compile-time label count) owned recorder labels per series, built where a series is registered: slot construction, the cold refusal module and the snapshot scrape"
+        )
+    )]
     pairs
         .into_iter()
         .filter_map(|(name, value)| Some(metrics::Label::new(name?, value.to_owned())))

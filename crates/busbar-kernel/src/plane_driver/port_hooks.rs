@@ -288,13 +288,6 @@ impl Candidates {
     /// list in place (the ones passed over stay in the allocation until it is released); with a
     /// hook call or a tap still holding the list, the kept members are copied into a list of the
     /// stage's own and the holder keeps the old one.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "copied only while a hook call or tap still holds the list, bounded by the route walk's configured candidate members"
-        )
-    )]
     fn keep_only(&mut self, keeps: impl Fn(&CandidateView) -> bool) {
         if self.iter().all(&keeps) {
             return;
@@ -311,6 +304,13 @@ impl Candidates {
             self.live = front;
             return;
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "copied only while a hook call or tap still holds the list, bounded by the route walk's configured candidate members"
+            )
+        )]
         *self = Self::new(
             self.iter()
                 .filter(|candidate| keeps(candidate))

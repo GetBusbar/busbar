@@ -70,17 +70,17 @@ pub fn changes_key(
 /// The one judgement: a config holding the at-rest ids `held` is admitted over a store whose
 /// marker names `marked` exactly when it opens every one of them. The refusal text is fixed core
 /// text (no key, no id).
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "config apply and boot only (judged once per apply, never per request): one fixed refusal text"
-    )
-)]
 pub fn judge(marked: &[String], held: &[String]) -> Result<(), String> {
     if marked.iter().all(|kid| held.contains(kid)) {
         return Ok(());
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config apply and boot only (judged once per apply, never per request): one fixed refusal text"
+        )
+    )]
     Err(REFUSAL.to_owned())
 }
 
@@ -98,26 +98,26 @@ pub const ROTATION_COMPLETE: &str = "auth.signing_key rotation complete: every s
      kept sealed under the previous key is re-sealed under the current one; the previous key may \
      now be removed from auth.signing_keys_verify_only";
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "config apply and boot only (never per request): the row names at most the signing key and the previous key ids per rotation"
-    )
-)]
 fn encode(kids: &[String]) -> Vec<u8> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config apply and boot only (never per request): the row names at most the signing key and the previous key ids per rotation"
+        )
+    )]
     kids.join(",").into_bytes()
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "config apply and boot only (never per request): decodes the one marker row, which names the at-rest key ids of the configured rotations"
-    )
-)]
 fn decode(bytes: &[u8]) -> Result<Vec<String>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "the at-rest key marker is malformed")?;
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config apply and boot only (never per request): decodes the one marker row, which names the at-rest key ids of the configured rotations"
+        )
+    )]
     Ok(text
         .split(',')
         .filter(|kid| !kid.is_empty())
@@ -247,13 +247,6 @@ impl AtRestMarker {
 
     /// One compare-and-set write of the marker row over `held` (what [`Self::read`] answered):
     /// `next` the ids it names, `None` removes the row. `false` when the row moved since `held`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "config apply and boot only (never per request): one fixed key per marker write"
-        )
-    )]
     async fn put(
         &self,
         held: Option<Secret<Vec<u8>>>,
@@ -261,17 +254,38 @@ impl AtRestMarker {
     ) -> Result<bool, String> {
         #[cfg(any(test, feature = "test-support"))]
         if fault::REFUSE_WRITES.load(std::sync::atomic::Ordering::SeqCst) {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "config apply and boot only (never per request): one fixed key per marker write"
+                )
+            )]
             return Err("the at-rest key marker write was refused (test fault)".to_owned());
         }
         let expected = held.map_or(Expected::Absent, Expected::Exact);
         let mutation = match next {
             Some(next) => Mutation::Put {
                 schema: AT_REST_KID_SCHEMA.into(),
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "config apply and boot only (never per request): one fixed key per marker write"
+                    )
+                )]
                 key: KIDS_KEY.to_vec(),
                 value: Secret::new(encode(next)),
             },
             None => Mutation::Delete {
                 schema: AT_REST_KID_SCHEMA.into(),
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "config apply and boot only (never per request): one fixed key per marker write"
+                    )
+                )]
                 key: KIDS_KEY.to_vec(),
             },
         };
@@ -279,6 +293,13 @@ impl AtRestMarker {
             .decide(
                 vec![Predicate {
                     schema: AT_REST_KID_SCHEMA.into(),
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "config apply and boot only (never per request): one fixed key per marker write"
+                        )
+                    )]
                     key: KIDS_KEY.to_vec(),
                     expected,
                 }],
@@ -298,13 +319,6 @@ impl AtRestMarker {
     /// `true` when this call dropped a key from the marker: the rotation to `current` is complete
     /// and the previous key may now be removed (the log line the rotation procedure waits for,
     /// Designer 2A-sec-A 16:17 B2).
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "config apply and boot only (never per request): the marker's id list plus at most the current and previous key ids"
-        )
-    )]
     pub async fn keep(
         &self,
         current: &str,
@@ -316,12 +330,26 @@ impl AtRestMarker {
         loop {
             let (held, marked) = self.read().await?;
             let next = if completed {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "config apply and boot only (never per request): the marker's id list plus at most the current and previous key ids"
+                    )
+                )]
                 let mut next: Vec<String> = marked
                     .iter()
                     .filter(|kid| Some(kid.as_str()) != previous)
                     .cloned()
                     .collect();
                 if !next.iter().any(|named| named == current) {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "config apply and boot only (never per request): the marker's id list plus at most the current and previous key ids"
+                        )
+                    )]
                     next.push(current.to_owned());
                 }
                 next
@@ -329,6 +357,13 @@ impl AtRestMarker {
                 let mut next = marked.clone();
                 for kid in std::iter::once(current).chain(previous) {
                     if !next.iter().any(|named| named == kid) {
+                        #[cfg_attr(
+                            not(test),
+                            expect(
+                                clippy::disallowed_methods,
+                                reason = "config apply and boot only (never per request): the marker's id list plus at most the current and previous key ids"
+                            )
+                        )]
                         next.push(kid.to_owned());
                     }
                 }

@@ -403,19 +403,19 @@ impl RevocationSync {
     /// token id and one on each ancestor id in its chain, as subjects that are no stored row:
     /// revoking any of those ids (`RevocationSync::insert_token`) cuts the connection, here at once
     /// and on a peer at its next refresh.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "at most 1 + MAX_DELEGATE_CHAIN guards (refused above it at verify), made once when a delegated connection opens its watch"
-        )
-    )]
     pub(crate) fn watch_delegate(
         &self,
         mut watch: RevocationWatch,
         claims: &super::delegate_token::DelegateClaims,
         cut: &Arc<RevocationCut>,
     ) -> RevocationWatch {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "at most 1 + MAX_DELEGATE_CHAIN guards (refused above it at verify), made once when a delegated connection opens its watch"
+            )
+        )]
         watch.chained = std::iter::once(claims.j.as_str())
             .chain(claims.ch.iter().map(|link| link.j.as_str()))
             .map(|id| self.watch(id, None, None, cut))

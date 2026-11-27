@@ -91,17 +91,17 @@ pub(super) struct RetireQueue {
 }
 
 /// Take `class`/`key`'s item out of `deque`, searched from its back (the newest).
-#[cfg_attr(
-    all(not(test), busbar_request_lints),
-    expect(
-        clippy::disallowed_methods,
-        reason = "stable removal preserves FIFO; reserve charges DEQUES * size_of::<Item>() per slot before TerminalBook::insert, bounded by process_admission::BODY_BYTES (256 MiB) across both class accounts"
-    )
-)]
 fn take_out(deque: &mut VecDeque<Item>, class: AdmissionClass, key: UnitKey) -> Option<usize> {
     let at = deque
         .iter()
         .rposition(|item| item.class == class && item.key == key)?;
+    #[cfg_attr(
+        all(not(test), busbar_request_lints),
+        expect(
+            clippy::disallowed_methods,
+            reason = "stable removal preserves FIFO; reserve charges DEQUES * size_of::<Item>() per slot before TerminalBook::insert, bounded by process_admission::BODY_BYTES (256 MiB) across both class accounts"
+        )
+    )]
     deque.remove(at);
     Some(at)
 }
@@ -335,13 +335,6 @@ impl RetireQueue {
 
     /// The unit `class`/`key` (its line at `seq`, 0 when none) leaves the book: its item, where
     /// `at` says it is, is taken out, and a decided prefix it was in shrinks by it.
-    #[cfg_attr(
-        all(not(test), busbar_request_lints),
-        expect(
-            clippy::disallowed_methods,
-            reason = "stable staged removal preserves chain order and journal/receipt prefix ranks; reserve charges DEQUES * size_of::<Item>() per slot before TerminalBook::insert, bounded by process_admission::BODY_BYTES (256 MiB) across both class accounts"
-        )
-    )]
     pub(super) fn purge(&mut self, at: Queued, class: AdmissionClass, key: UnitKey, seq: u64) {
         match at {
             Queued::Out => {}
@@ -355,6 +348,13 @@ impl RetireQueue {
                     .get(place)
                     .is_some_and(|item| item.class == class && item.key == key);
                 let place = if found {
+                    #[cfg_attr(
+                        all(not(test), busbar_request_lints),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "stable staged removal preserves chain order and journal/receipt prefix ranks; reserve charges DEQUES * size_of::<Item>() per slot before TerminalBook::insert, bounded by process_admission::BODY_BYTES (256 MiB) across both class accounts"
+                        )
+                    )]
                     self.staged.remove(place);
                     Some(place)
                 } else {

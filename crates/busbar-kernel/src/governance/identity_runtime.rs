@@ -172,13 +172,6 @@ impl GovState {
         self.mint_signed_scoped_async(spec, exp, now, Some(audience))
             .await
     }
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per admin key mint under the identity mutation claim, never per data request: the audience copy is the key binding's owned field, read from the admin key-create body, which the common router layer's DefaultBodyLimit caps at limits.request_body_max_bytes (router.rs apply_common_layers_for_mounts, config/limits.rs) before create_key reads it"
-        )
-    )]
     async fn mint_signed_scoped_async(
         &self,
         spec: NewKeySpec,
@@ -194,6 +187,13 @@ impl GovState {
         let (mut binding, generation) =
             crate::off_path::governance::state::state_signed_binding(spec, now)?;
         // The audience is part of the key, not only of this one token: rotation re-mints for it.
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per admin key mint under the identity mutation claim, never per data request: the audience copy is the key binding's owned field, read from the admin key-create body, which the common router layer's DefaultBodyLimit caps at limits.request_body_max_bytes (router.rs apply_common_layers_for_mounts, config/limits.rs) before create_key reads it"
+            )
+        )]
         binding.aud = audience.map(str::to_owned);
         let _key = self.identity_key_guard(&binding.id).await;
         let commit = self.core.identity().compare_key(None, &binding).await?;

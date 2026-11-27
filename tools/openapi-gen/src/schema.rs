@@ -131,116 +131,97 @@ fn issued_credentials_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sch
 
 /// `POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when the mint named
 /// `issue`) each issued credential. The issued fields are absent on a token-only mint.
-#[derive(JsonSchema)]
-#[allow(dead_code)] // fields exist only to be described by the JsonSchema derive
-pub struct CreatedKeyView {
-    pub id: String,
-    pub name: String,
-    /// The key's grants, one member per grant field a loaded plane names (`allowed_<root term>`, a
-    /// plane's member sets among the kinds it grants): a list = those items, `["*"]` = every item,
-    /// `[]` = none, `null` on a key that states no grant list at all.
-    #[serde(flatten)]
-    pub grants: std::collections::BTreeMap<String, Option<Vec<String>>>,
-    pub group: Option<String>,
-    pub enabled: bool,
-    pub created_at: u64,
-    pub labels: std::collections::BTreeMap<String, String>,
-    /// Same field as `KeyView.state`; a fresh mint is always `"active"` (enabled, not
-    /// revoked, not deleted).
-    pub state: String,
-    /// The key's ETag over its stored row (`If-Match` takes it). It never moves for a last-used
-    /// flush or a denylist sync; a rename, a rotation or any other edit of the row moves it.
-    pub etag: String,
-    /// The principal that minted the key (an app-admin's id); `null` for a self-minted key.
-    pub minted_by: Option<String>,
-    /// The identity-provider instance that minted a self-serve key.
-    pub minted_via: Option<String>,
-    pub idp_subject: Option<String>,
-    /// The audience (one protected resource) every token of this key is bound to; omitted on a key minted without one. Set at mint, never changed by `PATCH`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub aud: Option<String>,
-    pub binding_mode: Option<String>,
-    /// The admin grant (ADMIN-API r5 section 2.1): `{scope, verbs, verbs_all}`; `null` on a data-plane key.
-    pub admin: Option<KeyAdminView>,
-    /// Why and when the key was revoked; `null` unless `state` is `revoked`.
-    pub revocation: Option<KeyRevocationView>,
-    pub deleted_at: Option<u64>,
-    pub rotation: KeyRotationView,
-    /// The request-signing credential index: public ids only, never a secret.
-    pub credentials: Vec<KeyCredentialView>,
-    /// `"created"`, or `{"migrated_from": "1.5.5"}` for a key the migration carried over.
-    pub origin: serde_json::Value,
-    /// The busbar-SIGNED token: the key credential (1.5.0), shown EXACTLY once and never
-    /// returned by any read. (This is the field a client must capture to authenticate.)
-    #[schemars(with = "String")]
-    pub token: busbar_contract::Secret<String>,
-    /// Unix-seconds expiry of the signed token.
-    pub expires_at: u64,
-    /// Whether this mint AUTO-PROVISIONED its bound group leaf (self-service); lets a portal
-    /// distinguish "bound to an existing bucket" from "created your personal bucket + bound".
-    pub group_provisioned: bool,
-    /// The credentials issued beside the token when the mint named `issue`: one entry per issued
-    /// kind, its secret shown ONCE. Absent on a token-only mint.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "issued_credentials_schema")]
-    pub issued: Option<Vec<busbar_contract::json::Value>>,
+// These are schema markers: mint and rotation extend key metadata, while their
+// once-shown secrets remain outside serializable metadata response types.
+pub struct CreatedKeyView;
+
+impl JsonSchema for CreatedKeyView {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "CreatedKeyView".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = KeyView::json_schema(generator);
+        schema.insert("description".into(), "`POST /keys` (mint): the key metadata plus the ONCE-shown signed token, and (when the mint named\n`issue`) each issued credential. The issued fields are absent on a token-only mint.".into());
+        let object = schema
+            .as_object_mut()
+            .expect("key metadata is an object schema");
+        let properties = object
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("key metadata has properties");
+        properties.get_mut("state").expect("key metadata has a state")["description"] = "Same field as `KeyView.state`; a fresh mint is always `\"active\"` (enabled, not\nrevoked, not deleted).".into();
+        let mut token = <String>::json_schema(generator);
+        token.insert("description".into(), "The busbar-SIGNED token: the key credential (1.5.0), shown EXACTLY once and never\nreturned by any read. (This is the field a client must capture to authenticate.)".into());
+        properties.insert("token".into(), token.into());
+        let mut expires_at = <u64>::json_schema(generator);
+        expires_at.insert(
+            "description".into(),
+            "Unix-seconds expiry of the signed token.".into(),
+        );
+        properties.insert("expires_at".into(), expires_at.into());
+        let mut group_provisioned = <bool>::json_schema(generator);
+        group_provisioned.insert("description".into(), "Whether this mint AUTO-PROVISIONED its bound group leaf (self-service); lets a portal\ndistinguish \"bound to an existing bucket\" from \"created your personal bucket + bound\".".into());
+        properties.insert("group_provisioned".into(), group_provisioned.into());
+        let mut issued = issued_credentials_schema(generator);
+        issued.insert("description".into(), "The credentials issued beside the token when the mint named `issue`: one entry per issued\nkind, its secret shown ONCE. Absent on a token-only mint.".into());
+        properties.insert("issued".into(), issued.into());
+        let required = object
+            .get_mut("required")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("key metadata has required fields");
+        required.retain(|field| field != "expires_at");
+        required.extend(["token", "expires_at", "group_provisioned"].map(Into::into));
+        schema
+    }
 }
 
 /// `POST /keys/{id}/rotate`: the key metadata plus the ONCE-shown fresh CREDENTIAL. Exactly one of
 /// `token`+`expires_at` (a 1.5.0 signed-token key: a new token at a new binding generation, every
 /// prior token now rejected) or `secret` (a legacy hashed-secret key) is present.
-#[derive(JsonSchema)]
-#[allow(dead_code)] // fields exist only to be described by the JsonSchema derive
-pub struct RotatedKeyView {
-    pub id: String,
-    pub name: String,
-    /// The key's grants, one member per grant field a loaded plane names (`allowed_<root term>`, a
-    /// plane's member sets among the kinds it grants): a list = those items, `["*"]` = every item,
-    /// `[]` = none, `null` on a key that states no grant list at all.
-    #[serde(flatten)]
-    pub grants: std::collections::BTreeMap<String, Option<Vec<String>>>,
-    pub group: Option<String>,
-    pub enabled: bool,
-    pub created_at: u64,
-    pub labels: std::collections::BTreeMap<String, String>,
-    /// Same field as `KeyView.state`; rotate does not change `enabled`/revoked/tombstoned
-    /// status, so this reflects whatever the key's disposition already was (rotating a `disabled` or
-    /// `revoked` key is legal and leaves it exactly that; only a `tombstoned` key refuses to rotate,
-    /// which surfaces as 404 instead of this response).
-    pub state: String,
-    /// The key's ETag over its stored row (`If-Match` takes it). It never moves for a last-used
-    /// flush or a denylist sync; a rename, a rotation or any other edit of the row moves it.
-    pub etag: String,
-    /// The principal that minted the key (an app-admin's id); `null` for a self-minted key.
-    pub minted_by: Option<String>,
-    /// The identity-provider instance that minted a self-serve key.
-    pub minted_via: Option<String>,
-    pub idp_subject: Option<String>,
-    /// The audience (one protected resource) every token of this key is bound to; omitted on a key minted without one. Set at mint, never changed by `PATCH`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub aud: Option<String>,
-    pub binding_mode: Option<String>,
-    /// The admin grant (ADMIN-API r5 section 2.1): `{scope, verbs, verbs_all}`; `null` on a data-plane key.
-    pub admin: Option<KeyAdminView>,
-    /// Why and when the key was revoked; `null` unless `state` is `revoked`.
-    pub revocation: Option<KeyRevocationView>,
-    pub deleted_at: Option<u64>,
-    pub rotation: KeyRotationView,
-    /// The request-signing credential index: public ids only, never a secret.
-    pub credentials: Vec<KeyCredentialView>,
-    /// `"created"`, or `{"migrated_from": "1.5.5"}` for a key the migration carried over.
-    pub origin: serde_json::Value,
-    /// The fresh busbar-SIGNED token, shown EXACTLY once (signed-token keys).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<String>")]
-    pub token: Option<busbar_contract::Secret<String>>,
-    /// Unix-seconds expiry of the re-minted signed token (present with `token`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
-    /// The fresh bearer secret, shown EXACTLY once (legacy hashed-secret keys only).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Option<String>")]
-    pub secret: Option<busbar_contract::Secret<String>>,
+pub struct RotatedKeyView;
+
+impl JsonSchema for RotatedKeyView {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "RotatedKeyView".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = KeyView::json_schema(generator);
+        schema.insert("description".into(), "`POST /keys/{id}/rotate`: the key metadata plus the ONCE-shown fresh CREDENTIAL. Exactly one of\n`token`+`expires_at` (a 1.5.0 signed-token key: a new token at a new binding generation, every\nprior token now rejected) or `secret` (a legacy hashed-secret key) is present.".into());
+        let object = schema
+            .as_object_mut()
+            .expect("key metadata is an object schema");
+        let properties = object
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+            .expect("key metadata has properties");
+        properties.get_mut("state").expect("key metadata has a state")["description"] = "Same field as `KeyView.state`; rotate does not change `enabled`/revoked/tombstoned\nstatus, so this reflects whatever the key's disposition already was (rotating a `disabled` or\n`revoked` key is legal and leaves it exactly that; only a `tombstoned` key refuses to rotate,\nwhich surfaces as 404 instead of this response).".into();
+        let mut token = <Option<String>>::json_schema(generator);
+        token.insert(
+            "description".into(),
+            "The fresh busbar-SIGNED token, shown EXACTLY once (signed-token keys).".into(),
+        );
+        properties.insert("token".into(), token.into());
+        let mut expires_at = <Option<u64>>::json_schema(generator);
+        expires_at.insert(
+            "description".into(),
+            "Unix-seconds expiry of the re-minted signed token (present with `token`).".into(),
+        );
+        properties.insert("expires_at".into(), expires_at.into());
+        let mut secret = <Option<String>>::json_schema(generator);
+        secret.insert(
+            "description".into(),
+            "The fresh bearer secret, shown EXACTLY once (legacy hashed-secret keys only).".into(),
+        );
+        properties.insert("secret".into(), secret.into());
+        let required = object
+            .get_mut("required")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("key metadata has required fields");
+        required.retain(|field| field != "expires_at");
+        schema
+    }
 }
 
 /// `GET /keys/{id}/usage`: the key's all-time attribution counters (a 1.5.0 key bucket accrues in

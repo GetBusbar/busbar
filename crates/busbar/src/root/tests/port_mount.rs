@@ -1051,7 +1051,6 @@ mod native_route_plan {
     /// fragment seated the served document is the core document byte for byte.
     #[tokio::test]
     async fn a_seated_planes_admin_routes_are_in_the_served_openapi_and_its_kinds_row() {
-        #[allow(unused_imports)] // shared module; some includers do not use it
         use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
         crate::install_admin_openapi();
         let core = Arc::new(KernelServices::new());

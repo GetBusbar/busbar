@@ -311,13 +311,6 @@ impl Drop for CaptureCompletion {
 }
 
 impl Handed {
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "the operation class word (an ingress protocol name, the native data op, or an audit action name) moves into the amendment task that outlives the call; once per event some sink read, a short fixed word, not request-sized"
-        )
-    )]
     fn record(mut self, op: &str) {
         if self.reads.is_empty() {
             self.completion.finish(false);
@@ -326,6 +319,13 @@ impl Handed {
         let Some(runtime) = self.runtime.clone() else {
             return; // CaptureCompletion records any already accepted read as interrupted.
         };
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the operation class word (an ingress protocol name, the native data op, or an audit action name) moves into the amendment task that outlives the call; once per event some sink read, a short fixed word, not request-sized"
+            )
+        )]
         let op = op.to_owned();
         // The future owns the complete work object before spawning, including its final release
         // guard. Even destruction before its first poll reports integrity and releases ownership.

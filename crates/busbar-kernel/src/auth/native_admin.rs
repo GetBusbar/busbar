@@ -222,13 +222,6 @@ impl Pending {
             .map_err(|_| AdmissionRefused)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "one monotonic clock read per admin completion (spent once per admission), against the request deadline fixed at admission; no allocation"
-        )
-    )]
     pub(super) async fn complete_classified(
         &self,
     ) -> Result<ExecutionAdmission, AdminCompletionRefused> {
@@ -236,6 +229,13 @@ impl Pending {
         let spent = self.spent.swap(true, Ordering::AcqRel);
         let foreign = !Arc::ptr_eq(&self.invocation.request, self.prepared.request());
         let other_id = self.invocation.cx.request_id != self.invocation.id.request_id().get();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one monotonic clock read per admin completion (spent once per admission), against the request deadline fixed at admission; no allocation"
+            )
+        )]
         let late = std::time::Instant::now() >= self.invocation.cx.deadline;
         if spent || foreign || other_id || late {
             // Diagnostic: which guard refused the native admin completion.

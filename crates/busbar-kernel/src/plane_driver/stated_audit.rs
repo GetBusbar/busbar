@@ -62,15 +62,21 @@ pub const BUDGET_VERIFIED: &str = "verified";
 /// The principal of the count row of `instance`'s `budget` gate: `plane-audit-limiter/<instance>/<budget>`,
 /// the limiter's name as the login limiter's count row carries `login-limiter`.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        reason = "cold: one String per suppressed-count row (at most one per gate per minute), sized by the configured instance name; the row owns its principal"
-    )
-)]
 pub fn limiter_principal(instance: &str, budget: &str) -> String {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "cold: one String per suppressed-count row (at most one per gate per minute), sized by the configured instance name; the row owns its principal"
+        )
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "cold: one String per suppressed-count row (at most one per gate per minute), sized by the configured instance name; the row owns its principal"
+        )
+    )]
     format!("{LIMITER_PRINCIPAL}/{instance}/{budget}")
 }
 
@@ -170,16 +176,16 @@ static OPEN: Mutex<Vec<Weak<StatedAudits>>> = Mutex::new(Vec::new());
 impl StatedAudits {
     /// This limiter, registered where the node's stop finds it ([`write_open_counts`]): what a driver holds.
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "construction: once per driver open; the sweep is bounded by the configured plane instance count"
-        )
-    )]
     pub fn register(self) -> Arc<Self> {
         let limiter = Arc::new(self);
         let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "construction: once per driver open; the sweep is bounded by the configured plane instance count"
+            )
+        )]
         open.retain(|held| held.strong_count() > 0);
         open.push(Arc::downgrade(&limiter));
         limiter
@@ -213,14 +219,14 @@ impl StatedAudits {
 /// open counts are written here, ahead of the stop's audit flushes. A limiter's own close then has nothing left
 /// to write. A kill (SIGKILL, a crash, an out-of-memory end) runs neither: it loses the open counts, at most
 /// one minute of repeats per gate.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "off-path: once per node stop, bounded by the configured plane instance count; the snapshot lets no lock be held while rows are written"
-    )
-)]
 pub fn write_open_counts() {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "off-path: once per node stop, bounded by the configured plane instance count; the snapshot lets no lock be held while rows are written"
+        )
+    )]
     let open: Vec<Arc<StatedAudits>> = OPEN
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

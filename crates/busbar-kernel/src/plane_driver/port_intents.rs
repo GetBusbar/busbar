@@ -158,13 +158,6 @@ impl RunFees<'_> {
 /// form is the usage-unread record); a fee-unit row is judged as every USAGE of the request is. A fee-unit row
 /// on a recovery poll's answer is `BadRecords`: it has no caller, so no request holds a fee. Called on every
 /// answer as it is checked, before its usage reaches the session.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "once per run-usage answer: the Vecs split and move the USAGE rows this one answer already holds (each one record of a plane answer read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), and the kept rows are one per distinct class, so they are at most the held rows; the row count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2); the Vec is the intent's owned rows"
-    )
-)]
 pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Violation> {
     if fees.recovery && answer.usage.iter().any(|row| fees.is_fee(&row.class)) {
         return Err(Violation::BadRecords);
@@ -197,6 +190,13 @@ pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Vio
     }
     for intent in &mut answer.intents {
         if let Intent::RunUsage { rows, .. } = intent {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per run-usage answer: the Vecs split and move the USAGE rows this one answer already holds (each one record of a plane answer read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), and the kept rows are one per distinct class, so they are at most the held rows; the row count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2); the Vec is the intent's owned rows"
+                )
+            )]
             *rows = last.into_values().collect();
             break;
         }
@@ -2578,13 +2578,6 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             .await
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "only for an answer holding writes, at most MAX_ROUNDS (64, port_intents.rs, refused as IntentStorm past it) rounds per stage: each Vec is a subset split off one held plane answer's own intents (read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), so at most that answer's size; the intent count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2)"
-        )
-    )]
     async fn resolve_stage(
         &mut self,
         first: Answer,
@@ -2671,6 +2664,13 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                         // judged targets' answers; the answer is handed back holding its writes (and
                         // the HANDLE they run in).
                         let now: Vec<Intent> = if reads {
+                            #[cfg_attr(
+                                not(test),
+                                expect(
+                                    clippy::disallowed_methods,
+                                    reason = "only for an answer holding writes, at most MAX_ROUNDS (64, port_intents.rs, refused as IntentStorm past it) rounds per stage: each Vec is a subset split off one held plane answer's own intents (read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), so at most that answer's size; the intent count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2)"
+                                )
+                            )]
                             intents
                                 .iter()
                                 .filter(|intent| prerequisite(intent) || scopes(intent))
@@ -2704,6 +2704,13 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                             queue.push_back(next);
                         }
                     }
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "only for an answer holding writes, at most MAX_ROUNDS (64, port_intents.rs, refused as IntentStorm past it) rounds per stage: each Vec is a subset split off one held plane answer's own intents (read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), so at most that answer's size; the intent count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2)"
+                        )
+                    )]
                     answer.intents = intents
                         .into_iter()
                         .filter(|intent| !prerequisite(intent))

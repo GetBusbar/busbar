@@ -124,17 +124,17 @@ pub(crate) type WalkLanes = (Text, Arc<[Text]>);
 
 /// `lanes` less the ones `keep` drops, in order. When none is dropped it is the routes' own
 /// list, shared: an unnarrowed grant builds nothing.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "only for a walk the key's grant narrows, bounded by the walk's configured members"
-    )
-)]
 fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Text]> {
     if lanes.iter().enumerate().all(|(at, lane)| keep(at, lane)) {
         return Arc::clone(lanes);
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "only for a walk the key's grant narrows, bounded by the walk's configured members"
+        )
+    )]
     lanes
         .iter()
         .enumerate()
@@ -146,15 +146,15 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
 /// CALLER-KEY rule 3: the grant kind of each of `catalog`'s walks, in `member_sets()` order: the caller-credential
 /// kind for a walk holding a Caller-source member (one whose carrier assembly fixed), else `seat`. Made once, when
 /// the seat's routes are built.
-#[cfg_attr(
-    not(test),
-    expect(
-        clippy::disallowed_methods,
-        reason = "construction: once when the seat's routes are built, bounded by the catalog's configured walks"
-    )
-)]
 fn caller_grant_kinds(catalog: &CatalogPlan, seat: Option<&Arc<str>>) -> Vec<Option<Arc<str>>> {
     let caller: Arc<str> = Arc::from(crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND);
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: once when the seat's routes are built, bounded by the catalog's configured walks"
+        )
+    )]
     catalog
         .member_sets()
         .keys()
@@ -388,14 +388,14 @@ impl RequestRoutes {
     ///
     /// Sorted, each name once, read off the names made with the lanes: the listing builds no
     /// buffer of its own.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "operator view: one String per listed name a member listing shows, bounded by the seat's configured names"
-        )
-    )]
     pub fn listed_for<'r>(&'r self, key: &'r VirtualKey) -> impl Iterator<Item = String> + 'r {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "operator view: one String per listed name a member listing shows, bounded by the seat's configured names"
+            )
+        )]
         self.listed
             .iter()
             .filter(move |listed| {
@@ -603,13 +603,6 @@ impl RequestRoutes {
     /// nothing that exists, so it is answered not found (Route), never "not granted" (Scope).
     /// A default that registers a member and is not granted to the key stays Scope (the walk's
     /// grant check), and a named walk resolves through [`Self::resolve`] unchanged.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "sized by the configured registration walk name; the domain and walk key are the admission's owned answer"
-        )
-    )]
     fn unnamed(&self) -> Result<(RequestDomain, String), AdmissionError> {
         let registered = self
             .registration_lanes
@@ -626,6 +619,13 @@ impl RequestRoutes {
                 RequestDomain::Named(catalog_name(&set.kind).into()),
                 walk.clone(),
             )),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "sized by the configured registration walk name; the domain and walk key are the admission's owned answer"
+                )
+            )]
             (true, _, Some(registered)) => Ok((
                 RequestDomain::Named(registered.to_owned()),
                 registered.to_owned(),
@@ -765,14 +765,6 @@ impl RequestAllocation {
     pub fn local(self, routes: &RequestRoutes) -> Result<RequestMemberSetReceipt, AdmissionError> {
         self.resolve(routes, RequestDomain::Local, None)
     }
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_macros,
-            clippy::disallowed_methods,
-            reason = "once per admitted member-set receipt, sized by the configured instance name and the configured name the walk resolved on"
-        )
-    )]
     fn resolve(
         mut self,
         routes: &RequestRoutes,
@@ -805,6 +797,20 @@ impl RequestAllocation {
             },
             None => (domain, None, None, grants),
         };
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "once per admitted member-set receipt, sized by the configured instance name and the configured name the walk resolved on"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per admitted member-set receipt, sized by the configured instance name and the configured name the walk resolved on"
+            )
+        )]
         let member_set = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
         self.context.admission_phase().change(RESOLVING, READY)?;
         self.armed = false;
@@ -1191,13 +1197,6 @@ impl AdmittedRequest {
     /// and its group at create (whoever opened the run pays); the metering provider (the lane's plane, as the
     /// metering row of a plane lane with no served provider names it). In memory only. `None`: the unit charges
     /// no money, its admission carried no chain, or a name is past its bound.
-    #[cfg_attr(
-        not(test),
-        expect(
-            clippy::disallowed_methods,
-            reason = "once per run created, bounded by the key's configured budget chain"
-        )
-    )]
     pub fn run_payer(&self) -> Option<crate::governance::batch::run_tail::RunBinding> {
         if !self.charges {
             return None;
@@ -1206,6 +1205,13 @@ impl AdmittedRequest {
         let key = &money.key;
         let chain = money.cost.admitted_chain(key, money.charge.chain()?)?;
         let (set_plane, set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per run created, bounded by the key's configured budget chain"
+            )
+        )]
         let (buckets, periods): (Vec<String>, Vec<String>) = chain
             .iter()
             .filter(|bucket| bucket.applies_to(set_plane, set))
