@@ -2483,3 +2483,104 @@ async fn a_delegated_unit_is_judged_as_its_effective_key_never_the_root_row() {
         "the root's row is never the delegated unit's principal"
     );
 }
+
+/// A guest record key or list prefix over the host key cap (1024 bytes) is refused at the host
+/// service before it is scoped or queued.
+#[test]
+fn a_record_key_or_list_prefix_over_the_key_cap_is_refused_before_it_is_scoped() {
+    let r = rig();
+    let me = caller("inst");
+    let long = vec![b'k'; 1025];
+    let got = run(|l| r.s.records_get(&me, "approval", &long, l));
+    assert_eq!(got.outcome, Outcome::Refused, "records.get");
+    let listed = run(|l| {
+        r.s.records_list(
+            &me,
+            RecordsList {
+                kind: "approval".into(),
+                prefix: long.clone(),
+                after: None,
+                limit: 0,
+            },
+            l,
+        )
+    });
+    assert_eq!(listed.outcome, Outcome::Refused, "records.list");
+    let written = r.s.record_write(
+        &me,
+        "approval",
+        std::sync::Arc::<[u8]>::from(long.clone()),
+        RecordBytes::new(b"v".to_vec()).unwrap(),
+        Box::new(|_| {}),
+    );
+    assert!(written.is_err(), "records.write");
+    assert_eq!(r.s.pending().queued(), 0, "nothing was queued");
+}
+
+/// One inspection names at most 1024 carrier sessions (one answer each); more is refused.
+#[test]
+fn an_inspection_naming_more_carrier_sessions_than_the_cap_is_refused() {
+    use busbar_contract::services::codes::{
+        InspectionError, InspectionObservation, InspectionQuery,
+    };
+    let r = rig();
+    let me = caller("inst");
+    let at_cap = InspectionQuery::CarrierSessions {
+        sessions: (1..=1024).collect(),
+    };
+    match r.s.inspect(&me, None, &at_cap) {
+        Ok(InspectionObservation::CarrierSessions(answers)) => assert_eq!(answers.len(), 1024),
+        other => panic!("an inspection at the cap is answered: {other:?}"),
+    }
+    let over = InspectionQuery::CarrierSessions {
+        sessions: (1..=1025).collect(),
+    };
+    assert_eq!(r.s.inspect(&me, None, &over), Err(InspectionError::Invalid));
+}
+
+/// A ticket record over the ceiling (65536 bytes) is refused before it is copied and never
+/// reaches the press; a record at the ceiling is minted.
+#[tokio::test]
+async fn a_ticket_record_over_the_ceiling_is_refused_before_it_is_copied() {
+    let mut r = rig();
+    r.s.admit(
+        &"minter".into(),
+        InstanceFacts {
+            ticket_prefix: Some("tk_".into()),
+            ..InstanceFacts::default()
+        },
+    )
+    .await
+    .unwrap();
+    r.s.units().admitted(
+        7,
+        UnitRecord {
+            principal: Some(Arc::new(VirtualKey {
+                id: "vk_caller".into(),
+                ..VirtualKey::default()
+            })),
+            depth: 0,
+            delegate: None,
+        },
+    );
+    let press = Arc::new(Press::default());
+    r.s = r.s.with_tickets(Arc::clone(&press) as Arc<dyn TicketPress>);
+    let over = ticket_result(&r.s, caller("minter"), Some(7), 600, &vec![b'r'; 65_537]).await;
+    // The refusal the serving press gives every unit-bound record today: not kept.
+    let not_kept = crate::governance::TicketRefusal::NotKept;
+    assert_eq!(
+        (over.outcome, over.error, over.value),
+        (
+            Outcome::Refused,
+            not_kept.reason(),
+            svc::ticket_refused(not_kept.code(), not_kept.retry_after_secs())
+        )
+    );
+    assert!(
+        press.0.lock().unwrap().is_empty(),
+        "an oversize record never reaches the press"
+    );
+    let at = ticket_result(&r.s, caller("minter"), Some(7), 600, &vec![b'r'; 65_536]).await;
+    assert_eq!(at.outcome, Outcome::Ready);
+    assert_eq!(press.0.lock().unwrap().len(), 1);
+}
