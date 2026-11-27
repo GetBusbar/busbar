@@ -134,8 +134,9 @@ impl PreparationFacts {
             .map_err(|_| Violation::BadRecords)?;
         }
         if let Some(estimates) = &self.estimates {
-            // At most `MAX_CLASSES` entries write (more is refused by the write), laid out here.
-            let mut entries = smallvec::SmallVec::<[wire::Estimate<'_>; wire::MAX_CLASSES]>::new();
+            // At most `MAX_USAGE_CLASSES` entries write (more is refused by the write), laid out here.
+            let mut entries =
+                smallvec::SmallVec::<[wire::Estimate<'_>; wire::MAX_USAGE_CLASSES]>::new();
             entries.extend(
                 estimates
                     .entries

@@ -9,9 +9,9 @@
 //! interface.
 
 /// A need's `egress_class`: the connector's default class.
-pub const EGRESS_DEFAULT: u32 = 0;
+pub const EGRESS_DEFAULT: u32 = busbar_plugin_sdk::need::egress::DEFAULT;
 /// A need's `egress_class` `provider`: upstreams a plane reaches — the allow-list, and cloud
-pub const EGRESS_PROVIDER: u32 = 1;
+pub const EGRESS_PROVIDER: u32 = busbar_plugin_sdk::need::egress::PROVIDER;
 /// A need's `egress_class` `operator-infrastructure`: databases, secret services, directories —
 ///
 /// The class is a property of a CONFIG-DECLARED target, never a plugin's choice: a plane's JUDGE
@@ -19,11 +19,12 @@ pub const EGRESS_PROVIDER: u32 = 1;
 /// name its target from config (`target_from`) or it is refused at declaration (BUSBAR-6017). A
 /// CARRIER need (`tcp`, `unix`) in this class without `target_from` is DEPRECATED: honoured in
 /// 1.6.x, refused from 1.7.0.
-pub const EGRESS_OPERATOR_INFRASTRUCTURE: u32 = 2;
+pub const EGRESS_OPERATOR_INFRASTRUCTURE: u32 =
+    busbar_plugin_sdk::need::egress::OPERATOR_INFRASTRUCTURE;
 /// A need's `egress_class` `open-web`: public destinations over a secure connection only.
-pub const EGRESS_OPEN_WEB: u32 = 3;
+pub const EGRESS_OPEN_WEB: u32 = busbar_plugin_sdk::need::egress::OPEN_WEB;
 /// A need's `egress_class` `loopback-allowed`: a secure connection, or plaintext to loopback; the
-pub const EGRESS_LOOPBACK_ALLOWED: u32 = 4;
+pub const EGRESS_LOOPBACK_ALLOWED: u32 = busbar_plugin_sdk::need::egress::LOOPBACK_ALLOWED;
 
 /// A need's `direction`: the plugin is reached (it listens).
 pub const DIRECTION_INBOUND: u32 = 1;

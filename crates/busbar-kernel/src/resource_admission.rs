@@ -25,7 +25,8 @@ use crate::state::InvocationId;
 use crate::upstreams::{UpstreamDef, Upstreams};
 
 pub(crate) const MAX_RESOURCES: usize = 65_536;
-pub const MAX_SELECTED: usize = 32;
+/// The most scopes one selection names: the sdk's own bound.
+pub use busbar_plugin_sdk::resource_admission::MAX_SELECTED;
 pub(crate) const MAX_KINDS: usize = 8;
 pub const MAX_VALUE: usize = 256;
 

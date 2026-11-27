@@ -39,9 +39,9 @@ impl ItemSpan {
 pub const MAX_SPANS: u64 = 1024;
 
 /// [`DestJudgeIn::flags`]: resolve a name and judge every address it answers, and write the
-pub const DEST_RESOLVE: u32 = 1;
+pub const DEST_RESOLVE: u32 = busbar_plugin_sdk::plane::JUDGE_RESOLVE;
 /// [`DestJudgeIn::flags`]: refuse every private address (and loopback name) under this judgement,
-pub const DEST_REFUSE_PRIVATE: u32 = 2;
+pub const DEST_REFUSE_PRIVATE: u32 = busbar_plugin_sdk::plane::JUDGE_REFUSE_PRIVATE;
 /// [`DestJudgeIn::flags`], with [`DEST_RESOLVE`]: on a refusal an address or the resolution
 pub const DEST_EXPLAIN: u32 = 4;
 /// [`DestJudgeIn::flags`] (appended in 1.6.0): judge only THE PLAINTEXT RULE for `dest`, the
@@ -56,31 +56,31 @@ pub const DEST_EXPLAIN: u32 = 4;
 pub const DEST_PLAINTEXT_INTENT: u32 = 8;
 
 /// `dest.judge` verdict: admissible.
-pub const DEST_ALLOWED: u64 = 0;
+pub const DEST_ALLOWED: u64 = busbar_plugin_sdk::plane::DEST_ALLOWED as u64;
 /// `dest.judge` verdict: not an admitted scheme.
-pub const DEST_SCHEME: u64 = 1;
+pub const DEST_SCHEME: u64 = busbar_plugin_sdk::plane::DEST_SCHEME as u64;
 /// `dest.judge` verdict: no usable host.
-pub const DEST_NO_HOST: u64 = 2;
+pub const DEST_NO_HOST: u64 = busbar_plugin_sdk::plane::DEST_NO_HOST as u64;
 /// `dest.judge` verdict: a cloud metadata host, by name, address or list.
-pub const DEST_METADATA: u64 = 3;
+pub const DEST_METADATA: u64 = busbar_plugin_sdk::plane::DEST_METADATA as u64;
 /// `dest.judge` verdict: an alternate spelling of an address.
-pub const DEST_OBFUSCATED: u64 = 4;
+pub const DEST_OBFUSCATED: u64 = busbar_plugin_sdk::plane::DEST_OBFUSCATED as u64;
 /// `dest.judge` verdict: an internal host the class does not admit.
-pub const DEST_INTERNAL: u64 = 5;
+pub const DEST_INTERNAL: u64 = busbar_plugin_sdk::plane::DEST_INTERNAL as u64;
 /// `dest.judge` verdict: plaintext the class does not admit.
-pub const DEST_PLAINTEXT: u64 = 6;
+pub const DEST_PLAINTEXT: u64 = busbar_plugin_sdk::plane::DEST_PLAINTEXT as u64;
 /// `dest.judge` verdict: the name did not resolve.
-pub const DEST_UNRESOLVABLE: u64 = 7;
+pub const DEST_UNRESOLVABLE: u64 = busbar_plugin_sdk::plane::DEST_UNRESOLVABLE as u64;
 /// `dest.judge` verdict: the name resolved to nothing.
-pub const DEST_NO_ADDRESSES: u64 = 8;
+pub const DEST_NO_ADDRESSES: u64 = busbar_plugin_sdk::plane::DEST_NO_ADDRESSES as u64;
 
 /// The most bytes a work handle's record carries (the body lives in the plugin's own records; the
 pub const MAX_WORK_RECORD: usize = 256;
 
 /// `work.find`'s state byte: the handle is live.
-pub const WORK_LIVE: u8 = 1;
+pub const WORK_LIVE: u8 = busbar_plugin_sdk::plane::WORK_LIVE as u8;
 /// `work.find`'s state byte: the handle is settled.
-pub const WORK_SETTLED: u8 = 2;
+pub const WORK_SETTLED: u8 = busbar_plugin_sdk::plane::WORK_SETTLED as u8;
 
 /// No retained work in the calling instance's namespace; never settlement proof.
 pub const WORK_STATUS_ABSENT: u64 = 0;
@@ -92,23 +92,24 @@ pub const WORK_STATUS_SETTLED: u64 = 2;
 pub const WORK_STATUS_SETTLING: u64 = 3;
 
 /// `trust.verify` verdict: a signature verified against the root key.
-pub const SIGNED_VERIFIED: u64 = 0;
+pub const SIGNED_VERIFIED: u64 = busbar_plugin_sdk::plane::SIGNED_VERIFIED as u64;
 /// `trust.verify` verdict: the document carries no signature.
-pub const SIGNED_NONE: u64 = 1;
+pub const SIGNED_NONE: u64 = busbar_plugin_sdk::plane::SIGNED_NONE as u64;
 /// `trust.verify` verdict: more signatures than one document needs.
-pub const SIGNED_TOO_MANY: u64 = 2;
+pub const SIGNED_TOO_MANY: u64 = busbar_plugin_sdk::plane::SIGNED_TOO_MANY as u64;
 /// `trust.verify` verdict: a protected header that is not an encoded object.
-pub const SIGNED_MALFORMED_HEADER: u64 = 3;
+pub const SIGNED_MALFORMED_HEADER: u64 = busbar_plugin_sdk::plane::SIGNED_MALFORMED_HEADER as u64;
 /// `trust.verify` verdict: a header algorithm other than the root key's; the bytes name it.
-pub const SIGNED_ALGORITHM: u64 = 4;
+pub const SIGNED_ALGORITHM: u64 = busbar_plugin_sdk::plane::SIGNED_ALGORITHM as u64;
 /// `trust.verify` verdict: a critical header member this verifier does not implement, named.
-pub const SIGNED_CRITICAL: u64 = 5;
+pub const SIGNED_CRITICAL: u64 = busbar_plugin_sdk::plane::SIGNED_CRITICAL as u64;
 /// `trust.verify` verdict: a signature that is not one encoded signature of the key's size.
-pub const SIGNED_MALFORMED_SIGNATURE: u64 = 6;
+pub const SIGNED_MALFORMED_SIGNATURE: u64 =
+    busbar_plugin_sdk::plane::SIGNED_MALFORMED_SIGNATURE as u64;
 /// `trust.verify` verdict: well-formed, and no signature is the root key's.
-pub const SIGNED_NOT_BY_ROOT: u64 = 7;
+pub const SIGNED_NOT_BY_ROOT: u64 = busbar_plugin_sdk::plane::SIGNED_NOT_BY_ROOT as u64;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
-pub const SIGNED_MALFORMED_ROOT: u64 = 8;
+pub const SIGNED_MALFORMED_ROOT: u64 = busbar_plugin_sdk::plane::SIGNED_MALFORMED_ROOT as u64;
 
 /// [`DiskWritten::faults`]: dropping the oldest archive failed (the archive series may exceed the
 pub const DISK_RETENTION_FAILED: u8 = 1;

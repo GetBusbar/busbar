@@ -440,6 +440,8 @@ macro_rules! kind {
             #[derive(
                 Clone,
                 Copy,
+                Debug,
+                PartialEq,
                 $crate::plugin::__rt::zerocopy::FromBytes,
                 $crate::plugin::__rt::zerocopy::IntoBytes,
                 $crate::plugin::__rt::zerocopy::Immutable,

@@ -240,7 +240,10 @@ fn decode_metric(rec: &Rec<'_>, seen: &[MetricInfo]) -> Result<MetricInfo, Refus
     let (head, tail) = rec
         .pod_tail::<MetricDecl>()
         .map_err(|_| bad("short record"))?;
-    if !(1..=3).contains(&head.kind) || seen.iter().any(|m| m.id == head.id) {
+    use busbar_plugin_sdk::records::metric::{MX_COUNTER, MX_GAUGE, MX_SUMMARY};
+    if !matches!(head.kind, MX_COUNTER | MX_GAUGE | MX_SUMMARY)
+        || seen.iter().any(|m| m.id == head.id)
+    {
         return Err(bad("kind or id"));
     }
     let mut texts = Records::new(tail);

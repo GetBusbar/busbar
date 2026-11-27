@@ -22,19 +22,9 @@ use crate::persistence::{control::IMPORT_NAMESPACE, NamespaceId};
 /// empty first; core reserves it at admission and drains it.
 pub const IMPORT_NS: NamespaceId = IMPORT_NAMESPACE;
 
-/// The record tag of one cell (MIN-3 `store::tag::CELL`).
-pub const CELL: u16 = 0x0123;
-
-/// A cell's `kind`.
-pub const CELL_NULL: u32 = 0;
-/// A cell's `kind`: an `i64`.
-pub const CELL_INT: u32 = 1;
-/// A cell's `kind`: an `f64`, by its bits.
-pub const CELL_REAL: u32 = 2;
-/// A cell's `kind`: UTF-8 text.
-pub const CELL_TEXT: u32 = 3;
-/// A cell's `kind`: bytes.
-pub const CELL_BLOB: u32 = 4;
+/// The record tag of one cell and the cell kinds: the store kind's own (`store::tag::CELL`, `store::CELL_*`).
+pub use busbar_plugin_sdk::store::tag::CELL;
+pub use busbar_plugin_sdk::store::{CELL_BLOB, CELL_INT, CELL_NULL, CELL_REAL, CELL_TEXT};
 
 /// The R0 tables, by tag, and their columns in order (§A4).
 pub mod table {
@@ -42,27 +32,31 @@ pub mod table {
     /// `source_rows`, `emitted` (IMPORT rows written), `consumed` (0; core-maintained); then
     /// `headless_cells`, `ignored`, the source digest (BLOB). Core appends one more INT per tag
     /// 1-7 when it rewrites the row: the IMPORT rows it has consumed (absent = 0).
-    pub const SUMMARY: u8 = 0;
+    pub const SUMMARY: u8 = busbar_plugin_sdk::store::R0_SUMMARY;
     /// The file-backed store v1.0.6 `keys` order: id, name, key_group, allowed_member_sets, labels, enabled,
     /// generation_hash, created_at, updated_at, expires_at, deleted_at, revision.
-    pub const KEY: u8 = 1;
+    pub const KEY: u8 = busbar_plugin_sdk::store::R0_KEY;
     /// The file-backed store v1.0.6 `credentials` order: id, key_id, kind, slot, public_id, secret,
     /// secret_form, created_at, updated_at, expires_at, revoked_at, revoke_reason, revision.
-    pub const CREDENTIAL: u8 = 2;
+    pub const CREDENTIAL: u8 = busbar_plugin_sdk::store::R0_CREDENTIAL;
     /// The store revision (INT).
-    pub const REVISION: u8 = 3;
+    pub const REVISION: u8 = busbar_plugin_sdk::store::R0_REVISION;
     /// sub, reason, created_at.
-    pub const DENY: u8 = 4;
+    pub const DENY: u8 = busbar_plugin_sdk::store::R0_DENY;
     /// One cell per 1.5.5 read key: flags ([`super::HEADLESS`]), bucket, window_start, requests,
     /// billable_requests, then per member: member, requests, billable_requests, tokens_input,
     /// tokens_output, tokens_cache_read, tokens_cache_write.
-    pub const USAGE: u8 = 5;
+    pub const USAGE: u8 = busbar_plugin_sdk::store::R0_USAGE;
     /// The file-backed store v1.0.6 `usage_metering` order: bucket, key_id, provider, member,
     /// key_group_at_use, pricing_version, requests, billable_requests, tokens_input,
     /// tokens_output, tokens_cache_read, tokens_cache_write.
-    pub const METERING: u8 = 6;
+    pub const METERING: u8 = busbar_plugin_sdk::store::R0_METERING;
     /// seq, ts, action, resource, outcome, principal, prev_hash, hash.
-    pub const AUDIT: u8 = 7;
+    pub const AUDIT: u8 = busbar_plugin_sdk::store::R0_AUDIT;
+    /// A generic legacy row (`store::R0_ROW`): key = this tag, the TEXT table id, then the row's key cells.
+    pub const ROW: u8 = busbar_plugin_sdk::store::R0_ROW;
+    /// A legacy table's head (`store::R0_HEAD`): key = this tag and the TEXT table id.
+    pub const HEAD: u8 = busbar_plugin_sdk::store::R0_HEAD;
     /// The last tag.
     pub const LAST: u8 = AUDIT;
 }
@@ -187,34 +181,27 @@ pub fn value(cells: &[Cell<'_>]) -> Vec<u8> {
     out
 }
 
-/// Every cell of `bytes`, which must be a whole run of well-formed cells.
+/// Every cell of `bytes`, which must be a whole run of well-formed cells, read with the sdk's own record
+/// walker and `CellRec` (one codec).
 ///
 /// # Errors
 /// [`Malformed`]: a head that is not a cell's, a reserved word that is not zero, a length that
 /// does not fit, non-zero padding, a non-UTF-8 text, or trailing bytes.
-pub fn decode(mut bytes: &[u8]) -> Result<Vec<Cell<'_>>, Malformed> {
+pub fn decode(bytes: &[u8]) -> Result<Vec<Cell<'_>>, Malformed> {
+    use busbar_plugin_sdk::records::Records;
+    use busbar_plugin_sdk::store::CellRec;
     let mut cells = Vec::new();
-    while !bytes.is_empty() {
-        let tag = u16::from_le_bytes(word::<2>(bytes, 0)?);
-        let reserved = u16::from_le_bytes(word::<2>(bytes, 2)?);
-        let len = u32::from_le_bytes(word::<4>(bytes, 4)?);
-        let len = usize::try_from(len).map_err(|_| Malformed)?;
-        if tag != CELL || reserved != 0 || len < 8 {
+    for rec in Records::new(bytes) {
+        let rec = rec.map_err(|_| Malformed)?;
+        if rec.tag != CELL {
             return Err(Malformed);
         }
-        let padded = len.checked_add(8 + (8 - len % 8) % 8).ok_or(Malformed)?;
-        let record = bytes.get(..padded).ok_or(Malformed)?;
-        let body = &record[8..8 + len];
-        if record[8 + len..].iter().any(|b| *b != 0) {
+        let (head, tail) = rec.pod_tail::<CellRec>().map_err(|_| Malformed)?;
+        if head._r != 0 {
             return Err(Malformed);
         }
-        let kind = u32::from_le_bytes(body[..4].try_into().map_err(|_| Malformed)?);
-        if body[4..8] != [0; 4] {
-            return Err(Malformed);
-        }
-        let tail = &body[8..];
         let scalar = || -> Result<[u8; 8], Malformed> { tail.try_into().map_err(|_| Malformed) };
-        cells.push(match kind {
+        cells.push(match head.kind {
             CELL_NULL if tail.is_empty() => Cell::Null,
             CELL_INT => Cell::Int(i64::from_le_bytes(scalar()?)),
             CELL_REAL => Cell::Real(u64::from_le_bytes(scalar()?)),
@@ -222,17 +209,8 @@ pub fn decode(mut bytes: &[u8]) -> Result<Vec<Cell<'_>>, Malformed> {
             CELL_BLOB => Cell::Blob(tail),
             _ => return Err(Malformed),
         });
-        bytes = &bytes[padded..];
     }
     Ok(cells)
-}
-
-/// `N` bytes of `bytes` at `at`.
-fn word<const N: usize>(bytes: &[u8], at: usize) -> Result<[u8; N], Malformed> {
-    bytes
-        .get(at..at + N)
-        .and_then(|s| s.try_into().ok())
-        .ok_or(Malformed)
 }
 
 /// The table tag of an R0 key (`None` for an empty key).

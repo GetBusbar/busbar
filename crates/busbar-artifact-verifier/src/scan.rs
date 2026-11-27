@@ -12,8 +12,8 @@ use busbar_plugin_sdk::versions::EngineVersion;
 
 use crate::refusal::{Refusal, RefusalCode};
 
-/// The stamp's size (IF §7.4).
-pub const STAMP_SIZE: usize = 272;
+/// The stamp's size (IF §7.4): the size of busbar-plugin-sdk's `stamp::Stamp`, the one layout (no second copy).
+pub const STAMP_SIZE: usize = core::mem::size_of::<busbar_plugin_sdk::stamp::Stamp>();
 /// The stamp format this busbar reads: busbar-plugin-sdk's `stamp::STAMP_FORMAT`, the one a stamp is
 /// written with (no second copy kept here).
 pub const STAMP_FORMAT: u32 = busbar_plugin_sdk::stamp::STAMP_FORMAT;
