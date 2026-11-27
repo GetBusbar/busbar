@@ -194,7 +194,7 @@ pub(crate) async fn provision_fresh_application_store_with_backend(
         std::sync::Arc::new(crate::root::door_steps::Rules::default()),
     )
     .await?;
-    let opened = core_over(decorate(backend)).await;
+    let opened = crate::root::real_store::core_over(decorate(backend)).await;
     let seal = busbar_kernel::seal::acquire();
     let store_sha256 = busbar_kernel::governance::principal_transition::store_fingerprint(
         &cfg.store.as_ref().map(|store| store.authoring(&seal)),
