@@ -397,11 +397,11 @@ pub(crate) fn settled_unwritten_host(
         .unwrap_or_default()
         .into_iter()
         .map(|(_, node)| node)
-        .filter(|node| is_reference(*node))
+        .filter(|node| is_reference(node))
         .collect();
     at_fetch_positions(settled, paths)
         .into_iter()
-        .find(|(_, node)| is_reference(*node) && !references.contains(node))
+        .find(|(_, node)| is_reference(node) && !references.contains(node))
         .map(|(at, _)| pointer_of(&at))
 }
 
@@ -524,7 +524,7 @@ impl Registry {
         let doc = json::parse_value(s.config_json).ok();
         let mut grants = Vec::new();
         if let Some(doc) = &doc {
-            plain(doc, &paths, &secret, &mut open, &mut grants)
+            plain(doc, paths, &secret, &mut open, &mut grants)
                 .map_err(|setting| refused_reach(s.name, module, Some(&setting)))?;
         }
         let deferring = unresolved == Unresolved::Defer;
@@ -545,7 +545,7 @@ impl Registry {
         // resolved for the comparison).
         let mut written: Vec<(String, Written)> = Vec::new();
         if let Some(doc) = &doc {
-            for (at, node) in at_fetch_positions(doc, &paths) {
+            for (at, node) in at_fetch_positions(doc, paths) {
                 if !matches!(node.get_type(), JsonType::Object) {
                     continue;
                 }

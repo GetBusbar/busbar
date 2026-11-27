@@ -1675,7 +1675,7 @@ impl Registry {
         if let Some(pointer) = crate::instance::authorization::settled_unwritten_origin(
             operator.as_ref(),
             &settled,
-            &described.endpoint_paths(),
+            described.endpoint_paths(),
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
         }

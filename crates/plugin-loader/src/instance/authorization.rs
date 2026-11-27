@@ -250,7 +250,7 @@ impl Registry {
         let stated = decode_authorization_statement(answer)
             .map_err(|e| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e))))?;
         let (module, _) = self.image_of(s.identity);
-        let held = held_values(s.config_json, &described.endpoint_paths())
+        let held = held_values(s.config_json, described.endpoint_paths())
             .map_err(|()| not_json(s.name, module))?;
         let Some(text) = stated else {
             return Ok(AuthorizationOrigins {
@@ -288,7 +288,7 @@ impl Registry {
             return;
         }
         // A bag that is not JSON: the open refuses it (R4); --validate notes nothing for it.
-        let held = held_values(s.config_json, &paths).unwrap_or_default();
+        let held = held_values(s.config_json, paths).unwrap_or_default();
         let note = |source| {
             keep(OriginNote {
                 instance: s.name.into(),
@@ -356,7 +356,12 @@ pub struct OriginChange {
     pub after: Option<Box<str>>,
 }
 
-static GENERATIONS: Mutex<Vec<(Box<str>, Option<Box<str>>)>> = Mutex::new(Vec::new());
+/// One remembered origin: the instance name and the origin it last served (`None`: none).
+type Remembered = (Box<str>, Option<Box<str>>);
+/// One staged origin change: the instance name, the new origin and the one it replaces.
+type Staged = (Box<str>, Box<str>, Option<Box<str>>);
+
+static GENERATIONS: Mutex<Vec<Remembered>> = Mutex::new(Vec::new());
 
 /// The most instances [`StagedOrigins`] remembers; past it the oldest are forgotten.
 pub const REMEMBERED: usize = 4096;
@@ -391,7 +396,7 @@ pub(crate) type OriginMemory = Mutex<Vec<(Box<str>, Option<Box<str>>)>>;
 /// moves the memory the next generation is compared with.
 pub struct StagedOrigins {
     memory: &'static OriginMemory,
-    staged: Mutex<Vec<(Box<str>, Box<str>, Option<Box<str>>)>>,
+    staged: Mutex<Vec<Staged>>,
 }
 
 impl Default for StagedOrigins {
