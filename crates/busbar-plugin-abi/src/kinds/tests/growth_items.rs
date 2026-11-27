@@ -938,3 +938,22 @@ fn rewrite_key_takes_a_free_describe_number() {
     }
     assert!(plane::rewrite_key_ok(&"a".repeat(64)));
 }
+
+/// PT2b F12 (PM ruling): the far end's request id and status facts (F_UPSTREAM_REQUEST_ID 0x208,
+/// F_UPSTREAM_STATUS 0x209) are retired: core read neither and no plane stated them. A plane keeps what it
+/// learns of the far end under a `D_FACT_KEY` it declares. Both numbers are reserved, never reused.
+#[test]
+fn the_far_end_request_facts_are_retired_and_never_reused() {
+    for retired in [
+        ("F_UPSTREAM_REQUEST_ID", 0x208),
+        ("F_UPSTREAM_STATUS", 0x209),
+    ] {
+        assert!(plane::RETIRED_VALUES.contains(&retired), "{retired:?}");
+    }
+    for live in [plane::F_NAMED_UNIT, plane::F_PROBE_OK] {
+        assert!(
+            plane::RETIRED_VALUES.iter().all(|(_, v)| *v != live),
+            "{live:#x}"
+        );
+    }
+}
