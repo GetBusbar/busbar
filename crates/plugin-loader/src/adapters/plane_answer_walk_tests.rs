@@ -306,23 +306,14 @@ fn a_refused_or_failed_answer_is_judged_whole_by_its_envelope() {
 }
 
 /// Binding condition 2: whole or nothing covers the side effects of the walk too. A request answer that opens with
-/// valid METRIC, USAGE (money), STORE, AUDIT and FACT records, then many good items, then a refusal at item 40 (an
+/// valid METRIC, LEDGER, STORE, AUDIT and FACT records, then many good items, then a refusal at item 40 (an
 /// envelope tag, a decode tag, a broken frame, or a rule judged only after the last record) hands the sink
 /// nothing and the metric recorder nothing. The control (the same answer without the refusal) hands all of it.
 #[test]
 fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
     fn effects(r: &mut Reply) {
         r.put_metric(1, 1, 2.0, &[]).unwrap();
-        r.put_pod_tail(
-            t::USAGE,
-            &p::UsageRec {
-                amount: 1200,
-                scale: 0,
-                source: p::SRC_REPORTED,
-            },
-            b"request_units",
-        )
-        .unwrap();
+        r.put_ledger("request_units", 1200).unwrap();
         r.put_pod_tail(
             t::STORE,
             &p::StoreRec {

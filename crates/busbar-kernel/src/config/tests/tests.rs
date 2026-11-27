@@ -130,6 +130,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         groups: Default::default(),
         plane_rate_cards: Default::default(),
         plane_fees: Default::default(),
+        plane_expected_units: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
         plane_reserved: Default::default(),

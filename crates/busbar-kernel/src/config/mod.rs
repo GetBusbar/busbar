@@ -446,6 +446,9 @@ pub struct RootCfg {
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
     pub plane_fees: PlaneFeesMap,
+    /// Every plane's `expected_units` ([`PlaneExpectedUnits`]), by instance name. See
+    /// `DeployCfg::plane_expected_units`.
+    pub plane_expected_units: PlaneExpectedUnits,
     /// The `store:` block as configured; `None` = the block was ABSENT: no store (UD-09, config is
     /// literal), and every feature that keeps records is refused by name at `--validate` and boot.
     pub store: Option<StoreCfg>,
@@ -803,6 +806,12 @@ pub type PlaneRateCards =
 
 pub type PlaneFeesMap = std::collections::BTreeMap<String, busbar_kernel_ledger::cost::PlaneFees>;
 
+/// SDK rc.2 (money ruling): each plane section's `expected_units` (the operator's expectation per request of each
+/// ledger thing the plane declares), by instance name: lifted off the section like its fees and handed to the
+/// plane's port at open (`InstanceSpec::expected_units`). The plane states no expectation.
+pub type PlaneExpectedUnits =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>;
+
 /// Each plane section's `insecure_transport` as written, by instance name: lifted off the section by
 /// the pre-pass and judged by [`min3::parse_min3`] with every other kind's.
 pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
@@ -975,6 +984,10 @@ pub struct DeployCfg {
     /// like its rate card.
     #[serde(skip)]
     pub plane_fees: PlaneFeesMap,
+    /// Every plane's `expected_units` (SDK rc.2): the reserved `expected_units:` sub-key of that plane's
+    /// section, lifted like its fees.
+    #[serde(skip)]
+    pub plane_expected_units: PlaneExpectedUnits,
     /// Every plane section's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4): core's key, lifted off
     /// that section like its rate card, so the plane never sees it. [`min3::parse_min3`] judges it into
     /// [`RootCfg::min3`] keyed (instance name, instance name).
@@ -2598,6 +2611,7 @@ fn resolve_advised(
                         .collect::<Vec<_>>(),
                 ),
                 plane_fees: deploy.plane_fees.clone(),
+                plane_expected_units: deploy.plane_expected_units.clone(),
                 store: deploy.store.clone(),
                 secrets: deploy.secrets.clone(),
                 // Core's every-walk attach comes only from the admin overlay (`overlay`), applied

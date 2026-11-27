@@ -149,13 +149,14 @@ impl RunFees<'_> {
 
 /// RUN-ONCE: routes the USAGE rows of an answer that states RUN_USAGE to the run it names. The rows leave the
 /// answer (the stating unit bills none of them: they are the creator's, by the run's binding) and ride the
-/// answer's one [`Intent::RunUsage`] instead, one row per class with its last running total, in class order.
+/// answer's one [`Intent::RunUsage`] instead, one row per thing with the SUM of its rows (LEDGER rows are additive,
+/// SDK rc.2), in thing order.
 /// R13-RUNBILL: but the rows of the plane's declared fee-unit classes (`fees`) are the answering request's fee
 /// report and stay on the answer: the stating unit's fee refund reads them, and they never enter the run's
 /// rows nor its receipt digest. An answer without RUN_USAGE keeps its rows; the unit bills them as before. A
-/// second RUN_USAGE in one answer is `BadRecords`, and a row the run takes that is not SRC_REPORTED is
-/// `Usage(Source)`: a run's final usage is what the far end reported, never an estimate or a floor (the unread
-/// form is the usage-unread record); a fee-unit row is judged as every USAGE of the request is. A fee-unit row
+/// second RUN_USAGE in one answer is `BadRecords`, and a thing whose rows sum past the count range is
+/// `Usage(Overflow)`: a run's final usage is what the far end reported (a LEDGER row has no other source; the
+/// unread form is LEDGER_UNREAD); a fee-unit row is judged as every LEDGER row of the request is. A fee-unit row
 /// on a recovery poll's answer is `BadRecords`: it has no caller, so no request holds a fee. Called on every
 /// answer as it is checked, before its usage reaches the session.
 pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Violation> {
@@ -172,13 +173,6 @@ pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Vio
     if runs.next().is_some() {
         return Err(Violation::BadRecords);
     }
-    if answer
-        .usage
-        .iter()
-        .any(|row| !fees.is_fee(&row.class) && row.source != busbar_plugin_sdk::plane::SRC_REPORTED)
-    {
-        return Err(Violation::Usage(UsageInvalid::Source));
-    }
     let (kept, moved): (Vec<UsageItem>, Vec<UsageItem>) = std::mem::take(&mut answer.usage)
         .into_iter()
         .partition(|row| fees.is_fee(&row.class));
@@ -186,7 +180,17 @@ pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Vio
     let mut last: std::collections::BTreeMap<Box<str>, UsageItem> =
         std::collections::BTreeMap::new();
     for row in moved {
-        last.insert(row.class.clone(), row);
+        match last.get_mut(&row.class) {
+            Some(sum) => {
+                sum.amount = sum
+                    .amount
+                    .checked_add(row.amount)
+                    .ok_or(Violation::Usage(UsageInvalid::Overflow))?;
+            }
+            None => {
+                last.insert(row.class.clone(), row);
+            }
+        }
     }
     for intent in &mut answer.intents {
         if let Intent::RunUsage { rows, .. } = intent {
@@ -297,7 +301,7 @@ impl RunStatement<'_> {
         let run = RunId::new(&who.name, reference).ok()?;
         let mut units = std::collections::BTreeMap::new();
         for row in self.rows {
-            let (count, _) = super::usage::scaled(row.amount, row.scale)?;
+            let (count, _) = super::usage::scaled(row.amount, 0)?;
             units.insert(String::from(&*row.class), count);
         }
         Some(RunUsage {
@@ -3867,18 +3871,14 @@ mod tests;
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "a")]
 mod run_usage_tests {
-    use busbar_plugin_sdk::plane::SRC_REPORTED;
-
     use super::super::port_session::{Answer, UsageItem, Violation};
     use super::super::usage::UsageInvalid;
     use super::{route_run_usage, Intent, RunFees};
 
-    fn usage(class: &str, amount: u64, source: u32) -> UsageItem {
+    fn usage(class: &str, amount: u64) -> UsageItem {
         UsageItem {
             class: class.into(),
             amount,
-            scale: 0,
-            source,
         }
     }
 
@@ -3899,10 +3899,7 @@ mod run_usage_tests {
 
     #[test]
     fn the_usage_of_a_run_usage_answer_leaves_the_stating_unit_for_the_run() {
-        let rows = vec![
-            usage("widgets", 18, SRC_REPORTED),
-            usage("gadgets", 8, SRC_REPORTED),
-        ];
+        let rows = vec![usage("widgets", 18), usage("gadgets", 8)];
         let mut answer = stating(rows.clone(), &["wk-1"]);
         route_run_usage(&mut answer, RunFees::default()).expect("one RUN_USAGE with reported rows");
         assert!(
@@ -3928,7 +3925,7 @@ mod run_usage_tests {
 
     #[test]
     fn usage_without_run_usage_stays_on_the_stating_unit() {
-        let rows = vec![usage("widgets", 18, SRC_REPORTED)];
+        let rows = vec![usage("widgets", 18)];
         let mut answer = stating(rows.clone(), &[]);
         route_run_usage(&mut answer, RunFees::default()).expect("no RUN_USAGE");
         assert_eq!(answer.usage, rows);
@@ -3937,7 +3934,7 @@ mod run_usage_tests {
 
     #[test]
     fn a_second_run_usage_in_one_answer_is_refused() {
-        let mut answer = stating(vec![usage("widgets", 18, SRC_REPORTED)], &["wk-1", "wk-2"]);
+        let mut answer = stating(vec![usage("widgets", 18)], &["wk-1", "wk-2"]);
         assert_eq!(
             route_run_usage(&mut answer, RunFees::default()),
             Err(Violation::BadRecords),
@@ -3946,31 +3943,26 @@ mod run_usage_tests {
     }
 
     #[test]
-    fn a_run_final_states_reported_usage_only() {
-        // The retired sources 2 (estimated) and 3 (floor): row 20 removed their names (`plane::RETIRED_VALUES`).
-        for source in [2, 3] {
-            let mut answer = stating(
-                vec![
-                    usage("widgets", 18, SRC_REPORTED),
-                    usage("gadgets", 8, source),
-                ],
-                &["wk-1"],
-            );
-            assert_eq!(
-                route_run_usage(&mut answer, RunFees::default()),
-                Err(Violation::Usage(UsageInvalid::Source)),
-                "no estimate or floor in a run's final usage (source {source})"
-            );
-        }
+    fn a_run_final_sum_past_the_count_range_is_refused() {
+        // A LEDGER row has no source: what a run's final can get wrong is a thing's rows summing past a u64.
+        let mut answer = stating(
+            vec![usage("widgets", u64::MAX), usage("widgets", 1)],
+            &["wk-1"],
+        );
+        assert_eq!(
+            route_run_usage(&mut answer, RunFees::default()),
+            Err(Violation::Usage(UsageInvalid::Overflow)),
+            "a run's final never wraps a thing's sum"
+        );
     }
 
     #[test]
-    fn a_class_stated_twice_in_a_run_final_keeps_its_last_running_total() {
+    fn a_thing_stated_twice_in_a_run_final_is_summed() {
         let mut answer = stating(
             vec![
-                usage("widgets", 10, SRC_REPORTED),
-                usage("gadgets", 8, SRC_REPORTED),
-                usage("widgets", 18, SRC_REPORTED),
+                usage("widgets", 10),
+                usage("gadgets", 8),
+                usage("widgets", 8),
             ],
             &["wk-1"],
         );
@@ -3980,10 +3972,7 @@ mod run_usage_tests {
         };
         assert_eq!(
             *rows,
-            vec![
-                usage("gadgets", 8, SRC_REPORTED),
-                usage("widgets", 18, SRC_REPORTED),
-            ],
+            vec![usage("gadgets", 8), usage("widgets", 18),],
             "one row per class, its last running total, in class order"
         );
     }
@@ -4007,7 +3996,6 @@ mod run_usage_tests {
             .into_iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect()
@@ -4035,12 +4023,8 @@ mod run_usage_tests {
     fn a_declared_fee_unit_row_stays_on_the_answering_request_and_only_the_other_rows_are_the_runs()
     {
         let classes = declared();
-        let fee = usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED);
-        let rows = vec![
-            fee.clone(),
-            usage("widgets", 18, SRC_REPORTED),
-            usage("gadgets", 8, SRC_REPORTED),
-        ];
+        let fee = usage(busbar_contract::plane::PER_REQUEST, 1);
+        let rows = vec![fee.clone(), usage("widgets", 18), usage("gadgets", 8)];
         let mut answer = stating(rows.clone(), &["wk-1"]);
         route_run_usage(&mut answer, caller(&classes)).expect("one RUN_USAGE with reported rows");
         assert_eq!(
@@ -4056,33 +4040,38 @@ mod run_usage_tests {
     }
 
     #[test]
-    fn the_reported_source_rule_judges_only_the_rows_the_run_takes() {
+    fn the_sum_rule_judges_only_the_rows_the_run_takes() {
         let classes = declared();
-        // A fee-unit row of another source is the request's to judge (as every USAGE is), not the run's.
+        // A fee-unit row that overflows is the request's to judge (as every LEDGER row is), not the run's.
         let mut answer = stating(
             vec![
-                usage(busbar_contract::plane::PER_REQUEST, 1, 2),
-                usage("widgets", 18, SRC_REPORTED),
+                usage(busbar_contract::plane::PER_REQUEST, u64::MAX),
+                usage(busbar_contract::plane::PER_REQUEST, 1),
+                usage("widgets", 18),
             ],
             &["wk-1"],
         );
         route_run_usage(&mut answer, caller(&classes))
-            .expect("the run's rows are reported; the fee-unit row is not the run's");
+            .expect("the run's rows sum; the fee-unit rows are not the run's");
         assert_eq!(
             answer.usage,
-            vec![usage(busbar_contract::plane::PER_REQUEST, 1, 2)]
+            vec![
+                usage(busbar_contract::plane::PER_REQUEST, u64::MAX),
+                usage(busbar_contract::plane::PER_REQUEST, 1),
+            ]
         );
-        // A moved row that is not reported still refuses the run's final.
+        // A moved row whose sum overflows still refuses the run's final.
         let mut answer = stating(
             vec![
-                usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED),
-                usage("widgets", 18, 2),
+                usage(busbar_contract::plane::PER_REQUEST, 1),
+                usage("widgets", u64::MAX),
+                usage("widgets", 1),
             ],
             &["wk-1"],
         );
         assert_eq!(
             route_run_usage(&mut answer, caller(&classes)),
-            Err(Violation::Usage(UsageInvalid::Source))
+            Err(Violation::Usage(UsageInvalid::Overflow))
         );
     }
 
@@ -4092,8 +4081,8 @@ mod run_usage_tests {
         for runs in [&["wk-1"][..], &[][..]] {
             let mut answer = stating(
                 vec![
-                    usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED),
-                    usage("widgets", 18, SRC_REPORTED),
+                    usage(busbar_contract::plane::PER_REQUEST, 1),
+                    usage("widgets", 18),
                 ],
                 runs,
             );
@@ -4108,7 +4097,7 @@ mod run_usage_tests {
     #[test]
     fn a_recovery_answer_with_no_fee_unit_row_hands_the_run_every_row() {
         let classes = declared();
-        let rows = vec![usage("widgets", 18, SRC_REPORTED)];
+        let rows = vec![usage("widgets", 18)];
         let mut answer = stating(rows.clone(), &["wk-1"]);
         route_run_usage(&mut answer, recovery(&classes)).expect("a recovery final");
         assert!(answer.usage.is_empty());

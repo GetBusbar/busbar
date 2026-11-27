@@ -13,8 +13,21 @@ use busbar_plugin_sdk::records::{Full, Rec, RecErr, Records, Reply, Writer};
 
 /// The retired words, core's own copy (the plane interface no longer names them).
 pub mod words {
-    pub use busbar_plugin_sdk::plane::{UsageRec, SRC_REPORTED};
     use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
+
+    /// The retired plane `UsageRec` layout (SDK rc.2 retired USAGE from the plane interface for the generic
+    /// LEDGER record): core's own copy, the body of the retired attempt words this module reads.
+    #[repr(C)]
+    #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+    pub struct UsageRec {
+        pub amount: u64,
+        pub scale: u32,
+        pub source: u32,
+    }
+    impl busbar_plugin_sdk::records::Pod for UsageRec {}
+
+    /// The retired `UsageRec.source` word of a reported count.
+    pub const SRC_REPORTED: u32 = 1;
 
     /// The retired record numbers (`busbar_plugin_sdk::plane::RETIRED_TAGS`).
     pub mod tag {

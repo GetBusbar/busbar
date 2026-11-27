@@ -1880,6 +1880,7 @@ impl BootSteps for BootstrapSteps<'_> {
                     caller_upstreams: spec.caller_upstreams,
                     token_exchange_upstreams: spec.token_exchange_upstreams,
                     route_auth: spec.route_auth,
+                    expected_units: spec.expected_units,
                 };
                 let needs = self.built.bootstrap_needs_for(self.prefix());
                 let opened = self
@@ -3131,6 +3132,9 @@ pub(crate) async fn prepare_bootstrap_over(
 #[derive(Default)]
 struct PlaneConfigFacts {
     route_auth: std::collections::BTreeMap<String, busbar_contract::json::Value>,
+    /// SDK rc.2 (money ruling): each plane instance's `expected_units` (the operator's expectation per request of
+    /// its ledger things), by instance name: what its port fills its declared things with at open.
+    expected_units: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>,
     registrations: std::collections::BTreeMap<String, RegistrationFacts>,
 }
 
@@ -3189,6 +3193,10 @@ fn specifications<'a>(
                         .map_or(&[], |r| r.token_exchanges.as_slice()),
                     route_auth: facts
                         .route_auth
+                        .get(&one.name)
+                        .filter(|_| one.kind == KindCode::Plane),
+                    expected_units: facts
+                        .expected_units
                         .get(&one.name)
                         .filter(|_| one.kind == KindCode::Plane),
                 },
@@ -3408,6 +3416,7 @@ fn prepare_serving_owned(
         .collect();
     let plane_facts = PlaneConfigFacts {
         route_auth: route_auth(cfg, &registry, &instances)?,
+        expected_units: cfg.plane_expected_units.clone(),
         registrations: registration_facts(&declared),
     };
     let specs = specifications(
@@ -4718,6 +4727,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
                 token_exchange_upstreams: &[],
                 route_auth: None,
+                expected_units: None,
             };
             let refused = |error: OpenError| {
                 format!(
@@ -4882,6 +4892,9 @@ impl ValidateOpened {
         }
         Ok(PlaneConfigFacts {
             registrations: registration_facts(&declared),
+            // SDK rc.2: validation opens each plane with the operator's expectations, so an expectation of a
+            // thing the plane does not ledger is refused here as at boot.
+            expected_units: cfg.plane_expected_units.clone(),
             // Route auth facts describe the auth instances opened by serving.
             ..Default::default()
         })
@@ -4925,6 +4938,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
                 token_exchange_upstreams: &[],
                 route_auth: None,
+                expected_units: None,
             };
             if let Err(error) = registry.check_endpoints_with_refs(&spec, &refs).await {
                 refusals.push(format!(
@@ -5022,6 +5036,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
                 token_exchange_upstreams: &[],
                 route_auth: None,
+                expected_units: None,
             };
             let described = cfg.grammar().map_or_else(
                 |_| provider.api_key.describe(),

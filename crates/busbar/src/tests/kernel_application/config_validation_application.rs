@@ -122,6 +122,7 @@ pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> 
         admin_auth: config::default_admin_auth_names(),
         groups: std::collections::BTreeMap::new(),
         plane_fees: Default::default(),
+        plane_expected_units: Default::default(),
         store: Some(config::StoreCfg {
             module: {
                 let path = crate::root::test_plugins::application_store_library();

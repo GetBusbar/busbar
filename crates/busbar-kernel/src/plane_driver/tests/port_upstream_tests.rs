@@ -147,9 +147,9 @@ enum It {
     /// W_NEEDS as the plane states it: FACT_TEXT `<want-key>=<decimal>`.
     Need(&'static str),
     Attempt(u32, u32, u64),
-    /// A USAGE the far end reported for `class` (SRC_REPORTED, scale 0): kept only for a declared class.
+    /// A LEDGER row the far end reported for `class`: kept only for a declared class.
     Usage(&'static str, u64),
-    /// USAGE_UNREAD with its one UR_* reason byte.
+    /// LEDGER_UNREAD with its one LU_* reason byte.
     Unread(u8),
     /// OUTPUT-GATE: the output document (`chat1.out`) stated of the answer's client records.
     Output(&'static [u8]),
@@ -192,13 +192,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 retry_after_s: *retry_after_s,
                 reason: "why",
             },
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: busbar_plugin_sdk::plane::SRC_REPORTED,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                count: *amount,
             },
-            It::Unread(reason) => PlaneOut::UsageUnread { reason: *reason },
+            It::Unread(reason) => PlaneOut::LedgerUnread { reason: *reason },
             It::Output(bytes) => PlaneOut::Output {
                 content_type: "chat1.out",
                 bytes,
@@ -250,7 +248,6 @@ impl Calls for Plane {
                 .iter()
                 .map(|class| busbar_ports::plane::UsageClass {
                     class: (*class).into(),
-                    unit: 0,
                     expected_units: None,
                 })
                 .collect(),
@@ -1476,7 +1473,7 @@ fn a_reply_cut_after_the_client_response_began_is_a_p_error_and_the_member_stays
 }
 
 /// XD-LLM-R1 (plane ABI, piece flags: a withheld END): the far end fails after the client response began and
-/// the plane answers the P_ERROR with its in-stream failure bytes and USAGE_UNREAD(UR_TRUNCATED), the usage it
+/// the plane answers the P_ERROR with its in-stream failure bytes and LEDGER_UNREAD(LU_TRUNCATED), the usage it
 /// read before the fault already stated, and no END, so the caller's response is cut. That ending breaks no
 /// rule: the walk ends served with no `Violation` (the one thing `port_charge::charge` charges the image for),
 /// the member is recorded served and never failed (its breaker is fed no failure), the client is handed no
@@ -1495,7 +1492,7 @@ fn a_plane_that_withholds_end_after_the_answer_began_is_no_plugin_fault_and_no_b
             vec![It::Body(b"half"), It::Usage("text_tokens_out", 7)],
             vec![
                 It::Body(b"failed"),
-                It::Unread(busbar_plugin_sdk::plane::UR_TRUNCATED),
+                It::Unread(busbar_plugin_sdk::records::ledger::LU_TRUNCATED),
             ],
         ],
     );
@@ -1539,7 +1536,7 @@ fn a_plane_that_withholds_end_after_the_answer_began_is_no_plugin_fault_and_no_b
         task.usage().last(),
         &[crate::plane_driver::usage::Reported {
             class: "text_tokens_out".into(),
-            source: busbar_plugin_sdk::plane::SRC_REPORTED,
+            source: crate::plane_driver::usage::SRC_REPORTED,
             amount: 7,
             scale: 0,
         }][..],
@@ -1573,7 +1570,7 @@ fn served_with_tail(plane: &Plane, tail: Vec<It>) -> Task<'_, Plane> {
 }
 
 /// LEDGER-PLANE-DECIDES (owner 25 Nov 10:37): the plane decides what is ledgered; core never invents
-/// a count. A served answer whose plane states no count, only USAGE_UNREAD, keeps no usage and its end
+/// a count. A served answer whose plane states no count, only LEDGER_UNREAD, keeps no usage and its end
 /// bills none (`Bill::Estimate`, which posts nothing: port_money's end with no usage only finishes):
 /// no one-call-one-unit floor stands in, so ledger x rate is 0. A count the plane does state, even a
 /// lone 1, is kept exactly as stated and is what the end bills.
@@ -1587,7 +1584,10 @@ fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
     };
     let task = served_with_tail(
         &silent,
-        vec![It::Unread(busbar_plugin_sdk::plane::UR_UNREADABLE), It::End],
+        vec![
+            It::Unread(busbar_plugin_sdk::records::ledger::LU_UNREADABLE),
+            It::End,
+        ],
     );
     assert!(
         task.usage().last().is_empty(),
@@ -1609,7 +1609,7 @@ fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
         task.usage().last(),
         &[Reported {
             class: "calls".into(),
-            source: busbar_plugin_sdk::plane::SRC_REPORTED,
+            source: crate::plane_driver::usage::SRC_REPORTED,
             amount: 1,
             scale: 0,
         }][..],
@@ -1621,7 +1621,7 @@ fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
     );
 }
 
-/// X4U-UNREAD point 2 (reviewer 1 RULING X4 Q-A): row 11's USAGE_UNREAD reaches the money. The
+/// X4U-UNREAD point 2 (reviewer 1 RULING X4 Q-A): row 11's LEDGER_UNREAD reaches the money. The
 /// reason a piece answer states is kept on the session's usage (the one set every end hands its
 /// books), under core's word, beside the usage read before it, which stands as stated: a mark,
 /// never a usage figure.
@@ -1639,7 +1639,7 @@ fn a_stated_usage_unread_rides_the_session_usage_its_end_hands_the_money() {
             vec![It::Body(b"half"), It::Usage("text_tokens_out", 7)],
             vec![
                 It::Body(b"failed"),
-                It::Unread(busbar_plugin_sdk::plane::UR_TRUNCATED),
+                It::Unread(busbar_plugin_sdk::records::ledger::LU_TRUNCATED),
             ],
         ],
     );
@@ -1663,7 +1663,7 @@ fn a_stated_usage_unread_rides_the_session_usage_its_end_hands_the_money() {
     assert_eq!(
         task.usage().unread(),
         Some(crate::plane_driver::usage::StatedUnread::Truncated),
-        "the plane's USAGE_UNREAD is the session's, for its end to mark"
+        "the plane's LEDGER_UNREAD is the session's, for its end to mark"
     );
     assert_eq!(task.usage().last().len(), 1, "the usage read before stands");
     assert_eq!(task.usage().last()[0].amount, 7);
@@ -2646,7 +2646,7 @@ fn a_stream_blocked_in_its_first_window_bills_the_usage_observed_so_far() {
         Some(
             &[crate::plane_driver::usage::Reported {
                 class: "text_tokens_out".into(),
-                source: busbar_plugin_sdk::plane::SRC_REPORTED,
+                source: crate::plane_driver::usage::SRC_REPORTED,
                 amount: 7,
                 scale: 0,
             }][..]

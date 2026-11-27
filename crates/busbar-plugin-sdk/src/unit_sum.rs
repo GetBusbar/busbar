@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane describe item `D_UNIT_SUM`: a name the plane gives to the count of some of its own
-//! usage classes together. A sum is a unit in the same list as the classes: it is derived from its
+//! The generic describe item `D_LEDGER_SUM` (SDK rc.2; the plane's `D_UNIT_SUM` 0x01C8 before it, retired): a
+//! name an image of any kind gives to the count of some of its own ledger things (`D_LEDGER`) together. A sum is a unit in the same list as the classes: it is derived from its
 //! members, and the rate card, a limit and a budget name it exactly as they name a class. It
 //! carries no permission and no flag.
 //!

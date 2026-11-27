@@ -12,15 +12,21 @@ use crate::adapters::plane::{
 };
 use busbar_plugin_sdk::fail::FaultReason;
 use busbar_plugin_sdk::plane::{self as p, tag as t};
-use busbar_plugin_sdk::records::{RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::records::tag as g;
+use busbar_plugin_sdk::records::{LedgerDeclRec, RecErr, Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::Declaration;
 
 // Row 8: the SIGN intent (SignRec { check, flags } + payload), retired by the move.
 const SIGN: u16 = 0x011F;
 // Row 2: the usage-observation scope intent (ObsScopeRec { check, op }), retired by the move.
 const OBS_SCOPE: u16 = 0x013B;
-// Row 11: the usage-unread answer record (one reason byte). Record range (D.2), not the describe range.
+// The retired money words (SDK rc.2): USAGE, EXPECT, USAGE_UNREAD (answer records) and D_USAGE_CLASS, D_UNIT_SUM
+// (describe items). Their numbers are on the plane's retired list.
+const USAGE: u16 = 0x0118;
+const EXPECT: u16 = 0x013A;
 const USAGE_UNREAD: u16 = 0x0202;
+const D_USAGE_CLASS: u16 = 0x0183;
+const D_UNIT_SUM: u16 = 0x01C8;
 // Row 2: the run-usage answer record and its nested evidence digest; the run id rides WK_REF.
 const RUN_USAGE: u16 = 0x0201;
 const RU_EVIDENCE: u16 = 0x0203;
@@ -29,9 +35,6 @@ const RUN_A: &str = "00112233445566778899aabbccddeeff";
 const RUN_B: &str = "ffeeddccbbaa99887766554433221100";
 // Row 2: the run lifetime nested in WORK_OPEN (U32Rec seconds).
 const WK_LIFETIME: u16 = 0x0204;
-// Row 20: the usage sources the move retires.
-const ESTIMATED: u32 = 2;
-const FLOOR: u32 = 3;
 const THIRTY_DAYS_S: u32 = 2_592_000;
 // Row 1-I: the selected-session words, by number: SELECTED_RESOURCE, PREPARED_ESTIMATES, PREPARED_ESTIMATE,
 // ATTEMPT_USAGE, ATTEMPT_USAGE_END (answer records) and D_ATTEMPT_CLASS (describe); and the two fact bits.
@@ -41,6 +44,8 @@ const FB_ATTEMPT_USAGE: u32 = 1 << 1;
 const FB_PREPARED_ESTIMATES: u32 = 1 << 2;
 /// The fault of a record the plane decoders refuse by its shape or bounds: FAULT BadRecords(Size).
 const SIZE: FaultReason = FaultReason::BadRecords(RecErr::Size);
+/// The fault of a reason byte outside the wire set: FAULT BadRecords(Reserved).
+const RESERVED: FaultReason = FaultReason::BadRecords(RecErr::Reserved);
 
 /// The number of items `r` decodes to as an answer of `call`, or the fault.
 fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_sdk::fail::FaultReason> {
@@ -57,13 +62,8 @@ fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_sdk::fail::Faul
     .map(|()| items)
 }
 
-fn usage(r: &mut Reply, tag: u16, source: u32) {
-    let rec = p::UsageRec {
-        amount: 3,
-        scale: 0,
-        source,
-    };
-    r.put_pod_tail(tag, &rec, b"tokens").unwrap();
+fn ledger(r: &mut Reply) {
+    r.put_ledger("tokens", 3).unwrap();
 }
 
 fn forward(r: &mut Reply) {
@@ -87,41 +87,40 @@ fn a_sign_intent_is_refused_as_retired() {
 }
 
 #[test]
-fn usage_stating_a_retired_source_is_refused() {
-    for source in [ESTIMATED, FLOOR] {
+fn a_usage_or_expect_record_is_a_retired_word_and_refused() {
+    for (tag, call) in [
+        (USAGE, Call::End),
+        (EXPECT, Call::Request),
+        (USAGE_UNREAD, Call::End),
+    ] {
+        assert!(
+            p::RETIRED_TAGS.contains(&tag),
+            "{tag:#06x} is on the plane retired list"
+        );
         let mut r = Reply::new();
-        usage(&mut r, t::USAGE, source);
+        r.put(tag, &[0u8; 16]).unwrap();
         assert_eq!(
-            decoded(Call::End, &r),
-            Err(SIZE),
-            "source {source} is retired: usage is reported or it is marked unread"
+            retired_word(Records::new(r.as_bytes())),
+            Some(RetiredWord::Tag(tag)),
+            "{tag:#06x} is coded as a retired word"
+        );
+        assert_eq!(
+            decoded(call, &r),
+            Err(FaultReason::BadRecords(RecErr::Unknown(tag))),
+            "{tag:#06x} is a plane fault, never read as what it once meant"
         );
     }
     let mut r = Reply::new();
-    usage(&mut r, t::USAGE, p::SRC_REPORTED);
-    assert_eq!(decoded(Call::End, &r), Ok(1), "reported usage still reads");
+    ledger(&mut r);
+    assert_eq!(decoded(Call::End, &r), Ok(1), "a ledger row reads");
 }
 
 #[test]
-fn an_expectation_states_source_zero_and_nothing_else() {
-    let expect = |source: u32| {
-        let mut r = Reply::new();
-        forward(&mut r);
-        usage(&mut r, t::EXPECT, source);
-        decoded(Call::Request, &r)
-    };
-    assert_eq!(expect(0), Ok(2), "EXPECT's source is reserved: 0");
-    for source in [p::SRC_REPORTED, ESTIMATED, FLOOR] {
-        assert_eq!(expect(source), Err(SIZE), "EXPECT source {source}");
-    }
-}
-
-#[test]
-fn usage_unread_is_one_reason_byte_at_most_once_per_answer() {
+fn ledger_unread_is_one_reason_byte_at_most_once_per_answer() {
     let unread = |reasons: &[&[u8]]| {
         let mut r = Reply::new();
         for reason in reasons {
-            r.put(USAGE_UNREAD, reason).unwrap();
+            r.put(g::LEDGER_UNREAD, reason).unwrap();
         }
         decoded(Call::End, &r)
     };
@@ -130,15 +129,19 @@ fn usage_unread_is_one_reason_byte_at_most_once_per_answer() {
     assert_eq!(unread(&[&[1]]), Ok(1), "unreadable");
     assert_eq!(unread(&[&[2]]), Ok(1), "truncated");
     for reason in [3u8, 4, 5] {
-        assert_eq!(unread(&[&[reason]]), Err(SIZE), "no wire reason {reason}");
+        assert_eq!(
+            unread(&[&[reason]]),
+            Err(RESERVED),
+            "no wire reason {reason}"
+        );
     }
     assert_eq!(
         unread(&[&[1], &[1]]),
-        Err(FaultReason::BadRecords(RecErr::Unknown(USAGE_UNREAD))),
+        Err(FaultReason::BadRecords(RecErr::Unknown(g::LEDGER_UNREAD))),
         "twice in one answer"
     );
-    assert_eq!(unread(&[&[0]]), Err(SIZE), "no reason");
-    assert_eq!(unread(&[&[6]]), Err(SIZE), "a closed set");
+    assert_eq!(unread(&[&[0]]), Err(RESERVED), "no reason");
+    assert_eq!(unread(&[&[6]]), Err(RESERVED), "a closed set");
     assert_eq!(unread(&[&[1, 0]]), Err(SIZE), "one byte exactly");
     assert_eq!(unread(&[&[]]), Err(SIZE), "one byte exactly");
 }
@@ -154,7 +157,7 @@ fn run_usage(r: &mut Reply, run: &str, evidence: &[u8]) {
 fn run_usage_names_one_run_and_its_evidence_once_per_answer() {
     let mut r = Reply::new();
     run_usage(&mut r, RUN_A, &[7u8; 32]);
-    usage(&mut r, t::USAGE, p::SRC_REPORTED);
+    ledger(&mut r);
     assert_eq!(decoded(Call::Piece(p::FROM_UPSTREAM), &r), Ok(2));
 
     let mut twice = Reply::new();
@@ -265,12 +268,12 @@ fn class_describe(word: u32) -> Reply {
     }
     admission.extend_from_slice(b"agent");
     r.put(t::D_ROUTE_ADMISSION, &admission).unwrap();
-    let mut body = Vec::new();
-    body.extend_from_slice(&p::UNIT_COUNT.to_le_bytes());
-    body.extend_from_slice(&word.to_le_bytes());
-    body.extend_from_slice(&f64::NAN.to_le_bytes());
-    body.extend_from_slice(b"tokens.in");
-    r.put(t::D_USAGE_CLASS, &body).unwrap();
+    r.put_pod_tail(
+        g::D_LEDGER,
+        &LedgerDeclRec { flags: word, _r: 0 },
+        b"tokens.in",
+    )
+    .unwrap();
     r
 }
 
@@ -282,9 +285,28 @@ fn a_usage_class_states_whether_its_price_is_optional() {
     assert_eq!(optional.usage_classes.len(), 1);
     assert_eq!(
         usage_class(2).unwrap_err(),
-        DescribeInvalid("describe.usage_class"),
+        DescribeInvalid("describe.ledger"),
         "no other flag"
     );
+}
+
+/// The retired describe items (D_USAGE_CLASS, D_UNIT_SUM) are refused as retired, whatever else the describe
+/// states: the plane's things are the generic D_LEDGER items now.
+#[test]
+fn the_retired_money_describe_items_are_refused_as_retired() {
+    for tag in [D_USAGE_CLASS, D_UNIT_SUM] {
+        assert!(
+            p::RETIRED_TAGS.contains(&tag),
+            "{tag:#06x} is on the plane retired list"
+        );
+        let mut r = class_describe(0);
+        r.put(tag, b"tokens.in").unwrap();
+        assert_eq!(
+            decode_describe(Records::new(r.as_bytes()), p::ALL, 0).err(),
+            Some(DescribeInvalid("describe.retired")),
+            "{tag:#06x}"
+        );
+    }
 }
 
 /// Row 1-I: the selected-session words leave the plane interface. Their numbers are on the plane's retired lists

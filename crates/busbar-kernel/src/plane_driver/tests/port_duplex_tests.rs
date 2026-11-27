@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use busbar_plugin_sdk::plane::{
     ATT_RETRY, AUDIT_DEGRADED, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
     MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT,
-    P_TIMER, SRC_REPORTED,
+    P_TIMER,
 };
 use busbar_ports::plane::{core_carrier, PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
@@ -97,11 +97,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpEnd => PlaneOut::UpEnd,
             It::UpCut => PlaneOut::UpCut,
             It::WakeAt(at) => PlaneOut::WakeAt(*at),
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: SRC_REPORTED,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                count: *amount,
             },
             It::Output(bytes) => PlaneOut::Output {
                 content_type: "test.output",
@@ -178,7 +176,6 @@ impl Calls for Plane {
             .into_iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect();
@@ -1071,7 +1068,7 @@ fn a_caller_that_drops_ends_the_session_and_what_the_plane_stated_is_what_settle
         vec![
             [commit(), vec![It::Usage("requests", 1)]].concat(),
             vec![It::UpMsg(TEXT, b"a"), It::Usage("text_tokens_in", 7)],
-            [vec![It::Usage("text_tokens_in", 9)], over()].concat(),
+            [vec![It::Usage("text_tokens_in", 2)], over()].concat(),
         ],
     )
     .run();

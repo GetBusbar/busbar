@@ -131,6 +131,31 @@ pub const D_ERRORS: u16 = 0x004C;
     /// Answer: one metric observation (Pod MetricObs; tail = nested PAIR* label values, keys as declared).
     /// Allowed in any OK answer of any kind. Undeclared ids are dropped and audited `plugin_metric_undeclared`.
     pub const METRIC: u16 = 0x0060;
+    /// SDK rc.2 (money ruling, generic part): the ledger things this plugin may state, any kind. Body: Pod
+    /// LedgerDeclRec (`flags` = `ledger::LD_*`, `_r` 0) + the thing as tail (UTF-8, `ledger::valid_thing`: the
+    /// grammar `[a-z0-9_.:]{1,64}`). At most `ledger::THINGS_MAX`, none twice. Core reads no word of a thing: it
+    /// prices, limits and budgets it by the operator's rate card and config under its name. Without
+    /// LD_PRICE_OPTIONAL the thing is PRICE-REQUIRED (fail closed): a rate card that does not price it is refused
+    /// at config apply. LD_PRICE_OPTIONAL: an unpriced thing costs nothing. Any other bit, a nonzero `_r`, a bad
+    /// or repeated thing is DescribeInvalid.
+    pub const D_LEDGER: u16 = 0x0050;
+    /// SDK rc.2 (generic part): a name this plugin gives to the count of some of its D_LEDGER things together,
+    /// any kind, at most `ledger::SUMS_MAX`. Body: texts as one length byte and its bytes each: the name
+    /// (`[a-z][a-z0-9_]{0,31}`, none of core's own limit words, at most once per image), then 1..=64 thing
+    /// names, each one of this image's D_LEDGER things, none twice. A sum is a unit in the same list as the
+    /// things: a rate card, a limit and a budget name it as they name a thing. Core reads no word of a name.
+    pub const D_LEDGER_SUM: u16 = 0x0051;
+    /// SDK rc.2 (generic part): one ledger row. Body: Pod LedgerRec (`_r` 0) + the thing as tail, one of this
+    /// image's D_LEDGER things. Allowed in any OK answer of any kind. ADDITIVE: each row adds `count` to the
+    /// thing for the request the answer belongs to (never a running total, never a replacement); core sums
+    /// every row of the request per thing and posts once, at the request's end. A thing not declared, a bad
+    /// thing, a nonzero `_r` or a sum past u64 is FAULT BadRecords. Absence of a thing means zero.
+    pub const LEDGER: u16 = 0x0061;
+    /// SDK rc.2 (generic part): "this answer's ledger could not be read". Body: exactly one reason byte,
+    /// `ledger::LU_*`; at most once per answer, in any OK answer of any kind. The LEDGER rows the answer does
+    /// state stand as stated; a gap is stated, never inferred, never estimated. Any other byte is FAULT
+    /// BadRecords.
+    pub const LEDGER_UNREAD: u16 = 0x0062;
     /// Atomic record commit (§12.5): nested REC_PRED* then REC_PUT*/REC_DEL*, all applied or none.
     /// Body of the plane COMMIT record (after CommitRec) and of a RECORD(REC_COMMIT) Need's arg0.
     pub const REC_PRED: u16 = 0x0068; // Pod RecPredRec + key + expected value (PRED_EQUALS only)
@@ -315,6 +340,53 @@ pub struct MetricObs {
     pub op: u32,
     pub value: f64,
 }
+/// D_LEDGER body (SDK rc.2): `flags` = `ledger::LD_*`, `_r` must be 0. The thing follows as tail.
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct LedgerDeclRec {
+    pub flags: u32,
+    pub _r: u32,
+}
+/// LEDGER body (SDK rc.2): `count` units of the thing named by the tail, added for the answer's request;
+/// `_r` must be 0.
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct LedgerRec {
+    pub count: u64,
+    pub _r: u64,
+}
+/// The generic ledger's words (SDK rc.2): D_LEDGER flags, LEDGER_UNREAD reasons, the bounds and the thing
+/// grammar. A thing is opaque to core (`tokens.out`, `connections`).
+pub mod ledger {
+    /// LedgerDeclRec.flags: the thing may stay unpriced (it then costs nothing).
+    pub const LD_PRICE_OPTIONAL: u32 = 1;
+    /// LEDGER_UNREAD reasons, the wire set (closed; a future reason is a new number, never a reuse):
+    /// the ledger could not be read, or the answer was cut before it was read.
+    pub const LU_UNREADABLE: u8 = 1;
+    pub const LU_TRUNCATED: u8 = 2;
+    /// The longest thing, in bytes.
+    pub const THING_MAX: usize = 64;
+    /// The most D_LEDGER items one image states.
+    pub const THINGS_MAX: usize = 64;
+    /// The most D_LEDGER_SUM items one image states.
+    pub const SUMS_MAX: usize = 16;
+    /// Whether `thing` is in the thing grammar `[a-z0-9_.:]{1,64}`.
+    #[must_use]
+    pub const fn valid_thing(thing: &str) -> bool {
+        let b = thing.as_bytes();
+        if b.is_empty() || b.len() > THING_MAX {
+            return false;
+        }
+        let mut i = 0;
+        while i < b.len() {
+            if !matches!(b[i], b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b':') {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
 /// flags = PRED_ABSENT | PRED_PRESENT | PRED_EQUALS, plus REC_CALLER (key in the request subject's scope,
 /// plane only). Tail = key (key_len), then the expected value (PRED_EQUALS).
 #[repr(C)]
@@ -415,6 +487,8 @@ impl Pod for FormatsRec {}
 impl Pod for CeilingRec {}
 impl Pod for MetricDecl {}
 impl Pod for MetricObs {}
+impl Pod for LedgerDeclRec {}
+impl Pod for LedgerRec {}
 impl Pod for RecPredRec {}
 impl Pod for RecPutRec {}
 impl Pod for RecDelRec {}
@@ -653,6 +727,15 @@ pub trait Writer {
     /// W1-A1: each label value is one nested PAIR with an empty name (the key is the declared one at that
     /// position).
     fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full>;
+    /// One LEDGER row (generic, SDK rc.2): `count` more of `thing` (a D_LEDGER thing) for this answer's
+    /// request. Additive: state what this answer used, never a running total.
+    fn put_ledger(&mut self, thing: &str, count: u64) -> Result<(), Full> {
+        self.put_pod_tail(tag::LEDGER, &LedgerRec { count, _r: 0 }, thing.as_bytes())
+    }
+    /// The one LEDGER_UNREAD of an answer (generic, SDK rc.2): `reason` = `ledger::LU_*`.
+    fn put_ledger_unread(&mut self, reason: u8) -> Result<(), Full> {
+        self.put(tag::LEDGER_UNREAD, &[reason])
+    }
     /// Writes a record whose body is nested records. The head's len is back-patched.
     /// Full or unwind wipes and rolls back the whole record.
     fn put_nested(
