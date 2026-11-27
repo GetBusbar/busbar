@@ -259,7 +259,7 @@ impl Renders {
 impl Drop for Renders {
     fn drop(&mut self) {
         for (_, r) in &mut self.0 {
-            zeroize::Zeroize::zeroize(&mut r.line);
+            busbar_contract::abi::sdk::wipe::wipe_bytes(&mut r.line);
         }
     }
 }
@@ -311,6 +311,13 @@ impl Drop for CaptureCompletion {
 }
 
 impl Handed {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the operation class word (an ingress protocol name, the native data op, or an audit action name) moves into the amendment task that outlives the call; once per event some sink read, a short fixed word, not request-sized"
+        )
+    )]
     fn record(mut self, op: &str) {
         if self.reads.is_empty() {
             self.completion.finish(false);

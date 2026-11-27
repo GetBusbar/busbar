@@ -464,6 +464,13 @@ impl<'a> ProjectedRecord<'a> {
         self
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "sorts the record's label indexes in place in an inline SmallVec (no allocation): one per FK_LABEL key the plane declared (port_serve::labels_of keeps each name once), not a request-sized set"
+        )
+    )]
     pub(crate) fn finish(&self) -> Rendered {
         let size = self.span.map_or(0, <[u8]>::len) + 192;
         let mut out = JsonOut(Vec::with_capacity(size));
