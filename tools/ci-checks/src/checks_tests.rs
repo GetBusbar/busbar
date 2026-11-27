@@ -371,11 +371,7 @@ fn rule_1a_allows_the_sdk_the_repos_own_crates_and_a_kind_free_helper() {
     let ok = meta(&format!(
         r#"{SDK_DEP},{{"name":"busbar-helper","kind":null}}"#
     ));
-    assert!(
-        dep_findings(&ok, false).is_empty(),
-        "{:?}",
-        dep_findings(&ok, false)
-    );
+    assert!(dep_findings(&ok).is_empty(), "{:?}", dep_findings(&ok));
 }
 
 #[test]
@@ -395,7 +391,7 @@ fn rule_1a_refuses_every_other_busbar_crate_other_plugins_and_a_helper_with_a_se
         let bad = meta(&format!(
             r#"{{"name":"{dep}","kind":null,"features":[],"uses_default_features":true}}"#
         ));
-        let found = dep_findings(&bad, false);
+        let found = dep_findings(&bad);
         assert!(
             found
                 .iter()
@@ -407,7 +403,7 @@ fn rule_1a_refuses_every_other_busbar_crate_other_plugins_and_a_helper_with_a_se
         r#"{{"packages":[{{"name":"busbar-store-x-plugin","dependencies":[{{"name":"busbar-helper","kind":null}},{SDK_DEP}]}},{{"name":"busbar-helper","dependencies":[{{"name":"busbar-plugin-abi","kind":null}}]}}]}}"#
     ))
     .expect("json");
-    assert!(dep_findings(&helper, false)
+    assert!(dep_findings(&helper)
         .iter()
         .any(|f| f.contains("kind-free helper")));
 }
@@ -458,7 +454,7 @@ fn rule_1a_takes_the_sdk_only_from_the_engine_on_the_forge_by_its_sdk_tag_and_ex
         } else {
             dep
         };
-        let found = dep_findings(&meta(&dep), false);
+        let found = dep_findings(&meta(&dep));
         assert!(
             found.iter().any(|f| f.contains("busbar-plugin-sdk") && f.contains("rule 1a")),
             "{source} {req}: {found:?}"
@@ -469,9 +465,7 @@ fn rule_1a_takes_the_sdk_only_from_the_engine_on_the_forge_by_its_sdk_tag_and_ex
 #[test]
 fn rule_3_refuses_the_host_feature_on_the_sdk() {
     let bad = meta(&SDK_DEP.replace(r#"["json"]"#, r#"["json","host"]"#));
-    assert!(dep_findings(&bad, false)
-        .iter()
-        .any(|f| f.contains("rule 3")));
+    assert!(dep_findings(&bad).iter().any(|f| f.contains("rule 3")));
 }
 
 #[test]
@@ -490,7 +484,7 @@ fn rule_1b_refuses_every_busbar_dev_dependency_but_the_repos_own_crates() {
         let one = meta(&format!(
             r#"{SDK_DEP},{{"name":"{crate_name}","kind":"dev"}}"#
         ));
-        let found = dep_findings(&one, false);
+        let found = dep_findings(&one);
         assert!(
             found.len() == 1 && found[0].contains(crate_name) && found[0].contains("rule 1b"),
             "{crate_name}: {found:?}"
@@ -499,11 +493,7 @@ fn rule_1b_refuses_every_busbar_dev_dependency_but_the_repos_own_crates() {
     let own = meta(&format!(
         r#"{SDK_DEP},{{"name":"busbar-helper","kind":"dev"}}"#
     ));
-    assert!(
-        dep_findings(&own, false).is_empty(),
-        "{:?}",
-        dep_findings(&own, false)
-    );
+    assert!(dep_findings(&own).is_empty(), "{:?}", dep_findings(&own));
 }
 
 // ---- the sdk crate stays self-contained (SDK-CRATE-DESIGN §2) ----------------------------------------------------
