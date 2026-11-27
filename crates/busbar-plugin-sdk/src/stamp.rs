@@ -9,11 +9,42 @@
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use crate::types::{KindCode, Str};
-use crate::versions::{CORE, CORE_MINOR, ENGINE_ANY_MAX, ENGINE_ANY_MIN, EngineVersion};
 
 // rc.2 HANDSHAKE: the stamp is the generic part's "who", identical for every kind, so it is a core contract block
 // (`fp::CORE_FP` folds it after need.rs's): a field, a flag or the format moving moves the generic fingerprint.
 mechanism! {
+/// The core (generic) contract's first number: 1.5.5's `TRANSPORT_VERSION` (1) plus one. A release moves a first number
+/// at most once, however many changes it carries (the owner's ABI-VERSION rule; `tests/abi_1_5_5_freeze.rs`
+/// checks every number here against 1.5.5's, read from `tests/fixtures/abi-1.5.5.tsv`). Re-exported by `versions`.
+pub const CORE: u32 = 2;
+/// The core contract's second number (see `versions` for the rule every second number follows).
+pub const CORE_MINOR: u32 = 0;
+/// An engine version as the stamp carries it (`engine_min`, `engine_max`).
+#[repr(C)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+pub struct EngineVersion {
+    pub major: u16,
+    pub minor: u16,
+    pub patch: u16,
+    pub _reserved: u16,
+}
+/// The stamp's engine range is a statement a plugin author makes about a known bad engine. Its default is
+/// "any": these two bounds. (Before core 2.0 the default was the engine's own minor line, which refused a
+/// plugin built for 1.6 on 1.7 even when no contract had changed.)
+pub const ENGINE_ANY_MIN: EngineVersion = EngineVersion {
+    major: 0,
+    minor: 0,
+    patch: 0,
+    _reserved: 0,
+};
+pub const ENGINE_ANY_MAX: EngineVersion = EngineVersion {
+    major: u16::MAX,
+    minor: u16::MAX,
+    patch: u16::MAX,
+    _reserved: 0,
+};
 #[repr(C)] // 272 bytes, align 8, little-endian (round 28: was 320)
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct Stamp {
