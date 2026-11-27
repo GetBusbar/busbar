@@ -271,3 +271,17 @@ strip = true         # strip symbols from the shipped binary (much smaller; set 
 # opt-level 0 (debug assertions, fast rebuilds).
 [profile.dev.package."*"]
 opt-level = 3
+
+# Model checking keeps the test profile's assertions and all Loom schedules, but does not need
+# release-grade optimization of the whole kernel test binary. The former opt-3/4-CGU build
+# exhausted a 13.6 GiB CI guest in one rustc process. This profile is selected only by the Loom
+# invocation; ordinary tests and shipped release artifacts keep their existing profiles.
+[profile.loom]
+inherits = "dev"
+opt-level = 1
+codegen-units = 32
+lto = "off"
+debug = 0
+incremental = false
+debug-assertions = true
+overflow-checks = true
