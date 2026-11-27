@@ -178,6 +178,14 @@ pub fn watermark_address(node: u64) -> Result<Address, MoneyCommitError> {
 }
 
 /// One consistent point read of `addresses` (`None` = absent), in order.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_macros,
+        reason = "batch writer only (the writer's watermark and rider reads, one point read per tick): one value per asked address and one owned error text"
+    )
+)]
 pub async fn read_rows(
     store: &CoreStore,
     addresses: Vec<Address>,
@@ -663,6 +671,13 @@ impl TickOutcome {
     /// The B6 final-flush classification of this tick ([`FlushPass`]): applied; fenced or refused are
     /// TERMINAL (`FlushPass::Fenced`: nothing of the batch will ever apply from this process);
     /// uncertain is `FlushPass::Unavailable` (driven again).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "once per final-flush pass of a refused tick (B6, shutdown): one owned terminal reason"
+        )
+    )]
     pub fn pass(&self) -> FlushPass {
         match &self.end {
             TickEnd::Applied => FlushPass::Applied,
@@ -795,6 +810,13 @@ fn injected_alone_denial() -> Option<AccessError> {
 }
 
 impl Chunk {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): the predicates and Puts of one chunk, sized under CoreStore::request_bound"
+        )
+    )]
     fn prepare(&self, store: &CoreStore) -> Result<PreparedCandidate, Prepare> {
         let id = store.next_id().map_err(Prepare::Access)?;
         if let Some(cause) = injected_invalid() {
@@ -994,6 +1016,14 @@ impl MoneyWriter {
     /// ONE TICK: take `tails` (finished units' money, by value, each with its caller's handle),
     /// then commit everything held as consecutive batches until all applied or one is not decided
     /// applied. The batch in flight from an earlier tick is driven first, identical.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            clippy::disallowed_macros,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one clock read per tick phase for the money latch and one owned refusal reason when the batch cannot be built"
+        )
+    )]
     pub async fn tick(
         &mut self,
         tails: impl IntoIterator<Item = (TailId, MoneyTail)>,
@@ -1123,6 +1153,14 @@ impl MoneyWriter {
     /// Code every held tail and held rider not yet coded at the terminal end (no-op while not
     /// terminal). What the batch in flight carries is `in_doubt` when it was handed to the store
     /// (any send but `Never`): it may have applied.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            clippy::disallowed_macros,
+            reason = "once per terminal (fenced or refused): one BUSBAR-8036 line per held tail, then the writer never writes again"
+        )
+    )]
     fn name_held(&mut self) {
         let reason = match &self.stuck {
             Some(TickEnd::Fenced(why)) => format!("fenced: {why}"),
@@ -1172,6 +1210,13 @@ impl MoneyWriter {
 
     /// Refuse the FRONT held tail alone: coded (BUSBAR-8036, with what a correction needs),
     /// counted, reported, its outbox place returned.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned id text per refused front tail (once per refused tail)"
+        )
+    )]
     fn refuse_front_tail(&mut self, refusal: Refusal, out: &mut TickOutcome) {
         let Some((id, tail)) = self.queue.pop_front() else {
             return;
@@ -1212,6 +1257,13 @@ impl MoneyWriter {
         });
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one clock read per applied batch for the money latch"
+        )
+    )]
     fn adopt(&mut self, out: &mut TickOutcome) {
         let Some(chunk) = self.chunk.take() else {
             return;
@@ -1302,12 +1354,20 @@ impl MoneyWriter {
     /// contradiction, so a writer fault, terminal and paged like the no-rider arm (the node's own
     /// rows invalid), never a silent retry. A check alone the store's authority denies is a fence,
     /// as a prepare denied is (CHANGE 4).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            clippy::disallowed_macros,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one refusal per culprit rider of an invalid candidate (at most MAX_RUNS_PER_CANDIDATE) and one owned reason"
+        )
+    )]
     fn invalid(&mut self, cause: InvalidCandidate, out: &mut TickOutcome) -> Option<TickEnd> {
         let chunk = self.chunk.take()?;
         let (tails, riders) = (chunk.tails.len(), chunk.riders.len());
         if cause == InvalidCandidate::Allocation {
             self.restore(chunk.riders);
-            return Some(again(format!("{cause:?}")));
+            return Some(again(format_args!("{cause:?}")));
         }
         if !addressed(cause) {
             self.restore(chunk.riders);
@@ -1374,6 +1434,13 @@ impl MoneyWriter {
     /// no longer admits this writer is a FENCE (as [`Chunk::prepare`] denied, CHANGE 4); any
     /// other denial of its attempt id, or `Allocation`, refuses nobody (built and sent again next
     /// tick); any other validator cause of the check itself is a writer fault (terminal, paged).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned refusal reason when a rider cannot be checked alone (terminal, once)"
+        )
+    )]
     fn unchecked(&mut self, cause: InvalidCandidate, failure: Prepare) -> Option<TickEnd> {
         match failure {
             Prepare::Access(AccessError::Authority) => {
@@ -1382,10 +1449,10 @@ impl MoneyWriter {
                 ));
                 None
             }
-            Prepare::Access(error) => Some(again(format!(
+            Prepare::Access(error) => Some(again(format_args!(
                 "{cause:?}; a rider cannot be checked alone: {error:?}"
             ))),
-            Prepare::Invalid(InvalidCandidate::Allocation) => Some(again(format!(
+            Prepare::Invalid(InvalidCandidate::Allocation) => Some(again(format_args!(
                 "{cause:?}; a rider's check alone: Allocation"
             ))),
             Prepare::Invalid(other) => {
@@ -1404,6 +1471,14 @@ impl MoneyWriter {
     /// the store's validator. `Ok(Some(refusal))`: alone it is not a valid commit for an address
     /// cause, or its own money leaves the exact range: it is positively the culprit. `Err`: the
     /// check itself could not be made (see [`Self::unchecked`]).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            clippy::disallowed_macros,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one rider's check alone (its predicates and Puts, at most MAX_RUNS_PER_CANDIDATE riders per batch) and its owned refusal text"
+        )
+    )]
     fn invalid_alone(&self, rider: &Rider) -> Result<Option<Refusal>, Prepare> {
         if let Some(error) = injected_alone_denial() {
             return Err(Prepare::Access(error));
@@ -1456,6 +1531,13 @@ impl MoneyWriter {
     }
 
     /// Riders whose predicates no longer hold leave the batch; the rest are rebuilt (same tails).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one entry per ejected rider of the batch, at most MAX_RUNS_PER_CANDIDATE"
+        )
+    )]
     fn eject(&mut self, ejected: Vec<(usize, Vec<Option<Vec<u8>>>)>, out: &mut TickOutcome) {
         let Some(chunk) = self.chunk.take() else {
             return;
@@ -1475,6 +1557,14 @@ impl MoneyWriter {
     }
 
     /// Drive the batch in flight once.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            clippy::disallowed_macros,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned reason per tick end or refusal, the read rows bounded by the batch's riders (at most MAX_RUNS_PER_CANDIDATE)"
+        )
+    )]
     async fn drive(&mut self) -> Step {
         let node = self.node;
         let store = Arc::clone(&self.store);
@@ -1641,6 +1731,13 @@ impl MoneyWriter {
     /// The next batch: riders first, then the longest front run of held tails whose estimated
     /// candidate stays within the bound and whose fold stays exact. A front tail (or rider) that can
     /// never commit is refused alone (`Ok(None)`: the caller builds again).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): the chunk's riders (at most MAX_RUNS_PER_CANDIDATE) and one overflow refusal text per refused item, sized under CoreStore::request_bound"
+        )
+    )]
     fn next_chunk(&mut self, out: &mut TickOutcome) -> Result<Option<Chunk>, MoneyCommitError> {
         // Front items that can never commit, refused alone.
         if let Some((_, front)) = self.queue.front() {
@@ -1903,6 +2000,14 @@ fn unbilled_rider(node: u64, rider: &Rider, reason: &str, in_doubt: bool) -> u64
 
 /// A money line's cells (each with its signed delta) and metering rows (identity, pricing version,
 /// counts).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        clippy::disallowed_macros,
+        reason = "once per terminal: the BUSBAR-8036 unbilled line of one tail, bounded by MAX_TAIL_CELLS cells and MAX_TAIL_METERS meters"
+    )
+)]
 fn money_lines(money: &MoneyTail) -> (String, String) {
     let cells = money
         .cells()
@@ -1937,7 +2042,14 @@ fn money_lines(money: &MoneyTail) -> (String, String) {
 
 /// The end of a tick whose candidate the validator could not take for a cause that is no item's
 /// fault and clears (`Allocation`): nobody is refused; it is built and sent again.
-fn again(why: String) -> TickEnd {
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_macros,
+        reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned reason per tick that must be sent again"
+    )
+)]
+fn again(why: std::fmt::Arguments<'_>) -> TickEnd {
     TickEnd::Uncertain(format!(
         "the money candidate is not valid ({why}); no item is at fault, it is built and sent again"
     ))
@@ -1976,6 +2088,13 @@ fn rider_addresses(rider: &Rider) -> impl Iterator<Item = &Address> + '_ {
 /// Read every rider's predicate addresses after a conflict with `W` unchanged: the riders whose
 /// predicates no longer hold leave the batch (`Some(Step::Eject)`). `None`: nothing explains the
 /// conflict (every predicate holds); the caller sends once more, then refuses.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one address per rider aboard the refused batch, at most MAX_RUNS_PER_CANDIDATE"
+    )
+)]
 async fn judge_riders(
     store: &CoreStore,
     riders: &[Rider],
@@ -2082,6 +2201,13 @@ impl Sizing {
 }
 
 /// THE FRESH-NODE TAKE: `W` at sequence 0, with a digest unique to this open, under `Absent`.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_macros,
+        reason = "once per writer open (MoneyWriter::open's fresh-node take, at most TAKE_ATTEMPTS reads): the owned error text of a failed take"
+    )
+)]
 async fn take(store: &CoreStore, node: u64) -> Result<Watermark, MoneyCommitError> {
     let at = watermark_address(node)?;
     let id = store
@@ -2267,6 +2393,13 @@ fn meter_rows(identity: &MeterIdentity, delta: &MeterDelta, out: &mut Vec<(Meter
 
 /// PURE: this node's own usage and metering row Puts for a folded batch over its committed
 /// totals, and the totals they write. No predicate.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one row per own cell and meter of the batch, which is sized under CoreStore::request_bound"
+    )
+)]
 fn own_rows(
     node: u64,
     batch: &MoneyBatch,

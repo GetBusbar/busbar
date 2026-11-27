@@ -255,6 +255,13 @@ impl MeterDelta {
     }
 
     /// The same row with every zero class left out (a signed sum can net a class to zero).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one sweep of one meter row summed from two rows each checked at MAX_METER_UNITS classes (add_meter and add_session_meter check every delta, the held row was checked when it was kept), so at most 2 x MAX_METER_UNITS, only when a signed session remainder takes part"
+        )
+    )]
     fn canonical(mut self) -> Self {
         self.usage_units.retain(|_, n| !n.is_zero());
         self
@@ -452,6 +459,13 @@ impl MoneyTail {
 
     /// Mark the unit's usage unreadable for `reason` (the first mark wins, as today's
     /// `Open::unread`). Refused past the text bound, changing nothing.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one owned reason per unit's tail, capped at MAX_TAIL_TEXT by check_text before the copy (the first mark wins)"
+        )
+    )]
     pub fn mark_unread(&mut self, reason: &str) -> Result<(), TailError> {
         check_text(reason)?;
         if self.unread.is_none() {

@@ -335,15 +335,36 @@ fn decided(decision: &Decision, deleted: u64, out: &mut Compacted) -> Result<boo
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "compaction pass only (Compactor, no production caller yet; never per request): one owned error text per failed store read"
+    )
+)]
 fn store_error(error: busbar_contract::records::RecordStoreError) -> CompactError {
     CompactError::Store(error.0.into_owned())
 }
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_macros,
+        reason = "compaction pass only (Compactor, no production caller yet; never per request): one owned error text per failed store access"
+    )
+)]
 fn access_error(error: impl std::fmt::Debug) -> CompactError {
     CompactError::Store(format!("compaction store access: {error:?}"))
 }
 
 /// Every row of `families` at `time`, and the proof of every node that holds a row in a
 /// (family, cell) with at least two rows (only there can a fold happen).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "compaction pass only (Compactor, no production caller yet; never per request): one node id per node holding a row of a multi-row cell, from one pass's observed rows"
+    )
+)]
 async fn observe<K: NodeCell>(
     store: &CoreStore,
     families: &[NamespaceId],
@@ -379,6 +400,13 @@ async fn observe<K: NodeCell>(
 
 /// The address of node `n`'s assignment row (`boot_identity.rs` `id_key`, written by
 /// `take_node` through the private boot records of `busbar.boot` / `busbar.node.v1`).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "compaction pass only (Compactor, no production caller yet; never per request): one 11-byte key per proof address"
+    )
+)]
 fn id_address(node: u64) -> Result<Address, CompactError> {
     let key = [b"id:".as_slice(), &node.to_be_bytes()].concat();
     scoped::migration_address(
@@ -389,12 +417,26 @@ fn id_address(node: u64) -> Result<Address, CompactError> {
     )
     .map_err(|_| CompactError::Corrupt("node assignment address"))
 }
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "compaction pass only (Compactor, no production caller yet; never per request): one fixed key per proof address"
+    )
+)]
 fn root_address() -> Address {
     Address {
         namespace: control::NAMESPACE.0,
         key: control::DATASET_KEY.to_vec(),
     }
 }
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "compaction pass only (Compactor, no production caller yet; never per request): one fixed-size key per proof address"
+    )
+)]
 fn writer_address(writer: [u8; 16]) -> Address {
     Address {
         namespace: control::NAMESPACE.0,
@@ -421,6 +463,13 @@ fn exact(address: Address, value: Secret<Vec<u8>>) -> Predicate {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_macros,
+        reason = "compaction pass only (Compactor, no production caller yet; never per request): one owned error text per failed proof read"
+    )
+)]
 async fn read(
     store: &CoreStore,
     addresses: Vec<Address>,
@@ -582,6 +631,13 @@ fn proof_predicate(address: Address, value: Option<Secret<Vec<u8>>>) -> Predicat
 
 /// Pick whole (family, cell) folds in key order while the estimate fits `budget`; a fold that
 /// does not fit whole takes its anchor and as many other dead rows as fit, and ends the chunk.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "compaction pass only (Compactor, no production caller yet; never per request): one sweep over the observed rows of a pass, each candidate capped by STORE_REQUEST_BOUND"
+    )
+)]
 fn select<K: NodeCell>(
     rows: &[(NamespaceId, StoredRow<K>)],
     proofs: &BTreeMap<u64, Proof>,

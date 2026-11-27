@@ -167,6 +167,13 @@ impl MoneyBatch {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "batch writer tick only (MoneyBatch::add_tail in MoneyWriter, never per request): one sweep of one meter row summed from two tails' rows each checked at MAX_METER_UNITS classes, so at most 2 x MAX_METER_UNITS"
+        )
+    )]
     fn add_meter(&mut self, identity: &MeterIdentity, delta: &MeterDelta) {
         let mut row = match self.meters.get(identity) {
             Some(held) => held

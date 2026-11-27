@@ -71,6 +71,13 @@ pub const RUN_RIDER_UNKNOWN_TOTAL: &str = "busbar_run_rider_unknown_total";
 /// AFTER THE TICK: each rider end told back to the book by id. Ids below [`RUN_RIDER_IDS`]
 /// are not the book's (a misfiled rider, refused alone by the writer) and are never told to it. A committed final
 /// is told to `spend` (the node's admission view) once, before the book ends it.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_macros,
+        reason = "after the tick: one owned refusal text per refused rider, at most MAX_RUNS_PER_CANDIDATE per tick"
+    )
+)]
 pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&GovSpend<'_>>) -> usize {
     let unknown_before = book.stats().unknown;
     let mut unposted = 0;
@@ -254,6 +261,13 @@ impl RunWorkLane {
     /// ONE STEP: write each waiting run work row whose binding a queued tick knew COMMITTED (and
     /// wake its create: the create's paid dispatch waits on that), then settle every run whose
     /// receipt a queued tick committed (amendment E). Waits for a step already running.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the run rider lane's step, off the request path: at most SETTLES_PER_STEP receipts per step"
+        )
+    )]
     pub async fn run(&self) -> RunFlush {
         let _step = self.running.lock().await;
         let bound = std::mem::take(&mut self.queued().bound);
@@ -375,6 +389,13 @@ fn raise(gov: &crate::governance::GovState, key: &CellKey, delta: i128) -> bool 
 
 /// A copy of the cell, already on the tail's window: its `(lane, cohort)` row's `unit` raised by `delta` in `cur`, `flushed` and
 /// `flushed_era` together. `false`: a count would overflow, or the row cannot be built.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "after the tick (a committed run final told to the admission view): one owned unit name per raised count, one unit per call"
+    )
+)]
 fn raise_copy(
     cell: &mut crate::governance::BudgetCell,
     lane: &str,
