@@ -624,7 +624,13 @@ fn admin_verification_timed_out(_: tokio::time::error::Elapsed) -> Judgement {
     Judgement::without_verdict(Vec::new())
 }
 
-#[allow(dead_code)] // TODO(lint-debt): used only by tests; cfg(test) would orphan its callees
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "TODO(lint-debt): used only by tests; cfg(test) would orphan its callees"
+    )
+)]
 pub(crate) fn keys_arm_verdict(
     gov: Option<&crate::governance::GovState>,
     candidate: Option<&str>,
