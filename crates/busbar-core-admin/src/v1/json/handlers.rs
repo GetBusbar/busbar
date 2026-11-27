@@ -2437,7 +2437,7 @@ pub(crate) async fn put_auth(
     let judged = handle.load();
     let survives = !req.admin_auth.is_empty() && {
         let mut candidate = busbar_kernel::state::App::clone(&judged);
-        candidate.admin_chain = req.admin_auth.clone();
+        candidate.admin_chain.clone_from(&req.admin_auth);
         busbar_kernel::auth::dry_run_admin_scope_for(
             &candidate,
             &headers,

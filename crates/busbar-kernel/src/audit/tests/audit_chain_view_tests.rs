@@ -451,7 +451,7 @@ fn read_to_end(
         if page.items.is_empty() {
             return pages;
         }
-        cursor = page.last_position.clone();
+        cursor.clone_from(&page.last_position);
         assert!(cursor.is_some(), "a page with rows names where to resume");
         pages.push(page);
     }
@@ -678,7 +678,7 @@ fn a_fork_arriving_below_a_running_reread_is_served_by_one_more_pass() {
             break;
         }
         assert!(page.late, "every row here arrived behind the cursor");
-        cursor = page.last_position.clone();
+        cursor.clone_from(&page.last_position);
         // The first fork is served; the fourth arrives below the re-read's marker.
         if pages.is_empty() {
             assert_eq!(actions(&page), ["a.fork.b"]);

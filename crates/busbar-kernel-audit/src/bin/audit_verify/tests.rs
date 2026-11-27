@@ -129,7 +129,7 @@ fn chain() -> (Value, Value, Value) {
         record["seq"] = json::json!(seq.to_string());
         record["prev_hash"] = json::json!(previous);
         sign(&mut record);
-        previous = text(&record, "hash").unwrap().to_owned();
+        text(&record, "hash").unwrap().clone_into(&mut previous);
         records.push(record);
     }
     let head = head(records.last().unwrap());
@@ -530,7 +530,7 @@ fn an_exact_quantity_chain_verifies_and_a_noncanonical_quantity_is_refused() {
             "estimated": "0"
         }]);
         sign(record);
-        previous = record["hash"].as_str().unwrap().to_owned();
+        record["hash"].as_str().unwrap().clone_into(&mut previous);
     }
     let trusted = head(&range["records"][2]);
     range["anchor"] = trusted["head"].clone();

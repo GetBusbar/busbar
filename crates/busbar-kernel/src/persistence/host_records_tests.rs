@@ -573,7 +573,7 @@ async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
                 assert_eq!(record.seq(), seq);
                 assert_eq!(record.content.as_slice(), content);
                 assert_eq!(record.prev_hash(), previous);
-                previous = record.hash().to_owned();
+                record.hash().clone_into(&mut previous);
             }
         }
     }

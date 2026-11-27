@@ -1111,7 +1111,7 @@ pub fn proto(name: &str, bytes: &[u8], pointer: &str) -> Result<ProtoShape, Spec
         reader.at += 1;
         match token {
             "package" => {
-                package = reader.take()?.to_owned();
+                reader.take()?.clone_into(&mut package);
                 reader.want(";")?;
             }
             "message" | "enum" => reader.definition(&package, token == "enum")?,
