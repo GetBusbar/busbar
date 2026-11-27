@@ -760,7 +760,7 @@ async fn write_loop(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod slot_queue_tests {
     use super::*;
 

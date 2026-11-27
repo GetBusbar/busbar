@@ -598,11 +598,11 @@ pub(crate) enum SecretBearing {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/secret_ref_coverage.rs"]
 mod secret_ref_coverage;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/central2_secret_module_tests.rs"]
 mod central2_secret_module_tests;

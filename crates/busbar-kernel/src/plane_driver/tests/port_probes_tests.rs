@@ -208,6 +208,7 @@ pub(crate) fn plane(decline: bool, well: bool) -> Plane {
     }
 }
 
+#[cfg(busbar_unit_tests = "a")]
 #[tokio::test]
 async fn a_probe_asks_the_plane_about_that_member_and_reports_what_it_found() {
     let (probes, plane, far) = target(plane(false, true), Members::default());
@@ -238,6 +239,7 @@ fn plane_unwell() -> Plane {
     plane(false, false)
 }
 
+#[cfg(busbar_unit_tests = "a")]
 #[tokio::test]
 async fn a_member_the_plane_declines_to_probe_reports_nothing() {
     let (probes, _, far) = target(plane(true, false), Members::default());
@@ -245,6 +247,7 @@ async fn a_member_the_plane_declines_to_probe_reports_nothing() {
     assert!(far.reported.lock().unwrap().is_empty());
 }
 
+#[cfg(busbar_unit_tests = "a")]
 #[tokio::test]
 async fn an_unknown_member_or_one_with_no_way_to_reach_it_is_not_probed() {
     let (probes, plane, far) = target(plane(false, true), Members::default());
@@ -294,6 +297,7 @@ impl Effects for Ledgered {
 /// whether the member answers or refuses the dial: the journal is unchanged, the member's budget is neither spent
 /// nor refunded, no organic outcome is recorded, and the plane's money effects are never told anything. Only the
 /// probe's own finding reaches the breaker.
+#[cfg(busbar_unit_tests = "a")]
 #[tokio::test]
 async fn a_probe_writes_no_dispatch_record() {
     use busbar_kernel_egress::ports::{DestinationId, Outcome};
@@ -386,6 +390,7 @@ async fn a_probe_writes_no_dispatch_record() {
     }
 }
 
+#[cfg(busbar_unit_tests = "a")]
 #[test]
 fn suppression_is_the_breakers_word() {
     let (probes, _, _) = target(

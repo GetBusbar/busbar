@@ -248,7 +248,7 @@ impl RefusalMap for CoreRefusals {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod tests {
     use super::*;
     use busbar_ports::PluginCode;

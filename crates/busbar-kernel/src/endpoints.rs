@@ -475,6 +475,6 @@ fn first_unopened_plane(app: &crate::state::App) -> Option<(&'static str, u64)> 
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/endpoints_doc_tests.rs"]
 mod endpoints_doc_tests;

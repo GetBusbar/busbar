@@ -203,6 +203,6 @@ impl SessionStore {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/session_tests.rs"]
 mod session_tests;

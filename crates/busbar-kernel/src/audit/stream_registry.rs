@@ -201,6 +201,6 @@ pub(crate) fn seed(kind_id: u32, scope: &str, bodies: &[Vec<u8>]) -> Result<bool
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/stream_registry_tests.rs"]
 mod tests;

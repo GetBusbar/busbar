@@ -1155,6 +1155,6 @@ pub fn default_admin_auth() -> Vec<AuthChainEntry> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/no_core_oauth_root.rs"]
 mod no_core_oauth_root;

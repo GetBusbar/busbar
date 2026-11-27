@@ -691,6 +691,6 @@ pub fn seat_walk_kind<'a>(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/no_privileged_kind.rs"]
 mod no_privileged_kind;

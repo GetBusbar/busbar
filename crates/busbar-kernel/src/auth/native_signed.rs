@@ -392,6 +392,6 @@ impl ChainSignature {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_signed_tests.rs"]
 mod tests;

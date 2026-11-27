@@ -1018,11 +1018,11 @@ impl CarrierSession {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_carrier_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/media_unit_tests.rs"]
 mod media_unit_tests;

@@ -1370,11 +1370,11 @@ fn address(bucket: &str, window: u64) -> Address {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "fleet_caps_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "fleet_caps_named_tests.rs"]
 mod named_tests;

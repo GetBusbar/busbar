@@ -269,7 +269,7 @@ pub(crate) fn capture_documents(app: &mut crate::state::App, cfg: &DeployCfg) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod tests {
     use super::*;
 
@@ -436,7 +436,7 @@ mod tests {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod shutdown_tests {
     use super::*;
 
@@ -465,7 +465,7 @@ mod shutdown_tests {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod worker_threads_restart_tests {
     use super::*;
 

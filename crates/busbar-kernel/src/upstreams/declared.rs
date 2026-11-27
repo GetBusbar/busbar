@@ -577,7 +577,7 @@ pub fn declared_with_library(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/moved_registration.rs"]
 mod moved_registration;
 

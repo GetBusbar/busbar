@@ -193,8 +193,9 @@ unicode-normalization = "0.1.25"
 # plane door; core's source gates a few tests on two of them, and core alone sets none.
 # busbar-core-connector: mio's poll(2) backend switch, mirrored by the short-transfer readiness gate.
 # busbar-ffi: C-STALE-PANIC's bare-store negative control (CI job `ffi`; busbar-plugin-test runs the case under it).
-# busbar-kernel: busbar_loom_models, set by CI job `loom` only: the lib test compiles the loom models and no other unit test.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(linked_section_pools)", "cfg(linked_section_agents)", "cfg(linked_section_streams)", "cfg(mio_unsupported_force_poll_poll)", "cfg(loom)", "cfg(busbar_abi_test_bare_current)", "cfg(busbar_loom_models)"] }
+# busbar-kernel: busbar_loom_models, set by CI job `loom` only: the lib test compiles the loom models and no other unit test;
+# busbar_unit_tests = "a".."d" and "fixtures", set by its build script: the unit-test shards BUSBAR_KERNEL_TEST_SHARD selects (all by default).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(linked_section_pools)", "cfg(linked_section_agents)", "cfg(linked_section_streams)", "cfg(mio_unsupported_force_poll_poll)", "cfg(loom)", "cfg(busbar_abi_test_bare_current)", "cfg(busbar_loom_models)", "cfg(busbar_unit_tests, values(\"a\", \"b\", \"c\", \"d\", \"fixtures\"))"] }
 
 # Fleet bad-pattern rules: the list is in clippy.toml (a byte-identical copy of GetBusbar/busbar-release
 # template/clippy.toml's block). It is raised to deny only inside module trees that carry the

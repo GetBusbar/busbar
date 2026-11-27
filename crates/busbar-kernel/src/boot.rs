@@ -69,6 +69,6 @@ pub fn generate_signing_key_hex() -> Result<String, String> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/boot_tests.rs"]
 mod boot_tests;

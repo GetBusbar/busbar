@@ -339,6 +339,6 @@ fn write_new(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/node_identity_tests.rs"]
 mod tests;

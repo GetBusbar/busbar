@@ -3537,12 +3537,12 @@ pub fn render<K: Calls + ?Sized>(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_session_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 mod output_window_tests {
     use super::OutputWindow;
     use std::sync::Arc;

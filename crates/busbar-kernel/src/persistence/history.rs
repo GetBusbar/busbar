@@ -1405,6 +1405,6 @@ impl<'a> Audit<'a> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "history_tests.rs"]
 mod tests;

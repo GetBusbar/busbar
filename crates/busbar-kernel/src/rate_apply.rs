@@ -148,6 +148,6 @@ pub fn rates_applied(rates: &RawRates<'_>) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/rate_apply.rs"]
 mod tests;

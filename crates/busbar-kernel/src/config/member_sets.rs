@@ -811,7 +811,7 @@ pub fn read_members(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod tests {
     use super::*;
 

@@ -20,5 +20,5 @@ pub fn admin_required_scope(method: &str, path: &str) -> Scope {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;

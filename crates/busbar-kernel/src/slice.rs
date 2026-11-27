@@ -303,7 +303,7 @@ impl ConcurrencyGauge {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod concurrency_tests {
     use super::*;
 

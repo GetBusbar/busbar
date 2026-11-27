@@ -60,7 +60,7 @@ pub fn private_reach_refused_row(instance: &str, module: &str) -> AuditRowInput 
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests {
     use super::*;
 

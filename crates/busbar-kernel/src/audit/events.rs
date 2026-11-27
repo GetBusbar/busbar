@@ -420,11 +420,11 @@ pub fn note_diagnostic(code: u16, name: &str) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/events_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/transition_rows_tests.rs"]
 mod transition_rows_tests;

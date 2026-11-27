@@ -1421,11 +1421,11 @@ pub(super) fn open_writer() -> control::Writer {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "startup_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/manifest_format_tests.rs"]
 mod manifest_format_tests;

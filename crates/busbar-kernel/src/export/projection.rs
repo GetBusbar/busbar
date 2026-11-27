@@ -563,6 +563,6 @@ fn attr_name(name: &str) -> bool {
 pub(crate) use crate::off_path::export::resolve_projection;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/projection_tests.rs"]
 mod tests;

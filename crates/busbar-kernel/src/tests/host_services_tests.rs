@@ -40,6 +40,7 @@ fn recorder() -> (Arc<Mutex<Option<Stored>>>, Later) {
 /// The clock a plane reads is the host table's `now`/`mono` (the plane's `Host::now` and
 /// `Host::mono`, the clock WAKE_AT and the port driver read): it reads wall time and a monotonic
 /// origin.
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn the_clock_reads_wall_time_and_a_monotonic_origin() {
     use busbar_plugin_abi::host_side::host_vt::vt;
@@ -215,6 +216,7 @@ fn stored(store: &Arc<CoreStore>, instance: &str, key: &[u8]) -> Option<Vec<u8>>
         .map(|value| value.expose(&crate::seal::lend()).clone())
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_record_kind_the_instance_did_not_declare_is_refused() {
     let r = rig();
@@ -222,6 +224,7 @@ fn a_record_kind_the_instance_did_not_declare_is_refused() {
     assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_A_KIND));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn records_get_reads_the_store_and_the_instances_own_queued_writes_first() {
     let r = rig();
@@ -243,6 +246,7 @@ fn records_get_reads_the_store_and_the_instances_own_queued_writes_first() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn records_list_merges_queued_writes_in_key_order_after_the_cursor() {
     let r = rig();
@@ -277,6 +281,7 @@ fn records_list_merges_queued_writes_in_key_order_after_the_cursor() {
 /// Aikido 1074606970: `records.list` reads the store only as far as its answer needs. A page of
 /// one record over a namespace of many asks the store for the first page alone, never the whole
 /// namespace copied in before `limit` is applied; and the answer is the one the whole read gave.
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn records_list_reads_only_the_pages_its_answer_needs() {
     let r = rig();
@@ -318,6 +323,7 @@ fn records_list_reads_only_the_pages_its_answer_needs() {
     assert_eq!(scans, 10);
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_queued_tombstone_hides_the_stored_record_from_get_and_list() {
     let r = rig();
@@ -339,6 +345,7 @@ fn a_queued_tombstone_hides_the_stored_record_from_get_and_list() {
     assert!(s.bytes.is_empty() && s.spans.is_empty());
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn absent_default_demotion_owner_preserves_scoped_durability_without_claiming_legacy_rows() {
     let mut r = rig();
@@ -372,6 +379,7 @@ fn absent_default_demotion_owner_preserves_scoped_durability_without_claiming_le
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn trust_sight_judges_from_the_admitted_entries_and_writes_the_demotion() {
     let r = rig();
@@ -394,6 +402,7 @@ fn trust_sight_judges_from_the_admitted_entries_and_writes_the_demotion() {
     assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_A_COUNTERPARTY));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn the_operators_trust_decisions_are_kept_and_replayed_at_a_restart() {
     use crate::trust::book::Ruling;
@@ -429,6 +438,7 @@ fn the_operators_trust_decisions_are_kept_and_replayed_at_a_restart() {
     assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_ADMITTED));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn an_approval_outlives_a_restart_and_a_moved_counterparty_is_drift_not_a_first_sighting() {
     use crate::trust::book::Ruling;
@@ -455,6 +465,7 @@ fn an_approval_outlives_a_restart_and_a_moved_counterparty_is_drift_not_a_first_
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_durable_demotion_is_replayed_at_admit() {
     let r = rig();
@@ -491,6 +502,7 @@ fn a_durable_demotion_is_replayed_at_admit() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn two_instances_of_one_plugin_have_distinct_registries() {
     let r = rig();
@@ -557,6 +569,7 @@ fn plane_serves(s: &KernelServices, name: &str, party: &str, item: Option<&str>)
         .serves(&plane, party, item.map(|item| (item, None)))
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn an_items_drift_demotion_outlives_a_restart() {
     use crate::trust::book::Ruling;
@@ -622,6 +635,7 @@ fn trusting(pin: Option<&str>) -> InstanceFacts {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_demotion_in_one_instance_is_never_replayed_into_another_with_the_same_counterparty() {
     let r = rig();
@@ -643,6 +657,7 @@ fn a_demotion_in_one_instance_is_never_replayed_into_another_with_the_same_count
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn an_unprefixed_row_replays_into_the_default_instance_only_and_it_clears_it() {
     let r = rig();
@@ -678,6 +693,7 @@ fn an_unprefixed_row_replays_into_the_default_instance_only_and_it_clears_it() {
     assert!(ready(r.s.demotions.as_ref().unwrap().record.list()).is_empty());
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn another_instance_declaring_the_same_kind_never_reaches_the_records_of_this_one() {
     let r = rig();
@@ -791,6 +807,7 @@ fn pooled(
     host
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_burst_of_reads_never_runs_on_more_threads_than_the_pool_bound() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -818,6 +835,7 @@ fn a_burst_of_reads_never_runs_on_more_threads_than_the_pool_bound() {
     assert!(gauge.most.load(Ordering::SeqCst) <= 2);
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_store_call_the_pool_refuses_answers_failed_and_never_runs_inline() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -865,6 +883,7 @@ impl Offload for Arc<Held> {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn native_record_drain_waits_for_admitted_unpolled_store_housekeeping() {
     let backend = Arc::new(NativeBackend::default());
@@ -893,6 +912,7 @@ fn native_record_drain_waits_for_admitted_unpolled_store_housekeeping() {
     assert!(services.drain(Duration::ZERO));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_demotion_is_written_on_the_pool_and_the_sighting_answers_after_it() {
     let r = rig();
@@ -921,6 +941,7 @@ fn a_demotion_is_written_on_the_pool_and_the_sighting_answers_after_it() {
     assert_eq!(held.drain(), 0);
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_durable_record_with_no_pool_judges_nothing() {
     let r = rig();
@@ -931,6 +952,7 @@ fn a_durable_record_with_no_pool_judges_nothing() {
     assert_eq!((a.outcome, a.error), (Outcome::Refused, NO_WORKERS));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn an_instance_declaring_a_signing_domain_another_holds_is_refused() {
     let r = rig();
@@ -965,6 +987,7 @@ fn an_instance_declaring_a_signing_domain_another_holds_is_refused() {
     .unwrap();
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_burst_of_writes_is_one_batch_and_the_writer_reads_it_at_once() {
     let r = rig();
@@ -1024,6 +1047,7 @@ fn a_burst_of_writes_is_one_batch_and_the_writer_reads_it_at_once() {
     assert_eq!(stored("inst", b"k50"), Some(b"v50".to_vec()));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_flush_the_pool_refuses_leaves_the_writes_readable_and_queued_for_the_next() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1066,6 +1090,7 @@ fn a_flush_the_pool_refuses_leaves_the_writes_readable_and_queued_for_the_next()
     assert_eq!(s.pending().queued(), 2);
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_row_without_a_label_is_read_back_under_the_section_key_instance_and_no_other() {
     let r = rig();
@@ -1082,6 +1107,7 @@ fn a_row_without_a_label_is_read_back_under_the_section_key_instance_and_no_othe
     assert_eq!(sight("tools-2"), svc::TRUST_NEW);
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_label_too_long_or_holding_a_control_character_is_refused_at_admit() {
     let r = rig();
@@ -1171,6 +1197,7 @@ impl busbar_contract::persistence::PersistenceBackend for Gate {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_call_past_the_pools_bound_answers_failed_at_once() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1258,6 +1285,7 @@ fn answers() -> (Answers, impl Fn() -> Acked) {
     })
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_write_is_answered_only_once_the_store_took_it() {
     let r = rig();
@@ -1289,6 +1317,7 @@ fn a_write_is_answered_only_once_the_store_took_it() {
     assert!(stored.is_some());
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_write_the_store_refuses_answers_failed_and_leaves_the_overlay() {
     let store = attach_backend(Arc::new(Refusing {
@@ -1320,6 +1349,7 @@ fn a_write_the_store_refuses_answers_failed_and_leaves_the_overlay() {
     assert_eq!(s.pending().queued(), 0);
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_write_dropped_before_any_flush_answers_dropped() {
     let (got, acked) = answers();
@@ -1345,6 +1375,7 @@ fn record(v: &str) -> RecordBytes {
     RecordBytes::new(v.as_bytes().to_vec()).unwrap()
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn every_answered_write_is_durable_once_across_a_graceful_restart() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1397,6 +1428,7 @@ fn every_answered_write_is_durable_once_across_a_graceful_restart() {
     assert_eq!(value(99), b"last99");
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_write_past_the_queue_bound_is_refused_and_leaves_the_queued_value() {
     let backing = native_store();
@@ -1440,6 +1472,7 @@ fn a_write_past_the_queue_bound_is_refused_and_leaves_the_queued_value() {
     assert_eq!(stored(&backing, "inst", b"k"), Some(b"v1".to_vec()));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn the_tick_restarts_a_flush_the_pool_did_not_run() {
     let backing = native_store();
@@ -1510,6 +1543,7 @@ fn sees(r: &Rig, unit: u64, principal: &Arc<VirtualKey>) -> Vec<&'static str> {
         .collect()
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn two_grants_see_two_catalogues_and_a_third_sees_none() {
     let r = rig();
@@ -1518,6 +1552,7 @@ fn two_grants_see_two_catalogues_and_a_third_sees_none() {
     assert!(sees(&r, 3, &key_granting(&[("item", "three")])).is_empty());
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_group_grant_without_the_item_grant_sees_nothing() {
     let r = rig();
@@ -1526,6 +1561,7 @@ fn a_group_grant_without_the_item_grant_sees_nothing() {
     assert!(!(entitled(&r, 1, Some(key), "item:one")));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_dead_or_expired_key_sees_nothing() {
     let r = rig();
@@ -1546,6 +1582,7 @@ fn a_dead_or_expired_key_sees_nothing() {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn entitlement_is_judged_against_the_principal_as_it_stands_now() {
     let mut r = rig();
@@ -1577,6 +1614,7 @@ fn entitlement_is_judged_against_the_principal_as_it_stands_now() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn an_undeclared_scope_kind_is_not_entitled() {
     let r = rig();
@@ -1586,6 +1624,7 @@ fn an_undeclared_scope_kind_is_not_entitled() {
     assert!(entitled(&r, 1, None, "item:one"));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_unit_not_in_flight_or_no_unit_is_not_entitled_and_ungoverned_is() {
     let r = rig();
@@ -1670,6 +1709,7 @@ impl DestJudge for FakeGuard {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn judge_destination_answers_the_installed_guard_refusal() {
     let guard = Arc::new(FakeGuard::default());
@@ -1700,6 +1740,7 @@ fn judge_destination_answers_the_installed_guard_refusal() {
 
 /// An egress class outside the defined `EGRESS_*` set fails CLOSED on a dial: refused before the guard is
 /// asked, no address returned. Every defined class is judged as before.
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn judge_destination_and_dial_refuse_an_undefined_egress_class() {
     use busbar_contract::conn::codes::{
@@ -1758,6 +1799,7 @@ fn judge_destination_and_dial_refuse_an_undefined_egress_class() {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn judge_destination_answers_the_installed_guard_admission() {
     let guard = Arc::new(FakeGuard::default());
@@ -1790,6 +1832,7 @@ fn judge_destination_answers_the_installed_guard_admission() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn an_emit_reaches_only_its_own_open_session() {
     let services = KernelServices::new();
@@ -1830,6 +1873,7 @@ fn an_emit_reaches_only_its_own_open_session() {
     assert!(!emit(&me, gone, b"x"));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_declared_chain_the_host_cannot_keep_refuses_the_admit() {
     let r = rig();
@@ -1857,6 +1901,7 @@ fn a_declared_chain_the_host_cannot_keep_refuses_the_admit() {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn an_instance_declaring_a_kernel_record_kind_is_refused_at_admit() {
     let r = rig();
@@ -1907,6 +1952,7 @@ fn an_instance_declaring_a_kernel_record_kind_is_refused_at_admit() {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn an_admit_parked_in_the_store_never_stalls_another_instances_host_service() {
     use trust_ordering_tests::native::*;
@@ -1924,6 +1970,7 @@ async fn an_admit_parked_in_the_store_never_stalls_another_instances_host_servic
     admission.await.unwrap().unwrap();
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn a_trust_decision_the_store_refused_never_takes_effect() {
     use trust_ordering_tests::native::*;
@@ -1991,6 +2038,7 @@ impl TicketPress for Press {
     }
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_credential_consumer_prefix_has_one_instance_owner() {
     let r = rig();
@@ -2030,6 +2078,7 @@ fn a_credential_consumer_prefix_has_one_instance_owner() {
     .expect("an independent namespace is admitted");
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn a_ticket_is_minted_for_the_units_principal_under_the_declared_prefix() {
     let mut r = rig();
@@ -2103,6 +2152,7 @@ async fn a_ticket_is_minted_for_the_units_principal_under_the_declared_prefix() 
     assert_eq!(r.s.ticket_prefix_of("inst"), None);
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_trust_decision_made_through_another_node_takes_effect_within_one_window() {
     use crate::trust::book::Ruling;
@@ -2130,11 +2180,14 @@ fn a_trust_decision_made_through_another_node_takes_effect_within_one_window() {
 }
 
 #[path = "trust_resync_tests.rs"]
+#[cfg(busbar_unit_tests = "c")]
 mod trust_resync_tests;
 
 #[path = "trust_ordering_tests.rs"]
+#[cfg(busbar_unit_tests = "c")]
 mod trust_ordering_tests;
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn an_instance_whose_trust_records_cannot_be_read_is_not_admitted() {
     use trust_ordering_tests::native::*;
@@ -2150,6 +2203,7 @@ async fn an_instance_whose_trust_records_cannot_be_read_is_not_admitted() {
         .is_none());
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn ticket_press_receives_the_exact_host_unit_caller_and_principal() {
     struct BoundPress {
@@ -2218,6 +2272,7 @@ async fn ticket_press_receives_the_exact_host_unit_caller_and_principal() {
 /// A2-VERIFY-USE (review 2, item 2): a unit admitted on a delegated `bbd_` token is refused a
 /// ticket before any press is asked. The press binds the principal's key id, which names the
 /// root: its ticket would redeem as the root's row.
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn a_unit_admitted_on_a_delegated_token_is_refused_a_ticket() {
     use crate::governance::delegate_token::{DelegateKeyset, DelegateMint, DelegateScopes};
@@ -2323,6 +2378,7 @@ async fn a_unit_admitted_on_a_delegated_token_is_refused_a_ticket() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn a_refused_mint_carries_the_presss_code_retry_and_reason() {
     use crate::governance::TicketRefusal;
@@ -2395,6 +2451,7 @@ async fn a_refused_mint_carries_the_presss_code_retry_and_reason() {
 /// delegated `bbd_` token names the ROOT. The row it answers is never the unit's principal: an
 /// entitlement is judged against the effective key rebuilt over it, so the delegate reaches
 /// only what its token names, and no path hands the unit the root's row.
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn a_delegated_unit_is_judged_as_its_effective_key_never_the_root_row() {
     use crate::governance::delegate_token::{DelegateKeyset, DelegateMint, DelegateScopes};

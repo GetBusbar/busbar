@@ -1407,11 +1407,11 @@ fn parent_text(tokens: &[String]) -> String {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/min3_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/registration_hooks_lifted.rs"]
 mod registration_hooks_lifted;

@@ -242,6 +242,7 @@ fn accepted_with_certificate(certificate: &[u8]) -> AcceptedConnection {
     AcceptedConnection::capture(&source, "192.0.2.1", "192.0.2.2", "h2", certificate).unwrap()
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn accepted_metadata_credit_follows_the_last_real_request_binding() {
     let f = fixture();
@@ -263,6 +264,7 @@ fn accepted_metadata_credit_follows_the_last_real_request_binding() {
     assert_eq!(budget.used(), (0, 0));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn accepted_metadata_denial_precedes_copy_and_leaves_no_credit() {
     let budget = crate::limits::process_admission::ProcessAdmission::with_limits(1, 8, 2);
@@ -280,6 +282,7 @@ fn arrive(f: &Fixture, conn: &PhysicalConnection, stream: u64) -> (PhysicalReque
     .unwrap()
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_factory_requires_exact_slot_and_transport() {
     let f = fixture();
@@ -308,6 +311,7 @@ fn native_physical_factory_requires_exact_slot_and_transport() {
     ));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_head_captures_actual_snapshot_route_and_budget() {
     let f = fixture();
@@ -324,6 +328,7 @@ fn native_physical_head_captures_actual_snapshot_route_and_budget() {
     assert_eq!(f.budget.used(), (8, 8));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_duplicate_head_preserves_original_stream() {
     let f = fixture();
@@ -342,6 +347,7 @@ fn native_physical_duplicate_head_preserves_original_stream() {
     assert_eq!(f.budget.used(), (8, 8));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_reset_is_token_scoped_and_connection_scoped() {
     let f = fixture();
@@ -360,6 +366,7 @@ fn native_physical_reset_is_token_scoped_and_connection_scoped() {
 /// connection's end no longer cuts the request: its caller has the whole answer and its unit
 /// finishes. A stream whose answer has not ended is still cut by it; an explicit cancel (a
 /// deadline, a revocation, a drain, a reset) and the owner's own retirement still cut an ended one.
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_connection_end_does_not_cut_a_stream_whose_answer_ended() {
     let f = fixture();
@@ -389,6 +396,7 @@ fn native_physical_connection_end_does_not_cut_a_stream_whose_answer_ended() {
 }
 
 /// UNIT-COMPLETED-SEAL: the owner's retirement cancels a stream whose answer ended, as any other.
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_owner_retirement_cancels_a_stream_whose_answer_ended() {
     let f = fixture();
@@ -408,6 +416,7 @@ fn native_physical_owner_retirement_cancels_a_stream_whose_answer_ended() {
 /// its deadline's reach, and its answered stream outlives its connection's end; an unmarked
 /// request on the same deadline is not, and a cancel (a revocation, a drain, a reset) and the
 /// owner's retirement still cut a marked one.
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_a_media_owned_request_outlives_its_deadline_but_not_a_cancel() {
     let f = fixture();
@@ -456,6 +465,7 @@ fn native_physical_a_media_owned_request_outlives_its_deadline_but_not_a_cancel(
 }
 
 /// MEDIA-OWNED: the owner's retirement cancels a media-owned request, as any other.
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_owner_retirement_cancels_a_media_owned_request() {
     let f = fixture();
@@ -470,6 +480,7 @@ fn native_physical_owner_retirement_cancels_a_media_owned_request() {
     );
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_old_owner_cannot_retire_reused_stream() {
     let f = fixture();
@@ -484,6 +495,7 @@ fn native_physical_old_owner_cannot_retire_reused_stream() {
     assert_eq!(next.binding().check_live(), Err(ArrivalRefusal::Cancelled));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_connection_drop_cancels_retained_requests_without_early_credit_release() {
     let f = fixture();
@@ -502,6 +514,7 @@ fn native_physical_connection_drop_cancels_retained_requests_without_early_credi
 /// The liveness check answers the reading it judged the binding's deadline at: a caller judges
 /// the deadline beside it at that same reading. It is a reading of now, inside the deadline, and
 /// a cancelled request answers none.
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_live_check_answers_the_reading_it_judged_at() {
     let f = fixture();
@@ -539,6 +552,7 @@ fn native_physical_live_check_answers_the_reading_it_judged_at() {
     );
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_abandoned_request_cannot_later_prepare() {
     let f = fixture();
@@ -549,6 +563,7 @@ fn native_physical_abandoned_request_cannot_later_prepare() {
     assert_eq!(binding.check_live(), Err(ArrivalRefusal::Cancelled));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_wrong_class_and_expired_head_do_not_create_streams() {
     let f = fixture();
@@ -578,6 +593,7 @@ fn native_physical_wrong_class_and_expired_head_do_not_create_streams() {
     assert!(request.binding().check_live().is_ok());
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_pending_claim_is_not_an_execution_capability() {
     let f = fixture();
@@ -604,6 +620,7 @@ fn native_physical_pending_claim_is_not_an_execution_capability() {
     drop(pending);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_body_is_frozen_under_its_original_lease() {
     let f = fixture();
@@ -622,6 +639,7 @@ fn native_physical_body_is_frozen_under_its_original_lease() {
     assert_eq!(f.budget.used(), (0, 0));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_foreign_body_credit_never_enters_the_request() {
     let f = fixture();
@@ -636,6 +654,7 @@ fn native_physical_foreign_body_credit_never_enters_the_request() {
     assert_eq!(f.budget.used(), (0, 0));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_body_rejects_unfunded_spare_capacity() {
     let f = fixture();
@@ -651,6 +670,7 @@ fn native_physical_body_rejects_unfunded_spare_capacity() {
     assert_eq!(f.budget.used(), (0, 0));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_head_charges_unused_descriptor_backing() {
     let mut f = fixture();
@@ -674,6 +694,7 @@ fn native_physical_head_charges_unused_descriptor_backing() {
     assert!(request.binding().check_live().is_ok());
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_head_charges_spare_string_backing() {
     let mut f = fixture();
@@ -694,6 +715,7 @@ fn native_physical_head_charges_spare_string_backing() {
     assert_eq!(f.budget.used(), (0, 0));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_incomplete_body_cannot_enter_completion() {
     let f = fixture();
@@ -705,6 +727,7 @@ fn native_physical_incomplete_body_cannot_enter_completion() {
     ));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_response_owner_retains_request_count_after_input_drop() {
     let f = fixture();
@@ -721,6 +744,7 @@ fn native_physical_response_owner_retains_request_count_after_input_drop() {
     drop((second, third));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_snapshot_captures_original_fields_once() {
     let mut f = fixture();
@@ -772,6 +796,7 @@ fn native_physical_snapshot_captures_original_fields_once() {
     assert_eq!(f.budget.used(), (0, 0));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_snapshot_requires_complete_input_and_preserves_absent_query() {
     let mut f = fixture();
@@ -789,6 +814,7 @@ fn native_physical_snapshot_requires_complete_input_and_preserves_absent_query()
     assert_eq!(snapshot.query(), "");
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_admin_carrier_requires_operator_and_admin_route() {
     for (class, auth) in [
@@ -811,6 +837,7 @@ fn native_physical_admin_carrier_requires_operator_and_admin_route() {
     }
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_admin_carrier_clone_shares_one_pending_right() {
     let f = fixture_for(AdmissionClass::Operator, RouteAuth::Admin);
@@ -838,6 +865,7 @@ fn native_physical_admin_carrier_clone_shares_one_pending_right() {
 /// return must not drop it (that cancels the request and leaves the answer with no output
 /// authority, so the listener writes nothing): owner and carrier come back together, once, and
 /// become the answer's authority only through a recorded refusal of the request's own unit.
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_admin_owner_refused_by_the_middleware_returns_unspent_with_its_carrier() {
     let f = fixture_for(AdmissionClass::Operator, RouteAuth::Admin);
@@ -874,6 +902,7 @@ fn native_physical_admin_owner_refused_by_the_middleware_returns_unspent_with_it
 
 /// An owner the middleware spent (the credential was admitted and the owner became the physical
 /// execution) leaves nothing to return; one it never held leaves nothing either.
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_admin_owner_spent_by_the_middleware_returns_nothing() {
     let f = fixture_for(AdmissionClass::Operator, RouteAuth::Admin);
@@ -907,6 +936,7 @@ fn complete_input(request: PhysicalRequest) -> CompletingPhysicalRequest {
         .unwrap()
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_public_completion_requires_exact_public_core_class() {
     for auth in [RouteAuth::Key, RouteAuth::Admin] {
@@ -920,6 +950,7 @@ fn native_physical_public_completion_requires_exact_public_core_class() {
     }
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_core_request_cannot_acquire_data_preparation_custody() {
     let f = fixture();
@@ -935,6 +966,7 @@ fn native_physical_core_request_cannot_acquire_data_preparation_custody() {
     assert!(public.check_executing().is_ok());
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn native_physical_public_completion_obeys_actual_publication_gate() {
     let f = fixture();
@@ -948,6 +980,7 @@ async fn native_physical_public_completion_obeys_actual_publication_gate() {
     ));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn native_physical_public_owner_retains_admitted_generation_and_cancels_on_drop() {
     let f = fixture();
@@ -989,6 +1022,7 @@ async fn execute_public(
     execution.http_response().await.unwrap().status()
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[tokio::test]
 async fn native_physical_public_execution_binds_its_prepared_router_once_per_generation() {
     use std::sync::atomic::Ordering::SeqCst;
@@ -1055,6 +1089,7 @@ async fn native_physical_public_execution_binds_its_prepared_router_once_per_gen
     );
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_public_completion_cannot_follow_reset() {
     let f = fixture();
@@ -1068,6 +1103,7 @@ fn native_physical_public_completion_cannot_follow_reset() {
     ));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_operator_prepared_routes_use_the_actual_admin_mount_surface() {
     let prepared = PreparedListener::new_admin(&app()).unwrap();
@@ -1083,6 +1119,7 @@ fn native_operator_prepared_routes_use_the_actual_admin_mount_surface() {
 /// HEADER-COPY: a head's field lines are charged every name and value byte plus one
 /// `(String, Vec<u8>)` descriptor per line, whatever form holds them: the charge a head with
 /// exactly sized fields carried when each line was its own allocation, never less.
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn native_physical_head_charge_is_every_byte_and_a_descriptor_per_field() {
     let mut original = head("/one");

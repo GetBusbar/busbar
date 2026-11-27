@@ -193,6 +193,6 @@ fn judge_owner(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/declared_units_tests.rs"]
 mod tests;

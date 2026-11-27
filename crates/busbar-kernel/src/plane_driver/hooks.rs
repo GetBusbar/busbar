@@ -221,7 +221,7 @@ impl Constraint {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 mod tests {
     use super::*;
 

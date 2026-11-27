@@ -68,5 +68,5 @@ pub fn held_now(inbound: &str, principal: &str) -> bool {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;

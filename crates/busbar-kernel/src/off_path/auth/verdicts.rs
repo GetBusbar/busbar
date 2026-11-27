@@ -131,7 +131,7 @@ pub fn flush_stopped(name: &str) -> u64 {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 mod stopped_tests {
     use super::*;
     use crate::auth::verdicts::{VerdictCache, VerdictPolicy};

@@ -1115,6 +1115,6 @@ fn same_shape(served: &dyn ExportPort, next: &dyn ExportPort) -> bool {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/pump_tests.rs"]
 mod tests;

@@ -801,6 +801,6 @@ impl WorkBook {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/host_work_tests.rs"]
 mod tests;

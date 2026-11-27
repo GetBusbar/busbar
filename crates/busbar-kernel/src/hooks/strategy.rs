@@ -99,6 +99,6 @@ pub fn resolve_strategy<'w>(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/strategy_tests.rs"]
 mod tests;

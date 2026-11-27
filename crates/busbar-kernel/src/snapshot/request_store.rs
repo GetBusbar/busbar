@@ -675,7 +675,7 @@ pub(crate) fn with_workspace_held<R>(operation: impl FnOnce() -> R) -> R {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")]
 #[path = "../tests/request_store_tests.rs"]
 pub(super) mod tests;
 
