@@ -667,6 +667,13 @@ pub(crate) fn principal_from_vkey(key: &crate::governance::VirtualKey) -> Princi
 /// The principal a verified identity is: its subject, its roles (the identity's groups) and the
 /// cache life it states. The one place an identity's names are copied into the principal the
 /// request carries on (`Principal` owns them).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is capped by the Reply cap (busbar-plugin-abi records.rs REPLY_CAP, 16 MiB) and the auth instance's out buffer (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
+    )
+)]
 pub(crate) fn principal_of_identity(identity: &busbar_ports::auth::Identity) -> Principal {
     Principal {
         id: identity.subject().to_owned(),
@@ -771,6 +778,13 @@ fn candidate_from_metadata(
     carried_credential(carriers, headers).map(busbar_contract::redacted::Secret::new)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "x2 (2A A4): one copy of one carried header value, so at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Both callers (candidate_from_metadata, AuthMiddleware::extract_client_token -> auth_middleware_held) move it at once into busbar_contract::redacted::Secret, whose Drop zeroizes the value"
+    )
+)]
 pub fn carried_credential(carriers: &[HeaderName], headers: &HeaderMap) -> Option<String> {
     let token = carriers
         .iter()
@@ -2084,6 +2098,13 @@ pub(crate) async fn auth_middleware(
 #[expect(
     clippy::result_large_err,
     reason = "axum middleware answers a response on either side"
+)]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "x2 (2A A4): the one copy of a proven token (a plain request's, borrowed from its authorization header) into busbar_contract::redacted::Secret, whose Drop zeroizes it; at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Once per request"
+    )
 )]
 async fn auth_middleware_held(
     crate::state::CurrentApp(app): crate::state::CurrentApp,
