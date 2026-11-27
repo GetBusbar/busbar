@@ -7,7 +7,6 @@
 //! busbar-export-splunk (`rfc3339`, `parse_rfc3339_secs`).
 #![cfg(feature = "date")]
 
-
 use busbar_plugin_sdk::date::{
     self, DateTime, amz_date, civil_from_days, days_from_civil, imf_fixdate, parse_amz_date,
     parse_http_date, parse_rfc3339, retry_after, rfc3339, rfc3339_millis,

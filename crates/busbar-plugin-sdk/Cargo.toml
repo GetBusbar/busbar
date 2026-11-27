@@ -34,6 +34,12 @@ json = ["count", "dep:serde", "dep:sonic-rs", "dep:memchr", "dep:serde_path_to_e
 json-schema = ["json", "dep:jsonschema"]
 # `json::Body`: an axum answer over the facade.
 json-axum = ["json", "dep:axum-core", "dep:http"]
+# S2, S5, S6: plain modules plugins would otherwise hand-roll. `codec`: base64, base64url, hex, percent and form encoding
+# (its one crate is base64); `date`: RFC 3339, HTTP-date and SigV4 stamps; `http1`: HTTP/1.1 head reading and framing, reason
+# phrases and RFC 8288 Link. No ABI record, fingerprint or wire change; never in `default` or `host`.
+codec = ["dep:base64"]
+date = []
+http1 = []
 # DESIGN-REFINE R8: the transport images' hyper/h2 helper (`memio`); never in `default` or `host`.
 memio = ["dep:hyper"]
 
