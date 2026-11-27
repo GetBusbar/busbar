@@ -215,7 +215,7 @@ impl Plugin {
 /// image is mapped. The loader borrows them while opened and retains the mapping after admission.
 ///
 /// ```text
-/// crate::ffi::export!(my_logic_crate::PLUGIN);
+/// busbar_plugin_sdk::export!(my_logic_crate::PLUGIN);
 /// ```
 #[macro_export]
 macro_rules! export {
@@ -305,7 +305,7 @@ mod fixture {
     pub static PLUGIN: LinkedPlugin =
         plugin::<Fixture, kind::Secret, 1>(&TABLE, &STAMP, Str::EMPTY);
 
-    crate::ffi::export!(PLUGIN);
+    crate::export!(PLUGIN);
 
     #[test]
     fn the_fixture_header_has_every_entry() {
