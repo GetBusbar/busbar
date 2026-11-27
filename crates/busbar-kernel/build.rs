@@ -15,14 +15,25 @@
 //! `BUSBAR_KERNEL_TEST_SHARD` unset or empty compiles every shard (a local `cargo test` is unchanged);
 //! `a`, `b,c`, ... compile those; `none` compiles no unit test (a workspace run whose kernel unit tests
 //! run as shards). Changing it rebuilds this crate and its dependents only, never its dependencies.
-//! `--cfg busbar_loom_models` (CI job `loom`) compiles no unit test: the loom models only.
+//! The loom cfg flag (a `busbar_loom_` cfg, which CI job `loom` sets in RUSTFLAGS) compiles no unit
+//! test: the loom tests only.
+//!
+//! No `rerun-if-changed` line: cargo rebuilds and reruns a build script whenever its own source
+//! changes, and the env line below already stops the default rerun on any package file change. A
+//! RUSTFLAGS change (the loom cfg) rebuilds the script, so it reruns (the loom job has its own
+//! target directory and passes no `--target`).
 
 const SHARDS: [&str; 4] = ["a", "b", "c", "d"];
 
+/// The prefix cargo gives the env var of a `busbar_loom_` cfg (`--cfg busbar_loom_<name>`).
+const LOOM_CFG_ENV: &str = "CARGO_CFG_BUSBAR_LOOM_";
+
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=BUSBAR_KERNEL_TEST_SHARD");
-    if std::env::var_os("CARGO_CFG_BUSBAR_LOOM_MODELS").is_some() {
+    if std::env::vars_os().any(|(key, _)| {
+        key.to_str()
+            .is_some_and(|key| key.starts_with(LOOM_CFG_ENV))
+    }) {
         return;
     }
     let selected = std::env::var("BUSBAR_KERNEL_TEST_SHARD").unwrap_or_default();
