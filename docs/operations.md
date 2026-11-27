@@ -52,7 +52,7 @@ What stays per node:
   store plugin genuinely shares keys and the token ledger across N nodes (but
   NOT the durable audit log - see below), and each node's write-behind flush ships
   ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
-  totals. Hard caps (`requests`, `tokens`, `budget`) hold across the **fleet** on any
+  totals. Hard caps (`requests`, `budget`, and every unit a plane declares, by its name) hold across the **fleet** on any
   store that is not `memory`: each node admits only against credit it has reserved from
   the shared store, and the store hands out credit by an atomic conditional write that
   never lets the fleet's reserved total pass the cap. So N nodes together admit no more
