@@ -682,6 +682,32 @@ fn the_generic_sticky_want_wins_over_the_older_name_in_either_order() {
     );
 }
 
+/// PT2b F12: the plane-specific wants are retired (`RETIRED_VALUES`): the older sticky name W_AFFINITY and the
+/// capability word W_CAPABILITY. Core reads the generic form only (W_STICKY, W_NEEDS): a retired want, in any
+/// shape, names no sticky key and no member constraint; the walk reads it as nothing.
+#[test]
+fn a_retired_plane_specific_want_reads_as_nothing() {
+    for name in ["W_AFFINITY", "W_CAPABILITY"] {
+        let key = busbar_plugin_abi::plane::RETIRED_VALUES
+            .iter()
+            .find(|(retired, _)| *retired == name)
+            .map(|(_, number)| *number)
+            .unwrap_or_else(|| panic!("{name} is on the plane retired list"));
+        for value in [FactVal::Text("k".into()), FactVal::U(1)] {
+            assert_eq!(
+                Wants::from_facts(&[(key, value)]),
+                Wants::default(),
+                "{name}"
+            );
+        }
+        let beside = Wants::from_facts(&[
+            (key, FactVal::Text("a".into())),
+            (W_STICKY, FactVal::Text("s".into())),
+        ]);
+        assert_eq!(beside.sticky.as_deref(), Some("s"), "{name}");
+    }
+}
+
 fn need(name: &str, at_least: u64) -> Need {
     Need {
         name: name.into(),
