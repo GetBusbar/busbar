@@ -1494,6 +1494,10 @@ built against an earlier 1.6.0 development SDK changes; the identifiers and valu
   `.kind_revision = BB_SECRET_REVISION` (a stamp stating 0 is refused).
 - Row 25: a plane states `W_MEMBER` right after `rendezvous(RV_ACCEPT)` in the same answer, and the later FORWARD
   restates the same walk (every want equal), or it is refused.
+- PT2b F12: `W_CAPABILITY` (0x102), `W_AFFINITY` (0x105), `F_MEMBER` (0x200) and `F_TASK_ID` (0x206) are gone
+  (`plane::RETIRED_VALUES`). The sticky key is `W_STICKY`; a capacity a member must carry is a `W_NEEDS`. A fact
+  only your plane means (an agent task id) is a `D_FACT_KEY` you declare in 0x300..=0x3FF under your own name. A
+  retired want beside an `RV_ACCEPT` is refused; after a FORWARD core reads it as nothing.
 
 #### Build and test
 

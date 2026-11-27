@@ -13,7 +13,7 @@ use std::time::Duration;
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD,
-    W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
+    W_MEMBER, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -632,45 +632,34 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
     let wants = Wants::from_facts(&[
         (W_MEMBER, FactVal::Text("gpt".into())),
         (W_STREAM, FactVal::U(1)),
-        (W_CAPABILITY, FactVal::Text("vision".into())),
         (W_UPSTREAM, FactVal::Text("pin".into())),
-        (W_AFFINITY, FactVal::Text("k".into())),
+        (W_STICKY, FactVal::Text("k".into())),
         (0x1FF, FactVal::U(5)),
     ]);
     assert_eq!(wants.member.as_deref(), Some("gpt"));
     assert!(wants.stream);
-    assert_eq!(wants.capability.as_deref(), Some("vision"));
     assert_eq!(wants.upstream.as_deref(), Some("pin"));
     assert_eq!(wants.sticky.as_deref(), Some("k"));
     let wrong = Wants::from_facts(&[
         (W_MEMBER, FactVal::U(1)),
         (W_STREAM, FactVal::Text("yes".into())),
-        (W_AFFINITY, FactVal::Text("a".repeat(257).into())),
+        (W_STICKY, FactVal::Text("a".repeat(257).into())),
     ]);
     assert_eq!(wrong.member, None);
     assert!(!wrong.stream);
     assert_eq!(wrong.sticky, None);
 }
 
-/// ONE-PATH Route: the walk's selector and sticky key are the generic W_MEMBER and W_STICKY. The older
-/// W_AFFINITY still names the sticky key until the interface retires it, but never over a new name, in
-/// either order.
+/// ONE-PATH Route: the walk's selector and sticky key are the generic W_MEMBER and W_STICKY (the older
+/// sticky name is retired: `a_retired_plane_specific_want_reads_as_nothing`).
 #[test]
-fn the_generic_sticky_want_wins_over_the_older_name_in_either_order() {
-    let new_first = Wants::from_facts(&[
-        (W_MEMBER, FactVal::Text("group".into())),
-        (W_STICKY, FactVal::Text("s".into())),
-        (W_AFFINITY, FactVal::Text("a".into())),
-    ]);
-    let old_first = Wants::from_facts(&[
-        (W_AFFINITY, FactVal::Text("a".into())),
+fn the_generic_sticky_want_is_the_one_sticky_key() {
+    let wants = Wants::from_facts(&[
         (W_MEMBER, FactVal::Text("group".into())),
         (W_STICKY, FactVal::Text("s".into())),
     ]);
-    for wants in [new_first, old_first] {
-        assert_eq!(wants.member.as_deref(), Some("group"));
-        assert_eq!(wants.sticky.as_deref(), Some("s"));
-    }
+    assert_eq!(wants.member.as_deref(), Some("group"));
+    assert_eq!(wants.sticky.as_deref(), Some("s"));
     let too_long = Wants::from_facts(&[
         (W_STICKY, FactVal::Text("s".repeat(257).into())),
         (W_MEMBER, FactVal::U(1)),

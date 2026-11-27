@@ -85,7 +85,7 @@ Retired tags: `CAT_MODEL` 0x0115, `MINT` 0x011D, `MINTED` 0x011E, `CONNECT` 0x01
 Values: `AUTH_PRINCIPAL` 1, `AUTH_OPTIONAL` 2, `AUTH_PUBLIC` 4, `AUTH_TICKET` 8, `AUTH_SIGNED_INGRESS` 16,
 `AUTH_OPERATOR` 32, `MINT_ONCE`, `MAX_TICKET_RECORD`, `P_MINTED` 0x4000, `P_CONNECT` 0x1_0000, `CONNECT_BEGIN/STATUS/
 REVOKE`, `CONN_*`, `CARRIER_GRPC` 2, `CARRIER_WEBSOCKET` 3, `W_MODEL` 0x100,
-`CARRIER_HTTP` 1, `CARRIER_RTC` (name only; number 4 stays as CARRIER_DATAGRAM), `W_AFFINITY` 0x105, `F_MODEL` 0x200, `F_TASK_ID` 0x206, `F_TOOL` 0x207 (the name only: the fact is `F_NAMED_UNIT`, same number), `FC_CONTEXT_LENGTH` 4, `FC_BILLING` 5,
+`CARRIER_HTTP` 1, `CARRIER_RTC` (name only; number 4 stays as CARRIER_DATAGRAM), `W_CAPABILITY` 0x102 and `W_AFFINITY` 0x105 (PT2b F12, retired, on `plane::RETIRED_VALUES`), `F_MODEL`/`F_MEMBER` 0x200 and `F_TASK_ID` 0x206 (PT2b F12, retired, on `plane::RETIRED_VALUES`), `F_TOOL` 0x207 (the name only: the fact is `F_NAMED_UNIT`, same number), `FC_CONTEXT_LENGTH` 4, `FC_BILLING` 5,
 `FC_CONTENT_POLICY` 10, `PRESENT_HEADER`/`PRESENT_SIGN` words, `USES_CONVERSATION`.
 Reworded (kept): `D_ROUTE_RESOURCES` (no plugin names; kind terms only). Retired by INTERFACE-MOVE row 1-I (no plugin
 stated them; numbers on the plane retired lists, never reused): `D_ATTEMPT_CLASS` 0x0198, `SELECTED_RESOURCE` 0x0160,

@@ -714,9 +714,7 @@ fn the_request_cap_numbers_are_retired_and_never_reused() {
     assert!(crate::fail::fact::RETIRED_VALUES.contains(&("PJ_MAX_TOKENS", 0x16)));
     for live in [
         plane::W_STREAM,
-        plane::W_CAPABILITY,
         plane::W_UPSTREAM,
-        plane::W_AFFINITY,
         plane::W_MEMBER,
         plane::W_NEEDS,
         plane::W_STICKY,

@@ -2059,11 +2059,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                     // Only the wants core reads, each in its shape (M2), and at most ACCEPT_NEEDS_MAX needs
                     // (each need's own shape is judged by `need`).
                     let read = match key {
-                        p::W_MEMBER
-                        | p::W_CAPABILITY
-                        | p::W_UPSTREAM
-                        | p::W_STICKY
-                        | p::W_AFFINITY => tag == g::FACT_TEXT,
+                        p::W_MEMBER | p::W_UPSTREAM | p::W_STICKY => tag == g::FACT_TEXT,
                         p::W_STREAM | p::W_SIGHT => tag == g::FACT,
                         p::W_NEEDS => {
                             s.accept_needs += 1;
@@ -2074,18 +2070,12 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                     if !read {
                         return bad;
                     }
-                    // One sticky key: W_STICKY and the retired W_AFFINITY state it alike, so they share a bit and
-                    // beside one accept stand once between them, within the bound (MC1, MC4).
-                    if matches!(key, p::W_STICKY | p::W_AFFINITY) && text.len() > STICKY_KEY_MAX {
+                    // One sticky key, within the bound (MC1, MC4).
+                    if key == p::W_STICKY && text.len() > STICKY_KEY_MAX {
                         return bad;
                     }
                     if key != p::W_NEEDS {
-                        let sticky = if key == p::W_AFFINITY {
-                            p::W_STICKY
-                        } else {
-                            key
-                        };
-                        let bit = 1_u32 << (sticky & 0x1F);
+                        let bit = 1_u32 << (key & 0x1F);
                         if s.accept_keys & bit != 0 {
                             return bad;
                         }
@@ -5491,9 +5481,9 @@ mod tests {
     }
 
     /// INTERFACE-MOVE row 25, MC1/MC4 (designer 2A-move 16:06): the adapter proves the accept's walk whole, once,
-    /// and the kernel takes it as proved. W_STICKY and W_AFFINITY beside one accept state two sticky keys: a fault,
-    /// never resolved to W_STICKY. A sticky key past 256 bytes beside the accept is a fault here (the kernel no
-    /// longer judges it a second time), never a walk resolved without it. One of either, within the bound, is read.
+    /// and the kernel takes it as proved. Two W_STICKY beside one accept state two sticky keys: a fault, never
+    /// resolved to either. A sticky key past 256 bytes beside the accept is a fault here (the kernel no longer
+    /// judges it a second time), never a walk resolved without it. One, within the bound, is read.
     #[test]
     fn an_accepts_sticky_key_is_one_key_within_its_bound() {
         fn accepting(wants: &[(u32, &str)]) -> Result<Vec<String>, FaultReason> {
@@ -5512,22 +5502,15 @@ mod tests {
             }
             run(Call::Request, &r)
         }
-        for both in [
-            [(p::W_STICKY, "s"), (p::W_AFFINITY, "a")],
-            [(p::W_AFFINITY, "a"), (p::W_STICKY, "s")],
-        ] {
-            assert_eq!(accepting(&both), Err(bad(g::FACT_TEXT)), "{both:?}");
-        }
+        let both = [(p::W_STICKY, "s"), (p::W_STICKY, "a")];
+        assert_eq!(accepting(&both), Err(bad(g::FACT_TEXT)), "{both:?}");
         let long = "s".repeat(257);
-        for key in [p::W_STICKY, p::W_AFFINITY] {
-            assert_eq!(
-                accepting(&[(p::W_MEMBER, "m"), (key, &long)]),
-                Err(bad(g::FACT_TEXT)),
-                "{key:#x}"
-            );
-            let bounded = "s".repeat(256);
-            assert!(accepting(&[(p::W_MEMBER, "m"), (key, &bounded)]).is_ok());
-        }
+        assert_eq!(
+            accepting(&[(p::W_MEMBER, "m"), (p::W_STICKY, &long)]),
+            Err(bad(g::FACT_TEXT))
+        );
+        let bounded = "s".repeat(256);
+        assert!(accepting(&[(p::W_MEMBER, "m"), (p::W_STICKY, &bounded)]).is_ok());
     }
 
     /// PT2b F12: the plane-specific wants W_CAPABILITY and W_AFFINITY are retired (`RETIRED_VALUES`). Beside an
@@ -5744,7 +5727,7 @@ mod tests {
             Err(bad(t::EMIT))
         );
         let mut r = Reply::new();
-        r.put_fact(p::F_MEMBER, 1).unwrap();
+        r.put_fact(p::F_PROBE_OK, 1).unwrap();
         assert_eq!(
             admin_answer(p::ADMIN_TICK, declaration, Records::new(r.as_bytes())),
             Err(bad(g::FACT))
