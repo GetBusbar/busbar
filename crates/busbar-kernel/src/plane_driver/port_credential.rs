@@ -32,6 +32,13 @@ impl BoundCredential<'_> {
             })
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "once per delegate mint the plane asks for, sized by the configured instance name"
+        )
+    )]
     async fn perform(&self, flags: u32, argument: &[u8]) -> Result<Option<MintedDelegate>, u32> {
         let core = self.data.credential_key().ok_or(status::DENIED)?;
         let instance = self.data.context().instance();

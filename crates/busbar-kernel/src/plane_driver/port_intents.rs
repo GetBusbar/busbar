@@ -158,6 +158,13 @@ impl RunFees<'_> {
 /// form is the usage-unread record); a fee-unit row is judged as every USAGE of the request is. A fee-unit row
 /// on a recovery poll's answer is `BadRecords`: it has no caller, so no request holds a fee. Called on every
 /// answer as it is checked, before its usage reaches the session.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "once per run-usage answer, bounded by the distinct usage classes the plane's rows name (kept once per class above); the Vec is the intent's owned rows"
+    )
+)]
 pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Violation> {
     if fees.recovery && answer.usage.iter().any(|row| fees.is_fee(&row.class)) {
         return Err(Violation::BadRecords);
@@ -2571,6 +2578,13 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             .await
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "only for an answer holding writes, at most MAX_ROUNDS (64) rounds per stage; the Vecs are split off the plane answer's own intent list"
+        )
+    )]
     async fn resolve_stage(
         &mut self,
         first: Answer,

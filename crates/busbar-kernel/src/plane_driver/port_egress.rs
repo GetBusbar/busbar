@@ -1015,6 +1015,13 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 /// and it has no body (a handshake has none: an exchange that states one is not sent). The member's
 /// credential leads its head exactly as an HTTP request's does; the handshake's own lines are the
 /// transport's and are never taken from the plane's head (the connector drops them).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "once per framed upstream attempt that states no method: a fixed 3-byte GET verb the outbound request owns"
+    )
+)]
 fn request_of(
     member: &Text,
     member_set: &Text,
@@ -1311,7 +1318,7 @@ async fn write_opening<F: FarEnd>(
             return Err(SendFailed);
         }
     }
-    Ok(partial.into_iter().collect())
+    Ok(partial.map_or_else(Vec::new, |piece| vec![piece]))
 }
 
 /// The far end refused the send, or its walk's own table failed it over: the attempt ends as a retry, for the
@@ -1510,6 +1517,13 @@ fn affinity_of(key: &str) -> u64 {
 }
 
 /// The route one session walks under, from what the plane wanted (§8.6).
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "once per walk built: one copy of the FORWARD's W_UPSTREAM name, a record of the plane's call output (capped by max_out, at most REPLY_CAP); the route owns it for the walk"
+    )
+)]
 pub(crate) fn route_of(
     member_set: Text,
     unit: busbar_contract::UnitKey,

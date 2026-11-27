@@ -1611,6 +1611,13 @@ impl Answer {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "each copy is one record of the plane's call output, the whole output capped by the host's per-call max_out (at most busbar_plugin_abi REPLY_CAP, 16 MiB); the answer owns its items past the borrowed reply"
+        )
+    )]
     fn place(
         &mut self,
         out: &PlaneOut<'_>,

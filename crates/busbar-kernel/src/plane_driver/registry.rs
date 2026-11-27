@@ -142,6 +142,13 @@ impl ProtocolWords {
     /// Admit `plane`'s protocol words. `Err` when an image admitted before it already declares one
     /// of them, naming both images and the word; nothing of `plane` is recorded then. A word one
     /// image repeats never reaches here: its describe is refused (`DescribeInvalid`).
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "config load: once per admitted plane image; the refusal text is sized by two configured instance names and a declared word"
+        )
+    )]
     pub fn admit(&mut self, plane: &DescribedPlane<'_>) -> Result<(), String> {
         let taken = plane.protocols.iter().find_map(|word| {
             self.declared
@@ -236,6 +243,13 @@ pub(crate) use crate::off_path::plane_registry::merged_boot_plane_decls;
 /// core lists no section word here. A plane's root term and the keys inside its block (its
 /// members, its rate card, ...) are the plane's, never core keys (ARCH-PLAN D1, KR-I2).
 #[must_use]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "config load: bounded by core's fixed top-level config key list"
+    )
+)]
 pub fn core_owned_sections() -> Vec<&'static str> {
     crate::config::recognizer::core_keys()
         .iter()

@@ -427,6 +427,13 @@ impl CallerRoutes {
     /// The routes of `members` (the member set each is walked in, its source). `None` when no member is a Caller
     /// source: such a seat holds no routes (rule 9).
     #[must_use]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: once per seat assembly, bounded by the configured passthrough members and their carrier fields"
+        )
+    )]
     pub fn of<'s>(
         members: impl IntoIterator<
             Item = (
@@ -660,6 +667,13 @@ impl Egress {
     ///
     /// # Errors
     /// The refusal text naming the first such set with no route.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "config validation: once per seat assembly; the refusal text is sized by one configured member-set name"
+        )
+    )]
     pub fn caller_routes_cover(&self) -> Result<(), String> {
         let routed = |set: &str| {
             self.caller_fields
@@ -2590,6 +2604,13 @@ impl EgressFarEnd<'_> {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (capped with its call output by max_out, at most REPLY_CAP), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+        )
+    )]
     async fn send_attempt(&self, token: &Pass<Route>, mut request: OutboundRequest) -> bool {
         let e = self.egress;
 
@@ -2706,9 +2727,10 @@ impl EgressFarEnd<'_> {
             }
         }
 
-        let Some(within) = pin.as_deref().map_or(Some(Vec::new()), |v| {
-            busbar_contract::conn::codes::within_of(v)
-        }) else {
+        let Some(within) = pin
+            .as_deref()
+            .map_or_else(|| Some(Vec::new()), busbar_contract::conn::codes::within_of)
+        else {
             self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
             self.settle_attempt(&record);
             return false;
@@ -3597,6 +3619,13 @@ impl EgressFarEnd<'_> {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block at most the connector's atomic field block; the piece owns its bytes past the lent scratch"
+        )
+    )]
     async fn next_piece(&self, token: &Pass<Route>) -> Option<FarPiece> {
         let e = self.egress;
         let now = millis_of(e.clock.now());

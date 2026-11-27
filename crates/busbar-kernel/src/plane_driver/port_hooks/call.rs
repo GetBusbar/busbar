@@ -137,6 +137,13 @@ pub(super) fn lends_caller(call: &Call) -> bool {
 
 /// Each actual call has its own grants and confirmed content read, including fallbacks. Every call is
 /// counted and timed here (`busbar_hook_call*`), by the hook's configured name and the call point.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "no allocation: one clock read at each end of a hook call, only when the hook call meter is on"
+    )
+)]
 pub(super) async fn one(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Reply, Failed> {
     let meter = call.meter.at(&call.name, point);
     let started = meter.map(|meter| {
@@ -156,6 +163,13 @@ pub(super) async fn one(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Resu
     result
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "once per granted hook call: the lent copies are bounded by the plane's declared projection fact keys and PROJECT_FIELD names (each name kept once)"
+    )
+)]
 async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Reply, Failed> {
     // The node's monotonic clock, read once for this call: the deadline is set from it and the
     // hook is handed it.
@@ -637,6 +651,13 @@ pub(super) async fn chain(
 /// stage can hand an answer it could not apply on to the calls after the one that gave it. The
 /// position returned is the one after the call that answered (past the last when `on_error`
 /// answered): the `from` that goes on to the next.
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "one clock read at each end of a routing hook call only (the timeout is told apart for routing alone); the on_error order is bounded by the route walk's configured candidate members"
+    )
+)]
 pub(super) async fn chain_from(
     call: &Arc<Call>,
     from: usize,

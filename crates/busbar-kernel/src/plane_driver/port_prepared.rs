@@ -81,6 +81,13 @@ impl PreparationFacts {
         Ok(())
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per prepared attempt (a second estimates record is refused above), bounded by the plane's stated estimate entries; the Vec is the kept estimates"
+        )
+    )]
     pub(super) fn estimates(
         &mut self,
         estimates: wire::PreparedEstimates<'_>,

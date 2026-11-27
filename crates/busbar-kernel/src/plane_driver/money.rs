@@ -2494,6 +2494,13 @@ impl MoneySeam for PlaneMoney {
         first
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one copy of the unit's serving lane, sized by the configured instance and member names"
+        )
+    )]
     fn lane(&self, ctx: &UnitCtx) -> Option<String> {
         self.serving(ctx.key, str::to_owned)
     }

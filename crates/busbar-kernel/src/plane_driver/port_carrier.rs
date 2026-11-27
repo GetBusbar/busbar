@@ -318,6 +318,13 @@ fn carried(held: Option<&dyn super::port_channels::Held>, stream: u64, flags: u3
 /// go, then the end is audited on the unit's books (`media_session_closed`: route, reason, whole seconds; never
 /// any description). What `held` holds that is no media session (a channel) is only let go.
 #[cold]
+#[cfg_attr(
+    not(test),
+    expect(
+        clippy::disallowed_methods,
+        reason = "cold: one clock read per media session end, for its audited duration"
+    )
+)]
 fn media_closed(mut held: Box<dyn Held>, books: &dyn Books, route: u32, end: MediaEnd) {
     let Some(opened) = held.media_opened() else {
         return;
@@ -509,6 +516,13 @@ impl CarrierSession {
 
     /// Resolves one delivery's answer and takes what it and the answers it provoked hand the client. Returns the
     /// upstream exchanges they opened (UP_NEW), in the order they began, for [`Self::carry`].
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per plane delivery: one entry per upstream exchange the plane's answer opened (UP_NEW), stated by the plane, not by client input; the Vec is what carry walks"
+        )
+    )]
     async fn apply<K: Calls + ?Sized>(
         task: &mut Task<'_, K>,
         answer: Answer,
