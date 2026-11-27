@@ -2894,7 +2894,7 @@ mod acceptance_1_5_5_tests;
 mod native_admin_permit_tests;
 
 #[cfg(test)]
-#[cfg(busbar_unit_tests = "d")]
+#[cfg(busbar_unit_tests = "b")] // shard b: it pauses a ticket through governance's ticket_offload_tests helper
 #[path = "tests/ticket_admission_policy.rs"]
 mod ticket_admission_policy;
 
