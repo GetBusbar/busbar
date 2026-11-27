@@ -198,6 +198,12 @@ pub trait Calls {
         &[]
     }
 
+    /// The top-level keys a hook's REWRITE may carry for the plane (D_REWRITE_KEY), in describe order. Empty:
+    /// the plane is handed no REWRITE (`port_hooks::stage` refuses every one before `rewrite`).
+    fn rewrite_keys(&self) -> &[Box<str>] {
+        &[]
+    }
+
     /// What `route` says of media sessions ([`MediaRule`]). The default: it declares none (closed).
     fn route_media(&self, _route: u32) -> MediaRule {
         MediaRule::Closed
@@ -304,6 +310,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn protocols(&self) -> &[Box<str>] {
         PlanePort::protocols(self)
+    }
+
+    fn rewrite_keys(&self) -> &[Box<str>] {
+        PlanePort::rewrite_keys(self)
     }
 
     fn route_media(&self, route: u32) -> MediaRule {
@@ -2951,6 +2961,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let mut answer = self.settle(called, answer)?;
         buffered.release_for(&mut answer, &mut self.emits);
         Ok(answer)
+    }
+
+    /// The top-level keys a hook's REWRITE may carry for this task's plane (D_REWRITE_KEY), decided at load.
+    pub fn rewrite_keys(&self) -> &'k [Box<str>] {
+        let calls: &'k K = self.calls;
+        calls.rewrite_keys()
     }
 
     /// `rewrite` (a hook's REWRITE).

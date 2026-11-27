@@ -870,3 +870,37 @@ fn upstream_carrier_takes_a_free_describe_number() {
     }
     assert!(plane::upstream_carrier_ok(&"a".repeat(128)));
 }
+
+/// SECURITY (PT2b F13G, Z2-35 old-key bypass): the keys a plane's `rewrite` applies take the next free
+/// describe number, a BASE item (absent = the plane takes no REWRITE: a newly required statement for a
+/// plane that takes rewrites, so the plane fingerprint moves); the grammar is one JSON member name of
+/// letters, digits, `_` and `-`, a letter first.
+#[test]
+fn rewrite_key_takes_a_free_describe_number() {
+    use plane::tag as p;
+    assert_eq!(p::D_REWRITE_KEY, 0x01CF);
+    assert!(is_describe(p::D_REWRITE_KEY) && p::LIST.contains(&p::D_REWRITE_KEY));
+    assert!(!p::ADDED_LIST.contains(&p::D_REWRITE_KEY));
+    assert!(!plane::RETIRED_TAGS.contains(&p::D_REWRITE_KEY));
+    for other in [p::D_HEAD_READ, p::D_HELD_PUSH, p::D_UPSTREAM_CARRIER] {
+        assert_ne!(p::D_REWRITE_KEY, other);
+    }
+    assert_eq!(plane::REWRITE_KEYS_MAX, 16);
+    for ok in ["messages", "tools", "system", "a", "toolChoice", "x-y_z9"] {
+        assert!(plane::rewrite_key_ok(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        "1a",
+        "_a",
+        "-a",
+        "a b",
+        "a.b",
+        "a*",
+        "ä",
+        &"a".repeat(65),
+    ] {
+        assert!(!plane::rewrite_key_ok(bad), "{bad}");
+    }
+    assert!(plane::rewrite_key_ok(&"a".repeat(64)));
+}
