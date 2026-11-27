@@ -74,7 +74,7 @@ pub const RUN_RIDER_UNKNOWN_TOTAL: &str = "busbar_run_rider_unknown_total";
 #[cfg_attr(
     not(test),
     expect(
-        clippy::disallowed_macros,
+        clippy::disallowed_methods,
         reason = "after the tick: one owned refusal text per refused rider, at most MAX_RUNS_PER_CANDIDATE per tick"
     )
 )]

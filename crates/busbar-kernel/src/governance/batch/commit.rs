@@ -182,7 +182,6 @@ pub fn watermark_address(node: u64) -> Result<Address, MoneyCommitError> {
     not(test),
     expect(
         clippy::disallowed_methods,
-        clippy::disallowed_macros,
         reason = "batch writer only (the writer's watermark and rider reads, one point read per tick): one value per asked address and one owned error text"
     )
 )]
@@ -605,7 +604,7 @@ pub enum MoneyCommitError {
     /// A watermark row or key that is not canonical.
     Corrupt,
     /// The fold of the batch left the exact range.
-    Fold(FoldError),
+    Fold(Box<FoldError>),
     /// A row was refused (an invalid cell, or a total leaving the exact range).
     Rows(RecordStoreError),
     /// The row writer produced something other than a Put.
@@ -674,7 +673,7 @@ impl TickOutcome {
     #[cfg_attr(
         not(test),
         expect(
-            clippy::disallowed_macros,
+            clippy::disallowed_methods,
             reason = "once per final-flush pass of a refused tick (B6, shutdown): one owned terminal reason"
         )
     )]
@@ -1020,7 +1019,6 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
-            clippy::disallowed_macros,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one clock read per tick phase for the money latch and one owned refusal reason when the batch cannot be built"
         )
     )]
@@ -1038,7 +1036,7 @@ impl MoneyWriter {
         };
         for rider in std::mem::take(&mut self.misfiled) {
             self.refuse_rider(
-                rider,
+                &rider,
                 Refusal::Invalid("rider id outside its owner's range".into()),
                 &mut out,
             );
@@ -1157,7 +1155,6 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
-            clippy::disallowed_macros,
             reason = "once per terminal (fenced or refused): one BUSBAR-8036 line per held tail, then the writer never writes again"
         )
     )]
@@ -1236,13 +1233,13 @@ impl MoneyWriter {
     fn refuse_front_rider(&mut self, refusal: Refusal, out: &mut TickOutcome) {
         if let Some(rider) = self.riders.pop_front() {
             self.doubt_riders = self.doubt_riders.saturating_sub(1);
-            self.refuse_rider(rider, refusal, out);
+            self.refuse_rider(&rider, refusal, out);
         }
     }
 
     /// Refuse `rider` alone (taken out of the held riders by the caller); see
     /// [`Self::refuse_front_rider`].
-    fn refuse_rider(&mut self, rider: Rider, refusal: Refusal, out: &mut TickOutcome) {
+    fn refuse_rider(&mut self, rider: &Rider, refusal: Refusal, out: &mut TickOutcome) {
         tracing::warn!(
             node = self.node,
             rider = rider.id.0,
@@ -1358,7 +1355,6 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
-            clippy::disallowed_macros,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one refusal per culprit rider of an invalid candidate (at most MAX_RUNS_PER_CANDIDATE) and one owned reason"
         )
     )]
@@ -1395,7 +1391,7 @@ impl MoneyWriter {
             Ok(culprits) => culprits,
             Err(failure) => {
                 self.restore(chunk.riders);
-                return self.unchecked(cause, failure);
+                return self.unchecked(cause, &failure);
             }
         };
         if culprits.is_empty() {
@@ -1425,7 +1421,7 @@ impl MoneyWriter {
         }
         self.restore(kept);
         for (rider, refusal) in refused {
-            self.refuse_rider(rider, refusal, out);
+            self.refuse_rider(&rider, refusal, out);
         }
         None
     }
@@ -1437,11 +1433,11 @@ impl MoneyWriter {
     #[cfg_attr(
         not(test),
         expect(
-            clippy::disallowed_macros,
+            clippy::disallowed_methods,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned refusal reason when a rider cannot be checked alone (terminal, once)"
         )
     )]
-    fn unchecked(&mut self, cause: InvalidCandidate, failure: Prepare) -> Option<TickEnd> {
+    fn unchecked(&mut self, cause: InvalidCandidate, failure: &Prepare) -> Option<TickEnd> {
         match failure {
             Prepare::Access(AccessError::Authority) => {
                 self.end(TickEnd::Fenced(
@@ -1475,7 +1471,6 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
-            clippy::disallowed_macros,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one rider's check alone (its predicates and Puts, at most MAX_RUNS_PER_CANDIDATE riders per batch) and its owned refusal text"
         )
     )]
@@ -1561,7 +1556,6 @@ impl MoneyWriter {
         not(test),
         expect(
             clippy::disallowed_methods,
-            clippy::disallowed_macros,
             reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned reason per tick end or refusal, the read rows bounded by the batch's riders (at most MAX_RUNS_PER_CANDIDATE)"
         )
     )]
@@ -2004,7 +1998,6 @@ fn unbilled_rider(node: u64, rider: &Rider, reason: &str, in_doubt: bool) -> u64
     not(test),
     expect(
         clippy::disallowed_methods,
-        clippy::disallowed_macros,
         reason = "once per terminal: the BUSBAR-8036 unbilled line of one tail, bounded by MAX_TAIL_CELLS cells and MAX_TAIL_METERS meters"
     )
 )]
@@ -2045,7 +2038,7 @@ fn money_lines(money: &MoneyTail) -> (String, String) {
 #[cfg_attr(
     not(test),
     expect(
-        clippy::disallowed_macros,
+        clippy::disallowed_methods,
         reason = "batch writer tick only (MoneyWriter::tick, one candidate per tick, never per request): one owned reason per tick that must be sent again"
     )
 )]
@@ -2204,7 +2197,7 @@ impl Sizing {
 #[cfg_attr(
     not(test),
     expect(
-        clippy::disallowed_macros,
+        clippy::disallowed_methods,
         reason = "once per writer open (MoneyWriter::open's fresh-node take, at most TAKE_ATTEMPTS reads): the owned error text of a failed take"
     )
 )]
@@ -2391,6 +2384,9 @@ fn meter_rows(identity: &MeterIdentity, delta: &MeterDelta, out: &mut Vec<(Meter
     }
 }
 
+/// The sealed row Puts of one node, each at its address.
+type NodeRowPuts = Vec<(Address, Secret<Vec<u8>>)>;
+
 /// PURE: this node's own usage and metering row Puts for a folded batch over its committed
 /// totals, and the totals they write. No predicate.
 #[cfg_attr(
@@ -2404,7 +2400,7 @@ fn own_rows(
     node: u64,
     batch: &MoneyBatch,
     own: &OwnTotals,
-) -> Result<(Vec<(Address, Secret<Vec<u8>>)>, OwnTotals), MoneyCommitError> {
+) -> Result<(NodeRowPuts, OwnTotals), MoneyCommitError> {
     let usage: Vec<(UsageCell, i128)> = batch
         .cells()
         .map(|(key, net)| (usage_cell(key), net))

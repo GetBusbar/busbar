@@ -881,11 +881,12 @@ impl RunEntry {
     }
 }
 
+/// The sealed Puts of a run book's rows, each at its address.
+pub type RunPuts = Vec<(Address, Secret<Vec<u8>>)>;
+
 /// The `Absent` predicates and the Puts of `entries`, in order: what the money candidate adds.
 /// Refused when two entries name one row (the book never holds two; this is the last guard).
-pub fn run_rows(
-    entries: &[RunEntry],
-) -> Result<(Vec<Predicate>, Vec<(Address, Secret<Vec<u8>>)>), RunError> {
+pub fn run_rows(entries: &[RunEntry]) -> Result<(Vec<Predicate>, RunPuts), RunError> {
     let mut predicates = Vec::with_capacity(entries.len());
     let mut puts = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -941,7 +942,6 @@ pub async fn read_bindings(
     not(test),
     expect(
         clippy::disallowed_methods,
-        clippy::disallowed_macros,
         reason = "run book on the batch writer's side (beside the money tick, never per request): one value per asked binding or receipt row (at most MAX_BOOK_RUNS) and one owned error text"
     )
 )]
