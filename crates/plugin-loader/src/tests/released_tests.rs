@@ -314,6 +314,41 @@ fn the_loader_table_is_the_pin_file() {
     }
 }
 
+/// A dev engine admits an image built from this same source, for every kind: the stamp names the version each
+/// contract speaks at the fingerprint this source computes. `agree` reads a released line of that version
+/// before the dev arm, so a fingerprint move that keeps the version while `pins/<kind>.pin` still releases
+/// that version at the old fingerprint refuses every image built after the move (and admits the ones built
+/// before it). The move's pin commit therefore carries the kind's released line too, or moves the first number.
+#[test]
+fn a_dev_engine_admits_an_image_built_from_its_own_source() {
+    let core = core();
+    for k in KINDS {
+        let of_kind = kind(k, crate::admit::kind_fp(k));
+        let own = Claims {
+            core: Claim {
+                version: core.speaks,
+                wire: core.wire,
+            },
+            kind: k,
+            of_kind: Claim {
+                version: of_kind.speaks,
+                wire: of_kind.wire,
+            },
+        };
+        let agreed = agree(Build::Dev, &own, &core, &of_kind);
+        assert!(
+            agreed.is_ok(),
+            "{}: a dev engine refuses its own build {} wire {:#018x} ({:?}): pins/{}.pin releases that version \
+             at another fingerprint",
+            k.word(),
+            of_kind.speaks,
+            of_kind.wire,
+            agreed.map(|_| ()).map_err(|refused| refused.why),
+            k.word()
+        );
+    }
+}
+
 /// The predicate a release-engine build holds of its own contracts: its version AND its fingerprint.
 #[test]
 fn a_contract_speaks_a_released_line_only_with_its_version_and_fingerprint() {
