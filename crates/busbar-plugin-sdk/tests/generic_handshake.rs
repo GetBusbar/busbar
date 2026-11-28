@@ -38,3 +38,16 @@ fn the_open_answers_start_facts_are_each_kind_parts_own() {
         );
     }
 }
+
+/// The store-open recoverable gate (`migrate_admit`) is the store kind's host service: its id is the store part's
+/// own, store service 1, unchanged on the wire. (That the generic `host::HostExt` has no `migrate_admit` while
+/// `store::HostExt` does is the pair of doc tests on `host::HostExt`.)
+#[test]
+fn the_recoverable_gate_is_the_store_kinds_service() {
+    use busbar_plugin_sdk::host::service_id;
+    assert_eq!(
+        busbar_plugin_sdk::store::SERVICE_MIGRATE_ADMIT,
+        service_id(KindCode::Store, 1),
+        "store service 1, unchanged on the wire"
+    );
+}
