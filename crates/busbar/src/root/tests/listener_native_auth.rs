@@ -2998,7 +2998,7 @@ async fn failed_attachment_through_supervisor(
 ) -> busbar_contract::response_delivery::DeliverySnapshot {
     use busbar_core_connector::framed_stream::session::Act;
     use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
-    use busbar_plugin_sdk::records::{Reply, U32Rec, Writer};
+    use busbar_plugin_sdk::records::{tag, Reply, U32Rec, Writer};
     use busbar_plugin_sdk::transport::E_HEAD;
     use std::task::{Context, Poll, Waker};
 
