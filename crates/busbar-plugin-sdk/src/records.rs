@@ -1375,18 +1375,13 @@ impl RawWrite for Reply {
         if want <= cap {
             return Ok(());
         }
-        // A fresh block, the bytes copied over, the old block wiped whole (`Zeroize` on a Vec wipes its
-        // capacity, volatile) before it is freed: never `reserve`, which could move the bytes and leave a copy.
-        let mut grown = Vec::with_capacity(
+        regrow(
+            &mut self.buf,
             cap.saturating_mul(2)
                 .min(REPLY_CAP)
                 .max(want)
                 .max(REPLY_MIN),
         );
-        grown.resize(self.buf.len(), 0);
-        crate::secure::copy_bytes(&mut grown, &self.buf);
-        let mut old = core::mem::replace(&mut self.buf, grown);
-        old.zeroize();
         Ok(())
     }
     fn append(&mut self, bytes: &[u8]) {
@@ -1409,61 +1404,159 @@ impl RawWrite for Reply {
         self.buf.truncate(len);
     }
 }
-impl Writer for Reply {
-    fn put_records(&mut self, records: &Reply) -> Result<(), Full> {
-        put_records_in(self, records)
-    }
-    fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
-        put_parts(self, tag, parts)
-    }
-    fn put_pod_nested<T: Pod>(
-        &mut self,
-        tag: u16,
-        prefix: &T,
-        fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
-    ) -> Result<(), Full> {
-        put_prefixed_nested_in(self, tag, prefix.as_bytes(), fill)
-    }
-    fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full> {
-        put_parts(self, tag, &[body])
-    }
-    fn put_u32s(
-        &mut self,
-        tag: u16,
-        fill: impl FnOnce(&mut U32s<'_>) -> Result<(), Full>,
-    ) -> Result<(), Full> {
-        put_u32s_in(self, tag, fill)
-    }
-    fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full> {
-        put_parts(self, tag, &[v.as_bytes()])
-    }
-    fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full> {
-        put_parts(self, tag, &[v.as_bytes(), tail])
-    }
-    fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full> {
-        put_parts(self, tag, &[s.as_bytes()])
-    }
-    fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
-        put_pair_in(self, tag, name, value)
-    }
-    fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full> {
-        put_fact_in(self, key, value)
-    }
-    fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full> {
-        put_fact_text_in(self, key, value)
-    }
-    fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full> {
-        put_metric_in(self, id, op, value, labels)
-    }
-    fn put_nested(
-        &mut self,
-        tag: u16,
-        f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
-    ) -> Result<(), Full> {
-        put_nested_in(self, tag, f)
+/// The `Writer` of an owned growing buffer over its `RawWrite` (`Reply`, `Appender`): one body, so both write
+/// every record the same way.
+macro_rules! owned_writer {
+    ($T:ty) => {
+        impl Writer for $T {
+            fn put_records(&mut self, records: &Reply) -> Result<(), Full> {
+                put_records_in(self, records)
+            }
+            fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
+                put_parts(self, tag, parts)
+            }
+            fn put_pod_nested<T: Pod>(
+                &mut self,
+                tag: u16,
+                prefix: &T,
+                fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+            ) -> Result<(), Full> {
+                put_prefixed_nested_in(self, tag, prefix.as_bytes(), fill)
+            }
+            fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full> {
+                put_parts(self, tag, &[body])
+            }
+            fn put_u32s(
+                &mut self,
+                tag: u16,
+                fill: impl FnOnce(&mut U32s<'_>) -> Result<(), Full>,
+            ) -> Result<(), Full> {
+                put_u32s_in(self, tag, fill)
+            }
+            fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full> {
+                put_parts(self, tag, &[v.as_bytes()])
+            }
+            fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full> {
+                put_parts(self, tag, &[v.as_bytes(), tail])
+            }
+            fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full> {
+                put_parts(self, tag, &[s.as_bytes()])
+            }
+            fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
+                put_pair_in(self, tag, name, value)
+            }
+            fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full> {
+                put_fact_in(self, key, value)
+            }
+            fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full> {
+                put_fact_text_in(self, key, value)
+            }
+            fn put_metric(
+                &mut self,
+                id: u32,
+                op: u32,
+                value: f64,
+                labels: &[&str],
+            ) -> Result<(), Full> {
+                put_metric_in(self, id, op, value, labels)
+            }
+            fn put_nested(
+                &mut self,
+                tag: u16,
+                f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+            ) -> Result<(), Full> {
+                put_nested_in(self, tag, f)
+            }
+        }
+    };
+}
+owned_writer!(Reply);
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.buf.zeroize();
     }
 }
-impl Drop for Reply {
+
+/// Moves `buf` into a fresh block of capacity `cap`: the bytes copied over byte by byte, the old block wiped
+/// whole (`Zeroize` on a Vec wipes its capacity, volatile) before it is freed; never `reserve`, which could move
+/// the bytes and leave a copy (I11). The one growth of every owned record buffer.
+fn regrow(buf: &mut Vec<u8>, cap: usize) {
+    let mut grown = Vec::with_capacity(cap);
+    grown.resize(buf.len(), 0);
+    crate::secure::copy_bytes(&mut grown, buf);
+    let mut old = core::mem::replace(buf, grown);
+    old.zeroize();
+}
+
+/// Records appended to a caller's own buffer, which may already hold bytes (a key prefix, a credential): the
+/// bytes it held stay first, each record follows framed as every `Writer` frames it, and growth wipes the old
+/// block as `Reply` does. No cap but the allocation's; [`Appender::into_vec`] hands the buffer back, and a
+/// dropped `Appender` wipes it. Core's own record encoders (a store's R0 cells) write with it, so a record core
+/// writes is framed by the same code as one a plugin writes.
+pub struct Appender {
+    buf: Vec<u8>,
+}
+
+impl Appender {
+    /// Takes `buf` over; its bytes stay first.
+    pub fn adopt(buf: Vec<u8>) -> Self {
+        Appender { buf }
+    }
+    /// Room for `additional` more bytes in one growth, so a caller that knows its size grows at most once.
+    pub fn reserve(&mut self, additional: usize) -> Result<(), Full> {
+        let want = self.buf.len().checked_add(additional).ok_or(Full)?;
+        if want > self.buf.capacity() {
+            regrow(&mut self.buf, want);
+        }
+        Ok(())
+    }
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.buf
+    }
+    /// The buffer, every byte written so far.
+    pub fn into_vec(mut self) -> Vec<u8> {
+        core::mem::take(&mut self.buf)
+    }
+}
+
+impl RawWrite for Appender {
+    fn written(&self) -> usize {
+        self.buf.len()
+    }
+    fn room(&mut self, need: usize) -> Result<(), Full> {
+        let want = self.buf.len().checked_add(need).ok_or(Full)?;
+        let cap = self.buf.capacity();
+        if want > cap {
+            regrow(
+                &mut self.buf,
+                cap.saturating_mul(2).max(want).max(REPLY_MIN),
+            );
+        }
+        Ok(())
+    }
+    fn append(&mut self, bytes: &[u8]) {
+        assert!(
+            self.buf.capacity() - self.buf.len() >= bytes.len(),
+            "a record write past the room it made"
+        );
+        let at = self.buf.len();
+        self.buf.resize(at + bytes.len(), 0);
+        crate::secure::copy_bytes(&mut self.buf[at..], bytes);
+    }
+    fn patch(&mut self, at: usize, bytes: &[u8]) {
+        crate::secure::copy_bytes(&mut self.buf[at..at + bytes.len()], bytes);
+    }
+    fn truncate(&mut self, len: usize) {
+        if let Some(tail) = self.buf.get_mut(len..) {
+            tail.zeroize();
+        }
+        self.buf.truncate(len);
+    }
+}
+owned_writer!(Appender);
+
+impl Drop for Appender {
     fn drop(&mut self) {
         self.buf.zeroize();
     }
