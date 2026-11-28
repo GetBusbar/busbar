@@ -1090,7 +1090,7 @@ use busbar_plugin_sdk::host_side::codec::plane::answer::{self as sdk_answer, Not
 pub use busbar_plugin_sdk::host_side::codec::plane::answer::{
     fact, fact_key, fault, item, misplaced, need, place, plane_carrier, project_field,
     retired_word, rewrite_fits, walk, Call, Held, RetiredWord, Seen, HELD, MAX_CONTENT,
-    MAX_PROJECT_VALUE, MSG_BITS,
+    MAX_PROJECT_KEYS, MAX_PROJECT_VALUE, MSG_BITS,
 };
 
 /// Core's notes of a plane answer walk: the walk tally, and a projection-cap refusal counted once on
