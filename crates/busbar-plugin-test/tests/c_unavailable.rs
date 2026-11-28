@@ -203,6 +203,7 @@ path = '{lib}'
 api1 = []
 api2 = []
 api3 = []
+api4 = []
 silent = []
 missing = []
 "#,
