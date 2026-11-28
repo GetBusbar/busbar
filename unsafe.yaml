@@ -74,6 +74,9 @@ interim_roots: {}
 # busbar-ffi stays the only first-party home of unsafe). Each row pins every file's exact count, which
 # never rises; the root is excused from #![forbid(unsafe_code)] because upstream unsafe cannot forbid
 # itself. A row arrives with its package and goes with it.
+# PM decision (owner rule "1 crate with all unsafe code"): a vendored package is a third-party DEPENDENCY, like a
+# crates.io crate, so escapes.rs `only_busbar_ffi_holds_unsafe` leaves third_party/ out of the per-crate count;
+# its files stay pinned here exactly.
 vendored:
   third_party/tikv-jemalloc-ctl:
     upstream: "tikv-jemalloc-ctl 0.6.1 (crates.io, checksum 661f1f6a), src byte-identical"
