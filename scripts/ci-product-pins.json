@@ -26,27 +26,27 @@
     {
       "repo": "busbar-auth-ldap",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-ldap",
-      "commit": "6435b2b354a4d9ec25611abc31df1d1f7b0dd53e",
+      "commit": "29fc047ba7558966e71b29eb6b61bb86dbc7c3fd",
       "package": "busbar-auth-ldap-plugin",
       "kind": "auth",
       "alias": "ldap",
       "image": "libbusbar_auth_ldap_plugin.so",
-      "lock_sha256": "7fea051188a45711836b513dbb24f7577d848ee848062d5d929a29327b676f2a",
+      "lock_sha256": "ab0d63372a4a0873a56a6df125255028663cc8a9ccfee8f9d304a330b043ebec",
       "former_names": [
         "busbar-auth-ldap-plugin"
       ],
-      "sdk": "a4891fe540ebb1e7ab2341083ae4629b65644eea"
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-auth-sigv4",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-sigv4",
-      "commit": "9d4be32a191a3f2ff02134e214a3fa2d63b24f80",
+      "commit": "d22e112fc70dc11cbf6d0c0cc6f5809baa80b24a",
       "package": "busbar-auth-sigv4-plugin",
       "kind": "auth",
       "alias": "sigv4",
       "image": "libbusbar_auth_sigv4_plugin.so",
-      "lock_sha256": "c9822579534d134afd6fbc7c86861aba4d61ec1e55c81eb7fa0fa1a3c43ac9a4",
-      "sdk": "a4891fe540ebb1e7ab2341083ae4629b65644eea"
+      "lock_sha256": "2204144a7f62e1a869d411103b8be6114a7386a4714d8e3f1c429c1c188ecf94",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-auth-webhook-signature",
@@ -211,27 +211,27 @@
     {
       "repo": "busbar-auth-oauth",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth",
-      "commit": "6d5b44ecc48554cbccbb5d9047e65a254ab7cbe9",
+      "commit": "5e285d29cee3ea0940b3531f8c6413810199d8e1",
       "package": "busbar-auth-oauth-plugin",
       "kind": "auth",
       "alias": "oauth",
       "image": "libbusbar_auth_oauth_plugin.so",
-      "lock_sha256": "3bbffef33addc1ae4722fb3e85365a7678c97e347f7dfa874de4b669cd3c7821",
-      "sdk": "a4891fe540ebb1e7ab2341083ae4629b65644eea"
+      "lock_sha256": "fd8737808a4e182f03c7c3f5b5415f00b883341e0da2e8aa1f638eac427fde60",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-auth-oidc",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-oidc",
-      "commit": "6236bd2cd318a3ab00d2509aff5c4524c5861b2c",
+      "commit": "cca8b065fc043bc5ab631af12bddeb6ff9a4203e",
       "package": "busbar-auth-oidc-plugin",
       "kind": "auth",
       "alias": "oidc",
       "image": "libbusbar_auth_oidc_plugin.so",
-      "lock_sha256": "3fd1b3797d18e8485bb4a6fea04fa55f4d50190f5ef17176276164809cc6d6c1",
+      "lock_sha256": "04045d162e3f5bcaf26a739dd2d8aee35a5ed497123c097681cf5501f8e88687",
       "former_names": [
         "busbar-auth-oidc-plugin"
       ],
-      "sdk": "a4891fe540ebb1e7ab2341083ae4629b65644eea"
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-export-otlp",
