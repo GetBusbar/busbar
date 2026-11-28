@@ -40,8 +40,7 @@ fn the_open_answers_start_facts_are_each_kind_parts_own() {
 }
 
 /// The store-open recoverable gate (`migrate_admit`) is the store kind's host service: its id is the store part's
-/// own, store service 1, unchanged on the wire. (That the generic `host::HostExt` has no `migrate_admit` while
-/// `store::HostExt` does is the pair of doc tests on `host::HostExt`.)
+/// own, store service 1, unchanged on the wire.
 #[test]
 fn the_recoverable_gate_is_the_store_kinds_service() {
     use busbar_plugin_sdk::host::service_id;
@@ -50,4 +49,43 @@ fn the_recoverable_gate_is_the_store_kinds_service() {
         service_id(KindCode::Store, 1),
         "store service 1, unchanged on the wire"
     );
+}
+
+static HOST: busbar_plugin_sdk::host::Host = busbar_plugin_sdk::host::Host::new(
+    0,
+    busbar_plugin_sdk::host::HostFns {
+        now: None,
+        mono: None,
+        random: None,
+        crypto: None,
+        log: None,
+        log_level: None,
+        grow: None,
+        deployment: None,
+        service: None,
+    },
+);
+
+/// The generic `host::HostExt` names no kind's service. With it in scope, the call `HOST.migrate_admit(1)` resolves
+/// to the one trait here that has the method: were the generic trait to have `migrate_admit` again, the call would
+/// be ambiguous (E0034) and this test would not compile; the assertion holds that nothing else answered it. The
+/// store kind part's `store::HostExt` does have it, and a host without the store service refuses the gate.
+#[test]
+fn the_generic_host_api_has_no_store_gate_and_the_store_part_has_it() {
+    use busbar_plugin_sdk::host::{Host, HostExt as _};
+
+    trait NotGeneric {
+        fn migrate_admit(&self, _recoverable: u64) -> &'static str {
+            "not in the generic host api"
+        }
+    }
+    impl NotGeneric for Host {}
+
+    assert_eq!(HOST.now_ns(), 0, "the generic HostExt is in scope");
+    assert_eq!(HOST.migrate_admit(1), "not in the generic host api");
+
+    let gate: fn(&Host, u64) -> Result<(), busbar_plugin_sdk::fail::Fail> =
+        <Host as busbar_plugin_sdk::store::HostExt>::migrate_admit;
+    let refused = gate(&HOST, 1).err().map(|fail| fail.code());
+    assert_eq!(refused, Some(busbar_plugin_sdk::fail::refused::R_CONFIG));
 }
