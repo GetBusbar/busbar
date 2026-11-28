@@ -4,8 +4,8 @@
 //! Row 21 (designer 2 14:00 (a)-(h), Q5 14:18): the audit batch and its answers round trip, and every answer
 //! grammar break is a `RecErr`.
 
-use busbar_plugin_sdk::kinds::export::export::{AuditBoundsRec, CUSTODY_ACCEPTED};
-use busbar_plugin_sdk::records::{InstanceRec, Reply};
+use crate::kinds::export::export::{AuditBoundsRec, CUSTODY_ACCEPTED};
+use crate::records::{InstanceRec, Reply};
 
 use super::*;
 
@@ -247,18 +247,22 @@ fn the_heads_stated_at_open_round_trip_beside_the_ceiling() {
         Some(CUSTODY_ACCEPTED)
     );
     // The settled grammar ends at the head run for an exporter, and refuses it for any other kind.
-    assert!(crate::codec::settled::for_purpose(
-        Records::new(w.as_bytes()),
-        false,
-        busbar_plugin_sdk::types::KindCode::Export
-    )
-    .is_ok());
-    assert!(crate::codec::settled::for_purpose(
-        Records::new(w.as_bytes()),
-        false,
-        busbar_plugin_sdk::types::KindCode::Auth
-    )
-    .is_err());
+    assert!(
+        crate::host_side::codec::settled::for_purpose(
+            Records::new(w.as_bytes()),
+            false,
+            crate::types::KindCode::Export
+        )
+        .is_ok()
+    );
+    assert!(
+        crate::host_side::codec::settled::for_purpose(
+            Records::new(w.as_bytes()),
+            false,
+            crate::types::KindCode::Auth
+        )
+        .is_err()
+    );
 }
 
 #[test]
