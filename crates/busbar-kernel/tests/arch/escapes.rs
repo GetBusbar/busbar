@@ -914,8 +914,8 @@ fn unsafe_lives_only_in_busbar_ffi_and_never_rises() {
 
 /// The `unsafe` tokens of every package, summed over its tracked `.rs` files (a file belongs to the package of the
 /// deepest manifest above it), and a failure for every package other than busbar-ffi that counts any. Vendored
-/// `third_party/` packages are upstream code, a dependency like any crate, and stay outside the count (owner to
-/// confirm); a file under no package is named as such.
+/// `third_party/` packages are upstream code, a dependency like any crate, and stay outside the count (PM decision, as for a
+/// crates.io dependency); a file under no package is named as such.
 fn per_crate(tree: &Tree) -> (BTreeMap<String, usize>, Vec<String>) {
     let dirs: Vec<&str> = tree
         .manifests
