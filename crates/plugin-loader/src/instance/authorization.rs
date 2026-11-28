@@ -32,8 +32,8 @@ use busbar_contract::net::{self, IpAddr, Ipv6Addr};
 use busbar_plugin_sdk::auth::{AUTHORIZATION_ENDPOINT_MAX, FB_LOGIN_REDIRECT};
 use busbar_plugin_sdk::fail::{refused, CallError, FaultReason};
 use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::codec::auth::decode_authorization_statement;
 use busbar_plugin_sdk::types::KindCode;
-use busbar_ports::codec::auth::decode_authorization_statement;
 use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
 
 use super::operator_hosts::{at_browser_redirect_positions, every_browser_redirect_value};
