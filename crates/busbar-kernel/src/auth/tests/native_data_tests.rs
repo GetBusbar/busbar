@@ -605,6 +605,7 @@ fn arrival_with(
         request_id: binding.invocation().request_id().get(),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     (request, wire.as_bytes().to_vec(), cx, owner)
 }

@@ -322,6 +322,7 @@ fn safe_parked_fetch_checks_lifecycle_and_rejects_counterfeit_cancellation() {
         deadline: Instant::now() + Duration::from_secs(10),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let host = |url: &str, denied: bool, inspect: fn(FetchNeed<'_>)| {
         let mut needs = FakeNeeds::new();
@@ -472,6 +473,7 @@ fn safe_parked_fetch_wipes_request_and_secret_script_owners() {
                 deadline: Instant::now() + Duration::from_secs(10),
                 stack: Default::default(),
                 mono_ns: 0,
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
             &input,
         ),
@@ -516,6 +518,7 @@ fn safe_host_decodes_owned_results_and_preserves_batch_partial_success() {
         deadline: Instant::now() + Duration::from_secs(10),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let answer = h
         .block_on(port.resolve(cx, b"{}"))

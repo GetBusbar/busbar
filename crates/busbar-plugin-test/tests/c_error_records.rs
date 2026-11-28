@@ -245,6 +245,7 @@ fn a_raw_log_over_9999_renders_no_code_and_warns_once() {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     assert!(h
         .block_on(port.resolve(cx, br#"{"name":"raw-log"}"#))

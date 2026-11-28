@@ -257,11 +257,7 @@ fn decline_has_no_prepared_view_and_wrong_record_order_is_atomic() {
 fn attempt_describe() -> Reply {
     let mut reply = Reply::new();
     reply
-        .put_pod_tail(
-            busbar_plugin_sdk::records::tag::D_LEDGER,
-            &busbar_plugin_sdk::records::LedgerDeclRec { flags: 0, _r: 0 },
-            b"tokens.in",
-        )
+        .put(busbar_plugin_sdk::records::tag::D_LEDGER, b"tokens.in")
         .unwrap();
     wire::write_attempt_class(&mut reply, "tokens.in").unwrap();
     // The token-unit class is added by a declared sum (the pin guard refuses an image without one).

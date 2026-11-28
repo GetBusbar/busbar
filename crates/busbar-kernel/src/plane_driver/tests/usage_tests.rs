@@ -242,10 +242,11 @@ fn declared() -> DeclaredClasses {
 fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
     let mut usage = SessionUsage::declaring(&["tokens", "images", "request"]);
     usage.ledger("tokens", 40_000_000).unwrap();
-    usage.ledger("images", 2).unwrap();
-    usage.ledger("request", 1).unwrap();
-    // A later row of the same thing ADDS to the earlier one, in its place.
-    usage.ledger("tokens", 2).unwrap();
+    usage.ledger("images", 2_000_000).unwrap();
+    usage.ledger("request", 1_000_000).unwrap();
+    // A later row of the same thing REPLACES the earlier one, in its place: a lower total corrects it down.
+    usage.ledger("tokens", 42_000_000).unwrap();
+    usage.ledger("tokens", 41_500_000).unwrap();
     let Bill::Usage(kept) = bill(Ending::End, &usage) else {
         panic!("end bills the kept values");
     };
@@ -257,7 +258,7 @@ fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
         vec![
             UsageLine {
                 class: TOKENS,
-                quantity: Count::from_micros(42_000_000),
+                quantity: Count::from_micros(41_500_000),
                 source: QuantitySource::Count,
                 estimated: false,
             },

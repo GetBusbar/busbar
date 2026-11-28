@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-CANCEL-BILL (ABI-MIN3-INTERFACE §14): Additive LEDGER rows and the §12.4 cancel table.
+//! C-CANCEL-BILL (ABI-MIN3-INTERFACE §14): Latest-total LEDGER rows (micros) and the §12.4 cancel table.
 //!
 //! W1-K8A: the arm runs on the kernel's own decider (`plane_driver::usage`, IF §12.4) with the facts the
 //! driver keeps (`far_end_answered`, `streamed`). Rule 4 (the budget hold released once on its own path)
@@ -35,20 +35,21 @@ fn cancel(far_end_answered: bool, streamed: bool) -> Ending {
 }
 
 #[test]
-fn additive_ledger_rows_and_the_cancel_table() {
-    // LEDGER answered on three pieces as 10, 15, 15: each row states only what that answer added.
+fn latest_total_ledger_rows_and_the_cancel_table() {
+    // LEDGER answered on four pieces as running totals 10, 25, 45 and a correction down to 40 (in micros): the
+    // latest total stands, a lower one lowers the bill.
     let mut session = tokens_session();
-    for added in [10, 15, 15] {
-        session.ledger("tokens", added).unwrap();
+    for total in [10_000_000, 25_000_000, 45_000_000, 40_000_000] {
+        session.ledger("tokens", total).unwrap();
     }
     assert_eq!(
         posted(&bill(Ending::End, &session)),
-        Some(vec![40]),
-        "end posts the 40 the rows summed to"
+        Some(vec![40_000_000]),
+        "end posts the latest total, 40 (the correction below 45)"
     );
     assert_eq!(
         posted(&bill(cancel(true, true), &session)),
-        Some(vec![40]),
+        Some(vec![40_000_000]),
         "client gone after streaming posts 40"
     );
     assert_eq!(
@@ -63,17 +64,17 @@ fn additive_ledger_rows_and_the_cancel_table() {
     );
     assert_eq!(
         posted(&bill(Ending::Failed, &session)),
-        Some(vec![40]),
+        Some(vec![40_000_000]),
         "a plane FAULT bills exactly the usage the session accepted (40), once, never an estimate"
     );
     // A report the session refuses is never kept, so it is never billed: the failed session still bills 40.
     assert!(
-        session.ledger("BAD CLASS", 999).is_err(),
+        session.ledger("BAD CLASS", 999_000_000).is_err(),
         "a report with an invalid class is refused"
     );
     assert_eq!(
         posted(&bill(Ending::Failed, &session)),
-        Some(vec![40]),
+        Some(vec![40_000_000]),
         "the refused report adds nothing to what a failed session bills"
     );
 

@@ -3367,6 +3367,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
         }
+        // SDK rc.2: every LEDGER row is audit-recorded as it is stated, the plane's as every other kind's.
+        if let Some(invocation) = &self.invocation {
+            let stater = busbar_ports::ledger::Stater {
+                kind: busbar_plugin_sdk::types::KindCode::Plane,
+                instance: invocation.instance().into(),
+            };
+            let key = busbar_ports::ledger::LedgerKey::unit(invocation.unit());
+            for row in &answer.usage {
+                busbar_ports::ledger::audit(key, &stater, &row.class, row.amount);
+            }
+        }
         // RUN-ONCE: the USAGE rows of an answer that states RUN_USAGE are its run's final usage (the
         // creator's, by the run's binding), never this unit's: judged as every USAGE first (class, scale,
         // source), then moved onto the RUN_USAGE intent, so the session's usage below keeps none of them.

@@ -26,6 +26,7 @@ fn cx(within: Duration) -> CallCx {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 

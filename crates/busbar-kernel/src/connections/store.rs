@@ -500,6 +500,7 @@ impl<R: PluginRecords> StoreConnections<R> {
             request_id: 0,
             stack: CallStack::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         let answer = port
             .login(
@@ -575,6 +576,7 @@ impl<R: PluginRecords> StoreConnections<R> {
                 request_id: 0,
                 stack: who.stack,
                 mono_ns: who.reading(crate::store::monotonic_ns),
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             };
             let answer = port
                 .login(

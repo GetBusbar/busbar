@@ -145,7 +145,7 @@ fn stated(body: &[u8]) -> u64 {
         .expect("a fixture body states one count")
 }
 
-/// The plane's LEDGER row of `actual` widgets.
+/// The plane's LEDGER row: the request's total so far of `actual` widgets, in millionths.
 fn usage(actual: u64, sink: &mut dyn FnMut(PlaneOut<'_>)) {
     sink(PlaneOut::Ledger {
         thing: "widgets",
@@ -252,15 +252,17 @@ impl Calls for Plane {
         }
         live.pieces += 1;
         match live.pieces {
-            // The HEAD: the plane's one LEDGER row (rows add; it states each count once).
+            // The HEAD: the request's total so far (a LEDGER row is a running total, never a delta).
             1 => usage(live.actual, sink),
             // The BODY: nothing.
             2 => {}
-            // The END: the whole reply.
+            // The END: the whole reply and the final total, the same row again (it changes nothing: the latest
+            // total per thing is kept, never added).
             _ => {
                 sink(PlaneOut::Respond { status: 200 });
                 sink(PlaneOut::Body(b"ok"));
                 sink(PlaneOut::End);
+                usage(live.actual, sink);
             }
         }
         Ok(())

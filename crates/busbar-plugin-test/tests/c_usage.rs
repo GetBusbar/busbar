@@ -36,12 +36,12 @@ fn an_undeclared_usage_class_is_dropped_and_named_for_the_audit() {
         .collect();
     let mut session = SessionUsage::declared(described);
     assert_eq!(
-        session.ledger("videos", 3),
+        session.ledger("videos", 3_000_000),
         Err(UsageInvalid::Class),
         "a class the plane never described is refused by the session and never kept"
     );
     for class in ["tokens", "images"] {
-        session.ledger(class, 3).unwrap();
+        session.ledger(class, 3_000_000).unwrap();
     }
     let Bill::Usage(kept) = bill(Ending::End, &session) else {
         panic!("an end with LEDGER rows bills them");

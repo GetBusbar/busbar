@@ -2475,6 +2475,7 @@ impl EgressFarEnd<'_> {
                     request_id: self.route.unit.get(),
                     stack: Default::default(),
                     mono_ns: now.mono_ns,
+                    ledger: busbar_ports::ledger::LedgerKey::unit(self.route.unit.get()),
                 },
                 &input,
                 // The walk's held carrier line, which a Caller-source binding reads its key from (the one
@@ -2556,6 +2557,7 @@ impl EgressFarEnd<'_> {
                     request_id: self.route.unit.get(),
                     stack: Default::default(),
                     mono_ns: now.mono_ns,
+                    ledger: busbar_ports::ledger::LedgerKey::unit(self.route.unit.get()),
                 },
                 self.route.subject.as_deref(),
                 &binding.upstream,
@@ -3428,6 +3430,7 @@ impl EgressFarEnd<'_> {
                     request_id: self.route.unit.get(),
                     stack: Default::default(),
                     mono_ns: now.mono_ns,
+                    ledger: busbar_ports::ledger::LedgerKey::unit(self.route.unit.get()),
                 },
                 &input,
             ),

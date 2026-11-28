@@ -59,8 +59,6 @@ pub enum UsageInvalid {
     /// plane did not declare ([`SessionUsage::declares`] tells the two apart). Either way the session
     /// notes it ([`SessionUsage::refuse_undeclared`]) and its end audits `usage_class_undeclared` once.
     Class,
-    /// Retained for the refusal texts; the latest-total rule has no sum to overflow, so nothing states it.
-    Overflow,
 }
 
 /// One kept value: the session's running total for (class, source).

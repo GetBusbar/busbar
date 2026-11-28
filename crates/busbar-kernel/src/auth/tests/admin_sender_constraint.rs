@@ -245,6 +245,7 @@ mod native_gate {
                 request_id: 9,
                 stack: Default::default(),
                 mono_ns: 0,
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
             request,
         };

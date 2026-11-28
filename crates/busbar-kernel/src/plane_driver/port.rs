@@ -1069,6 +1069,7 @@ impl PortDriver {
             request_id: 0,
             stack: Default::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         let answer = self.port.admin(cx, ADMIN_TICK, &[]).await?;
         let out = TickAnswer::read(answer).map_err(|_| PortError::Failed {
@@ -1120,6 +1121,7 @@ impl PortDriver {
             request_id: 0,
             stack: Default::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         if let Err(error) = self.port.admin(cx, ADMIN_CARRIER_END, arg.as_bytes()).await {
             tracing::warn!(?error, carrier = carrier.get(), "plane carrier end failed");

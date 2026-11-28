@@ -623,6 +623,7 @@ impl UpstreamHttp {
             request_id: 0,
             stack: Default::default(),
             mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         binding
             .credential(cx, &input, None)

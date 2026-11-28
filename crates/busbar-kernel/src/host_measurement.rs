@@ -259,7 +259,7 @@ impl MeasurementEvidence {
         Ok(())
     }
 }
-fn system_identity(kind: &str, namespace: &str) -> String {
+pub(crate) fn system_identity(kind: &str, namespace: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(b"busbar/system-measurement/v1\0");
     for part in [kind, namespace] {

@@ -3260,7 +3260,7 @@ fn answer_first_an_accept_with_no_usage_passes_and_the_first_crossing_usage_cuts
     ]);
     plane.classes = &["seconds"];
     plane.ending = true;
-    let money = StatedMoney::new(10);
+    let money = StatedMoney::new(10_000_000);
     let call = place_on(Placed::new(plane), &money);
     assert_eq!(call.accepts, 1, "the accept with no usage stated passed");
     let judged = money.judged.lock().unwrap().clone();

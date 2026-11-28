@@ -59,6 +59,7 @@ fn the_file_matches_describe_and_every_number_the_suite_saw() {
         request_id: id,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
 
     let admitted = admit_header(fx::probe::PLUGIN.plugin()).unwrap_or_else(|r| panic!("{r:?}"));

@@ -214,7 +214,7 @@ fn delivered<'o>(mut recs: Records<'o>, confirm: bool) -> Result<Delivered<'o>, 
                 }
                 seen = Some(found);
             }
-            generic::METRIC => {}
+            generic::METRIC | generic::LEDGER | generic::LEDGER_UNREAD => {}
             other => return Err(RecErr::Unknown(other)),
         }
     }
@@ -241,7 +241,7 @@ fn confirmed(recs: Records<'_>) -> Result<CustodyRec, RecErr> {
                 }
                 found = Some(value);
             }
-            generic::METRIC => {}
+            generic::METRIC | generic::LEDGER | generic::LEDGER_UNREAD => {}
             tag::CUSTODY => return Err(RecErr::Size),
             other => return Err(RecErr::Unknown(other)),
         }
@@ -465,7 +465,7 @@ fn audit_reply(recs: Records<'_>) -> Result<AuditReply<'_>, RecErr> {
                     _ => return Err(RecErr::Size),
                 });
             }
-            generic::METRIC => {}
+            generic::METRIC | generic::LEDGER | generic::LEDGER_UNREAD => {}
             other => return Err(RecErr::Unknown(other)),
         }
     }
@@ -675,7 +675,7 @@ pub fn rendered<'o>(recs: Records<'o>) -> Result<(&'o str, &'o [u8]), RecErr> {
         match rec.tag {
             tag::CONTENT_TYPE if content_type.is_none() => content_type = Some(rec.text()?),
             tag::BODY if body.is_none() => body = Some(rec.body),
-            generic::METRIC => {}
+            generic::METRIC | generic::LEDGER | generic::LEDGER_UNREAD => {}
             other => return Err(RecErr::Unknown(other)),
         }
     }

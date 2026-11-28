@@ -48,6 +48,7 @@ pub fn call_cx(within: std::time::Duration) -> CallCx {
         request_id: 1,
         stack: busbar_plugin_sdk::host_side::caller::CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
