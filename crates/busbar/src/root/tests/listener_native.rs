@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_sdk::records::{Reply, Writer};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 
 fn request_budget(bytes: u32) -> (Arc<ProcessAdmission>, RequestLease) {
     let budget = ProcessAdmission::with_limits(2, bytes, 0);
