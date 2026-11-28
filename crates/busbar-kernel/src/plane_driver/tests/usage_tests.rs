@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! IF §12.4: additive LEDGER rows per thing, the cancel table and the ledger mapping.
+//! IF §12.4: latest-total LEDGER rows per thing, the cancel table and the ledger mapping.
 
 use super::*;
 
@@ -23,26 +23,27 @@ fn amounts(bill: &Bill<'_>) -> Vec<(String, u64)> {
     }
 }
 
-/// One thing keeps one running sum: its rows ADD (7 then 2 is 9), and the one source it keeps is the reported one.
+/// One thing keeps one total: the LATEST row replaces the earlier (7 then 2 is 2, never 9), and the one source it
+/// keeps is the reported one.
 #[test]
-fn one_thing_keeps_one_sum_of_its_rows() {
+fn one_thing_keeps_the_latest_total_of_its_rows() {
     let mut usage = SessionUsage::declaring(&["tokens"]);
-    usage.ledger("tokens", 7).unwrap();
-    usage.ledger("tokens", 2).unwrap();
+    usage.ledger("tokens", 7_000_000).unwrap();
+    usage.ledger("tokens", 2_000_000).unwrap();
     let kept: Vec<_> = usage.last().iter().map(|r| (r.source, r.amount)).collect();
-    assert_eq!(kept, vec![(SRC_REPORTED, 9)]);
+    assert_eq!(kept, vec![(SRC_REPORTED, 2_000_000)]);
 }
 
 #[test]
 fn the_cancel_table() {
     let mut usage = SessionUsage::declaring(&["tokens", "floor"]);
-    usage.ledger("tokens", 40).unwrap();
-    usage.ledger("floor", 3).unwrap();
+    usage.ledger("tokens", 40_000_000).unwrap();
+    usage.ledger("floor", 3_000_000).unwrap();
 
     // Client gone after streaming: the billing sources only (rule 2).
     assert_eq!(
         amounts(&bill(cancel(true, true), &usage)),
-        vec![("tokens".into(), 40), ("floor".into(), 3)]
+        vec![("tokens".into(), 40_000_000), ("floor".into(), 3_000_000)]
     );
     // Before any upstream head: nothing and no estimate (rule 1).
     assert_eq!(bill(cancel(false, false), &usage), Bill::Nothing);
@@ -54,7 +55,7 @@ fn the_cancel_table() {
     // accepted, whatever its ending"), and only its billing sources (rule 2): never an estimate.
     assert_eq!(
         amounts(&bill(Ending::Failed, &usage)),
-        vec![("tokens".into(), 40), ("floor".into(), 3)]
+        vec![("tokens".into(), 40_000_000), ("floor".into(), 3_000_000)]
     );
     // A normal end posts every kept value (INTERFACE-MOVE row 20: no estimate is ever kept).
     assert_eq!(amounts(&bill(Ending::End, &usage)).len(), 2);
@@ -87,9 +88,11 @@ fn a_bad_usage_is_refused_and_not_kept() {
     );
     assert!(usage.is_empty());
     usage.ledger("cache_write_30m:a.b", 1).unwrap();
+    usage.ledger("cache_write_30m:a.b", u64::MAX).unwrap();
     assert_eq!(
-        usage.ledger("cache_write_30m:a.b", u64::MAX),
-        Err(UsageInvalid::Overflow)
+        usage.last()[0].amount,
+        u64::MAX,
+        "the latest total stands: nothing sums, nothing overflows"
     );
 }
 
@@ -165,10 +168,10 @@ fn usage_class_undeclared_is_noted_once_cut_and_escaped() {
 #[test]
 fn usage_class_declared_still_totals_exactly() {
     let mut usage = SessionUsage::declared(plane_declares(&["tokens", "request"]));
-    usage.ledger("tokens", 40).unwrap();
-    usage.ledger("request", 1).unwrap();
+    usage.ledger("tokens", 40_000_000).unwrap();
+    usage.ledger("request", 1_000_000).unwrap();
     assert_eq!(usage.ledger("images", 2), Err(UsageInvalid::Class));
-    usage.ledger("tokens", 1).unwrap();
+    usage.ledger("tokens", 41_000_000).unwrap();
     let Bill::Usage(kept) = bill(Ending::End, &usage) else {
         panic!("end bills the kept values");
     };
@@ -193,7 +196,7 @@ fn usage_class_declared_still_totals_exactly() {
     );
     assert_eq!(
         amounts(&bill(Ending::Failed, &usage)),
-        vec![("tokens".into(), 41), ("request".into(), 1)]
+        vec![("tokens".into(), 41_000_000), ("request".into(), 1_000_000)]
     );
 }
 
@@ -238,7 +241,7 @@ fn declared() -> DeclaredClasses {
 #[test]
 fn an_undeclared_class_is_dropped_and_named_for_the_audit() {
     let mut usage = SessionUsage::declaring(&["tokens", "images", "request"]);
-    usage.ledger("tokens", 40).unwrap();
+    usage.ledger("tokens", 40_000_000).unwrap();
     usage.ledger("images", 2).unwrap();
     usage.ledger("request", 1).unwrap();
     // A later row of the same thing ADDS to the earlier one, in its place.
@@ -306,33 +309,41 @@ fn every_declared_unit_has_its_estimate_read_the_same_way() {
     }
 }
 
-/// SDK rc.2 money ruling: a plane states its ledger as generic LEDGER rows `{thing, count}`, per answer and
-/// ADDITIVE: core sums every row of a thing over the session and posts the sum once, at its end. A thing the
-/// plane did not declare is refused; a sum past the count range is refused, never wrapped.
+/// SDK rc.2 money ruling (owner final): a LEDGER row is the request's total so far of a thing, in millionths of
+/// a unit. Core keeps the LATEST total per thing and bills the final one: a lower total lowers the bill, the same
+/// row twice changes nothing, rows of different things are independent. An undeclared thing is refused.
 #[test]
-fn ledger_rows_add_per_thing() {
-    let mut usage = SessionUsage::declaring(&["tokens.out", "connections"]);
-    usage.ledger("tokens.out", 7).unwrap();
-    usage.ledger("connections", 1).unwrap();
-    usage.ledger("tokens.out", 5).unwrap();
-    let kept: Vec<(String, u64)> = usage
-        .last()
-        .iter()
-        .map(|r| (r.class.to_string(), r.amount))
-        .collect();
+fn latest_total_wins_per_thing() {
+    let mut usage = SessionUsage::declaring(&["tokens", "request"]);
+    usage.ledger("tokens", 7_000_000).unwrap();
+    usage.ledger("request", 1_000_000).unwrap();
+    usage.ledger("tokens", 12_000_000).unwrap();
+    let kept = |usage: &SessionUsage| -> Vec<(String, u64)> {
+        usage
+            .last()
+            .iter()
+            .map(|r| (r.class.to_string(), r.amount))
+            .collect()
+    };
     assert_eq!(
-        kept,
-        vec![("tokens.out".into(), 12), ("connections".into(), 1)]
+        kept(&usage),
+        vec![("tokens".into(), 12_000_000), ("request".into(), 1_000_000)]
     );
+    // A correction is a lower total: the bill follows it.
+    usage.ledger("tokens", 5_000_000).unwrap();
+    assert_eq!(kept(&usage)[0].1, 5_000_000);
+    let Bill::Usage(billed) = bill(Ending::End, &usage) else {
+        panic!("end bills the kept totals");
+    };
+    let mapped = declared().map(billed);
+    assert_eq!(mapped.lines[0].quantity, Count::from_micros(5_000_000));
+    // The same row twice changes nothing, not even the revision.
     let revision = usage.revision();
-    usage.ledger("connections", 0).unwrap();
-    assert_eq!(usage.revision(), revision, "a zero row changes nothing");
-    assert_eq!(
-        usage.ledger("tokens.out", u64::MAX),
-        Err(UsageInvalid::Overflow)
-    );
+    usage.ledger("tokens", 5_000_000).unwrap();
+    usage.ledger("request", 1_000_000).unwrap();
+    assert_eq!(usage.revision(), revision, "a duplicate row is idempotent");
     assert_eq!(usage.ledger("images", 1), Err(UsageInvalid::Class));
-    assert_eq!(usage.last()[0].amount, 12, "a refused row keeps nothing");
+    assert_eq!(kept(&usage)[0].1, 5_000_000, "a refused row keeps nothing");
 }
 
 /// SDK rc.2 money ruling: the expectation a hook's cost term and the budget reserve read is the OPERATOR's
