@@ -401,6 +401,7 @@ dependencies = [
  "busbar-artifact-metadata",
  "busbar-contract",
  "busbar-crypto",
+ "busbar-ffi",
  "busbar-plugin-sdk",
  "busbar-plugin-test",
  "busbar-seal",
@@ -468,6 +469,7 @@ dependencies = [
  "base64 0.22.1",
  "busbar-contract",
  "busbar-crypto",
+ "busbar-ffi",
  "busbar-kernel",
  "busbar-kernel-egress",
  "busbar-plugin-loader",
@@ -563,9 +565,11 @@ dependencies = [
 name = "busbar-ffi"
 version = "1.6.0-rc.2"
 dependencies = [
+ "libc",
  "libloading",
  "loom",
  "object",
+ "windows-sys 0.61.2",
  "zerocopy",
 ]
 
@@ -759,7 +763,6 @@ dependencies = [
  "hex",
  "jsonschema",
  "libc",
- "libloading",
  "log",
  "metrics",
  "rustix",

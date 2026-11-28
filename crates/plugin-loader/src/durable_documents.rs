@@ -102,8 +102,6 @@ mod platform {
     use super::*;
     use crate::migration_secrets::unix::{name, open_at, parent_directory};
     use rustix::fs::{AtFlags, Mode, OFlags};
-    #[cfg(target_os = "macos")]
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::{
         ffi::{CStr, CString},
@@ -138,7 +136,7 @@ mod platform {
         put(&mut out, &(m.mode() & 0o7777).to_le_bytes())?;
         #[cfg(target_os = "macos")]
         {
-            mac_acl::append_to(file, &mut out)?;
+            busbar_ffi::os::mac_acl::read_extended(file, |text| append(&mut out, text))??;
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -175,7 +173,13 @@ mod platform {
         let acl = field(&mut bytes)?;
         #[cfg(target_os = "macos")]
         {
-            mac_acl::set(file, acl)?;
+            busbar_ffi::os::mac_acl::set_extended(file, acl).map_err(|error| {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    invalid()
+                } else {
+                    error
+                }
+            })?;
         }
         #[cfg(not(target_os = "macos"))]
         if !acl.is_empty() {
@@ -342,73 +346,6 @@ mod platform {
         Ok(DocumentReplace::Published)
     }
 
-    #[cfg(target_os = "macos")]
-    mod mac_acl {
-        use super::*;
-        unsafe extern "C" {
-            fn acl_init(count: libc::c_int) -> *mut libc::c_void;
-            fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_uint) -> *mut libc::c_void;
-            fn acl_to_text(acl: *mut libc::c_void, len: *mut libc::ssize_t) -> *mut libc::c_char;
-            fn acl_from_text(text: *const libc::c_char) -> *mut libc::c_void;
-            fn acl_set_fd_np(
-                fd: libc::c_int,
-                acl: *mut libc::c_void,
-                kind: libc::c_uint,
-            ) -> libc::c_int;
-            fn acl_free(value: *mut libc::c_void) -> libc::c_int;
-        }
-        struct Owned(*mut libc::c_void);
-        impl Drop for Owned {
-            fn drop(&mut self) {
-                // SAFETY: each Owned holds one native allocation from the ACL API.
-                unsafe {
-                    acl_free(self.0);
-                }
-            }
-        }
-        /// Append the file's extended ACL text (empty when it has none) as one field of `out`.
-        pub(super) fn append_to(file: &File, out: &mut SecureVec) -> io::Result<()> {
-            // SAFETY: the file descriptor is live; ACL_TYPE_EXTENDED is from the platform header.
-            let acl = Owned(unsafe { acl_get_fd_np(file.as_raw_fd(), 0x100) });
-            if acl.0.is_null() {
-                let error = io::Error::last_os_error();
-                // macOS reports ENOENT for an existing regular file with no extended ACL.
-                if error.kind() == io::ErrorKind::NotFound {
-                    return append(out, &[]);
-                }
-                return Err(error);
-            }
-            let mut len = 0;
-            // SAFETY: ACL is valid and len is writable for this call.
-            let text = Owned(unsafe { acl_to_text(acl.0, &mut len) }.cast());
-            if text.0.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: acl_to_text returns a valid NUL-terminated allocated text until Owned drops.
-            let acl = unsafe { CStr::from_ptr(text.0.cast()) };
-            append(out, acl.to_bytes())
-        }
-        pub(super) fn set(file: &File, bytes: &[u8]) -> io::Result<()> {
-            let text = CString::new(bytes).map_err(|_| invalid())?;
-            // SAFETY: an empty ACL is explicitly initialized; otherwise the terminated text
-            // is parsed by the native ACL parser. Both return independently owned ACLs.
-            let acl = Owned(unsafe {
-                if bytes.is_empty() {
-                    acl_init(0)
-                } else {
-                    acl_from_text(text.as_ptr())
-                }
-            });
-            if acl.0.is_null() {
-                return Err(invalid());
-            }
-            // SAFETY: ACL and live file descriptor remain valid throughout this call.
-            if unsafe { acl_set_fd_np(file.as_raw_fd(), acl.0, 0x100) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        }
-    }
     mod xattrs {
         use super::*;
         /// Append the file's security xattrs to `out`, each as a key field then a value field,
@@ -473,32 +410,14 @@ mod platform {
     use std::{
         fs::{File, OpenOptions},
         io::Write,
-        os::windows::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-            io::AsRawHandle,
-        },
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
         path::{Component, PathBuf, Prefix},
     };
-    use windows_sys::Win32::{
-        Foundation::HANDLE,
-        Security::{
-            Authorization::{SetSecurityInfo, SE_FILE_OBJECT},
-            GetKernelObjectSecurity, GetSecurityDescriptorControl, DACL_SECURITY_INFORMATION,
-            GROUP_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-            PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED, SE_SACL_PRESENT,
-            UNPROTECTED_DACL_SECURITY_INFORMATION,
-        },
-        Storage::FileSystem::{
-            FileRenameInfoEx, GetFileInformationByHandle, SetFileInformationByHandle,
-            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_REPARSE_POINT,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH,
-            FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        },
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
     };
-    fn handle(file: &File) -> HANDLE {
-        file.as_raw_handle() as HANDLE
-    }
     fn stage(name: &str, error: io::Error) -> io::Error {
         io::Error::new(
             error.kind(),
@@ -567,48 +486,12 @@ mod platform {
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH)
             .open(path)
     }
+    // The native calls are busbar-ffi's (the one unsafe crate, feature `os`).
     pub(super) fn identity(file: &File) -> io::Result<[u8; 12]> {
-        // SAFETY: the native output record permits an all-zero initial value.
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: live handle and writable struct are valid throughout the native call.
-        if unsafe { GetFileInformationByHandle(handle(file), &mut info) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut out = [0; 12];
-        out[..4].copy_from_slice(&info.dwVolumeSerialNumber.to_le_bytes());
-        out[4..8].copy_from_slice(&info.nFileIndexHigh.to_le_bytes());
-        out[8..].copy_from_slice(&info.nFileIndexLow.to_le_bytes());
-        Ok(out)
+        busbar_ffi::os::win_file::identity(file)
     }
     pub(super) fn security(file: &File) -> io::Result<Vec<u8>> {
-        let flags = OWNER_SECURITY_INFORMATION
-            | GROUP_SECURITY_INFORMATION
-            | DACL_SECURITY_INFORMATION
-            | LABEL_SECURITY_INFORMATION;
-        let mut needed = 0;
-        // SAFETY: zero buffer queries the native self-relative descriptor length.
-        unsafe {
-            GetKernelObjectSecurity(handle(file), flags, std::ptr::null_mut(), 0, &mut needed);
-        }
-        if needed == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut bytes = vec![0; needed as usize];
-        // SAFETY: bytes owns exactly the requested native output buffer.
-        if unsafe {
-            GetKernelObjectSecurity(
-                handle(file),
-                flags,
-                bytes.as_mut_ptr().cast(),
-                needed,
-                &mut needed,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        bytes.truncate(needed as usize);
-        Ok(bytes)
+        busbar_ffi::os::win_file::security(file)
     }
     fn metadata(parent: &File, file: &File) -> io::Result<SecureVec> {
         let mut bytes = SecureVec::new();
@@ -621,171 +504,20 @@ mod platform {
         append(&mut bytes, &security(file)?)?;
         Ok(bytes)
     }
-    // Validate every relative native descriptor span before passing protected stored bytes to Win32.
-    fn valid_descriptor(bytes: &[u8]) -> bool {
-        if bytes.len() < 20
-            || bytes[0] != 1
-            || u16::from_le_bytes([bytes[2], bytes[3]]) & 0x8000 == 0
-        {
-            return false;
-        }
-        for (slot, sid) in [(4, true), (8, true), (12, false), (16, false)] {
-            let offset =
-                u32::from_le_bytes(bytes[slot..slot + 4].try_into().expect("header length"))
-                    as usize;
-            if offset == 0 {
-                continue;
-            }
-            let Some(header) = bytes.get(offset..).and_then(|tail| tail.get(..8)) else {
-                return false;
-            };
-            let length = if sid {
-                if header[0] != 1 || header[1] > 15 {
-                    return false;
-                }
-                8 + usize::from(header[1]) * 4
-            } else {
-                usize::from(u16::from_le_bytes([header[2], header[3]]))
-            };
-            if offset < 20
-                || length < 8
-                || offset
-                    .checked_add(length)
-                    .is_none_or(|end| end > bytes.len())
-            {
-                return false;
-            }
-            if !sid {
-                let mut at = offset + 8;
-                for _ in 0..u16::from_le_bytes([header[4], header[5]]) {
-                    let Some(ace) = bytes.get(at..).and_then(|tail| tail.get(..4)) else {
-                        return false;
-                    };
-                    let size = usize::from(u16::from_le_bytes([ace[2], ace[3]]));
-                    if size < 4 || at.checked_add(size).is_none_or(|end| end > offset + length) {
-                        return false;
-                    }
-                    at += size;
-                }
-            }
-        }
-        true
-    }
     fn restore(file: &File, saved: &[u8]) -> io::Result<()> {
         let mut input = saved;
         let descriptor = field(&mut input)?;
-        if !input.is_empty() || !valid_descriptor(descriptor) {
+        if !input.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid document publication security descriptor spans",
             ));
         }
-        let mut descriptor = descriptor.to_vec();
-        let mut control = 0;
-        let mut revision = 0;
-        // SAFETY: descriptor is the self-relative native descriptor captured into this protected checkpoint.
-        if unsafe {
-            GetSecurityDescriptorControl(
-                descriptor.as_mut_ptr().cast(),
-                &mut control,
-                &mut revision,
-            )
-        } == 0
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid document publication security descriptor control",
-            ));
-        }
-        let protection = if control & SE_DACL_PROTECTED != 0 {
-            PROTECTED_DACL_SECURITY_INFORMATION
-        } else {
-            UNPROTECTED_DACL_SECURITY_INFORMATION
-        };
-        let pointer = descriptor.as_mut_ptr();
-        let component = |slot: usize| {
-            let offset = u32::from_le_bytes(
-                descriptor[slot..slot + 4]
-                    .try_into()
-                    .expect("validated descriptor header"),
-            ) as usize;
-            if offset == 0 {
-                std::ptr::null_mut()
-            } else {
-                // SAFETY: valid_descriptor checked every component's complete span.
-                unsafe { pointer.add(offset).cast() }
-            }
-        };
-        // Setting a null label SACL synthesizes SE_SACL_PRESENT. If the original
-        // label SACL was absent, leave the same-parent temporary's label unchanged;
-        // the exact readback below still refuses any differing inherited policy.
-        let label = if control & SE_SACL_PRESENT != 0 {
-            LABEL_SECURITY_INFORMATION
-        } else {
-            0
-        };
-        // SAFETY: the temporary file handle and every pointer into the checked
-        // self-relative descriptor remain live. Use the filesystem-specific API
-        // so the original DACL's automatic inheritance remains represented.
-        let result = unsafe {
-            SetSecurityInfo(
-                handle(file),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION
-                    | GROUP_SECURITY_INFORMATION
-                    | DACL_SECURITY_INFORMATION
-                    | label
-                    | protection,
-                component(4),
-                component(8),
-                component(16).cast(),
-                component(12).cast(),
-            )
-        };
-        if result != 0 {
-            return Err(io::Error::from_raw_os_error(result as i32));
-        }
-        Ok(())
+        // busbar-ffi checks every span of the descriptor before any native call.
+        busbar_ffi::os::win_file::set_security(file, descriptor)
     }
     fn rename(file: &File, destination: &Path, replace: bool) -> io::Result<()> {
-        let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
-        if name.is_empty() || name.contains(&0) || !destination.is_absolute() {
-            return Err(invalid());
-        }
-        let name_bytes = name.len().checked_mul(2).ok_or_else(invalid)?;
-        let length = std::mem::offset_of!(FILE_RENAME_INFO, FileName)
-            .checked_add(name_bytes)
-            .ok_or_else(invalid)?
-            .max(std::mem::size_of::<FILE_RENAME_INFO>());
-        let length_u32 = u32::try_from(length).map_err(|_| invalid())?;
-        // usize storage gives FILE_RENAME_INFO its native pointer alignment. The
-        // filename offset comes from windows-sys, including platform ABI padding.
-        let mut storage = vec![0usize; length.div_ceil(std::mem::size_of::<usize>())];
-        let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-        // SAFETY: aligned initialized storage spans the complete native header and
-        // UTF-16 name. Native pointers are retained for the whole synchronous call.
-        unsafe {
-            // FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS lets the
-            // original's deny-write/byte-lock handles remain live during replacement.
-            (*info).Anonymous.Flags = if replace {
-                0x0000_0001 | 0x0000_0002
-            } else {
-                0
-            };
-            (*info).RootDirectory = std::ptr::null_mut();
-            (*info).FileNameLength = u32::try_from(name_bytes).map_err(|_| invalid())?;
-            std::ptr::copy_nonoverlapping(
-                name.as_ptr(),
-                std::ptr::addr_of_mut!((*info).FileName).cast::<u16>(),
-                name.len(),
-            );
-            if SetFileInformationByHandle(handle(file), FileRenameInfoEx, info.cast(), length_u32)
-                == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
-        Ok(())
+        busbar_ffi::os::win_file::rename(file, destination, replace)
     }
     pub(super) fn inspect(
         path: &Path,

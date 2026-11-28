@@ -171,20 +171,17 @@ mod tests {
     }
 
     #[test]
-    #[allow(unsafe_code)]
     fn an_early_reference_refusal_retires_all_unconsumed_guarded_payloads() {
         use crate::alloc_counter::{watch_initialized_payload, InitializedPayloadProbe};
-        // SAFETY: all registered strings remain exclusively owned on this thread until freed.
-        let probe = unsafe { InitializedPayloadProbe::start().unwrap() };
+        // All registered strings remain exclusively owned on this thread until freed.
+        let probe = InitializedPayloadProbe::start().unwrap();
         let key = "a-unknown-reference-member".to_owned();
         let value = "private-descriptor-value".to_owned();
         let nested = "unconsumed-nested-material".to_owned();
-        // SAFETY: each slice is the initialized prefix at the base of its owned string allocation.
-        unsafe {
-            watch_initialized_payload(key.as_bytes());
-            watch_initialized_payload(value.as_bytes());
-            watch_initialized_payload(nested.as_bytes());
-        }
+        // Each slice is the initialized prefix at the base of its owned string allocation.
+        watch_initialized_payload(key.as_bytes());
+        watch_initialized_payload(value.as_bytes());
+        watch_initialized_payload(nested.as_bytes());
         let tree = Tree(Value::Object(
             [
                 (key, Value::String(value)),

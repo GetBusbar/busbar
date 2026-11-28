@@ -35,6 +35,9 @@
 //! document is `busbar_plugin_loader::release_trust::wire`'s alone; the release gate
 //! (`busbar-publish-gate`, owner release tooling) drives these commands and never spells a byte.
 
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
+
 use busbar_plugin_loader::release_trust::{self, wire, ReleaseKey};
 #[cfg(test)]
 use busbar_plugin_loader::settings_schema::validate_secret_fields;

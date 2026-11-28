@@ -85,10 +85,17 @@ struct Loader {
     reason: String,
 }
 
-/// The boundary's whole count: `ffi` plus the loader module. It never rises (the split of busbar-ffi into the sdk's
-/// `ffi` and the loader's `image` moved tokens between them).
+/// The tree's whole count: busbar-ffi, a loader row (registers between the split and busbar-ffi held one) and every
+/// interim row. It never rises: moving an interim site into busbar-ffi (owner ruling, SDK-CRATE-DESIGN §10) moves
+/// its tokens between the parts, and replacing one with a safe API lowers it.
 fn boundary_total(register: &Register) -> usize {
-    register.ffi.total + register.loader.as_ref().map_or(0, |loader| loader.tokens)
+    register.ffi.total
+        + register.loader.as_ref().map_or(0, |loader| loader.tokens)
+        + register
+            .interim
+            .values()
+            .map(|row| row.tokens)
+            .sum::<usize>()
 }
 
 /// One vendored upstream package allowed its upstream `unsafe`: the exact count per file (relative to the
@@ -543,8 +550,8 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
                 .any(|rise| approved_rise_holds(rise, before.ffi.total, now, &measured_ffi, tree))
         {
             failures.push(format!(
-                "the plugin boundary's unsafe (ffi plus the loader module) rose to {} above {} at {revision}; \
-                 no package adds a boundary token",
+                "unsafe: the tree's total {} (busbar-ffi plus every interim row) rose above {} at {revision}; \
+                 no package adds an unsafe token",
                 boundary_total(now),
                 boundary_total(before)
             ));
@@ -905,7 +912,7 @@ fn unsafe_lives_only_in_busbar_ffi_and_never_rises() {
 
 // ---- one unsafe crate (owner ruling, SDK-CRATE-DESIGN §10): the count per crate ----
 
-/// The escape tokens of every package, summed over its tracked `.rs` files (a file belongs to the package of the
+/// The `unsafe` tokens of every package, summed over its tracked `.rs` files (a file belongs to the package of the
 /// deepest manifest above it), and a failure for every package other than busbar-ffi that counts any. Vendored
 /// `third_party/` packages are upstream code, a dependency like any crate, and stay outside the count (owner to
 /// confirm); a file under no package is named as such.
@@ -923,10 +930,13 @@ fn per_crate(tree: &Tree) -> (BTreeMap<String, usize>, Vec<String>) {
         let Ok(found) = scan::escape_counts(path, source) else {
             continue;
         };
+        // `unsafe` itself: the keyword (doc code included), allows of `unsafe_code`, and the linker identifiers and
+        // extern blocks that need it. An `OUT_DIR` include or a `build.rs` writing `.rs` is no `unsafe` (E1 still
+        // pins those per file).
         let tokens = if in_ffi(path) {
             found.ffi()
         } else {
-            found.outside()
+            found.ffi() + found.linker + found.extern_blocks
         };
         if tokens == 0 {
             continue;
@@ -946,7 +956,7 @@ fn per_crate(tree: &Tree) -> (BTreeMap<String, usize>, Vec<String>) {
         .filter(|(package, _)| package.as_str() != FFI_PATH)
         .map(|(package, tokens)| {
             format!(
-                "unsafe: {package} holds {tokens} escape tokens; busbar-ffi ({FFI_PATH}) is the one crate that may \
+                "unsafe: {package} holds {tokens} unsafe tokens; busbar-ffi ({FFI_PATH}) is the one crate that may \
                  hold `unsafe` (owner ruling, SDK-CRATE-DESIGN §10): replace it with a safe API or move it into \
                  busbar-ffi"
             )
@@ -964,7 +974,7 @@ fn only_busbar_ffi_holds_unsafe() {
     failures.extend(found);
     assert!(
         failures.is_empty(),
-        "per-crate escape tokens: {totals:?}\n{}",
+        "per-crate unsafe tokens: {totals:?}\n{}",
         failures.join("\n")
     );
 }
@@ -1767,7 +1777,7 @@ mod fixtures {
         );
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(
-            failures[0].contains("crates/x holds 2 escape tokens"),
+            failures[0].contains("crates/x holds 2 unsafe tokens"),
             "{failures:?}"
         );
     }

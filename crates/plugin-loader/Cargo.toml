@@ -63,10 +63,9 @@ busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host"] }
 # proves at compile time that the record has no padding and no pointer. Already in the lock (the
 # contract crate's).
 zerocopy = { version = "0.8", features = ["derive"] }
-# The loader's door to an image (dlopen, symbol resolve, the bounds check) is busbar-ffi's `loader`: the one unsafe
-# crate (SDK-CRATE-DESIGN §10).
-busbar-ffi = { path = "../busbar-ffi", features = ["loader"] }
-libloading = { workspace = true }
+# The loader's door to an image (dlopen, the already-loaded probe, symbol resolve, the bounds check) is busbar-ffi's
+# `loader`: the one unsafe crate (SDK-CRATE-DESIGN §10). This crate names no dynamic-loading crate itself.
+busbar-ffi = { path = "../busbar-ffi", features = ["loader", "os"] }
 # The host counter an over-cap projection is refused under (busbar_hook_project_over_cap_total).
 metrics = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "sync"] }

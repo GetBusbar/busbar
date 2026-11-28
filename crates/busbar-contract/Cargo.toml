@@ -43,6 +43,8 @@ subtle = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# The test binary's observing global allocator (`alloc_counter`): busbar-ffi's, the one unsafe crate.
+busbar-ffi = { path = "../busbar-ffi", features = ["test-support"] }
 # The integration tests under `tests/` read `test_support` and `canary_scan`.
 busbar-contract = { path = ".", features = ["test-support"] }
 # The one audited test allocator (busbar-plugin-sdk `ffi::test_watch::Watch`, re-exported there) for

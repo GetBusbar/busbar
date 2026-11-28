@@ -195,9 +195,8 @@ fn allocations_with_returns_the_value_and_the_count() {
 
 #[test]
 fn the_payload_probe_checks_only_registered_prefixes_and_records_complete_reads() {
-    // SAFETY: both registered Vecs stay on this thread through destruction.
-    let probe =
-        unsafe { super::InitializedPayloadProbe::start().expect("open the memory observer") };
+    // Both registered Vecs stay on this thread through destruction.
+    let probe = super::InitializedPayloadProbe::start().expect("open the memory observer");
     let mut plain = Vec::with_capacity(16384);
     plain.resize(8193, 0);
     plain[8192] = 1;
@@ -205,13 +204,11 @@ fn the_payload_probe_checks_only_registered_prefixes_and_records_complete_reads(
     wiped.resize(8193, 1u8);
     // Adopted without a copy: the allocation and its initialized prefix stay where they are.
     let wiped = busbar_contract::secure::SecureVec::from(wiped);
-    // SAFETY: each slice starts at its allocation base and names only its initialized prefix.
-    unsafe {
-        super::watch_initialized_payload(&plain[..1]);
-        super::watch_initialized_payload(&plain);
-        super::watch_initialized_payload(&plain[..1]);
-        super::watch_initialized_payload(&wiped);
-    }
+    // Each slice starts at its allocation base and names only its initialized prefix.
+    super::watch_initialized_payload(&plain[..1]);
+    super::watch_initialized_payload(&plain);
+    super::watch_initialized_payload(&plain[..1]);
+    super::watch_initialized_payload(&wiped);
     drop(Vec::<u8>::with_capacity(32768));
     drop(plain);
     drop(wiped);
@@ -265,13 +262,12 @@ fn the_payload_probe_checks_only_registered_prefixes_and_records_complete_reads(
 
 #[test]
 fn growing_a_registered_vec_observes_its_actual_old_allocation() {
-    // SAFETY: the Vec and its initialized prefix stay on this thread through growth and drop.
-    let probe =
-        unsafe { super::InitializedPayloadProbe::start().expect("open the memory observer") };
+    // The Vec and its initialized prefix stay on this thread through growth and drop.
+    let probe = super::InitializedPayloadProbe::start().expect("open the memory observer");
     let mut payload = Vec::with_capacity(64);
     payload.extend_from_slice(b"secret prefix in the old allocation");
-    // SAFETY: this is the allocation's initialized base prefix.
-    unsafe { super::watch_initialized_payload(&payload) };
+    // This is the allocation's initialized base prefix.
+    super::watch_initialized_payload(&payload);
     payload.reserve(payload.capacity() + 1);
     drop(payload);
     let observations = probe.finish();

@@ -157,8 +157,8 @@ fn output_dropped_with_unwritten_bytes_wipes_them_before_the_free_and_returns_th
     out.take(5);
     assert_eq!(out.unwritten(secret), b"rization: bearer s3cr3t");
     let block = out.allocation().expect("block");
-    let (pointer, len) = (block.as_ptr(), block.len());
-    let ((), wiped, _) = crate::support::observe_wipe(pointer, len, || drop(out));
+    let watched = busbar_ffi::test_alloc::Watched::of(block);
+    let ((), wiped, _) = crate::support::observe_wipe(watched, || drop(out));
     assert_eq!(wiped, Some(true), "the freed block was all zero");
     assert_eq!(account.used(), (0, 0));
 }
@@ -233,8 +233,8 @@ fn output_release_idle_frees_the_kept_block_wiped_and_returns_its_whole_charge()
     assert!(out.is_made(), "an emptied block is kept between answers");
     assert_eq!(account.used().1, OUTPUT_MIN, "and stays charged");
     let block = out.allocation().expect("block");
-    let (pointer, len) = (block.as_ptr(), block.len());
-    let (released, wiped, _) = crate::support::observe_wipe(pointer, len, || out.release_idle());
+    let watched = busbar_ffi::test_alloc::Watched::of(block);
+    let (released, wiped, _) = crate::support::observe_wipe(watched, || out.release_idle());
     assert_eq!(released, Ok(()));
     assert_eq!(wiped, Some(true), "the freed block was all zero");
     assert!(!out.is_made(), "no block while idle");

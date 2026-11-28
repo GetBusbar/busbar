@@ -3449,7 +3449,7 @@ const OUTPUT_SECRET: &[u8] = b"HTTP/1.1 200 OK\r\nset-cookie: session=s3cr3t-004
 /// address and extent of the output block that holds it.
 fn custody_session(
     account: &Arc<busbar_kernel::limits::process_admission::ProcessAdmission>,
-) -> (Scripted, *const u8, usize) {
+) -> (Scripted, busbar_ffi::test_alloc::Watched) {
     use busbar_kernel::limits::process_admission::AdmissionClass;
     let source = account.connection_storage(AdmissionClass::Data);
     let mut s = scripted(Box::new(|_| Vec::new()), None, false);
@@ -3459,8 +3459,8 @@ fn custody_session(
         .part(0, WIRE_CONTROL, OUTPUT_SECRET)
         .expect("head");
     let block = s.conn.actions().out.allocation().expect("block");
-    let (pointer, len) = (block.as_ptr(), block.len());
-    (s, pointer, len)
+    let watched = busbar_ffi::test_alloc::Watched::of(block);
+    (s, watched)
 }
 
 fn custody_runtime() -> tokio::runtime::Runtime {
@@ -3474,7 +3474,7 @@ fn custody_runtime() -> tokio::runtime::Runtime {
 fn a_finished_session_frees_its_output_buffer_zeroed_and_returns_its_account_to_the_start() {
     use busbar_kernel::limits::process_admission::ProcessAdmission;
     let account = ProcessAdmission::with_limits(2, 1 << 20, 512);
-    let (mut s, pointer, len) = custody_session(&account);
+    let (mut s, watched) = custody_session(&account);
     s.conn
         .actions()
         .push(Act::Close { abort: false })
@@ -3483,7 +3483,7 @@ fn a_finished_session_frees_its_output_buffer_zeroed_and_returns_its_account_to_
     let written = Arc::new(AtomicU64::new(0));
     let sink = CountingSink(Arc::clone(&written));
     let runtime = custody_runtime();
-    let (closed, wiped, _) = crate::support::observe_wipe(pointer, len, || {
+    let (closed, wiped, _) = crate::support::observe_wipe(watched, || {
         let outcome = runtime.block_on(drive(s.conn, Vec::new(), sink, r.wiring));
         matches!(outcome, Outcome::Closed)
     });
@@ -3501,10 +3501,10 @@ fn a_finished_session_frees_its_output_buffer_zeroed_and_returns_its_account_to_
 fn a_session_dropped_mid_write_frees_its_output_buffer_zeroed_and_returns_its_account() {
     use busbar_kernel::limits::process_admission::ProcessAdmission;
     let account = ProcessAdmission::with_limits(2, 1 << 20, 512);
-    let (s, pointer, len) = custody_session(&account);
+    let (s, watched) = custody_session(&account);
     let r = rig();
     let runtime = custody_runtime();
-    let (cut, wiped, _) = crate::support::observe_wipe(pointer, len, || {
+    let (cut, wiped, _) = crate::support::observe_wipe(watched, || {
         runtime.block_on(async {
             // The socket takes three bytes, then nothing: the task is dropped while it writes.
             let driven = drive(s.conn, Vec::new(), PartialWriteThenPending(false), r.wiring);
@@ -3948,7 +3948,10 @@ fn a_read_block_never_reallocates_and_is_freed_wiped_over_what_reads_wrote() {
     assert!(room
         .poll_ingest(&mut PendingRead, &mut s.conn, &mut clock, &mut cx)
         .is_pending());
-    let ((), wiped, _) = crate::support::observe_wipe(pointer, READ_CHUNK, || room.release());
+    let ((), wiped, _) = crate::support::observe_wipe(
+        busbar_ffi::test_alloc::Watched::at(pointer.addr(), READ_CHUNK),
+        || room.release(),
+    );
     assert_eq!(wiped, Some(true), "the freed block holds no byte read");
     assert_eq!(room.first_used, 0, "the task's own room was wiped with it");
 }

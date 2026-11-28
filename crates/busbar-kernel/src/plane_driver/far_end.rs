@@ -1753,15 +1753,73 @@ fn warn_credential_refused(provider: &str, base_url: &str, err: ConnError) {
     }
 }
 
+/// The far end's state lock, held: a plain `MutexGuard`. In tests it also marks this thread as holding a far end's
+/// state ([`state_held_here`]), so a test tells an effect ran outside the mutex without a pointer to it (no
+/// `unsafe`: owner ruling, SDK-CRATE-DESIGN §10).
+struct StateGuard<'a> {
+    guard: std::sync::MutexGuard<'a, State>,
+    #[cfg(test)]
+    _held: HeldMark,
+}
+
+impl std::ops::Deref for StateGuard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.guard
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many far-end state guards this thread holds.
+    static STATE_HELD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One held state guard on this thread, counted while it lives (tests only).
+#[cfg(test)]
+struct HeldMark;
+
+#[cfg(test)]
+impl HeldMark {
+    fn new() -> Self {
+        STATE_HELD.with(|held| held.set(held.get() + 1));
+        HeldMark
+    }
+}
+
+#[cfg(test)]
+impl Drop for HeldMark {
+    fn drop(&mut self) {
+        let _ = STATE_HELD.try_with(|held| held.set(held.get().saturating_sub(1)));
+    }
+}
+
+/// Whether this thread holds a far end's state lock now (tests only).
+#[cfg(test)]
+fn state_held_here() -> bool {
+    STATE_HELD.with(std::cell::Cell::get) > 0
+}
+
 impl EgressFarEnd<'_> {
     fn breaker(&self) -> &dyn Breaker {
         self.breaker.as_ref()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> StateGuard<'_> {
+        StateGuard {
+            guard: self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            #[cfg(test)]
+            _held: HeldMark::new(),
+        }
     }
 
     fn retiring(&self) -> Retiring<'_, '_> {

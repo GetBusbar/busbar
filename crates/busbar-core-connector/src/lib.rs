@@ -4,7 +4,8 @@
 //! Manages core’s outbound connections, from dialing and TLS to framing and reuse.
 //! [`Connector`] owns the connection table.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(missing_docs)]
 // Futures over the serving App's credential custody graph prove Send through more than the
 // default 128 auto-trait steps (see busbar-kernel's lib.rs); the graph is acyclic.

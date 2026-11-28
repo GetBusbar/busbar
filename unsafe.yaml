@@ -14,7 +14,7 @@ ffi:
   path: crates/busbar-ffi
   # Every `unsafe` token in the crate (tests and doc code included) plus every allow/expect(unsafe_code).
   # It never rises (against the merge base and the target tip) and only falls.
-  total: 74
+  total: 142
   # The only files the crate may hold, each with its own pinned count: no file is added, and unsafe
   # cannot move between files without the owner's approval of this file.
   files:
@@ -27,13 +27,21 @@ ffi:
     src/host.rs: { tokens: 7, reason: "the one invoke call block, the describe, open, resume, cancel and close calls, Arena::lend's append" }
     src/test_watch.rs: { tokens: 15, reason: "test code only (feature test-support): the allocation watch's GlobalAlloc impl and its four fns, their forwarding calls, the canary and freed-block reads, realloc's layout, alloc, copy and free" }
     src/image.rs: { tokens: 3, reason: "the admitted header view, the stamp view, the entry-table view" }
-    src/loader.rs: { tokens: 4, reason: "feature loader: Library::new (dlopen), Library::get (the symbol resolve), the opened header view, the admitted header view ('static once admit leaks the library)" }
+    src/loader.rs: { tokens: 5, reason: "feature loader: Library::new (dlopen), Library::get (the symbol resolve), the opened header view, the admitted header view ('static once admit leaks the library), the RTLD_NOLOAD already-loaded probe (moved from plugin-loader stage.rs)" }
+    src/os/mod.rs: { tokens: 0, reason: "feature os: the module list; no unsafe" }
+    src/os/worker.rs: { tokens: 5, reason: "the borrowing closure's hand-off to a permanent worker (moved from plugin-loader ffi_thread.rs): the trampoline's fn-pointer type, Send for Job, the one trampoline call, the trampoline's definition and its slot view" }
+    src/os/mac_acl.rs: { tokens: 7, reason: "macOS extended ACLs (moved from plugin-loader durable_documents.rs): the foreign declarations, the free, acl_get_fd_np, acl_to_text, the text view, acl_init/acl_from_text, acl_set_fd_np" }
+    src/os/win_file.rs: { tokens: 13, reason: "Windows file identity, descriptors and handle rename (moved from plugin-loader durable_documents.rs): the zeroed info record and its query, the descriptor length query and read, the control read, the component pointer, SetSecurityInfo, the rename record's three field writes, its name field address, the name copy and SetFileInformationByHandle" }
+    src/os/win_job.rs: { tokens: 16, reason: "Windows helper containment (moved from busbar-core-connector child_job.rs): OwnedHandle from a fresh handle, the SDDL conversion, CreateDirectoryW, LocalFree, GetSystemDirectoryW, CreateJobObjectW, SetInformationJobObject, AssignProcessToJobObject, the thread snapshot and its walk (first, next), GetLastError, OpenThread, GetProcessIdOfThread, ResumeThread, TerminateJobObject" }
+    src/test_alloc.rs: { tokens: 26, reason: "test code only (feature test-support): the observing global allocator (moved from busbar-contract tests/allocation_observer.rs and busbar-core-connector tests/support_lib.rs): GlobalAlloc and its four fns, the four forwarding calls, the seen reallocation's layout, allocation, copy and free; macOS: the kernel copy's declarations, task port and call; its tests' ten direct calls" }
   # Exactly these dependencies, each with its role: always, the first feature that enables an optional one, dev,
   # or the cfg. None is a busbar crate, a path or a workspace row: busbar-ffi builds alone.
   dependencies:
     zerocopy: always
     libloading: loader
     object: loader
+    libc: loader
+    windows-sys: cfg(windows)
     loom: cfg(loom)
   # The owner's approved rises of `total`, each exact: against a comparison revision whose total is `from`,
   # the total may be `to` only when the measured total is exactly `to`, the named file measures exactly
@@ -52,41 +60,16 @@ ffi:
 # and the package that deletes it. Rows are never added or raised; the whole map is deleted at the end
 # of wave 3 (taken from the `git ls-files` walk at W1-U0).
 interim:
-  crates/busbar-contract/src/abi/sdk/plane/conditional.rs: { tokens: 2, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/sdk/secret_bytes.rs: { tokens: 1, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/sdk/tests/store_conditional_tests.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/sdk/wipe.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/lib.rs: { tokens: 1, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-contract/src/plugin_settings/owned.rs: { tokens: 3, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-contract/src/tests/allocation_observer_tests.rs: { tokens: 4, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-contract/src/tests/allocation_observer.rs: { tokens: 18, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-contract/src/tests/wipe_support.rs: { tokens: 4, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-core-connector/src/child_job.rs: { tokens: 16, by: "W1-C1C, then PLATFORMS OQ-5" }
-  crates/busbar-core-connector/src/conns.rs: { tokens: 2, by: "W1-U1 (counting swap, Q24)" }
-  crates/busbar-core-connector/src/tests/support_lib.rs: { tokens: 6, by: "W1-U1 (counting swap, Q24)" }
-  crates/busbar-kernel/src/plane_driver/tests/far_end_tests.rs: { tokens: 1, by: "W3-D-BINARY" }
-  crates/busbar-kernel/src/plane_driver/tests/retirement_tests.rs: { tokens: 1, by: "W3-D-BINARY" }
   crates/busbar/build.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/main.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/root/serve.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/root/tests/test_plugins.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/tests/generated_escapes.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
-  crates/plugin-loader/src/durable_documents.rs: { tokens: 16, by: "PLATFORMS P6 (OQ-5, OQ-6)" }
-  crates/plugin-loader/src/ffi_thread.rs: { tokens: 5, by: "W1-L1 / W1-L2" }
-  crates/plugin-loader/src/stage.rs: { tokens: 1, by: "W1-L1 / W1-L2" }
   crates/plugin-loader/src/tests/stage_tests.rs: { tokens: 0, by: "W2 / W3 (old dispatch and doors)" }
   dist/default/tests/product/money_one_function_equivalence.rs: { tokens: 1, by: "W3-D-BINARY" }
 # E2: package roots that do not yet carry both #![forbid(unsafe_code)] and
 # #![doc(test(attr(forbid(unsafe_code))))]. Rows are never added.
-interim_roots:
-  crates/busbar-contract/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar-core-admin/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar-core-connector/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar-kernel-ledger/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar-kernel/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar/src/main.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/plugin-loader/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/plugin-loader/src/pack.rs: { by: "W3 (its crate holds interim rows)" }
+interim_roots: {}
 # Vendored upstream packages under third_party/ that hold their upstream `unsafe` (not first-party code;
 # busbar-ffi stays the only first-party home of unsafe). Each row pins every file's exact count, which
 # never rises; the root is excused from #![forbid(unsafe_code)] because upstream unsafe cannot forbid
