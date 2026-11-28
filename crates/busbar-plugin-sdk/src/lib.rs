@@ -51,6 +51,7 @@ macro_rules! mechanism {
 #[doc(hidden)]
 pub mod bridge;
 pub mod call;
+pub mod codes;
 #[cfg(feature = "count")]
 pub mod count;
 pub mod fail;

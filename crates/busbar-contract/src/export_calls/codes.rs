@@ -238,18 +238,8 @@ pub enum CheckPhase {
     Instances,
 }
 
-/// [`ScrapeFamily::kind`]: a counter.
-pub const SCRAPE_KIND_COUNTER: u8 = 0;
-/// [`ScrapeFamily::kind`]: a gauge.
-pub const SCRAPE_KIND_GAUGE: u8 = 1;
-/// [`ScrapeFamily::kind`]: a histogram (`_bucket`/`_sum`/`_count` legs as separate
-pub const SCRAPE_KIND_HISTOGRAM: u8 = 2;
-/// [`ScrapeFamily::kind`]: a summary (`quantile` legs as separate `ScrapeSample`s).
-pub const SCRAPE_KIND_SUMMARY: u8 = 3;
-/// [`ScrapeFamily::kind`]: untyped.
-pub const SCRAPE_KIND_UNTYPED: u8 = 4;
-
-/// `check`'s phase: among the operational limits' checks (a bound this sink's instances
-pub const CHECK_PHASE_LIMITS: u32 = 0;
-/// `check`'s phase: after the limits, each instance's own settings — the OLD
-pub const CHECK_PHASE_INSTANCES: u32 = 1;
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::export::{
+    CHECK_PHASE_INSTANCES, CHECK_PHASE_LIMITS, SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE,
+    SCRAPE_KIND_HISTOGRAM, SCRAPE_KIND_SUMMARY, SCRAPE_KIND_UNTYPED,
+};

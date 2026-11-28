@@ -6,16 +6,6 @@
 //! These names are core's own and are defined here: they moved out of the old plugin interface
 //! folder `abi/` (`abi::auth`). Nothing here is part of the plugin interface.
 
-/// An outbound style's flags: `fields` needs [`FieldsIn::headers`], the exact envelope, for this style.
-pub const STYLE_NEEDS_HEADERS: u32 = 2;
-/// An outbound style's flags: the style sends the credential to the provider entry's token endpoint.
-pub const STYLE_ENDPOINT_TOKEN_URL: u32 = 32;
-/// An outbound style's flags: the style takes its token endpoint from the credential itself.
-pub const STYLE_ENDPOINT_FROM_CREDENTIAL: u32 = 64;
-
-/// `fields`' EXTENSIONS KEY ([`crate::extensions`], carried in
-pub const EXT_SCOPE: &str = "scope";
-
 /// THE REQUEST FIELD BY WHICH A PLUGIN STATES ITS PER-CALL SCOPE to the host: a field of this name
 pub const SCOPE_REQUEST_FIELD: &str = "busbar-auth-scope";
 
@@ -39,3 +29,8 @@ pub fn is_no_member_auth_field(name: &[u8]) -> bool {
 pub fn scope_extensions(scope: Option<&[u8]>) -> Vec<u8> {
     scope.map_or_else(Vec::new, |s| crate::extensions::encode(&[(EXT_SCOPE, s)]))
 }
+
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::auth::{
+    EXT_SCOPE, STYLE_ENDPOINT_FROM_CREDENTIAL, STYLE_ENDPOINT_TOKEN_URL, STYLE_NEEDS_HEADERS,
+};

@@ -82,15 +82,6 @@ pub const WORK_LIVE: u8 = busbar_plugin_sdk::plane::WORK_LIVE as u8;
 /// `work.find`'s state byte: the handle is settled.
 pub const WORK_SETTLED: u8 = busbar_plugin_sdk::plane::WORK_SETTLED as u8;
 
-/// No retained work in the calling instance's namespace; never settlement proof.
-pub const WORK_STATUS_ABSENT: u64 = 0;
-/// The owned work is live.
-pub const WORK_STATUS_LIVE: u64 = 1;
-/// The owned work has a confirmed durable settlement.
-pub const WORK_STATUS_SETTLED: u64 = 2;
-/// A settlement write is in flight and not yet confirmed.
-pub const WORK_STATUS_SETTLING: u64 = 3;
-
 /// `trust.verify` verdict: a signature verified against the root key.
 pub const SIGNED_VERIFIED: u64 = busbar_plugin_sdk::plane::SIGNED_VERIFIED as u64;
 /// `trust.verify` verdict: the document carries no signature.
@@ -272,3 +263,8 @@ pub enum InspectionObservation {
 
 /// The optional host provider's synchronous read-only answer.
 pub type InspectionResult = Result<InspectionObservation, InspectionError>;
+
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::service::{
+    WORK_STATUS_ABSENT, WORK_STATUS_LIVE, WORK_STATUS_SETTLED, WORK_STATUS_SETTLING,
+};
