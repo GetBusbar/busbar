@@ -31,30 +31,23 @@ pub fn pinned(
     who: &Caller<'_>,
     recs: &[u8],
 ) -> Result<(Reply, Option<Arc<TrustAnchor>>), RecordsDenied> {
-    let invalid = |_| RecordsDenied::Invalid;
+    use busbar_plugin_sdk::host_side::codec::plane::push::{trust_steps, TrustStep};
     let mut kept = Reply::new();
     let mut anchor = None;
-    let mut named = false;
-    let mut url = false;
-    for rec in Records::new(recs) {
-        let rec = rec.map_err(invalid)?;
-        if rec.tag == plane::PUSH_TRUST {
-            if named || !url {
-                return Err(RecordsDenied::Invalid);
-            }
-            named = true;
-            let handle = rec.pod::<U32Rec>().map_err(invalid)?.value;
+    // The tail is read by the sdk (`trust_steps`); core resolves the handle and keeps the rest.
+    trust_steps(recs, || RecordsDenied::Invalid, &mut |step| match step {
+        TrustStep::Trust(handle) => {
             anchor = Some(
                 binder
                     .trust(who.instance, handle)
                     .ok_or(RecordsDenied::Invalid)?,
             );
-            continue;
+            Ok(())
         }
-        url |= rec.tag == plane::PUSH_URL;
-        kept.put(rec.tag, rec.body)
-            .map_err(|_| RecordsDenied::TooLarge)?;
-    }
+        TrustStep::Keep(rec) => kept
+            .put(rec.tag, rec.body)
+            .map_err(|_| RecordsDenied::TooLarge),
+    })?;
     Ok((kept, anchor))
 }
 
