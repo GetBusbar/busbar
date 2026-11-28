@@ -1156,3 +1156,25 @@ pub fn fact(key: u32, v: FactRef<'_>) -> PlaneOut<'_> {
         PlaneOut::Fact(key, v)
     }
 }
+
+/// An `admin` answer judged by its op: ADMIN_TICK answers PUSH* and EMIT* only (the walk of [`Call::Tick`]);
+/// ADMIN_CARRIER_END answers nothing (METRIC aside); EMIT and PUSH are BadRecords in any other admin answer
+/// (§8.6). CATALOG and HYDRATE answers go to the host as they are.
+pub fn admin_answer(
+    op: u32,
+    declaration: Declaration<'_>,
+    recs: Records<'_>,
+    notes: &mut dyn Notes,
+) -> Result<(), FaultReason> {
+    if op == p::ADMIN_TICK {
+        return walk(Call::Tick, false, declaration, recs, notes, &mut |_| {});
+    }
+    for rec in recs {
+        let rec = rec.map_err(fault)?;
+        let any = op == p::ADMIN_CARRIER_END && rec.tag != g::METRIC;
+        if any || rec.tag == t::EMIT || rec.tag == t::PUSH {
+            return Err(misplaced(rec.tag));
+        }
+    }
+    Ok(())
+}
