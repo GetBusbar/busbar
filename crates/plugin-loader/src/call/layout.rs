@@ -12,21 +12,14 @@
 use busbar_plugin_sdk::types::KindCode;
 
 use super::record::Seen;
+use busbar_plugin_sdk::{
+    auth as a, export as x, hook as h, plane as p, secret as s, store as st, transport as t,
+};
+use KindCode::{Auth, Export, Hook, Plane, Secret, Store, Transport};
+use Role::{Ends, OnSession};
 
-/// How a method is called.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Role {
-    /// A plain call: no session.
-    Plain,
-    /// Opens a session: called with none.
-    Opens,
-    /// Called on a live session.
-    OnSession,
-    /// Ends a live session.
-    Ends,
-    /// Starts an async chain: called with none.
-    Start,
-}
+/// How a method is called: the sdk's own (`call::Role`).
+pub use busbar_plugin_sdk::call::Role;
 
 /// One row of the method table.
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +28,7 @@ pub struct Method {
     pub slot: u8,
     pub name: &'static str,
     pub role: Role,
-    /// The bytes of the method's head record.
+    /// The bytes of the method's head.
     pub head: usize,
     pub texts: usize,
     /// The fewest and the most blobs the method carries (equal for every method but `emit`, whose
@@ -43,365 +36,40 @@ pub struct Method {
     pub blobs: (usize, usize),
 }
 
-const fn row(
-    kind: KindCode,
-    slot: u8,
-    name: &'static str,
-    role: Role,
-    head: usize,
-    texts: usize,
-    blobs: (usize, usize),
-) -> Method {
-    Method {
-        kind,
-        slot,
-        name,
-        role,
-        head,
-        texts,
-        blobs,
-    }
+/// The 36 methods, in the contract's order: every row is the sdk's (`<kind>::METHODS`, `<kind>::shapes()`, built
+/// from the method signatures `pack` writes by), nothing restated here.
+pub fn table() -> &'static [Method] {
+    static TABLE: std::sync::OnceLock<Vec<Method>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut rows = Vec::with_capacity(36);
+        let mut add =
+            |kind: KindCode, names: &[&'static str], shapes: &[busbar_plugin_sdk::call::Shape]| {
+                for (slot, (name, shape)) in names.iter().zip(shapes).enumerate() {
+                    rows.push(Method {
+                        kind,
+                        slot: u8::try_from(slot).expect("a kind has fewer than 256 methods"),
+                        name: *name,
+                        role: shape.role,
+                        head: shape.head,
+                        texts: shape.texts,
+                        blobs: shape.blobs,
+                    });
+                }
+            };
+        add(Store, &st::METHODS, &st::shapes());
+        add(Secret, &s::METHODS, &s::shapes());
+        add(Auth, &a::METHODS, &a::shapes());
+        add(Hook, &h::METHODS, &h::shapes());
+        add(Export, &x::METHODS, &x::shapes());
+        add(Plane, &p::METHODS, &p::shapes());
+        add(Transport, &t::METHODS, &t::shapes());
+        rows
+    })
 }
-
-use busbar_plugin_sdk::{
-    auth as a, export as x, hook as h, plane as p, secret as s, store as st, transport as t,
-};
-use KindCode::{Auth, Export, Hook, Plane, Secret, Store, Transport};
-use Role::{Ends, OnSession, Opens, Plain, Start};
-
-/// The 36 methods, in the contract's order. Each slot and name is the sdk's own (`<kind>::slot`, `<kind>::METHODS`);
-/// the head, text and blob counts are what the crossing witness holds a call to, and the tests hold every row to
-/// the call the sdk's packer builds (`call::kinds` tests).
-pub const TABLE: [Method; 36] = [
-    row(
-        Store,
-        st::slot::read as u8,
-        st::METHODS[st::slot::read],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Store,
-        st::slot::scan as u8,
-        st::METHODS[st::slot::scan],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Store,
-        st::slot::commit as u8,
-        st::METHODS[st::slot::commit],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Store,
-        st::slot::clock as u8,
-        st::METHODS[st::slot::clock],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Store,
-        st::slot::info as u8,
-        st::METHODS[st::slot::info],
-        Plain,
-        0,
-        0,
-        (0, 0),
-    ),
-    row(
-        Secret,
-        s::slot::resolve as u8,
-        s::METHODS[s::slot::resolve],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Auth,
-        a::slot::verify as u8,
-        a::METHODS[a::slot::verify],
-        Plain,
-        16,
-        5,
-        (4, 4),
-    ),
-    row(
-        Auth,
-        a::slot::login as u8,
-        a::METHODS[a::slot::login],
-        Start,
-        4,
-        0,
-        (1, 1),
-    ),
-    row(
-        Auth,
-        a::slot::outbound as u8,
-        a::METHODS[a::slot::outbound],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Auth,
-        a::slot::refresh as u8,
-        a::METHODS[a::slot::refresh],
-        Start,
-        0,
-        0,
-        (0, 0),
-    ),
-    row(
-        Auth,
-        a::slot::serve as u8,
-        a::METHODS[a::slot::serve],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Auth,
-        a::slot::frame as u8,
-        a::METHODS[a::slot::frame],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Auth,
-        a::slot::verify_io as u8,
-        a::METHODS[a::slot::verify_io],
-        Start,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Hook,
-        h::slot::on as u8,
-        h::METHODS[h::slot::on],
-        Plain,
-        4,
-        0,
-        (1, 1),
-    ),
-    row(
-        Hook,
-        h::slot::on_io as u8,
-        h::METHODS[h::slot::on_io],
-        Start,
-        4,
-        0,
-        (1, 1),
-    ),
-    row(
-        Export,
-        x::slot::deliver as u8,
-        x::METHODS[x::slot::deliver],
-        Start,
-        24,
-        0,
-        (1, 1),
-    ),
-    row(
-        Export,
-        x::slot::render as u8,
-        x::METHODS[x::slot::render],
-        Plain,
-        4,
-        0,
-        (1, 1),
-    ),
-    row(
-        Export,
-        x::slot::confirm as u8,
-        x::METHODS[x::slot::confirm],
-        Start,
-        8,
-        0,
-        (0, 0),
-    ),
-    row(
-        Plane,
-        p::slot::request as u8,
-        p::METHODS[p::slot::request],
-        Opens,
-        32,
-        4,
-        (4, 4),
-    ),
-    row(
-        Plane,
-        p::slot::upstream as u8,
-        p::METHODS[p::slot::upstream],
-        OnSession,
-        8,
-        5,
-        (2, 2),
-    ),
-    row(
-        Plane,
-        p::slot::piece as u8,
-        p::METHODS[p::slot::piece],
-        OnSession,
-        12,
-        0,
-        (1, 1),
-    ),
-    row(
-        Plane,
-        p::slot::end as u8,
-        p::METHODS[p::slot::end],
-        Ends,
-        0,
-        0,
-        (0, 0),
-    ),
-    row(
-        Plane,
-        p::slot::rewrite as u8,
-        p::METHODS[p::slot::rewrite],
-        OnSession,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Plane,
-        p::slot::render as u8,
-        p::METHODS[p::slot::render],
-        Plain,
-        36,
-        4,
-        (4, 4),
-    ),
-    row(
-        Plane,
-        p::slot::admin as u8,
-        p::METHODS[p::slot::admin],
-        Start,
-        4,
-        0,
-        (1, 1),
-    ),
-    row(
-        Plane,
-        p::slot::probe as u8,
-        p::METHODS[p::slot::probe],
-        Opens,
-        8,
-        5,
-        (2, 2),
-    ),
-    row(
-        Plane,
-        p::slot::demux as u8,
-        p::METHODS[p::slot::demux],
-        Plain,
-        0,
-        1,
-        (1, 1),
-    ),
-    row(
-        Plane,
-        p::slot::select_resources as u8,
-        p::METHODS[p::slot::select_resources],
-        Plain,
-        40,
-        4,
-        (4, 4),
-    ),
-    row(
-        Plane,
-        p::slot::channel as u8,
-        p::METHODS[p::slot::channel],
-        OnSession,
-        8,
-        5,
-        (2, 2),
-    ),
-    row(
-        Transport,
-        t::slot::begin as u8,
-        t::METHODS[t::slot::begin],
-        Opens,
-        16,
-        5,
-        (3, 3),
-    ),
-    row(
-        Transport,
-        t::slot::ingest as u8,
-        t::METHODS[t::slot::ingest],
-        OnSession,
-        0,
-        0,
-        (1, 1),
-    ),
-    row(
-        Transport,
-        t::slot::emit as u8,
-        t::METHODS[t::slot::emit],
-        OnSession,
-        24,
-        0,
-        (0, 4),
-    ),
-    row(
-        Transport,
-        t::slot::timer as u8,
-        t::METHODS[t::slot::timer],
-        OnSession,
-        0,
-        0,
-        (0, 0),
-    ),
-    row(
-        Transport,
-        t::slot::datagram as u8,
-        t::METHODS[t::slot::datagram],
-        OnSession,
-        8,
-        0,
-        (1, 1),
-    ),
-    row(
-        Transport,
-        t::slot::event as u8,
-        t::METHODS[t::slot::event],
-        OnSession,
-        4,
-        0,
-        (1, 1),
-    ),
-    row(
-        Transport,
-        t::slot::offer as u8,
-        t::METHODS[t::slot::offer],
-        Plain,
-        4,
-        0,
-        (0, 0),
-    ),
-];
 
 /// The row of `kind`'s table slot `slot`.
 pub fn method(kind: KindCode, slot: u8) -> Option<&'static Method> {
-    TABLE
+    table()
         .iter()
         .find(|method| method.kind == kind && method.slot == slot)
 }
@@ -506,7 +174,7 @@ mod tests {
     #[test]
     fn every_kind_has_its_methods_in_slot_order_with_no_gap() {
         for kind in KindCode::ALL {
-            let slots: Vec<u8> = TABLE
+            let slots: Vec<u8> = table()
                 .iter()
                 .filter(|method| method.kind == kind)
                 .map(|method| method.slot)
@@ -514,7 +182,7 @@ mod tests {
             let want: Vec<u8> = (0..slots.len() as u8).collect();
             assert_eq!(slots, want, "{}", kind.word());
         }
-        let count = |kind| TABLE.iter().filter(|method| method.kind == kind).count();
+        let count = |kind| table().iter().filter(|method| method.kind == kind).count();
         assert_eq!(
             [
                 count(Store),

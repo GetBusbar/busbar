@@ -420,6 +420,10 @@ macro_rules! kind {
                         )*
                     ];
                 }
+                impl<$lt> $crate::call::Parts for $V<$lt> {
+                    const PARTS: &'static [$crate::call::Part] =
+                        &[$( <$vt as $crate::call::Parts>::PARTS[0], )*];
+                }
             )*
         }
         $( pub use self::__views::$V; )*
@@ -855,6 +859,17 @@ macro_rules! kind {
         /// The method names, by table position.
         pub const METHODS: [&str; ENTRIES] = [$(stringify!($name)),*];
 
+        /// Each method's call shape, by table position, from its signature (the rule `pack` writes by): what a host
+        /// holds a crossing to.
+        pub fn shapes() -> [$crate::call::Shape; ENTRIES] {
+            [$(
+                $crate::call::Shape::of(
+                    $crate::kind!(@role $role),
+                    &[$( <$($hty)* as $crate::call::Parts>::PARTS ),*],
+                ),
+            )*]
+        }
+
         /// Each method's position in the kind's table (= its `M_*` bit number).
         #[allow(non_upper_case_globals)]
         pub mod slot {
@@ -892,6 +907,13 @@ macro_rules! kind {
             )*
         }
     };
+
+    // ---- a method's role in its shape ----
+    (@role plain) => { $crate::call::Role::Plain };
+    (@role opens) => { $crate::call::Role::Opens };
+    (@role on_session) => { $crate::call::Role::OnSession };
+    (@role ends) => { $crate::call::Role::Ends };
+    (@role starts) => { $crate::call::Role::Start };
 
     // ---- how an argument is written into a call: a value by its `call::Put`, a view by its own `write` ----
     (@put val $a:ident $w:ident) => { $crate::call::Put::put($a, &mut *$w) };

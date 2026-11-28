@@ -39,6 +39,95 @@ const fn aligned(at: usize, size: usize) -> usize {
     (at + size - 1) & !(size - 1)
 }
 
+/// What one argument (or view field) puts in a call, by the table above.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    /// A number of this many bytes in `head`, at its natural alignment.
+    Number(usize),
+    /// The next position of `texts`.
+    Text,
+    /// The next position of `blobs`.
+    Blob,
+    /// Every remaining position of `blobs` (`Slice<Bytes>`, last argument only).
+    Blobs,
+}
+
+/// The parts an argument type puts in a call: one for a value, one per field for a view (`kind!` writes a view's).
+pub trait Parts {
+    const PARTS: &'static [Part];
+}
+impl Parts for u32 {
+    const PARTS: &'static [Part] = &[Part::Number(4)];
+}
+impl Parts for u64 {
+    const PARTS: &'static [Part] = &[Part::Number(8)];
+}
+impl Parts for Str<'_> {
+    const PARTS: &'static [Part] = &[Part::Text];
+}
+impl Parts for Bytes<'_> {
+    const PARTS: &'static [Part] = &[Part::Blob];
+}
+impl Parts for Slice<'_, Pair<'_>> {
+    const PARTS: &'static [Part] = &[Part::Blob];
+}
+impl Parts for Slice<'_, Bytes<'_>> {
+    const PARTS: &'static [Part] = &[Part::Blobs];
+}
+impl<T: Parts + ?Sized> Parts for &T {
+    const PARTS: &'static [Part] = T::PARTS;
+}
+
+/// How a method is called (its role in the kind's table).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    /// A plain call: no session.
+    Plain,
+    /// Opens a session: called with none.
+    Opens,
+    /// Called on a live session.
+    OnSession,
+    /// Ends a live session.
+    Ends,
+    /// Starts an async chain: called with none.
+    Start,
+}
+
+/// The call one method crosses with, from its signature: its role, the bytes of its head, how many texts, and the
+/// fewest and most blobs (equal unless its last argument is `Slice<Bytes>`). `kind!` emits every kind's as
+/// `<kind>::shapes()`, so a host that checks crossings checks them against the same signature `pack` writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Shape {
+    pub role: Role,
+    pub head: usize,
+    pub texts: usize,
+    pub blobs: (usize, usize),
+}
+
+impl Shape {
+    /// The shape of a method of `role` whose arguments put `args` in the call, in order (the packer's rule).
+    pub fn of(role: Role, args: &[&[Part]]) -> Shape {
+        let (mut head, mut texts, mut fewest, mut most) = (0, 0, 0, 0);
+        for part in args.iter().flat_map(|parts| parts.iter()) {
+            match *part {
+                Part::Number(size) => head = aligned(head, size) + size,
+                Part::Text => texts += 1,
+                Part::Blob => {
+                    fewest += 1;
+                    most += 1;
+                }
+                Part::Blobs => most = BLOBS_MAX,
+            }
+        }
+        Shape {
+            role,
+            head,
+            texts,
+            blobs: (fewest, most),
+        }
+    }
+}
+
 /// Reads a sync call positionally: three cursors, one per field.
 pub struct Reader<'a> {
     args: Args<'a>,
