@@ -1225,7 +1225,7 @@ store:
 | `memory` | a plugin, compiled in | none |
 | a `kind: store` plugin alias | signed plugin tarball in `plugins.dir` | the plugin's own keys; see the plugin's documentation |
 
-`settings` is the store module's OWN opaque configuration, passed through verbatim. A non-`memory` store requires `plugins.enabled: true` and the store's tarball in `plugins.dir`, or Busbar refuses to boot naming the flag/plugin. Which durable stores exist, what each one's `settings` take, and whether a store is single-node or cluster-shared are the store plugin's own documentation, not core's.
+`settings` is the store module's OWN opaque configuration, passed through verbatim. A non-`memory` store requires `plugins.enabled: true` and the store's tarball in `plugins.dir`, or Busbar refuses to boot naming the flag/plugin. In 1.6.0-rc.1 a dropped-in store loads on Linux only; on macOS and Windows `memory` is the only Store, and a tarball in `plugins.dir` refuses the boot (see [plugins](plugins.md#plugins)). Which durable stores exist, what each one's `settings` take, and whether a store is single-node or cluster-shared are the store plugin's own documentation, not core's.
 
 **Atomic commit and the money store:** busbar keeps spend, budgets and its journal in the store, and refuses at `--validate` and at boot (BUSBAR-3180) any store image that does not declare `FB_ATOMIC_COMMIT`. The Valkey store declares it, with written conditions, and is not refused as the money store. Checked at open and refused at boot if unmet: a standalone Valkey 8 or newer primary (never Valkey Cluster), `maxmemory-policy noeviction`, and healthy AOF with `appendfsync always`. Kept by the operator: a single writing server (replication is asynchronous and the store issues no `WAIT`, so a failover can lose acknowledged commits), memory headroom for the largest commit, and nothing else writing the `busbar:v4:` keyspace. The full conditions, and what the store's tests do and do not cover, are in the Valkey store's README (section "Atomic commit: declared, and the conditions it holds under").
 
@@ -1727,6 +1727,8 @@ full admin contract (which carries its own version, independent of the binary's 
 ---
 
 ### `plugins`
+
+**1.6.0-rc.1 loads dropped-in tarballs on Linux only.** On macOS and Windows the bundled plugins are the only plugins, and with `plugins.enabled: true` a tarball in `dir` (or one `plugins.fetch` downloads there) refuses boot, `--validate` and reload, naming the plugin and the platform. Dropped-in loading on macOS and Windows arrives in 1.6.0-rc.2 ([plugins](plugins.md#plugins)).
 
 The dynamic plugin subsystem: signed plugin tarballs (the seven kinds, store, secret, auth, hook, export, plane and transport, share the same machinery) that Busbar verifies and loads at boot. **Off by default**: with `plugins.enabled: false` (or the whole block absent) no plugin is ever discovered or loaded, and a tarball dropped into the directory is inert. See [plugins.md](plugins.md) for the plugin author guide, the artifact format, and the full trust model.
 
