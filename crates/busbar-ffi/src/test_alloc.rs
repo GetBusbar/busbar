@@ -102,11 +102,18 @@ impl Freeing<'_> {
 /// Copies `out.len()` bytes of this process's memory at `address` into `out` through the operating system, as a
 /// debugger reads another process: the bytes are never read as Rust values, so uninitialised ones are no hazard.
 #[cfg(target_os = "linux")]
-fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
+static MEMORY: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+
+/// Opens what [`os_copy`] reads through, so the first copy inside an allocator hook allocates nothing.
+pub(crate) fn prepare_os_copy() {
+    #[cfg(target_os = "linux")]
+    MEMORY.get_or_init(|| std::fs::File::open("/proc/self/mem").ok());
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
     use std::os::unix::fs::FileExt;
-    use std::sync::OnceLock;
-    // Opened once per process (its own allocation happens the first time only).
-    static MEMORY: OnceLock<Option<std::fs::File>> = OnceLock::new();
+    // Opened once per process (its own allocation happens the first time only, or in `prepare_os_copy`).
     let memory = MEMORY
         .get_or_init(|| std::fs::File::open("/proc/self/mem").ok())
         .as_ref()
@@ -117,7 +124,7 @@ fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
 /// Copies `out.len()` bytes of this process's memory at `address` into `out` through the kernel
 /// (`mach_vm_read_overwrite` on this task): the bytes are never read as Rust values.
 #[cfg(target_os = "macos")]
-fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
     // SAFETY: the declarations are the Mach VM API as <mach/mach_vm.h> and <mach/mach_init.h> state them
     // (vm_map_t and mach_port_t are 32-bit ports; addresses and sizes are 64-bit; kern_return_t is an int).
     unsafe extern "C" {
@@ -155,7 +162,7 @@ fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
 
 /// No operating-system copy here: watched prefixes read as unknown.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn os_copy(_address: usize, _out: &mut [u8]) -> std::io::Result<()> {
+pub(crate) fn os_copy(_address: usize, _out: &mut [u8]) -> std::io::Result<()> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
