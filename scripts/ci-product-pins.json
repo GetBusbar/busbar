@@ -383,9 +383,9 @@
   ],
   "c_witness": {
     "repo": "busbar-secret-c",
-    "url": "https://github.com/GetBusbar/busbar-secret-c",
-    "commit": "f52fb166fc03dbc8169d307caf9bf3eb9f97df07",
-    "sdk": "d46b4f7af654cb8d290fe43d32c6b074d0599f18",
+    "url": "https://git.getbusbar.dev/GetBusbar/busbar-secret-c",
+    "commit": "4c44cdae4963a4b548b4168c7d3a5488ee121fb6",
+    "sdk": "e7c675ffac9f0958348fce0cd08b1da27bc6cb3b",
     "kind": "secret",
     "language": "c",
     "header": "crates/busbar-plugin-sdk/include/busbar_plugin.h"
