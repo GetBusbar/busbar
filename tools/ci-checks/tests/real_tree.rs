@@ -309,3 +309,32 @@ fn no_product_manifest_names_the_openapi_generator_and_dist_links_it_only_under_
         found.join("\n")
     );
 }
+
+/// A vendored crate never ships its own `.cargo` directory. Cargo reads `.cargo/config*` from the build's
+/// working directory upward, so a nested one only fires when the crate is built standalone, and the
+/// FIPS build (which refuses any nested cargo config as a build-config injection vector) has to be
+/// able to build the vendored tree exactly as shipped.
+#[test]
+fn vendored_trees_ship_no_nested_cargo_directory() {
+    fn find(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read vendored directory") {
+            let entry = entry.expect("read vendored entry");
+            let path = entry.path();
+            if !entry.file_type().expect("file type").is_dir() {
+                continue;
+            }
+            if path.file_name().is_some_and(|name| name == ".cargo") {
+                found.push(path);
+            } else {
+                find(&path, found);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party");
+    let mut found = Vec::new();
+    find(&root, &mut found);
+    assert!(
+        found.is_empty(),
+        "nested .cargo directories under third_party: {found:?}"
+    );
+}
