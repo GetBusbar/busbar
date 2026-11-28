@@ -26,7 +26,7 @@ pub(super) mod stage;
 mod view;
 
 use super::hooks::{CandidateFacts, HookJournal};
-use super::port_session::{Answer, SessionError};
+use super::port_session::Answer;
 use busbar_contract::secure::SecureVec;
 use busbar_ports::{plane::UsageClass, FactVal};
 

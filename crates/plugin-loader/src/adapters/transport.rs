@@ -46,9 +46,6 @@ use busbar_ports::PortError;
 /// replaces this constant at each call below and nothing else changes.
 const NOW: Mono = Mono::NONE;
 
-/// The HTTP status of the one head an UPGRADE may answer (RFC 9110 §15.2.2).
-const SWITCHING_PROTOCOLS: u32 = 101;
-
 /// The port over one instance's proxy. `offer` ran once per declared side right after INSTANCE (`open`); its
 /// answers are cached here for the instance's life (a different offer is a reconfigure, so a new instance).
 pub struct TransportAdapter {

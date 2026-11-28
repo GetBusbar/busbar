@@ -46,9 +46,7 @@ use busbar_contract::transport::fields::{HOP_BY_HOP, LINE_END, SEPARATOR};
 use busbar_contract::transport::wire::{WireFault, WireStatusClass};
 use busbar_kernel::config_validate::schemes::{dial_scheme_of_url, DialScheme};
 use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
-use busbar_plugin_sdk::records::{
-    record_size, tag, Fixed, PairRec, Records, U32Rec, U64Rec, Writer,
-};
+use busbar_plugin_sdk::records::{record_size, tag, Fixed, PairRec, U64Rec, Writer};
 use busbar_plugin_sdk::transport as wire;
 use busbar_ports::transport::{ConnIn, TransportPort};
 
