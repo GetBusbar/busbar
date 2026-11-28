@@ -102,9 +102,9 @@ mod root_boot_walk;
 // The registry adapter belongs to this fixture; production supplies its own BootSteps.
 mod registry_boot {
     use super::root_boot_walk::{BootSteps, DeploymentRead};
-    use busbar_plugin_abi::host_side::{caller::BoxFut, needs::Needs};
-    use busbar_plugin_abi::types::KindCode;
     use busbar_plugin_loader::instance::{InstanceSpec, OpenError, OpenedPort, Registry};
+    use busbar_plugin_sdk::host_side::{caller::BoxFut, needs::Needs};
+    use busbar_plugin_sdk::types::KindCode;
 
     /// The fixture registry as the walk's steps: `instances[i]` is configured instance `i` with its kind, exactly the
     /// slice `Registry::boot_plan` was given. The kind picks the registry's typed `open_<kind>`; this table is the
