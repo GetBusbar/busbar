@@ -2361,32 +2361,28 @@ pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), O
         text,
         error: None,
     };
-    for rec in Records::new(answer) {
-        let rec =
-            rec.map_err(|_| refuse(format!("{name}: the check answer holds a malformed record")))?;
-        if rec.tag == tag::CONFIG || rec.tag == tag::CORE_CFG {
-            return Err(refuse(format!(
-                "{name}: the check answer holds settled records, but the image does not state FMT_CHECK_SETTLES"
-            )));
-        }
+    use busbar_plugin_sdk::host_side::codec::check::{holds_any, SETTLED_TAGS};
+    match holds_any(answer, &SETTLED_TAGS) {
+        Err(()) => Err(refuse(format!("{name}: the check answer holds a malformed record"))),
+        Ok(true) => Err(refuse(format!(
+            "{name}: the check answer holds settled records, but the image does not state FMT_CHECK_SETTLES"
+        ))),
+        Ok(false) => Ok(()),
     }
-    Ok(())
 }
 
 /// D295: BOOT_LINE records are accepted only from an image whose D_FORMATS states `FMT_NARRATES`; from any other
 /// they are refused (R_CONFIG).
 pub(crate) fn refuse_unstated_narration(answer: &[u8], name: &str) -> Result<(), OpenError> {
-    for rec in Records::new(answer) {
-        let rec = rec.map_err(|_| {
-            boot_line_refusal(format!("{name}: the answer holds a malformed record"))
-        })?;
-        if rec.tag == tag::BOOT_LINE {
-            return Err(boot_line_refusal(format!(
-                "{name}: the answer holds boot lines, but the image does not state FMT_NARRATES"
-            )));
-        }
+    match busbar_plugin_sdk::host_side::codec::check::holds_any(answer, &[tag::BOOT_LINE]) {
+        Err(()) => Err(boot_line_refusal(format!(
+            "{name}: the answer holds a malformed record"
+        ))),
+        Ok(true) => Err(boot_line_refusal(format!(
+            "{name}: the answer holds boot lines, but the image does not state FMT_NARRATES"
+        ))),
+        Ok(false) => Ok(()),
     }
-    Ok(())
 }
 
 fn boot_line_refusal(text: String) -> OpenError {
@@ -2417,29 +2413,20 @@ pub struct BootLine {
 /// BOOT_LINE_STDERR or BOOT_LINE_INFO, a nonzero `_r` or a line that is not UTF-8 refuses CONFIG naming the
 /// instance.
 pub(crate) fn decode_boot_lines(answer: &[u8], name: &str) -> Result<Vec<BootLine>, OpenError> {
-    use busbar_plugin_sdk::records::{BootLineRec, BOOT_LINE_INFO, BOOT_LINE_STDERR};
     let invalid = |why: &str| boot_line_refusal(format!("{name}: narrate {why}"));
     let mut lines = Vec::new();
-    for rec in Records::new(answer) {
-        let rec = rec.map_err(|_| invalid("answered a malformed record"))?;
-        if rec.tag != tag::BOOT_LINE {
-            return Err(invalid("answered a record that is not a boot line"));
-        }
-        let (head, text) = rec
-            .pod_tail::<BootLineRec>()
-            .map_err(|_| invalid("answered a boot line without its BootLineRec"))?;
-        let kind = match (head.kind, head._r) {
-            (BOOT_LINE_STDERR, 0) => BootLineKind::Stderr,
-            (BOOT_LINE_INFO, 0) => BootLineKind::Info,
-            _ => return Err(invalid("answered a boot line of an unknown kind")),
-        };
-        let text = core::str::from_utf8(text)
-            .map_err(|_| invalid("answered a boot line that is not UTF-8"))?;
+    // The records are read by the sdk (`read_boot_lines`); core words the refusal.
+    busbar_plugin_sdk::host_side::codec::check::read_boot_lines(answer, &mut |line| {
         lines.push(BootLine {
-            kind,
-            text: Box::from(text),
+            kind: if line.stderr {
+                BootLineKind::Stderr
+            } else {
+                BootLineKind::Info
+            },
+            text: Box::from(line.text),
         });
-    }
+    })
+    .map_err(invalid)?;
     Ok(lines)
 }
 
@@ -2463,39 +2450,20 @@ fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, 
         error: None,
     };
     let mut out = Vec::new();
-    for rec in Records::new(answer) {
-        let rec = rec.map_err(|_| invalid("malformed record"))?;
-        if rec.tag != tag::ENDPOINT {
-            continue;
-        }
-        if out.len() == ENDPOINTS_MAX {
-            return Err(invalid("more than 16"));
-        }
-        let (head, dest) = rec
-            .pod_tail::<EndpointRec>()
-            .map_err(|_| invalid("bad size"))?;
-        if head.op != op::OPEN && head.op != op::FETCH {
-            return Err(invalid("op"));
-        }
-        let known = need_flag::TLS_MASK | need_flag::EGRESS_MASK;
-        let class = (head.flags & need_flag::EGRESS_MASK) >> need_flag::EGRESS_SHIFT;
-        if head.flags & !known != 0 || class > egress::LOOPBACK_ALLOWED {
-            return Err(invalid("flags"));
-        }
-        if dest.len() > ENDPOINT_DEST_MAX {
-            return Err(invalid("dest over 2,048 bytes"));
-        }
-        let dest = core::str::from_utf8(dest).map_err(|_| invalid("dest not UTF-8"))?;
+    // The records are read by the sdk (`read_endpoints`); core refuses a destination holding userinfo.
+    busbar_plugin_sdk::host_side::codec::check::read_endpoints(answer, &mut |endpoint| {
         // PLUGIN-URL-CREDENTIAL: refused here, before any judgement that prints the destination.
-        if busbar_contract::net::dest_holds_userinfo(dest) {
-            return Err(invalid(busbar_contract::net::DEST_USERINFO_REFUSED));
+        if busbar_contract::net::dest_holds_userinfo(endpoint.dest) {
+            return Err(busbar_contract::net::DEST_USERINFO_REFUSED);
         }
         out.push(DeclaredEndpoint {
-            op: head.op,
-            flags: head.flags,
-            dest: dest.into(),
+            op: endpoint.op,
+            flags: endpoint.flags,
+            dest: endpoint.dest.into(),
         });
-    }
+        Ok(())
+    })
+    .map_err(invalid)?;
     Ok(out)
 }
 
