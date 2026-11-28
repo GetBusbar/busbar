@@ -416,7 +416,6 @@ dependencies = [
  "futures",
  "hex",
  "http",
- "idna",
  "indexmap",
  "libc",
  "memchr",
@@ -427,7 +426,6 @@ dependencies = [
  "serde_path_to_error",
  "smallvec",
  "sonic-rs",
- "sseer",
  "subtle",
  "time",
  "tracing",
@@ -461,6 +459,7 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "busbar-contract",
+ "busbar-ffi",
  "busbar-kernel",
  "busbar-kernel-egress",
  "busbar-plugin-loader",
@@ -628,6 +627,18 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "busbar-ffi"
+version = "1.6.0-rc.2"
+dependencies = [
+ "libc",
+ "libloading",
+ "loom",
+ "object",
+ "windows-sys 0.61.2",
+ "zerocopy",
 ]
 
 [[package]]
@@ -875,6 +886,7 @@ dependencies = [
  "busbar-artifact-metadata",
  "busbar-artifact-verifier",
  "busbar-contract",
+ "busbar-ffi",
  "busbar-kernel-breaker",
  "busbar-plugin-sdk",
  "busbar-ports",
@@ -883,9 +895,7 @@ dependencies = [
  "futures",
  "hex",
  "libc",
- "libloading",
  "metrics",
- "object",
  "rustix",
  "serde",
  "serde_json",
@@ -905,18 +915,21 @@ dependencies = [
  "arc-swap",
  "axum-core",
  "base64 0.22.1",
+ "busbar-ffi",
  "crossbeam-queue",
  "futures",
  "hex",
  "http",
  "hyper",
+ "idna",
+ "idna_adapter",
  "jsonschema",
- "loom",
  "memchr",
  "percent-encoding",
  "serde",
  "serde_path_to_error",
  "sonic-rs",
+ "sseer",
  "zerocopy",
  "zeroize",
 ]
