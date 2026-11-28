@@ -3417,15 +3417,19 @@ impl<R: PluginRecords> KernelIntents<R> {
     ) -> BoxFut<'a, Result<(), RecordsDenied>> {
         Box::pin(async move {
             if flags & LK_CHAIN != 0 {
-                let split = key.len().checked_sub(8).ok_or(RecordsDenied::Invalid)?;
-                let (chain, after) = key.split_at(split);
-                let after =
-                    u64::from_le_bytes(after.try_into().map_err(|_| RecordsDenied::Invalid)?);
-                // A chain hit's key is the chain key then the entry's sequence number, big-endian.
+                let (chain, after) = busbar_plugin_sdk::host_side::codec::plane::lookup_chain(key)
+                    .ok_or(RecordsDenied::Invalid)?;
+                // A chain hit's key is the chain key then the entry's sequence number (the sdk's `chain_seq`).
                 let read = self
                     .records
                     .chain(&who, scope, chain, after, limit, &mut |seq, entry| {
-                        looked.push(&[chain, &seq.to_be_bytes()], entry);
+                        looked.push(
+                            &[
+                                chain,
+                                &busbar_plugin_sdk::host_side::codec::plane::chain_seq(seq),
+                            ],
+                            entry,
+                        );
                     })
                     .await?;
                 looked.chain = Some((read.len, read.broken_at));
