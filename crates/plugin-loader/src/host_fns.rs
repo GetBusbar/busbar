@@ -728,7 +728,7 @@ mod tests {
 
     /// HOSTDIGEST over core's real backend: a plugin's SHA-256 stream, fed in chunks across separate
     /// entries of its instance, is the facade's one-shot SHA-256 of the whole message (and the FIPS 180-2
-    /// "abc" vector); the digests the backend has no incremental form of are UNAVAILABLE, MD5 INVALID.
+    /// "abc" vector); SHA-1 streams are UNAVAILABLE (one-shot only), MD5 INVALID.
     #[test]
     fn a_sha256_stream_over_the_backend_is_the_one_shot_digest() {
         use busbar_plugin_sdk::host::{CryptoErr, Digest, Hash, HostExt as _};
@@ -762,17 +762,68 @@ mod tests {
                 );
                 assert_eq!(streamed.as_slice(), one_shot.as_slice());
 
-                for h in [Hash::Sha384, Hash::Sha512, Hash::Sha1] {
-                    assert_eq!(
-                        HOST.hash_stream(h).err(),
-                        Some(CryptoErr::Unavailable),
-                        "{h:?}"
-                    );
-                }
+                // No shipped plugin streams SHA-1 (all its uses hash one small buffer): one-shot only.
+                assert_eq!(
+                    HOST.hash_stream(Hash::Sha1).err(),
+                    Some(CryptoErr::Unavailable)
+                );
                 assert_eq!(HOST.hash_stream(Hash::Md5).err(), Some(CryptoErr::Invalid));
             });
             assert_eq!(open_count(slot), 0);
         });
+    }
+
+    /// HOSTDIGEST (backend API 5): SHA-384 and SHA-512 streams over the backend's incremental states are
+    /// the one-shot digests of the whole message, and the FIPS 180-2 "abc" vectors.
+    #[test]
+    fn sha384_and_sha512_streams_over_the_backend_are_the_one_shot_digests() {
+        use busbar_plugin_sdk::host::{Digest, Hash, HostExt as _};
+        use busbar_plugin_sdk::host_side::digest_streams::open_count;
+        fresh(|| {
+            let slot = 0x00B0_0002;
+            let message: Vec<u8> = (0..70_001_u32).map(|i| (i % 253) as u8).collect();
+            for (h, abc) in [
+                (
+                    Hash::Sha384,
+                    "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed\
+                     8086072ba1e7cc2358baeca134c825a7",
+                ),
+                (
+                    Hash::Sha512,
+                    "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a\
+                     2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+                ),
+            ] {
+                within(slot, |_| {
+                    let mut stream = HOST.hash_stream(h).expect("a stream");
+                    for chunk in message.chunks(1_021) {
+                        assert_eq!(stream.update(chunk), Ok(()));
+                    }
+                    let mut streamed = Digest::empty();
+                    assert_eq!(stream.finish_into(&mut streamed), Ok(()));
+                    let mut one_shot = Digest::empty();
+                    assert_eq!(HOST.digest_into(h, &message, &mut one_shot), Ok(()));
+                    assert_eq!(streamed.as_slice(), one_shot.as_slice(), "{h:?}");
+
+                    let mut stream = HOST.hash_stream(h).expect("a stream");
+                    assert_eq!(stream.update(b"ab"), Ok(()));
+                    assert_eq!(stream.update(b"c"), Ok(()));
+                    let mut out = Digest::empty();
+                    assert_eq!(stream.finish_into(&mut out), Ok(()));
+                    assert_eq!(out.as_slice(), unhex(abc), "{h:?} of abc");
+                });
+            }
+            assert_eq!(open_count(slot), 0);
+        });
+    }
+
+    /// HOSTDIGEST: a stream's state lives in the process-wide table and is reached from any worker
+    /// thread, so every facade incremental digest core streams over must be `Send`. Checked by the
+    /// compiler: this does not build if one is not.
+    #[test]
+    fn the_streamed_backend_states_are_send() {
+        fn send<T: Send + 'static>() {}
+        send::<crypto::Sha256>();
     }
 
     /// HOSTDIGEST: releasing an instance's slot wipes every stream it left open, so the slot's next lease
