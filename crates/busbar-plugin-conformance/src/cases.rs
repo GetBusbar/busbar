@@ -36,6 +36,8 @@ pub struct Cases {
     pub migrate: Vec<Migrate>,
     /// The source scan, fixtures and scenario cases (format 1.1 additions, `cases_more.rs`).
     pub more: more::More,
+    /// The `{env:NAME}` names the file states (each `BUSBAR_TEST_*`), for substitution and redaction.
+    pub env: Vec<String>,
 }
 
 /// Facts the runner needs to admit the image the way a pack would sign it.
@@ -340,6 +342,7 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
             format!("`{kind}` is not a plugin kind ({})", KINDS.join("|")),
         ));
     }
+    let env = env_names(text)?;
     let root = crate::node::parse(text)?;
     let mut known = vec![
         "format",
@@ -438,7 +441,44 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
         suites,
         migrate,
         more: more::parse(&root, kind)?,
+        env,
     })
+}
+
+/// The prefix every `{env:NAME}` name must carry: only the values a CI leg exports for the runner are readable.
+pub const ENV_PREFIX: &str = "BUSBAR_TEST_";
+
+/// Every `{env:NAME}` in `text`, each checked against `^BUSBAR_TEST_[A-Z0-9_]+$`, deduplicated in order.
+///
+/// # Errors
+/// A name outside that pattern, or an unterminated token.
+pub fn env_names(text: &str) -> Result<Vec<String>, Error> {
+    let mut names: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("{env:") {
+        let after = &rest[at + 5..];
+        let end = after
+            .find('}')
+            .ok_or_else(|| error("", "an `{env:` token has no closing `}`"))?;
+        let name = &after[..end];
+        let tail = name.strip_prefix(ENV_PREFIX).unwrap_or_default();
+        let allowed = name.starts_with(ENV_PREFIX)
+            && !tail.is_empty()
+            && tail
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        if !allowed {
+            return Err(error(
+                "",
+                format!("`{{env:{name}}}`: only {ENV_PREFIX}* names (^BUSBAR_TEST_[A-Z0-9_]+$) may be read"),
+            ));
+        }
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(names)
 }
 
 fn describe(n: &Node, at: &str) -> Result<Describe, Error> {
@@ -1343,5 +1383,23 @@ needs.secrets = [{ pointer = "/token", value = "t" }]
             .err()
             .expect("refused");
         assert_eq!(e.at, "open[1].cal");
+    }
+
+    #[test]
+    fn env_names_are_busbar_test_only() {
+        assert_eq!(
+            env_names("a = \"{env:BUSBAR_TEST_DB_URL}\" b = \"{env:BUSBAR_TEST_DB_URL}\"")
+                .expect("ok"),
+            ["BUSBAR_TEST_DB_URL"]
+        );
+        for bad in [
+            "{env:HOME}",
+            "{env:BUSBAR_TEST_}",
+            "{env:BUSBAR_TEST_lower}",
+            "{env:CI_JOB_TOKEN}",
+            "{env:BUSBAR_TEST_X",
+        ] {
+            assert!(env_names(bad).is_err(), "{bad}");
+        }
     }
 }

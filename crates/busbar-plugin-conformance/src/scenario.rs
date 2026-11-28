@@ -46,20 +46,8 @@ impl Fixtures {
         };
         for f in files {
             let path = made.dir.join(&f.name);
-            let mut contents = SecureVec::new();
-            let mut rest = f.contents.as_slice();
-            while let Some(at) = rest
-                .windows(CANARY.len())
-                .position(|w| w == CANARY.as_bytes())
-            {
-                let canary = canary.ok_or_else(|| {
-                    format!("files `{}` states {CANARY} but no canary was drawn", f.name)
-                })?;
-                contents.extend_from_slice(&rest[..at]);
-                contents.extend_from_slice(canary.as_str().as_bytes());
-                rest = &rest[at + CANARY.len()..];
-            }
-            contents.extend_from_slice(rest);
+            let contents = plant(&f.contents, canary.map(|c| c.as_str().as_bytes()))
+                .map_err(|e| format!("files `{}`: {e}", f.name))?;
             std::fs::write(&path, &*contents).map_err(|e| format!("{}: {e}", path.display()))?;
             made.files.push((f.name.clone(), path));
         }
@@ -84,21 +72,52 @@ impl Fixtures {
     }
 }
 
-/// `bytes` with every `{canary}` replaced by `canary`, held wiped on drop.
+/// `bytes` with every `{canary}` replaced by `canary` and every `{env:BUSBAR_TEST_*}` by that variable's value,
+/// held wiped on drop.
 ///
 /// # Errors
-/// A `{canary}` with no canary drawn.
+/// A `{canary}` with no canary drawn, or an `{env:NAME}` whose variable is unset (never an empty string).
 pub fn plant(bytes: &[u8], canary: Option<&[u8]>) -> Result<SecureVec, String> {
+    const ENV: &[u8] = b"{env:";
     let mut out = SecureVec::new();
     let mut rest = bytes;
-    while let Some(at) = rest
-        .windows(CANARY.len())
-        .position(|w| w == CANARY.as_bytes())
-    {
-        let canary = canary.ok_or_else(|| format!("{CANARY} is stated but no canary was drawn"))?;
-        out.extend_from_slice(&rest[..at]);
-        out.extend_from_slice(canary);
-        rest = &rest[at + CANARY.len()..];
+    loop {
+        let next_canary = rest
+            .windows(CANARY.len())
+            .position(|w| w == CANARY.as_bytes());
+        let next_env = rest.windows(ENV.len()).position(|w| w == ENV);
+        match (next_canary, next_env) {
+            (Some(c), e) if e.is_none_or(|e| c < e) => {
+                let canary =
+                    canary.ok_or_else(|| format!("{CANARY} is stated but no canary was drawn"))?;
+                out.extend_from_slice(&rest[..c]);
+                out.extend_from_slice(canary);
+                rest = &rest[c + CANARY.len()..];
+            }
+            (_, Some(e)) => {
+                let after = &rest[e + ENV.len()..];
+                let end = after
+                    .iter()
+                    .position(|b| *b == b'}')
+                    .ok_or("an `{env:` token has no closing `}`")?;
+                let name = String::from_utf8_lossy(&after[..end]).into_owned();
+                if crate::cases::env_names(&format!("{{env:{name}}}")).is_err() {
+                    return Err(format!(
+                        "`{{env:{name}}}`: only {}* names may be read",
+                        crate::cases::ENV_PREFIX
+                    ));
+                }
+                let value = std::env::var_os(&name).ok_or_else(|| {
+                    format!(
+                        "{{env:{name}}} is unset: the job must export {name} for this case (it is never read as empty)"
+                    )
+                })?;
+                out.extend_from_slice(&rest[..e]);
+                out.extend_from_slice(value.as_encoded_bytes());
+                rest = &after[end + 1..];
+            }
+            _ => break,
+        }
     }
     out.extend_from_slice(rest);
     Ok(out)

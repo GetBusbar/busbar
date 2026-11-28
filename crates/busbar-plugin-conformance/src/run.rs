@@ -747,14 +747,10 @@ fn parked_needs(needs: &Needs, ctx: &Ctx<'_>) -> Result<(FakeNeeds, Option<Parke
         fake = fake.scrubbing();
     }
     for (pointer, value) in &needs.secrets {
-        if value.as_slice() == CANARY.as_bytes() {
-            let canary = ctx.canary.ok_or_else(|| {
-                format!("secret {pointer} states {CANARY} but no canary was drawn")
-            })?;
-            fake.secret(pointer, canary);
-        } else {
-            fake.secret(pointer, value);
-        }
+        // `{canary}` and `{env:BUSBAR_TEST_*}` planted into a wiped buffer; FakeNeeds keeps its own wiped copy.
+        let value = crate::scenario::plant(value, ctx.canary)
+            .map_err(|e| format!("secret {pointer}: {e}"))?;
+        fake.secret(pointer, &value);
     }
     for f in &needs.fetch {
         let headers: Vec<(&str, &[u8])> = f

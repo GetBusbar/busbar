@@ -227,6 +227,21 @@ fn all(args: &Args, out: &Path) -> ExitCode {
 }
 
 fn every_case(args: &Args, cases: &cases::Cases) -> Vec<verdict::Outcome> {
+    // Every `{env:NAME}` value the file reads, so no case output ever shows it (longest first).
+    let mut secrets: Vec<(String, String)> = cases
+        .env
+        .iter()
+        .filter_map(|name| {
+            let value = std::env::var(name).ok().filter(|v| !v.is_empty())?;
+            Some((value, format!("{{env:{name}}}")))
+        })
+        .collect();
+    secrets.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
+    let redact = |text: String| {
+        secrets.iter().fold(text, |text, (value, name)| {
+            text.replace(value.as_str(), name)
+        })
+    };
     let budget = Duration::from_secs(cases.timeout_s);
     let mut outcomes: Vec<verdict::Outcome> = Vec::new();
     for (id, name) in cases::case_ids(cases) {
@@ -245,9 +260,9 @@ fn every_case(args: &Args, cases: &cases::Cases) -> Vec<verdict::Outcome> {
         }
         let started = Instant::now();
         let (status, detail) = match child(args, &id, budget) {
-            Ok((true, text)) => (verdict::Status::Pass, text),
-            Ok((false, text)) => (verdict::Status::Fail, text),
-            Err(e) => (verdict::Status::Fail, e),
+            Ok((true, text)) => (verdict::Status::Pass, tail(&redact(text), KEEP)),
+            Ok((false, text)) => (verdict::Status::Fail, tail(&redact(text), KEEP)),
+            Err(e) => (verdict::Status::Fail, redact(e)),
         };
         outcomes.push(verdict::Outcome {
             id,
@@ -330,7 +345,8 @@ fn child(args: &Args, id: &str, budget: Duration) -> Result<(bool, String), Stri
         }
         text.push_str(&err);
     }
-    let text = tail(text.trim_end(), KEEP);
+    // Whole: the caller redacts `{env:NAME}` values first, then keeps the tail.
+    let text = text.trim_end().to_owned();
     match status {
         None => Ok((false, format!("{text}\ntimed out after {budget:?}"))),
         Some(status) if status.success() => Ok((true, text)),
