@@ -2173,31 +2173,13 @@ fn no_room() -> PortError {
     }
 }
 
-/// ADMIN_TICK answers PUSH* and EMIT* only; ADMIN_CARRIER_END answers nothing; EMIT and PUSH are BadRecords in any
-/// other admin answer (§8.6). CATALOG and HYDRATE answers go to core as they are.
+/// An `admin` answer judged by its op: the sdk's rules (`answer::admin_answer`), core's notes.
 fn admin_answer(
     op: u32,
     declaration: Declaration<'_>,
     recs: Records<'_>,
 ) -> Result<(), FaultReason> {
-    if op == p::ADMIN_TICK {
-        return walk(
-            Call::Tick,
-            false,
-            declaration,
-            recs,
-            &mut CoreNotes,
-            &mut |_| {},
-        );
-    }
-    for rec in recs {
-        let rec = rec.map_err(fault)?;
-        let any = op == p::ADMIN_CARRIER_END && rec.tag != g::METRIC;
-        if any || rec.tag == t::EMIT || rec.tag == t::PUSH {
-            return Err(misplaced(rec.tag));
-        }
-    }
-    Ok(())
+    sdk_answer::admin_answer(op, declaration, recs, &mut CoreNotes)
 }
 
 #[cfg(test)]
