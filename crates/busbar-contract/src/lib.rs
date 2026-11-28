@@ -63,6 +63,10 @@ pub mod test_support;
 mod alloc_counter;
 
 #[cfg(test)]
+#[path = "tests/jsonrpc_alloc_tests.rs"]
+mod jsonrpc_alloc_tests;
+
+#[cfg(test)]
 #[path = "tests/wipe_support.rs"]
 mod support;
 
@@ -95,7 +99,7 @@ pub mod dest;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod diagnostic;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod duration;
+pub use busbar_plugin_sdk::duration;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod export_calls;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -119,22 +123,21 @@ pub mod ids;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod json;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod jsonrpc;
+pub use busbar_plugin_sdk::jsonrpc;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod kept;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod kinds;
 
-#[allow(missing_docs, missing_debug_implementations)]
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod media;
+pub use busbar_plugin_sdk::media;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod member_set;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod mono_instant;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod net;
+pub use busbar_plugin_sdk::net;
 #[allow(missing_docs)]
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod operation;
@@ -148,9 +151,8 @@ pub mod plane_calls;
 pub mod plugin;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod plugin_rows;
-#[allow(missing_docs, missing_debug_implementations)]
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod protocol;
+pub use busbar_plugin_sdk::protocol;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod provider_keys;
@@ -199,7 +201,7 @@ pub mod services;
 pub mod signal;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod spans;
+pub use busbar_plugin_sdk::spans;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod stage_probe;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -214,9 +216,9 @@ pub mod unit;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod upgrade;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod upstream;
+pub use busbar_plugin_sdk::audit_vocab as vocab;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod vocab;
+pub use busbar_plugin_sdk::upstream;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod work_count;
 /// YAML: serde-saphyr pinned to 1.5.5's meaning, with ciborium's ordered `Value` as the tree.

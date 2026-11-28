@@ -1,161 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE BILLABLE-ITEM SHAPES a plane fills and the kernel prices (design ruling #83: contract = shapes).
+//! THE BILLABLE-ITEM SHAPES a plane fills and the kernel prices (design ruling #83: contract = shapes). The shapes
+//! a plane fills are the sdk's (`busbar_plugin_sdk::billing`, re-exported here); the rate-card view is core's.
 
-use crate::Count;
+pub use busbar_plugin_sdk::billing::*;
 
-/// Token usage — the SUPERSET of turn-based cache-aware accounting AND other operations' modality
-/// breakdown.
-///
-/// Subsumes the former `ir::IrUsage`: `input` is UNCACHED input (readers normalize to this), the
-/// cache fields stay ADDITIVE across protocols, and the optional per-modality fields carry
-/// audio/text/image usage detail (as some transcription-style operations report) — without losing
-/// the turn-based cache convention. So one `Tokens` variant is lossless for turn-based requests (cache) and other
-/// modality-reporting operations alike.
-///
-/// No production path in core builds one (a plane ledgers its counts by the class names it
-/// declares). Used by the plane that declares these classes; moves to that plane (design
-/// 2B-UNITS, row U6).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TokenUsage {
-    /// Complete exact class counts when supplied by a decimal reader. Legacy integer fields are
-    /// compatibility projections only when this is present; money reads this map exclusively.
-    pub exact_counts: Option<std::collections::BTreeMap<String, Count>>,
-    /// Measurements explicitly refused by the decimal reader. They must never turn into a floor.
-    pub refused_counts: Vec<String>,
-    /// Uncached input tokens (normalized; an upstream whose wire total includes the cache subtracts it).
-    pub input: u64,
-    pub output: u64,
-    /// Additive cache accounting (some upstreams report it natively as additive; others are
-    /// normalized to additive by the reader).
-    pub cache_read: Option<u64>,
-    pub cache_creation: Option<u64>,
-    /// Per-modality input breakdown (as some transcription-style operations report). When present,
-    /// these partition `input`.
-    pub input_text: Option<u64>,
-    pub input_audio: Option<u64>,
-    pub input_image: Option<u64>,
-    /// Every OPEN class the reader counted beside the token split (a turn's billed searches), keyed
-    /// by the class the plane declares and ledgered verbatim beside the reserved four (#71). A zero
-    /// count is not carried.
-    pub open_units: std::collections::BTreeMap<String, u64>,
-    /// RESIDUALS: counts the provider reported that no billing class records (MONEY LAW, owner
-    /// 2026-10-02), keyed by the provider's own count name (a policy-unit count, or
-    /// `<identity>.stated_total_gap` for a stated total above its itemized sum). NEVER BILLED: no billed-usage builder reads this map, and no
-    /// meter class is made from it. The reader WARNs where it fills it; no durable row is written
-    /// for it. Sparse: a zero count is left off.
-    pub residual_units: std::collections::BTreeMap<String, u64>,
-}
-
+/// The four legacy integer fields of a [`TokenUsage`], each with the class it projects, in
+/// [`crate::test_units::RESERVED_UNITS`] order (an absent cache field reads 0): the one place a
+/// count kept in these fields is given its class name, for a row that carries counts only by
+/// class.
 #[cfg(any(test, feature = "test-support"))]
-impl TokenUsage {
-    /// The four legacy integer fields, each with the class it projects, in
-    /// [`crate::test_units::RESERVED_UNITS`] order (an absent cache field reads 0): the one place a
-    /// count kept in these fields is given its class name, for a row that carries counts only by
-    /// class.
-    #[must_use]
-    pub fn legacy_class_counts(&self) -> [(&'static str, u64); 4] {
-        let [input, output, cache_read, cache_write] = crate::test_units::RESERVED_UNITS;
-        [
-            (input, self.input),
-            (output, self.output),
-            (cache_read, self.cache_read.unwrap_or(0)),
-            (cache_write, self.cache_creation.unwrap_or(0)),
-        ]
-    }
-}
-
-/// The billable item produced for one response. Priced by the 1.3 engine via an exhaustive match.
-///
-/// No production path in core builds one, like [`TokenUsage`]. Used by the plane that declares
-/// these classes; moves to that plane (design 2B-UNITS, row U6).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Billing {
-    /// Token-metered (the common case: text generation, vector encoding, and most other token-based operations).
-    Tokens(TokenUsage),
-    /// Audio duration in seconds (an operation whose upstream usage reports elapsed audio time
-    /// rather than a token count).
-    ///
-    /// AN EXACT DECIMAL, NOT A DOUBLE (#81, #77(8)). Seconds are a MEASUREMENT at a fixed scale in
-    /// exactly the way tokens are, and `12.1` is no more representable in binary floating point than
-    /// `27.1` is — a double holds it as `12.0999999999999996447…`. That is invisible until the
-    /// quantity is multiplied or summed, and then it is not: sampled over 400,000 realistic
-    /// `duration x rate` pairs, better than one in eight products already differs from the exact
-    /// answer, and ten thousand calls of `0.1s` sum to `1000.0000000001588` rather than `1000`. A
-    /// duration is not priced yet, so nothing has been mis-billed; carrying it exactly NOW is what
-    /// makes sure nothing ever is, and doing it while the quantity is unpriced is the cheapest
-    /// moment this change will ever have.
-    ///
-    /// [`COUNT_SCALE`](crate::count::COUNT_SCALE) is 6, so the resolution is one MICROSECOND —
-    /// finer than any provider reports elapsed audio time.
-    Duration { seconds: Count },
-    /// Character count (an operation whose upstream carries no usage object in the body; the
-    /// count is derived from the request input instead).
-    /// Modelled by the IR but not yet constructed outside tests or priced; the shipped 1.5.0
-    /// pricing path only prices `Billing::Tokens`.
-    Characters { count: u64 },
-    /// Per-item count, tiered by size/quality (an image-generation-style operation with no usage
-    /// object in the body).
-    Images {
-        count: u32,
-        size: Option<String>,
-        quality: Option<String>,
-    },
-    /// Flat / no meter (an operation with no usage-based cost, e.g. content moderation).
-    Flat,
-    /// A COUNTED non-token unit the provider billed: a rerank's search units. The
-    /// `class` is the plane's DATA — the meter-class string it declares and an operator prices under
-    /// `rate_card.<member>.units` (#77(1)/(4)); this crate names no class. Ledgered verbatim as that
-    /// open class (#71); a present rate card silent about it refuses (#42), an absent rate card reads 0.
-    Counted { class: String, count: u64 },
-}
-
-/// RENDER AN EXACT DURATION BACK ONTO THE WIRE, AND THE ONLY PLACE A BILLABLE QUANTITY BECOMES A
 #[must_use]
-pub fn duration_seconds_to_wire(seconds: Count) -> f64 {
-    let micros = seconds.micros();
-    if micros.unsigned_abs() <= 1 << 53 {
-        return micros as f64 / 1_000_000.0;
-    }
-    // Above this range the cast can round before the division. Parse the exact duration
-    // so the wire double is rounded once, as it is for a decimal from the provider.
-    seconds
-        .to_decimal_string()
-        .parse()
-        .expect("Count renders a finite decimal")
-}
-
-/// The one neutral usage representation every plane hands core (the neutral-usage section of
-/// `BUSBAR-1.6.0.md` THE DESIGN).
-///
-/// (1.6.0 M1b) `usage_units` is the SOLE representation: the reserved four
-/// (the legacy plane's four classes) are ordinary keys beside every open (non-reserved)
-/// keyed count. Core iterates it opaquely and prices each key against the rate card. This crate
-/// names no reserved literal — the map is pure DATA here.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Usage {
-    /// OPAQUE billable counts, reserved four AND opens. Keys are plane/operator DATA.
-    pub usage_units: std::collections::BTreeMap<String, u64>,
-}
-
-/// Exact measured usage on the live count path. Legacy callers convert whole values once.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ExactUsage {
-    /// Complete reported quantities, keyed by the plane's declared class names.
-    pub usage_units: std::collections::BTreeMap<String, Count>,
-}
-
-impl From<Usage> for ExactUsage {
-    fn from(usage: Usage) -> Self {
-        Self {
-            usage_units: usage
-                .usage_units
-                .into_iter()
-                .map(|(class, count)| (class, Count::from(count)))
-                .collect(),
-        }
-    }
+pub fn legacy_class_counts(usage: &TokenUsage) -> [(&'static str, u64); 4] {
+    let [input, output, cache_read, cache_write] = crate::test_units::RESERVED_UNITS;
+    [
+        (input, usage.input),
+        (output, usage.output),
+        (cache_read, usage.cache_read.unwrap_or(0)),
+        (cache_write, usage.cache_creation.unwrap_or(0)),
+    ]
 }
 
 /// THE GENERIC RATE-CARD PRICE VIEW: one entry's rates per declared unit class, as EXACT integer
@@ -236,39 +100,6 @@ impl IntoIterator for ClassRates {
         self.0.into_iter()
     }
 }
-
-/// Read a nonnegative integer count. Plain integer tokens may use the whole `u64` range.
-/// Floating-point and decimal/exponent spellings must denote an integer below 2⁵³.
-#[must_use]
-pub fn read_count_u64(v: &crate::json::Value) -> Option<u64> {
-    use crate::json::JsonValueTrait as _;
-    const EXACT_INTEGER_LIMIT: u64 = 1 << 53;
-    if let Some(raw) = v.as_raw_number() {
-        let text = raw.as_str();
-        if let Ok(u) = text.parse::<u64>() {
-            return Some(u);
-        }
-        let whole = Count::parse(text).ok()?.whole_u64().ok()?;
-        return (whole < EXACT_INTEGER_LIMIT).then_some(whole);
-    }
-    if let Some(u) = v.as_u64() {
-        return Some(u);
-    }
-    let f = v.as_f64()?;
-    if (0.0..EXACT_INTEGER_LIMIT as f64).contains(&f) && f.fract() == 0.0 {
-        Some(f as u64)
-    } else {
-        None
-    }
-}
-
-#[cfg(test)]
-#[path = "tests/billing_duration_tests.rs"]
-mod billing_duration_tests;
-
-#[cfg(test)]
-#[path = "tests/billing_count_tests.rs"]
-mod billing_count_tests;
 
 #[cfg(test)]
 #[path = "tests/billing_class_rates_tests.rs"]

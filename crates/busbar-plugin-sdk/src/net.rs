@@ -1121,11 +1121,7 @@ impl IpNet {
     /// The host length of an address's family.
     #[must_use]
     pub fn full(ip: IpAddr) -> u8 {
-        if ip.is_ipv4() {
-            32
-        } else {
-            128
-        }
+        if ip.is_ipv4() { 32 } else { 128 }
     }
 
     /// `ip` with every bit past `len` cleared.

@@ -45,8 +45,8 @@ memio = ["dep:hyper"]
 # The shared plugin-side helpers moved from busbar-contract (owner: shared code lives once, here): `net`, the URL
 # reader and the destination host checks (idna, percent-encoding); `protocol`, the event-stream framing and the
 # upstream error vocabulary (sseer). `billing` and `spans`/`jsonrpc` ride `count`/`json`, `media` rides `codec`.
-net = []
-protocol = []
+net = ["dep:idna", "dep:idna_adapter", "dep:percent-encoding"]
+protocol = ["dep:sseer"]
 
 [dependencies]
 # The one unsafe crate (SDK-CRATE-DESIGN §10): the plugin boundary's C-layout values and entry glue, re-exported as
@@ -78,6 +78,12 @@ axum-core = { version = "0.5", optional = true }
 http = { version = "1", optional = true }
 # Feature `memio`: the HTTP library the helper's executor, timer and byte pipes serve.
 hyper = { version = "1", default-features = false, features = ["server", "client", "http1", "http2"], optional = true }
+# Feature `net`: UTS #46 host names (`net::url_host_to_ascii`); its percent decoding is `percent-encoding` above.
+idna = { version = "1.1.0", default-features = false, features = ["alloc", "compiled_data"], optional = true }
+# Pinned exactly, as the engine pins it: the version selects the small unicode-rs IDNA backend over ICU4X.
+idna_adapter = { version = "=1.1.0", optional = true }
+# Feature `protocol`: the event-stream line grammar (`protocol::SseFrames`).
+sseer = { version = "0.3.1", default-features = false, optional = true }
 
 [dev-dependencies]
 futures = "0.3"

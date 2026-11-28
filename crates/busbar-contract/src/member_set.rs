@@ -43,8 +43,9 @@ impl Default for MemberSetWords {
 /// The key of a member set's member list.
 pub const SET_MEMBERS_KEY: &str = "members";
 
-/// The key one member names its registration by, beside the declaring plane's own member noun.
-pub const MEMBER_NAME_KEY: &str = "name";
+/// The key one member names its registration by, beside the declaring plane's own member noun (an sdk
+/// plane word).
+pub use busbar_plugin_sdk::plane_words::MEMBER_NAME_KEY;
 
 /// The key of one member's routing tier: a word (a label read by ordering hooks) or an unsigned
 /// integer (a rung of the walk).

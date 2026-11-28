@@ -44,6 +44,13 @@ macro_rules! mechanism {
     };
 }
 
+/// The audit vocabulary (moved from busbar-contract `vocab`): the `outcome`/`reason` tokens a chained record carries.
+pub mod audit_vocab;
+/// The billable-item shapes a plane fills (moved from busbar-contract `billing`).
+#[cfg(feature = "count")]
+pub mod billing;
+/// The one owning byte handle on the plugin surface (`SlabBytes`, moved from busbar-contract `bounded`).
+pub mod bounded;
 #[doc(hidden)]
 pub mod bridge;
 pub mod call;
@@ -54,6 +61,8 @@ pub mod codes;
 pub mod count;
 #[cfg(feature = "date")]
 pub mod date;
+/// The neutral `<n><unit>` duration grammar (moved from busbar-contract).
+pub mod duration;
 pub mod fail;
 /// The plugin boundary's C-layout values and entry glue: busbar-ffi, the one crate that holds `unsafe`.
 pub use busbar_ffi as ffi;
@@ -66,21 +75,40 @@ pub mod host_side;
 pub mod http1;
 #[cfg(feature = "json")]
 pub mod json;
+/// The JSON-RPC 2.0 envelope reader and writers (moved from busbar-contract).
+#[cfg(feature = "json")]
+pub mod jsonrpc;
 pub mod kind;
 pub mod kinds;
 pub mod ladder;
+/// The media carriers: lenient base64 into a slab (moved from busbar-contract).
+#[cfg(feature = "codec")]
+pub mod media;
 #[cfg(feature = "memio")]
 pub mod memio;
 pub mod need;
+/// The URL reader and the destination host checks (moved from busbar-contract).
+#[cfg(feature = "net")]
+pub mod net;
+/// The plane words core and a plane both spell (moved from busbar-contract `plane`, `member_set`).
+pub mod plane_words;
 pub mod plugin;
+/// The event-stream framing and the upstream error vocabulary (moved from busbar-contract).
+#[cfg(feature = "protocol")]
+pub mod protocol;
 pub mod records;
 pub mod resource_admission;
 /// Wiping byte storage shared with the core contract.
 pub mod secure;
 pub mod slots;
+/// The closed JSON span grammar (moved from busbar-contract).
+#[cfg(feature = "json")]
+pub mod spans;
 pub mod stamp;
 pub mod types;
 pub mod unit_sum;
+/// What an upstream's answer means: the status classes and their dispositions (moved from busbar-contract).
+pub mod upstream;
 pub mod versions;
 pub mod vocab;
 pub mod wire;

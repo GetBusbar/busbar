@@ -128,7 +128,6 @@ pub fn read(value: &Value) -> Result<Envelope, Invalid> {
     };
 
     match id {
-
         None => Ok(Envelope::Notification {
             method: method.to_owned(),
         }),
@@ -255,13 +254,13 @@ pub fn read_response(value: &Value, sent_id: &Value) -> Result<Reply, NotAnAnswe
                  request whose id the sender could not establish; it is not an answer to any \
                  request"
                     .to_string(),
-            )
+            );
         }
         Some(got) if !same_id(got, sent_id) => {
             return uncorrelated(format!(
                 "the response is correlated to `id` {got}, but this dispatch sent `id` {sent_id}; \
                  it is the answer to a different request and is refused rather than served"
-            ))
+            ));
         }
         Some(_) => {}
     }
