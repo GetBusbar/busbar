@@ -14,6 +14,7 @@
 
 use std::path::PathBuf;
 
+use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
@@ -54,7 +55,8 @@ fn root() -> PathBuf {
 fn platforms() -> Vec<(String, Platform)> {
     let path = root().join("../../release/release-targets.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    let doc: serde_json::Value = serde_json::from_str(&text).expect("release-targets.json parses");
+    let doc =
+        busbar_contract::json::parse_value(text.as_bytes()).expect("release-targets.json parses");
     let rows = doc["targets"].as_array().expect("a targets array");
     let mut out: Vec<(String, Platform)> = Vec::new();
     for row in rows {
