@@ -996,23 +996,26 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-store-memory?rev=29aa41aa2df56d5d4ad175a63902194ab047dd88#29aa41aa2df56d5d4ad175a63902194ab047dd88"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-store-memory?rev=89cf1ea8cce1ea0c7bf85f1f4a20c1dded172e4f#89cf1ea8cce1ea0c7bf85f1f4a20c1dded172e4f"
 dependencies = [
  "busbar-plugin-sdk",
  "foldhash 0.2.0",
+ "jsonschema",
  "serde_json",
+ "tikv-jemallocator",
 ]
 
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-store-postgres?rev=f6dc6ff4005aaa5ff51e03b973f8a1f7f1f3049f#f6dc6ff4005aaa5ff51e03b973f8a1f7f1f3049f"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-store-postgres?rev=3f32173c488241f935be1c52b6299f036d29389d#3f32173c488241f935be1c52b6299f036d29389d"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
  "bytes",
  "fallible-iterator 0.2.0",
  "foldhash 0.2.0",
+ "jsonschema",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -1024,9 +1027,10 @@ dependencies = [
 [[package]]
 name = "busbar-store-sqlite"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite?rev=4baf18e4bd8c553b2cd7dfb3f2218a843470b073#4baf18e4bd8c553b2cd7dfb3f2218a843470b073"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite?rev=fcfe253d3f963db934776697fce426d724d6c6e0#fcfe253d3f963db934776697fce426d724d6c6e0"
 dependencies = [
  "busbar-plugin-sdk",
+ "jsonschema",
  "rusqlite",
  "serde_json",
 ]
@@ -1034,16 +1038,20 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-transport-http?rev=7ba7a7903d8ec4774bf5cd770edfe72cb4ca149e#7ba7a7903d8ec4774bf5cd770edfe72cb4ca149e"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-transport-http?rev=5ca607a43bd6785ac3ae4add3eb427495a3e7d17#5ca607a43bd6785ac3ae4add3eb427495a3e7d17"
 dependencies = [
  "busbar-plugin-sdk",
  "bytes",
  "h2",
  "http",
  "http-body",
+ "httparse",
+ "httpdate",
  "hyper",
  "serde",
+ "serde_json",
  "sonic-rs",
+ "url",
  "zeroize",
 ]
 
