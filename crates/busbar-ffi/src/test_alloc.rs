@@ -128,7 +128,8 @@ pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
     // SAFETY: the declarations are the Mach VM API as <mach/mach_vm.h> and <mach/mach_init.h> state them
     // (vm_map_t and mach_port_t are 32-bit ports; addresses and sizes are 64-bit; kern_return_t is an int).
     unsafe extern "C" {
-        static mach_task_self_: u32;
+        #[link_name = "mach_task_self_"]
+        static MACH_TASK_SELF: u32;
         fn mach_vm_read_overwrite(
             target: u32,
             address: u64,
@@ -139,7 +140,7 @@ pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
     }
     // SAFETY: `mach_task_self_` is the process's own task port, set by the runtime before `main` and never written
     // again; reading the u32 races with nothing.
-    let task = unsafe { mach_task_self_ };
+    let task = unsafe { MACH_TASK_SELF };
     let mut copied = 0u64;
     // SAFETY: the kernel writes at most `out.len()` bytes into `out`, which is live, exclusively borrowed and that
     // long; it reads the source through this task's page tables, failing (not faulting) on an unmapped address, and
