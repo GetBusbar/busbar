@@ -623,7 +623,10 @@ fn url_host_ipv4_reads_a_host_as_url_2_5_8_reads_it() {
 #[test]
 fn judged_host_maps_to_what_a_url_client_dials() {
     for (host, judged) in [
-        ("\u{ff4c}\u{ff4f}\u{ff43}\u{ff41}\u{ff4c}\u{ff48}\u{ff4f}\u{ff53}\u{ff54}", "localhost"),
+        (
+            "\u{ff4c}\u{ff4f}\u{ff43}\u{ff41}\u{ff4c}\u{ff48}\u{ff4f}\u{ff53}\u{ff54}",
+            "localhost",
+        ),
         ("\u{2460}\u{2461}\u{2466}.0.0.1", "127.0.0.1"),
         (
             "\u{2460}\u{2465}\u{2468}.\u{2461}\u{2464}\u{2463}.\u{2460}\u{2465}\u{2468}.\u{2461}\u{2464}\u{2463}",

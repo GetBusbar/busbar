@@ -10,7 +10,7 @@ license = "Apache-2.0"
 [dependencies]
 # The plugin SDK's shared helpers (one source, core and plugins alike): the JSON seam (`json`), exact counts
 # (`count`) and the one wiping byte owner (`secure`, SDK-SECRET-BUFFER), re-exported by this crate's facades.
-busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json", "count"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json", "count", "codec", "net", "protocol"] }
 busbar-artifact-metadata = { path = "../busbar-artifact-metadata" }
 # The two capability seal TYPES, re-exported from `caps` (never the mint: busbar-seal's lib.rs, deny.toml).
 busbar-seal = { path = "../busbar-seal" }
@@ -35,10 +35,8 @@ hex = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
-idna = { workspace = true }
 memchr = { workspace = true }
 percent-encoding = { workspace = true }
-sseer = { workspace = true }
 subtle = { workspace = true }
 tracing = { workspace = true }
 
@@ -50,7 +48,7 @@ busbar-contract = { path = ".", features = ["test-support"] }
 # The one audited test allocator (busbar-plugin-sdk `ffi::test_watch::Watch`, re-exported there) for
 # tests/kept_allocations.rs.
 busbar-plugin-test = { path = "../busbar-plugin-test" }
-busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json", "count", "test-support"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json", "count", "codec", "net", "protocol", "test-support"] }
 # This crate's own unit tests mint with the test seals (`SlotSeal::acquire_for_tests`).
 busbar-seal = { path = "../busbar-seal", features = ["test-seal"] }
 libc = { workspace = true }

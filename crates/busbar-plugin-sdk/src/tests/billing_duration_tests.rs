@@ -3,7 +3,7 @@
 
 //! THE BILLABLE DURATION IS AN EXACT DECIMAL, AND ITS WIRE RENDERING IS BYTE-IDENTICAL (#81).
 
-use super::{duration_seconds_to_wire, Billing, Count};
+use super::{Billing, Count, duration_seconds_to_wire};
 
 /// A 64-bit xorshift, so the sweep draws from integers and the proof of exactness does not itself
 struct Xorshift(u64);
@@ -115,7 +115,7 @@ fn a_double_cannot_hold_a_billable_duration_and_an_exact_decimal_can() {
     let duration = Count::parse("1942.955374").expect("exact");
     assert_eq!(
         duration.checked_mul(rate),
-        Err(crate::CountError::Inexact),
+        Err(crate::count::CountError::Inexact),
         "a product needing a seventh place must refuse, never round"
     );
 
