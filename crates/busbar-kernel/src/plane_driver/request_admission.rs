@@ -1157,6 +1157,10 @@ impl AdmittedRequest {
     /// The walk took the member priced on `lane`: the admission's hold is re-held at its price (a
     /// top-up or a release), refused as its spend budget refuses. A unit that charges no money, a
     /// child, and an admission held at no member keep what they hold.
+    #[expect(
+        clippy::result_large_err,
+        reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
+    )]
     pub(in crate::plane_driver) fn rehold(
         &self,
         lane: &str,

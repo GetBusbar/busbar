@@ -11,7 +11,7 @@
 //! charged. A hold that does not fit is the budget's own refusal, so exhaustion follows the budget's
 //! `on_exhaust` (refuse, or name its `downgrade_to`) exactly as a dry budget does.
 //!
-//! A member whose usage cannot be priced (its plane has no card, or the card names no entry for it,
+//! A member whose usage cannot be priced (its plane has no rate card, or the rate card names no entry for it,
 //! or no price for a thing the operator estimates) has no hold: a principal with a spend budget is
 //! refused it (`unpriced_class`), never held or billed at nothing.
 
@@ -89,7 +89,7 @@ pub(super) fn held_money(
     }
 }
 
-/// The money `estimates` cost on `lane` at the card in force, rounded up to a minor unit.
+/// The money `estimates` cost on `lane` at the rate card in force, rounded up to a minor unit.
 fn lane_money(cost: &crate::cost::CostBasis, lane: &str, estimates: &[(&str, Count)]) -> HeldMoney {
     let pricing = cost.rate_card().lane_pricing(lane);
     if !pricing.lane_named() || !pricing.rate_card.pricing_enabled() {
