@@ -463,9 +463,35 @@ fn rule_1a_takes_the_sdk_only_from_the_engine_on_the_forge_by_its_sdk_tag_and_ex
 }
 
 #[test]
-fn rule_3_refuses_the_host_feature_on_the_sdk() {
-    let bad = meta(&SDK_DEP.replace(r#"["json"]"#, r#"["json","host"]"#));
-    assert!(dep_findings(&bad).iter().any(|f| f.contains("rule 3")));
+fn rule_3_refuses_core_and_test_features_on_the_sdk() {
+    // No test kit for plugins (SDK-CRATE-DESIGN §5) and no core side: host, conformance (implies host) and
+    // test-support are core's and the conformance runner's, never a plugin's.
+    for feature in ["host", "conformance", "test-support"] {
+        let bad = meta(&SDK_DEP.replace(r#"["json"]"#, &format!(r#"["json","{feature}"]"#)));
+        let found = dep_findings(&bad);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("rule 3") && f.contains(feature)),
+            "{feature}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_kind_free_helper_takes_no_edge_to_the_repos_own_plugin_crate() {
+    // The helper check reads every busbar edge of the helper, the repository's own members included.
+    let helper = json::parse_str::<json::Value>(&format!(
+        r#"{{"packages":[{{"name":"busbar-store-x","dependencies":[{{"name":"busbar-helper","kind":null}},{SDK_DEP}]}},{{"name":"busbar-helper","dependencies":[{{"name":"busbar-store-x","kind":null}},{SDK_DEP}]}}]}}"#
+    ))
+    .expect("json");
+    let found = dep_findings(&helper);
+    assert!(
+        found
+            .iter()
+            .any(|f| f.contains("kind-free helper") && f.contains("busbar-store-x")),
+        "{found:?}"
+    );
 }
 
 #[test]
@@ -575,6 +601,107 @@ fn the_sdk_manifest_refuses_a_busbar_dependency_an_outside_path_and_workspace_in
     assert!(sdk_crate::manifest_findings(&renamed)
         .iter()
         .any(|f| f.contains("busbar-plugin-sdk")));
+}
+
+/// The one-unsafe-crate ruling (SDK-CRATE-DESIGN §10): busbar-ffi beside the sdk, at the sdk's own version.
+const FFI_ROW: &str = "busbar-ffi = { path = \"../busbar-ffi\", version = \"=1.6.0-rc.2\" }";
+
+#[test]
+fn the_sdk_takes_exactly_busbar_ffi_beside_it_at_its_own_version() {
+    let with_ffi = SDK_MANIFEST.replace("zeroize = \"1\"", &format!("zeroize = \"1\"\n{FFI_ROW}"));
+    assert!(
+        sdk_crate::manifest_findings(&with_ffi).is_empty(),
+        "{:?}",
+        sdk_crate::manifest_findings(&with_ffi)
+    );
+    // A feature forwarded to it is the sdk's business.
+    let forwarded = format!("{with_ffi}host = [\"busbar-ffi/host\"]\n");
+    assert!(sdk_crate::manifest_findings(&forwarded).is_empty());
+    for (row, needle) in [
+        ("busbar-ffi = { path = \"../busbar-ffi\" }", "busbar-ffi"),
+        ("busbar-ffi = { path = \"../busbar-ffi\", version = \"=1.6.0\" }", "=1.6.0-rc.2"),
+        ("busbar-ffi = { path = \"../busbar-ffi\", version = \"1.6.0-rc.2\" }", "=1.6.0-rc.2"),
+        ("busbar-ffi = { path = \"../ffi\", version = \"=1.6.0-rc.2\" }", "../busbar-ffi"),
+        (
+            "busbar-ffi = { git = \"https://git.getbusbar.dev/GetBusbar/busbar.git\", version = \"=1.6.0-rc.2\" }",
+            "../busbar-ffi",
+        ),
+        ("busbar-ffi = { workspace = true }", "busbar-ffi"),
+        ("ffi = { package = \"busbar-ffi\", path = \"../busbar-ffi\", version = \"=1.6.0-rc.2\" }", "busbar-ffi"),
+        // Any other path above the sdk stays refused, and so does any other busbar crate.
+        ("busbar-ports = { path = \"../busbar-ports\", version = \"=1.6.0-rc.2\" }", "busbar-ports"),
+    ] {
+        let manifest = SDK_MANIFEST.replace("zeroize = \"1\"", &format!("zeroize = \"1\"\n{row}"));
+        let found = sdk_crate::manifest_findings(&manifest);
+        assert!(found.iter().any(|f| f.contains(needle)), "{row}: {found:?}");
+    }
+    // Only as a normal dependency.
+    for table in ["[dev-dependencies]", "[build-dependencies]"] {
+        let manifest = format!("{SDK_MANIFEST}\n{table}\n{FFI_ROW}\n");
+        assert!(
+            sdk_crate::manifest_findings(&manifest)
+                .iter()
+                .any(|f| f.contains("busbar-ffi")),
+            "{table}"
+        );
+    }
+}
+
+const FFI_MANIFEST: &str = r#"[package]
+name = "busbar-ffi"
+version = "1.6.0-rc.2"
+publish = false
+
+[features]
+loader = ["dep:libloading"]
+
+[dependencies]
+zerocopy = { version = "0.8", features = ["derive"] }
+libloading = { version = "0.9", optional = true }
+"#;
+
+#[test]
+fn busbar_ffi_is_self_contained_and_at_the_sdks_version() {
+    assert!(
+        sdk_crate::ffi_findings(FFI_MANIFEST, "1.6.0-rc.2").is_empty(),
+        "{:?}",
+        sdk_crate::ffi_findings(FFI_MANIFEST, "1.6.0-rc.2")
+    );
+    for (text, needle) in [
+        (
+            FFI_MANIFEST.replace("name = \"busbar-ffi\"", "name = \"busbar-sys\""),
+            "busbar-ffi",
+        ),
+        (
+            FFI_MANIFEST.replace("version = \"1.6.0-rc.2\"", "version = \"1.6.0\""),
+            "1.6.0-rc.2",
+        ),
+        (
+            FFI_MANIFEST.replace("publish = false\n", ""),
+            "publish = false",
+        ),
+        (
+            FFI_MANIFEST.replace(
+                "zerocopy = {",
+                "busbar-plugin-sdk = { path = \"../busbar-plugin-sdk\" }\nzerocopy = {",
+            ),
+            "busbar-plugin-sdk",
+        ),
+        (
+            FFI_MANIFEST.replace("zerocopy = {", "h = { path = \"../h\" }\nzerocopy = {"),
+            "../h",
+        ),
+        (
+            FFI_MANIFEST.replace("zerocopy = {", "w = { workspace = true }\nzerocopy = {"),
+            "workspace",
+        ),
+    ] {
+        let found = sdk_crate::ffi_findings(&text, "1.6.0-rc.2");
+        assert!(
+            found.iter().any(|f| f.contains(needle)),
+            "{needle}: {found:?}"
+        );
+    }
 }
 
 /// The real tree: crates/busbar-plugin-sdk (SPLIT moves it there) builds from a copy of its directory.

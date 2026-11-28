@@ -1261,3 +1261,96 @@ fn core_scan_unreadable_root_manifest_is_an_error() {
         );
     }
 }
+
+/// A Cargo.lock row of busbar-ffi `version` from `source`.
+fn ffi_row(version: &str, source: &str) -> String {
+    format!("[[package]]\nname = \"busbar-ffi\"\nversion = \"{version}\"\nsource = \"{source}\"\n")
+}
+
+#[test]
+fn core_scan_s9_takes_busbar_ffi_only_beside_the_sdk_at_its_tag_and_commit() {
+    // The one-unsafe-crate ruling (SDK-CRATE-DESIGN §10): the sdk depends on busbar-ffi in the engine repository, so
+    // a plugin's lock holds it from the very same tag and commit (one engine rev), never as a direct dependency.
+    let sdk = sdk_row("1.6.0-rc.2", &sdk_source("1.6.0-rc.2", 'a'));
+    let ok = format!(
+        "{PLANE_X}{sdk}\n{}",
+        ffi_row("1.6.0-rc.2", &sdk_source("1.6.0-rc.2", 'a'))
+    );
+    assert!(
+        lock_findings(&ok, "busbar-plane-x").is_empty(),
+        "{:#?}",
+        lock_findings(&ok, "busbar-plane-x")
+    );
+    for (version, source) in [
+        // Another commit (two engine revs), another tag, another version, a rev, GitHub.
+        ("1.6.0-rc.2", sdk_source("1.6.0-rc.2", 'b')),
+        ("1.6.0-rc.2", sdk_source("1.6.0-rc.1", 'a')),
+        ("1.6.0-rc.1", sdk_source("1.6.0-rc.2", 'a')),
+        (
+            "1.6.0-rc.2",
+            format!(
+                "git+https://git.getbusbar.dev/GetBusbar/busbar.git?rev={0}#{0}",
+                "a".repeat(40)
+            ),
+        ),
+        (
+            "1.6.0-rc.2",
+            format!(
+                "git+https://github.com/GetBusbar/busbar?tag=sdk-v1.6.0-rc.2#{}",
+                "a".repeat(40)
+            ),
+        ),
+    ] {
+        let lock = format!("{PLANE_X}{sdk}\n{}", ffi_row(version, &source));
+        let found = lock_findings(&lock, "busbar-plane-x");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("busbar-ffi") && f.contains("S9 plugin-deps")),
+            "{version} {source}: {found:#?}"
+        );
+    }
+    // Without the sdk it has nothing to stand beside.
+    let alone = format!(
+        "{PLANE_X}{}",
+        ffi_row("1.6.0-rc.2", &sdk_source("1.6.0-rc.2", 'a'))
+    );
+    assert!(lock_findings(&alone, "busbar-plane-x")
+        .iter()
+        .any(|f| f.contains("busbar-ffi")));
+    // Never a direct dependency of the plugin's own crates.
+    let direct = format!(
+        "{}{sdk}\n{}",
+        PLANE_X.replace(
+            " \"busbar-plugin-sdk\",\n",
+            " \"busbar-plugin-sdk\",\n \"busbar-ffi\",\n"
+        ),
+        ffi_row("1.6.0-rc.2", &sdk_source("1.6.0-rc.2", 'a'))
+    );
+    assert!(lock_findings(&direct, "busbar-plane-x")
+        .iter()
+        .any(|f| f.contains("depends on busbar-ffi")));
+}
+
+#[test]
+fn core_scan_s9_github_is_refused_whatever_its_case() {
+    let a = "a".repeat(40);
+    for source in [
+        format!("git+https://GitHub.com/GetBusbar/busbar?tag=sdk-v1.6.0-rc.2#{a}"),
+        format!("git+https://github.com/getbusbar/busbar.git?tag=sdk-v1.6.0-rc.2#{a}"),
+    ] {
+        let lock = format!("{PLANE_X}{}", sdk_row("1.6.0-rc.2", &source));
+        let found = lock_findings(&lock, "busbar-plane-x");
+        assert!(
+            found.iter().any(|f| f.contains("mirror-only")),
+            "{source}: {found:#?}"
+        );
+    }
+    let other = format!(
+        "{PLANE_X}{}\n[[package]]\nname = \"helper\"\nversion = \"1.0.0\"\nsource = \"git+https://GITHUB.COM/GETBUSBAR/helper?rev={a}#{a}\"\n",
+        sdk_row("1.6.0-rc.2", &sdk_source("1.6.0-rc.2", 'a'))
+    );
+    assert!(lock_findings(&other, "busbar-plane-x")
+        .iter()
+        .any(|f| f.contains("mirror-only")));
+}
