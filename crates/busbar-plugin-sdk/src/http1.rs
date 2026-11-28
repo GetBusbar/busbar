@@ -167,7 +167,10 @@ impl ResponseHead {
     /// The value of the first line named `name` (lowercase).
     #[must_use]
     pub fn first(&self, name: &str) -> Option<&[u8]> {
-        self.all(name).next()
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, value)| value.as_slice())
     }
 }
 
