@@ -1,0 +1,36 @@
+# THE VERBS BUSBAR ANSWERS ITSELF (docs/a2a.md "ListTasks" and "Push notifications"): they dial no agent, so they have no
+# upstream and are not cells.tsv rows (the runner's cells always have one; an `answered` expectation is PLUGIN-NEEDS
+# row runner-local-verbs of XD-5). One row per caller dialect and verb, checked against the CALLER's document only.
+# `document` is the vendor_spec/ file and pointer the caller's request and answer are held to; `-` where none exists.
+# Not a run result: `expect` is what docs/a2a.md promises.
+caller	op	expect	document	note
+jsonrpc-v03	ListTasks	answered	-	A2A 0.3.0 has no ListTasks on JSON-RPC or in a2a.json (specification-0.3.0.md section 3.5.6 table: tasks/list gRPC/REST only); the plane accepts tasks/list and GET /tasks on the 0.3 lines anyway
+jsonrpc-v03	CreateTaskPushNotificationConfig	answered	a2a-0.3.0.json#/definitions/SetTaskPushNotificationConfigRequest	tasks/pushNotificationConfig/set
+jsonrpc-v03	GetTaskPushNotificationConfig	answered	a2a-0.3.0.json#/definitions/GetTaskPushNotificationConfigRequest	tasks/pushNotificationConfig/get
+jsonrpc-v03	ListTaskPushNotificationConfigs	answered	a2a-0.3.0.json#/definitions/ListTaskPushNotificationConfigRequest	tasks/pushNotificationConfig/list
+jsonrpc-v03	DeleteTaskPushNotificationConfig	answered	a2a-0.3.0.json#/definitions/DeleteTaskPushNotificationConfigRequest	tasks/pushNotificationConfig/delete
+jsonrpc-v10	ListTasks	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/ListTasks	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+jsonrpc-v10	CreateTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/CreateTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+jsonrpc-v10	GetTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/GetTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+jsonrpc-v10	ListTaskPushNotificationConfigs	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/ListTaskPushNotificationConfigs	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+jsonrpc-v10	DeleteTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/DeleteTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+http_json-v03	ListTasks	answered	-	A2A 0.3.0 has no ListTasks on JSON-RPC or in a2a.json (specification-0.3.0.md section 3.5.6 table: tasks/list gRPC/REST only); the plane accepts tasks/list and GET /tasks on the 0.3 lines anyway; served at Busbar's door on the 0.3 /v1/... paths (card A2A-DIALECT-LEGS)
+http_json-v03	CreateTaskPushNotificationConfig	answered	a2a-0.3.0.json#/definitions/TaskPushNotificationConfig	tasks/pushNotificationConfig/set; served at Busbar's door on the 0.3 /v1/... paths (card A2A-DIALECT-LEGS)
+http_json-v03	GetTaskPushNotificationConfig	answered	a2a-0.3.0.json#/definitions/TaskPushNotificationConfig	tasks/pushNotificationConfig/get; served at Busbar's door on the 0.3 /v1/... paths (card A2A-DIALECT-LEGS)
+http_json-v03	ListTaskPushNotificationConfigs	answered	a2a-0.3.0.json#/definitions/TaskPushNotificationConfig	tasks/pushNotificationConfig/list; served at Busbar's door on the 0.3 /v1/... paths (card A2A-DIALECT-LEGS)
+http_json-v03	DeleteTaskPushNotificationConfig	answered	-	tasks/pushNotificationConfig/delete; served at Busbar's door on the 0.3 /v1/... paths (card A2A-DIALECT-LEGS)
+http_json-v10	ListTasks	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/ListTasks	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+http_json-v10	CreateTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/CreateTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+http_json-v10	GetTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/GetTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+http_json-v10	ListTaskPushNotificationConfigs	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/ListTaskPushNotificationConfigs	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+http_json-v10	DeleteTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/DeleteTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+grpc-v10	ListTasks	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/ListTasks	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+grpc-v10	CreateTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/CreateTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+grpc-v10	GetTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/GetTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+grpc-v10	ListTaskPushNotificationConfigs	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/ListTaskPushNotificationConfigs	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+grpc-v10	DeleteTaskPushNotificationConfig	answered	a2a-1.0.0.proto#lf.a2a.v1.A2AService/DeleteTaskPushNotificationConfig	needs reader proto (PLUGIN-NEEDS spec-proto-reader)
+grpc-v03	ListTasks	refused 400 VERSION_NOT_SUPPORTED	a2a-1.0.0.proto#lf.a2a.v1.A2AService	the gRPC line is 1.0 (cells.tsv grpc-v03 rows)
+grpc-v03	CreateTaskPushNotificationConfig	refused 400 VERSION_NOT_SUPPORTED	a2a-1.0.0.proto#lf.a2a.v1.A2AService	the gRPC line is 1.0 (cells.tsv grpc-v03 rows)
+grpc-v03	GetTaskPushNotificationConfig	refused 400 VERSION_NOT_SUPPORTED	a2a-1.0.0.proto#lf.a2a.v1.A2AService	the gRPC line is 1.0 (cells.tsv grpc-v03 rows)
+grpc-v03	ListTaskPushNotificationConfigs	refused 400 VERSION_NOT_SUPPORTED	a2a-1.0.0.proto#lf.a2a.v1.A2AService	the gRPC line is 1.0 (cells.tsv grpc-v03 rows)
+grpc-v03	DeleteTaskPushNotificationConfig	refused 400 VERSION_NOT_SUPPORTED	a2a-1.0.0.proto#lf.a2a.v1.A2AService	the gRPC line is 1.0 (cells.tsv grpc-v03 rows)
