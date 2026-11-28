@@ -5,6 +5,8 @@
 //! host effects and grants no exchange authority; the live session must check its held lease.
 
 use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::host_side::codec::plane::walk::{single_native_reply, SingleReply};
+#[cfg(test)]
 use busbar_plugin_sdk::plane::{self as p, tag, ExMsg};
 use busbar_plugin_sdk::records::Records;
 use busbar_ports::codec::fallback_usage::Declaration;
@@ -59,23 +61,21 @@ pub fn classify_declared<'a>(
         Records::new(answer),
         &mut |_| {},
     )?;
-    let mut records = Records::new(answer);
-    let Some(first) = records.next() else {
-        return Ok(Classification::Empty);
-    };
-    let first = first.map_err(fault)?;
-    if records.next().is_some() || first.tag != tag::EX_MSG {
-        return Ok(Classification::General);
-    }
-    let (message, payload) = first.pod_tail::<ExMsg>().map_err(fault)?;
-    if message.flags & p::MSG_ASK != 0 || message.stream != 0 || payload.len() > max_message {
-        return Ok(Classification::General);
-    }
-    Ok(Classification::Reply {
-        exchange: message.exchange,
-        flags: message.flags,
-        payload,
-    })
+    Ok(
+        match single_native_reply(answer, max_message).map_err(fault)? {
+            SingleReply::Empty => Classification::Empty,
+            SingleReply::Reply {
+                exchange,
+                flags,
+                payload,
+            } => Classification::Reply {
+                exchange,
+                flags,
+                payload,
+            },
+            SingleReply::General => Classification::General,
+        },
+    )
 }
 
 #[cfg(test)]

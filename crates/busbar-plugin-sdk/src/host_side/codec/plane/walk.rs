@@ -334,3 +334,37 @@ pub fn copy_records(w: &mut impl Writer, arg: &[u8]) -> Result<(), CopyFault> {
     }
     Ok(())
 }
+
+/// What a whole answer is to a protected native channel ([`single_native_reply`]).
+pub enum SingleReply<'a> {
+    Empty,
+    Reply {
+        exchange: u32,
+        flags: u32,
+        payload: &'a [u8],
+    },
+    /// Valid native output, but it needs whole-answer general admission before any effect.
+    General,
+}
+
+/// Classifies an answer the caller has already had validated whole: no record, exactly one non-ASK, unstreamed
+/// EX_MSG within `max_message` bytes (`Reply`), or anything else (`General`). Framing faults are the reader's.
+pub fn single_native_reply(answer: &[u8], max_message: usize) -> Result<SingleReply<'_>, RecErr> {
+    let mut records = Records::new(answer);
+    let Some(first) = records.next() else {
+        return Ok(SingleReply::Empty);
+    };
+    let first = first?;
+    if records.next().is_some() || first.tag != t::EX_MSG {
+        return Ok(SingleReply::General);
+    }
+    let (message, payload) = first.pod_tail::<p::ExMsg>()?;
+    if message.flags & p::MSG_ASK != 0 || message.stream != 0 || payload.len() > max_message {
+        return Ok(SingleReply::General);
+    }
+    Ok(SingleReply::Reply {
+        exchange: message.exchange,
+        flags: message.flags,
+        payload,
+    })
+}
