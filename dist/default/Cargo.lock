@@ -378,7 +378,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=48b280293df407e51e367f783d49e315395765d4#48b280293df407e51e367f783d49e315395765d4"
+source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=9da98d8c17000e43ca7957894b63db1af0574386#9da98d8c17000e43ca7957894b63db1af0574386"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
@@ -392,7 +392,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=c5afdd8f8d7552b2347358894e9f8579d759344f#c5afdd8f8d7552b2347358894e9f8579d759344f"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=525e993c193d92ce8c6e34cb3286749ecd24089c#525e993c193d92ce8c6e34cb3286749ecd24089c"
 dependencies = [
  "busbar-plugin-sdk",
  "crc32fast",
