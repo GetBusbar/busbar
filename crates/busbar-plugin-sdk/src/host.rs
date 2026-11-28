@@ -431,6 +431,26 @@ impl fmt::Debug for Plaintext {
 /// IF rules out, a tag-less `sealed`, and `hmac_into(Md5)` are Err(Invalid) before any call; an answer whose length
 /// is not the one the alg defines is Err(Rng), never a short value; every `*_into` that takes a `Vec` appends as I11
 /// requires, and the four that take a `Digest` write it in place.
+///
+/// The generic host API names no kind's service: the store-open recoverable gate (`migrate_admit`) is the store
+/// kind part's own `store::HostExt`.
+///
+/// ```compile_fail
+/// use busbar_plugin_sdk::host::{Host, HostExt};
+/// fn gate(h: &Host) -> bool {
+///     h.migrate_admit(1).is_ok()
+/// }
+/// ```
+///
+/// Through the store kind part it is there:
+///
+/// ```
+/// use busbar_plugin_sdk::host::Host;
+/// use busbar_plugin_sdk::store::HostExt as _;
+/// fn gate(h: &Host) -> bool {
+///     h.migrate_admit(1).is_ok()
+/// }
+/// ```
 pub trait HostExt {
     fn now_ns(&self) -> u64;
     fn now_s(&self) -> u64;
