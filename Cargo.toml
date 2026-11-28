@@ -26,6 +26,8 @@ members = [
     "crates/busbar-ports",
     # The plugin ABI and its one codec (SDK-CRATE-DESIGN): core and every plugin build on it.
     "crates/busbar-plugin-sdk",
+    # The one crate that may hold `unsafe` (SDK-CRATE-DESIGN §10).
+    "crates/busbar-ffi",
     "crates/busbar-plugin-bench",
     "crates/busbar-plugin-test",
     # The plugin conformance runner (SDK-CRATE-DESIGN s5): a separate test binary, never a product dependency.

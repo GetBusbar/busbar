@@ -11,9 +11,9 @@
 //!
 //! `unsafe` here: the stamp view, the admitted header view and the entry table view.
 
-use crate::ffi::header::{LinkedPlugin, Plugin, StampBytes, stamp_kind};
-use crate::ffi::raw::{Bytes, KindCode, Shared};
-use crate::ffi::vt::{Entry, Kind};
+use crate::header::{LinkedPlugin, Plugin, StampBytes, stamp_kind};
+use crate::raw::{Bytes, KindCode, Shared};
+use crate::vt::{Entry, Kind};
 
 /// Why an image was not opened or admitted (the loader maps each to its `Refusal`).
 #[derive(Debug)]
@@ -47,7 +47,7 @@ fn table_of(header: &Plugin) -> &[Option<Entry>] {
     let p = header.table_ptr();
     let Some(len) = usize::try_from(header.entry_count())
         .ok()
-        .filter(|len| *len <= crate::ffi::header::ENTRIES_MAX && !p.is_null())
+        .filter(|len| *len <= crate::header::ENTRIES_MAX && !p.is_null())
     else {
         return &[];
     };

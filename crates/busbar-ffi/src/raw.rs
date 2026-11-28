@@ -113,7 +113,7 @@ pub struct HostFns {
     /// A kind's own host service (core 2.0): `id` is allotted by that kind's contract (kind code in the
     /// high 32 bits, the kind's service number in the low 32), so a kind gains a service without a new
     /// table entry. The answer is records in the caller-owned `out`; an unknown id is FAULT.
-    pub service: Option<for<'e, 'a, 'o> extern "C" fn(Ctx<'e>, u64, &'a crate::ffi::vt::Call<'a>, &'o mut RawOut) -> Status>,
+    pub service: Option<for<'e, 'a, 'o> extern "C" fn(Ctx<'e>, u64, &'a crate::vt::Call<'a>, &'o mut RawOut) -> Status>,
 }
 
 /// The host table (`bb_host`). One process-wide static; plugins get `&'static Host`. It begins with its own
@@ -741,7 +741,7 @@ impl HeldBytes {
         }
         let service = host.fns.service?;
         let blobs = [blob];
-        let call = crate::ffi::vt::Call::new(0, &[], &[], &blobs);
+        let call = crate::vt::Call::new(0, &[], &[], &blobs);
         let mut answer = [0u8; RawOut::MIN];
         let mut out = RawOut::over(&mut answer);
         let status = host.scoped(|ctx| service(ctx, SERVICE_HOLD, &call, &mut out));
@@ -798,7 +798,7 @@ impl Drop for HeldBytes {
             len: self.len,
             _l: PhantomData,
         }];
-        let call = crate::ffi::vt::Call::new(0, &head, &[], &blobs);
+        let call = crate::vt::Call::new(0, &head, &[], &blobs);
         let mut answer = [0u8; RawOut::MIN];
         let mut out = RawOut::over(&mut answer);
         let _ = self
@@ -862,7 +862,7 @@ mod tests {
         send_sync::<Slice<'static, Pair<'static>>>();
         send_sync::<Pair<'static>>();
         send_sync::<&[Pair<'static>]>();
-        send_sync::<crate::ffi::Plugin>();
+        send_sync::<crate::Plugin>();
         fn send<T: Send>() {}
         send::<ChainBytes>();
     }

@@ -7,9 +7,9 @@
 //! `unsafe` here: `export!`'s `#[unsafe(no_mangle)]`, the only `unsafe` token in
 //! any busbar-ffi macro body (E4).
 
-use crate::ffi::raw::{Shared, Str};
-use crate::ffi::shim::{self, Image};
-use crate::ffi::vt::{CancelFn, CloseFn, Entry, Kind, Table};
+use crate::raw::{Shared, Str};
+use crate::shim::{self, Image};
+use crate::vt::{CancelFn, CloseFn, Entry, Kind, Table};
 
 /// The stamp's size (IF §7.4).
 pub const STAMP_SIZE: usize = 272;
@@ -232,7 +232,7 @@ impl Plugin {
 }
 
 /// Emits the one exported symbol of a dropped-in plugin: `busbar_plugin`, returning `$p`'s header.
-/// `$p` must be a `LinkedPlugin` (`crate::ffi::plugin(..)`); `$p` and `$crate` sit only in the safe body.
+/// `$p` must be a `LinkedPlugin` (`crate::plugin(..)`); `$p` and `$crate` sit only in the safe body.
 /// The plugin image emits this export exactly once and reserves the `busbar_plugin` symbol for this
 /// signature. `$p` names its static header; the header, stamp and kind table remain live while the
 /// image is mapped. The loader borrows them while opened and retains the mapping after admission.
@@ -248,8 +248,8 @@ macro_rules! export {
             // signature. One export per image prevents symbol ambiguity; LinkedPlugin ties the
             // returned static header to its image's table and shims. The caller never frees it.
             #[unsafe(no_mangle)]
-            pub extern "C" fn busbar_plugin() -> *const $crate::ffi::Plugin {
-                $crate::ffi::LinkedPlugin::as_ptr(&$p)
+            pub extern "C" fn busbar_plugin() -> *const $crate::Plugin {
+                $crate::LinkedPlugin::as_ptr(&$p)
             }
         };
     };
@@ -259,11 +259,11 @@ macro_rules! export {
 #[cfg(all(test, not(loom)))]
 mod fixture {
     use super::*;
-    use crate::ffi::raw::KindCode;
-    use crate::ffi::raw::{Bytes, ChainBytes, Host, Out, Status, Token};
-    use crate::ffi::shim::{ChainFut, Opening, Step};
-    use crate::ffi::slots::{ChainBox, ChainRef, Slots};
-    use crate::ffi::vt::{ChainArgs, kind};
+    use crate::raw::KindCode;
+    use crate::raw::{Bytes, ChainBytes, Host, Out, Status, Token};
+    use crate::shim::{ChainFut, Opening, Step};
+    use crate::slots::{ChainBox, ChainRef, Slots};
+    use crate::vt::{ChainArgs, kind};
 
     pub struct Fixture;
     static GLOBAL: Slots<ChainBox<(), ()>> = Slots::new();

@@ -37,7 +37,7 @@
 use core::ffi::c_void;
 use core::marker::PhantomData;
 
-use crate::ffi::raw::{
+use crate::raw::{
     Bytes, ChainBytes, ChainId, Host, KindCode, Pair, RawOut, Slice, Status, Str, Token,
 };
 

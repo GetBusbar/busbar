@@ -115,9 +115,6 @@ mod chains;
 /// Core's `Host` table: the sdk's host-side glue with core's crypto bodies (busbar-crypto) plugged in.
 #[deny(unsafe_code)]
 pub mod host_fns;
-/// The loader's door to an image: dlopen, symbol resolve and the bounds check (core's one loading module,
-/// pinned in `unsafe.yaml`).
-pub mod image;
 #[cfg(any(unix, windows))]
 #[deny(unsafe_code)]
 pub mod inspect;
