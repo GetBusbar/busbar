@@ -26,8 +26,8 @@ use busbar_plugin_sdk::host_side::answer::{
 };
 use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_sdk::host_side::codec::plane::walk::{
-    check, class_text, commit_ops, demux_rules, digest, held_push, order, read_channel, read_issue,
-    read_trust, split, utf8, Nested, TrustRead,
+    self as wire_walk, check, class_text, commit_ops, demux_rules, digest, held_push, order,
+    read_channel, read_issue, read_trust, split, utf8, CopyFault, Nested, TrustRead,
 };
 use busbar_plugin_sdk::host_side::driver::Driver;
 use busbar_plugin_sdk::host_side::needs::Needs;
@@ -2855,21 +2855,20 @@ fn no_token() -> PortError {
 
 /// Copies core's admin argument (already §8.8 records) into the request buffer, record by record.
 fn copy_records(w: &mut impl Writer, arg: &[u8]) -> Result<(), PortError> {
-    for rec in Records::new(arg) {
-        let rec = rec.map_err(|_| PortError::Refused {
+    wire_walk::copy_records(w, arg).map_err(|fault| match fault {
+        CopyFault::NotRecords => PortError::Refused {
             code: R_INVALID,
             text: "core's plane admin argument is not records".into(),
             error: None,
-        })?;
-        w.put(rec.tag, rec.body).map_err(|_| PortError::Failed {
+        },
+        CopyFault::NoRoom => PortError::Failed {
             code: failed::F_LIMIT,
             text: "the plane admin argument does not fit the request buffer".into(),
             retry_after_s: None,
             backend_status: None,
             error: None,
-        })?;
-    }
-    Ok(())
+        },
+    })
 }
 
 impl<N: Needs> PlanePort for PlaneAdapter<N> {
