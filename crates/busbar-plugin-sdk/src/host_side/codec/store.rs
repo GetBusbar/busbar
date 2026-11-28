@@ -542,3 +542,71 @@ pub fn info(mut recs: Records<'_>) -> Result<Info, RecErr> {
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod tests;
+
+/// A COMMIT Need's ops (IF §6.3), in order, handed to `f`: no REC_CALLER (a Need is never caller-scoped), a REC_DEL
+/// `_r` of 0, predicates only before the first write, at least one op. `f` may refuse (its slots are full); any
+/// refusal is `Err`, the host's NeedErr::Invalid. Answers how many ops were handed over.
+pub fn read_need_commit<'o>(
+    recs: Records<'o>,
+    f: &mut dyn FnMut(super::plane::walk::CommitOpRead<'o>) -> Result<(), ()>,
+) -> Result<usize, ()> {
+    use super::plane::walk::CommitOpRead as Op;
+    use crate::records::{RecDelRec, RecPredRec, RecPutRec, commit, tag as g};
+    let split = |tail: &'o [u8], key_len: u32| -> Result<(&'o [u8], &'o [u8]), ()> {
+        let at = usize::try_from(key_len).map_err(|_| ())?;
+        tail.split_at_checked(at).ok_or(())
+    };
+    let mut n = 0;
+    let mut mutating = false;
+    for rec in recs {
+        let rec = rec.map_err(|_| ())?;
+        let op = match rec.tag {
+            g::REC_PRED if !mutating => {
+                let (head, tail) = rec.pod_tail::<RecPredRec>().map_err(|_| ())?;
+                let (key, value) = split(tail, head.key_len)?;
+                if head.flags & commit::REC_CALLER != 0 {
+                    return Err(());
+                }
+                match head.flags & commit::PRED_MASK {
+                    commit::PRED_ABSENT if value.is_empty() => Op::Absent { key, caller: false },
+                    commit::PRED_PRESENT if value.is_empty() => Op::Present { key, caller: false },
+                    commit::PRED_EQUALS => Op::Equals {
+                        key,
+                        value,
+                        caller: false,
+                    },
+                    _ => return Err(()),
+                }
+            }
+            g::REC_PUT => {
+                mutating = true;
+                let (head, tail) = rec.pod_tail::<RecPutRec>().map_err(|_| ())?;
+                let (key, value) = split(tail, head.key_len)?;
+                if head.flags & commit::REC_CALLER != 0 {
+                    return Err(());
+                }
+                Op::Put {
+                    key,
+                    value,
+                    ttl_s: head.ttl_s,
+                    caller: false,
+                }
+            }
+            g::REC_DEL => {
+                mutating = true;
+                let (head, key) = rec.pod_tail::<RecDelRec>().map_err(|_| ())?;
+                if head.flags & commit::REC_CALLER != 0 || head._r != 0 {
+                    return Err(());
+                }
+                Op::Del { key, caller: false }
+            }
+            _ => return Err(()),
+        };
+        f(op)?;
+        n += 1;
+    }
+    if n == 0 {
+        return Err(());
+    }
+    Ok(n)
+}
