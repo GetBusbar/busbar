@@ -36,6 +36,13 @@ is never silently ignored. An image of a retired carrier (tcp, stdio) is still a
 with its notice, as on Linux. Dropped-in plugin loading on macOS and Windows arrives in 1.6.0-rc.2.
 On macOS and Windows rc.1 ships only the bundled memory store, with no durable bundled store:
 durable stores, and dropped-in loading generally, are Linux only until 1.6.0-rc.2.
+`busbar --validate` and a configuration reload refuse a dropped-in plugin the same way. The bundled plugins, which are
+all that macOS and Windows load in rc.1, are: the `memory` store; the `env` and `file` secret sources;
+the `admin-tokens`, `header`, `oauth` and `sigv4` auth plugins; the `ranking` and `complexity` hooks;
+the models, tools, agents, streams and decisions planes; and the `http` and `webrtc` transports.
+Everything else needs Linux in rc.1: the durable stores (SQLite, Postgres, MySQL, Valkey), the other
+secret backends (such as Vault), hosted sign-in (OIDC, GitHub, LDAP), the exporters (Prometheus, OTLP
+and the request-log sinks) and the gRPC and WebSocket transports.
 
 - [What makes it a plugin](#what-makes-it-a-plugin)
 - [The artifact](#the-artifact)
@@ -727,7 +734,7 @@ get code executed, and a compromised or replayed plugin must not load.
    verification and load. The boot-time sweep of staging left by a **crashed** prior process is
    **unix-only**: it decides a prior pid is dead with `kill(pid, 0)`, and on Windows that liveness
    test is not implemented and reports every pid as alive, so the sweep removes nothing. A Windows
-   deployment that crashes therefore accumulates one abandoned staging directory per crash under
+   deployment that crashes will therefore accumulate (once rc.2 loads dropped-in plugins there; rc.1 stages nothing at boot) one abandoned staging directory per crash under
    `%TEMP%`, to be cleared by the OS temp cleaner or by hand. This costs disk, not integrity —
    nothing on disk is ever trusted input, so an abandoned directory cannot be loaded from.
    Location: every per-process staging directory (`busbar-plugins-<pid>-<random>`) lives under

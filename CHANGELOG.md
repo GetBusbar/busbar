@@ -9,6 +9,12 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **In 1.6.0-rc.1, dropped-in plugins load on Linux only; on macOS and Windows a dropped-in plugin refuses the boot.** 1.6.0-rc.1 Changed: macOS and Windows load bundled plugins only. A plugin tarball in the plugins directory there (with `plugins.enabled: true`) was silently ignored; it now refuses the boot with an error naming the plugin and the platform. On macOS and Windows rc.1 ships only the bundled memory store, with no durable bundled store: durable stores, and dropped-in loading generally, are Linux only until 1.6.0-rc.2. Dropped-in plugin loading on macOS and Windows arrives in 1.6.0-rc.2. Linux is unchanged. See [plugins](docs/plugins.md#plugins).
 
+- **1.6.0-rc.1 is published on `https://getbusbar.qa` only, for Linux and Windows.** 1.6.0-rc.1 Changed: a release candidate has no macOS archive and is not on Docker Hub, Helm, Homebrew, Scoop, apt or rpm, or behind `getbusbar.com/install.sh`; those carry final releases. Verify it with the QA key, not the release key (see [verify](docs/verify.md#a-release-candidate)).
+
+- **A request head past core's caps is refused.** 1.6.0 Changed: the native listener stops the connection, as for a malformed head and before anything is charged or copied, when the decoded head holds more than 256 field lines, more than 64 KiB of head records, or a path and query over 16 KiB.
+
+- **Host services refuse oversize plugin arguments.** 1.6.0 Changed (plugin authors): a record key, list prefix or chain scope over 1024 bytes (`records.get`, `records.list`, `record_write`, `record_transaction`, `observe_chain_life`), a record transaction naming more than 64 chains, an inspection answering more than 1024 sessions, and a ticket record over 65,536 bytes are refused at the host service instead of being copied.
+
 - **`busbar-plugin-pack pack --native` works on Windows.** 1.6.0 Fixed: on `x86_64-pc-windows-msvc` the packer refused every native image ("native pack inspection requires a platform with the native staged-image loader"), so no Windows plugin pack could be made. It now inspects a Windows image as on Linux and macOS: the verified bytes are staged to a fresh pinned file in the private staging directory, loaded on the permanent plugin worker, the header stamp and `former_names` checked and the describe run, then unloaded; the same refusals apply.
 
 - **Money is written by one batch per node per flush interval; the ledger recovery routes are gone.**
