@@ -76,7 +76,7 @@ fn decode_recording(
         &mut |_: PlaneOut<'_>| {},
         &mut |_| {},
     )?;
-    walk(call, demux, declaration, sink, record)
+    walk(call, demux, declaration, recs, sink, record)
 }
 
 fn walk(
@@ -107,7 +107,7 @@ fn walk(
         }
         place(call, &mut s, &rec)?;
         let out = match rec.tag {
-            t::PROJECT_FIELD => project_field(&rec, declaration, &mut s)?,
+            t::PROJECT_FIELD => project_field(&rec, declaration, &mut s, &mut CoreNotes)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,
             t::OUTPUT => output(&rec, declaration).map_err(fault)?,
             t::OUTPUT_UNREAD => output_unread(&rec, declaration).map_err(fault)?,
