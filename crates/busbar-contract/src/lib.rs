@@ -10,7 +10,8 @@
 //! (`rendering`) is core's name for another crate's definitions and holds none of its
 //! own. The source rule `seam_surface` holds this.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
 
@@ -36,7 +37,7 @@ pub mod auth_calls;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod authz;
 
-#[allow(unsafe_code, missing_docs, missing_debug_implementations)]
+#[allow(missing_docs, missing_debug_implementations)]
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod abi;
 
@@ -242,4 +243,5 @@ extern crate self as busbar_contract;
 
 #[cfg(test)]
 #[global_allocator]
-static ALLOC: alloc_counter::Counting = alloc_counter::Counting::new();
+static ALLOC: busbar_ffi::test_alloc::Observing<alloc_counter::Counting> =
+    busbar_ffi::test_alloc::Observing::new(alloc_counter::Counting::new());

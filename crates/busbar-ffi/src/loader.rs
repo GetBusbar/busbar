@@ -189,3 +189,33 @@ impl Opened {
         describe_header(self.header(), host, lease)
     }
 }
+
+/// Whether the dynamic loader maps a library at `name`, asked without loading anything: `RTLD_NOLOAD` on unix, the
+/// already-loaded module lookup (`GetModuleHandleExW`) on Windows. A found handle is released at once, which only
+/// drops the reference the probe took. Call it on the loader's ffi worker, as every dlopen.
+#[cfg(any(unix, windows))]
+pub fn name_still_loaded(name: &str) -> bool {
+    #[cfg(unix)]
+    // SAFETY: libloading marks every `dlopen` unsafe because loading runs the library's initialisers. With
+    // RTLD_NOLOAD the dynamic loader loads nothing and runs no initialiser: it only answers whether `name` is
+    // already mapped, bumping that mapping's reference count, which dropping the handle below gives back. No safe
+    // API asks the loader this (libloading's safe surface has no NOLOAD form on unix).
+    let found = unsafe {
+        libloading::os::unix::Library::open(Some(name), libc::RTLD_NOLOAD | libc::RTLD_LAZY)
+    };
+    #[cfg(windows)]
+    let found = libloading::os::windows::Library::open_already_loaded(name);
+    found.is_ok()
+}
+
+#[cfg(all(test, unix))]
+mod name_tests {
+    /// The NOLOAD probe answers for what the process maps, and loads nothing for what it does not: a library
+    /// name no loader maps reads as not loaded (and stays unloaded: a second probe still answers false).
+    #[test]
+    fn the_noload_probe_loads_nothing() {
+        let absent = "/nonexistent/busbar-ffi-noload-probe.so";
+        assert!(!super::name_still_loaded(absent));
+        assert!(!super::name_still_loaded(absent));
+    }
+}

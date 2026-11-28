@@ -19,9 +19,9 @@ default = []
 # Core's calling side: instances, sessions, chains, the out lease, the crypto arena and the admitted image.
 host = []
 # Core's door to an image: dlopen, symbol resolve and the bounds check over the image's own bytes.
-loader = ["host", "dep:libloading", "dep:object"]
+loader = ["host", "dep:libloading", "dep:object", "dep:libc"]
 # Core's operating-system calls that no safe crate covers.
-os = []
+os = ["dep:libc", "dep:windows-sys"]
 # Test code only: the allocation watch (`test_watch`).
 test-support = []
 
@@ -32,6 +32,13 @@ libloading = { version = "0.9", optional = true }
 # Feature `loader` (H4): a read-only parse of the bytes the loader already holds (segments and the `busbar_plugin`
 # symbol).
 object = { version = "0.37", default-features = false, features = ["read", "std"], optional = true }
+# Features `loader` (unix: the RTLD_NOLOAD and RTLD_LAZY flags of the already-loaded probe) and `os` (macOS: the
+# ACL calls' C types).
+libc = { version = "0.2", optional = true }
+
+# Feature `os`, Windows: the file, security and Job object calls.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"], optional = true }
 
 # The slot model check (slots::loom_tests) swaps the slot atomics only under `--cfg loom`.
 [target.'cfg(loom)'.dependencies]
