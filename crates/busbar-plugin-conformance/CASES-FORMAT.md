@@ -19,23 +19,34 @@ busbar-plugin-conformance --image target/release/libbusbar_secret_env.dylib --ki
 | `--kind` | required: `store`, `secret`, `auth`, `hook`, `export`, `plane` or `transport` |
 | `--cases` | required: the cases file |
 | `--out` | required: a directory (created if absent) that receives `verdict.json` and `report.txt` |
+| `--wipe-proved-elsewhere` | optional switch, no value; off Linux only: defers every wipe observation to the Linux leg (see "the wipe proof"). Refused on Linux |
 
 A flag may be written `--flag value` or `--flag=value`; giving one twice, an unknown flag or a missing value is a
-usage error. `-h` / `--help` prints the usage line and exits 0. (`--case <id>` is internal: the parent re-runs
-itself once per case.)
+usage error. `--wipe-proved-elsewhere` takes no value. `-h` / `--help` prints the usage line and exits 0.
+(`--case <id>` is internal: the parent re-runs itself once per case.)
 
 Exit codes:
 
-- **0**: every case passed and the kind suite ran at least once (or the file states `suite_exempt`).
+- **0**: every case passed and the kind suite was met (below).
 - **1**: a case failed or was not run, or the cases file is wrong (unreadable, not TOML, an unknown key, a format or
-  kind mismatch, `--kind` not a plugin kind), or the file has no `[[<kind>]]` case and no `suite_exempt`.
+  kind mismatch, `--kind` not a plugin kind), or the kind suite was not met; or
+  `--wipe-proved-elsewhere` was given on Linux (the usage is printed, nothing runs, no verdict is written).
 - **2**: called wrongly (usage), or `--out` cannot be created or written.
 
 `verdict.json` is `busbar.conformance.verdict/1` with suite id `kind-<kind>`, `status` `pass` or `fail`, `armed`
-true, `standard` `busbar plugin <kind> kind suite`, `spec_version` the cases format, and a `reason`. `report.txt`
-has one block per case: its status (`PASS`, `FAIL`, `NOT RUN`), id, name and duration, then the case's output (the
-tail, 16 KiB at most) with each `{env:NAME}` value replaced by its token. A failing case's output is the suite's
-assertion message, or the expectation that did not hold.
+true, `standard` `busbar plugin <kind> kind suite`, `spec_version` the cases format, a `reason`, and the run's
+facts:
+
+| field | |
+|---|---|
+| `host_os` | the OS the runner ran on (`linux`, `macos`, ...) |
+| `wipe_proved_elsewhere` | `true` when `--wipe-proved-elsewhere` was given, else `false`. A `true` verdict proves no wipe observation: CI pairs it with a Linux verdict for the same image commit |
+| `deferred` | one `{ "case": "<id>", "observation": "wipe", "reason": "deferred: proved on the Linux leg" }` per case whose wipe observation the switch deferred; `[]` without it |
+
+`report.txt` has one block per case: its status (`PASS`, `FAIL`, `NOT RUN`), id, name and duration, then the case's
+output (the tail, 16 KiB at most) with each `{env:NAME}` value replaced by its token. A case whose wipe observation
+`--wipe-proved-elsewhere` deferred carries the line `wipe: deferred: proved on the Linux leg`.
+A failing case's output is the suite's assertion message, or the expectation that did not hold.
 
 Each case runs in its own child process of the runner, so a panic, abort or hang in one never takes another with
 it. The per-case budget is `timeout_s`; a case that overruns is killed and fails.
@@ -79,13 +90,12 @@ the file is parsed.
 | `[source]` | optional | the R131 source scan (below) |
 | `[[files]]` | any number | file fixtures (below) |
 | `[[open]]` | any number | one settings fixture and the outcome core must see |
-| `[[<kind>]]` | at least one | one run of the kind's suite; only the `--kind`'s array is allowed |
+| `[[<kind>]]` | at least one | one run of the kind's suite; only the `--kind`'s array is allowed (a login-only auth image: below) |
 | `[[migrate]]` | any number | one run of the migration suite (any kind) |
 | `[[deliver]]` | any number | export kind only |
 | `[[login]]` | any number | auth kind only |
 | `[[resolve]]` | any number | secret kind only |
 | `[[echo]]` | any number | transport kind only |
-| `suite_exempt` | optional | a reason the kind suite does not run here (below) |
 
 A `[[deliver]]`, `[[login]]`, `[[resolve]]` or `[[echo]]` in a file for another kind, or a `[[<other kind>]]` array
 for a kind other than `--kind`, is an error naming that key.
@@ -93,9 +103,9 @@ for a kind other than `--kind`, is an error naming that key.
 ### Case order and ids
 
 Cases run in this order, each in its own process, with these ids: `admit`, `scan` (only with `[source]`),
-`describe` (only with `[describe]`), `open.N`, `suite.N`, `migrate.N`, `deliver.N`, `login.N`, `echo.N`,
-`resolve.N`. `N` is the position in the file. If `admit` fails nothing else runs: every other case is reported
-`NOT RUN` and the run fails.
+`describe` (only with `[describe]`), `open.N`, `suite.N` (or `login-only`, below), `migrate.N`, `deliver.N`,
+`login.N`, `echo.N`, `resolve.N`. `N` is the position in the file. If `admit` fails nothing else runs: every other
+case is reported `NOT RUN` and the run fails.
 
 `admit` is always present. It runs the loader's own `admit` over the image: stamp scan, core and kind fingerprints
 and contract numbers, kind revision, manifest match, staging, `dlopen`, header bounds, and `former_names`. Then it
@@ -104,15 +114,23 @@ kind to equal `--kind`. Trust is "this image": the runner signs a manifest for e
 makes for the run (publisher `busbar-plugin-conformance`) and trusts that key for this plugin name only. Nothing
 else is waived.
 
-The run passes only when no case failed, none was not run, at least one passed, and the cases file has a `[[<kind>]]`
-case (or `suite_exempt`).
+The run passes only when no case failed, none was not run, at least one passed, and the kind suite was met.
 
-### `suite_exempt`
+### The kind suite is required
 
-`suite_exempt = "<reason>"` (a non-blank string): the file may hold no `[[<kind>]]` case (a skeleton that refuses
-every open, a service-backed store with no service in CI). The verdict then passes on the other cases and its reason
-and the report carry `the <kind> suite is exempt: <reason>`. If the file does hold a `[[<kind>]]` case, the
-exemption is not noted and every case still runs. It never skips a case that exists.
+Every file must meet its kind suite; there is no exemption. A file meets it with a `[[<kind>]]` case, with one
+exception for login-only auth images:
+
+- An auth file with no `[[auth]]` case runs the case `login-only` in the suite slot (after `open.N`, where
+  `suite.N` would be). It admits the image and reads the methods word of its describe, as core reads it: it passes
+  only when the image declares login (`M_LOGIN`) and no verify (neither `M_VERIFY` nor `M_VERIFY_IO`). An image that
+  declares verify fails it ("the image declares verify ... state an [[auth]] case").
+- Such a file must also hold at least one `[[login]]` case that completes a login: a step that expects an identity
+  (`expect = { subject = "..." }`) or a grant (`expect = "grant"`). That case runs like any other and must pass.
+  With none, the run fails ("no [[login]] case completes a login").
+- On a pass, the verdict's reason and the report carry a note that the `[[login]]` cases stood for the auth suite.
+
+Any other file with no `[[<kind>]]` case fails the run ("the cases file states no [[<kind>]] case").
 
 ## `[image]`
 
@@ -511,7 +529,9 @@ that must or must not appear, and `fresh` is below. "Fails before any FETCH" is 
 `S256` if stated); some FETCH body carries a `code_verifier` of 43..=128 characters; and the challenge is the
 base64url S256 of that verifier.
 
-A login-only image (no verify) states `suite_exempt = "<why>"` at top level; the reason is in the verdict.
+A login-only image (it declares login and no verify) meets the auth suite with these cases: at least one must complete a
+login (`expect = { subject }` or `"grant"`), and the `login-only` case checks its describe. See "The kind suite is
+required".
 
 ## `[[resolve]]` (secret)
 
@@ -639,7 +659,17 @@ file stating {canary}"). A job value (`{env:NAME}`) is never a wipe canary: the 
 
 **Linux only.** The scan reads `/proc/self/mem`. On another platform a `wipe` case **fails** ("not provable"); it is
 never passed. Plugins with wipe cases need the Linux conformance leg (the runner built for `aarch64`/`x86_64`
-Linux). On a Mac the other cases run and the wipe cases fail by design.
+Linux).
+
+**`--wipe-proved-elsewhere`** (a switch, off Linux only) is how another platform's leg runs the same cases file
+without passing a proof it cannot make. With it, each wipe observation is not run: the case's every other assertion
+still runs (its calls, expectations and other observations, with the canary still planted), and the wipe observation
+is reported, not passed or failed: `wipe: deferred: proved on the Linux leg` in the case's block of `report.txt`, a
+`WIPE` header line, and one `deferred` entry per such case in `verdict.json`, whose `wipe_proved_elsewhere` is
+`true` and whose `reason` counts the deferred observations. A deferred observation does not fail the run. Without
+the switch the case fails as above. On Linux the switch is refused (exit 1, with the usage), so the Linux leg always
+proves every wipe observation; CI pairs a `wipe_proved_elsewhere: true` verdict with the Linux verdict for the same
+image commit.
 
 Not observable through the ABI: allocation COUNTS of a plugin's internal functions (`Watch::armed_here` "decided
 without allocating", "reads into one buffer"). A dropped-in image allocates through its own allocator, which the

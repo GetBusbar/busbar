@@ -295,8 +295,47 @@ pub struct Suite {
     pub observe: more::Observe,
 }
 
-/// The id of each case the runner runs, in order: `admit`, then `describe`, `open.<n>`, `suite.<n>` and
-/// `migrate.<n>` as the file states them.
+/// The id of the case that stands in the suite slot of an auth file with no `[[auth]]` case: it admits the image and
+/// passes only when its describe declares login and no verify.
+pub const LOGIN_ONLY: &str = "login-only";
+
+/// Whether this is an auth file with no `[[auth]]` case: its `[[login]]` cases stand for the auth suite, which holds
+/// only for an image that declares login and no verify (the `login-only` case) and only when one of them completes a
+/// login ([`more::Login::completes`]).
+pub fn login_only(cases: &Cases) -> bool {
+    cases.kind == "auth" && cases.suites.is_empty()
+}
+
+/// The id of every case that states `observe.wipe`, in run order.
+pub fn wipe_case_ids(cases: &Cases) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut each = |section: &str, wipes: &mut dyn Iterator<Item = bool>| {
+        for (n, wipe) in wipes.enumerate() {
+            if wipe {
+                ids.push(format!("{section}.{n}"));
+            }
+        }
+    };
+    each("open", &mut cases.open.iter().map(|c| c.observe.wipe));
+    each("suite", &mut cases.suites.iter().map(|c| c.observe.wipe));
+    each("migrate", &mut cases.migrate.iter().map(|c| c.observe.wipe));
+    each(
+        "deliver",
+        &mut cases.more.deliver.iter().map(|c| c.observe.wipe),
+    );
+    each(
+        "login",
+        &mut cases.more.login.iter().map(|c| c.observe.wipe),
+    );
+    each(
+        "resolve",
+        &mut cases.more.resolve.iter().map(|c| c.observe.wipe),
+    );
+    ids
+}
+
+/// The id of each case the runner runs, in order: `admit`, then `describe`, `open.<n>`, `suite.<n>` (or
+/// `login-only`) and `migrate.<n>` as the file states them.
 pub fn case_ids(cases: &Cases) -> Vec<(String, String)> {
     let mut ids = vec![("admit".to_owned(), "admission".to_owned())];
     if let Some(dir) = &cases.more.source {
@@ -312,6 +351,12 @@ pub fn case_ids(cases: &Cases) -> Vec<(String, String)> {
         ids.push((
             format!("suite.{n}"),
             format!("{} suite: {}", cases.kind, suite.name),
+        ));
+    }
+    if login_only(cases) {
+        ids.push((
+            LOGIN_ONLY.to_owned(),
+            "auth suite: the image is login-only (declares login and no verify)".to_owned(),
         ));
     }
     for (n, m) in cases.migrate.iter().enumerate() {
@@ -345,6 +390,19 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
     }
     let env = env_names(text)?;
     let root = crate::node::parse(text)?;
+    if root.get("suite_exempt").is_some() {
+        let login_only = if kind == "auth" {
+            "; an auth image that declares login and no verify meets it with a [[login]] case that completes a login"
+        } else {
+            ""
+        };
+        return Err(error(
+            "suite_exempt",
+            format!(
+                "there is no suite exemption: the {kind} suite is required (state a [[{kind}]] case{login_only})"
+            ),
+        ));
+    }
     let mut known = vec![
         "format",
         "kind",
