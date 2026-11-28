@@ -27,7 +27,9 @@ use crate::cases::{
 };
 use crate::scenario::Fixtures;
 
-/// Run case `id` of `cases` against the image at `image`. `Ok` holds the facts worth reporting.
+/// Run case `id` of `cases` against the image at `image`. `Ok` holds the facts worth reporting. With
+/// `wipe_proved_elsewhere` (never on Linux) a wipe observation is deferred to the Linux leg: it is not run, the
+/// facts say so, and every other assertion of the case still runs.
 ///
 /// # Errors
 /// What did not hold.
@@ -36,6 +38,7 @@ pub fn case(
     id: &str,
     image: &Path,
     cases_file: &Path,
+    wipe_proved_elsewhere: bool,
 ) -> Result<Vec<String>, String> {
     let (section, n) = id.split_once('.').unwrap_or((id, ""));
     let at = |list_len: usize| -> Result<usize, String> {
@@ -109,10 +112,19 @@ pub fn case(
             || n.fetch.iter().any(|f| names_canary(&f.body))
     }) || planted.iter().any(|b| names_canary(b))
         || cases.more.files.iter().any(|f| names_canary(&f.contents));
-    if wipe && !cfg!(target_os = "linux") {
+    if wipe_proved_elsewhere && cfg!(target_os = "linux") {
+        return Err(
+            "--wipe-proved-elsewhere is refused on Linux: this leg proves every wipe observation"
+                .to_owned(),
+        );
+    }
+    // Off Linux the wipe proof cannot run: it fails the case, unless the run defers it to the Linux leg.
+    let deferred = wipe && !cfg!(target_os = "linux") && wipe_proved_elsewhere;
+    if wipe && !cfg!(target_os = "linux") && !deferred {
         return Err(
             "the wipe proof reads this process's memory through /proc/self/mem: run this case with the Linux runner \
-             (on this platform it cannot be proven, so it is not passed)"
+             (on this platform it cannot be proven, so it is not passed; --wipe-proved-elsewhere defers it to the \
+             Linux leg)"
                 .to_owned(),
         );
     }
@@ -152,6 +164,7 @@ pub fn case(
         match section {
             "admit" => admit_facts(image, &source, &identity),
             "describe" => describe(cases, image, &source, &identity),
+            cases::LOGIN_ONLY if cases::login_only(cases) => login_only(&source, &identity),
             "open" => open(&source, &cases.open[at(cases.open.len())?], &ctx),
             "suite" => suite(&source, &cases.suites[at(cases.suites.len())?], &ctx),
             "migrate" => migrate(&source, &cases.migrate[at(cases.migrate.len())?], &ctx),
@@ -206,7 +219,9 @@ pub fn case(
     };
     // Everything that held the canary (the harness, its Needs, the staging payload, the fixtures) is dropped.
     let mut facts = facts?;
-    if wipe {
+    if deferred {
+        facts.push(format!("wipe: {}", crate::verdict::DEFERRED));
+    } else if wipe {
         if let Some(proof) = proof {
             proof.assert_absent(&format!(
                 "{id}: the plugin left an unwiped copy of the secret planted as {CANARY}"
@@ -362,6 +377,37 @@ fn describe(
     } else {
         Err(wrong.join("; "))
     }
+}
+
+/// The `login-only` case of an auth file with no `[[auth]]` case: the admitted image's describe must declare login
+/// (`M_LOGIN`) and no verify (neither `M_VERIFY` nor `M_VERIFY_IO`), as core reads them. Only then do its `[[login]]`
+/// cases stand for the auth suite; an image that verifies credentials needs an `[[auth]]` case.
+fn login_only(source: &Source, identity: &str) -> Result<Vec<String>, String> {
+    use busbar_plugin_sdk::auth::{M_LOGIN, M_VERIFY, M_VERIFY_IO};
+    let harness = source
+        .admit(FakeNeeds::new())
+        .map_err(|r| format!("the registry refused the image: {r}"))?;
+    let methods = harness
+        .registry()
+        .described(identity)
+        .ok_or_else(|| format!("the registry holds no describe for `{identity}`"))?
+        .methods;
+    let verify = methods & (M_VERIFY | M_VERIFY_IO);
+    if verify != 0 {
+        return Err(format!(
+            "the image declares verify (methods {methods:#x}, verify bits {verify:#x}): its [[login]] cases do not \
+             stand for the auth suite; state an [[auth]] case"
+        ));
+    }
+    if methods & M_LOGIN == 0 {
+        return Err(format!(
+            "the image declares neither verify nor login (methods {methods:#x}): the auth suite has nothing to run \
+             and no [[login]] case can stand for it; state an [[auth]] case"
+        ));
+    }
+    Ok(vec![format!(
+        "methods {methods:#x}: the image declares login and no verify; its [[login]] cases stand for the auth suite"
+    )])
 }
 
 fn open(source: &Source, case: &Open, ctx: &Ctx<'_>) -> Result<Vec<String>, String> {

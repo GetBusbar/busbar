@@ -15,15 +15,7 @@ use super::{
 use crate::node::error;
 
 /// The top-level keys this module reads.
-pub const TOP: [&str; 7] = [
-    "source",
-    "files",
-    "deliver",
-    "login",
-    "echo",
-    "resolve",
-    "suite_exempt",
-];
+pub const TOP: [&str; 6] = ["source", "files", "deliver", "login", "echo", "resolve"];
 
 /// The token a secret value or file content states to receive the run's wipe canary.
 pub const CANARY: &str = "{canary}";
@@ -37,9 +29,6 @@ pub struct More {
     pub login: Vec<Login>,
     pub echo: Vec<Echo>,
     pub resolve: Vec<Resolve>,
-    /// A stated reason the kind suite cannot run here (it is written into the verdict); without it the kind
-    /// suite must run at least once.
-    pub suite_exempt: Option<String>,
 }
 
 /// A file the runner writes, per case, into the case's own scratch directory before the image is admitted.
@@ -249,6 +238,16 @@ pub struct Login {
     pub observe: Observe,
 }
 
+impl Login {
+    /// Whether a step expects the login to complete: the plugin answers an identity (`expect = { subject }`) or a
+    /// grant (`expect = "grant"`). A passing case that states one has completed a login.
+    pub fn completes(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|s| matches!(s.expect, LoginExpect::Subject(_) | LoginExpect::Grant))
+    }
+}
+
 pub enum EchoMessage {
     Text(Vec<u8>),
     Binary(Vec<u8>),
@@ -315,10 +314,6 @@ pub fn parse(root: &Node, kind: &str) -> Result<More, Error> {
         .enumerate()
         .map(|(i, n)| resolve(n, &index("resolve", i)))
         .collect::<Result<Vec<_>, _>>()?;
-    let suite_exempt = opt_str(root, "", "suite_exempt")?;
-    if suite_exempt.as_deref().is_some_and(|r| r.trim().is_empty()) {
-        return Err(error("suite_exempt", "state the reason"));
-    }
     Ok(More {
         source,
         files,
@@ -326,7 +321,6 @@ pub fn parse(root: &Node, kind: &str) -> Result<More, Error> {
         login,
         echo,
         resolve,
-        suite_exempt,
     })
 }
 
