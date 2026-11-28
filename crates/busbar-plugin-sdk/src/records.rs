@@ -551,6 +551,12 @@ const REPLY_CAP: usize = 16 << 20;
 /// The smallest block a growing Reply allocates (§3.2).
 const REPLY_MIN: usize = 256;
 
+/// A record's fixed part read off the front of `bytes` (no alignment needed), and the bytes after it; None when
+/// `bytes` is shorter. The one reader of a Pod prefix outside a record walk: core and plugins read the same way.
+pub fn read_prefix<T: Pod>(bytes: &[u8]) -> Option<(T, &[u8])> {
+    T::read_from_prefix(bytes).ok()
+}
+
 /// The bytes one record takes: head, `len` body bytes, zero padding to the next multiple of 8.
 pub const fn record_size(len: usize) -> Option<usize> {
     match HEAD.checked_add(len) {
