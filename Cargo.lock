@@ -560,6 +560,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-ffi"
+version = "1.6.0-rc.2"
+dependencies = [
+ "libloading",
+ "loom",
+ "object",
+ "zerocopy",
+]
+
+[[package]]
 name = "busbar-kernel"
 version = "1.6.0"
 dependencies = [
@@ -738,6 +748,7 @@ dependencies = [
  "busbar-artifact-metadata",
  "busbar-artifact-verifier",
  "busbar-contract",
+ "busbar-ffi",
  "busbar-kernel-breaker",
  "busbar-plugin-sdk",
  "busbar-ports",
@@ -751,7 +762,6 @@ dependencies = [
  "libloading",
  "log",
  "metrics",
- "object",
  "rustix",
  "serde",
  "serde_json",
@@ -776,13 +786,13 @@ dependencies = [
  "arc-swap",
  "axum-core",
  "base64 0.22.1",
+ "busbar-ffi",
  "crossbeam-queue",
  "futures",
  "hex",
  "http",
  "hyper",
  "jsonschema",
- "loom",
  "memchr",
  "percent-encoding",
  "serde",
