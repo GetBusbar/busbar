@@ -4,27 +4,15 @@
 //! Hook request encoders and describe decoders (IF §8.8). The bytes are read and written by the sdk
 //! (`busbar_plugin_sdk::host_side::codec::hook`); this file hands core's fact values to it.
 
-use busbar_plugin_sdk::host_side::codec::hook::ViewFact;
-
-use crate::FactRef;
-
 pub use busbar_plugin_sdk::host_side::codec::hook::{
     decode_verdict, decode_words, encode_view, CAPACITY_PREFIX, CONVERSATION_TYPE,
 };
-
-impl<'o> From<FactRef<'o>> for ViewFact<'o> {
-    fn from(f: FactRef<'o>) -> Self {
-        match f {
-            FactRef::U(n) => ViewFact::U(n),
-            FactRef::Text(s) => ViewFact::Text(s),
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hook::HookView;
+    use crate::FactRef;
     use busbar_plugin_sdk::kinds::hook::hook::tag;
     use busbar_plugin_sdk::records::{Records, Reply};
 

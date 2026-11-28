@@ -79,11 +79,8 @@ pub enum FactVal {
 
 pub type Facts = Vec<(u32, FactVal)>;
 
-#[derive(Clone, Copy, Debug)]
-pub enum FactRef<'o> {
-    U(u64),
-    Text(&'o str),
-}
+/// A fact value as a plane answer states it: the sdk's (one codec).
+pub use busbar_plugin_sdk::host_side::codec::plane::out::FactRef;
 
 /// Round 31: the optional settled part of an `open` answer (§8.8 `settled::decode_settled`), borrowed from the
 /// answer buffer. core_cfg = the CORE_CFG records (CoreCfgRec + name + value), validated by the decoder.
