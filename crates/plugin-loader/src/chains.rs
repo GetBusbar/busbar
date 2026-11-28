@@ -141,8 +141,7 @@ use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 use busbar_plugin_sdk::host_side::scrub::Scrub;
 use busbar_plugin_sdk::host_side::watch::ENTRY_OPEN;
 use busbar_plugin_sdk::records::{
-    tag, CoreCfgRec, FormatsRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer,
-    FMT_KNOWN,
+    tag, FormatsRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer, FMT_KNOWN,
 };
 use busbar_plugin_sdk::types::{KindCode, Status};
 
@@ -154,6 +153,7 @@ use crate::instance::{
     Registry, Settled, SlotLease,
 };
 use crate::refusal::{Refusal, RefusalCode};
+use busbar_plugin_sdk::host_side::codec::settled::core_cfg_record;
 use busbar_ports::binder::{BindError, ConfigBinder, RefSource};
 use busbar_ports::codec::settled::{for_purpose, settled_limits};
 
@@ -1739,14 +1739,9 @@ impl Registry {
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
             let rec = rec.map_err(fault)?;
-            let (head, tail) = rec.pod_tail::<CoreCfgRec>().map_err(fault)?;
-            let name_len = usize::try_from(head.name_len).map_err(|_| fault(RecErr::Size))?;
-            let (name, value) = tail
-                .split_at_checked(name_len)
-                .ok_or_else(|| fault(RecErr::Size))?;
+            let (section, name, value) = core_cfg_record(&rec).map_err(fault)?;
             match self.binder.unbind_refs(id, value) {
                 Ok(value_json) => {
-                    let section = head.section;
                     let held = match json::parse_value(value_json.as_slice()) {
                         Ok(value) => {
                             let mut at = String::new();
