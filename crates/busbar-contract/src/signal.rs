@@ -36,7 +36,7 @@ pub enum Signal {
     /// The request's screenable text chars, a size (the projection key PJ_TOTAL_CHARS); listed so a
     /// consumer that gets the request projection some other way can ask for it by name.
     RequestTotalChars,
-    /// Retired (F35): 1.5.5's chat turn count. No kind vocabulary; a plane that has one states it as
+    /// Retired (F35): 1.5.5's conversation turn count. No kind vocabulary; a plane that has one states it as
     /// its own projection field. The name and bit stay (append-only) so an old config still loads.
     RequestMessageCount,
     /// Retired (F35): 1.5.5's system text chars, as [`Signal::RequestMessageCount`].
@@ -135,7 +135,7 @@ impl Signal {
     /// `signals:` asks for. The entry keeps its name and its bit (the catalog is append-only), so
     /// an old config that names it still parses; config load then drops it ([`configured`]).
     ///
-    /// `request_message_count` and `request_system_chars` (a chat request's shape, which a plane
+    /// `request_message_count` and `request_system_chars` (a conversation request's shape, which a plane
     /// states as its own projection fields, F35) and `response_units_out` (a plane's usage, not
     /// core vocabulary). `candidate_error_rate`
     /// is core's own breaker fact about a member, names no plane, and is a live signal (owner

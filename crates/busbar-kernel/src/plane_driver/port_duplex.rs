@@ -63,8 +63,8 @@ use super::port_session::{
 };
 use super::port_upstream::{SendFailed, UpChunks};
 
-/// The status that commits an upgrade (RFC 6455 section 4.2.2).
-pub const SWITCHING_PROTOCOLS: u16 = 101;
+/// The status that commits an upgrade (RFC 6455 section 4.2.2): the transport codec's own.
+pub use busbar_plugin_sdk::host_side::codec::transport::SWITCHING_PROTOCOLS;
 
 /// The text of the REFUSAL a far end that failed mid-session is told to the plane with.
 const UPSTREAM_FAILED: &str = "the upstream failed before the session ended";
@@ -463,7 +463,7 @@ impl Asked {
     pub(super) fn take(&mut self, answer: &mut Answer) {
         for item in &answer.client {
             match item {
-                ToClient::Head { status, .. } if *status == SWITCHING_PROTOCOLS => {
+                ToClient::Head { status, .. } if u32::from(*status) == SWITCHING_PROTOCOLS => {
                     self.switched = true;
                 }
                 ToClient::End => self.client_end = true,

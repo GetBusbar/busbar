@@ -39,7 +39,7 @@ pub trait Notes {
     );
 }
 
-/// No notes: a walk nobody counts (tests, tools).
+/// No notes: a walk nobody counts (tests, offline checks).
 pub struct Silent;
 
 impl Notes for Silent {

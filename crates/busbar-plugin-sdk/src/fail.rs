@@ -391,11 +391,11 @@ pub mod fact {
     /// fault). Replaces the plane-local hook view (exchange/project.rs).
     pub const PJ_MEMBER: u32 = 0x10; // text: the member the client asked for
     pub const PJ_TOTAL_CHARS: u32 = 0x11; // screenable text chars of the whole request (a size, never a unit count)
-    // 0x12, 0x13 and 0x14 were a chat request's shape (turn count, declared-definition count, system text chars):
+    // 0x12, 0x13 and 0x14 were a conversation request's shape (turn count, declared-definition count, system text chars):
     // no kind vocabulary. A plane that has such a count states it as its own projection field (PROJECT_FIELD).
     pub const PJ_STREAM: u32 = 0x15; // 1 = client asked for a stream
     /// Projection keys this contract once named and never will again: 0x16 was the client output cap; 0x12, 0x13
-    /// and 0x14 a chat request's turn count, declared-definition count and system text chars. A plane states
+    /// and 0x14 a conversation request's turn count, declared-definition count and system text chars. A plane states
     /// any of them under its own name (`PROJECT_FIELD`). Never reused; core copies none of them.
     pub const RETIRED_VALUES: &[(&str, u32)] = &[
         ("PJ_MAX_TOKENS", 0x16),

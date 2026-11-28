@@ -296,7 +296,7 @@ macro_rules! kind {
             pub const REVISION: u32 = $crate::kind!(@revision [$($rev)?]);
             /// The kind's wire fingerprint (SDK-CRATE-DESIGN §4): the FNV of its canonical section
             /// `include/busbar/<kind>.h` (slots, method names, call layouts, records with their layouts, tags,
-            /// constants; never a Rust spelling, a comment or a default body). tools/abi-canon renders the
+            /// constants; never a Rust spelling, a comment or a default body). the abi-canon renderer writes the
             /// section from this block and holds the file equal to it. This is what a stamp carries for the kind.
             pub const FP: u64 = $crate::fp::KIND_FP[$kind];
             /// The additions hash (row 24 A): the FNV of the kind's `include/busbar/<kind>.added.h`, its ADDED
@@ -427,7 +427,7 @@ macro_rules! kind {
             )*
         }
         $( pub use self::__views::$V; )*
-        /// The views' field layouts, one list per view, in order: tools/abi-canon holds them equal to the
+        /// The views' field layouts, one list per view, in order: the abi-canon renderer holds them equal to the
         /// call layouts its section states.
         #[doc(hidden)]
         pub const VIEW_LAYOUT: &[&[u64]] = &[$( <$V<'static>>::LAYOUT ),*];
@@ -455,7 +455,7 @@ macro_rules! kind {
             impl $crate::records::Pod for $P {}
         )*
         /// The records' layouts (Z3b), in order: per pod its size and alignment, then per field its offset
-        /// (`offset_of!`), its type's size and alignment. tools/abi-canon holds them equal to the layouts the
+        /// (`offset_of!`), its type's size and alignment. The abi-canon renderer holds them equal to the layouts the
         /// kind's section states, so a field type that is an alias from outside the block cannot change a
         /// layout behind equal text.
         #[doc(hidden)]

@@ -30,7 +30,7 @@
 #![deny(clippy::multiple_unsafe_ops_per_block)]
 
 /// The `mechanism!` block (IF §7.5), as busbar-plugin-sdk has it: it emits its items unchanged and marks them
-/// generic contract. tools/abi-canon renders every block into the sdk's `include/busbar/generic.h`, whose FNV
+/// generic contract. The abi-canon renderer writes every block into the sdk's `include/busbar/generic.h`, whose FNV
 /// is `GENERIC_FP` (SDK-CRATE-DESIGN §4); the Rust tokens themselves are hashed nowhere.
 macro_rules! mechanism {
     ($($item:tt)*) => {

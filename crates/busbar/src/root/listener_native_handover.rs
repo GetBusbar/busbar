@@ -285,7 +285,7 @@ impl UpgradePipe {
         head.put_pod(
             tag::H_STATUS,
             &U32Rec {
-                value: u32::from(SWITCHING_PROTOCOLS),
+                value: SWITCHING_PROTOCOLS,
                 _r: 0,
             },
         )
@@ -362,7 +362,7 @@ impl ClientSink for UpgradePipe {
                 return Poll::Ready(false);
             }
             let offered = match items.take_front() {
-                ToClient::Head { status, fields } if status == SWITCHING_PROTOCOLS => {
+                ToClient::Head { status, fields } if u32::from(status) == SWITCHING_PROTOCOLS => {
                     if state.switched {
                         return Poll::Ready(false);
                     }
