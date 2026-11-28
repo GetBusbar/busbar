@@ -168,7 +168,8 @@ pub struct Seen {
 
 /// One FETCH request as the plugin made it: what `busbar-plugin-conformance` compares a case's expected request
 /// bytes with. Header values and the body are held wiped on drop (they may carry a resolved secret).
-#[derive(Clone, Debug)]
+/// No `Debug`: the URL may carry a credential in its query, so the request is never printed whole.
+#[derive(Clone)]
 pub struct Fetched {
     pub method: String,
     pub url: String,
