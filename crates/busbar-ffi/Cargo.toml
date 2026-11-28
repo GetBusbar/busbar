@@ -5,7 +5,7 @@ version = "1.6.0-rc.2"
 publish = false
 edition = "2024"
 rust-version = "1.97"
-description = "The one busbar crate that may hold `unsafe` (owner ruling, SDK-CRATE-DESIGN §10): the plugin boundary's C-layout values and entry glue, core's calling side (`host`), core's door to an image (`loader`), core's OS calls (`os`) and test allocators (`test-support`). Every block is justified and tested; the count is pinned in unsafe.yaml."
+description = "The one busbar crate that may hold `unsafe` (owner ruling, SDK-CRATE-DESIGN §10): the plugin boundary's C-layout values and entry glue, core's calling side (`host`), core's door to an image (`loader`), core's OS calls (`os`) and the test-only allocation watch. Every block is justified and tested; the count is pinned in unsafe.yaml."
 license = "Apache-2.0"
 
 [lib]

@@ -13,6 +13,7 @@ use super::{
     settings, strings, tables, Error, Needs, Node,
 };
 use crate::node::error;
+use busbar_contract::secure::SecureVec;
 
 /// The top-level keys this module reads.
 pub const TOP: [&str; 6] = ["source", "files", "deliver", "login", "echo", "resolve"];
@@ -166,7 +167,7 @@ pub struct DeliverStep {
 pub struct Deliver {
     pub name: String,
     pub instance: String,
-    pub settings: Vec<u8>,
+    pub settings: SecureVec,
     pub needs: Needs,
     pub steps: Vec<DeliverStep>,
     pub observe: Observe,
@@ -191,7 +192,7 @@ pub enum LoginAction {
     },
     Credential {
         username: String,
-        password: Vec<u8>,
+        password: SecureVec,
     },
 }
 
@@ -229,7 +230,7 @@ pub struct LoginStep {
 pub struct Login {
     pub name: String,
     pub instance: String,
-    pub settings: Vec<u8>,
+    pub settings: SecureVec,
     pub needs: Needs,
     pub steps: Vec<LoginStep>,
     /// RFC 7636 S256: the BEGIN redirect's `code_challenge` is the S256 of the `code_verifier` the token FETCH
@@ -257,7 +258,7 @@ pub enum EchoMessage {
 /// client, then the same run against the corrupting mutant, which the client must catch.
 pub struct Echo {
     pub name: String,
-    pub settings: Vec<u8>,
+    pub settings: SecureVec,
     pub path: String,
     pub messages: Vec<EchoMessage>,
     pub connections: u32,
@@ -596,7 +597,7 @@ fn deliver(n: &Node, at: &str) -> Result<Deliver, Error> {
     Ok(Deliver {
         name: req_str(n, at, "name")?,
         instance: opt_str(n, at, "instance")?.unwrap_or_else(|| "conformance".to_owned()),
-        settings: settings(n, at, "settings")?,
+        settings: SecureVec::from(settings(n, at, "settings")?),
         needs: super::needs(n.get("needs"), &join(at, "needs"))?,
         steps,
         observe: observe(n.get("observe"), &join(at, "observe"))?,
@@ -668,7 +669,7 @@ fn login(n: &Node, at: &str) -> Result<Login, Error> {
                 c.only(&c_at, &["username", "password"])?;
                 LoginAction::Credential {
                     username: req_str(c, &c_at, "username")?,
-                    password: opt_bytes(c, &c_at, "password")?,
+                    password: SecureVec::from(opt_bytes(c, &c_at, "password")?),
                 }
             }
             _ => {
@@ -739,7 +740,7 @@ fn login(n: &Node, at: &str) -> Result<Login, Error> {
     Ok(Login {
         name: req_str(n, at, "name")?,
         instance: opt_str(n, at, "instance")?.unwrap_or_else(|| "conformance".to_owned()),
-        settings: settings(n, at, "settings")?,
+        settings: SecureVec::from(settings(n, at, "settings")?),
         needs: super::needs(n.get("needs"), &join(at, "needs"))?,
         steps,
         pkce: opt_bool(n, at, "pkce")?.unwrap_or(false),
@@ -774,7 +775,7 @@ fn echo(n: &Node, at: &str) -> Result<Echo, Error> {
     }
     Ok(Echo {
         name: req_str(n, at, "name")?,
-        settings: settings(n, at, "settings")?,
+        settings: SecureVec::from(settings(n, at, "settings")?),
         path: opt_str(n, at, "path")?.unwrap_or_else(|| "/".to_owned()),
         messages,
         connections,
@@ -805,7 +806,7 @@ pub struct ResolveStep {
 pub struct Resolve {
     pub name: String,
     pub instance: String,
-    pub settings: Vec<u8>,
+    pub settings: SecureVec,
     pub needs: Needs,
     pub steps: Vec<ResolveStep>,
     pub observe: Observe,
@@ -859,7 +860,7 @@ fn resolve(n: &Node, at: &str) -> Result<Resolve, Error> {
     Ok(Resolve {
         name: req_str(n, at, "name")?,
         instance: opt_str(n, at, "instance")?.unwrap_or_else(|| "conformance".to_owned()),
-        settings: settings(n, at, "settings")?,
+        settings: SecureVec::from(settings(n, at, "settings")?),
         needs: super::needs(n.get("needs"), &join(at, "needs"))?,
         steps,
         observe: observe(n.get("observe"), &join(at, "observe"))?,
