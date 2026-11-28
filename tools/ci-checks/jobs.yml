@@ -116,14 +116,10 @@ sdk-standalone:
 
 # --- the plugin repos' jobs: lines for busbar-release template/gitlab-ci.yml (W1-FLEET renders them) -------------
 # Each runs the checks binary built from the core checkout at the repo's `.busbar-ref` pin. $CORE is that checkout.
-plugin-rules:                          # IF §15 rules 1a, 3, 8, 9; C-TRANSPORT test 11's fleet lint
+plugin-rules:                          # IF §15 rules 1a, 1b, 3, 8, 9; C-TRANSPORT test 11's fleet lint (1b is always on)
   stage: check
   script:
     - cargo run --locked --quiet --manifest-path "$CORE/Cargo.toml" -p busbar-ci-checks -- plugin-rules .
-plugin-dev-edges:                      # IF §15 rule 1b: enabled by the repo's port MR, never before
-  stage: check
-  script:
-    - cargo run --locked --quiet --manifest-path "$CORE/Cargo.toml" -p busbar-ci-checks -- plugin-rules . --dev-edges
 no-host-link:                          # C-NO-HOST-LINK: after the release cdylib's own build step (IF §15.11)
   stage: check
   needs: [release-cdylib]
