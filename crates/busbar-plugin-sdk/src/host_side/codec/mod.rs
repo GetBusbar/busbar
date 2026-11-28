@@ -11,5 +11,6 @@ pub mod export;
 pub mod hook;
 pub mod plane;
 pub mod secret;
+pub mod settled;
 pub mod store;
 pub mod transport;
