@@ -984,17 +984,16 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=71fc83dc7eae6cceb923704a6e6f58f266baf048#71fc83dc7eae6cceb923704a6e6f58f266baf048"
+source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=3cfd0fecf4708166fc835093296239a4b854b06d#3cfd0fecf4708166fc835093296239a4b854b06d"
 dependencies = [
  "busbar-plugin-sdk",
  "foldhash 0.2.0",
- "serde_json",
 ]
 
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=e23ed996a5b9788d2884fd07082466d52e32e589#e23ed996a5b9788d2884fd07082466d52e32e589"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=81bf0cd3b67d2453a2ad5d9a85d9025554bf4088#81bf0cd3b67d2453a2ad5d9a85d9025554bf4088"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
@@ -1003,7 +1002,6 @@ dependencies = [
  "foldhash 0.2.0",
  "percent-encoding",
  "serde",
- "serde_json",
  "stringprep",
  "unicode-normalization",
  "zeroize",
