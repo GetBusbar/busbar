@@ -162,20 +162,45 @@ fn unfilled(text: &str) -> Option<String> {
     })
 }
 
-fn sh(script: &str, dir: &Path) -> String {
-    let out = Command::new("sh")
-        .arg("-c")
-        .arg(script)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap_or_else(|e| panic!("sh -c {script:?}: {e}"));
-    assert!(
-        out.status.success(),
-        "sh -c {script:?} (openssl is needed, as the hammer's own auth scenario needs it): {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+/// The mock upstream's self-signed TLS certificate: an X.509 v3 CA certificate for `CN=127.0.0.1`
+/// with `127.0.0.1` as its IP subject alternative name, on a P-256 key.
+/// Returns its PEM and its standard-base64 SHA-256 SPKI pin.
+fn mock_certificate() -> (String, String) {
+    use base64::Engine as _;
+    use busbar_contract::crypto::testing::rcgen::{self, PublicKeyData as _};
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+        .expect("a P-256 key for the mock certificate");
+    let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        .expect("certificate parameters");
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "127.0.0.1");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let cert = params.self_signed(&key).expect("the mock certificate");
+    let pin = base64::engine::general_purpose::STANDARD.encode(busbar_contract::crypto::sha256(
+        &key.subject_public_key_info(),
+    ));
+    (cert.pem(), pin)
+}
+
+/// A fresh ed25519 card-signing public key: its SubjectPublicKeyInfo DER, standard base64.
+fn ed25519_signer() -> String {
+    use base64::Engine as _;
+    use busbar_contract::crypto::testing::rcgen::{self, PublicKeyData as _};
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("an ed25519 key");
+    base64::engine::general_purpose::STANDARD.encode(key.subject_public_key_info())
+}
+
+/// A fresh RSA-2048 private key, PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`), as a Google service
+/// account carries it.
+fn rsa_service_account_key() -> String {
+    use busbar_contract::crypto::testing::rcgen;
+    rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
+        .expect("an RSA-2048 key")
+        .serialize_pem()
+        .trim()
+        .to_owned()
 }
 
 /// The far ends' scenario variables (`far-ends.yaml` `vars:` entries, `NAME: "value"`).
@@ -214,26 +239,9 @@ fn vars(work: &Path, admin_token: &str) -> BTreeMap<String, String> {
     let admin = format!("127.0.0.1:{}", boot::free_port());
     let mock_port = boot::free_port();
     let tls_port = boot::free_port();
-    sh(
-        "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout mock.key \
-         -out mock.pem -subj /CN=127.0.0.1 -days 2 2>/dev/null",
-        work,
-    );
-    let pem = std::fs::read_to_string(work.join("mock.pem")).expect("the mock certificate");
-    let spki = sh(
-        "openssl x509 -in mock.pem -pubkey -noout | openssl pkey -pubin -outform DER \
-         | openssl dgst -sha256 -binary | openssl base64 -A",
-        work,
-    );
-    let signer = sh(
-        "openssl genpkey -algorithm ed25519 2>/dev/null | openssl pkey -pubout -outform DER \
-         | openssl base64 -A",
-        work,
-    );
-    let rsa = sh(
-        "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null",
-        work,
-    );
+    let (pem, spki) = mock_certificate();
+    let signer = ed25519_signer();
+    let rsa = rsa_service_account_key();
     let mut v = BTreeMap::new();
     for (name, value) in far_end_vars() {
         v.insert(name, value);
