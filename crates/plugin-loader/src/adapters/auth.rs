@@ -10,8 +10,7 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use busbar_contract::secure::SecureVec;
-use busbar_plugin_sdk::auth::{self as abi, tag as t, AuthReq};
+use busbar_plugin_sdk::auth::{self as abi, AuthReq};
 use busbar_plugin_sdk::fail::{fact, failed, refused, CallError, FaultReason};
 use busbar_plugin_sdk::host_side::answer::Answer;
 use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
@@ -21,16 +20,17 @@ use busbar_plugin_sdk::host_side::out_bufs::{sync_out, BufQueues, HostOut};
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
 #[cfg(test)]
 use busbar_plugin_sdk::records::Reply;
-use busbar_plugin_sdk::records::{tag, FactRec, Full, RecErr, Records, Writer};
-use busbar_plugin_sdk::types::{Bytes, Slice, Status, Str};
+use busbar_plugin_sdk::records::{Full, RecErr, Records, Writer};
+use busbar_plugin_sdk::types::Status;
 
 use crate::call::kinds::auth::Proxy;
 use crate::call::Mono;
 use crate::instance::ErrorBook;
+use busbar_plugin_sdk::host_side::codec::auth as codec;
 use busbar_ports::auth::{
     decode_login_identity, decode_respond_ok, decode_verify_ok, AuthIn, AuthPort, FrameIn,
-    FrameOut, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify,
-    VerifyAnswer, VerifyOk,
+    FrameOut, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn,
+    Verify, VerifyAnswer, VerifyOk,
 };
 use busbar_ports::codec::auth as enc;
 use busbar_ports::PluginCode;
@@ -235,7 +235,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             };
             return Verify::Done(self.verify_sync(
                 crate::call::at(&cx),
-                &view(req, issued.unwrap_or_default(), flags),
+                &codec::auth_req(req, issued.unwrap_or_default(), flags),
                 req.method,
             ));
         }
@@ -432,24 +432,6 @@ fn caller(inst: &Instance, cx: CallCx) -> Caller<'_> {
     }
 }
 
-/// The verify view of a port request (§8.3 AuthReq).
-fn view<'r>(req: &'r AuthIn<'r>, issued: &'r [u8], flags: u32) -> AuthReq<'r> {
-    AuthReq {
-        flags,
-        _r: 0,
-        method: Str::new(req.method),
-        path: Str::new(req.path),
-        query: Str::new(req.query),
-        authority: Str::new(req.authority),
-        headers: Slice::new(req.headers),
-        peer: Str::new(req.peer),
-        tls_peer_cert: Bytes::new(req.tls_peer_cert),
-        body: Bytes::new(req.body),
-        issued: Bytes::new(issued),
-        now_s: req.now_s,
-    }
-}
-
 /// One request encoding (§8.8), written into the chain's request buffer.
 trait Encode {
     fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full>;
@@ -511,66 +493,17 @@ fn chain_req(max_out: usize, e: &impl Encode) -> Result<HostOut, PortError> {
     Ok(req)
 }
 
-/// 1.6.0 (D9): an auth describe stating a retired number (the old request-header item among them: an auth
-/// instance states D_CARRIER only) is refused, never read as what it once meant.
-pub fn refuse_retired(describe: Records<'_>) -> Result<(), RecErr> {
-    for rec in describe {
-        let rec = rec?;
-        if abi::RETIRED_TAGS.contains(&rec.tag) {
-            return Err(RecErr::Unknown(rec.tag));
-        }
-    }
-    Ok(())
-}
+// The auth kind's describe and answer readers are the sdk's (`busbar_plugin_sdk::host_side::codec::auth`);
+// these are the names the loader and its callers have always used.
+pub use busbar_plugin_sdk::host_side::codec::auth::{
+    decode_body_max, decode_carrier, decode_carriers, decode_challenge, decode_outbound,
+    decode_refresh, refuse_retired,
+};
 
-/// D_CHALLENGE? (1.6 growth, E01): the `WWW-Authenticate` text the image states for a 401 on a route its instance
-/// is bound to. At most one, and only text `challenge_ok` accepts (1..=256 bytes, brace words `{public_url}` and
-/// `{mount}` only): anything else is a describe the loader refuses.
-pub fn decode_challenge(describe: Records<'_>) -> Result<Option<Box<str>>, RecErr> {
-    let mut stated: Option<Box<str>> = None;
-    for rec in describe {
-        let rec = rec?;
-        if rec.tag != t::D_CHALLENGE {
-            continue;
-        }
-        let text = rec.text()?;
-        if stated.is_some() || !abi::challenge_ok(text) {
-            return Err(RecErr::Size);
-        }
-        stated = Some(Box::from(text));
-    }
-    Ok(stated)
-}
-
-/// D_RESPONDER? (1.6 growth, A4): the method bits (route vocabulary) on which this responder image may answer
-/// RSP_STATUS. At most one item, a non-zero mask of known method bits, and a responder states
-/// and no D_CARRIER (it never sees a credential and core strips nothing for it): anything else is a describe the
-/// loader refuses.
+/// D_RESPONDER? (1.6 growth, A4): the sdk reader, told which method bits core's route vocabulary knows
+/// (`METHOD_ANY`).
 pub fn decode_responder(describe: Records<'_>) -> Result<Option<u32>, RecErr> {
-    let mut stated: Option<u32> = None;
-    let mut reads_credentials = false;
-    for rec in describe {
-        let rec = rec?;
-        match rec.tag {
-            t::D_CARRIER => reads_credentials = true,
-            t::D_RESPONDER => {
-                let mask = rec.pod::<busbar_plugin_sdk::records::MaskRec>()?.mask;
-                let methods = u32::try_from(mask).map_err(|_| RecErr::Size)?;
-                if stated.is_some()
-                    || methods == 0
-                    || methods & !busbar_contract::route::METHOD_ANY != 0
-                {
-                    return Err(RecErr::Size);
-                }
-                stated = Some(methods);
-            }
-            _ => {}
-        }
-    }
-    if stated.is_some() && reads_credentials {
-        return Err(RecErr::Size);
-    }
-    Ok(stated)
+    codec::decode_responder(describe, busbar_contract::route::METHOD_ANY)
 }
 
 /// The header fields an image reads a credential from: the DC_FIELD of every header D_CARRIER it declares (proof
@@ -589,222 +522,13 @@ pub fn header_carriers(carriers: &[busbar_ports::auth::DeclaredCarrier]) -> Box<
     names.into()
 }
 
-/// The most D_CARRIER items one image states (busbar-plugin-sdk auth `D_CARRIER`: at most 16).
-const MAX_CARRIERS: usize = 16;
-
-/// D_CARRIER* (1.6 growth, E01): CarrierRec { place CF_HEADER | CF_QUERY | CF_COOKIE, flags CF_PROOF? } + nested
-/// DC_FIELD (lowercase `[a-z0-9_-]{1,128}`, exactly one, first) and DC_SCHEME? (`[A-Za-z0-9._-]{1,32}`). At most
-/// 16, one per (place, field). Any other shape is a describe the loader refuses.
-pub fn decode_carriers(
-    describe: Records<'_>,
-) -> Result<Box<[busbar_ports::auth::DeclaredCarrier]>, RecErr> {
-    use busbar_ports::auth::DeclaredCarrier;
-    let mut out: Vec<DeclaredCarrier> = Vec::new();
-    for rec in describe {
-        let rec = rec?;
-        if rec.tag != t::D_CARRIER {
-            continue;
-        }
-        let (head, nested) = rec.pod_tail::<abi::CarrierRec>()?;
-        let carrier = decode_carrier(&head, &mut Records::new(nested))?;
-        if out.len() == MAX_CARRIERS
-            || out
-                .iter()
-                .any(|c| c.place == carrier.place && c.field == carrier.field)
-        {
-            return Err(RecErr::Size);
-        }
-        out.push(carrier);
-    }
-    Ok(out.into())
-}
-
-/// THE AUTH KIND'S CARRIER GRAMMAR, one function: a `CarrierRec` head and the nested records after it,
-/// DC_FIELD (lowercase `[a-z0-9_-]{1,128}`, exactly one, first) and DC_SCHEME? (`[A-Za-z0-9._-]{1,32}`), and
-/// nothing else. Read for an auth image's D_CARRIER and, after its protocol word, for a plane's
-/// D_PROTOCOL_CALLER_CARRIER alike.
-///
-/// # Errors
-/// Any other shape.
-pub fn decode_carrier(
-    head: &abi::CarrierRec,
-    inner: &mut Records<'_>,
-) -> Result<busbar_ports::auth::DeclaredCarrier, RecErr> {
-    use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
-    let place = match head.place {
-        abi::CF_HEADER => CarrierPlace::Header,
-        abi::CF_QUERY => CarrierPlace::Query,
-        abi::CF_COOKIE => CarrierPlace::Cookie,
-        _ => return Err(RecErr::Reserved),
-    };
-    if head.flags & !abi::CF_PROOF != 0 {
-        return Err(RecErr::Reserved);
-    }
-    let field = match inner.next() {
-        Some(Ok(r)) if r.tag == t::DC_FIELD => r.text()?,
-        Some(Err(e)) => return Err(e),
-        _ => return Err(RecErr::Truncated),
-    };
-    let field_ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
-    if !(1..=128).contains(&field.len()) || !field.bytes().all(field_ok) {
-        return Err(RecErr::Size);
-    }
-    let scheme = match inner.next() {
-        None => None,
-        Some(Ok(r)) if r.tag == t::DC_SCHEME => {
-            let word = r.text()?;
-            let word_ok = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-';
-            if !(1..=32).contains(&word.len()) || !word.bytes().all(word_ok) {
-                return Err(RecErr::Size);
-            }
-            Some(Box::from(word))
-        }
-        Some(Ok(r)) => return Err(RecErr::Unknown(r.tag)),
-        Some(Err(e)) => return Err(e),
-    };
-    if let Some(extra) = inner.next() {
-        return Err(extra.map_or_else(|e| e, |r| RecErr::Unknown(r.tag)));
-    }
-    Ok(DeclaredCarrier {
-        place,
-        field: Box::from(field),
-        scheme,
-        proof: head.flags & abi::CF_PROOF != 0,
-    })
-}
-
-/// D_BODY_MAX (auth 3.0): the most body bytes the image's credential covers. At most one, a Pod
-/// `U64Rec`, and only from an image whose facts hold FB_NEEDS_BODY: a bound stated by an image that
-/// is never handed the body, or stated twice, is a describe the loader refuses (the instance does
-/// not open). `None` = the image states no bound.
-pub fn decode_body_max(describe: Records<'_>, facts: u64) -> Result<Option<u64>, RecErr> {
-    let mut stated: Option<u64> = None;
-    for rec in describe {
-        let rec = rec?;
-        if rec.tag != t::D_BODY_MAX {
-            continue;
-        }
-        let bound: busbar_plugin_sdk::records::U64Rec = rec.pod()?;
-        if stated.is_some() || facts & abi::FB_NEEDS_BODY == 0 {
-            return Err(RecErr::Size);
-        }
-        stated = Some(bound.value);
-    }
-    Ok(stated)
-}
-
-/// A login OK answer for `step` (§8.3): BEGIN = REDIRECT then STATE; COMPLETE = GRANT for a caller connection
-/// (L_CONNECT), else ID_*; CREDENTIAL = ID_*.
+/// A login OK answer for `step` (§8.3): the sdk reader's answer in core's types.
 pub fn decode_login(step: u32, connect: bool, records: Records<'_>) -> Result<LoginAnswer, RecErr> {
-    if step == abi::LOGIN_BEGIN {
-        let mut url: Option<&str> = None;
-        let mut state: Option<&[u8]> = None;
-        for rec in records {
-            let rec = rec?;
-            match rec.tag {
-                tag::METRIC => {}
-                t::REDIRECT if url.is_none() => url = Some(rec.text()?),
-                t::STATE if url.is_some() && state.is_none() => state = Some(rec.body),
-                other => return Err(RecErr::Unknown(other)),
-            }
-        }
-        return match (url, state) {
-            (Some(url), Some(state)) => Ok(LoginAnswer::Redirect {
-                url: Box::from(url),
-                state: SecureVec::from(state),
-            }),
-            _ => Err(RecErr::Truncated),
-        };
-    }
-    if step == abi::LOGIN_COMPLETE && connect {
-        let mut grant: Option<&[u8]> = None;
-        for rec in records {
-            let rec = rec?;
-            match rec.tag {
-                tag::METRIC => {}
-                t::GRANT if grant.is_none() => grant = Some(rec.body),
-                other => return Err(RecErr::Unknown(other)),
-            }
-        }
-        return grant
-            .map(|g| LoginAnswer::Grant(SecureVec::from(g)))
-            .ok_or(RecErr::Truncated);
-    }
-    decode_login_identity(records).map(LoginAnswer::Identity)
-}
-
-/// An outbound OK answer (§8.3): SET_HEADER*, SET_QUERY* (pair shape), GRANT_UPDATE?, FACT(F_CACHE_S)? (absent
-/// = 0, already expired, §12.2 rule 5). 1.6 growth (A1): CHAIN_SEED (1..=1024 bytes) exactly once when `framed`
-/// (the binding's style declared STYLE_FRAME), and never otherwise.
-pub fn decode_outbound(records: Records<'_>, framed: bool) -> Result<OutboundAnswer, RecErr> {
-    let mut out = OutboundAnswer {
-        headers: Vec::new(),
-        query: Vec::new(),
-        cache_s: 0,
-        grant_update: None,
-        chain_seed: None,
-    };
-    let mut cache = false;
-    for rec in records {
-        let rec = rec?;
-        match rec.tag {
-            tag::METRIC => {}
-            t::SET_HEADER => {
-                let (name, value) = rec.pair()?;
-                out.headers.push((Box::from(name), SecureVec::from(value)));
-            }
-            t::SET_QUERY => {
-                let (name, value) = rec.pair()?;
-                out.query.push((Box::from(name), SecureVec::from(value)));
-            }
-            t::GRANT_UPDATE if out.grant_update.is_none() => {
-                out.grant_update = Some(SecureVec::from(rec.body));
-            }
-            t::CHAIN_SEED if framed && out.chain_seed.is_none() => {
-                out.chain_seed = Some(enc::chain_state(rec.body)?);
-            }
-            tag::FACT if !cache => {
-                let f = fact_rec(rec.pod::<FactRec>()?)?;
-                if f.key != abi::F_CACHE_S {
-                    return Err(RecErr::Size);
-                }
-                out.cache_s = u32::try_from(f.value).unwrap_or(u32::MAX);
-                cache = true;
-            }
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
-    if framed && out.chain_seed.is_none() {
-        return Err(RecErr::Truncated);
-    }
-    Ok(out)
-}
-
-/// A refresh OK answer (§8.3): FACT(F_NEXT_REFRESH_S)?.
-pub fn decode_refresh(records: Records<'_>) -> Result<Option<u32>, RecErr> {
-    let mut next: Option<u32> = None;
-    for rec in records {
-        let rec = rec?;
-        match rec.tag {
-            tag::METRIC => {}
-            tag::FACT if next.is_none() => {
-                let f = fact_rec(rec.pod::<FactRec>()?)?;
-                if f.key != abi::F_NEXT_REFRESH_S {
-                    return Err(RecErr::Size);
-                }
-                next = Some(u32::try_from(f.value).unwrap_or(u32::MAX));
-            }
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
-    Ok(next)
-}
-
-fn fact_rec(f: FactRec) -> Result<FactRec, RecErr> {
-    if f._r != 0 {
-        return Err(RecErr::Reserved);
-    }
-    Ok(f)
+    Ok(match codec::decode_login(step, connect, records)? {
+        codec::LoginRead::Redirect { url, state } => LoginAnswer::Redirect { url, state },
+        codec::LoginRead::Identity(id) => LoginAnswer::Identity(Identity::from(id)),
+        codec::LoginRead::Grant(grant) => LoginAnswer::Grant(grant),
+    })
 }
 
 /// A malformed answer is the plugin breaking the contract: FAULT (§3).
@@ -896,6 +620,8 @@ pub fn plugin_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use busbar_plugin_sdk::auth::tag as t;
+    use busbar_plugin_sdk::records::tag;
 
     #[test]
     fn keys_stale_is_a_raw_answer_without_a_refresh() {
@@ -977,57 +703,6 @@ mod tests {
 
     fn recs(w: &Reply) -> Records<'_> {
         Records::new(w.as_bytes())
-    }
-
-    fn body_max_rec(w: &mut Reply, value: u64) {
-        w.put_pod(t::D_BODY_MAX, &busbar_plugin_sdk::records::U64Rec { value })
-            .unwrap();
-    }
-
-    // Signed ingress: the bound a signed route reads its body under is the image's own
-    // statement, read once at describe.
-    #[test]
-    fn the_stated_body_bound_is_read_from_the_describe() {
-        let mut w = Reply::new();
-        carrier(&mut w, abi::CF_HEADER, 0, "webhook-signature", None);
-        body_max_rec(&mut w, 1_048_576);
-        assert_eq!(
-            decode_body_max(recs(&w), abi::FB_NEEDS_BODY),
-            Ok(Some(1_048_576))
-        );
-    }
-
-    // An image that states none verifies no signed route: nothing is assumed for it.
-    #[test]
-    fn an_image_that_states_no_body_bound_has_none() {
-        let mut w = Reply::new();
-        carrier(&mut w, abi::CF_HEADER, 0, "authorization", None);
-        assert_eq!(decode_body_max(recs(&w), abi::FB_NEEDS_BODY), Ok(None));
-        assert_eq!(decode_body_max(recs(&w), 0), Ok(None));
-    }
-
-    // A bound from an image that is never handed the body would be a bound on nothing.
-    #[test]
-    fn a_body_bound_without_the_body_fact_is_refused() {
-        let mut w = Reply::new();
-        body_max_rec(&mut w, 4096);
-        assert!(decode_body_max(recs(&w), 0).is_err());
-        assert!(decode_body_max(recs(&w), abi::FB_NEEDS_BODY_HASH).is_err());
-    }
-
-    #[test]
-    fn a_body_bound_stated_twice_or_malformed_is_refused() {
-        let mut twice = Reply::new();
-        body_max_rec(&mut twice, 4096);
-        body_max_rec(&mut twice, 8192);
-        assert!(decode_body_max(recs(&twice), abi::FB_NEEDS_BODY).is_err());
-        let mut text = Reply::new();
-        text.put_text(t::D_BODY_MAX, "4096").unwrap();
-        assert!(decode_body_max(recs(&text), abi::FB_NEEDS_BODY).is_err());
-    }
-
-    fn put_fact(w: &mut Reply, key: u32, value: u64) {
-        w.put_fact(key, value).unwrap();
     }
 
     // C-SCRUB-CUT, auth adapter: a REFUSED/FAILED text is scrubbed, then cut to 512 bytes, before it is a
@@ -1163,34 +838,6 @@ mod tests {
         );
     }
 
-    /// 1.6.0 (D9): the old request-header item (0x0180) is retired: a describe stating it, in any shape and
-    /// beside any other item, is refused, never read; one stating D_CARRIER alone passes.
-    #[test]
-    fn a_describe_stating_a_retired_auth_item_is_refused() {
-        const RETIRED_CRED_HEADER: u16 = 0x0180;
-        for name in ["authorization", "Authorization", "", "x api"] {
-            let mut w = Reply::new();
-            w.put_text(t::D_OUTBOUND_STYLE, "style-x").unwrap();
-            w.put_text(RETIRED_CRED_HEADER, name).unwrap();
-            assert_eq!(
-                refuse_retired(recs(&w)).unwrap_err(),
-                RecErr::Unknown(RETIRED_CRED_HEADER),
-                "{name:?}"
-            );
-        }
-        for &retired in abi::RETIRED_TAGS {
-            let mut w = Reply::new();
-            w.put(retired, b"").unwrap();
-            assert_eq!(
-                refuse_retired(recs(&w)).unwrap_err(),
-                RecErr::Unknown(retired)
-            );
-        }
-        let mut w = Reply::new();
-        carrier(&mut w, abi::CF_HEADER, 0, "authorization", None);
-        assert_eq!(refuse_retired(recs(&w)), Ok(()));
-    }
-
     fn carrier(w: &mut Reply, place: u32, flags: u32, field: &str, scheme: Option<&str>) {
         let mut inner = Reply::new();
         inner.put_text(t::DC_FIELD, field).unwrap();
@@ -1203,53 +850,6 @@ mod tests {
             inner.as_bytes(),
         )
         .unwrap();
-    }
-
-    #[test]
-    fn the_challenge_and_carriers_an_image_declares_are_surfaced() {
-        use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
-        // NEEDS ARCH-E02 310: the 401 challenge and the carriers come from the bound instance's describe.
-        let mut w = Reply::new();
-        w.put_text(
-            t::D_CHALLENGE,
-            "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource{mount}\"",
-        )
-        .unwrap();
-        carrier(&mut w, abi::CF_HEADER, 0, "authorization", Some("DPoP"));
-        carrier(&mut w, abi::CF_HEADER, abi::CF_PROOF, "dpop", None);
-        carrier(&mut w, abi::CF_QUERY, 0, "access_token", None);
-        assert_eq!(
-            decode_challenge(recs(&w)).unwrap().as_deref(),
-            Some("Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource{mount}\"")
-        );
-        assert_eq!(
-            &*decode_carriers(recs(&w)).unwrap(),
-            &[
-                DeclaredCarrier {
-                    place: CarrierPlace::Header,
-                    field: Box::from("authorization"),
-                    scheme: Some(Box::from("DPoP")),
-                    proof: false,
-                },
-                DeclaredCarrier {
-                    place: CarrierPlace::Header,
-                    field: Box::from("dpop"),
-                    scheme: None,
-                    proof: true,
-                },
-                DeclaredCarrier {
-                    place: CarrierPlace::Query,
-                    field: Box::from("access_token"),
-                    scheme: None,
-                    proof: false,
-                },
-            ]
-        );
-        // An image stating neither surfaces neither.
-        let mut w = Reply::new();
-        w.put_text(t::D_OUTBOUND_STYLE, "style-x").unwrap();
-        assert_eq!(decode_challenge(recs(&w)).unwrap(), None);
-        assert!(decode_carriers(recs(&w)).unwrap().is_empty());
     }
 
     #[test]
@@ -1312,114 +912,6 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_challenge_or_carrier_is_refused() {
-        // Two challenges; a brace word core does not substitute; an empty text.
-        let mut w = Reply::new();
-        w.put_text(t::D_CHALLENGE, "Bearer").unwrap();
-        w.put_text(t::D_CHALLENGE, "Bearer").unwrap();
-        assert_eq!(decode_challenge(recs(&w)).unwrap_err(), RecErr::Size);
-        for bad in ["Bearer realm=\"{route}\"", ""] {
-            let mut w = Reply::new();
-            w.put_text(t::D_CHALLENGE, bad).unwrap();
-            assert_eq!(
-                decode_challenge(recs(&w)).unwrap_err(),
-                RecErr::Size,
-                "{bad:?}"
-            );
-        }
-        // An unknown place or flag.
-        let mut w = Reply::new();
-        carrier(&mut w, 4, 0, "authorization", None);
-        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Reserved);
-        let mut w = Reply::new();
-        carrier(&mut w, abi::CF_HEADER, 2, "authorization", None);
-        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Reserved);
-        // A field that is not lowercase, a scheme word with a space.
-        let mut w = Reply::new();
-        carrier(&mut w, abi::CF_HEADER, 0, "Authorization", None);
-        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Size);
-        let mut w = Reply::new();
-        carrier(&mut w, abi::CF_HEADER, 0, "authorization", Some("Bearer x"));
-        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Size);
-        // No field.
-        let mut w = Reply::new();
-        w.put_pod_tail(
-            t::D_CARRIER,
-            &abi::CarrierRec {
-                place: abi::CF_HEADER,
-                flags: 0,
-            },
-            &[],
-        )
-        .unwrap();
-        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Truncated);
-        // The same carrier twice; more than 16.
-        let mut w = Reply::new();
-        carrier(&mut w, abi::CF_HEADER, 0, "x-key", None);
-        carrier(&mut w, abi::CF_HEADER, 0, "x-key", None);
-        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Size);
-        let mut w = Reply::new();
-        for i in 0..=MAX_CARRIERS {
-            carrier(&mut w, abi::CF_HEADER, 0, &format!("x-key-{i}"), None);
-        }
-        assert_eq!(decode_carriers(recs(&w)).unwrap_err(), RecErr::Size);
-    }
-
-    #[test]
-    fn outbound_answer_decodes_headers_query_grant_and_lifetime() {
-        let mut w = Reply::new();
-        w.put_pair(t::SET_HEADER, "authorization", b"Bearer t")
-            .unwrap();
-        w.put_pair(t::SET_QUERY, "key", b"v").unwrap();
-        w.put(t::GRANT_UPDATE, b"grant").unwrap();
-        put_fact(&mut w, abi::F_CACHE_S, 3600);
-        w.put_metric(1, 1, 1.0, &[]).unwrap();
-        let out = decode_outbound(recs(&w), false).unwrap();
-        assert_eq!(out.headers.len(), 1);
-        assert_eq!(&*out.headers[0].0, "authorization");
-        assert_eq!(out.headers[0].1.as_slice(), b"Bearer t");
-        assert_eq!(
-            (&*out.query[0].0, out.query[0].1.as_slice()),
-            ("key", &b"v"[..])
-        );
-        assert_eq!(out.grant_update.as_deref(), Some(&b"grant"[..]));
-        assert_eq!(out.cache_s, 3600);
-
-        // No F_CACHE_S = 0 (already expired); a lifetime past u32 is clamped.
-        let mut w = Reply::new();
-        w.put_pair(t::SET_HEADER, "x-goog-api-key", b"k").unwrap();
-        assert_eq!(decode_outbound(recs(&w), false).unwrap().cache_s, 0);
-        let mut w = Reply::new();
-        put_fact(&mut w, abi::F_CACHE_S, u64::MAX);
-        assert_eq!(decode_outbound(recs(&w), false).unwrap().cache_s, u32::MAX);
-
-        // Another fact key, a second F_CACHE_S, a second GRANT_UPDATE or a login tag is a fault.
-        let mut w = Reply::new();
-        put_fact(&mut w, abi::F_EXPIRES_AT_S, 1);
-        assert_eq!(decode_outbound(recs(&w), false).err(), Some(RecErr::Size));
-        let mut w = Reply::new();
-        put_fact(&mut w, abi::F_CACHE_S, 1);
-        put_fact(&mut w, abi::F_CACHE_S, 2);
-        assert_eq!(
-            decode_outbound(recs(&w), false).err(),
-            Some(RecErr::Unknown(tag::FACT))
-        );
-        let mut w = Reply::new();
-        w.put(t::GRANT_UPDATE, b"a").unwrap();
-        w.put(t::GRANT_UPDATE, b"b").unwrap();
-        assert_eq!(
-            decode_outbound(recs(&w), false).err(),
-            Some(RecErr::Unknown(t::GRANT_UPDATE))
-        );
-        let mut w = Reply::new();
-        w.put_text(t::REDIRECT, "https://idp").unwrap();
-        assert_eq!(
-            decode_outbound(recs(&w), false).err(),
-            Some(RecErr::Unknown(t::REDIRECT))
-        );
-    }
-
-    #[test]
     fn login_answers_follow_the_step() {
         let mut w = Reply::new();
         w.put_text(t::REDIRECT, "https://idp/authorize?state=k")
@@ -1467,17 +959,5 @@ mod tests {
         // A login identity carries no STRIP.
         w.put_text(t::STRIP, "authorization").unwrap();
         assert!(decode_login(abi::LOGIN_CREDENTIAL, false, recs(&w)).is_err());
-    }
-
-    #[test]
-    fn refresh_answer_is_the_next_refresh_fact() {
-        let w = Reply::new();
-        assert_eq!(decode_refresh(recs(&w)).unwrap(), None);
-        let mut w = Reply::new();
-        put_fact(&mut w, abi::F_NEXT_REFRESH_S, 900);
-        assert_eq!(decode_refresh(recs(&w)).unwrap(), Some(900));
-        let mut w = Reply::new();
-        put_fact(&mut w, abi::F_CACHE_S, 900);
-        assert_eq!(decode_refresh(recs(&w)).unwrap_err(), RecErr::Size);
     }
 }

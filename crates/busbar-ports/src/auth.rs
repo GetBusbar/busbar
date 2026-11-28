@@ -4,37 +4,26 @@
 //! The auth port (IF §11.3) and `IssuedShape` (IF §12.8: it lives in plugin-loader and the kernel re-exports
 //! it). `Identity` keeps the verified answer as record bytes and reads them lazily.
 
-use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_sdk::auth::{self as abi, tag as t};
 use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::codec::auth::{self as codec, VerifiedIdentity, VerifyRead};
 use busbar_plugin_sdk::records::{
-    record_size, tag, FactRec, FactTextRec, Fixed, Full, PairRec, Rec, RecErr, Records, U64Rec,
-    Writer,
+    record_size, tag, FactTextRec, Fixed, Full, PairRec, Rec, RecErr, Records, Writer,
 };
-use busbar_plugin_sdk::types::Pair;
 
 use crate::{CallCx, PortError};
+
+pub use busbar_plugin_sdk::host_side::codec::auth::{
+    AuthIn, CarrierPlace, DeclaredCarrier, FrameIn, FrameOut, Head, IssuedShape, Lines, LoginIn,
+    OutboundAnswer, Responded, ServeIn, ServeOut, UpstreamIn,
+};
 
 // W0-ABI: the IF types the secret bytes of `LoginAnswer` and `OutboundAnswer` as `zeroize::Zeroizing<Vec<u8>>`;
 // the workspace bans `Zeroizing` crate-wide (clippy-crate-wide/clippy.toml, owner 2026-11-14), so the stub uses
 // its named replacement `busbar_contract::secure::SecureVec`.
-
-/// authority = h2/h3 `:authority`, else the h1 `Host` value (AuthReq.authority, Q_AUTHORITY); core fills it from
-/// the request it parsed, once per request, alongside `headers`.
-pub struct AuthIn<'a> {
-    pub method: &'a str,
-    pub path: &'a str,
-    pub query: &'a str,
-    pub authority: &'a str,
-    pub headers: &'a [Pair<'a>],
-    pub peer: &'a str,
-    pub tls_peer_cert: &'a [u8],
-    pub body: &'a [u8],
-    pub now_s: u64,
-}
 
 /// The verified answer, kept as its record bytes: two allocations per uncached verify (the record block, sized
 /// by the answer and wiped on drop, and the Arc that shares it; C-ALLOC counts them), none on a
@@ -52,9 +41,6 @@ pub struct Identity {
     /// VF_LIVE_UNTIL: seconds since the epoch until which the verdict stands.
     live_until_s: Option<u64>,
 }
-
-/// The longest VF_AUDIENCE text a verify answer may state (busbar-plugin-sdk auth `VF_AUDIENCE`: ≤ 512 bytes).
-const VF_AUDIENCE_MAX: usize = 512;
 
 impl core::fmt::Debug for Identity {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -191,10 +177,6 @@ impl Identity {
     }
 }
 
-/// The longest REPLAY claim key (§8.3 ReplayRec) and the ttl clamp core applies to it.
-const REPLAY_KEY_MAX: usize = 256;
-const REPLAY_TTL_S: core::ops::RangeInclusive<u64> = 1..=86_400;
-
 /// What one OK verify / verify_io answer said (§8.3): an identity (with or without a REPLAY claim the adapter
 /// still has to win), or ISSUED_WANTED with the credential id core is asked to look up.
 #[derive(Debug)]
@@ -203,269 +185,39 @@ pub enum VerifyOk {
     IssuedWanted(Box<str>),
 }
 
-/// Decodes an OK verify / verify_io answer (§8.3). Identity: ID_SUBJECT first and exactly once, then ID_GROUP*
-/// and ID_CLAIM* (in any order between them, but contiguous: no ID_* after the first non-ID record), then STRIP*,
-/// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?, the verdict facts FACT_TEXT(VF_AUDIENCE)?, FACT(VF_BOUND = 1)?,
-/// FACT(VF_LIVE_UNTIL)?, REPLAY? in any order. ISSUED_WANTED stands alone. Generic METRIC
-/// records are skipped (they are decoded once, by `decode_metrics`). Every other shape is RecErr, which the
-/// adapter turns into a FAULT (BadRecords / UnknownTag).
-pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyOk, RecErr> {
-    // The kept records are copied frame for frame: `Records` has checked each frame's head and its zero padding,
-    // so a frame is byte for byte what `put_text`/`put_pair` would write again. The block starts with only
-    // ID_SUBJECT (the first kept record) and grows only for retained frames. Skipped metrics and distilled
-    // numeric facts never size its allocation; SecureVec wipes old blocks on growth. ISSUED_WANTED takes none.
-    let mut w: Option<SecureVec> = None;
-    let kept = |w: &Option<SecureVec>| w.as_ref().map_or(0, |w| w.len());
-    let mut id_len: Option<usize> = None;
-    let mut subject = false;
-    let mut wanted: Option<&str> = None;
-    let mut cache_s: Option<u32> = None;
-    let mut expires_at_s: Option<u64> = None;
-    let mut replay: Option<(Arc<SecureVec>, u64)> = None;
-    let mut audience = false;
-    let mut bound: Option<bool> = None;
-    let mut live_until_s: Option<u64> = None;
-    let mut any = false;
-    loop {
-        let before = records.rest();
-        let Some(rec) = records.next() else {
-            break;
-        };
-        let rec = rec?;
-        let frame = before
-            .get(..before.len() - records.rest().len())
-            .unwrap_or_default();
-        if rec.tag == tag::METRIC {
-            continue;
+impl From<VerifiedIdentity> for Identity {
+    fn from(v: VerifiedIdentity) -> Self {
+        Identity {
+            recs: Arc::new(v.recs),
+            id_len: v.id_len,
+            cache_s: v.cache_s,
+            expires_at_s: v.expires_at_s,
+            replay: v.replay.map(|(key, ttl_s)| (Arc::new(key), ttl_s)),
+            bound: v.bound,
+            live_until_s: v.live_until_s,
         }
-        if wanted.is_some() {
-            return Err(RecErr::Unknown(rec.tag));
-        }
-        match rec.tag {
-            tag::ID_SUBJECT if !any => {
-                rec.text()?;
-                let mut block = SecureVec::with_capacity(frame.len()).map_err(|_| RecErr::Size)?;
-                block.extend(frame).map_err(|_| RecErr::Size)?;
-                w = Some(block);
-                subject = true;
-            }
-            tag::ID_GROUP if subject && id_len.is_none() => {
-                rec.text()?;
-                if let Some(w) = &mut w {
-                    w.extend(frame).map_err(|_| RecErr::Size)?;
-                }
-            }
-            tag::ID_CLAIM if subject && id_len.is_none() => {
-                rec.pair()?;
-                if let Some(w) = &mut w {
-                    w.extend(frame).map_err(|_| RecErr::Size)?;
-                }
-            }
-            t::ISSUED_WANTED if !any => wanted = Some(rec.text()?),
-            other if !subject => return Err(RecErr::Unknown(other)),
-            t::STRIP => {
-                id_len.get_or_insert(kept(&w));
-                rec.text()?;
-                if let Some(w) = &mut w {
-                    w.extend(frame).map_err(|_| RecErr::Size)?;
-                }
-            }
-            tag::FACT => {
-                id_len.get_or_insert(kept(&w));
-                let f = rec.pod::<FactRec>()?;
-                if f._r != 0 {
-                    return Err(RecErr::Reserved);
-                }
-                match f.key {
-                    abi::F_CACHE_S if cache_s.is_none() => {
-                        cache_s = Some(u32::try_from(f.value).unwrap_or(u32::MAX));
-                    }
-                    abi::F_EXPIRES_AT_S if expires_at_s.is_none() => expires_at_s = Some(f.value),
-                    // VF_BOUND is FACT 1: any other value is not a verdict this contract defines.
-                    abi::VF_BOUND if bound.is_none() && f.value == 1 => bound = Some(true),
-                    abi::VF_LIVE_UNTIL if live_until_s.is_none() => live_until_s = Some(f.value),
-                    _ => return Err(RecErr::Size),
-                }
-            }
-            tag::FACT_TEXT => {
-                id_len.get_or_insert(kept(&w));
-                let (f, value) = rec.pod_tail::<FactTextRec>()?;
-                if f._r != 0 {
-                    return Err(RecErr::Reserved);
-                }
-                match f.key {
-                    abi::VF_AUDIENCE if !audience => {
-                        let text = core::str::from_utf8(value).map_err(|_| RecErr::Utf8)?;
-                        if text.is_empty() || text.len() > VF_AUDIENCE_MAX {
-                            return Err(RecErr::Size);
-                        }
-                        audience = true;
-                        if let Some(w) = &mut w {
-                            w.extend(frame).map_err(|_| RecErr::Size)?;
-                        }
-                    }
-                    _ => return Err(RecErr::Size),
-                }
-            }
-            t::REPLAY if replay.is_none() => {
-                id_len.get_or_insert(kept(&w));
-                let (head, key) = rec.pod_tail::<U64Rec>()?;
-                if key.is_empty() || key.len() > REPLAY_KEY_MAX {
-                    return Err(RecErr::Size);
-                }
-                let ttl_s = head.value.clamp(*REPLAY_TTL_S.start(), *REPLAY_TTL_S.end());
-                replay = Some((Arc::new(SecureVec::from(key)), ttl_s));
-            }
-            other => return Err(RecErr::Unknown(other)),
-        }
-        any = true;
     }
-    if let Some(id) = wanted {
-        return Ok(VerifyOk::IssuedWanted(Box::from(id)));
-    }
-    let Some(w) = w else {
-        return Err(RecErr::Truncated);
-    };
-    let id_len = u32::try_from(id_len.unwrap_or(w.len())).map_err(|_| RecErr::Size)?;
-    Ok(VerifyOk::Identity(Identity {
-        recs: Arc::new(w),
-        id_len,
-        cache_s,
-        expires_at_s,
-        replay,
-        bound: bound.unwrap_or(false),
-        live_until_s,
-    }))
+}
+
+/// Decodes an OK verify / verify_io answer (§8.3): the sdk reader's answer, with the identity kept as core's
+/// `Identity` (see `busbar_plugin_sdk::host_side::codec::auth::decode_verify_ok` for the grammar). Every other
+/// shape is RecErr, which the adapter turns into a FAULT (BadRecords / UnknownTag).
+pub fn decode_verify_ok(records: Records<'_>) -> Result<VerifyOk, RecErr> {
+    Ok(match codec::decode_verify_ok(records)? {
+        VerifyRead::Identity(id) => VerifyOk::Identity(Identity::from(id)),
+        VerifyRead::IssuedWanted(id) => VerifyOk::IssuedWanted(id),
+    })
 }
 
 /// Decodes the identity of an OK login answer (ID_* and ordinary METRIC records; no STRIP, FACT or REPLAY, §8.3).
 pub fn decode_login_identity(records: Records<'_>) -> Result<Identity, RecErr> {
-    // Check the login vocabulary before verify decoding distills numeric facts out of the
-    // retained identity bytes. Metrics remain the ordinary shared answer records.
-    for rec in records {
-        let rec = rec?;
-        match rec.tag {
-            tag::ID_SUBJECT | tag::ID_GROUP | tag::ID_CLAIM | tag::METRIC => {}
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
-    match decode_verify_ok(records)? {
-        VerifyOk::Identity(id) if id.recs.len() == id.id_len as usize && id.replay.is_none() => {
-            Ok(id)
-        }
-        VerifyOk::Identity(_) => Err(RecErr::Unknown(t::STRIP)),
-        VerifyOk::IssuedWanted(_) => Err(RecErr::Unknown(t::ISSUED_WANTED)),
-    }
+    codec::decode_login_identity(records).map(Identity::from)
 }
 
-/// The most RSP_FIELD records one responder answer may carry, and the most name and value bytes they hold
-/// together (A4 design 3, the field rule).
-const RSP_FIELDS_MAX: usize = 16;
-const RSP_BYTES_MAX: usize = 8 << 10;
-/// The status range an RSP_STATUS may name (A4 design 3).
-const RSP_STATUS_RANGE: core::ops::RangeInclusive<u32> = 200..=299;
-
-/// Response field names no responder may write (A4 design 3): framing, connection management, the
-/// authority, cookies and the fields core alone owns on a refusal. A `proxy-*` name and a pseudo-header are
-/// refused beside these by `respond_field_ok`.
-const RSP_FORBIDDEN: [&str; 12] = [
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "keep-alive",
-    "upgrade",
-    "te",
-    "trailer",
-    "host",
-    "set-cookie",
-    "www-authenticate",
-    "retry-after",
-    "content-type",
-];
-
-/// The field rule of one RSP_FIELD (A4 design 3, generic, not CORS-specific): a lowercase token name that is
-/// not forbidden, and a value without CR, LF or NUL.
-fn respond_field_ok(name: &str, value: &[u8]) -> bool {
-    let token =
-        |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.!#$%&'*+^`|~".contains(&b);
-    !name.is_empty()
-        && name.bytes().all(token)
-        && !name.starts_with("proxy-")
-        && !RSP_FORBIDDEN.contains(&name)
-        && !value.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
-}
-
-/// What a responder image (D_RESPONDER) said in an OK verify answer (A4): the response fields core writes onto
-/// the answer of this request, and the status that ends the walk, if it named one. The fields are kept as their
-/// RSP_FIELD frames in one block sized by the answer (no copy per field); `fields()` reads them in order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Responded {
-    status: Option<u16>,
-    frames: Vec<u8>,
-}
-
-impl Responded {
-    /// RSP_STATUS, if the responder named one (200..=299).
-    #[must_use]
-    pub fn status(&self) -> Option<u16> {
-        self.status
-    }
-
-    /// The RSP_FIELD records, in the order the responder wrote them: `(lowercase name, value)`.
-    pub fn fields(&self) -> impl Iterator<Item = (&str, &[u8])> {
-        Records::new(&self.frames).filter_map(|rec| rec.ok().and_then(|rec| rec.pair().ok()))
-    }
-}
-
-/// Decodes the OK verify answer of a responder image (A4 design 3): RSP_FIELD* under the field rule (at most
-/// RSP_FIELDS_MAX fields and RSP_BYTES_MAX name and value bytes), RSP_STATUS? (U32Rec, 200..=299, at most one,
-/// and only when `status_allowed`: the head's method is in the image's D_RESPONDER mask). Generic METRIC records
-/// are skipped. Any other record (an ID_*, STRIP, FACT, REPLAY or ISSUED_WANTED) is RecErr, which the adapter
-/// turns into a FAULT: a responder never identifies.
-pub fn decode_respond_ok(
-    mut records: Records<'_>,
-    status_allowed: bool,
-) -> Result<Responded, RecErr> {
-    let mut frames: Vec<u8> = Vec::new();
-    let mut status: Option<u16> = None;
-    let mut count = 0usize;
-    let mut bytes = 0usize;
-    loop {
-        let before = records.rest();
-        let Some(rec) = records.next() else {
-            break;
-        };
-        let rec = rec?;
-        match rec.tag {
-            tag::METRIC => {}
-            t::RSP_FIELD => {
-                let (name, value) = rec.pair()?;
-                count += 1;
-                bytes += name.len() + value.len();
-                if !respond_field_ok(name, value) || count > RSP_FIELDS_MAX || bytes > RSP_BYTES_MAX
-                {
-                    return Err(RecErr::Size);
-                }
-                let frame = before
-                    .get(..before.len() - records.rest().len())
-                    .unwrap_or_default();
-                // Only validated fields own storage; skipped metrics never size this buffer.
-                frames.extend_from_slice(frame);
-            }
-            t::RSP_STATUS if status_allowed && status.is_none() => {
-                let s = rec.pod::<busbar_plugin_sdk::records::U32Rec>()?;
-                if s._r != 0 {
-                    return Err(RecErr::Reserved);
-                }
-                if !RSP_STATUS_RANGE.contains(&s.value) {
-                    return Err(RecErr::Size);
-                }
-                status = u16::try_from(s.value).ok();
-            }
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
-    Ok(Responded { status, frames })
+/// Decodes the OK verify answer of a responder image (A4 design 3): see
+/// `busbar_plugin_sdk::host_side::codec::auth::decode_respond_ok`.
+pub fn decode_respond_ok(records: Records<'_>, status_allowed: bool) -> Result<Responded, RecErr> {
+    codec::decode_respond_ok(records, status_allowed)
 }
 
 /// The raw answer of exactly one plugin verify invocation. Host policy decides subsequent steps.
@@ -489,31 +241,6 @@ pub enum Verify<'a> {
     Io(BoxFut<'a, Result<VerifyAnswer, PortError>>),
 }
 
-pub enum LoginIn<'a> {
-    /// `nonce` is core-minted (L_NONCE), bound to the login's sealed state row and passed on BEGIN and COMPLETE.
-    /// Core mints no protocol proof: a plugin that needs PKCE mints it itself (host `random` and digest) and keeps
-    /// the verifier in its own STATE, which core seals.
-    Begin {
-        return_to: &'a str,
-        redirect_uri: &'a str,
-        state_key: &'a str,
-        nonce: &'a str,
-        connect: Option<&'a str>,
-        scope: Option<&'a str>,
-    },
-    Complete {
-        callback_query: &'a str,
-        state: &'a [u8],
-        redirect_uri: &'a str,
-        nonce: &'a str,
-        connect: Option<&'a str>,
-    },
-    Credential {
-        username: &'a str,
-        password: &'a [u8],
-    },
-}
-
 pub enum LoginAnswer {
     Redirect {
         url: Box<str>,
@@ -522,118 +249,6 @@ pub enum LoginAnswer {
     Identity(Identity),
     /// COMPLETE of a caller connection (L_CONNECT): the grant blob core keeps (§12.12).
     Grant(SecureVec),
-}
-
-/// Head lines read where they live, handed out in order (an outbound binding's head, §13 round 22).
-pub trait Lines: Sync {
-    /// Hands each line to `line` in order and stops at the first `Break`, which it answers.
-    fn each(&self, line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>) -> ControlFlow<()>;
-}
-
-/// The head an outbound binding is lent: lines already laid out as pairs, or lines read in place (core's
-/// upstream head: the plane's lines, then the transport's defaults), so no list of pairs is built for it.
-#[derive(Clone, Copy)]
-pub enum Head<'a> {
-    /// Lines already laid out as pairs.
-    Pairs(&'a [Pair<'a>]),
-    /// Lines read where they live.
-    Lent(&'a dyn Lines),
-}
-
-impl Default for Head<'_> {
-    fn default() -> Self {
-        Self::Pairs(&[])
-    }
-}
-
-impl<'a> From<&'a [Pair<'a>]> for Head<'a> {
-    fn from(pairs: &'a [Pair<'a>]) -> Self {
-        Self::Pairs(pairs)
-    }
-}
-
-impl Lines for Head<'_> {
-    fn each(&self, line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>) -> ControlFlow<()> {
-        match self {
-            Self::Pairs(pairs) => {
-                for pair in *pairs {
-                    line(*pair)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Self::Lent(lines) => lines.each(line),
-        }
-    }
-}
-
-/// caller_cred = the inbound credential header(s) core verified for this request, set only when the route
-/// enables passthrough and the outbound plugin declared FB_PASSTHROUGH (encoded as O_CALLER_CRED*).
-/// scope = the plane's UP_SCOPE for this exchange (O_SCOPE), round 22: Some only for a STYLE_SCOPE binding.
-/// caller_grant = the verified caller's stored grant for this upstream when the binding is caller-mode
-/// (`UpstreamAuth.caller`, STYLE_CALLER) and core holds one (O_CALLER_GRANT).
-pub struct UpstreamIn<'a> {
-    pub method: &'a str,
-    pub url: &'a str,
-    pub headers: Head<'a>,
-    pub body_sha256: Option<[u8; 32]>,
-    pub caller_cred: &'a [Pair<'a>],
-    pub scope: Option<&'a str>,
-    pub caller_grant: Option<&'a [u8]>,
-    /// core's refresh-ahead margin in seconds (`CredPolicy.refresh_ahead_s`), written as FACT(F_MIN_VALID_S).
-    pub min_valid_s: u32,
-    /// 1.6 growth (A1): the binding's style declared STYLE_FRAME, so its answer must carry CHAIN_SEED (and any
-    /// other style's answer must not). Read by the answer decoder only; nothing is written for it.
-    pub framed: bool,
-}
-
-pub struct OutboundAnswer {
-    pub headers: Vec<(Box<str>, SecureVec)>,
-    pub query: Vec<(Box<str>, SecureVec)>,
-    pub cache_s: u32,
-    pub grant_update: Option<SecureVec>,
-    /// 1.6 growth (A1): CHAIN_SEED, present exactly when the binding's style is STYLE_FRAME (1..=1024 bytes).
-    pub chain_seed: Option<SecureVec>,
-}
-
-/// 1.6 growth (A1), one `frame` call (auth `M_FRAME`): wrap one message of a held stream. `chain` = the current
-/// state (CHAIN_SEED, then each [`FrameOut::chain_next`]), `payload` = the message (possibly empty), `last` = the
-/// orderly end (FRAME_LAST; the payload is then empty), `now_s` = core's clock reading for this operation.
-pub struct FrameIn<'a> {
-    pub chain: &'a [u8],
-    pub payload: &'a [u8],
-    pub last: bool,
-    pub now_s: u64,
-}
-
-/// 1.6 growth (A1), a `frame` OK answer: `out` = FR_OUT (the wrapped message, at most the payload length +
-/// 4 KiB), `chain_next` = FR_CHAIN_NEXT (1..=1024 bytes). Core replaces the attempt's state only on OK.
-pub struct FrameOut {
-    pub out: Vec<u8>,
-    pub chain_next: SecureVec,
-}
-
-/// 1.6 growth (E01, D_CARRIER `place`): where a declared credential carrier is presented.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CarrierPlace {
-    /// CF_HEADER: a request header.
-    Header,
-    /// CF_QUERY: a query parameter.
-    Query,
-    /// CF_COOKIE: a cookie.
-    Cookie,
-}
-
-/// 1.6 growth (E01, D_CARRIER): one credential carrier an auth image declares it reads. Core strips every declared
-/// carrier of every admitted instance from upstream requests and hands the presented ones to verify.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeclaredCarrier {
-    pub place: CarrierPlace,
-    /// DC_FIELD: the lowercase field name.
-    pub field: Box<str>,
-    /// DC_SCHEME: the scheme word a header value starts with (`None` = the whole value is the credential).
-    pub scheme: Option<Box<str>>,
-    /// CF_PROOF: a proof field presented beside a credential (e.g. a sender-constraint proof), not a credential.
-    pub proof: bool,
 }
 
 pub trait AuthPort: Send + Sync + 'static {
@@ -698,38 +313,11 @@ pub trait AuthPort: Send + Sync + 'static {
     }
 }
 
-/// Round 29. `path` = the path below the mount; `client` = the matched `provisioning.clients` name.
-pub struct ServeIn<'a> {
-    pub method: &'a str,
-    pub path: &'a str,
-    pub query: &'a str,
-    pub headers: &'a [(&'a str, &'a [u8])],
-    pub body: &'a [u8],
-    pub client: &'a str,
-}
-
-pub struct ServeOut {
-    pub status: u16,
-    pub headers: Vec<(Box<str>, Vec<u8>)>,
-    pub body: Vec<u8>,
-}
-
-/// Round 12: the shape core mints for one issued kind, from that kind's declaring auth plugin's D_ISSUED_SHAPE
-/// (§8.3), via `Registry::issued_shapes` (§11.2). Field-for-field today's busbar-contract `IssuedShape`
-/// (auth_calls.rs:285-306), which it replaces; it lives in plugin-loader and the kernel re-exports it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct IssuedShape {
-    pub id_prefix: Box<str>,
-    pub id_len: usize,
-    pub id_alphabet: Box<str>,
-    pub secret_len: usize,
-    pub secret_alphabet: Box<str>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_sdk::records::Reply;
+    use busbar_plugin_sdk::host_side::codec::auth::{REPLAY_KEY_MAX, VF_AUDIENCE_MAX};
+    use busbar_plugin_sdk::records::{Reply, U64Rec};
 
     fn replay_identity() -> Identity {
         let mut reply = Reply::new();
@@ -1137,210 +725,5 @@ mod tests {
                 subject.len()
             );
         }
-    }
-}
-
-/// A4 design 6: the responder answer decoder and its field rule.
-#[cfg(test)]
-mod respond_tests {
-    use super::*;
-    use busbar_plugin_sdk::records::{Reply, U32Rec};
-
-    fn status(w: &mut Reply, value: u32) {
-        w.put_pod(t::RSP_STATUS, &U32Rec { value, _r: 0 }).unwrap();
-    }
-
-    fn decoded(w: &Reply, status_allowed: bool) -> Result<Responded, RecErr> {
-        decode_respond_ok(Records::new(w.as_bytes()), status_allowed)
-    }
-
-    #[test]
-    fn a_responder_answer_keeps_its_fields_in_order_and_its_status() {
-        let mut w = Reply::new();
-        w.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
-        w.put_pair(
-            t::RSP_FIELD,
-            "access-control-allow-origin",
-            b"https://app.example",
-        )
-        .unwrap();
-        status(&mut w, 204);
-        let r = decoded(&w, true).unwrap();
-        assert_eq!(r.status(), Some(204));
-        let fields: Vec<_> = r.fields().collect();
-        assert_eq!(
-            fields,
-            [
-                ("vary", &b"origin"[..]),
-                ("access-control-allow-origin", &b"https://app.example"[..]),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_responder_may_answer_fields_only_or_nothing() {
-        let mut w = Reply::new();
-        w.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
-        let r = decoded(&w, false).unwrap();
-        assert_eq!(r.status(), None);
-        assert_eq!(r.fields().count(), 1);
-        let empty = decoded(&Reply::new(), false).unwrap();
-        assert_eq!((empty.status(), empty.fields().count()), (None, 0));
-    }
-
-    #[test]
-    fn every_forbidden_field_name_is_refused() {
-        for name in RSP_FORBIDDEN.iter().copied().chain([
-            "proxy-authorization",
-            "proxy-authenticate",
-            ":status",
-            "",
-        ]) {
-            let mut w = Reply::new();
-            w.put_pair(t::RSP_FIELD, name, b"x").unwrap();
-            assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Size, "{name:?}");
-        }
-    }
-
-    #[test]
-    fn a_field_name_must_be_a_lowercase_token() {
-        for name in ["Vary", "access control", "x\u{e9}", "a,b", "a:b"] {
-            let mut w = Reply::new();
-            w.put_pair(t::RSP_FIELD, name, b"x").unwrap();
-            assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Size, "{name:?}");
-        }
-    }
-
-    #[test]
-    fn a_field_value_with_cr_lf_or_nul_is_refused() {
-        for value in [&b"a\rb"[..], b"a\nb", b"a\0b", b"origin\r\nset-cookie: x"] {
-            let mut w = Reply::new();
-            w.put_pair(t::RSP_FIELD, "vary", value).unwrap();
-            assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Size);
-        }
-    }
-
-    #[test]
-    fn at_most_sixteen_fields_are_admitted() {
-        let mut w = Reply::new();
-        for _ in 0..RSP_FIELDS_MAX {
-            w.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
-        }
-        assert_eq!(decoded(&w, true).unwrap().fields().count(), RSP_FIELDS_MAX);
-        w.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
-        assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Size);
-    }
-
-    #[test]
-    fn at_most_eight_kib_of_fields_are_admitted() {
-        let name = "access-control-allow-headers";
-        let fits = vec![b'a'; RSP_BYTES_MAX - name.len()];
-        let mut w = Reply::new();
-        w.put_pair(t::RSP_FIELD, name, &fits).unwrap();
-        assert!(decoded(&w, true).is_ok());
-        w.put_pair(t::RSP_FIELD, "v", b"").unwrap();
-        assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Size);
-    }
-
-    #[test]
-    fn a_status_outside_200_to_299_is_refused() {
-        for value in [0, 199, 300, 401, 599] {
-            let mut w = Reply::new();
-            status(&mut w, value);
-            assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Size, "{value}");
-        }
-        for value in [200, 299] {
-            let mut w = Reply::new();
-            status(&mut w, value);
-            assert_eq!(
-                decoded(&w, true).unwrap().status(),
-                u16::try_from(value).ok()
-            );
-        }
-    }
-
-    #[test]
-    fn a_status_on_a_method_outside_the_mask_or_twice_is_refused() {
-        let mut w = Reply::new();
-        status(&mut w, 204);
-        assert_eq!(
-            decoded(&w, false).unwrap_err(),
-            RecErr::Unknown(t::RSP_STATUS)
-        );
-        status(&mut w, 204);
-        assert_eq!(
-            decoded(&w, true).unwrap_err(),
-            RecErr::Unknown(t::RSP_STATUS)
-        );
-    }
-
-    #[test]
-    fn a_status_with_its_reserved_word_set_is_refused() {
-        let mut w = Reply::new();
-        w.put_pod(t::RSP_STATUS, &U32Rec { value: 204, _r: 1 })
-            .unwrap();
-        assert_eq!(decoded(&w, true).unwrap_err(), RecErr::Reserved);
-    }
-
-    #[test]
-    fn responder_field_storage_does_not_reserve_skipped_metrics() {
-        let mut reply = Reply::new();
-        reply.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
-        for _ in 0..32 {
-            reply.put_metric(1, 1, 1.0, &[]).unwrap();
-        }
-        let response = decoded(&reply, true).unwrap();
-        assert_eq!(
-            response.fields().collect::<Vec<_>>(),
-            [("vary", &b"origin"[..])]
-        );
-        assert!(response.frames.capacity() < reply.len());
-    }
-
-    #[test]
-    fn an_identity_or_verdict_record_from_a_responder_is_refused() {
-        let cases: [fn(&mut Reply); 5] = [
-            |w| w.put_text(tag::ID_SUBJECT, "ada").unwrap(),
-            |w| w.put_text(t::STRIP, "authorization").unwrap(),
-            |w| w.put_text(t::ISSUED_WANTED, "key-id").unwrap(),
-            |w| {
-                w.put_pod_tail(t::REPLAY, &U64Rec { value: 10 }, b"claim")
-                    .unwrap()
-            },
-            |w| {
-                w.put_pod(
-                    tag::FACT,
-                    &FactRec {
-                        key: abi::F_CACHE_S,
-                        _r: 0,
-                        value: 10,
-                    },
-                )
-                .unwrap()
-            },
-        ];
-        for put in cases {
-            let mut w = Reply::new();
-            w.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
-            put(&mut w);
-            assert!(matches!(decoded(&w, true).unwrap_err(), RecErr::Unknown(_)));
-        }
-    }
-
-    #[test]
-    fn a_responder_record_from_a_verifier_is_refused() {
-        let mut field = Reply::new();
-        field.put_text(tag::ID_SUBJECT, "ada").unwrap();
-        field.put_pair(t::RSP_FIELD, "vary", b"origin").unwrap();
-        assert_eq!(
-            decode_verify_ok(Records::new(field.as_bytes())).unwrap_err(),
-            RecErr::Unknown(t::RSP_FIELD)
-        );
-        let mut alone = Reply::new();
-        status(&mut alone, 204);
-        assert_eq!(
-            decode_verify_ok(Records::new(alone.as_bytes())).unwrap_err(),
-            RecErr::Unknown(t::RSP_STATUS)
-        );
     }
 }
