@@ -25,14 +25,17 @@ use busbar_plugin_sdk::host_side::answer::{
     top_level, Answer, DeferredAnswer, MetricObsIn, Refusal, Unwalked,
 };
 use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::codec::plane::walk::{
+    check, class_text, commit_ops, demux_rules, digest, held_push, order, read_channel, read_issue,
+    read_trust, split, utf8, Nested, TrustRead,
+};
 use busbar_plugin_sdk::host_side::driver::Driver;
 use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::{sync_out, BufQueues};
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
 use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
 use busbar_plugin_sdk::records::{
-    commit, ledger, tag as g, FactRec, FactTextRec, Rec, RecDelRec, RecErr, RecPredRec, RecPutRec,
-    Records, Reply, U32Rec, U64Rec, Writer,
+    ledger, tag as g, FactRec, FactTextRec, Rec, RecErr, Records, Reply, U32Rec, U64Rec, Writer,
 };
 use busbar_plugin_sdk::types::{Bytes, Slice, Status, Str};
 use busbar_plugin_sdk::vocab::route1;
@@ -60,7 +63,6 @@ use busbar_plugin_sdk::host_side::codec::plane::describe::{
 };
 
 const MSG_BITS: u32 = p::MSG_TEXT | p::MSG_BINARY | p::MSG_FIN;
-const DX_BITS: u32 = p::DX_RESIGHT | p::DX_OUTSTANDING | p::DX_BROADCAST | p::DX_FINAL;
 
 /// One route's stated admission (the contract's `D_ROUTE_ADMISSION`: a `RouteAdmissionRec` and the walk
 /// kind as its text tail, empty when the scope has no walk), as the image wrote it.
@@ -2245,7 +2247,30 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 items,
             }
         }
-        t::TRUST => trust(rec)?,
+        t::TRUST => match read_trust(rec)? {
+            TrustRead::Verify {
+                check,
+                party,
+                payload,
+                signatures,
+            } => PlaneOut::TrustVerify {
+                check,
+                party,
+                payload,
+                signatures,
+            },
+            TrustRead::Query {
+                check,
+                op,
+                party,
+                item,
+            } => PlaneOut::Trust {
+                check,
+                op,
+                party,
+                item,
+            },
+        },
         t::ENTITLE => {
             let (e, grant) = rec.pod_tail::<p::EntitleRec>()?;
             let grant = utf8(grant)?;
@@ -2295,8 +2320,32 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
 
-        t::I_ISSUE_FOR_RESOURCE => issue(rec)?,
-        t::CHANNEL => channel(rec)?,
+        t::I_ISSUE_FOR_RESOURCE => {
+            let i = read_issue(rec)?;
+            PlaneOut::IssueForResource {
+                check: i.check,
+                flags: i.flags,
+                ttl_s: i.ttl_s,
+                resource: i.resource,
+                record: i.record,
+            }
+        }
+        t::CHANNEL => {
+            let c = read_channel(rec)?;
+            PlaneOut::Channel {
+                exchange: c.exchange,
+                // Core's held-request channel is core's own carrier number, never a plugin's.
+                carrier: if c.held {
+                    core_carrier::HTTP
+                } else {
+                    c.carrier
+                },
+                flags: c.flags,
+                framing: c.framing,
+                key: c.key,
+                head: c.head,
+            }
+        }
         t::CH_READY => {
             let (u, tail) = rec.pod_tail::<U32Rec>()?;
             check(u._r == 0)?;
@@ -2450,37 +2499,6 @@ fn output_unread<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<Plan
     Ok(PlaneOut::OutputUnread)
 }
 
-/// DATA-PUSH-HELD-TARGET: whether a PUSH record is the held push (its nested tail opens with PUSH_REF). An
-/// addressed push opens with H_METHOD. A record too short to tell is not held; its own decode refuses it.
-fn held_push(rec: &Rec<'_>) -> bool {
-    rec.tag == t::PUSH
-        && rec
-            .pod_tail::<p::PushRec>()
-            .ok()
-            .and_then(|(_, tail)| Records::new(tail).next())
-            .and_then(Result::ok)
-            .is_some_and(|first| first.tag == t::PUSH_REF)
-}
-
-fn check(ok: bool) -> Result<(), RecErr> {
-    if ok {
-        Ok(())
-    } else {
-        Err(RecErr::Size)
-    }
-}
-
-fn utf8(b: &[u8]) -> Result<&str, RecErr> {
-    core::str::from_utf8(b).map_err(|_| RecErr::Utf8)
-}
-
-/// A usage class or audit action: `[a-z0-9_.:]{1,64}`.
-fn class_text(b: &[u8]) -> Result<&str, RecErr> {
-    let ok = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_.:".contains(c);
-    check((1..=64).contains(&b.len()) && b.iter().all(ok))?;
-    utf8(b)
-}
-
 /// A carrier a plane may state in UP_CARRIER or UP_NEW (1.6.0): CARRIER_DEFAULT (its far-end protocol is the
 /// T_PROTOCOL word) or the core datagram carrier. The retired numbers 1..=3 (core's own `core_carrier::*`) and
 /// anything else are refused.
@@ -2494,245 +2512,6 @@ fn fact(key: u32, v: FactRef<'_>) -> PlaneOut<'_> {
     } else {
         PlaneOut::Fact(key, v)
     }
-}
-
-fn digest(b: &[u8]) -> Result<[u8; 32], RecErr> {
-    b.try_into().map_err(|_| RecErr::Size)
-}
-
-/// `key_len` bytes of key, then the value.
-fn split(tail: &[u8], key_len: u32) -> Result<(&[u8], &[u8]), RecErr> {
-    let n = usize::try_from(key_len).map_err(|_| RecErr::Size)?;
-    tail.split_at_checked(n).ok_or(RecErr::Size)
-}
-
-/// The bytes one record takes: head, body, zero padding to 8 (§3).
-fn size(len: usize) -> usize {
-    (8 + len).next_multiple_of(8)
-}
-
-/// Records in a fixed order, each tag between `min` and `max` times.
-fn order(recs: Records<'_>, grammar: &[(u16, usize, usize)]) -> Result<(), RecErr> {
-    let mut at = 0;
-    let mut n = 0;
-    for rec in recs {
-        let rec = rec?;
-        while at < grammar.len() && (grammar[at].0 != rec.tag || n == grammar[at].2) {
-            check(n >= grammar[at].1)?;
-            at += 1;
-            n = 0;
-        }
-        check(at < grammar.len())?;
-        n += 1;
-    }
-    for (i, rule) in grammar.iter().enumerate().skip(at) {
-        check(rule.1 <= if i == at { n } else { 0 })?;
-    }
-    Ok(())
-}
-
-/// A cursor over a record's nested tail, for the optional-then-repeated shapes of §8.6.
-struct Nested<'o> {
-    bytes: &'o [u8],
-}
-
-impl<'o> Nested<'o> {
-    fn new(bytes: &'o [u8]) -> Self {
-        Self { bytes }
-    }
-
-    /// The next record if it has `tag` (consumed), else None.
-    fn one(&mut self, tag: u16) -> Result<Option<&'o [u8]>, RecErr> {
-        match Records::new(self.bytes).next() {
-            Some(rec) => {
-                let rec = rec?;
-                if rec.tag != tag {
-                    return Ok(None);
-                }
-                self.bytes = &self.bytes[size(rec.body.len())..];
-                Ok(Some(rec.body))
-            }
-            None => Ok(None),
-        }
-    }
-
-    /// An optional text record of at least `min` bytes.
-    fn text(&mut self, tag: u16, min: usize) -> Result<Option<&'o str>, RecErr> {
-        self.one(tag)?
-            .map(|b| {
-                check(b.len() >= min)?;
-                utf8(b)
-            })
-            .transpose()
-    }
-
-    /// A required text record of 1..=max bytes.
-    fn bounded(&mut self, tag: u16, max: usize) -> Result<&'o str, RecErr> {
-        let text = self.text(tag, 1)?.ok_or(RecErr::Size)?;
-        check(text.len() <= max)?;
-        Ok(text)
-    }
-
-    /// The records left.
-    fn rest(&self) -> Records<'o> {
-        Records::new(self.bytes)
-    }
-
-    fn done(&self) -> Result<(), RecErr> {
-        check(self.bytes.is_empty())
-    }
-}
-
-/// TRUST: SERVES (TR_PARTY, TR_ITEM?), STATE (TR_PARTY), VERIFY (TR_PARTY, TR_PAYLOAD, TR_SIGNATURES).
-fn trust<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (tr, tail) = rec.pod_tail::<p::TrustRec>()?;
-    let mut n = Nested::new(tail);
-    let party = n.text(t::TR_PARTY, 1)?.ok_or(RecErr::Size)?;
-    let out = match tr.op {
-        p::TRUST_VERIFY => PlaneOut::TrustVerify {
-            check: tr.check,
-            party,
-            payload: n.one(t::TR_PAYLOAD)?.ok_or(RecErr::Size)?,
-            signatures: n.one(t::TR_SIGNATURES)?.ok_or(RecErr::Size)?,
-        },
-        p::TRUST_SERVES | p::TRUST_STATE => {
-            let item = match n.rest().next() {
-                Some(r) if tr.op == p::TRUST_SERVES => {
-                    let r = r?;
-                    check(r.tag == t::TR_ITEM)?;
-                    let (name, d) = r.pair()?;
-                    n.bytes = &n.bytes[size(r.body.len())..];
-                    Some((name, (!d.is_empty()).then(|| digest(d)).transpose()?))
-                }
-                _ => None,
-            };
-            PlaneOut::Trust {
-                check: tr.check,
-                op: tr.op,
-                party,
-                item,
-            }
-        }
-        _ => return Err(RecErr::Size),
-    };
-    n.done()?;
-    Ok(out)
-}
-
-/// I_ISSUE_FOR_RESOURCE: IssueRec, then nested IR_RESOURCE (TEXT `<kind>:<value>`, ≤ 256 bytes, both halves
-/// non-empty) and IR_RECORD? (≤ MAX_ISSUED_RECORD), nothing else; `flags` ⊆ ISSUE_ONCE. Whether the caller may
-/// hold a credential for the resource is core's judgement when it resolves the intent, not the adapter's.
-fn issue<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (i, tail) = rec.pod_tail::<p::IssueRec>()?;
-    check(i.flags & !p::ISSUE_ONCE == 0)?;
-    let mut n = Nested::new(tail);
-    let resource = n.bounded(t::IR_RESOURCE, 256)?;
-    check(
-        resource
-            .split_once(':')
-            .is_some_and(|(kind, value)| !kind.is_empty() && !value.is_empty()),
-    )?;
-    let record = n.one(t::IR_RECORD)?;
-    check(record.is_none_or(|r| r.len() as u64 <= p::MAX_ISSUED_RECORD))?;
-    n.done()?;
-    Ok(PlaneOut::IssueForResource {
-        check: i.check,
-        flags: i.flags,
-        ttl_s: i.ttl_s,
-        resource,
-        record,
-    })
-}
-
-/// CHANNEL: ChanRec, then nested TEXT key (1..=128 bytes) and, for a held request (CARRIER_DEFAULT), the head
-/// H_METHOD, H_PATH, PAIR*.
-///
-/// IF reading: §8.6 says "ChanRec + key, then head records"; the key is the first nested record so the head can
-/// follow it in the same body.
-///
-/// E01 phase 2: a held request names no protocol carrier number. CARRIER_DEFAULT with a head is the member's own
-/// request/reply carrier: core's held-request channel (`core_carrier::HTTP`). 1.6.0: a plane stating a retired
-/// carrier number (1..=3) is refused, like any number other than CARRIER_DEFAULT and CARRIER_STDIO.
-fn channel<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (c, tail) = rec.pod_tail::<p::ChanRec>()?;
-    let held = c.carrier == p::CARRIER_DEFAULT;
-    check(c.carrier == p::CARRIER_STDIO || held)?;
-    check(c.flags & !(p::CH_PER_CALLER | p::CH_SERIAL) == 0 && c.framing <= p::CH_FRAME_SSE)?;
-    let mut n = Nested::new(tail);
-    let key = n.bounded(g::TEXT, 128)?;
-    let head = n.rest();
-    if held {
-        order(
-            head,
-            &[
-                (g::H_METHOD, 1, 1),
-                (g::H_PATH, 1, 1),
-                (g::PAIR, 0, usize::MAX),
-            ],
-        )?;
-    } else {
-        n.done()?;
-    }
-    Ok(PlaneOut::Channel {
-        exchange: c.exchange,
-        // Core's held-request channel is core's own carrier number, never a plugin's.
-        carrier: if held { core_carrier::HTTP } else { c.carrier },
-        flags: c.flags,
-        framing: c.framing,
-        key,
-        head,
-    })
-}
-
-/// The combinations §8.6 DemuxRec forbids (round 18).
-fn demux_rules(dx: &p::DemuxRec, tail: &[u8]) -> Result<(), RecErr> {
-    let has = |bit: u32| dx.flags & bit != 0;
-    check(dx.flags & !DX_BITS == 0 && dx._r == 0)?;
-    check(!(has(p::DX_OUTSTANDING) && has(p::DX_BROADCAST)))?;
-    if dx.slot != 0 {
-        return check(!has(p::DX_OUTSTANDING) && !has(p::DX_BROADCAST) && tail.is_empty());
-    }
-    check(!has(p::DX_FINAL))?;
-    if has(p::DX_BROADCAST) {
-        check((1..=128).contains(&tail.len()))
-    } else if has(p::DX_OUTSTANDING) {
-        check(tail.len() <= 4096)
-    } else {
-        check(tail.is_empty())
-    }
-}
-
-/// COMMIT: REC_PRED* then REC_PUT*/REC_DEL*, each well formed (§12.5). The op count is core's (R_INVALID).
-fn commit_ops(ops: Records<'_>) -> Result<(), RecErr> {
-    let mut mutating = false;
-    for op in ops {
-        let op = op?;
-        match op.tag {
-            g::REC_PRED => {
-                check(!mutating)?;
-                let (pr, tail) = op.pod_tail::<RecPredRec>()?;
-                let kind = pr.flags & commit::PRED_MASK;
-                check(pr.flags & !(commit::PRED_MASK | commit::REC_CALLER) == 0)?;
-                check((commit::PRED_ABSENT..=commit::PRED_EQUALS).contains(&kind))?;
-                let (key, value) = split(tail, pr.key_len)?;
-                check(!key.is_empty() && (kind == commit::PRED_EQUALS || value.is_empty()))?;
-            }
-            g::REC_PUT => {
-                let (put, tail) = op.pod_tail::<RecPutRec>()?;
-                check(
-                    put.flags & !commit::REC_CALLER == 0 && !split(tail, put.key_len)?.0.is_empty(),
-                )?;
-                mutating = true;
-            }
-            g::REC_DEL => {
-                let (del, key) = op.pod_tail::<RecDelRec>()?;
-                check(del.flags & !commit::REC_CALLER == 0 && del._r == 0 && !key.is_empty())?;
-                mutating = true;
-            }
-            tag => return Err(RecErr::Unknown(tag)),
-        }
-    }
-    Ok(())
 }
 
 /// A REFUSED or FAILED answer as a `PortError`: the text scrubbed whole, then cut (I14); the facts are the
