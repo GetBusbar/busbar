@@ -20,7 +20,6 @@ use busbar_kernel::inbound::{Fields, Head};
 use busbar_kernel::limits::process_admission::{
     AdmissionClass, ByteCredit, ProcessAdmission, RequestLease,
 };
-use busbar_plugin_sdk::records::{tag, Records};
 use busbar_ports::transport::{ConnIn, TransportPort};
 
 #[path = "listener_native_answer.rs"]

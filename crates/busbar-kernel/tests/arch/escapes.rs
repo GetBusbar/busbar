@@ -350,7 +350,7 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
         Some(lib) => {
             let denies = scan::inner_denies(lib);
             for lint in &scan::FFI_ROOT_LINTS[1..] {
-                if !denies.contains(lint) {
+                if !denies.contains(*lint) {
                     failures.push(format!(
                         "{FFI_ROOT}: the root lacks `#![deny({lint})]` (E10)"
                     ));
