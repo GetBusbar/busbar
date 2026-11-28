@@ -86,6 +86,12 @@ fn core_mints_pkce_in_exactly_one_place() {
     let mut files = Vec::new();
     for krate in std::fs::read_dir(crates).expect("crates/") {
         let krate = krate.expect("read crate directory entry");
+        // The conformance runner is not core: a test tool the product never links (busbar-contract's
+        // test_seal_is_dev_only keeps it a leaf) that checks a plugin's PKCE pair from outside, so it computes
+        // the S256 of the verifier the plugin sent to judge the plugin's challenge.
+        if krate.file_name() == "busbar-plugin-conformance" {
+            continue;
+        }
         if krate.file_type().expect("crate entry type").is_dir() {
             rust_files(&krate.path().join("src"), &mut files);
         }

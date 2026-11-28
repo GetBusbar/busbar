@@ -138,6 +138,17 @@ pub fn case(
     let facts = {
         let canary = proof.as_ref().map(WipeProof::text_payload);
         let fixtures = Fixtures::create(&cases.more.files, canary.as_ref())?;
+        // The kind is the stamp's, read before admission: an image of another kind is named as such, not
+        // refused on the `former_names` the file states for the kind it asked for.
+        let bytes = std::fs::read(image).map_err(|e| format!("{}: {e}", image.display()))?;
+        let stamped = crate::image::stamped(&bytes).map_err(|e| e.to_string())?;
+        drop(bytes);
+        if !stamped.kind.is_empty() && stamped.kind != cases.kind {
+            return Err(format!(
+                "the image `{}` is a {} plugin; the run was asked for kind `{}`",
+                stamped.name, stamped.kind, cases.kind
+            ));
+        }
         let admitted =
             crate::image::admit(image, &cases.image.former_names).map_err(|e| e.to_string())?;
         let identity = admitted.identity().to_owned();
