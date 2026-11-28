@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// The contract this suite was written against: ci/crypto-api.pin's last line, verbatim (DES-3
 /// sign-off; tests/fips_gate.rs holds the two equal). A conformance record carries it, and a release
 /// matches it against the engine tag's pin.
-pub const CONTRACT_PIN: &str = "backend 4 0x3bda28e20dad9c0b";
+pub const CONTRACT_PIN: &str = "backend 5 0xc13c5abeaf42c582";
 
 /// The optional refusal sites (DES crypto-seam r3 §5.2), numbered 1 to 8: algorithms a FIPS
 /// boundary may exclude, where a refusal is accepted instead of the known answer.
@@ -106,6 +106,24 @@ pub fn hash() {
     s.update(b"bc");
     assert_eq!(s.finish(), sha256(b"abc"));
     assert_eq!(sha256_parts(&[b"a", b"", b"bc"]), sha256(b"abc"));
+    // API 5: the incremental SHA-384 and SHA-512 a plugin digest stream runs on.
+    let mut s = Sha384::new();
+    s.update(b"a");
+    s.update(b"");
+    s.update(b"bc");
+    assert_eq!(s.finish(), sha384(b"abc"));
+    let mut s = Sha512::new();
+    s.update(b"ab");
+    s.update(b"c");
+    assert_eq!(s.finish(), sha512(b"abc"));
+    let long: Vec<u8> = (0..10_007_u32).map(|i| (i % 251) as u8).collect();
+    let (mut s384, mut s512) = (Sha384::new(), Sha512::new());
+    for chunk in long.chunks(997) {
+        s384.update(chunk);
+        s512.update(chunk);
+    }
+    assert_eq!(s384.finish(), sha384(&long));
+    assert_eq!(s512.finish(), sha512(&long));
 
     // The link hash is SHA-256 on every backend: the empty-input vector is SHA-256's.
     let empty = link::Hasher::new().finish();

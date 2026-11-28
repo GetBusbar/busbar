@@ -33,31 +33,45 @@ impl HostCrypto for CoreCrypto {
         crypto::hmac_sha256_parts(key, parts).map_err(status_of)
     }
 
-    /// rc.2 HOSTDIGEST: the facade's incremental SHA-256 (`busbar_contract::crypto::Sha256`, the backend's
-    /// `Sha256State`), the same backend the one-shot digests use. The backend contract has no incremental
-    /// SHA-384, SHA-512 or SHA-1, so those are UNAVAILABLE (never served over a buffered copy); MD5 and every
-    /// other number are no stream (INVALID).
+    /// rc.2 HOSTDIGEST: the facade's incremental SHA-256, SHA-384 and SHA-512 (`busbar_contract::crypto`'s
+    /// `Sha256`/`Sha384`/`Sha512`, the backend's `Sha*State`, backend API 5), the same backend the
+    /// one-shot digests use. SHA-1 has no incremental form in the contract (no shipped plugin streams
+    /// it), so it is UNAVAILABLE (never served over a buffered copy); MD5 and every other number are no
+    /// stream (INVALID).
     fn digest_stream(digest: u32) -> Result<Box<dyn StreamDigest>, u32> {
         match digest {
-            alg::SHA256 => Ok(Box::new(Sha256Stream(crypto::Sha256::new()))),
-            alg::SHA384 | alg::SHA512 | alg::SHA1 => Err(status::UNAVAILABLE),
+            alg::SHA256 => Ok(Box::new(Stream::Sha256(crypto::Sha256::new()))),
+            alg::SHA384 => Ok(Box::new(Stream::Sha384(crypto::Sha384::new()))),
+            alg::SHA512 => Ok(Box::new(Stream::Sha512(crypto::Sha512::new()))),
+            alg::SHA1 => Err(status::UNAVAILABLE),
             _ => Err(status::INVALID),
         }
     }
 }
 
-/// One plugin digest stream over the facade's incremental SHA-256. AWS-LC cleanses the digest context when
+/// One plugin digest stream over the facade's incremental SHA-2. AWS-LC cleanses the digest context when
 /// it is dropped, which is how the stream's state is wiped on finish, abort and instance close.
-struct Sha256Stream(crypto::Sha256);
+enum Stream {
+    Sha256(crypto::Sha256),
+    Sha384(crypto::Sha384),
+    Sha512(crypto::Sha512),
+}
 
-impl StreamDigest for Sha256Stream {
+impl StreamDigest for Stream {
     fn update(&mut self, data: &[u8]) {
-        self.0.update(data);
+        match self {
+            Stream::Sha256(hash) => hash.update(data),
+            Stream::Sha384(hash) => hash.update(data),
+            Stream::Sha512(hash) => hash.update(data),
+        }
     }
 
     fn finish(self: Box<Self>) -> CryptoOut {
-        let Sha256Stream(hash) = *self;
-        fixed(|| Ok(hash.finish()))
+        match *self {
+            Stream::Sha256(hash) => fixed(|| Ok(hash.finish())),
+            Stream::Sha384(hash) => fixed(|| Ok(hash.finish())),
+            Stream::Sha512(hash) => fixed(|| Ok(hash.finish())),
+        }
     }
 }
 
@@ -824,6 +838,8 @@ mod tests {
     fn the_streamed_backend_states_are_send() {
         fn send<T: Send + 'static>() {}
         send::<crypto::Sha256>();
+        send::<crypto::Sha384>();
+        send::<crypto::Sha512>();
     }
 
     /// HOSTDIGEST: releasing an instance's slot wipes every stream it left open, so the slot's next lease
