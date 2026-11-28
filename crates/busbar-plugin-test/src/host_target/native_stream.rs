@@ -225,7 +225,8 @@ impl Shared {
 /// Message echo through a native transport's adopted HTTP upgrade.
 /// Byte-stream bodies (flags zero) are explicitly unsupported.
 pub struct MessageStreamSubject {
-    plugin: &'static LinkedPlugin,
+    /// The linked image; `None` for a subject built over an image the caller admits itself ([`Self::over_admitted`]).
+    plugin: Option<&'static LinkedPlugin>,
     config: Vec<u8>,
     limits: StreamLimits,
     mutant: bool,
@@ -241,12 +242,37 @@ impl MessageStreamSubject {
             return Err(Failure::Limit);
         }
         Ok(Self {
-            plugin,
+            plugin: Some(plugin),
             config: config.to_vec(),
             limits,
             mutant: false,
         })
     }
+    /// The same subject for an image the caller admits through the loader itself (a dropped-in library, as
+    /// `busbar-plugin-conformance` admits the image under test); serve it with [`Self::serve_admitted`].
+    pub fn over_admitted(config: &[u8], limits: StreamLimits) -> Result<Self, Failure> {
+        limits.validate()?;
+        if config.len() > limits.header_bytes {
+            return Err(Failure::Limit);
+        }
+        Ok(Self {
+            plugin: None,
+            config: config.to_vec(),
+            limits,
+            mutant: false,
+        })
+    }
+
+    /// Serve `image`, already admitted through the loader's own `admit` (stamp, fingerprints, trust), on a numeric
+    /// loopback listener. The report names it a signed drop-in with its library digest.
+    pub fn serve_admitted(self, image: Admitted) -> Result<Served, Failure> {
+        let digest = image
+            .sha256()
+            .map(|sha| sha.iter().map(|b| format!("{b:02x}")).collect::<String>())
+            .ok_or(Failure::Admission)?;
+        self.start(image, Some(digest), None)
+    }
+
     /// Corrupt the first nonempty complete echo on each connection, after the real plugin decoded it.
     pub fn mutant(mut self) -> Self {
         self.mutant = true;
@@ -255,7 +281,8 @@ impl MessageStreamSubject {
 
     /// Serve only the linked image on a numeric loopback listener. This cannot stand in for drop-in proof.
     pub fn serve_linked(self) -> Result<Served, Failure> {
-        let image = admit::admit_linked(self.plugin).map_err(|_| Failure::Admission)?;
+        let plugin = self.plugin.ok_or(Failure::Admission)?;
+        let image = admit::admit_linked(plugin).map_err(|_| Failure::Admission)?;
         self.start(image, None, None)
     }
 
@@ -281,7 +308,8 @@ impl MessageStreamSubject {
         {
             return Err(Failure::Admission);
         }
-        let own_image = admit::admit_linked(self.plugin).map_err(|_| Failure::Admission)?;
+        let plugin = self.plugin.ok_or(Failure::Admission)?;
+        let own_image = admit::admit_linked(plugin).map_err(|_| Failure::Admission)?;
         let image = admit::admit_bytes(&package.lib_bytes, &package.manifest, trust)
             .map_err(|_| Failure::Admission)?;
         if image.sha256() != Some(&expected)

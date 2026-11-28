@@ -19,9 +19,11 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 mod cases;
+mod echo;
 mod image;
 mod node;
 mod run;
+mod scenario;
 mod verdict;
 
 use std::ffi::OsString;
@@ -95,7 +97,24 @@ fn args(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
-    let args = match args(std::env::args_os().skip(1)) {
+    let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if raw.first().is_some_and(|a| a == "ws-target") {
+        let rest: Option<Vec<String>> = raw[1..]
+            .iter()
+            .map(|a| a.to_str().map(str::to_owned))
+            .collect();
+        return match rest
+            .ok_or_else(|| "ws-target arguments are UTF-8".to_owned())
+            .and_then(|rest| scenario::ws_target(&rest))
+        {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("busbar-plugin-conformance ws-target: {why}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let args = match args(raw.into_iter()) {
         Ok(args) => args,
         Err(e) if e == "help" => {
             println!("{USAGE}");
@@ -118,7 +137,7 @@ fn one(args: &Args, id: &str) -> ExitCode {
     let parsed = std::fs::read_to_string(&args.cases)
         .map_err(|e| format!("{}: {e}", args.cases.display()))
         .and_then(|text| cases::parse(&text, &args.kind).map_err(|e| e.to_string()));
-    let result = parsed.and_then(|cases| run::case(&cases, id, &args.image));
+    let result = parsed.and_then(|cases| run::case(&cases, id, &args.image, &args.cases));
     match result {
         Ok(facts) => {
             for fact in facts {
@@ -145,11 +164,12 @@ fn all(args: &Args, out: &Path) -> ExitCode {
     let image_sha256 = std::fs::read(&args.image)
         .ok()
         .map(|bytes| busbar_plugin_loader::sign::sha256_hex(&bytes));
-    let run = verdict::Run {
+    let mut run = verdict::Run {
         kind: &args.kind,
         image: &args.image,
         image_sha256,
         cases: &args.cases,
+        note: None,
     };
     let parsed = std::fs::read_to_string(&args.cases)
         .map_err(|e| {
@@ -165,12 +185,19 @@ fn all(args: &Args, out: &Path) -> ExitCode {
     let (outcomes, problem) = match parsed {
         Err(problem) => (Vec::new(), Some(problem)),
         Ok(cases) => {
-            let problem = cases.suites.is_empty().then(|| {
-                format!(
-                    "the cases file states no [[{}]] case: the {} suite must run at least once",
-                    cases.kind, cases.kind
-                )
-            });
+            let problem =
+                (cases.suites.is_empty() && cases.more.suite_exempt.is_none()).then(|| {
+                    format!(
+                        "the cases file states no [[{}]] case: the {} suite must run at least once",
+                        cases.kind, cases.kind
+                    )
+                });
+            run.note = cases
+                .more
+                .suite_exempt
+                .as_ref()
+                .filter(|_| cases.suites.is_empty())
+                .map(|why| format!("the {} suite is exempt: {why}", cases.kind));
             (every_case(args, &cases), problem)
         }
     };

@@ -1,0 +1,786 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The cases a plugin's former test-kit tests become (format `busbar.conformance.cases/1`, additions): the R131
+//! source scan (`[source]`), file fixtures and the wipe canary (`[[files]]`, `{canary}`, `{file:<name>}`),
+//! observations a case asserts on what core saw (`observe`: log lines, undeclared error numbers, scrub
+//! registrations, records, settled write-backs, OPEN/FETCH destinations, declared endpoints, the exact bytes of
+//! every FETCH request, and the wipe proof), port facts (`port`), export deliveries (`[[deliver]]`), auth logins
+//! (`[[login]]`) and the transport message echo (`[[echo]]`). Data only, like the rest of the file.
+
+use super::{
+    code, index, join, opt_bool, opt_bytes, opt_str, opt_u32, opt_u64, pairs, req, req_str,
+    settings, strings, tables, Error, Needs, Node,
+};
+use crate::node::error;
+
+/// The top-level keys this module reads.
+pub const TOP: [&str; 6] = [
+    "source",
+    "files",
+    "deliver",
+    "login",
+    "echo",
+    "suite_exempt",
+];
+
+/// The token a secret value or file content states to receive the run's wipe canary.
+pub const CANARY: &str = "{canary}";
+
+#[derive(Default)]
+pub struct More {
+    /// `[source] dir`: the plugin's source tree, relative to the cases file's directory (R131 scan).
+    pub source: Option<String>,
+    pub files: Vec<FileFixture>,
+    pub deliver: Vec<Deliver>,
+    pub login: Vec<Login>,
+    pub echo: Vec<Echo>,
+    /// A stated reason the kind suite cannot run here (it is written into the verdict); without it the kind
+    /// suite must run at least once.
+    pub suite_exempt: Option<String>,
+}
+
+/// A file the runner writes, per case, into the case's own scratch directory before the image is admitted.
+/// `{file:<name>}` in settings is replaced with its path, `{dir}` with the directory.
+pub struct FileFixture {
+    pub name: String,
+    /// The bytes; a `{canary}` inside is replaced with the run's wipe canary.
+    pub contents: Vec<u8>,
+}
+
+/// One expected log line: every stated field must hold; `count` lines must match (default: at least one).
+pub struct LogExpect {
+    pub level: Option<u32>,
+    pub contains: Option<String>,
+    pub code: Option<String>,
+    pub count: Option<u64>,
+}
+
+/// One expected FETCH request (method and URL always; headers and body when stated, exactly).
+pub struct FetchExpect {
+    pub method: String,
+    pub url: String,
+    pub headers: Option<Vec<(String, Vec<u8>)>>,
+    pub body: Option<Vec<u8>>,
+}
+
+/// What a case asserts on what core saw after its calls (each stated field; an absent one is not checked).
+#[derive(Default)]
+pub struct Observe {
+    pub logs: Vec<LogExpect>,
+    /// No log line beyond those `logs` names.
+    pub only_logs: bool,
+    /// How many error numbers the plugin raised that its describe did not declare.
+    pub undeclared_errors: Option<u64>,
+    /// How many resolved secrets custody registered for scrubbing.
+    pub scrub_slots: Option<u64>,
+    /// The exact RECORD rows held at the end: (instance, key, value).
+    pub records: Option<Vec<(String, Vec<u8>, Vec<u8>)>>,
+    /// Whether the open wrote settled settings back to core.
+    pub settled: Option<bool>,
+    /// The exact OPEN/FETCH destinations, in order: (`open`|`fetch`, dest or URL). Empty = no network.
+    pub seen: Option<Vec<(String, String)>>,
+    /// The exact endpoints the plugin's check declared: (`open`|`fetch`, dest, flags if stated).
+    pub endpoints: Option<Vec<(String, String, Option<u32>)>>,
+    /// The exact FETCH requests, in order.
+    pub fetches: Option<Vec<FetchExpect>>,
+    /// The wipe proof: after the case and every owner core held are dropped, no copy of the canary is left in
+    /// the process's memory (Linux; elsewhere the case fails as not provable).
+    pub wipe: bool,
+}
+
+/// Facts of the opened port.
+#[derive(Default)]
+pub struct PortFacts {
+    /// An export port's stream mask, exactly.
+    pub streams: Option<u32>,
+    /// An auth port's credential header names, exactly, in order.
+    pub cred_headers: Option<Vec<String>>,
+}
+
+pub enum Answer {
+    /// `expect = "cancelled"`: the call reaches the parked FETCH (`needs.park`) and is cancelled there.
+    Cancelled,
+    Acked {
+        accepted: u64,
+        custody: Option<u32>,
+    },
+    Append {
+        dest: Option<u32>,
+        accepted: u64,
+    },
+    Refused {
+        code: u32,
+        text: Option<String>,
+    },
+    Failed {
+        code: u32,
+        text: Option<String>,
+    },
+}
+
+pub struct DeliverStep {
+    pub stream: u32,
+    pub delivery: u64,
+    pub attempt: u32,
+    pub lines: Vec<Vec<u8>>,
+    pub expect: Answer,
+}
+
+/// An export instance opened with `settings`, then `steps` delivered in order.
+pub struct Deliver {
+    pub name: String,
+    pub instance: String,
+    pub settings: Vec<u8>,
+    pub needs: Needs,
+    pub steps: Vec<DeliverStep>,
+    pub observe: Observe,
+}
+
+pub enum LoginAction {
+    Begin {
+        return_to: String,
+        redirect_uri: String,
+        state_key: String,
+        nonce: String,
+        connect: Option<String>,
+        scope: Option<String>,
+    },
+    Complete {
+        callback_query: String,
+        /// `None` = the STATE the previous BEGIN answered (sealed by core and handed back).
+        state: Option<Vec<u8>>,
+        redirect_uri: String,
+        nonce: String,
+        connect: Option<String>,
+    },
+    Credential {
+        username: String,
+        password: Vec<u8>,
+    },
+}
+
+pub enum LoginExpect {
+    /// `expect = "cancelled"`: the step reaches the parked FETCH (`needs.park`) and is cancelled there.
+    Cancelled,
+    Redirect {
+        prefix: Option<String>,
+        query: Vec<(String, String)>,
+        present: Vec<String>,
+        absent: Vec<String>,
+    },
+    Subject(String),
+    Grant,
+    Refused {
+        code: u32,
+        text: Option<String>,
+    },
+    Failed {
+        code: u32,
+        text: Option<String>,
+    },
+}
+
+pub struct LoginStep {
+    pub action: LoginAction,
+    pub expect: LoginExpect,
+}
+
+/// An auth instance opened with `settings`, then each login step in order.
+pub struct Login {
+    pub name: String,
+    pub instance: String,
+    pub settings: Vec<u8>,
+    pub needs: Needs,
+    pub steps: Vec<LoginStep>,
+    /// RFC 7636 S256: the BEGIN redirect's `code_challenge` is the S256 of the `code_verifier` the token FETCH
+    /// sent, and that verifier is the plugin's own (not a value core passed).
+    pub pkce: bool,
+    pub observe: Observe,
+}
+
+pub enum EchoMessage {
+    Text(Vec<u8>),
+    Binary(Vec<u8>),
+}
+
+/// The message echo over the transport's adopted HTTP upgrade (WebSocket framing on the wire), with the built-in
+/// client, then the same run against the corrupting mutant, which the client must catch.
+pub struct Echo {
+    pub name: String,
+    pub settings: Vec<u8>,
+    pub path: String,
+    pub messages: Vec<EchoMessage>,
+    pub connections: u32,
+}
+
+pub fn parse(root: &Node, kind: &str) -> Result<More, Error> {
+    let source = match root.get("source") {
+        None => None,
+        Some(s) => {
+            s.only("source", &["dir"])?;
+            Some(req_str(s, "source", "dir")?)
+        }
+    };
+    let mut files = Vec::new();
+    for (i, f) in tables(root, "", "files")?.iter().enumerate() {
+        let at = index("files", i);
+        f.only(&at, &["name", "contents"])?;
+        let name = req_str(f, &at, "name")?;
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err(error(&join(&at, "name"), "a plain file name"));
+        }
+        files.push(FileFixture {
+            name,
+            contents: req(f, &at, "contents")?.as_bytes(&join(&at, "contents"))?,
+        });
+    }
+    let only_for = |key: &str, want: &str| -> Result<(), Error> {
+        if root.get(key).is_some() && kind != want {
+            return Err(error(key, format!("`{key}` cases are for kind `{want}`")));
+        }
+        Ok(())
+    };
+    only_for("deliver", "export")?;
+    only_for("login", "auth")?;
+    only_for("echo", "transport")?;
+    let deliver = tables(root, "", "deliver")?
+        .iter()
+        .enumerate()
+        .map(|(i, n)| deliver(n, &index("deliver", i)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let login = tables(root, "", "login")?
+        .iter()
+        .enumerate()
+        .map(|(i, n)| login(n, &index("login", i)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let echo = tables(root, "", "echo")?
+        .iter()
+        .enumerate()
+        .map(|(i, n)| echo(n, &index("echo", i)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let suite_exempt = opt_str(root, "", "suite_exempt")?;
+    if suite_exempt.as_deref().is_some_and(|r| r.trim().is_empty()) {
+        return Err(error("suite_exempt", "state the reason"));
+    }
+    Ok(More {
+        source,
+        files,
+        deliver,
+        login,
+        echo,
+        suite_exempt,
+    })
+}
+
+/// `deployment`: 16 bytes.
+pub fn deployment(n: Option<&Node>, at: &str) -> Result<Option<Vec<u8>>, Error> {
+    let Some(n) = n else {
+        return Ok(None);
+    };
+    let bytes = n.as_bytes(at)?;
+    if bytes.len() != 16 {
+        return Err(error(at, "a deployment id is 16 bytes"));
+    }
+    Ok(Some(bytes))
+}
+
+/// An array of 16-bit tags.
+pub fn tags(n: Option<&Node>, at: &str) -> Result<Vec<u16>, Error> {
+    let Some(n) = n else {
+        return Ok(Vec::new());
+    };
+    n.as_array(at)?
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let at = index(at, i);
+            u16::try_from(t.as_u64(&at)?).map_err(|_| error(&at, "a tag fits 16 bits"))
+        })
+        .collect()
+}
+
+fn level(n: &Node, at: &str) -> Result<u32, Error> {
+    match n {
+        Node::Str(s) => match s.as_str() {
+            "error" => Ok(1),
+            "warn" => Ok(2),
+            "info" => Ok(3),
+            "debug" => Ok(4),
+            "trace" => Ok(5),
+            other => Err(error(
+                at,
+                format!("`{other}` is not error|warn|info|debug|trace"),
+            )),
+        },
+        other => u32::try_from(other.as_u64(at)?).map_err(|_| error(at, "a level is 1..=5")),
+    }
+}
+
+fn op_word(n: &Node, at: &str) -> Result<String, Error> {
+    let op = n.as_str(at)?;
+    if op != "open" && op != "fetch" {
+        return Err(error(at, format!("`{op}` is not open|fetch")));
+    }
+    Ok(op.to_owned())
+}
+
+pub fn observe(n: Option<&Node>, at: &str) -> Result<Observe, Error> {
+    let Some(n) = n else {
+        return Ok(Observe::default());
+    };
+    n.only(
+        at,
+        &[
+            "logs",
+            "only_logs",
+            "undeclared_errors",
+            "scrub_slots",
+            "records",
+            "settled",
+            "seen",
+            "endpoints",
+            "fetches",
+            "wipe",
+        ],
+    )?;
+    let mut logs = Vec::new();
+    for (i, l) in tables(n, at, "logs")?.iter().enumerate() {
+        let l_at = index(&join(at, "logs"), i);
+        l.only(&l_at, &["level", "contains", "code", "count"])?;
+        logs.push(LogExpect {
+            level: l
+                .get("level")
+                .map(|v| level(v, &join(&l_at, "level")))
+                .transpose()?,
+            contains: opt_str(l, &l_at, "contains")?,
+            code: opt_str(l, &l_at, "code")?,
+            count: opt_u64(l, &l_at, "count")?,
+        });
+    }
+    let records = match n.get("records") {
+        None => None,
+        Some(_) => {
+            let mut rows = Vec::new();
+            for (i, r) in tables(n, at, "records")?.iter().enumerate() {
+                let r_at = index(&join(at, "records"), i);
+                r.only(&r_at, &["instance", "key", "value"])?;
+                rows.push((
+                    req_str(r, &r_at, "instance")?,
+                    req(r, &r_at, "key")?.as_bytes(&join(&r_at, "key"))?,
+                    req(r, &r_at, "value")?.as_bytes(&join(&r_at, "value"))?,
+                ));
+            }
+            Some(rows)
+        }
+    };
+    let seen = match n.get("seen") {
+        None => None,
+        Some(_) => {
+            let mut rows = Vec::new();
+            for (i, s) in tables(n, at, "seen")?.iter().enumerate() {
+                let s_at = index(&join(at, "seen"), i);
+                s.only(&s_at, &["op", "dest"])?;
+                rows.push((
+                    op_word(req(s, &s_at, "op")?, &join(&s_at, "op"))?,
+                    req_str(s, &s_at, "dest")?,
+                ));
+            }
+            Some(rows)
+        }
+    };
+    let endpoints = match n.get("endpoints") {
+        None => None,
+        Some(_) => {
+            let mut rows = Vec::new();
+            for (i, e) in tables(n, at, "endpoints")?.iter().enumerate() {
+                let e_at = index(&join(at, "endpoints"), i);
+                e.only(&e_at, &["op", "dest", "flags"])?;
+                rows.push((
+                    op_word(req(e, &e_at, "op")?, &join(&e_at, "op"))?,
+                    req_str(e, &e_at, "dest")?,
+                    opt_u32(e, &e_at, "flags")?,
+                ));
+            }
+            Some(rows)
+        }
+    };
+    let fetches = match n.get("fetches") {
+        None => None,
+        Some(_) => {
+            let mut rows = Vec::new();
+            for (i, f) in tables(n, at, "fetches")?.iter().enumerate() {
+                let f_at = index(&join(at, "fetches"), i);
+                f.only(&f_at, &["method", "url", "headers", "body"])?;
+                rows.push(FetchExpect {
+                    method: opt_str(f, &f_at, "method")?.unwrap_or_else(|| "GET".to_owned()),
+                    url: req_str(f, &f_at, "url")?,
+                    headers: f
+                        .get("headers")
+                        .map(|_| pairs(f, &f_at, "headers"))
+                        .transpose()?,
+                    body: f
+                        .get("body")
+                        .map(|b| b.as_bytes(&join(&f_at, "body")))
+                        .transpose()?,
+                });
+            }
+            Some(rows)
+        }
+    };
+    Ok(Observe {
+        logs,
+        only_logs: opt_bool(n, at, "only_logs")?.unwrap_or(false),
+        undeclared_errors: opt_u64(n, at, "undeclared_errors")?,
+        scrub_slots: opt_u64(n, at, "scrub_slots")?,
+        records,
+        settled: opt_bool(n, at, "settled")?,
+        seen,
+        endpoints,
+        fetches,
+        wipe: opt_bool(n, at, "wipe")?.unwrap_or(false),
+    })
+}
+
+pub fn port_facts(n: Option<&Node>, at: &str) -> Result<PortFacts, Error> {
+    let Some(n) = n else {
+        return Ok(PortFacts::default());
+    };
+    n.only(at, &["streams", "cred_headers"])?;
+    Ok(PortFacts {
+        streams: opt_u32(n, at, "streams")?,
+        cred_headers: n
+            .get("cred_headers")
+            .map(|_| strings(n, at, "cred_headers"))
+            .transpose()?,
+    })
+}
+
+fn coded(n: &Node, at: &str, key: &str) -> Result<(u32, Option<String>), Error> {
+    Ok((
+        code(req(n, at, key)?, &join(at, key))?,
+        opt_str(n, at, "text")?,
+    ))
+}
+
+fn deliver(n: &Node, at: &str) -> Result<Deliver, Error> {
+    n.only(
+        at,
+        &["name", "instance", "settings", "needs", "steps", "observe"],
+    )?;
+    let mut steps = Vec::new();
+    for (i, s) in tables(n, at, "steps")?.iter().enumerate() {
+        let s_at = index(&join(at, "steps"), i);
+        s.only(&s_at, &["stream", "delivery", "attempt", "lines", "expect"])?;
+        let lines = match s.get("lines") {
+            None => Vec::new(),
+            Some(l) => l
+                .as_array(&join(&s_at, "lines"))?
+                .iter()
+                .enumerate()
+                .map(|(k, line)| line.as_bytes(&index(&join(&s_at, "lines"), k)))
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let e_at = join(&s_at, "expect");
+        let e = req(s, &s_at, "expect")?;
+        let expect = if matches!(e, Node::Str(w) if w == "cancelled") {
+            Answer::Cancelled
+        } else {
+            e.only(
+                &e_at,
+                &[
+                    "acked", "custody", "append", "dest", "refused", "failed", "text",
+                ],
+            )?;
+            if let Some(a) = e.get("acked") {
+                Answer::Acked {
+                    accepted: a.as_u64(&join(&e_at, "acked"))?,
+                    custody: opt_u32(e, &e_at, "custody")?,
+                }
+            } else if let Some(a) = e.get("append") {
+                Answer::Append {
+                    dest: opt_u32(e, &e_at, "dest")?,
+                    accepted: a.as_u64(&join(&e_at, "append"))?,
+                }
+            } else if e.get("refused").is_some() {
+                let (code, text) = coded(e, &e_at, "refused")?;
+                Answer::Refused { code, text }
+            } else if e.get("failed").is_some() {
+                let (code, text) = coded(e, &e_at, "failed")?;
+                Answer::Failed { code, text }
+            } else {
+                return Err(error(
+                    &e_at,
+                    "state one of acked, append, refused, failed (or \"cancelled\")",
+                ));
+            }
+        };
+        steps.push(DeliverStep {
+            stream: req(s, &s_at, "stream")?
+                .as_u64(&join(&s_at, "stream"))
+                .and_then(|v| {
+                    u32::try_from(v).map_err(|_| error(&join(&s_at, "stream"), "fits 32 bits"))
+                })?,
+            delivery: opt_u64(s, &s_at, "delivery")?.unwrap_or(1),
+            attempt: opt_u32(s, &s_at, "attempt")?.unwrap_or(1),
+            lines,
+            expect,
+        });
+    }
+    if steps.is_empty() {
+        return Err(error(&join(at, "steps"), "state at least one delivery"));
+    }
+    Ok(Deliver {
+        name: req_str(n, at, "name")?,
+        instance: opt_str(n, at, "instance")?.unwrap_or_else(|| "conformance".to_owned()),
+        settings: settings(n, at, "settings")?,
+        needs: super::needs(n.get("needs"), &join(at, "needs"))?,
+        steps,
+        observe: observe(n.get("observe"), &join(at, "observe"))?,
+    })
+}
+
+fn login(n: &Node, at: &str) -> Result<Login, Error> {
+    n.only(
+        at,
+        &[
+            "name", "instance", "settings", "needs", "steps", "pkce", "observe",
+        ],
+    )?;
+    let mut steps = Vec::new();
+    for (i, s) in tables(n, at, "steps")?.iter().enumerate() {
+        let s_at = index(&join(at, "steps"), i);
+        s.only(&s_at, &["begin", "complete", "credential", "expect"])?;
+        let action = match (s.get("begin"), s.get("complete"), s.get("credential")) {
+            (Some(b), None, None) => {
+                let b_at = join(&s_at, "begin");
+                b.only(
+                    &b_at,
+                    &[
+                        "return_to",
+                        "redirect_uri",
+                        "state_key",
+                        "nonce",
+                        "connect",
+                        "scope",
+                    ],
+                )?;
+                LoginAction::Begin {
+                    return_to: opt_str(b, &b_at, "return_to")?.unwrap_or_else(|| "/".to_owned()),
+                    redirect_uri: req_str(b, &b_at, "redirect_uri")?,
+                    state_key: opt_str(b, &b_at, "state_key")?
+                        .unwrap_or_else(|| "conformance-state".to_owned()),
+                    nonce: opt_str(b, &b_at, "nonce")?
+                        .unwrap_or_else(|| "conformance-nonce".to_owned()),
+                    connect: opt_str(b, &b_at, "connect")?,
+                    scope: opt_str(b, &b_at, "scope")?,
+                }
+            }
+            (None, Some(c), None) => {
+                let c_at = join(&s_at, "complete");
+                c.only(
+                    &c_at,
+                    &[
+                        "callback_query",
+                        "state",
+                        "redirect_uri",
+                        "nonce",
+                        "connect",
+                    ],
+                )?;
+                LoginAction::Complete {
+                    callback_query: req_str(c, &c_at, "callback_query")?,
+                    state: c
+                        .get("state")
+                        .map(|v| v.as_bytes(&join(&c_at, "state")))
+                        .transpose()?,
+                    redirect_uri: req_str(c, &c_at, "redirect_uri")?,
+                    nonce: opt_str(c, &c_at, "nonce")?
+                        .unwrap_or_else(|| "conformance-nonce".to_owned()),
+                    connect: opt_str(c, &c_at, "connect")?,
+                }
+            }
+            (None, None, Some(c)) => {
+                let c_at = join(&s_at, "credential");
+                c.only(&c_at, &["username", "password"])?;
+                LoginAction::Credential {
+                    username: req_str(c, &c_at, "username")?,
+                    password: opt_bytes(c, &c_at, "password")?,
+                }
+            }
+            _ => {
+                return Err(error(
+                    &s_at,
+                    "a step is exactly one of begin, complete, credential",
+                ))
+            }
+        };
+        let e_at = join(&s_at, "expect");
+        let expect = match req(s, &s_at, "expect")? {
+            Node::Str(w) if w == "grant" => LoginExpect::Grant,
+            Node::Str(w) if w == "cancelled" => LoginExpect::Cancelled,
+            e => {
+                e.only(&e_at, &["redirect", "subject", "refused", "failed", "text"])?;
+                if let Some(r) = e.get("redirect") {
+                    let r_at = join(&e_at, "redirect");
+                    r.only(&r_at, &["prefix", "query", "present", "absent"])?;
+                    let mut query = Vec::new();
+                    for (name, value) in pairs(r, &r_at, "query")? {
+                        let value = String::from_utf8(value)
+                            .map_err(|_| error(&join(&r_at, "query"), "query values are text"))?;
+                        query.push((name, value));
+                    }
+                    LoginExpect::Redirect {
+                        prefix: opt_str(r, &r_at, "prefix")?,
+                        query,
+                        present: strings(r, &r_at, "present")?,
+                        absent: strings(r, &r_at, "absent")?,
+                    }
+                } else if let Some(subject) = opt_str(e, &e_at, "subject")? {
+                    LoginExpect::Subject(subject)
+                } else if e.get("refused").is_some() {
+                    let (code, text) = coded(e, &e_at, "refused")?;
+                    LoginExpect::Refused { code, text }
+                } else if e.get("failed").is_some() {
+                    let (code, text) = coded(e, &e_at, "failed")?;
+                    LoginExpect::Failed { code, text }
+                } else {
+                    return Err(error(
+                        &e_at,
+                        "state one of redirect, subject, refused, failed (or \"grant\")",
+                    ));
+                }
+            }
+        };
+        steps.push(LoginStep { action, expect });
+    }
+    if steps.is_empty() {
+        return Err(error(&join(at, "steps"), "state at least one login step"));
+    }
+    Ok(Login {
+        name: req_str(n, at, "name")?,
+        instance: opt_str(n, at, "instance")?.unwrap_or_else(|| "conformance".to_owned()),
+        settings: settings(n, at, "settings")?,
+        needs: super::needs(n.get("needs"), &join(at, "needs"))?,
+        steps,
+        pkce: opt_bool(n, at, "pkce")?.unwrap_or(false),
+        observe: observe(n.get("observe"), &join(at, "observe"))?,
+    })
+}
+
+fn echo(n: &Node, at: &str) -> Result<Echo, Error> {
+    n.only(at, &["name", "settings", "path", "messages", "connections"])?;
+    let mut messages = Vec::new();
+    for (i, m) in tables(n, at, "messages")?.iter().enumerate() {
+        let m_at = index(&join(at, "messages"), i);
+        m.only(&m_at, &["text", "binary"])?;
+        messages.push(match (m.get("text"), m.get("binary")) {
+            (Some(t), None) => {
+                let bytes = t.as_bytes(&join(&m_at, "text"))?;
+                if std::str::from_utf8(&bytes).is_err() {
+                    return Err(error(&join(&m_at, "text"), "a text message is UTF-8"));
+                }
+                EchoMessage::Text(bytes)
+            }
+            (None, Some(b)) => EchoMessage::Binary(b.as_bytes(&join(&m_at, "binary"))?),
+            _ => return Err(error(&m_at, "a message is exactly one of text, binary")),
+        });
+    }
+    if messages.is_empty() {
+        return Err(error(&join(at, "messages"), "state at least one message"));
+    }
+    let connections = opt_u32(n, at, "connections")?.unwrap_or(1);
+    if !(1..=16).contains(&connections) {
+        return Err(error(&join(at, "connections"), "1..=16"));
+    }
+    Ok(Echo {
+        name: req_str(n, at, "name")?,
+        settings: settings(n, at, "settings")?,
+        path: opt_str(n, at, "path")?.unwrap_or_else(|| "/".to_owned()),
+        messages,
+        connections,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::cases::parse;
+
+    const ECHO: &str = r#"
+format = "busbar.conformance.cases/1"
+kind = "transport"
+
+[[transport]]
+name = "frames"
+
+[[echo]]
+name = "text and binary"
+settings = { "limits.request_body_max_bytes" = 1048576 }
+messages = [{ text = "hello" }, { binary = { hex = "00ff" } }]
+connections = 2
+"#;
+
+    #[test]
+    fn an_echo_case_parses_for_a_transport_only() {
+        let cases = parse(ECHO, "transport").expect("parses");
+        let echo = &cases.more.echo[0];
+        assert_eq!(echo.messages.len(), 2);
+        assert_eq!(echo.connections, 2);
+        assert_eq!(echo.path, "/");
+        let as_plane = ECHO
+            .replace("kind = \"transport\"", "kind = \"plane\"")
+            .replace("[[transport]]", "[[plane]]");
+        let e = parse(&as_plane, "plane").err().expect("refused");
+        assert_eq!(e.at, "echo");
+    }
+
+    #[test]
+    fn observations_and_scenarios_parse_with_their_paths() {
+        let text = r#"
+format = "busbar.conformance.cases/1"
+kind = "export"
+
+[source]
+dir = "../.."
+
+[[files]]
+name = "token"
+contents = "{canary}"
+
+[[export]]
+name = "sink"
+
+[[open]]
+name = "o"
+expect = "ok"
+observe = { scrub_slots = 0, wipe = true, logs = [{ level = "warn", code = "BUSBAR-x-0001", count = 1 }] }
+
+[[deliver]]
+name = "d"
+[[deliver.steps]]
+stream = 1
+lines = ["a"]
+expect = { acked = 1, custody = 1 }
+"#;
+        let cases = parse(text, "export").expect("parses");
+        assert_eq!(cases.more.source.as_deref(), Some("../.."));
+        assert_eq!(cases.open[0].observe.scrub_slots, Some(0));
+        assert!(cases.open[0].observe.wipe);
+        assert_eq!(cases.open[0].observe.logs[0].level, Some(2));
+        let ids: Vec<String> = crate::cases::case_ids(&cases)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, ["admit", "scan", "open.0", "suite.0", "deliver.0"]);
+        let bad = text.replace("scrub_slots", "scrub_slot");
+        assert_eq!(
+            parse(&bad, "export").err().expect("refused").at,
+            "open[0].observe.scrub_slot"
+        );
+        let login_here = format!("{text}\n[[login]]\nname = \"l\"\n");
+        assert_eq!(
+            parse(&login_here, "export").err().expect("refused").at,
+            "login"
+        );
+    }
+}

@@ -737,6 +737,7 @@ dependencies = [
  "busbar-plugin-loader",
  "busbar-plugin-sdk",
  "busbar-plugin-test",
+ "busbar-ports",
  "hex",
  "toml_edit",
 ]
