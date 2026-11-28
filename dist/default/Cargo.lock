@@ -981,7 +981,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=3cfd0fecf4708166fc835093296239a4b854b06d#3cfd0fecf4708166fc835093296239a4b854b06d"
+source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=c4e462835535d4c99da7740a6e31fe596bd172fb#c4e462835535d4c99da7740a6e31fe596bd172fb"
 dependencies = [
  "busbar-plugin-sdk",
  "foldhash 0.2.0",
@@ -990,7 +990,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=81bf0cd3b67d2453a2ad5d9a85d9025554bf4088#81bf0cd3b67d2453a2ad5d9a85d9025554bf4088"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=bb89ccb5fdb0cbb824aa3b12acf7c560af516ba3#bb89ccb5fdb0cbb824aa3b12acf7c560af516ba3"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
