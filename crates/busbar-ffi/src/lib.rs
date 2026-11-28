@@ -47,9 +47,15 @@ pub mod image;
 /// Core's door to an image: dlopen, symbol resolve and the image bounds check (feature `loader`).
 #[cfg(feature = "loader")]
 pub mod loader;
+/// Core's operating-system calls that no safe crate covers (feature `os`).
+#[cfg(feature = "os")]
+pub mod os;
 pub mod raw;
 pub mod shim;
 pub mod slots;
+/// The observing global allocator core crates' test binaries install (feature `test-support`, test code only).
+#[cfg(feature = "test-support")]
+pub mod test_alloc;
 /// The allocation watch a plugin's tests install as their `#[global_allocator]` (feature `test-support`,
 /// test code only; reached through busbar-plugin-test).
 #[cfg(feature = "test-support")]

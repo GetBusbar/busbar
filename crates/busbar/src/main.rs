@@ -15,6 +15,7 @@
 // are admitted through the loader's one checked path and opened by the boot in `root::min3_boot`.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![cfg_attr(not(test), deny(dead_code, unused_imports, unused_macros))]
 // The root's listener futures prove `Send`/`Sync` across the serving App graph, which is deeper
 // than the default 128 auto-trait steps (as in busbar-kernel); the graph is acyclic.

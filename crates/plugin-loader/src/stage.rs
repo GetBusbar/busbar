@@ -647,16 +647,8 @@ fn retire_memfd(fd: std::os::fd::OwnedFd) {
 /// released at once, which only drops the reference the probe took. A panicked probe reads as still loaded.
 #[cfg(any(unix, windows))]
 fn name_still_loaded(name: &str) -> bool {
-    let probe = crate::ffi_thread::on_plugin_thread(|| {
-        #[cfg(unix)]
-        // SAFETY: RTLD_NOLOAD loads nothing and runs no initialiser; see the doc comment.
-        let found = unsafe {
-            libloading::os::unix::Library::open(Some(name), libc::RTLD_NOLOAD | libc::RTLD_LAZY)
-        };
-        #[cfg(windows)]
-        let found = libloading::os::windows::Library::open_already_loaded(name);
-        found.is_ok()
-    });
+    // The probe itself is busbar-ffi's (the one unsafe crate): RTLD_NOLOAD is an unsafe call by libloading's rule.
+    let probe = crate::ffi_thread::on_plugin_thread(|| busbar_ffi::loader::name_still_loaded(name));
     probe.unwrap_or(true)
 }
 

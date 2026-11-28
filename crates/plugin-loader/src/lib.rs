@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// No `unsafe` here: the loader's door to an image and its OS calls are busbar-ffi's, the one unsafe crate
+// (owner ruling, SDK-CRATE-DESIGN §10).
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
+
 pub mod boot;
 
-#[deny(unsafe_code)]
 mod cold;
 
 // Each submodule but the path-pinned `durable_documents` (its unsafe is registered in unsafe.yaml) denies unsafe code.
@@ -26,7 +30,6 @@ mod off_path;
     )
 )]
 pub mod durable;
-#[deny(unsafe_code)]
 pub mod fetch;
 // busbar:request-path
 #[cfg_attr(
@@ -62,34 +65,25 @@ mod ffi_thread;
         clippy::allow_attributes_without_reason
     )
 )]
-#[deny(unsafe_code)]
 pub mod highwater;
-#[deny(unsafe_code)]
 pub mod migration_secrets;
-#[deny(unsafe_code)]
 pub mod registry;
-#[deny(unsafe_code)]
 pub mod release_trust;
 
 #[cfg(test)]
 #[path = "tests/artifact_verifier_parity.rs"]
 mod artifact_verifier_parity;
 #[cfg(feature = "pack")]
-#[deny(unsafe_code)]
 pub mod integer_token;
 /// A native image's Statement rendering, from its stamp and describe (no plugin memory is read).
 /// Ungated, as `pack_native`: it reads the stamp and the admitted describe only.
-#[deny(unsafe_code)]
 pub mod native_statement;
 // Ungated (no `pack` dependency: it reads the stamp and header only): the root's admission and inspect
 // judge whether an upload is a native image with `is_native`. `jsonschema` stays behind `pack`.
-#[deny(unsafe_code)]
 pub mod pack_native;
-#[deny(unsafe_code)]
 pub mod settings_schema;
 pub mod sign;
 mod stage;
-#[deny(unsafe_code)]
 pub mod tarball;
 /// Authority-bound canonical release verification.
 pub mod verification;
@@ -99,36 +93,23 @@ pub mod verification;
 // each wave-1 owner replaces the stubs in its own files.
 /// The harness half of the `abi_crossings` security test.
 #[cfg(any(test, feature = "test-support", feature = "crossing-witness"))]
-#[deny(unsafe_code)]
 pub mod abi_crossings;
-#[deny(unsafe_code)]
 pub mod adapters;
-#[deny(unsafe_code)]
 pub mod admit;
-#[deny(unsafe_code)]
 pub mod agree;
-#[deny(unsafe_code)]
 pub mod answer;
-#[deny(unsafe_code)]
 pub mod call;
 mod chains;
 /// Core's `Host` table: the sdk's host-side glue with core's crypto bodies (busbar-crypto) plugged in.
-#[deny(unsafe_code)]
 pub mod host_fns;
 #[cfg(any(unix, windows))]
-#[deny(unsafe_code)]
 pub mod inspect;
-#[deny(unsafe_code)]
 pub mod instance;
-#[deny(unsafe_code)]
 pub mod refusal;
 /// The released lines, compiled in from pins/ (RELEASE-ENGINE).
-#[deny(unsafe_code)]
 pub mod released;
-#[deny(unsafe_code)]
 pub mod scan;
 mod upstream_paths;
-#[deny(unsafe_code)]
 pub mod watchdog;
 
 /// The safe test host (SDK-SAFE-TEST-HOST): tests load and drive plugins with no `unsafe`.
@@ -154,7 +135,6 @@ pub mod test_native;
         clippy::allow_attributes_without_reason
     )
 )]
-#[deny(unsafe_code)]
 pub mod rows;
 
 pub use sign::EgressPolicy;
@@ -250,12 +230,10 @@ pub fn list_plugin_files(dir: &std::path::Path) -> Vec<String> {
 
 #[cfg(test)]
 #[path = "tests/lib_tests.rs"]
-#[deny(unsafe_code)]
 mod tests;
 
 #[cfg(test)]
 #[path = "tests/both_ways.rs"]
-#[deny(unsafe_code)]
 mod both_ways;
 
 #[cfg(test)]
@@ -264,22 +242,18 @@ mod ordinary_plane_registry;
 
 #[cfg(test)]
 #[path = "tests/work_tally_tests.rs"]
-#[deny(unsafe_code)]
 mod work_tally_tests;
 
 #[cfg(test)]
 #[path = "tests/judge_credential_tests.rs"]
-#[deny(unsafe_code)]
 mod judge_credential_tests;
 
 #[cfg(test)]
 #[path = "tests/check_grow_tests.rs"]
-#[deny(unsafe_code)]
 mod check_grow_tests;
 
 #[cfg(test)]
 #[path = "tests/test_host_exit_tests.rs"]
-#[deny(unsafe_code)]
 mod test_host_exit_tests;
 
 /// Process-owned MIN-3 resources.

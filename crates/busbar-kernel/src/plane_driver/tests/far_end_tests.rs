@@ -670,7 +670,6 @@ impl Breaker for Book {
     }
 }
 
-#[allow(unsafe_code)]
 #[path = "retirement_tests.rs"]
 mod retirement_tests;
 

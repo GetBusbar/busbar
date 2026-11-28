@@ -14,7 +14,8 @@
 // signer, the durable-state statics, the trust sweeper — stay `pub(crate)` behind one boot entry
 // point each; see `boot.rs`.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 // The serving App graph (App -> PortSeat -> SeatMemberSet -> auth bindings -> credential flights,
 // and the KernelServices it reaches) is deeper than the default 128 auto-trait steps when an
 // async fn proves its future Send. The graph is acyclic; the limit only admits its depth.
