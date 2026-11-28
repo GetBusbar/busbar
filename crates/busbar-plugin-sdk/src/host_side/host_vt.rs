@@ -628,9 +628,10 @@ pub const fn host<C: HostCrypto>() -> Host {
 }
 
 /// The sdk's own tests' crypto bodies: deterministic, no crypto at all (core's real bodies and their published
-/// answers are busbar-plugin-loader `host_fns`'s tests). `crypto` and the HMAC over parts answer one 32-byte mix
-/// of the alg, the key and the message bytes in order, so parts give the mix of their concatenation; `random`
-/// answers bytes that differ on every call.
+/// answers are busbar-plugin-loader `host_fns`'s tests). `crypto` answers a mix of the alg, the key and the message
+/// bytes in order, as long as that alg's real output (`test_out_len`: a SHA-1 digest is 20 bytes, SHA-384 48,
+/// SHA-512 64, anything else 32), so the plugin side's exact-length check accepts it; the HMAC over parts answers
+/// the 32-byte mix, so parts give the mix of their concatenation; `random` answers bytes that differ on every call.
 #[cfg(test)]
 pub(crate) struct TestCrypto;
 
@@ -639,26 +640,54 @@ pub(crate) struct TestCrypto;
 pub(crate) fn test_mix(alg: u32, key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
     let mut out = [0_u8; 32];
     for (lane, chunk) in out.chunks_mut(8).enumerate() {
-        let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ lane as u64;
-        let key_len = (key.len() as u64).to_le_bytes();
-        let head = alg.to_le_bytes();
-        for byte in head
-            .iter()
-            .chain(&key_len)
-            .chain(key)
-            .chain(parts.iter().copied().flatten())
-        {
-            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        chunk.copy_from_slice(&hash.to_le_bytes());
+        chunk.copy_from_slice(&test_lane(alg, key, parts, lane).to_le_bytes());
     }
     out
+}
+
+/// [`test_mix`] widened (or cut) to `len` bytes: lane `n` is the same word in both, so the first 32 bytes of a
+/// longer mix are `test_mix`.
+#[cfg(test)]
+pub(crate) fn test_mix_len(alg: u32, key: &[u8], parts: &[&[u8]], len: usize) -> Vec<u8> {
+    let mut out = vec![0_u8; len];
+    for (lane, chunk) in out.chunks_mut(8).enumerate() {
+        chunk.copy_from_slice(&test_lane(alg, key, parts, lane).to_le_bytes()[..chunk.len()]);
+    }
+    out
+}
+
+/// The length of `alg`'s real output, which `TestCrypto` answers in.
+#[cfg(test)]
+pub(crate) const fn test_out_len(number: u32) -> usize {
+    match number {
+        alg::SHA1 | alg::HMAC_SHA1 => 20,
+        alg::SHA384 | alg::HMAC_SHA384 => 48,
+        alg::SHA512 | alg::HMAC_SHA512 => 64,
+        _ => 32,
+    }
+}
+
+/// One 8-byte lane of the mix: FNV-1a 64 seeded with the lane number.
+#[cfg(test)]
+fn test_lane(alg: u32, key: &[u8], parts: &[&[u8]], lane: usize) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ lane as u64;
+    let key_len = (key.len() as u64).to_le_bytes();
+    let head = alg.to_le_bytes();
+    for byte in head
+        .iter()
+        .chain(&key_len)
+        .chain(key)
+        .chain(parts.iter().copied().flatten())
+    {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 #[cfg(test)]
 impl HostCrypto for TestCrypto {
     fn crypto(r: &Req<'_>) -> CryptoOut {
-        let mix = test_mix(r.alg, r.key, &[r.data]);
+        let mix = test_mix_len(r.alg, r.key, &[r.data], test_out_len(r.alg));
         CryptoOut::written(mix.len(), |out| {
             out.copy_from_slice(&mix);
             Ok(())
@@ -717,7 +746,7 @@ impl StreamDigest for TestStream {
     }
 
     fn finish(self: Box<Self>) -> CryptoOut {
-        let mix = test_mix(self.alg, b"", &[&self.bytes]);
+        let mix = test_mix_len(self.alg, b"", &[&self.bytes], test_out_len(self.alg));
         CryptoOut::written(mix.len(), |out| {
             out.copy_from_slice(&mix);
             Ok(())

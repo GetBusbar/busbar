@@ -51,9 +51,15 @@ fn the_core_fingerprint_is_pinned_in_ci_abi_pin() {
     );
 }
 
+/// `ENGINE` is this crate's release triple: the wire carries major, minor and patch only, so a pre-release
+/// suffix on the package version (`-rc.N`, which pulled plugins pin exactly) names the same engine.
 #[test]
 fn the_engine_version_is_this_crate_version() {
     let version = format!("{}.{}.{}", ENGINE.major, ENGINE.minor, ENGINE.patch);
-    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    let package = env!("CARGO_PKG_VERSION");
+    let release = package
+        .split_once('-')
+        .map_or(package, |(release, _)| release);
+    assert_eq!(version, release);
     assert_eq!(ENGINE._reserved, 0);
 }
