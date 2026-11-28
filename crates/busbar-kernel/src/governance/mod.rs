@@ -2464,6 +2464,11 @@ mod unit_reserve_tests;
 
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "b")]
+#[path = "tests/money_hold_tests.rs"]
+mod money_hold_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/unit_total_tests.rs"]
 mod unit_total_tests;
 
