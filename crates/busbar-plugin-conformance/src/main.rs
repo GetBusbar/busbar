@@ -14,7 +14,8 @@
 //! describe facts, settings opens and refusals, the kind suite, migrations. It writes `<dir>/verdict.json`
 //! (`busbar.conformance.verdict/1`, suite `kind-<kind>`) and `<dir>/report.txt`, and exits 0 only when every
 //! case passed and the kind suite ran at least once; 1 when a case failed or the cases file is wrong; 2 when it
-//! was called wrongly or cannot write `--out`. The cases file is data only (format `busbar.conformance.cases/1`).
+//! was called wrongly or cannot write `--out`. The cases file is data only (format `busbar.conformance.cases/1`);
+//! `CASES-FORMAT.md` in this crate is its reference.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
