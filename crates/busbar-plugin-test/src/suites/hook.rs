@@ -151,8 +151,12 @@ fn describe_cases(h: &Harness) -> Vec<String> {
             .items
             .iter()
             .find(|(t, _)| *t == hook::tag::D_POINTS)
-            .and_then(|(_, b)| b.get(..4))
-            .map_or(0, |m| u32::from_le_bytes([m[0], m[1], m[2], m[3]]));
+            .and_then(|(tag, body)| {
+                busbar_plugin_sdk::records::Rec { tag: *tag, body }
+                    .pod::<hook::Points>()
+                    .ok()
+            })
+            .map_or(0, |points| points.mask);
         assert_ne!(
             points & bit(POINT_ROUTE),
             0,
