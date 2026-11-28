@@ -20,6 +20,8 @@
 
 use std::ffi::OsStr;
 
+use object::{Object, ObjectSegment};
+
 use busbar_plugin_sdk::ffi::header::{stamp_kind, EntryFn, Plugin, StampBytes, STAMP_SIZE, SYMBOL};
 use busbar_plugin_sdk::ffi::host::{describe_header, OutLease};
 use busbar_plugin_sdk::ffi::image::{null_field_of, stamp_of, Admitted, ImageError};
