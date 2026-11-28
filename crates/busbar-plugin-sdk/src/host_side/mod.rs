@@ -5,6 +5,7 @@
 
 pub mod answer;
 pub mod caller;
+pub mod codec;
 pub mod driver;
 pub mod entry;
 pub mod host_vt;
