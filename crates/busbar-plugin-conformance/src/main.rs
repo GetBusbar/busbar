@@ -400,6 +400,21 @@ mod tests {
     }
 
     #[test]
+    fn wipe_proved_elsewhere_is_a_bare_switch() {
+        let base = [
+            "--image", "l", "--kind", "export", "--cases", "c", "--out", "o",
+        ];
+        let with = |extra: &[&str]| {
+            let mut list = base.to_vec();
+            list.extend_from_slice(extra);
+            parse(&list)
+        };
+        assert!(with(&["--wipe-proved-elsewhere"]).is_ok());
+        assert!(with(&["--wipe-proved-elsewhere=yes"]).is_err());
+        assert!(with(&["--wipe-proved-elsewhere", "--wipe-proved-elsewhere"]).is_err());
+    }
+
+    #[test]
     fn a_tail_keeps_the_end() {
         assert_eq!(tail("abc", 10), "abc");
         assert!(tail("abcdef", 2).ends_with("ef"));

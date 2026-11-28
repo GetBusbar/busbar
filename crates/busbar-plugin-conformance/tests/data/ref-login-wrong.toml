@@ -1,7 +1,6 @@
 # NEGATIVE CONTROL: ref-login.toml expecting another subject. Must fail.
 format = "busbar.conformance.cases/1"
 kind = "auth"
-suite_exempt = "a login-only reference image: it verifies no credential, so the verify suite has nothing to drive"
 
 [image]
 former_names = ["ref-login-redirect"]

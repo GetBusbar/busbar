@@ -8,9 +8,11 @@
 //! - exact request bytes and port facts (`[[deliver]]`, `observe.fetches`, `port.streams`, `observe.endpoints`):
 //!   the reference sink's POSTs pass byte for byte, one wrong byte fails;
 //! - a hosted login (`[[login]]`): BEGIN's redirect and the sealed STATE carried into COMPLETE pass, a wrong
-//!   subject fails; a login-only image states `suite_exempt` and its reason is in the verdict;
+//!   subject fails; a login-only image (login, no verify) meets the auth suite with a `[[login]]` case that completes
+//!   a login, an image that declares verify still needs its `[[auth]]` case, and `suite_exempt` is refused;
 //! - the wipe proof (`observe.wipe`, `{canary}`): on Linux the canary custody handed over is gone after the case;
-//!   elsewhere the case fails as not provable, never passes.
+//!   elsewhere the case fails as not provable, never passes, unless `--wipe-proved-elsewhere` defers the proof to
+//!   the Linux leg (refused on Linux), and then every other assertion of the case still runs.
 //! - a call cancelled at a parked FETCH (`needs.park`, `expect = "cancelled"`): it passes when the call reaches
 //!   the park, and fails when it never does.
 
@@ -45,6 +47,10 @@ fn ref_export() -> PathBuf {
     fixture("ref_export_image", "BUSBAR_TEST_REF_EXPORT_CDYLIB")
 }
 
+fn ref_auth() -> PathBuf {
+    fixture("ref_auth_image", "BUSBAR_TEST_REF_AUTH_CDYLIB")
+}
+
 fn ref_login() -> PathBuf {
     fixture(
         "ref_login_redirect_image",
@@ -74,9 +80,14 @@ struct Ran {
     code: Option<i32>,
     verdict: String,
     report: String,
+    stderr: String,
 }
 
 fn run(image: &Path, kind: &str, cases: &Path, out: &Path) -> Ran {
+    run_with(image, kind, cases, out, &[])
+}
+
+fn run_with(image: &Path, kind: &str, cases: &Path, out: &Path, extra: &[&str]) -> Ran {
     let output = Command::new(RUNNER)
         .arg("--image")
         .arg(image)
@@ -86,12 +97,14 @@ fn run(image: &Path, kind: &str, cases: &Path, out: &Path) -> Ran {
         .arg(cases)
         .arg("--out")
         .arg(out)
+        .args(extra)
         .output()
         .expect("the runner starts");
     Ran {
         code: output.status.code(),
         verdict: std::fs::read_to_string(out.join("verdict.json")).unwrap_or_default(),
         report: std::fs::read_to_string(out.join("report.txt")).unwrap_or_default(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
 
@@ -152,8 +165,13 @@ fn exact_request_bytes_and_port_facts_pass_and_one_wrong_byte_fails() {
 fn a_hosted_login_passes_and_a_wrong_subject_fails() {
     let out = scratch("login");
     let ran = run(&ref_login(), "auth", &data("ref-login.toml"), &out);
-    assert_passed(&ran, &["login.0", "login.1"]);
-    assert!(ran.verdict.contains("suite is exempt"), "{}", ran.verdict);
+    assert_passed(&ran, &["login-only", "login.0", "login.1"]);
+    assert!(
+        ran.report.contains("declares login and no verify"),
+        "{}",
+        ran.report
+    );
+    assert!(ran.verdict.contains("login-only"), "{}", ran.verdict);
     let wrong = run(
         &ref_login(),
         "auth",
@@ -161,6 +179,79 @@ fn a_hosted_login_passes_and_a_wrong_subject_fails() {
         &out.join("wrong"),
     );
     assert_failed(&wrong, "login.0");
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
+/// `suite_exempt` is not part of the format: a file that states it is refused at parse.
+#[test]
+fn suite_exempt_is_refused_at_parse() {
+    let out = scratch("exempt");
+    let cases = out.join("cases.toml");
+    let text = std::fs::read_to_string(data("ref-login.toml")).expect("ref-login.toml");
+    std::fs::write(
+        &cases,
+        text.replacen(
+            "kind = \"auth\"\n",
+            "kind = \"auth\"\nsuite_exempt = \"a login-only image\"\n",
+            1,
+        ),
+    )
+    .expect("cases");
+    let ran = run(&ref_login(), "auth", &cases, &out.join("out"));
+    assert_eq!(ran.code, Some(1), "{}\n{}", ran.verdict, ran.report);
+    assert!(
+        ran.verdict.contains(r#""status":"fail""#),
+        "{}",
+        ran.verdict
+    );
+    assert!(
+        ran.verdict.contains("suite_exempt") && ran.verdict.contains("the auth suite is required"),
+        "{}",
+        ran.verdict
+    );
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
+/// A login-only image's `[[login]]` cases stand for the auth suite only when one of them completes a login (an
+/// identity or a grant): BEGIN-only cases leave the suite unmet.
+#[test]
+fn a_login_only_file_with_no_completed_login_fails() {
+    let out = scratch("login-incomplete");
+    let cases = out.join("cases.toml");
+    std::fs::write(
+        &cases,
+        "format = \"busbar.conformance.cases/1\"\nkind = \"auth\"\n\n[image]\nformer_names = [\"ref-login-redirect\"]\n\n[[login]]\nname = \"a begin only\"\nsettings = { subject = \"ada\", capture_to = \"{dir}\" }\n\n[[login.steps]]\nbegin = { redirect_uri = \"https://app.test/callback\", state_key = \"k1\" }\nexpect = { redirect = { present = [\"state\"] } }\n",
+    )
+    .expect("cases");
+    let ran = run(&ref_login(), "auth", &cases, &out.join("out"));
+    assert_eq!(ran.code, Some(1), "{}\n{}", ran.verdict, ran.report);
+    assert!(
+        ran.verdict.contains(r#""status":"fail""#),
+        "{}",
+        ran.verdict
+    );
+    assert!(
+        ran.verdict.contains("no [[login]] case completes a login"),
+        "{}",
+        ran.verdict
+    );
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
+/// NEGATIVE CONTROL for the login-only rule: the reference verifier declares verify, so `[[login]]` cases never
+/// stand for its auth suite; the `login-only` check fails naming verify.
+#[test]
+fn an_image_that_declares_verify_needs_its_auth_suite() {
+    let out = scratch("login-verify");
+    let cases = out.join("cases.toml");
+    std::fs::write(
+        &cases,
+        "format = \"busbar.conformance.cases/1\"\nkind = \"auth\"\n\n[image]\nformer_names = [\"ref-auth\"]\n\n[[login]]\nname = \"a credential login\"\nsettings = { key = \"Jefe\", subject = \"reference-caller\" }\n\n[[login.steps]]\ncredential = { username = \"reference-caller\", password = \"pw\" }\nexpect = { subject = \"reference-caller\" }\n",
+    )
+    .expect("cases");
+    let ran = run(&ref_auth(), "auth", &cases, &out.join("out"));
+    assert_failed(&ran, "login-only");
+    assert!(ran.report.contains("declares verify"), "{}", ran.report);
     std::fs::remove_dir_all(&out).expect("clean");
 }
 
@@ -223,6 +314,83 @@ fn the_wipe_proof_holds_on_linux_and_is_never_passed_elsewhere() {
         assert_failed(&ran, "open.0");
         assert!(ran.report.contains("Linux runner"), "{}", ran.report);
     }
+    assert!(
+        ran.verdict.contains(r#""wipe_proved_elsewhere":false"#),
+        "{}",
+        ran.verdict
+    );
+    assert!(ran.verdict.contains(r#""deferred":[]"#), "{}", ran.verdict);
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
+/// `--wipe-proved-elsewhere`: off Linux the wipe observation is deferred to the Linux leg (reported in the report
+/// and the verdict, not failing the run); on Linux the flag is refused with the usage, so that leg proves every one.
+#[test]
+fn wipe_proved_elsewhere_defers_off_linux_and_is_refused_on_linux() {
+    let out = scratch("wipe-elsewhere");
+    let cases = out.join("cases.toml");
+    std::fs::write(
+        &cases,
+        "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[open]]\nname = \"custody hands a canary; nothing keeps it\"\nexpect = \"ok\"\nneeds.secrets = [{ pointer = \"/auth_header/value\", value = \"{canary}\" }]\nobserve = { wipe = true }\n",
+    )
+    .expect("cases");
+    let ran = run_with(
+        &ref_export(),
+        "export",
+        &cases,
+        &out.join("out"),
+        &["--wipe-proved-elsewhere"],
+    );
+    if cfg!(target_os = "linux") {
+        assert_eq!(ran.code, Some(1), "{}", ran.stderr);
+        assert!(ran.stderr.contains("usage:"), "{}", ran.stderr);
+        assert!(
+            ran.stderr.contains("--wipe-proved-elsewhere"),
+            "{}",
+            ran.stderr
+        );
+        assert!(ran.verdict.is_empty(), "{}", ran.verdict);
+    } else {
+        assert_passed(&ran, &["suite.0", "open.0"]);
+        assert!(
+            ran.report.contains("deferred: proved on the Linux leg"),
+            "{}",
+            ran.report
+        );
+        assert!(
+            ran.verdict.contains(r#""wipe_proved_elsewhere":true"#),
+            "{}",
+            ran.verdict
+        );
+        assert!(
+            ran.verdict.contains(
+                r#""deferred":[{"case":"open.0","observation":"wipe","reason":"deferred: proved on the Linux leg"}]"#
+            ),
+            "{}",
+            ran.verdict
+        );
+    }
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
+/// A deferred wipe defers the wipe observation only: the case's other assertions still run and still fail it.
+#[test]
+fn a_deferred_wipe_still_runs_every_other_assertion() {
+    let out = scratch("wipe-elsewhere-wrong");
+    let cases = out.join("cases.toml");
+    std::fs::write(
+        &cases,
+        "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[open]]\nname = \"opens, but the file expects a refusal\"\nexpect = \"config\"\ncode = \"R_CONFIG\"\nneeds.secrets = [{ pointer = \"/auth_header/value\", value = \"{canary}\" }]\nobserve = { wipe = true }\n",
+    )
+    .expect("cases");
+    let flag: &[&str] = if cfg!(target_os = "linux") {
+        &[]
+    } else {
+        &["--wipe-proved-elsewhere"]
+    };
+    let ran = run_with(&ref_export(), "export", &cases, &out.join("out"), flag);
+    assert_failed(&ran, "open.0");
+    assert!(!ran.report.contains("Linux runner"), "{}", ran.report);
     std::fs::remove_dir_all(&out).expect("clean");
 }
 
@@ -332,6 +500,10 @@ fn an_outage_answer_states_its_retry_after_and_backend_status() {
     std::fs::remove_dir_all(&out).expect("clean");
 }
 
+/// A `[[login]]` case that completes a login against the reference redirect image: what a login-only file needs
+/// for its auth suite.
+const COMPLETES: &str = "\n[[login]]\nname = \"redirect, then complete\"\nsettings = { subject = \"ada\", capture_to = \"{dir}\" }\n\n[[login.steps]]\nbegin = { redirect_uri = \"https://app.test/callback\", state_key = \"k9\", nonce = \"n9\" }\nexpect = { redirect = { present = [\"state\"] } }\n\n[[login.steps]]\ncomplete = { callback_query = \"state=k9&code=ok.n9\", redirect_uri = \"https://app.test/callback\", nonce = \"n9\" }\nexpect = { subject = \"ada\" }\n";
+
 /// `fresh`: each BEGIN must draw its own value of a query parameter. Two BEGINs with their own state keys pass;
 /// two with the same one fail.
 #[test]
@@ -341,7 +513,7 @@ fn each_begin_draws_a_fresh_state() {
         let cases = out.join(name);
         std::fs::write(
             &cases,
-            format!("format = \"busbar.conformance.cases/1\"\nkind = \"auth\"\nsuite_exempt = \"a login-only reference image\"\n\n[image]\nformer_names = [\"ref-login-redirect\"]\n\n[[login]]\nname = \"two begins\"\nsettings = {{ subject = \"ada\", capture_to = \"{{dir}}\" }}\n\n[[login.steps]]\nbegin = {{ redirect_uri = \"https://app.test/callback\", state_key = \"k1\" }}\nexpect = {{ redirect = {{ fresh = [\"state\"] }} }}\n\n[[login.steps]]\nbegin = {{ redirect_uri = \"https://app.test/callback\", state_key = \"{second}\" }}\nexpect = {{ redirect = {{ fresh = [\"state\"] }} }}\n"),
+            format!("format = \"busbar.conformance.cases/1\"\nkind = \"auth\"\n\n[image]\nformer_names = [\"ref-login-redirect\"]\n\n[[login]]\nname = \"two begins\"\nsettings = {{ subject = \"ada\", capture_to = \"{{dir}}\" }}\n\n[[login.steps]]\nbegin = {{ redirect_uri = \"https://app.test/callback\", state_key = \"k1\" }}\nexpect = {{ redirect = {{ fresh = [\"state\"] }} }}\n\n[[login.steps]]\nbegin = {{ redirect_uri = \"https://app.test/callback\", state_key = \"{second}\" }}\nexpect = {{ redirect = {{ fresh = [\"state\"] }} }}\n{COMPLETES}"),
         )
         .expect("cases");
         cases
@@ -399,6 +571,7 @@ fn run_env(image: &Path, cases: &Path, out: &Path, env: &[(&str, &str)]) -> Ran 
         code: output.status.code(),
         verdict: std::fs::read_to_string(out.join("verdict.json")).unwrap_or_default(),
         report: std::fs::read_to_string(out.join("report.txt")).unwrap_or_default(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
 

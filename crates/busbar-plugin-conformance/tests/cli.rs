@@ -211,3 +211,14 @@ fn a_call_without_out_is_a_usage_error() {
         .expect("the runner starts");
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn the_usage_names_the_wipe_deferral_switch() {
+    let output = Command::new(RUNNER)
+        .arg("--help")
+        .output()
+        .expect("the runner starts");
+    assert_eq!(output.status.code(), Some(0));
+    let usage = String::from_utf8_lossy(&output.stdout);
+    assert!(usage.contains("[--wipe-proved-elsewhere]"), "{usage}");
+}
