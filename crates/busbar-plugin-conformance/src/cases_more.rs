@@ -935,6 +935,48 @@ expect = { refused = "R_NOT_FOUND" }
     }
 
     #[test]
+    fn suite_exempt_is_refused_the_kind_suite_is_required() {
+        let text = "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\nsuite_exempt = \"no service in CI\"\n\n[[open]]\nname = \"o\"\nexpect = \"ok\"\n";
+        let e = parse(text, "export").err().expect("refused");
+        assert_eq!(e.at, "suite_exempt");
+        assert!(
+            e.to_string().contains("the export suite is required"),
+            "{e}"
+        );
+        let auth = "format = \"busbar.conformance.cases/1\"\nkind = \"auth\"\nsuite_exempt = \"login only\"\n\n[[login]]\nname = \"l\"\n[[login.steps]]\ncredential = { username = \"ada\" }\nexpect = { subject = \"ada\" }\n";
+        let e = parse(auth, "auth").err().expect("refused");
+        assert_eq!(e.at, "suite_exempt");
+        assert!(e.to_string().contains("the auth suite is required"), "{e}");
+    }
+
+    const LOGIN_ONLY: &str = r#"
+format = "busbar.conformance.cases/1"
+kind = "auth"
+
+[[login]]
+name = "a credential login"
+[[login.steps]]
+credential = { username = "ada", password = "pw" }
+expect = { subject = "ada" }
+"#;
+
+    fn ids(text: &str, kind: &str) -> Vec<String> {
+        crate::cases::case_ids(&parse(text, kind).expect("parses"))
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    #[test]
+    fn an_auth_file_with_no_auth_case_runs_the_login_only_check_in_the_suite_slot() {
+        assert_eq!(ids(LOGIN_ONLY, "auth"), ["admit", "login-only", "login.0"]);
+        let with_suite = format!("{LOGIN_ONLY}\n[[auth]]\nname = \"verify\"\n");
+        assert_eq!(ids(&with_suite, "auth"), ["admit", "suite.0", "login.0"]);
+        let export = "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[[open]]\nname = \"o\"\nexpect = \"ok\"\n";
+        assert_eq!(ids(export, "export"), ["admit", "open.0"]);
+    }
+
+    #[test]
     fn an_echo_case_parses_for_a_transport_only() {
         let cases = parse(ECHO, "transport").expect("parses");
         let echo = &cases.more.echo[0];
