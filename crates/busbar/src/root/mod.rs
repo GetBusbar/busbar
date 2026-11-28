@@ -213,8 +213,7 @@ pub mod registry;
 )]
 pub(crate) mod native_secrets;
 /// The launch variables 1.6.0 retired: the BUSBAR-3029 "set but ignored" notice.
-// Only the Linux boot loads plugin images, so only it (and the tests) names a retired carrier.
-#[cfg(any(target_os = "linux", test))]
+// Every platform's boot names a retired carrier: its dropped-in image is ignored with a notice (`min3_boot::retired_image`).
 pub(crate) mod retired_carriers;
 pub(crate) mod retired_env;
 pub(crate) mod secret_custody;
