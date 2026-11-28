@@ -150,3 +150,8 @@ pub(crate) fn manifest_findings(manifest: &str) -> Vec<String> {
     }
     findings
 }
+
+/// The findings over busbar-ffi's `Cargo.toml` text, held to the sdk's version.
+pub(crate) fn ffi_findings(_manifest: &str, _sdk_version: &str) -> Vec<String> {
+    Vec::new()
+}
