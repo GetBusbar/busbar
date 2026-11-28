@@ -894,7 +894,7 @@ fn rewrite_key_takes_a_free_describe_number() {
     assert!(is_describe(p::D_REWRITE_KEY) && p::LIST.contains(&p::D_REWRITE_KEY));
     assert!(!p::ADDED_LIST.contains(&p::D_REWRITE_KEY));
     assert!(!plane::RETIRED_TAGS.contains(&p::D_REWRITE_KEY));
-    for other in [p::D_HEAD_READ, p::D_HELD_PUSH, p::D_UPSTREAM_CARRIER] {
+    for other in [p::D_HEAD_READ, p::D_HELD_PUSH, 0x01CC] {
         assert_ne!(p::D_REWRITE_KEY, other);
     }
     assert_eq!(plane::REWRITE_KEYS_MAX, 16);
