@@ -1264,6 +1264,7 @@ def main():
         return 2
     suite, standard, plan = SUITES[which]
     out = os.environ.get("CONFORMANCE_OUT") or tempfile.mkdtemp(prefix="evidence-out.")
+    os.environ["CONFORMANCE_OUT"] = out
     os.makedirs(out, exist_ok=True)
     work = tempfile.mkdtemp(prefix=f"evidence-{which}.")
     log = os.path.join(out, "build.log")

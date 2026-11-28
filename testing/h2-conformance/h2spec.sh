@@ -28,8 +28,10 @@
 # without a Docker socket, host network, image pull or tool download.
 # Writes $CONFORMANCE_OUT/verdict.json and the JUnit reports beside it.
 set -uo pipefail
-: "${CONFORMANCE_OUT:?}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Without a driver (the release engine job) the evidence lands under the checkout's target/conformance.
+CONFORMANCE_OUT="${CONFORMANCE_OUT:-$repo/target/conformance/${CONFORMANCE_SUITE:?}}"
+mkdir -p "$CONFORMANCE_OUT"
 say() { printf 'h2: %s\n' "$*" >&2; }
 
 H2SPEC_VER=v2.6.0

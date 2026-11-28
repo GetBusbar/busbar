@@ -38,8 +38,10 @@
 # Test hooks: BUSBAR_DEV_PROVENANCE_DIR=<dir with the assets>, BUSBAR_BUILDER_PUB=<key file>.
 set -uo pipefail
 
-: "${CONFORMANCE_OUT:?}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Without a driver (the release engine job) the evidence lands under the checkout's target/conformance.
+CONFORMANCE_OUT="${CONFORMANCE_OUT:-$here/target/conformance/${CONFORMANCE_SUITE:?}}"
+mkdir -p "$CONFORMANCE_OUT"
 COSIGN_TAG=v2.6.5
 SV_BASE="https://github.com/slsa-framework/slsa-verifier/releases/download/v2.7.1"
 PTYPE=https://modernci.dev/attestation/check-output/v1
