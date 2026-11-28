@@ -7,12 +7,13 @@
 //! - rule 1a (SDK-CRATE-DESIGN §3, §6): the only busbar normal/build dependency is `busbar-plugin-sdk`, taken from
 //!   the engine on the forge ([`ENGINE_GIT`]) by its tag `sdk-v<version>` with `version = "=<version>"` (cargo
 //!   then checks the tag's manifest), plus a kind-free helper whose only busbar dependency is the sdk with
-//!   default features; no other engine crate (`busbar-plugin-abi`, `busbar-plugin-test`, `busbar-crypto-backend`,
-//!   `busbar-contract`, `plugin-loader`, `busbar-kernel*`, `busbar-core-*`), no other plugin crate, and never
+//!   default features; no other engine crate (`busbar-ffi` reaches a plugin only beneath the sdk, never as its own
+//!   edge; `busbar-contract`, `plugin-loader`, `busbar-kernel*`, `busbar-core-*` never), no other plugin crate, and never
 //!   GitHub (mirror-only), a rev, a branch, a path or a registry for the sdk;
 //! - rule 1b: no direct busbar dev-dependency at all (the repo's own crates aside): conformance is the engine's
-//!   CI job (`busbar-conformance`), a plugin keeps plain unit tests (SDK-CRATE-DESIGN §5);
-//! - rule 3: no `host` feature on `busbar-plugin-sdk` (the host side is the engine's `busbar-plugin-host`);
+//!   CI job (`busbar-plugin-conformance`), a plugin keeps plain unit tests (SDK-CRATE-DESIGN §5);
+//! - rule 3: none of the sdk's core or test features on `busbar-plugin-sdk` ([`CORE_ONLY_FEATURES`]: `host`, core's
+//!   calling side; `conformance` and `test-support`, the conformance runner's and the engine's tests): no test kit;
 //! - rule 8: no `vendor`/`third_party` directory, no `path =` outside the repo, every `[patch]` entry has
 //!   an `upstream PR:` comment, no `legacy`/`historical`/`source_interpretation`/`migration` module;
 //! - rule 9: `std::fs`, `File`, `OpenOptions`, `tokio::fs` only in a repo whose manifest declares the
@@ -49,6 +50,8 @@ pub(crate) const SDK: &str = "busbar-plugin-sdk";
 pub(crate) const ENGINE_GIT: &str = "https://git.getbusbar.dev/GetBusbar/busbar.git";
 /// The sdk's tag prefix: `sdk-v<its manifest version>`.
 pub(crate) const SDK_TAG_PREFIX: &str = "sdk-v";
+/// The sdk features a plugin never enables (rule 3): core's side and the test-only ones.
+pub(crate) const CORE_ONLY_FEATURES: [&str; 3] = ["host", "conformance", "test-support"];
 
 /// `busbar-{auth,export,hook,plane,secret,store,transport}-*`.
 pub(crate) fn is_plugin_crate(name: &str) -> bool {
@@ -122,7 +125,7 @@ pub(crate) fn dep_findings(meta: &json::Value) -> Vec<String> {
                     for inner in deps_of(&packages, dname) {
                         let iname = inner["name"].as_str().unwrap_or("");
                         let normal = !matches!(inner["kind"].as_str(), Some("dev"));
-                        if normal && iname.starts_with("busbar-") && !members.contains(iname) {
+                        if normal && iname.starts_with("busbar-") {
                             if iname != SDK {
                                 findings.push(format!(
                                     "{dname}: helper depends on {iname}; a kind-free helper's only busbar dependency is {SDK} (§15 rule 1a)"
@@ -145,14 +148,15 @@ pub(crate) fn dep_findings(meta: &json::Value) -> Vec<String> {
             }
             if dname == SDK {
                 findings.extend(sdk_edge_findings(pname, dep));
-                let host = dep["features"]
+                for feature in dep["features"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .any(|feature| feature == "host");
-                if host {
+                    .filter_map(|feature| feature.as_str())
+                    .filter(|feature| CORE_ONLY_FEATURES.contains(feature))
+                {
                     findings.push(format!(
-                        "{pname}: enables {SDK}/host on a normal or build edge (§15 rule 3)"
+                        "{pname}: enables {SDK}/{feature} on a normal or build edge; a plugin takes no core or test feature (§15 rule 3)"
                     ));
                 }
             } else if is_plugin_crate(dname) {
