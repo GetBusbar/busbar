@@ -421,7 +421,7 @@ impl<'a> Ctx<'a> {
                 Ok((size, align, offsets))
             }
             Repr::C => {
-                let mut at = 0;
+                let mut at: u64 = 0;
                 let mut align = s.align.unwrap_or(1);
                 for f in &s.fields {
                     let (fs, fa) = self.layout(section, &f.ty)?;
