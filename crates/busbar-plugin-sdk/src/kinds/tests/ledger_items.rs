@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! SDK rc.2 money ruling: ONE generic ledger record `{thing, count}` every kind may state, declared in the
+//! SDK rc.2 money ruling: ONE generic ledger record `{thing, total_micros}` every kind may state, declared in the
 //! generic describe; the plane kind carries no money words (USAGE, USAGE_UNREAD, EXPECT, D_USAGE_CLASS,
 //! D_UNIT_SUM are retired, never reused). Hooks keep their price context (CostTermRec).
 
@@ -19,9 +19,10 @@ fn the_ledger_is_generic_and_numbered() {
         ),
         (0x0050, 0x0051, 0x0061, 0x0062)
     );
-    assert_eq!(core::mem::size_of::<LedgerRec>(), 16);
+    assert_eq!(core::mem::size_of::<LedgerRec>(), 8);
     assert_eq!(core::mem::size_of::<LedgerDeclRec>(), 8);
     assert_eq!(ledger::LD_PRICE_OPTIONAL, 1);
+    assert_eq!(ledger::MICROS, 1_000_000);
     assert_eq!((ledger::LU_UNREADABLE, ledger::LU_TRUNCATED), (1, 2));
     for answer in [tag::LEDGER, tag::LEDGER_UNREAD] {
         assert_eq!(crate::host_side::answer::top_level(answer), Ok(()));
