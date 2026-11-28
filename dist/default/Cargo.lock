@@ -9,6 +9,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "aes"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+dependencies = [
+ "cfg-if",
+ "cipher",
+ "cpufeatures",
+]
+
+[[package]]
 name = "agui-sdk"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -381,13 +392,15 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=9b234e4b9ede520de6e01f03bdc0a55ce5bb2e65#9b234e4b9ede520de6e01f03bdc0a55ce5bb2e65"
+source = "git+https://github.com/GetBusbar/busbar-auth-oauth?rev=5994b5f46592a5835c5ffdf6f45f5c10723d10a6#5994b5f46592a5835c5ffdf6f45f5c10723d10a6"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "busbar-plugin-sdk",
  "percent-encoding",
  "serde",
  "sonic-rs",
+ "tikv-jemallocator",
  "url",
  "zeroize",
 ]
@@ -395,11 +408,15 @@ dependencies = [
 [[package]]
 name = "busbar-auth-sigv4"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=7dcf73e372ae29395837af72dc737e81fe9b28e0#7dcf73e372ae29395837af72dc737e81fe9b28e0"
+source = "git+https://github.com/GetBusbar/busbar-auth-sigv4?rev=99e521d4279bf2015a954c07896260a1e102a0bc#99e521d4279bf2015a954c07896260a1e102a0bc"
 dependencies = [
  "busbar-plugin-sdk",
  "crc32fast",
+ "hex",
+ "jsonschema",
+ "ring",
  "serde",
+ "serde_json",
  "smallvec",
  "sonic-rs",
 ]
@@ -1033,10 +1050,12 @@ dependencies = [
 [[package]]
 name = "busbar-transport-webrtc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=44a1fc6c3afb58d8a5a7d822565991142be57d8a#44a1fc6c3afb58d8a5a7d822565991142be57d8a"
+source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=53a4692697fd29293ee53712d22a0e5b5127d641#53a4692697fd29293ee53712d22a0e5b5127d641"
 dependencies = [
+ "aes",
  "busbar-plugin-sdk",
  "foldhash 0.2.0",
+ "ring",
  "sctp-proto",
  "str0m",
  "str0m-proto",
@@ -1107,6 +1126,16 @@ checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9"
 dependencies = [
  "ciborium-io",
  "half",
+]
+
+[[package]]
+name = "cipher"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
+dependencies = [
+ "crypto-common 0.1.7",
+ "inout",
 ]
 
 [[package]]
@@ -1956,6 +1985,15 @@ dependencies = [
  "hashbrown 0.17.1",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "inout"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
+dependencies = [
+ "generic-array",
 ]
 
 [[package]]
