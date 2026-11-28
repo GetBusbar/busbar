@@ -50,8 +50,8 @@ use super::port_probes::ProbeFar;
 use super::port_serve::{Ran, SessionRun};
 use super::port_session::{Owned, SessionError, UpExchange};
 use super::port_upstream::{
-    target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity,
-    UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
+    target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, RoutedHold, SendFailed,
+    TargetIdentity, UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
 };
 use super::request_admission::{AdmittedRequest, RequestMemberSetReceipt, RequestWalk};
 pub(crate) use super::route::operator_name;
@@ -401,6 +401,12 @@ struct Shared<'a, F: FarEnd> {
     sight: Owned<bool>,
     /// Picks made so far (the walk's attempt number).
     picks: Owned<u32>,
+    /// The member picked before the request's money ([`Members::choose`]): the next pick hands it
+    /// out first, now its money is held at its price.
+    chosen: Owned<Option<Candidate>>,
+    /// The walk is choosing before the money: no admission exists yet to judge a lane unpriced by;
+    /// the admission itself refuses unpriced usage for a principal with a spend budget.
+    choosing: Owned<bool>,
     /// Whether the member in hand has already carried an exchange. Later exchanges must
     /// finish its prior admission and open a fresh one through `FarEnd::followup`.
     member_sent: Owned<bool>,
@@ -554,6 +560,8 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 sighting: false,
                 sight: Owned::new(false),
                 picks: Owned::new(0),
+                chosen: Owned::new(None),
+                choosing: Owned::new(false),
                 member_sent: Owned::new(false),
                 names: Owned::new((Text::EMPTY, Text::EMPTY)),
                 exhausted_wait: Owned::new(None),
@@ -740,8 +748,35 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         true
     }
 
+    async fn choose(&mut self, wants: &Wants) -> RoutedHold {
+        // The pick the walk would make first, made now: verified as every pick is, in hand, never
+        // dialled until the money is held. No member: the walk's candidates are held at their dearest.
+        self.0.choosing.set(true);
+        let picked = self.next(wants).await;
+        self.0.choosing.set(false);
+        match picked {
+            Some(candidate) => {
+                let lane = Arc::from(money_lane(&candidate));
+                self.0.chosen.set(Some(candidate));
+                RoutedHold::Member(lane)
+            }
+            None => self.dearest(wants),
+        }
+    }
+
     async fn next(&mut self, wants: &Wants) -> Option<Candidate> {
         let s = self.0;
+        // The member chosen before the money goes first, its pick already in hand; one whose lane the
+        // admitted rate card cannot price is passed over, as any such pick is.
+        if let Some(chosen) = s.chosen.take() {
+            if !s
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.lane_unpriced(money_lane(&chosen)))
+            {
+                return Some(chosen);
+            }
+        }
         s.selected.set(None);
         if wants.sight {
             // A sighting fetch is the operator's own act (W_SIGHT): a caller's request or a bound
@@ -818,9 +853,10 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     s.verified.set(true);
                     // A member whose lane the request's rate card cannot price is never dialled:
                     // the call is refused before it is served, never served as free (#42).
-                    if s.pending
-                        .as_ref()
-                        .is_some_and(|pending| pending.lane_unpriced(money_lane(&candidate)))
+                    if !s.choosing.get()
+                        && s.pending
+                            .as_ref()
+                            .is_some_and(|pending| pending.lane_unpriced(money_lane(&candidate)))
                     {
                         tracing::warn!(
                             member = %candidate.upstream,

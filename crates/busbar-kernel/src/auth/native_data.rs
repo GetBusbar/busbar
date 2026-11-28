@@ -685,6 +685,13 @@ impl NativeDataRoute {
         preparation: DataPreparation,
         cx: CallCx,
     ) -> Result<PendingData, DataPreparationFailed> {
+        // The ledger rows the chain's instances state while they verify the credential are kept for
+        // this request and adopted by its unit when it registers, so they post to its principal.
+        let ledger = cx.ledger.is_none().then(busbar_ports::ledger::preparing);
+        let cx = CallCx {
+            ledger: ledger.as_ref().map_or(cx.ledger, |ledger| ledger.key()),
+            ..cx
+        };
         // A ticket route: core's ticket verifier judges the head first. The chain below runs
         // only for a request that presents no ticket, on a route whose record also admits a
         // principal; a presented ticket that is refused never reaches it.
@@ -701,7 +708,9 @@ impl NativeDataRoute {
         let preparation = match step {
             Some(issued) => match self.prepare_ticket(preparation, cx, issued).await {
                 TicketStep::Chain(preparation) => preparation,
-                TicketStep::Judged(judged) => return judged,
+                TicketStep::Judged(judged) => {
+                    return judged.map(|pending| PendingData { ledger, ..pending })
+                }
             },
             None => preparation,
         };
@@ -787,6 +796,7 @@ impl NativeDataRoute {
                 selected: None,
                 prepared,
                 deadline: cx.deadline,
+                ledger,
             }),
             Err(reason) => Err(preparation_failed(
                 preparation,
@@ -907,6 +917,7 @@ impl NativeDataRoute {
                 selected: None,
                 prepared,
                 deadline: cx.deadline,
+                ledger: None,
             })),
             Ok(None) if self.record.who.has(Who::PRINCIPAL) => TicketStep::Chain(preparation),
             // The record admits a ticket alone and none is presented: nobody verifies the caller.
@@ -1287,6 +1298,8 @@ pub struct PendingData {
     selected: Option<Arc<SelectedResources>>,
     prepared: Arc<PreparedNativeIdentity>,
     deadline: Instant,
+    /// The ledger the verifying calls kept their rows on, adopted by the unit the request registers.
+    ledger: Option<Arc<busbar_ports::ledger::OpenLedger>>,
 }
 impl PendingData {
     /// Lend the verified request to its plane's resource selector and keep what it selected:
@@ -1563,6 +1576,7 @@ impl PendingData {
             lease,
             key,
             deadline: self.deadline,
+            ledger: self.ledger,
         })
     }
 }
@@ -1686,6 +1700,9 @@ pub struct DataAuthorization {
     /// request; `None` where no ticket store is open, and for a request that may not have a
     /// ticket minted for it ([`PendingData::complete`]).
     _issuing: Option<Serving>,
+    /// The ledger the verifying calls kept their rows on: the unit this authorization registers
+    /// adopts them ([`NativeDataAllocation::register`]).
+    ledger: Option<Arc<busbar_ports::ledger::OpenLedger>>,
 }
 impl DataAuthorization {
     /// The delegate claims when the principal was admitted on a delegated `bbd_` token: the
@@ -2007,6 +2024,11 @@ impl NativeDataAllocation {
                 gate.clone(),
             )
             .ok_or(DataRefused::Unit)?;
+        // The rows the chain stated while it verified the credential belong to this request: its unit
+        // adopts them, so they post on its principal's account.
+        if let Some(ledger) = &authorization.ledger {
+            busbar_ports::ledger::adopt(ledger, unit.get());
+        }
         let context = match InvocationContext::new(
             plan.owners.generation.clone(),
             plan.caller.clone(),

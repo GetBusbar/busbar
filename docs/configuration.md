@@ -1059,6 +1059,21 @@ groups:
   including fee units. The `budget` amount is in MINOR units: hundredths of the abstract cost unit
   the card is priced in (cents when you price in dollars), so `budget: 5000` is 50 cost units. Rejection: the vendor's native
   quota status (429 for most protocols; Bedrock's quota shape is 400-class), naming the bucket.
+  A `budget` is a HOLD at the price of the member Busbar routes to. A request runs in this order:
+  the plane reads it, Busbar verifies the caller, approves its grant (and runs its hooks), CHOOSES the
+  member it will dial first, admits it, then carries it. At admission the request holds its expected
+  usage (the plane's [`expected_units`](#reserved-settings-busbar-owns), rounded up) priced at that member's rate, on
+  every `budget` of its chain: spent + every hold in flight + this hold must fit the amount, or the
+  request is refused (or downgraded, below) before anything is dialled. When the walk falls back to
+  another member, the hold is re-held at that member's price (topped up or released); a fallback whose
+  hold does not fit is refused with the budget's code and that member is never dialled. A walk that
+  cannot know its member before the call holds the price of its dearest candidate. The hold is given
+  back when the request's usage is posted, and the actual usage is what is billed. With no
+  `expected_units` nothing is held and the budget is settle-only. A principal whose chain carries a
+  `budget` is refused `409 unpriced_class` for a member whose usage the card cannot price (its plane
+  has no card, the card has no entry for it, or no price for an expected thing): unpriced usage is
+  never held or billed at nothing. A principal with no `budget` is served and its unpriced usage is
+  recorded, not billed.
 - **`concurrent`** is an in-flight gauge: incremented at admission, released when the response
   stream completes. Rejection: 429, no `Retry-After`. Takes no `pool:` (the gauge is per group).
 
@@ -1101,6 +1116,12 @@ to the plain quota rejection), and cascades are cycle-bounded. Absent (or `on_ex
 exhaustion rejects with the vendor's quota status, today's default. `downgrade` requires
 `downgrade_to:` naming a different existing pool, a `pool:` scope, and the `budget` metric (all
 validated at the door).
+
+A budget is dry for the downgrade when what is spent plus what requests in flight hold reaches its
+amount; the request is then re-routed before its member is chosen, and holds at the price of the member
+chosen in `value`. A request whose own hold does not fit a budget that is not dry is refused with the
+vendor's quota status naming the budget and its `downgrade_to` (it is not re-routed after its member
+was chosen); so is a fallback whose re-held price does not fit.
 
 **Live sessions and streams (`on_exhaustion`).** A budget is a hard ceiling for a SESSION or
 STREAM unit: a realtime voice session, a WebSocket session, a held stream. At each usage report
@@ -1166,7 +1187,16 @@ One pricing table for every plugin kind. A price is `rate(subject, thing)`:
 Only trailing wildcards are allowed: `<kind>/*` prices every instance of a kind, `plane/<term>/*` every lane
 of one plane, `plane/*` every plane. The most specific entry that matches a subject wins as a whole: its
 things are never merged with a wildcard's, so each price comes from one line. A thing no matching entry
-prices is recorded, never billed (Busbar warns once per subject and thing).
+prices is recorded, never billed (Busbar warns once per subject and thing). A principal with a spend
+`budget` is refused `409 unpriced_class` for a member whose usage cannot be priced, never served at
+nothing; a spend budget holds a request's expected usage at the price of the member Busbar routes to
+(see [`budget`](#groups)).
+
+Every row a plugin states (`{thing, total}`, the request's latest total of the thing in millionths) is
+audited as it is stated and posted to the principal of the request it was stated for. The rows an auth
+instance states while it verifies a data request's credential are kept for that request and posted with
+its usage once it is admitted; rows stated for no admitted request are recorded under the stating
+plugin's system identity, never billed to a principal.
 
 ```yaml
 pricing:
@@ -1950,7 +1980,7 @@ for them. A plane that declares no member-set path has no member sets.
 | `timeout` | A registration's wall-clock bound on one attempt to reach it. |
 | `rate_card` | The plane's rate card, one lane per entry. See [Per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). |
 | `fees` | The plane's `per_request` and `per_session` fees. |
-| `expected_units` | The operator's expectation per request of each ledger thing the plane declares (`{<thing>: <count>}`, each a finite number at or above zero): what Busbar shows a hook as a cost term's expected units and reserves on a budget before the call. A thing with none is left out of cost recipes and its budget is settle-only. Busbar's, never part of the plane's settings; a thing the plane does not ledger is refused when the plane opens. |
+| `expected_units` | The operator's expectation per request of each ledger thing the plane declares (`{<thing>: <count>}`, each a finite number at or above zero): what Busbar shows a hook as a cost term's expected units and holds before the call: as a count on a budget of a unit, and priced at the member Busbar routes to on a spend `budget` (see [`limits`](#groups)). A thing with none is left out of cost recipes and its budget is settle-only. Busbar's, never part of the plane's settings; a thing the plane does not ledger is refused when the plane opens. |
 
 ---
 

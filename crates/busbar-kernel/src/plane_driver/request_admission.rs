@@ -830,6 +830,7 @@ impl RequestAllocation {
             charges: self.charges,
             fee_units: self.fee_units,
             estimates: super::usage::UnitEstimates::default(),
+            hold: super::port_upstream::RoutedHold::Unrouted,
             _fleet_admission: self.fleet_admission.take(),
             armed: true,
         })
@@ -923,9 +924,12 @@ pub struct RequestMemberSetReceipt {
     charges: bool,
     /// The fee units the unit's route charges ([`RequestAllocation::charging`]).
     fee_units: busbar_kernel_ledger::cost::FeeUnits,
-    /// The unit of work's estimates, known when its money is asked (design d): its admission
-    /// reserves them on every budget of a unit they reach. Empty until the session states them.
+    /// The unit of work's estimates, known when its money is asked: its admission holds them on
+    /// every budget of a unit they reach. Empty until the session states them.
     estimates: super::usage::UnitEstimates,
+    /// The member the walk chose before the money is asked: the admission holds the estimates at
+    /// its price on every spend budget. Unrouted until the session chooses.
+    hold: super::port_upstream::RoutedHold,
     // Released with CommittingRequest after synchronous admission, before provider work.
     _fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
@@ -952,10 +956,15 @@ impl RequestMemberSetReceipt {
     pub fn downgraded(&self) -> Option<&str> {
         self.asked.as_ref().map(|_| self.domain.name())
     }
-    /// The unit of work's estimates, stated before its money is asked (design d). Only the
-    /// request's own admission step sets them, from what its plane stated.
+    /// The unit of work's estimates, known before its money is asked. Only the request's own
+    /// admission step sets them.
     pub(in crate::plane_driver) fn estimate(&mut self, estimates: super::usage::UnitEstimates) {
         self.estimates = estimates;
+    }
+    /// The member the walk chose before the money is asked. Only the request's own admission step
+    /// sets it.
+    pub(in crate::plane_driver) fn hold(&mut self, hold: super::port_upstream::RoutedHold) {
+        self.hold = hold;
     }
     pub fn begin(mut self) -> Result<CommittingRequest, AdmissionError> {
         if !self.context.is_live() {
@@ -1012,6 +1021,11 @@ impl CommittingRequest {
     pub fn estimates(&self) -> &super::usage::UnitEstimates {
         &self.route.estimates
     }
+    /// The member the walk chose before the money: the price its admission holds the estimates at
+    /// on every spend budget.
+    pub fn hold(&self) -> &super::port_upstream::RoutedHold {
+        &self.route.hold
+    }
     pub fn unit(&self) -> UnitKey {
         UnitKey::new(self.route.context.unit())
     }
@@ -1043,7 +1057,7 @@ impl CommittingRequest {
         {
             return Err(AdmissionError::Money);
         }
-        self.finish(money, grant, governance, book, open)
+        self.finish(money, grant, governance, book, open, true)
     }
 
     /// The money owner calls this only while its existing live-parent/child transaction is held.
@@ -1066,9 +1080,11 @@ impl CommittingRequest {
         {
             return Err(AdmissionError::Money);
         }
-        self.finish(money, grant, governance, book, open)
+        self.finish(money, grant, governance, book, open, false)
     }
 
+    /// `own_hold`: the admission owns its grant (a child shares its parent's and never re-holds
+    /// it).
     fn finish(
         mut self,
         money: Arc<UnitMoney>,
@@ -1076,6 +1092,7 @@ impl CommittingRequest {
         governance: Arc<GovState>,
         book: Arc<()>,
         open: Arc<()>,
+        own_hold: bool,
     ) -> Result<AdmittedRequest, AdmissionError> {
         if !self.accepts_governance(&governance) {
             return Err(AdmissionError::Principal);
@@ -1094,6 +1111,8 @@ impl CommittingRequest {
             command: self.route.command.clone(),
             selection: self.route.selection.clone(),
             charges: self.route.charges,
+            estimates: self.route.estimates.clone(),
+            own_hold,
             money,
             grant,
             governance,
@@ -1123,6 +1142,11 @@ pub struct AdmittedRequest {
     selection: Option<Arc<SelectedResources>>,
     /// The unit's route charges a money unit ([`RequestAllocation::counted`]).
     charges: bool,
+    /// The unit of work's estimates, as its admission held them: each member its walk takes
+    /// re-holds them at that member's price ([`Self::rehold`]).
+    estimates: super::usage::UnitEstimates,
+    /// The admission owns its grant's hold; a child sharing its parent's never re-holds it.
+    own_hold: bool,
     money: Arc<UnitMoney>,
     grant: Arc<AdmitGrant>,
     governance: Arc<GovState>,
@@ -1130,6 +1154,28 @@ pub struct AdmittedRequest {
     open: Arc<()>,
 }
 impl AdmittedRequest {
+    /// The walk took the member priced on `lane`: the admission's hold is re-held at its price (a
+    /// top-up or a release), refused as its spend budget refuses. A unit that charges no money, a
+    /// child, and an admission held at no member keep what they hold.
+    pub(in crate::plane_driver) fn rehold(
+        &self,
+        lane: &str,
+    ) -> Result<(), crate::governance::LimitBlocked> {
+        if !self.own_hold || !self.charges || !self.grant.follows_member() {
+            return Ok(());
+        }
+        let mut estimates = smallvec::SmallVec::<[(&str, busbar_contract::count::Count); 8]>::new();
+        estimates.extend(self.estimates.each());
+        self.governance.rehold(
+            &self.money.cost,
+            &self.money.key,
+            &self.grant,
+            &self.money.member_set,
+            self.money.arrived,
+            &estimates,
+            crate::governance::HoldAt::Member(lane),
+        )
+    }
     /// Same original monetary and invocation ownership, including after effects retire.
     /// This comparison grants no new admission and cannot be satisfied by a reused unit number.
     pub fn same_admission(&self, other: &Self) -> bool {

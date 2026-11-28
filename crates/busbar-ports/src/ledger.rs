@@ -83,6 +83,17 @@ impl RequestLedger {
             .insert((stater.clone(), thing.into()), total_micros);
     }
 
+    /// Move every row of `earlier` here. A row this ledger already keeps for the same (stater, thing) is
+    /// newer and stays.
+    fn adopt(&self, earlier: &Self) {
+        let rows =
+            std::mem::take(&mut *earlier.rows.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut kept = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        for (row, total) in rows {
+            kept.entry(row).or_insert(total);
+        }
+    }
+
     /// The kept rows, taken once: grouped by stater, each thing's latest total. A second take is empty, so the
     /// request is posted once whatever ends it.
     #[must_use]
@@ -184,6 +195,41 @@ pub fn open(unit: u64) -> Option<Arc<OpenLedger>> {
     open.retain(|_, held| held.strong_count() > 0);
     open.insert(unit, Arc::downgrade(&ledger));
     Some(ledger)
+}
+
+/// The key space of preparing ledgers: the top bit, which no registered unit number reaches.
+const PREPARING: u64 = 1 << 63;
+
+/// Open a request's PREPARING ledger, before its unit is registered: the ledger of the calls made while
+/// the request is verified (an auth instance's credential check). Its key is passed in those calls'
+/// context; the unit adopts its rows when it opens ([`adopt`]), so they post on the request's own account.
+/// Rows no unit adopts are handed on as unposted when it drops (recorded, never billed to a principal).
+#[must_use]
+pub fn preparing() -> Arc<OpenLedger> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & !PREPARING;
+    let ledger = Arc::new(OpenLedger {
+        key: LedgerKey(PREPARING | n.max(1)),
+        rows: RequestLedger::default(),
+    });
+    let mut open = open_ledgers()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    open.retain(|_, held| held.strong_count() > 0);
+    open.insert(ledger.key.get(), Arc::downgrade(&ledger));
+    drop(open);
+    ledger
+}
+
+/// The unit `unit` opened for the request `preparing` was kept for: every row stated while the request was
+/// prepared moves to the unit's ledger (a row the unit already keeps for the same thing is newer and stays).
+/// `false`: no ledger of `unit` is open, and the rows stay where they are.
+pub fn adopt(preparing: &OpenLedger, unit: u64) -> bool {
+    let Some(ledger) = held(unit) else {
+        return false;
+    };
+    ledger.rows.adopt(&preparing.rows);
+    true
 }
 
 /// Audit one row a kind posts on its own path (the plane, whose session rows its own walk keeps and its unit bills):

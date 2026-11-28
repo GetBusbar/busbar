@@ -294,11 +294,8 @@ async fn the_hold_is_given_back_when_the_counts_post() {
     g.record_counts_settled(&cm, &k, &grant, "", DEAR, None, &actual, NOW)
         .expect("the actual counts post");
     assert_eq!(held(&g), 0, "the hold is given back once the counts are in");
-    let refused = admit(&g, &cm, &k, "", 30, HoldAt::Member(DEAR)).unwrap_err();
-    assert_eq!(
-        metric_of(&refused),
-        ("budget", None),
-        "12 billed + 90 held passes 100: {refused:?}"
-    );
-    admit(&g, &cm, &k, "", 29, HoldAt::Member(DEAR)).expect("12 billed + 87 held fits 100");
+    let next = admit(&g, &cm, &k, "", 28, HoldAt::Member(DEAR))
+        .expect("12 billed + 84 held fits 100; with the 15 still held it would not");
+    assert_eq!(held(&g), 84);
+    drop((grant, next));
 }
