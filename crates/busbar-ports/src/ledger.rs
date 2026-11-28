@@ -401,6 +401,79 @@ mod tests {
         assert_eq!(preparing.take()[auth.stater()]["calls"], 1_000_000);
     }
 
+    /// What reached a sink, one line per call, for the rows of one instance.
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<String>>);
+
+    impl Recording {
+        fn push(&self, line: String) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(line);
+        }
+
+        fn seen(&self, instance: &str) -> Vec<String> {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .filter(|line| line.contains(&format!(" {instance}/")))
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl LedgerSink for Recording {
+        fn audited(&self, _key: LedgerKey, stater: &Stater, thing: &str, total_micros: u64) {
+            self.push(format!(
+                "audited {}/{thing}={total_micros}",
+                stater.instance
+            ));
+        }
+
+        fn unattributed(&self, _key: LedgerKey, stater: &Stater, thing: &str, total_micros: u64) {
+            self.push(format!(
+                "unattributed {}/{thing}={total_micros}",
+                stater.instance
+            ));
+        }
+
+        fn unread(&self, _key: LedgerKey, stater: &Stater, reason: u8) {
+            self.push(format!("unread {}/{reason}", stater.instance));
+        }
+
+        fn unposted(&self, _key: LedgerKey, rows: BTreeMap<Stater, BTreeMap<String, u64>>) {
+            for (stater, things) in rows {
+                for (thing, total) in things {
+                    self.push(format!("unposted {}/{thing}={total}", stater.instance));
+                }
+            }
+        }
+    }
+
+    /// A row stated before core's ledger takes rows (a store call at boot, before the governor exists)
+    /// is not lost: once core's sink takes rows it receives that row, its audit first.
+    #[test]
+    fn a_row_stated_before_the_governor_exists_reaches_it_audit_first() {
+        let door = InstanceLedger::new(
+            KindCode::Store,
+            "before-governor",
+            Arc::from(vec![Box::<str>::from("calls")]),
+        );
+        door.keep(LedgerKey::NONE, "calls", 7);
+        let sink = Arc::new(Recording::default());
+        install(sink.clone());
+        assert_eq!(
+            sink.seen("before-governor"),
+            [
+                "audited before-governor/calls=7",
+                "unattributed before-governor/calls=7"
+            ],
+            "the row reaches core's sink, audited first"
+        );
+    }
+
     #[test]
     fn a_row_for_no_open_request_is_not_kept() {
         let ledger = open(u64::MAX - 9).expect("a unit");
