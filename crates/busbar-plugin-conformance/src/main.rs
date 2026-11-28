@@ -13,9 +13,12 @@
 //! `former_names`; trust is this image only), then every case of the cases file runs, each in its own process:
 //! describe facts, settings opens and refusals, the kind suite, migrations. It writes `<dir>/verdict.json`
 //! (`busbar.conformance.verdict/1`, suite `kind-<kind>`) and `<dir>/report.txt`, and exits 0 only when every
-//! case passed and the kind suite ran at least once; 1 when a case failed or the cases file is wrong; 2 when it
-//! was called wrongly or cannot write `--out`. The cases file is data only (format `busbar.conformance.cases/1`);
-//! `CASES-FORMAT.md` in this crate is its reference.
+//! case passed and the kind suite was met (a `[[<kind>]]` case; for an auth image that declares login and no verify,
+//! a `[[login]]` case that completes a login); 1 when a case failed, the suite was not met or the cases file is
+//! wrong; 2 when it was called wrongly or cannot write `--out`. Off Linux, `--wipe-proved-elsewhere` defers every
+//! wipe observation to the Linux leg (reported in the report and the verdict, not run); on Linux it is refused
+//! (exit 1). The cases file is data only (format `busbar.conformance.cases/1`); `CASES-FORMAT.md` in this crate is
+//! its reference.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
@@ -33,7 +36,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: busbar-plugin-conformance --image <plugin library> --kind <store|secret|auth|hook|export|plane|transport> --cases <cases.toml> --out <dir>";
+const USAGE: &str = "usage: busbar-plugin-conformance --image <plugin library> --kind <store|secret|auth|hook|export|plane|transport> --cases <cases.toml> --out <dir> [--wipe-proved-elsewhere]\n  --wipe-proved-elsewhere  off Linux only: defer every wipe observation to the Linux leg (reported, not run); refused on Linux";
+
+/// The switch that defers wipe observations off Linux.
+const WIPE_ELSEWHERE: &str = "--wipe-proved-elsewhere";
 
 /// How much of a case's output the report keeps (its tail).
 const KEEP: usize = 16 * 1024;
@@ -45,10 +51,13 @@ struct Args {
     out: Option<PathBuf>,
     /// Internal: run this one case in this process (the parent's per-case child).
     case: Option<String>,
+    /// `--wipe-proved-elsewhere`: wipe observations are deferred to the Linux leg (never on Linux).
+    wipe_proved_elsewhere: bool,
 }
 
 fn args(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let (mut image, mut kind, mut cases, mut out, mut case) = (None, None, None, None, None);
+    let mut wipe_proved_elsewhere = false;
     while let Some(arg) = raw.next() {
         let arg = arg
             .into_string()
@@ -57,6 +66,16 @@ fn args(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
             Some((f, v)) if f.starts_with("--") => (f.to_owned(), Some(OsString::from(v))),
             _ => (arg, None),
         };
+        if flag == WIPE_ELSEWHERE {
+            if inline.is_some() {
+                return Err(format!("{WIPE_ELSEWHERE} takes no value"));
+            }
+            if wipe_proved_elsewhere {
+                return Err(format!("{WIPE_ELSEWHERE} is given twice"));
+            }
+            wipe_proved_elsewhere = true;
+            continue;
+        }
         let slot = match flag.as_str() {
             "--image" => &mut image,
             "--kind" => &mut kind,
@@ -94,6 +113,7 @@ fn args(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
         cases: PathBuf::from(need(cases, "--cases")?),
         out,
         case,
+        wipe_proved_elsewhere,
     })
 }
 
@@ -126,6 +146,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Err(e) = wipe_deferral_allowed(args.wipe_proved_elsewhere, cfg!(target_os = "linux")) {
+        eprintln!("busbar-plugin-conformance: {e}\n{USAGE}");
+        return ExitCode::from(1);
+    }
     match (&args.case, &args.out) {
         (Some(id), _) => one(&args, id),
         (None, Some(out)) => all(&args, out),
@@ -133,12 +157,53 @@ fn main() -> ExitCode {
     }
 }
 
+/// `--wipe-proved-elsewhere` is refused on Linux: the Linux leg is where every wipe proof runs, so it never defers one.
+fn wipe_deferral_allowed(wipe_proved_elsewhere: bool, linux: bool) -> Result<(), String> {
+    if wipe_proved_elsewhere && linux {
+        return Err(format!(
+            "{WIPE_ELSEWHERE} is refused on Linux: this leg proves every wipe observation"
+        ));
+    }
+    Ok(())
+}
+
+/// The run-level fault when the kind suite is not met: no `[[<kind>]]` case, or, for a login-only auth file, no
+/// `[[login]]` case that completes a login.
+fn suite_unmet(cases: &cases::Cases) -> Option<String> {
+    if !cases.suites.is_empty() {
+        return None;
+    }
+    if cases::login_only(cases) {
+        if cases.more.login.iter().any(cases::more::Login::completes) {
+            return None;
+        }
+        return Some(
+            "the cases file states no [[auth]] case and no [[login]] case completes a login: the auth suite must run at \
+             least once (an image that declares login and no verify meets it with a [[login]] case that completes a \
+             login; any other image needs an [[auth]] case)"
+                .to_owned(),
+        );
+    }
+    Some(format!(
+        "the cases file states no [[{}]] case: the {} suite must run at least once",
+        cases.kind, cases.kind
+    ))
+}
+
 /// The child: one case, in this process. Facts go to stdout; a failure's reason too, then exit 1.
 fn one(args: &Args, id: &str) -> ExitCode {
     let parsed = std::fs::read_to_string(&args.cases)
         .map_err(|e| format!("{}: {e}", args.cases.display()))
         .and_then(|text| cases::parse(&text, &args.kind).map_err(|e| e.to_string()));
-    let result = parsed.and_then(|cases| run::case(&cases, id, &args.image, &args.cases));
+    let result = parsed.and_then(|cases| {
+        run::case(
+            &cases,
+            id,
+            &args.image,
+            &args.cases,
+            args.wipe_proved_elsewhere,
+        )
+    });
     match result {
         Ok(facts) => {
             for fact in facts {
@@ -171,6 +236,8 @@ fn all(args: &Args, out: &Path) -> ExitCode {
         image_sha256,
         cases: &args.cases,
         note: None,
+        wipe_proved_elsewhere: args.wipe_proved_elsewhere,
+        deferred: Vec::new(),
     };
     let parsed = std::fs::read_to_string(&args.cases)
         .map_err(|e| {
@@ -186,19 +253,16 @@ fn all(args: &Args, out: &Path) -> ExitCode {
     let (outcomes, problem) = match parsed {
         Err(problem) => (Vec::new(), Some(problem)),
         Ok(cases) => {
-            let problem =
-                (cases.suites.is_empty() && cases.more.suite_exempt.is_none()).then(|| {
-                    format!(
-                        "the cases file states no [[{}]] case: the {} suite must run at least once",
-                        cases.kind, cases.kind
-                    )
-                });
-            run.note = cases
-                .more
-                .suite_exempt
-                .as_ref()
-                .filter(|_| cases.suites.is_empty())
-                .map(|why| format!("the {} suite is exempt: {why}", cases.kind));
+            let problem = suite_unmet(&cases);
+            if problem.is_none() && cases::login_only(&cases) {
+                run.note = Some(
+                    "the auth suite is met by the [[login]] cases: case login-only proves the image declares login and no verify"
+                        .to_owned(),
+                );
+            }
+            if args.wipe_proved_elsewhere {
+                run.deferred = cases::wipe_case_ids(&cases);
+            }
             (every_case(args, &cases), problem)
         }
     };
@@ -279,7 +343,8 @@ fn every_case(args: &Args, cases: &cases::Cases) -> Vec<verdict::Outcome> {
 /// Run case `id` in a child of this binary within `budget`: whether it passed, and the tail of its output.
 fn child(args: &Args, id: &str, budget: Duration) -> Result<(bool, String), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
-    let mut child = Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .arg("--image")
         .arg(&args.image)
         .arg("--kind")
@@ -287,7 +352,11 @@ fn child(args: &Args, id: &str, budget: Duration) -> Result<(bool, String), Stri
         .arg("--cases")
         .arg(&args.cases)
         .arg("--case")
-        .arg(id)
+        .arg(id);
+    if args.wipe_proved_elsewhere {
+        command.arg(WIPE_ELSEWHERE);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -412,6 +481,20 @@ mod tests {
         assert!(with(&["--wipe-proved-elsewhere"]).is_ok());
         assert!(with(&["--wipe-proved-elsewhere=yes"]).is_err());
         assert!(with(&["--wipe-proved-elsewhere", "--wipe-proved-elsewhere"]).is_err());
+        assert!(
+            with(&["--wipe-proved-elsewhere"])
+                .expect("args")
+                .wipe_proved_elsewhere
+        );
+        assert!(!with(&[]).expect("args").wipe_proved_elsewhere);
+    }
+
+    #[test]
+    fn wipe_proved_elsewhere_is_refused_on_linux_only() {
+        assert!(wipe_deferral_allowed(true, true).is_err());
+        assert!(wipe_deferral_allowed(true, false).is_ok());
+        assert!(wipe_deferral_allowed(false, true).is_ok());
+        assert!(wipe_deferral_allowed(false, false).is_ok());
     }
 
     #[test]

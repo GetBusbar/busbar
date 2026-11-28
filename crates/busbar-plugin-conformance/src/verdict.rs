@@ -3,13 +3,19 @@
 
 //! What a run writes to `--out`: `verdict.json` in the existing `busbar.conformance.verdict/1` schema (the fields
 //! `testing/conformance/run.sh` judges: `schema`, `suite`, `status`, `armed`, and the optional `standard`,
-//! `spec_version`, `reason`), with suite id `kind-<kind>`, and `report.txt`, one block per case.
+//! `spec_version`, `reason`), with suite id `kind-<kind>`, plus the run's facts `host_os` (the OS the runner ran
+//! on), `wipe_proved_elsewhere` (whether `--wipe-proved-elsewhere` was given) and `deferred` (one
+//! `{ case, observation: "wipe", reason: "deferred: proved on the Linux leg" }` per case whose wipe observation that
+//! switch deferred); and `report.txt`, one block per case.
 
 use std::path::Path;
 
 use crate::node::json_string;
 
 pub const SCHEMA: &str = "busbar.conformance.verdict/1";
+
+/// What a wipe observation deferred by `--wipe-proved-elsewhere` is reported as.
+pub const DEFERRED: &str = "deferred: proved on the Linux leg";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
@@ -42,8 +48,12 @@ pub struct Run<'a> {
     pub image: &'a Path,
     pub image_sha256: Option<String>,
     pub cases: &'a Path,
-    /// A stated exemption the verdict carries (the kind suite did not run, and why).
+    /// A fact about how the kind suite was met that the verdict's reason and the report carry.
     pub note: Option<String>,
+    /// `--wipe-proved-elsewhere` was given: every wipe observation of this run is deferred to the Linux leg.
+    pub wipe_proved_elsewhere: bool,
+    /// The ids of the cases whose wipe observation was deferred (each still ran every other assertion).
+    pub deferred: Vec<String>,
 }
 
 /// Write `verdict.json` and `report.txt` under `out`; `problem` is a run-level fault (an unreadable cases
@@ -91,14 +101,36 @@ pub fn write(
             text
         }
     };
+    let reason = if run.deferred.is_empty() {
+        reason
+    } else {
+        format!(
+            "{reason}; {} wipe observation(s) {DEFERRED}",
+            run.deferred.len()
+        )
+    };
+    let deferred: Vec<String> = run
+        .deferred
+        .iter()
+        .map(|id| {
+            format!(
+                "{{\"case\":{},\"observation\":\"wipe\",\"reason\":{}}}",
+                json_string(id),
+                json_string(DEFERRED)
+            )
+        })
+        .collect();
     let verdict = format!(
-        "{{\"schema\":{},\"suite\":{},\"status\":{},\"armed\":true,\"standard\":{},\"spec_version\":{},\"reason\":{}}}\n",
+        "{{\"schema\":{},\"suite\":{},\"status\":{},\"armed\":true,\"standard\":{},\"spec_version\":{},\"reason\":{},\"host_os\":{},\"wipe_proved_elsewhere\":{},\"deferred\":[{}]}}\n",
         json_string(SCHEMA),
         json_string(&format!("kind-{}", run.kind)),
         json_string(if pass { "pass" } else { "fail" }),
         json_string(&format!("busbar plugin {} kind suite", run.kind)),
         json_string(crate::cases::FORMAT),
         json_string(&reason),
+        json_string(std::env::consts::OS),
+        run.wipe_proved_elsewhere,
+        deferred.join(","),
     );
     let mut report = format!(
         "busbar-plugin-conformance {} kind {}\nimage {}{}\ncases {}\n\n",
@@ -117,6 +149,11 @@ pub fn write(
     if let Some(note) = &run.note {
         report.push_str(&format!("NOTE {note}\n\n"));
     }
+    if run.wipe_proved_elsewhere {
+        report.push_str(&format!(
+            "WIPE --wipe-proved-elsewhere: every wipe observation is {DEFERRED} (not run on this host)\n\n"
+        ));
+    }
     for o in outcomes {
         report.push_str(&format!(
             "{:<7} {:<12} {} ({:.1}s)\n",
@@ -125,6 +162,9 @@ pub fn write(
             o.name,
             o.secs
         ));
+        if run.deferred.contains(&o.id) {
+            report.push_str(&format!("        wipe: {DEFERRED}\n"));
+        }
         for line in o.detail.lines() {
             report.push_str("        ");
             report.push_str(line);
@@ -167,6 +207,8 @@ mod tests {
             image_sha256: None,
             cases: Path::new("cases.toml"),
             note: None,
+            wipe_proved_elsewhere: false,
+            deferred: Vec::new(),
         };
         assert!(write(&dir, &run, &[outcome(Status::Pass)], None).expect("write"));
         let text = std::fs::read_to_string(dir.join("verdict.json")).expect("verdict");
@@ -187,6 +229,21 @@ mod tests {
         assert!(!write(&dir, &run, &[], None).expect("write"));
         let text = std::fs::read_to_string(dir.join("verdict.json")).expect("verdict");
         assert!(text.contains(r#""status":"fail""#), "{text}");
+        assert!(
+            text.contains(r#""wipe_proved_elsewhere":false,"deferred":[]}"#),
+            "{text}"
+        );
+        let deferring = Run {
+            wipe_proved_elsewhere: true,
+            deferred: vec!["open.0".to_owned()],
+            ..run
+        };
+        assert!(write(&dir, &deferring, &[outcome(Status::Pass)], None).expect("write"));
+        let text = std::fs::read_to_string(dir.join("verdict.json")).expect("verdict");
+        assert!(
+            text.contains(r#""wipe_proved_elsewhere":true,"deferred":[{"case":"open.0","observation":"wipe","reason":"deferred: proved on the Linux leg"}]}"#),
+            "{text}"
+        );
         std::fs::remove_dir_all(&dir).expect("clean");
     }
 }
