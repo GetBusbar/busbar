@@ -14,6 +14,7 @@ use crate::records::{Full, RecErr, Records, U32Rec, Writer, tag as generic};
 use crate::types::Pair;
 use zerocopy::IntoBytes;
 
+pub mod answer;
 pub mod describe;
 pub mod out;
 pub mod push;
@@ -559,5 +560,33 @@ pub mod retired_attempt {
         assert!(RECORDS.iter().all(|tag| RETIRED_TAGS.contains(tag)));
         assert!(RETIRED_VALUES.contains(&("FB_ATTEMPT_USAGE", FB_ATTEMPT_USAGE as u32)));
         assert!(RETIRED_VALUES.contains(&("FB_PREPARED_ESTIMATES", FB_PREPARED_ESTIMATES as u32)));
+    }
+}
+
+/// Core's own carrier numbers (1.6.0) where core names a far-end transport itself (far-end selection,
+/// the held-request channel, framers). A plugin states CARRIER_DEFAULT (+ a T_PROTOCOL word) and the
+/// loader refuses these numbers from it in UP_CARRIER, UP_NEW and CHANNEL.
+pub mod core_carrier {
+    /// Request/reply over HTTP; the held-request channel.
+    pub const HTTP: u32 = 1;
+    /// Framed messages over HTTP/2.
+    pub const FRAMED_MESSAGES: u32 = 2;
+    /// Duplex messages over an upgraded stream.
+    pub const FRAMED_DUPLEX: u32 = 3;
+}
+
+/// The one place the bounds of a plane's W_* wants are held: the plugin loader proves an answer's accept grammar
+/// against them, the kernel reads the proved wants and judges none of it again (INTERFACE-MOVE MC1).
+pub mod wants {
+    /// The longest sticky-routing key (W_STICKY; §8.6 round 13).
+    pub const STICKY_KEY_MAX: usize = 256;
+
+    /// The most W_NEEDS the walk an RV_ACCEPT states may carry.
+    pub const ACCEPT_NEEDS_MAX: usize = 16;
+
+    /// Whether `key` is a W_* want key (0x100..=0x1FF, §8.6: the wants a FORWARD, or an RV_ACCEPT, states).
+    #[must_use]
+    pub fn is_want(key: u32) -> bool {
+        (0x100..0x200).contains(&key)
     }
 }

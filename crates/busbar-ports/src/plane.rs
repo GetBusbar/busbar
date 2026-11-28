@@ -32,33 +32,8 @@ pub mod route_who {
     pub const OPERATOR: u32 = busbar_plugin_sdk::vocab::route1::WHO_OPERATOR;
 }
 
-/// Core's own carrier numbers (1.6.0) where core names a far-end transport itself (far-end selection,
-/// the held-request channel, framers). A plugin states CARRIER_DEFAULT (+ a T_PROTOCOL word) and the
-/// loader refuses these numbers from it in UP_CARRIER, UP_NEW and CHANNEL.
-pub mod core_carrier {
-    /// Request/reply over HTTP; the held-request channel.
-    pub const HTTP: u32 = 1;
-    /// Framed messages over HTTP/2.
-    pub const FRAMED_MESSAGES: u32 = 2;
-    /// Duplex messages over an upgraded stream.
-    pub const FRAMED_DUPLEX: u32 = 3;
-}
-
-/// The one place the bounds of a plane's W_* wants are held: the plugin loader proves an answer's accept grammar
-/// against them, the kernel reads the proved wants and judges none of it again (INTERFACE-MOVE MC1).
-pub mod wants {
-    /// The longest sticky-routing key (W_STICKY; §8.6 round 13).
-    pub const STICKY_KEY_MAX: usize = 256;
-
-    /// The most W_NEEDS the walk an RV_ACCEPT states may carry.
-    pub const ACCEPT_NEEDS_MAX: usize = 16;
-
-    /// Whether `key` is a W_* want key (0x100..=0x1FF, §8.6: the wants a FORWARD, or an RV_ACCEPT, states).
-    #[must_use]
-    pub fn is_want(key: u32) -> bool {
-        (0x100..0x200).contains(&key)
-    }
-}
+/// Core's own carrier numbers and the bounds of a plane's W_* wants: the sdk's (one codec).
+pub use busbar_plugin_sdk::host_side::codec::plane::{core_carrier, wants};
 
 /// The core admission bits ([`route_who`]) of one route, from its caller class (CALLER_*), its
 /// RouteRec.flags and its D_ROUTE_ADMISSION words `(scope, money, callers)`: the one derivation (the
