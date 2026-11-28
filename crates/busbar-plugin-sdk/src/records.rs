@@ -348,18 +348,21 @@ pub struct LedgerDeclRec {
     pub _r: u32,
 }
 /// LEDGER body (SDK rc.2): `count` units of the thing named by the tail, added for the answer's request;
-/// `_r` must be 0.
+/// `flags` carries only bits in `ledger::LF_KNOWN` (none today: it must be 0).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct LedgerRec {
     pub count: u64,
-    pub _r: u64,
+    pub flags: u64,
 }
 /// The generic ledger's words (SDK rc.2): D_LEDGER flags, LEDGER_UNREAD reasons, the bounds and the thing
 /// grammar. A thing is opaque to core (`tokens.out`, `connections`).
 pub mod ledger {
     /// LedgerDeclRec.flags: the thing may stay unpriced (it then costs nothing).
     pub const LD_PRICE_OPTIONAL: u32 = 1;
+    /// LedgerRec.flags bits core accepts. NONE today (a nonzero flags word is refused as Reserved). Pending
+    /// owner: adding a replace-flag is this one line, `pub const LEDGER_REPLACE: u64 = 1; pub const LF_KNOWN: u64 = LEDGER_REPLACE;`
+    pub const LF_KNOWN: u64 = 0;
     /// LEDGER_UNREAD reasons, the wire set (closed; a future reason is a new number, never a reuse):
     /// the ledger could not be read, or the answer was cut before it was read.
     pub const LU_UNREADABLE: u8 = 1;
@@ -730,7 +733,11 @@ pub trait Writer {
     /// One LEDGER row (generic, SDK rc.2): `count` more of `thing` (a D_LEDGER thing) for this answer's
     /// request. Additive: state what this answer used, never a running total.
     fn put_ledger(&mut self, thing: &str, count: u64) -> Result<(), Full> {
-        self.put_pod_tail(tag::LEDGER, &LedgerRec { count, _r: 0 }, thing.as_bytes())
+        self.put_pod_tail(
+            tag::LEDGER,
+            &LedgerRec { count, flags: 0 },
+            thing.as_bytes(),
+        )
     }
     /// The one LEDGER_UNREAD of an answer (generic, SDK rc.2): `reason` = `ledger::LU_*`.
     fn put_ledger_unread(&mut self, reason: u8) -> Result<(), Full> {
