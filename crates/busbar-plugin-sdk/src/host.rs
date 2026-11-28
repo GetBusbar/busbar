@@ -431,24 +431,7 @@ impl fmt::Debug for Plaintext {
 /// requires, and the four that take a `Digest` write it in place.
 ///
 /// The generic host API names no kind's service: the store-open recoverable gate (`migrate_admit`) is the store
-/// kind part's own `store::HostExt`.
-///
-/// ```compile_fail
-/// use busbar_plugin_sdk::host::{Host, HostExt};
-/// fn gate(h: &Host) -> bool {
-///     h.migrate_admit(1).is_ok()
-/// }
-/// ```
-///
-/// Through the store kind part it is there:
-///
-/// ```
-/// use busbar_plugin_sdk::host::Host;
-/// use busbar_plugin_sdk::store::HostExt as _;
-/// fn gate(h: &Host) -> bool {
-///     h.migrate_admit(1).is_ok()
-/// }
-/// ```
+/// kind part's own `store::HostExt` (held by `tests/generic_handshake.rs`).
 pub trait HostExt {
     fn now_ns(&self) -> u64;
     fn now_s(&self) -> u64;
