@@ -17,14 +17,11 @@ use busbar_ports::{CallCx, PortError};
 use super::harness::Harness;
 use crate::fake_needs::FakeNeeds;
 
-/// STREAM_COUNT (§8.5, round 33): ids 0..=9.
-const STREAM_COUNT: u32 = 10;
-/// The metrics snapshot stream: pulled through `render`, never pushed through `deliver`.
-const STREAM_METRICS: u32 = 0;
-const STREAM_TRACES: u32 = 2;
+// STREAM_COUNT (§8.5, round 33: ids 0..=9), the metrics snapshot stream (pulled through `render`, never pushed
+// through `deliver`), the traces stream and the indexed custody level: the sdk's numbers.
+use busbar_plugin_sdk::export::{CUSTODY_INDEXED, STREAM_COUNT, STREAM_METRICS, STREAM_TRACES};
 /// Stream ids 7 and 8 are reserved: they have no producer and are never sent (C-EXPORT-STREAMS (d)).
 const RESERVED: [u32; 2] = [7, 8];
-const CUSTODY_INDEXED: u32 = 3;
 
 fn cx(delivery: u64) -> CallCx {
     CallCx {

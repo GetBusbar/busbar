@@ -34,7 +34,7 @@ use busbar_plugin_sdk::ffi::{ChainArgs, Table};
 use busbar_plugin_sdk::host::{Host, HostFns};
 use busbar_plugin_sdk::need::need::{self as needs, NeedErr};
 use busbar_plugin_sdk::need::{op, NeedResRec, SecretHandle};
-use busbar_plugin_sdk::records::{tag, FactRec, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::records::{tag, FactRec, Rec, Records, Reply, U32Rec, U64Rec, Writer};
 
 /// The fixture's secret kind.
 pub type Secret = kind::Secret;
@@ -184,11 +184,12 @@ impl Image for Fixture {
             gone,
         };
         let inst = Box::new(InstOf::<Fixture>::new(plugin)).into_instance();
-        let mut record = [0u8; 16];
-        record[..2].copy_from_slice(&tag::INSTANCE.to_le_bytes());
-        record[4..8].copy_from_slice(&8u32.to_le_bytes());
-        record[8..].copy_from_slice(&inst.to_le_bytes());
-        Opening::Done(if out.append(&record) {
+        // The INSTANCE record, framed by the sdk's writer.
+        let mut record = Reply::new();
+        let framed = record
+            .put_pod(tag::INSTANCE, &U64Rec { value: inst })
+            .is_ok();
+        Opening::Done(if framed && out.append(record.as_bytes()) {
             Status::OK
         } else {
             Status::FAULT
@@ -492,9 +493,11 @@ pub fn error_number(lease: &OutLease) -> Option<u32> {
     answer(lease)
         .into_iter()
         .find(|(t, _)| *t == tag::ERROR)
-        .map(|(_, body)| {
-            assert_eq!(body.len(), core::mem::size_of::<U32Rec>());
-            u32::from_le_bytes([body[0], body[1], body[2], body[3]])
+        .map(|(tag, body)| {
+            Rec { tag, body: &body }
+                .pod::<U32Rec>()
+                .expect("an ERROR body is one U32Rec")
+                .value
         })
 }
 
@@ -503,13 +506,11 @@ pub fn facts(lease: &OutLease) -> Vec<(u32, u64)> {
     answer(lease)
         .into_iter()
         .filter(|(t, _)| *t == tag::FACT)
-        .map(|(_, body)| {
-            assert_eq!(body.len(), core::mem::size_of::<FactRec>());
-            let mut key = [0u8; 4];
-            key.copy_from_slice(&body[..4]);
-            let mut value = [0u8; 8];
-            value.copy_from_slice(&body[8..16]);
-            (u32::from_le_bytes(key), u64::from_le_bytes(value))
+        .map(|(tag, body)| {
+            let fact = Rec { tag, body: &body }
+                .pod::<FactRec>()
+                .expect("a FACT body is one FactRec");
+            (fact.key, fact.value)
         })
         .collect()
 }
