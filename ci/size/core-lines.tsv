@@ -1,3 +1,6 @@
+# PT1 rc.1 drop-in refusal + ENGWIN: PM named scope ACK (2026-11-28), owner ruling rc.1 bundled-only on macOS/Windows
+# (loader admit_dropped refuses off Linux, core one admission path) and Windows pack inspection gates.
+# Exact count 422857 -> 422890 (+33, !3350 pipeline 48080 job 201085); no added headroom.
 # PT1 remaining operation scopes: PM named scope ACK (2026-11-27), two sites and redundant block.
 # Exact count 422845 -> 422857 (+12); no added headroom or lint waiver.
 # PT1 stable statement attributes: PM named scope ACK (2026-11-27), 16 required bindings.
@@ -107,4 +110,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	422857
+total	422890
