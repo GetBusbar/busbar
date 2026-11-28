@@ -698,7 +698,7 @@ default-members = ["."]
 
 [workspace.dependencies]
 busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "cb5443c8329c20b14f4a6dc779cb422170ffbf69" }
-busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "0845e40b31b1791d6bcee52b71bd3cb36ea46ebd" }
+busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "d48de086a0ef47dffc68e861d41dd125c059a55b" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
@@ -778,7 +778,7 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # (upgrade cell BOOT-W15). d7a62c4 is 5927d5e plus the upsert-by-id fix (492c728, busbar-store-memory fj#44):
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
-busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "22dba6f646170b4037c942830e8221d06d6a6ae4" }
+busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "abc80e4df0949697f2dd6d1c84c37542211ca2d0" }
 # Published MIN-3 MCP implementation, linked through its PLUGIN header. 6e52b0f is on the plane's integration branch,
 # containing 4aa7094 (with 787d702), D_ROUTE_EMPTY_WALK and drift re-verify-on-call: its logic crate is busbar-plane-tools (PLANE-RENAME-NOUNS; the old alias mcp and
 # identity busbar-plane-mcp stay former_names). It names busbar-contract and busbar-plugin-abi at core ea50447
