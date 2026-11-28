@@ -331,3 +331,12 @@ pub fn decode_verdict(recs: Records<'_>) -> Result<(HookVerdict<'_>, bool), RecE
 #[cfg(test)]
 #[path = "hook_tests.rs"]
 mod tests;
+
+impl<'o> From<super::plane::out::FactRef<'o>> for ViewFact<'o> {
+    fn from(f: super::plane::out::FactRef<'o>) -> Self {
+        match f {
+            super::plane::out::FactRef::U(n) => ViewFact::U(n),
+            super::plane::out::FactRef::Text(s) => ViewFact::Text(s),
+        }
+    }
+}
