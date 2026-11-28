@@ -42,6 +42,11 @@ date = []
 http1 = []
 # DESIGN-REFINE R8: the transport images' hyper/h2 helper (`memio`); never in `default` or `host`.
 memio = ["dep:hyper"]
+# The shared plugin-side helpers moved from busbar-contract (owner: shared code lives once, here): `net`, the URL
+# reader and the destination host checks (idna, percent-encoding); `protocol`, the event-stream framing and the
+# upstream error vocabulary (sseer). `billing` and `spans`/`jsonrpc` ride `count`/`json`, `media` rides `codec`.
+net = []
+protocol = []
 
 [dependencies]
 # The one unsafe crate (SDK-CRATE-DESIGN §10): the plugin boundary's C-layout values and entry glue, re-exported as
@@ -93,6 +98,10 @@ required-features = ["json"]
 [[test]]
 name = "json_unknown_key"
 required-features = ["json"]
+
+[[test]]
+name = "moved_helpers_features"
+required-features = ["json", "count", "codec", "net", "protocol"]
 
 # The workspace's lint rows, spelled here so a copy of this directory builds alone.
 [lints.rust]
