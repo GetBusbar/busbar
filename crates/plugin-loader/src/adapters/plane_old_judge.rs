@@ -13,6 +13,7 @@
 //! `item`, `need`, ...) are the adapter's own, unchanged by the change under test.
 
 use super::*;
+use busbar_plugin_sdk::host_side::codec::plane::answer::{content, output, output_unread};
 
 /// The old host judgement of one plane answer: the whole envelope first (charged), then, for an OK answer, a
 /// validating decode into a null sink, then the same decode into `sink` and `record`.
@@ -128,7 +129,7 @@ fn walk(
         return Err(misplaced(g::FACT_TEXT));
     }
     let late = s.forward && (s.intent || s.client);
-    if late || (s.expect && !s.forward) || (s.no_client && s.client) || (s.decline && s.up) {
+    if late || (s.no_client && s.client) || (s.decline && s.up) {
         return Err(misplaced(t::FORWARD));
     }
     if s.trailers && s.render != 4 {
