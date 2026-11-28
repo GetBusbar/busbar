@@ -17,9 +17,9 @@ use crate::wire::{Breach, Wire};
 const SWITCHING_PROTOCOLS: u32 = 101;
 
 /// The most ALPN ids, and the most default lines, one `offer` answer may carry (§8.7).
-const OFFER_MAX: usize = 8;
+pub const OFFER_MAX: usize = 8;
 /// An ALPN protocol id is 1..=255 bytes (RFC 7301 §3.1).
-const ALPN_MAX: usize = 255;
+pub const ALPN_MAX: usize = 255;
 
 /// Validate and own the native initial-listener declarations before an instance can be selected.
 /// Other descriptor items are not interpreted here; slots are exact, case-sensitive configuration names.

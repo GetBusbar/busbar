@@ -140,11 +140,11 @@ pub fn decode_run_usage(body: &[u8]) -> Result<RunUsage<'_>, RecErr> {
 }
 
 /// §8.6 RefusalRec: the status core chose is clamped into 400..=599, and its text is at most 300 bytes.
-const REFUSAL_STATUS_MIN: u16 = 400;
-const REFUSAL_STATUS_MAX: u16 = 599;
-const REFUSAL_TEXT_MAX: usize = 300;
+pub const REFUSAL_STATUS_MIN: u16 = 400;
+pub const REFUSAL_STATUS_MAX: u16 = 599;
+pub const REFUSAL_TEXT_MAX: usize = 300;
 /// §8.6 TrustAns: the algorithm or critical member a TRUST_VERIFY verdict names, core-cut to 128 bytes.
-const TRUST_NAMED_MAX: usize = 128;
+pub const TRUST_NAMED_MAX: usize = 128;
 
 /// `text` cut to at most `max` bytes, at a char boundary.
 fn cut(text: &str, max: usize) -> &str {

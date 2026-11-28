@@ -213,8 +213,8 @@ pub fn auth_req<'r>(req: &'r AuthIn<'r>, issued: &'r [u8], flags: u32) -> AuthRe
 }
 
 /// The longest id prefix a shape may carry, the id length ceiling and the secret length range (IF §8.3).
-const PREFIX_MAX: usize = 16;
-const ID_LEN_MAX: usize = 128;
+pub const PREFIX_MAX: usize = 16;
+pub const ID_LEN_MAX: usize = 128;
 const SECRET_LEN: core::ops::RangeInclusive<usize> = 16..=256;
 
 /// ASCII graphic: 0x21..=0x7E.
@@ -418,7 +418,7 @@ pub fn encode_serve(w: &mut impl Writer, s: &ServeIn<'_>) -> Result<(), Full> {
 /// 1.6 growth (A1): the bounds of a chain state (CHAIN_SEED, FR_CHAIN, FR_CHAIN_NEXT), in bytes.
 pub const CHAIN_STATE: core::ops::RangeInclusive<usize> = 1..=1024;
 /// 1.6 growth (A1): FR_OUT is at most the payload length plus this many bytes (the style's wrapping).
-const FRAME_OVERHEAD_MAX: usize = 4096;
+pub const FRAME_OVERHEAD_MAX: usize = 4096;
 
 /// A chain state (CHAIN_SEED or FR_CHAIN_NEXT) within [`CHAIN_STATE`]; anything else is a malformed answer.
 pub fn chain_state(body: &[u8]) -> Result<SecureVec, RecErr> {
@@ -534,7 +534,7 @@ fn authorization_statement(records: Records<'_>) -> Result<Option<&str>, RecErr>
 pub const VF_AUDIENCE_MAX: usize = 512;
 /// The longest REPLAY claim key (§8.3 ReplayRec) and the ttl clamp core applies to it.
 pub const REPLAY_KEY_MAX: usize = 256;
-const REPLAY_TTL_S: core::ops::RangeInclusive<u64> = 1..=86_400;
+pub const REPLAY_TTL_S: core::ops::RangeInclusive<u64> = 1..=86_400;
 
 /// The identity of an OK verify answer as the bytes state it: the kept records (the contiguous ID_SUBJECT,
 /// ID_GROUP*, ID_CLAIM* prefix of `id_len` bytes, then STRIP*, VF_AUDIENCE), the distilled facts, and the REPLAY
@@ -725,10 +725,10 @@ pub fn decode_login_identity(records: Records<'_>) -> Result<VerifiedIdentity, R
 
 /// The most RSP_FIELD records one responder answer may carry, and the most name and value bytes they hold
 /// together (A4 design 3, the field rule).
-const RSP_FIELDS_MAX: usize = 16;
-const RSP_BYTES_MAX: usize = 8 << 10;
+pub const RSP_FIELDS_MAX: usize = 16;
+pub const RSP_BYTES_MAX: usize = 8 << 10;
 /// The status range an RSP_STATUS may name (A4 design 3).
-const RSP_STATUS_RANGE: core::ops::RangeInclusive<u32> = 200..=299;
+pub const RSP_STATUS_RANGE: core::ops::RangeInclusive<u32> = 200..=299;
 
 /// Response field names no responder may write (A4 design 3): framing, connection management, the
 /// authority, cookies and the fields core alone owns on a refusal. A `proxy-*` name and a pseudo-header are
@@ -893,7 +893,7 @@ pub fn decode_responder(describe: Records<'_>, method_any: u32) -> Result<Option
 }
 
 /// The most D_CARRIER items one image states (busbar-plugin-sdk auth `D_CARRIER`: at most 16).
-const MAX_CARRIERS: usize = 16;
+pub const MAX_CARRIERS: usize = 16;
 
 /// D_CARRIER* (1.6 growth, E01): CarrierRec { place CF_HEADER | CF_QUERY | CF_COOKIE, flags CF_PROOF? } + nested
 /// DC_FIELD (lowercase `[a-z0-9_-]{1,128}`, exactly one, first) and DC_SCHEME? (`[A-Za-z0-9._-]{1,32}`). At most
