@@ -2067,6 +2067,7 @@ pub async fn build_app_from_config_with_store(
             None,
             None,
             None,
+            None,
         )),
     )
     .await
@@ -2090,6 +2091,9 @@ pub struct BootBuild<'a> {
     pub secret_resolver: Arc<config::secret::SecretResolver>,
     /// D295: the boot's planes narrate its boot lines (`None`: no plane narrates).
     pub narrator: Option<&'a dyn BootNarrator>,
+    /// SDK rc.2: the receiving end of core's ledger channel, drained into the governor once it exists
+    /// (`None`: no instance was given the channel).
+    pub ledger: Option<busbar_ports::ledger::LedgerRx>,
 }
 
 pub async fn build_boot_app(
@@ -2112,6 +2116,7 @@ pub async fn build_boot_app(
             boot.judged,
             Some(boot.secret_resolver),
             boot.narrator,
+            boot.ledger,
         )),
     )
     .await
@@ -2160,6 +2165,7 @@ async fn build_app_native(
     judged: Option<config_validate::Judged>,
     opened_secrets: Option<Arc<config::secret::SecretResolver>>,
     boot_narrator: Option<&dyn BootNarrator>,
+    ledger: Option<busbar_ports::ledger::LedgerRx>,
 ) -> Result<(state::App, Option<GovCredentialRotation>, InstalledLimits), String> {
     #[cfg(any(test, feature = "test-support"))]
     crate::test_hooks::diag_stall::mark("build.start");
@@ -2622,10 +2628,15 @@ async fn build_app_native(
                 gs.install_transition_self_holds(transition_holds);
                 let gs = Arc::new(gs);
                 // SDK rc.2: core's side of the generic ledger (every row audited; rows with no request account posted to
-                // the stating plugin's system identity). One per process: the first governor's.
-                busbar_ports::ledger::install(Arc::new(
-                    crate::plane_driver::ledger_post::KernelLedgerSink::new(Arc::downgrade(&gs)),
-                ));
+                // the stating plugin's system identity). The channel's rows reach this governor from here on, the
+                // ones stated before it existed first, in the order they were stated.
+                if let Some(ledger) = ledger {
+                    tokio::spawn(ledger.drain(
+                        crate::plane_driver::ledger_post::KernelLedgerSink::new(Arc::downgrade(
+                            &gs,
+                        )),
+                    ));
+                }
 
                 if sealed {
                     let completed = rewrap_at_rest(&gs, true).await;

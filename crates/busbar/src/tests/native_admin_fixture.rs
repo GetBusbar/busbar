@@ -1088,6 +1088,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             boot_store: Arc::clone(&core),
             secret_resolver: ready.resolver(),
             narrator: Some(&ready.narration()),
+            ledger: None,
         })
         .await
         .expect("build the boot App over the application Store");
@@ -1274,6 +1275,7 @@ impl Prepared {
                 as Arc<dyn busbar_kernel::host_services::DestJudge>,
             &app,
             Arc::clone(&core),
+            None,
         );
         let observers = crate::root::export_observer::ExportObservers::new();
         let reservation = observers

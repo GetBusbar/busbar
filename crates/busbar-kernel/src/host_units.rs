@@ -80,13 +80,14 @@ impl UnitEntry {
 
 pub struct UnitRecords {
     shards: Vec<Mutex<HashMap<u64, UnitEntry>>>,
+    /// SDK rc.2: core's ledger channel, the one every unit's ledger hands its unposted rows down
+    /// (`None`: no core ledger, as in a kernel test).
+    ledger: Option<busbar_ports::ledger::LedgerTx>,
 }
 
 impl Default for UnitRecords {
     fn default() -> Self {
-        Self {
-            shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
-        }
+        Self::with_ledger(None)
     }
 }
 
@@ -97,6 +98,25 @@ impl std::fmt::Debug for UnitRecords {
 }
 
 impl UnitRecords {
+    /// Records whose units' ledgers hand what no one posts down `ledger`.
+    #[must_use]
+    pub fn with_ledger(ledger: Option<busbar_ports::ledger::LedgerTx>) -> Self {
+        Self {
+            shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
+            ledger,
+        }
+    }
+
+    /// Core's ledger channel: what a request's preparing ledger and the plane's own rows are sent down.
+    #[must_use]
+    pub fn ledger(&self) -> Option<&busbar_ports::ledger::LedgerTx> {
+        self.ledger.as_ref()
+    }
+
+    fn open_ledger(&self, unit: u64) -> Option<Arc<busbar_ports::ledger::OpenLedger>> {
+        busbar_ports::ledger::open(unit, self.ledger.clone())
+    }
+
     fn lock(&self, unit: u64) -> MutexGuard<'_, HashMap<u64, UnitEntry>> {
         self.shards[(unit as usize) & (SHARDS - 1)]
             .lock()
@@ -107,7 +127,7 @@ impl UnitRecords {
         let mut units = self.lock(unit);
         let entry = units.entry(unit).or_default();
         if entry.ledger.is_none() {
-            entry.ledger = busbar_ports::ledger::open(unit);
+            entry.ledger = self.open_ledger(unit);
         }
         entry.signed_authority = None;
         entry.data_gate = None;
@@ -128,7 +148,7 @@ impl UnitRecords {
         let mut units = self.lock(unit);
         let entry = units.entry(unit).or_default();
         if entry.ledger.is_none() {
-            entry.ledger = busbar_ports::ledger::open(unit);
+            entry.ledger = self.open_ledger(unit);
         }
         entry.signed_authority = None;
         entry.data_gate = None;
@@ -155,7 +175,7 @@ impl UnitRecords {
             return false;
         };
         slot.insert(UnitEntry {
-            ledger: busbar_ports::ledger::open(unit),
+            ledger: self.open_ledger(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::pending(),
@@ -183,7 +203,7 @@ impl UnitRecords {
         };
         let record = Arc::new(record);
         slot.insert(UnitEntry {
-            ledger: busbar_ports::ledger::open(unit),
+            ledger: self.open_ledger(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::pending(),
@@ -217,7 +237,7 @@ impl UnitRecords {
         };
         let record = Arc::new(record);
         slot.insert(UnitEntry {
-            ledger: busbar_ports::ledger::open(unit),
+            ledger: self.open_ledger(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::unbilled(),
@@ -265,7 +285,7 @@ impl UnitRecords {
             return false;
         };
         slot.insert(UnitEntry {
-            ledger: busbar_ports::ledger::open(unit),
+            ledger: self.open_ledger(unit),
             record: Some(Arc::new(UnitRecord {
                 principal: Some(authority.original_key().clone()),
                 depth,

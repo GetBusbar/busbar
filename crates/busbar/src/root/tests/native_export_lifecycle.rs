@@ -194,6 +194,7 @@ impl NativeExport {
                 boot_store: Arc::clone(&core),
                 secret_resolver: ready.resolver(),
                 narrator: Some(&ready.narration()),
+                ledger: None,
             })
             .await
             .expect("build the boot App over its actual admitted native owners");
@@ -211,6 +212,7 @@ impl NativeExport {
                 as Arc<dyn busbar_kernel::host_services::DestJudge>,
             &app,
             Arc::clone(&core),
+            None,
         );
         let observers = ExportObservers::new();
         let reservation = observers

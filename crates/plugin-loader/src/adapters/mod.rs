@@ -40,6 +40,8 @@ pub(crate) struct Sinks<'s> {
 /// session rows its own walk reads), read by the sdk's one decoder and kept on the request the call was made
 /// for. All or nothing: a malformed row, a second LEDGER_UNREAD or a thing the image did not declare (or an
 /// image that declared none) is FAULT BadRecords and nothing is kept. A LEDGER_UNREAD is handed to the sink.
+/// An answer whose rows find core's ledger channel full is FAULT BadRecords (Size) too, and nothing of it is
+/// kept: the channel's bound is what keeps a plugin from growing core's memory without limit.
 fn record_ledger(
     answer: &busbar_plugin_sdk::host_side::answer::Answer<'_>,
     ledger: Option<&busbar_ports::ledger::InstanceLedger>,
@@ -50,9 +52,9 @@ fn record_ledger(
     use busbar_plugin_sdk::records::{tag, RecErr};
     let undeclared = FaultReason::BadRecords(RecErr::Unknown(tag::LEDGER));
     let mut declared = true;
-    let mut any = false;
+    let mut rows = 0usize;
     let unread = decode_ledger(answer, &mut |row| {
-        any = true;
+        rows = rows.saturating_add(1);
         declared &= ledger.is_some_and(|ledger| ledger.declares(row.thing));
     })?;
     if !declared {
@@ -64,13 +66,17 @@ fn record_ledger(
             None => Ok(()),
         };
     };
-    if any {
+    // Core's room for every row and the unread mark is taken before any is kept: all or nothing.
+    let mut stating = ledger
+        .stating(rows, unread.is_some())
+        .map_err(|busbar_ports::ledger::LedgerFull| FaultReason::BadRecords(RecErr::Size))?;
+    if rows > 0 {
         decode_ledger(answer, &mut |row| {
-            ledger.keep(key, row.thing, row.total_micros);
+            stating.keep(key, row.thing, row.total_micros);
         })?;
     }
     if let Some(reason) = unread {
-        ledger.unread(key, reason);
+        stating.unread(key, reason);
     }
     Ok(())
 }

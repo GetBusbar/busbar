@@ -918,6 +918,8 @@ pub struct CoreServicesInputs {
     pub tickets: Option<Arc<dyn TicketPress>>,
     pub standing: Standing,
     pub judge: Arc<dyn DestJudge>,
+    /// SDK rc.2: core's ledger channel, the one this generation's units' ledgers send down.
+    pub ledger: Option<busbar_ports::ledger::LedgerTx>,
 }
 
 pub use crate::channels::line_carriers::CarrierSink;
@@ -1101,7 +1103,7 @@ impl KernelServices {
             persistence: Some(inputs.persistence),
             workers: Some(inputs.workers),
             pending: Arc::default(),
-            units: Arc::default(),
+            units: Arc::new(crate::host_units::UnitRecords::with_ledger(inputs.ledger)),
             batcher: Arc::default(),
             chains: Arc::default(),
             trust: Arc::default(),
