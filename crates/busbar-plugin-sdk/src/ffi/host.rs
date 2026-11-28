@@ -1617,6 +1617,21 @@ mod call_tests {
         Arc::new(opened())
     }
 
+    /// rc.2 HANDSHAKE: core drains every instance before it closes it. An image that states no drain of its own (this
+    /// fixture implements `Image` by hand, without `drain`) has nothing of its own to stop: its drain answers OK
+    /// with no records, never FAULT, so stopping it is never charged as a contract break. Its health stays FAULT: core
+    /// asks for health only from an image that states one.
+    #[test]
+    fn an_image_without_its_own_drain_drains_ok_and_has_no_health() {
+        let inst = opened();
+        let mut out = lease();
+        assert_eq!(inst.drain(0, &mut out), Status::OK);
+        assert_eq!(out.with_answer(<[u8]>::len), 0, "no records");
+        drop(out);
+        let mut out = lease();
+        assert_eq!(inst.health(&mut out), Status::FAULT);
+    }
+
     #[test]
     fn a_plain_call_reads_head_blobs_and_the_clock() {
         let inst = instance();
