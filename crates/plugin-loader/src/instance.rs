@@ -1529,9 +1529,10 @@ impl Registry {
     /// (257b: no plugin name, branch or table anywhere on this path), so every secret instance a store's open asks
     /// for through SECRET is already open. Every `open_<kind>` (boot, reload, admin install) binds the bag with
     /// `binder.bind_any` on an unstamped boot and `binder.bind` otherwise (§7.2, §12.7), decodes the optional
-    /// CONFIG + CORE_CFG* after INSTANCE with `settled::decode_settled`, validates CONFIG against D_SCHEMA, maps it
-    /// and every CORE_CFG value back through core's reference map with `binder.unbind_refs`, and keeps the owned
-    /// `Settled` for its caller's write-back (§7.2: step 5, step 5W, the reload path or the admin config store).
+    /// CONFIG + CORE_CFG* after INSTANCE with `settled::decode_settled` (no schema validation: the plugin's
+    /// answer is final), maps it and every CORE_CFG value back through core's reference map with
+    /// `binder.unbind_refs`, and keeps the owned `Settled` for its caller's write-back (§7.2: step 5, step 5W, the
+    /// reload path or the admin config store).
     /// REFUSED => `OpenError::Refused` naming the instance index and its configured module, with the plugin's
     /// scrubbed text (or core's own `migrate_admit` text, §5); what that means at boot, reload and admin install
     /// is §7.2's "Refusal" rule, and a reload or admin install refused R_CONFLICT LIVE_WRITER is §7.2's "Live
@@ -3337,6 +3338,42 @@ static HEALTH_SINK: OnceLock<HealthSink> = OnceLock::new();
 /// audited. A second call is ignored.
 pub fn set_health_sink(sink: HealthSink) {
     let _ = HEALTH_SINK.set(sink);
+}
+
+/// OWNER (rc.2, the one generic load step: settings > validate > load or fail): where a plugin's refusal to load
+/// is logged and audited: `sink(kind, instance, code, reason)`, with `kind` the manifest word, `instance` the
+/// configured name, `code` the plugin's FAIL code and `reason` the plugin's own text, scrubbed and cut as every
+/// plugin text (`scrub::fail_text`). The root installs it (it writes the log line and the engine audit row as
+/// [`declined_message`]); this crate cannot name the kernel's audit.
+pub type DeclineSink = fn(&'static str, &str, u32, &str);
+
+/// The installed [`DeclineSink`]. A second installation is ignored. Called once per declined load (cold).
+static DECLINE_SINK: OnceLock<DeclineSink> = OnceLock::new();
+
+/// Install the process's decline sink: where a plugin that declined to load is logged and audited. A second call
+/// is ignored.
+pub fn set_decline_sink(sink: DeclineSink) {
+    let _ = DECLINE_SINK.set(sink);
+}
+
+/// The words a declined load is logged and audited with: `plugin declined to load: <the plugin's reason>`.
+#[must_use]
+pub fn declined_message(reason: &str) -> String {
+    format!("plugin declined to load: {reason}")
+}
+
+/// A refusal of the generic load step as the open's error: when the plugin itself refused (its FAIL at `check` or
+/// `open`, `OpenError::Config` / `OpenError::Failed` built from its answer), the decline is reported once to the
+/// installed sink with the plugin's code and reason. The error is returned unchanged: the instance is not loaded.
+pub(crate) fn declined(kind: KindCode, instance: &str, error: OpenError) -> OpenError {
+    if let (
+        Some(sink),
+        OpenError::Config { code, text, .. } | OpenError::Failed { code, text, .. },
+    ) = (DECLINE_SINK.get(), &error)
+    {
+        sink(kind.word(), instance, *code, text);
+    }
+    error
 }
 
 /// The call gate's report of a recovery probe it let in (`call::Probe`, holding the probe generation `won` it won),

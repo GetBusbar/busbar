@@ -89,15 +89,13 @@ async fn open_config_store(
         .map_err(|error| failed(store_open_refusal(&error)))
 }
 
-/// Core's own words for a refused store open, with the code only (IF §12.16: the plugin's text is never
-/// interpolated into a core message).
+/// A refused store open in the words every other instance's refused open uses ([`super::walk::OpenText`]): its code
+/// and, when the store itself declined to load (OWNER: settings > validate > load or fail), the store's own reason,
+/// scrubbed and cut as every plugin text, never core's substitute. The decline itself is logged and audited once
+/// by the loader's decline sink as `plugin declined to load: <reason>`.
 fn store_open_refusal(error: &busbar_plugin_loader::instance::OpenError) -> String {
-    use busbar_plugin_loader::instance::OpenError;
     match error {
-        OpenError::Refused { refusal, .. } => format!("refused: {refusal}"),
-        OpenError::Config { code, .. } => format!("its settings were refused (code {code})"),
-        OpenError::Failed { code, .. } => format!("its open failed (code {code})"),
-        OpenError::Call(_) => "its open faulted".to_owned(),
-        OpenError::Unknown(what) => format!("unknown store open answer: {what}"),
+        busbar_plugin_loader::instance::OpenError::Call(_) => "its open faulted".to_owned(),
+        other => super::walk::OpenText(other).to_string(),
     }
 }

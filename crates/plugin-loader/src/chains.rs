@@ -1547,7 +1547,7 @@ impl Registry {
             let latch = AtomicBool::new(false);
             return Err(
                 match port_error(&lease.record().scrub, p.errors, &latch, &check_answer) {
-                    Some(e) => open_error(e),
+                    Some(e) => crate::instance::declined(kind, s.name, open_error(e)),
                     None => OpenError::Call(CallError::Fault(FaultReason::BadStatus(
                         check_answer.status.0,
                     ))),
@@ -1587,7 +1587,7 @@ impl Registry {
             }
             let latch = AtomicBool::new(false);
             return Err(match port_error(&scrub, errors, &latch, &answer.answer()) {
-                Some(e) => open_error(e),
+                Some(e) => crate::instance::declined(kind, s.name, open_error(e)),
                 None => OpenError::Call(CallError::Fault(FaultReason::BadStatus(status.0))),
             });
         };
@@ -1839,7 +1839,7 @@ impl Registry {
         let latch = AtomicBool::new(false);
         Err(
             match port_error(&lease.record().scrub, p.errors, &latch, &answer) {
-                Some(e) => open_error(e),
+                Some(e) => crate::instance::declined(kind, s.name, open_error(e)),
                 None => OpenError::Call(CallError::Fault(FaultReason::BadStatus(answer.status.0))),
             },
         )
