@@ -42,6 +42,13 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7yh8s4NJYAzeF13c0ucTn2xXHley
 H+Sv3IqC0fBOXLCu7i0wBua2q5xuO9LLqusKyIlRRVQkacDVGgvHtHx/hg==
 -----END PUBLIC KEY-----'
 
+# The QA key (release/engine-artifacts.qa.pub): release candidates (BUSBAR_STAGE=qa, getbusbar.qa) are signed
+# with it, never with the release key (D-REL-RC). A qa install accepts only this key; main accepts only RELEASE_KEY.
+QA_RELEASE_KEY='-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAELgfDoFWtGuMmanUIYQpH63MY7asu
+ebjXgkpAv9YzM7axV3SNIV6xOKqP8r6ETzkef8i60+o1Nrlxw0U7GXjrdw==
+-----END PUBLIC KEY-----'
+
 say() { printf '\033[1;36mbusbar\033[0m %s\n' "$1"; }
 err() { printf '\033[1;31mbusbar: %s\033[0m\n' "$1" >&2; exit 1; }
 
@@ -197,7 +204,11 @@ say "release $tag for $target"
 fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS" || err "could not fetch $base/SHA256SUMS"
 fetch "$base/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS.sigstore.json" \
   || err "could not fetch $base/SHA256SUMS.sigstore.json: without the signature nothing is installed"
-printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
+if [ "$stage" = "qa" ]; then
+  printf '%s\n' "$QA_RELEASE_KEY" > "$tmp/release.pub"
+else
+  printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pub"
+fi
 
 if command -v cosign >/dev/null 2>&1; then
   cosign verify-blob --key "$tmp/release.pub" --bundle "$tmp/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS" >/dev/null 2>&1 \
