@@ -128,12 +128,12 @@
     {
       "repo": "busbar-store-memory",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-memory",
-      "commit": "6bae9b356f4445564efd3fd188a471be6b232598",
+      "commit": "6fce051108f73399fac5856a6fdcf0cb9f412a6c",
       "package": "busbar-store-memory-plugin",
       "kind": "store",
       "alias": "memory",
       "image": "libbusbar_store_memory_plugin.so",
-      "lock_sha256": "0e714a544227a9bf7f457c59562248a0aa2f021ffabffeecb68b648f902e5edc",
+      "lock_sha256": "7afc5246958efdde7d5884f86988d440820517e15698408f4c9b451730f63868",
       "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
@@ -316,7 +316,7 @@
     {
       "repo": "busbar-secret-vault",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-secret-vault",
-      "commit": "b29a0116f099608e65e4c5da05d262d03c586348",
+      "commit": "99eea9546eef04726a5c6a88b9d4636467885487",
       "package": "busbar-secret-vault-plugin",
       "kind": "secret",
       "alias": "vault",
@@ -344,7 +344,7 @@
     {
       "repo": "busbar-store-postgres",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
-      "commit": "c73f6dec620dc739b3a63543052ed6d76ceaab74",
+      "commit": "c906236f9a9ce6fb60345e50d18eab4beebddec0",
       "package": "busbar-store-postgres-plugin",
       "kind": "store",
       "alias": "postgres",
