@@ -9,7 +9,6 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use busbar_contract::secure::SecureVec;
 use busbar_plugin_sdk::fail::{fact, refused, CallError, FaultReason};
 use busbar_plugin_sdk::host_side::answer::Answer;
 use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
@@ -17,8 +16,7 @@ use busbar_plugin_sdk::host_side::driver::Driver;
 use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_sdk::kinds::secret::secret::{tag, F_LEASE_S};
-use busbar_plugin_sdk::records::{FactRec, RecErr, Records};
+use busbar_plugin_sdk::records::{RecErr, Records};
 use busbar_plugin_sdk::types::Status;
 
 use crate::call::kinds::secret::Proxy;
@@ -156,34 +154,10 @@ fn decode_answer(
 /// The OK answer of `resolve`: exactly one VALUE and at most one FACT(F_LEASE_S) (IF §8.2). Anything else is a
 /// contract break (`Unknown` for a foreign tag, `Size` for a missing or repeated record or another fact).
 pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
-    let mut value = None;
-    let mut lease_s = None;
-    for rec in recs {
-        let rec = rec?;
-        match rec.tag {
-            busbar_plugin_sdk::records::tag::METRIC => {}
-            tag::VALUE if value.is_none() => {
-                let mut v = SecureVec::new();
-                v.extend_from_slice(rec.body);
-                value = Some(v);
-            }
-            busbar_plugin_sdk::records::tag::FACT if lease_s.is_none() => {
-                let f = rec.pod::<FactRec>()?;
-                if f._r != 0 {
-                    return Err(RecErr::Reserved);
-                }
-                if f.key != F_LEASE_S {
-                    return Err(RecErr::Size);
-                }
-                lease_s = Some(f.value);
-            }
-            tag::VALUE | busbar_plugin_sdk::records::tag::FACT => return Err(RecErr::Size),
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
+    let read = busbar_plugin_sdk::host_side::codec::secret::answer_value(recs)?;
     Ok(SecretAnswer {
-        value: value.ok_or(RecErr::Size)?,
-        lease_s,
+        value: read.value,
+        lease_s: read.lease_s,
     })
 }
 
