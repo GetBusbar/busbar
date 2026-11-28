@@ -16,6 +16,7 @@ use std::path::Path;
 use super::{sorted_entries, Outcome};
 
 /// Crates under `crates/` that are not shipped.
+/// busbar-plugin-conformance (RUNNER) ships as a test tool, never in the engine binary.
 const NOT_SHIPPED: [&str; 3] = [
     "busbar-plugin-test",
     "busbar-plugin-bench",
