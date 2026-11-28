@@ -10,7 +10,7 @@
 
 use busbar_kernel::plugin_records::CommitOp;
 use busbar_plugin_sdk::host_side::needs::NeedErr;
-use busbar_plugin_sdk::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records};
+use busbar_plugin_sdk::records::{commit, Records};
 
 /// The most operations one commit carries.
 pub const MAX_OPS: usize = commit::MAX_OPS as usize;
@@ -28,66 +28,30 @@ pub const EMPTY: CommitOp<'static> = CommitOp::Del {
 /// outside `PRED_*`, `REC_CALLER`, a predicate after a mutation, no operation at all, or more than
 /// `MAX_OPS`.
 pub fn decode<'a>(recs: Records<'a>, ops: &mut [CommitOp<'a>; MAX_OPS]) -> Result<usize, NeedErr> {
+    use busbar_plugin_sdk::host_side::codec::plane::walk::CommitOpRead as R;
+    // The ops are read by the sdk (`read_need_commit`); core keeps them in its fixed slots.
     let mut n = 0;
-    let mut mutating = false;
-    for rec in recs {
-        let rec = rec.map_err(|_| NeedErr::Invalid)?;
-        let slot = ops.get_mut(n).ok_or(NeedErr::Invalid)?;
-        *slot = match rec.tag {
-            tag::REC_PRED if !mutating => {
-                let (head, tail) = rec.pod_tail::<RecPredRec>().map_err(|_| NeedErr::Invalid)?;
-                let (key, value) = split(tail, head.key_len)?;
-                if head.flags & commit::REC_CALLER != 0 {
-                    return Err(NeedErr::Invalid);
-                }
-                match head.flags & commit::PRED_MASK {
-                    commit::PRED_ABSENT if value.is_empty() => {
-                        CommitOp::Absent { key, caller: false }
-                    }
-                    commit::PRED_PRESENT if value.is_empty() => {
-                        CommitOp::Present { key, caller: false }
-                    }
-                    commit::PRED_EQUALS => CommitOp::Equals {
-                        key,
-                        value,
-                        caller: false,
-                    },
-                    _ => return Err(NeedErr::Invalid),
-                }
-            }
-            tag::REC_PUT => {
-                mutating = true;
-                let (head, tail) = rec.pod_tail::<RecPutRec>().map_err(|_| NeedErr::Invalid)?;
-                let (key, value) = split(tail, head.key_len)?;
-                if head.flags & commit::REC_CALLER != 0 {
-                    return Err(NeedErr::Invalid);
-                }
-                CommitOp::Put {
-                    key,
-                    value,
-                    ttl_s: head.ttl_s,
-                    caller: false,
-                }
-            }
-            tag::REC_DEL => {
-                mutating = true;
-                let (head, key) = rec.pod_tail::<RecDelRec>().map_err(|_| NeedErr::Invalid)?;
-                if head.flags & commit::REC_CALLER != 0 || head._r != 0 {
-                    return Err(NeedErr::Invalid);
-                }
-                CommitOp::Del { key, caller: false }
-            }
-            _ => return Err(NeedErr::Invalid),
+    busbar_plugin_sdk::host_side::codec::store::read_need_commit(recs, &mut |op| {
+        let slot = ops.get_mut(n).ok_or(())?;
+        *slot = match op {
+            R::Absent { key, caller } => CommitOp::Absent { key, caller },
+            R::Present { key, caller } => CommitOp::Present { key, caller },
+            R::Equals { key, value, caller } => CommitOp::Equals { key, value, caller },
+            R::Put {
+                key,
+                value,
+                ttl_s,
+                caller,
+            } => CommitOp::Put {
+                key,
+                value,
+                ttl_s,
+                caller,
+            },
+            R::Del { key, caller } => CommitOp::Del { key, caller },
         };
         n += 1;
-    }
-    if n == 0 {
-        return Err(NeedErr::Invalid);
-    }
-    Ok(n)
-}
-
-fn split(tail: &[u8], key_len: u32) -> Result<(&[u8], &[u8]), NeedErr> {
-    let at = usize::try_from(key_len).map_err(|_| NeedErr::Invalid)?;
-    tail.split_at_checked(at).ok_or(NeedErr::Invalid)
+        Ok(())
+    })
+    .map_err(|()| NeedErr::Invalid)
 }
