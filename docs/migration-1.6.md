@@ -139,7 +139,9 @@ the upgrade.
 - On macOS or Windows with a durable Store or any other dropped-in plugin? 1.6.0-rc.1 loads only the
   bundled plugins there (the `memory` Store among them) and a tarball in the plugins directory refuses
   the boot, so stay on 1.5.5 or move the node to Linux until 1.6.0-rc.2 ([plugins](plugins.md#plugins)).
-  On Linux nothing changes.
+  On Linux, dropped-in plugins still load; as everywhere, only 1.6.0 builds of them (next item).
+  The same holds for a 1.5.5 exporter (`prometheus`, `otlp`, `request-log-*`): 1.6.0 installs them as
+  plugins, which rc.1 cannot load on macOS or Windows.
 - Get 1.6.0 builds of every external kind implementation you use: stores, authentication,
   secret sources, hooks, exports, planes and transports. A native library built for 1.5.5
   cannot be reused. Third-party authors must rebuild against the
