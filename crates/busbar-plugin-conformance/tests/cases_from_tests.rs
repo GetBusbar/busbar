@@ -253,3 +253,117 @@ fn a_call_cancelled_at_a_parked_fetch_passes_and_one_that_never_parks_fails() {
     assert_failed(&ran, "deliver.0");
     std::fs::remove_dir_all(&out).expect("clean");
 }
+
+/// `{canary}` in a scripted FETCH answer body: the runner holds it only in wiped buffers, so on Linux a sink that
+/// never keeps the body passes the wipe proof; elsewhere the case fails as not provable.
+#[test]
+fn a_canary_in_a_fetch_answer_body_is_planted_and_proven() {
+    let out = scratch("canary-body");
+    let cases = out.join("cases.toml");
+    std::fs::write(
+        &cases,
+        "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[deliver]]\nname = \"a token-shaped answer body\"\nsettings = { url = \"http://127.0.0.1:9/ingest\" }\nneeds.fetch = [{ method = \"POST\", url = \"http://127.0.0.1:9/ingest\", status = 200, body = \"{canary}\" }]\nobserve = { wipe = true }\n\n[[deliver.steps]]\nstream = 1\nlines = ['{\"a\":1}']\nexpect = { acked = 1 }\n",
+    )
+    .expect("cases");
+    let ran = run(&ref_export(), "export", &cases, &out.join("out"));
+    if cfg!(target_os = "linux") {
+        assert_passed(&ran, &["deliver.0"]);
+    } else {
+        assert_failed(&ran, "deliver.0");
+        assert!(ran.report.contains("Linux runner"), "{}", ran.report);
+    }
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
+/// NEGATIVE CONTROL for `{canary}` in a settings bag: the reference sink parses its settings into a plain map and
+/// drops it unwiped, so the wipe proof must find the canary (on Linux); elsewhere the case fails as not provable.
+#[test]
+fn a_canary_in_a_settings_bag_that_the_plugin_keeps_unwiped_is_found() {
+    let out = scratch("canary-settings");
+    let cases = out.join("cases.toml");
+    std::fs::write(
+        &cases,
+        "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[open]]\nname = \"a literal in the bag\"\nsettings = { note = \"{canary}\" }\nexpect = \"ok\"\nobserve = { wipe = true }\n",
+    )
+    .expect("cases");
+    let ran = run(&ref_export(), "export", &cases, &out.join("out"));
+    assert_failed(&ran, "open.0");
+    if cfg!(target_os = "linux") {
+        assert!(
+            ran.report
+                .contains("copies of the canary are still in process memory"),
+            "{}",
+            ran.report
+        );
+    } else {
+        assert!(ran.report.contains("Linux runner"), "{}", ran.report);
+    }
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
+/// Outage facts: the reference sink answers a 503 with FAILED F_UPSTREAM, the status and the receiver's
+/// Retry-After as facts; stating them passes, a wrong Retry-After fails.
+#[test]
+fn an_outage_answer_states_its_retry_after_and_backend_status() {
+    let out = scratch("facts");
+    let write = |name: &str, retry: u64| {
+        let cases = out.join(name);
+        std::fs::write(
+            &cases,
+            format!("format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[deliver]]\nname = \"503 with Retry-After\"\nsettings = {{ url = \"http://127.0.0.1:9/ingest\" }}\nneeds.fetch = [{{ method = \"POST\", url = \"http://127.0.0.1:9/ingest\", status = 503, headers = [[\"retry-after\", \"7\"]] }}]\n\n[[deliver.steps]]\nstream = 1\nlines = ['{{\"a\":1}}']\nexpect = {{ failed = \"F_UPSTREAM\", backend_status = 503, retry_after_s = {retry} }}\n"),
+        )
+        .expect("cases");
+        cases
+    };
+    let ran = run(
+        &ref_export(),
+        "export",
+        &write("right.toml", 7),
+        &out.join("right"),
+    );
+    assert_passed(&ran, &["deliver.0"]);
+    let ran = run(
+        &ref_export(),
+        "export",
+        &write("wrong.toml", 8),
+        &out.join("wrong"),
+    );
+    assert_failed(&ran, "deliver.0");
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
+/// `fresh`: each BEGIN must draw its own value of a query parameter. Two BEGINs with their own state keys pass;
+/// two with the same one fail.
+#[test]
+fn each_begin_draws_a_fresh_state() {
+    let out = scratch("fresh");
+    let write = |name: &str, second: &str| {
+        let cases = out.join(name);
+        std::fs::write(
+            &cases,
+            format!("format = \"busbar.conformance.cases/1\"\nkind = \"auth\"\nsuite_exempt = \"a login-only reference image\"\n\n[image]\nformer_names = [\"ref-login-redirect\"]\n\n[[login]]\nname = \"two begins\"\nsettings = {{ subject = \"ada\", capture_to = \"{{dir}}\" }}\n\n[[login.steps]]\nbegin = {{ redirect_uri = \"https://app.test/callback\", state_key = \"k1\" }}\nexpect = {{ redirect = {{ fresh = [\"state\"] }} }}\n\n[[login.steps]]\nbegin = {{ redirect_uri = \"https://app.test/callback\", state_key = \"{second}\" }}\nexpect = {{ redirect = {{ fresh = [\"state\"] }} }}\n"),
+        )
+        .expect("cases");
+        cases
+    };
+    let ran = run(
+        &ref_login(),
+        "auth",
+        &write("fresh.toml", "k2"),
+        &out.join("fresh"),
+    );
+    assert_passed(&ran, &["login.0"]);
+    let ran = run(
+        &ref_login(),
+        "auth",
+        &write("same.toml", "k1"),
+        &out.join("same"),
+    );
+    assert_failed(&ran, "login.0");
+    assert!(
+        ran.report.contains("repeats an earlier BEGIN"),
+        "{}",
+        ran.report
+    );
+    std::fs::remove_dir_all(&out).expect("clean");
+}
