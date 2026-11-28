@@ -8,6 +8,9 @@
 //! `kind!` sections and the pinned vocabularies, so they are in no fingerprint; moving them into a kind section or
 //! a vocabulary is a fingerprint change that belongs to the FP re-basis.
 
+/// The wire refusal codes core hands a plane.
+pub mod refusal;
+
 /// The auth numbers.
 pub mod auth {
     /// An outbound style's flags: `fields` needs `FieldsIn::headers`, the exact envelope, for this style.
