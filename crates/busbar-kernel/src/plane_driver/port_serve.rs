@@ -691,7 +691,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         // The money reserves them on every budget of a unit they reach; none known reserves
         // nothing, and such a budget is settle-only.
         let estimates = {
-            let (_, classes, _) = calls.usage_metadata();
+            let (_, classes) = calls.usage_metadata();
             super::usage::UnitEstimates::of(&classes)
         };
         let resolved = resolved.estimated(estimates);

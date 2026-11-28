@@ -179,7 +179,7 @@ impl Calls for Plane {
                 expected_units: None,
             })
             .collect();
-        (0, classes.into(), Arc::default())
+        (0, classes.into())
     }
 
     fn request(

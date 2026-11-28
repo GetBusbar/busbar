@@ -2097,7 +2097,7 @@ pub(super) fn reported(units: &[UnitCount]) -> Vec<(u32, Count)> {
         not(test),
         expect(
             clippy::disallowed_methods,
-            reason = "once per plane usage report: at most one count per usage class the plane declared at describe (SessionUsage::declared, usage.rs: one kept row per declared class and source, sized at open, never grown; a declared list over MAX_CLASSES 64 is refused with FB_ATTEMPT_USAGE|FB_PREPARED_ESTIMATES, busbar-ports codec/fallback_wire.rs, otherwise bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the billing counts a usage fold and a settlement own"
+            reason = "once per plane usage report: at most one count per usage class the plane declared at describe (SessionUsage::declared, usage.rs: one kept row per declared class and source, sized at open, never grown, bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the billing counts a usage fold and a settlement own"
         )
     )]
     units

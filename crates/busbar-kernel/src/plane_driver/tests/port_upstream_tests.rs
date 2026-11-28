@@ -242,7 +242,7 @@ fn nope() -> PortError {
 impl Calls for Plane {
     type Session = Live;
 
-    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
+    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>) {
         (
             0,
             self.classes
@@ -252,7 +252,6 @@ impl Calls for Plane {
                     expected_units: None,
                 })
                 .collect(),
-            Arc::default(),
         )
     }
 

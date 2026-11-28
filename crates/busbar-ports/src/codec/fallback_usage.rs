@@ -3,14 +3,7 @@
 
 //! Validation against one frozen plane declaration. No routing, mutable accounting or settlement.
 
-use super::fallback_wire::words::{tag as retired, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES};
-use super::fallback_wire::{self as wire, MAX_USAGE_CLASSES};
-pub use super::fallback_wire::{
-    AttemptEnd, AttemptUsage, Completeness, Estimate, EstimateValue, PreparedEstimates,
-    SelectedResource, UsageSource,
-};
-use busbar_plugin_sdk::plane::{self as p, tag};
-use busbar_plugin_sdk::records::{RecErr, Records};
+use busbar_plugin_sdk::records::RecErr;
 
 use crate::plane::UsageClass;
 use busbar_plugin_sdk::types::KindCode;
@@ -24,7 +17,6 @@ const ENGINE_ADDITIONS: Additions = additions_of(KindCode::Plane, revision_of(Ki
 pub struct Declaration<'a> {
     facts: u64,
     classes: &'a [UsageClass],
-    attempt_classes: &'a [Box<str>],
     /// D_PROJECT_KEY*: the only names a PROJECT_FIELD may state.
     project_keys: &'a [Box<str>],
     /// D_CONTENT_TYPE: the type of the plane's CONTENT; `None` = the plane states no CONTENT.
@@ -41,29 +33,11 @@ pub struct Declaration<'a> {
     additions: Additions,
 }
 
-/// Host lifecycle facts. This validator does not mint the selected/prepared/committed seal.
-#[derive(Clone, Copy)]
-pub struct AttemptState {
-    /// The preparation ordinal bound by the host's current active attempt seal.
-    pub attempt: u32,
-    pub exchange: u32,
-    pub sealed: bool,
-}
-
-fn check(ok: bool) -> Result<(), RecErr> {
-    if ok {
-        Ok(())
-    } else {
-        Err(RecErr::Size)
-    }
-}
-
 impl<'a> Declaration<'a> {
     pub const fn legacy() -> Self {
         Self {
             facts: 0,
             classes: &[],
-            attempt_classes: &[],
             project_keys: &[],
             content_type: None,
             output_content_type: None,
@@ -73,32 +47,13 @@ impl<'a> Declaration<'a> {
         }
     }
 
-    pub fn new(
-        facts: u64,
-        classes: &'a [UsageClass],
-        attempt_classes: &'a [Box<str>],
-    ) -> Result<Self, RecErr> {
-        let usage = facts & FB_ATTEMPT_USAGE != 0;
-        check(usage != attempt_classes.is_empty())?;
-        if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0 {
-            check(classes.len() <= MAX_USAGE_CLASSES)?;
-            for (index, class) in classes.iter().enumerate() {
-                wire::class_text(class.class.as_bytes())?;
-                check(!classes[..index].iter().any(|old| old.class == class.class))?;
-            }
-        }
-        check(attempt_classes.len() <= MAX_USAGE_CLASSES)?;
-        for (index, class) in attempt_classes.iter().enumerate() {
-            wire::class_text(class.as_bytes())?;
-            check(
-                !attempt_classes[..index].contains(class)
-                    && classes.iter().any(|declared| declared.class == *class),
-            )?;
-        }
+    /// The declaration of an image whose usage facts are `facts` and whose declared classes are `classes`. REVIEW M9:
+    /// the retired attempt facts are refused at describe (`describe.attempt_usage`, `describe.prepared_estimates`),
+    /// so nothing is left to judge here; the `Result` is kept for the callers that treat a declaration as checked.
+    pub fn new(facts: u64, classes: &'a [UsageClass]) -> Result<Self, RecErr> {
         Ok(Self {
             facts,
             classes,
-            attempt_classes,
             project_keys: &[],
             content_type: None,
             output_content_type: None,
@@ -198,113 +153,8 @@ impl<'a> Declaration<'a> {
         self.facts
     }
 
-    pub fn is_attempt_class(self, class: &str) -> bool {
-        self.attempt_classes
-            .iter()
-            .any(|declared| &**declared == class)
-    }
-
-    /// Physical identities (the attempt-owned classes) from this exact validated instance generation. Native names
-    /// remain borrowed here; a retained attempt owns bounded copies, never a global intern.
-    pub fn physical_classes(self) -> impl Iterator<Item = &'a str> {
-        self.attempt_classes.iter().map(|class| &**class)
-    }
-
-    /// Validate all preparation facts before any callback or candidate estimate replacement.
-    pub fn validate_preparation<'r>(
-        self,
-        expected: Option<SelectedResource<'_>>,
-        records: Records<'r>,
-    ) -> Result<Option<PreparedEstimates<'r>>, RecErr> {
-        let enabled = self.facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0;
-        let mut selected = None;
-        let mut prepared = None;
-        let mut declined = false;
-        for record in records {
-            let record = record?;
-            match record.tag {
-                retired::SELECTED_RESOURCE => {
-                    check(enabled && selected.is_none())?;
-                    selected = Some(wire::decode_selected(record)?);
-                }
-                retired::PREPARED_ESTIMATES => {
-                    check(self.facts & FB_PREPARED_ESTIMATES != 0 && prepared.is_none())?;
-                    prepared = Some(wire::decode_prepared(record)?);
-                }
-                tag::ATTEMPT => {
-                    let (attempt, _) = record.pod_tail::<p::AttemptRec>()?;
-                    declined |= attempt.verdict == p::ATT_DECLINE;
-                }
-                _ => {}
-            }
-        }
-        if !enabled || declined {
-            check(selected.is_none() && prepared.is_none())?;
-            return Ok(None);
-        }
-        let expected = expected.ok_or(RecErr::Size)?;
-        expected.validate()?;
-        check(selected == Some(expected))?;
-        if self.facts & FB_PREPARED_ESTIMATES == 0 {
-            return Ok(None);
-        }
-        let prepared = prepared.ok_or(RecErr::Size)?;
-        check(prepared.attempt == expected.attempt && prepared.exchange == expected.exchange)?;
-        let mut count = 0;
-        for entry in prepared.entries() {
-            let entry = entry?;
-            check(
-                self.classes
-                    .iter()
-                    .any(|class| &*class.class == entry.class),
-            )?;
-            count += 1;
-        }
-        // Structural decoding already rejected duplicates. Equal cardinality now proves complete coverage.
-        check(count == self.classes.len())?;
-        Ok(Some(prepared))
-    }
-
-    /// Call for every session USAGE in an opted-in
-    /// forwarded session, before creating/attaching a paid scope or publishing any side effect.
-    pub fn validate_session_class(self, class: &str) -> Result<(), RecErr> {
-        check(!self.is_attempt_class(class))
-    }
-
-    fn validate_current(self, state: AttemptState, attempt: u32) -> Result<(), RecErr> {
-        check(
-            self.facts & FB_ATTEMPT_USAGE != 0
-                && !state.sealed
-                && state.exchange == 0
-                && attempt == state.attempt,
-        )
-    }
-
-    pub fn validate_attempt_usage(
-        self,
-        state: AttemptState,
-        usage: AttemptUsage<'_>,
-    ) -> Result<(), RecErr> {
-        self.validate_current(state, usage.attempt)?;
-        check(usage.scale <= 9 && self.is_attempt_class(usage.class))
-    }
-
-    /// `reported_classes` must be the current partition's staged SRC_REPORTED presence, including
-    /// explicit zero. Floors/estimates must never enter this set. Validate the whole answer first.
-    pub fn validate_attempt_end(
-        self,
-        state: AttemptState,
-        end: AttemptEnd,
-        reported_classes: &[&str],
-    ) -> Result<(), RecErr> {
-        self.validate_current(state, end.attempt)?;
-        if end.completeness == Completeness::Complete {
-            check(
-                self.attempt_classes
-                    .iter()
-                    .all(|class| reported_classes.contains(&&**class)),
-            )?;
-        }
-        Ok(())
+    /// The usage classes this plane declared (D_USAGE_CLASS*).
+    pub const fn classes(self) -> &'a [UsageClass] {
+        self.classes
     }
 }
