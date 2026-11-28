@@ -203,8 +203,8 @@ pub fn guard_fixed<R>(
 #[cfg(test)]
 mod migration_tests {
     use super::*;
-    use crate::host::HostExt;
     use crate::host_side::host_vt::HOST;
+    use crate::store::HostExt as _;
     use std::sync::Arc;
 
     #[test]

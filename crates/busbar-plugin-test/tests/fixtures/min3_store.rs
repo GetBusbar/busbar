@@ -55,6 +55,7 @@ use busbar_plugin_sdk::need::{ChainBytes, SecretHandle};
 use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_sdk::records::{Out, Records, Reply, Writer, CEIL_OPEN};
 use busbar_plugin_sdk::store as wire;
+use busbar_plugin_sdk::store::HostExt as _;
 use busbar_plugin_sdk::Store;
 use tracing::field::{Field, Visit};
 use tracing::{span, Event, Metadata, Subscriber};
