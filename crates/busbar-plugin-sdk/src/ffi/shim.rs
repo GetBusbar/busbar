@@ -112,9 +112,10 @@ pub trait Image: Sized + 'static {
     }
 
     /// The generic lifecycle's drain (rc.2 HANDSHAKE): `args.head()` is the DrainHead (deadline_ms: u64);
-    /// answer OK with no records. `kind!` forwards it to the plugin's one generic hook; without one, FAULT.
+    /// answer OK with no records. `kind!` forwards it to the plugin's one generic hook. An image without one has
+    /// nothing of its own to stop, so the default answers OK: core drains every instance before it closes it.
     fn drain(_p: &Self::Plugin, _h: &'static Host, _args: Args<'_>, _out: &mut Out<'_>) -> Status {
-        Status::FAULT
+        Status::OK
     }
 
     /// The plain sync method at slot `S`.
