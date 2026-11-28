@@ -485,11 +485,11 @@ pub struct LedgerIn<'a> {
     pub count: u64,
 }
 
-/// One LEDGER body, checked: Pod `LedgerRec` with `_r` 0, then the thing (`ledger::valid_thing`). Whether the
+/// One LEDGER body, checked: Pod `LedgerRec` with `flags` within `ledger::LF_KNOWN`, then the thing (`ledger::valid_thing`). Whether the
 /// thing is one the image declared (D_LEDGER) is the caller's to judge: it holds the declaration.
 pub fn decode_ledger_row(body: &[u8]) -> Result<LedgerIn<'_>, RecErr> {
     let (row, thing) = LedgerRec::read_from_prefix(body).map_err(|_| RecErr::Size)?;
-    if row._r != 0 {
+    if row.flags & !ledger::LF_KNOWN != 0 {
         return Err(RecErr::Reserved);
     }
     let thing = core::str::from_utf8(thing).map_err(|_| RecErr::Utf8)?;
@@ -1045,14 +1045,14 @@ mod tests {
         let bad_r = {
             let mut r = Reply::new();
             r.put_ledger("ok", 1).expect("ledger");
-            r.put_pod_tail(tag::LEDGER, &LedgerRec { count: 1, _r: 1 }, b"ok")
+            r.put_pod_tail(tag::LEDGER, &LedgerRec { count: 1, flags: 1 }, b"ok")
                 .expect("raw");
             r
         };
         let bad_thing = {
             let mut r = Reply::new();
             r.put_ledger("ok", 1).expect("ledger");
-            r.put_pod_tail(tag::LEDGER, &LedgerRec { count: 1, _r: 0 }, b"Not Ok")
+            r.put_pod_tail(tag::LEDGER, &LedgerRec { count: 1, flags: 0 }, b"Not Ok")
                 .expect("raw");
             r
         };
