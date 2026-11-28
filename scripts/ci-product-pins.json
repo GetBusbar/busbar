@@ -95,35 +95,35 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "92fa29e64b7fc98df5ea065ff6e16f0daee265a1",
+      "commit": "8dcc6eb3c045bfb86c2f3f958e9fd543142b8bc6",
       "package": "busbar-plane-models-plugin",
       "kind": "plane",
       "alias": "llm",
       "image": "libbusbar_plane_models_plugin.so",
-      "lock_sha256": "fdc2959eb6f5187bd618a5bf139904c4dbd61e73de72b4b603a336400362affe",
-      "sdk": "d46b4f7af654cb8d290fe43d32c6b074d0599f18"
+      "lock_sha256": "59878990f4a437dd9f7042348b68fd907f814740599787a82504b64ae6a1c38a",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-secret-env",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-secret-env",
-      "commit": "582a793d360321acf7a314c69e4111c470c952f1",
+      "commit": "eabf5cdfd42c6e77fa2270c1bf9fd1561af7c2d9",
       "package": "busbar-secret-env-plugin",
       "kind": "secret",
       "alias": "env",
       "image": "libbusbar_secret_env_plugin.so",
-      "lock_sha256": "9768b6c9556deca75e58023db65ae8cac81976169d9cc7226577b6859cbe4ae0",
-      "sdk": "9407440ff0ebce8233c64241cf0f4b31c4c52f67"
+      "lock_sha256": "e7acb4c76f396955cbcc74c63ec7cebc247f230fcf7de318cb5e0ac12786974b",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-secret-file",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-secret-file",
-      "commit": "d420d9ceef4672573530fbfd6f75c1d92912eedf",
+      "commit": "e4a9ed2807f7c1d784b00b49da9fe5b3a830cfde",
       "package": "busbar-secret-file-plugin",
       "kind": "secret",
       "alias": "file",
       "image": "libbusbar_secret_file_plugin.so",
-      "lock_sha256": "bd72359a7e3eb1b9a1b0fa562fb37b44a89d87ee5258a303466a142b4e5bccc0",
-      "sdk": "9407440ff0ebce8233c64241cf0f4b31c4c52f67"
+      "lock_sha256": "c7e351b3442d976dee803bc197f54013eb9dcc94b7b32b0d7512aef30d278512",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-store-memory",
@@ -272,24 +272,24 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a",
-      "commit": "cab10ba4856fb8f371038b19c6dfd40d9b0a0cde",
+      "commit": "998b0f475c827253d1b61195f9486d35b0db466c",
       "package": "busbar-plane-agents-plugin",
       "kind": "plane",
       "alias": "a2a",
       "image": "libbusbar_plane_agents_plugin.so",
-      "lock_sha256": "93948cbb19f5888e454ff0a5113131d81720c341f7d6cffa9ba590761a308a1f",
-      "sdk": "d46b4f7af654cb8d290fe43d32c6b074d0599f18"
+      "lock_sha256": "85bdeda687b527c45f2e748847b14a3bc4bafcebeec8402356a0bea00cf5fd0d",
+      "sdk": "e94a9cf2e6e09ac2c9c295547648ac9016c7d908"
     },
     {
       "repo": "busbar-plane-decisions",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions",
-      "commit": "10570cbb60a21916adb617ebe903d2074c5ccce5",
+      "commit": "b3a8c5ff197de282e9eb780b0356fd7400860579",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
       "image": "libbusbar_plane_decisions_plugin.so",
-      "lock_sha256": "5ef3ce2e44c7b2f3df97c55d53ae00ed36eef5e85688b4e586432771a6697293",
-      "sdk": "9407440ff0ebce8233c64241cf0f4b31c4c52f67"
+      "lock_sha256": "536f048c178d880ccb26a1bc0453184609c0a060a7a67a97d1b2a7abc3b33f14",
+      "sdk": "e94a9cf2e6e09ac2c9c295547648ac9016c7d908"
     },
     {
       "repo": "busbar-plane-mcp",
@@ -305,13 +305,13 @@
     {
       "repo": "busbar-plane-streaming",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming",
-      "commit": "6c4491f3a4844df8d843c2a82b1b942439301ff7",
+      "commit": "65dd72287817eabacc83e4039a485e18185b6285",
       "package": "busbar-plane-streams-plugin",
       "kind": "plane",
       "alias": "streaming",
       "image": "libbusbar_plane_streams_plugin.so",
-      "lock_sha256": "2ce9ae390613a203bfe189368faa1788bac703866ec7aba7040b099522d1a628",
-      "sdk": "d46b4f7af654cb8d290fe43d32c6b074d0599f18"
+      "lock_sha256": "2516b7fe7908fe0ea1d2b326ebea49fae9d6269fa5108ef1d8eeefe0323b45a5",
+      "sdk": "e94a9cf2e6e09ac2c9c295547648ac9016c7d908"
     },
     {
       "repo": "busbar-secret-vault",

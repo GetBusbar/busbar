@@ -787,11 +787,10 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=cab10ba4856fb8f371038b19c6dfd40d9b0a0cde#cab10ba4856fb8f371038b19c6dfd40d9b0a0cde"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=998b0f475c827253d1b61195f9486d35b0db466c#998b0f475c827253d1b61195f9486d35b0db466c"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
- "busbar-contract",
  "busbar-plugin-sdk",
  "pbjson",
  "pbjson-build",
@@ -806,29 +805,28 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=10570cbb60a21916adb617ebe903d2074c5ccce5#10570cbb60a21916adb617ebe903d2074c5ccce5"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions?rev=b3a8c5ff197de282e9eb780b0356fd7400860579#b3a8c5ff197de282e9eb780b0356fd7400860579"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
  "memchr",
  "percent-encoding",
  "serde",
- "sonic-rs",
 ]
 
 [[package]]
 name = "busbar-plane-models"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=92fa29e64b7fc98df5ea065ff6e16f0daee265a1#92fa29e64b7fc98df5ea065ff6e16f0daee265a1"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-llm?rev=8dcc6eb3c045bfb86c2f3f958e9fd543142b8bc6#8dcc6eb3c045bfb86c2f3f958e9fd543142b8bc6"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
- "busbar-contract",
  "busbar-plugin-sdk",
  "bytes",
  "crc32fast",
  "foldhash 0.2.0",
  "hex",
+ "http",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -840,11 +838,10 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streams"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=6c4491f3a4844df8d843c2a82b1b942439301ff7#6c4491f3a4844df8d843c2a82b1b942439301ff7"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming?rev=65dd72287817eabacc83e4039a485e18185b6285#65dd72287817eabacc83e4039a485e18185b6285"
 dependencies = [
  "base64 0.22.1",
  "bumpalo",
- "busbar-contract",
  "busbar-plugin-sdk",
  "bytes",
  "foldhash 0.2.0",
@@ -964,7 +961,7 @@ version = "1.6.0"
 [[package]]
 name = "busbar-secret-env"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-env?rev=582a793d360321acf7a314c69e4111c470c952f1#582a793d360321acf7a314c69e4111c470c952f1"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-env?rev=eabf5cdfd42c6e77fa2270c1bf9fd1561af7c2d9#eabf5cdfd42c6e77fa2270c1bf9fd1561af7c2d9"
 dependencies = [
  "busbar-plugin-sdk",
  "sonic-rs",
@@ -973,7 +970,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-file?rev=d420d9ceef4672573530fbfd6f75c1d92912eedf#d420d9ceef4672573530fbfd6f75c1d92912eedf"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-secret-file?rev=e4a9ed2807f7c1d784b00b49da9fe5b3a830cfde#e4a9ed2807f7c1d784b00b49da9fe5b3a830cfde"
 dependencies = [
  "busbar-plugin-sdk",
  "libc",
