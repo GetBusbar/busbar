@@ -386,7 +386,28 @@ impl<K: Kind> Lifecycle for LiveInstance<K> {
     }
 }
 
+/// What `life` holds once the instance has been handed to `close`: no entries.
+struct Closed;
+
+impl Lifecycle for Closed {
+    fn health(&self, _lease: &mut OutLease) -> crate::ffi::Status {
+        crate::ffi::Status::FAULT
+    }
+    fn drain(&self, _deadline_ms: u64, _lease: &mut OutLease) -> crate::ffi::Status {
+        crate::ffi::Status::FAULT
+    }
+}
+
+/// rc.2 HANDSHAKE: the deadline core's stop gives an instance in its `drain` (0: stopping now). Core stops an
+/// instance by dropping its handle (a reload drops the replaced instance, shutdown every one), so the drain
+/// precedes the close there, the one way, for every kind.
+const DRAIN_ON_STOP_MS: u64 = 0;
+
 impl Drop for Instance {
+    /// rc.2 HANDSHAKE, the generic lifecycle: the instance is first told to drain ([`Instance::drain`]; an
+    /// instance that no longer serves is not called into, and a broken answer is its fault as any call's), then
+    /// `close`. `life` is the same live instance as `live`, so both handles are handed over before the close.
+    ///
     /// I10 (d), C-CLOSE-LOG: `close` (busbar-ffi's `Drop for Instance<K>`, run when the last `Arc` of the live
     /// instance goes, normally this one) runs inline under the entry guard as this instance's slot and
     /// `ENTRY_CLOSE`, so a line the plugin logs from `close` is attributed to the closing instance and scrubbed
@@ -395,6 +416,9 @@ impl Drop for Instance {
     /// busbar-ffi's ACTIVE stack full the guard runs nothing and the instance closes unguarded right after.
     fn drop(&mut self) {
         let _migration = crate::host_side::entry::MigrationScope::deny();
+        // A refused drain (the instance does not serve) or a broken answer is already charged; close follows anyway.
+        let _ = self.drain(DRAIN_ON_STOP_MS);
+        drop(core::mem::replace(&mut self.life, Arc::new(Closed)));
         let closed: Arc<dyn Any + Send + Sync> = Arc::new(());
         let mut live = Some(core::mem::replace(&mut self.live, closed));
         let mut out = BufQueues::global().acquire(self.max_out);
