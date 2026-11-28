@@ -128,13 +128,13 @@
     {
       "repo": "busbar-store-memory",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-memory",
-      "commit": "89cf1ea8cce1ea0c7bf85f1f4a20c1dded172e4f",
+      "commit": "6bae9b356f4445564efd3fd188a471be6b232598",
       "package": "busbar-store-memory-plugin",
       "kind": "store",
       "alias": "memory",
       "image": "libbusbar_store_memory_plugin.so",
-      "lock_sha256": "6067ac27d646a9b98400c230cf70fa076ae417c00097393acc91fe85098c601f",
-      "sdk": "9407440ff0ebce8233c64241cf0f4b31c4c52f67"
+      "lock_sha256": "0e714a544227a9bf7f457c59562248a0aa2f021ffabffeecb68b648f902e5edc",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-store-sqlite",
@@ -316,44 +316,44 @@
     {
       "repo": "busbar-secret-vault",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-secret-vault",
-      "commit": "15ee925aab6befdd1688b1d1f473c13e13152366",
+      "commit": "b29a0116f099608e65e4c5da05d262d03c586348",
       "package": "busbar-secret-vault-plugin",
       "kind": "secret",
       "alias": "vault",
       "image": "libbusbar_secret_vault_plugin.so",
-      "lock_sha256": "faa4f582c9bb97e203fecaeef315e2e76aac59d1185041477ed81e25f867e2e9",
+      "lock_sha256": "b9a1a71e9f628b8d986b41fd8fcb7cee15c598db9b140680f42e7e7782c59688",
       "former_names": [
         "busbar-hashicorp-vault"
       ],
-      "sdk": "9407440ff0ebce8233c64241cf0f4b31c4c52f67"
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-store-mysql",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-mysql",
-      "commit": "cc5333728cac9ea458a8e0dbe106887bc509ffbf",
+      "commit": "2d1f070ae86d3f687d77a05281b64d1f3c76188b",
       "package": "busbar-store-mysql-plugin",
       "kind": "store",
       "alias": "mysql",
       "image": "libbusbar_store_mysql_plugin.so",
-      "lock_sha256": "bb35bddd8f34d104b12abd8f968d6f50ee7d3863db381f3727fed983d9abac3b",
+      "lock_sha256": "e1610a3b41aede551b3d53e55dba7106e9e1b9e1188b2a547f9c0bf70c61b44a",
       "former_names": [
         "busbar-store-mysql-plugin"
       ],
-      "sdk": "9407440ff0ebce8233c64241cf0f4b31c4c52f67"
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-store-postgres",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres",
-      "commit": "3f32173c488241f935be1c52b6299f036d29389d",
+      "commit": "c73f6dec620dc739b3a63543052ed6d76ceaab74",
       "package": "busbar-store-postgres-plugin",
       "kind": "store",
       "alias": "postgres",
       "image": "libbusbar_store_postgres_plugin.so",
-      "lock_sha256": "7575d70bbb977a6bb1bb0e2a6a43abcb82f67a9807395e7981b6f1c0b628ba4b",
+      "lock_sha256": "ad630eca87626a0c54ea24ea73af90baa7f98f61bd83f13fe523dc1930d7ab51",
       "former_names": [
         "busbar-store-postgres-plugin"
       ],
-      "sdk": "9407440ff0ebce8233c64241cf0f4b31c4c52f67"
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
       "repo": "busbar-store-valkey",
