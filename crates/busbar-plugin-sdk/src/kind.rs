@@ -1391,6 +1391,11 @@ pub mod tests {
         }
     }
 
+    std::thread_local! {
+        /// The lifecycle events the fixtures saw on this thread, in order ("drain", "close").
+        pub static EVENTS: ::core::cell::RefCell<Vec<&'static str>> = const { ::core::cell::RefCell::new(Vec::new()) };
+    }
+
     /// One fixture per kind: `Open` that answers at once, the kind's required methods, and `plugin!`. The generic
     /// part (`Open`, health and drain included) is the same text for every kind; only the kind body differs.
     macro_rules! fixture {
@@ -1402,6 +1407,11 @@ pub mod tests {
                     drained: ::core::sync::atomic::AtomicU64,
                 }
                 impl super::$kind::Trait for Fx { $($body)* }
+                impl Drop for Fx {
+                    fn drop(&mut self) {
+                        EVENTS.with(|events| events.borrow_mut().push("close"));
+                    }
+                }
                 impl Open for Fx {
                     async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
                         Ok(Fx {
@@ -1416,6 +1426,7 @@ pub mod tests {
                         }
                     }
                     fn drain(&self, _h: &Host, deadline_ms: u64) {
+                        EVENTS.with(|events| events.borrow_mut().push("drain"));
                         self.drained
                             .store(deadline_ms, ::core::sync::atomic::Ordering::Relaxed);
                     }
@@ -2163,6 +2174,57 @@ pub mod tests {
             );
             // lifecycle: stop (close runs in Drop)
             drop(inst);
+        }
+
+        /// HANDSHAKE, lifecycle: core stops every instance it holds, on reload and on shutdown, the one way: the
+        /// instance is told to drain, then it closes. Dropping the host's instance handle (what a reload does to the
+        /// replaced instance and shutdown to every one) runs `drain` first and `close` after it, for every kind.
+        #[test]
+        fn a_host_instance_drains_before_it_closes() {
+            drains_before_close::<marker::Store>(&store_fx::PLUGIN, "store");
+            drains_before_close::<marker::Transport>(&transport_fx::PLUGIN, "transport");
+        }
+
+        fn drains_before_close<K: crate::plugin::__rt::Kind>(
+            plugin: &'static crate::plugin::__rt::LinkedPlugin,
+            kind: &str,
+        ) {
+            use crate::host_side::caller::InstanceLimits;
+            use crate::host_side::driver::{Image, Instance, InstanceParts, SlotCell};
+            use crate::host_side::scrub::Scrub;
+            use std::sync::Arc;
+            let mut out = lease();
+            let OpenAnswer::Done(Status::OK, Some(live)) =
+                admitted(plugin).open::<K>(&HOST, b"{}".to_vec(), 0, &mut out)
+            else {
+                panic!("{kind}: open answers OK with INSTANCE");
+            };
+            drop(out);
+            let hosted = Instance::new(
+                InstanceParts {
+                    image: Arc::new(Image::Linked),
+                    identity: Arc::from("fixture"),
+                    name: Arc::from("lifecycle"),
+                    id: 1,
+                    slot: 0x00FF_FF02,
+                    cell: Arc::new(SlotCell::new(1, &[0; 64])),
+                    epoch: 1,
+                    limits: InstanceLimits::default(),
+                    max_out: 4096,
+                    methods: 0,
+                    facts: 0,
+                    scrub: Arc::new(Scrub::new()),
+                    tether: Box::new(()),
+                },
+                live,
+            );
+            super::EVENTS.with(|events| events.borrow_mut().clear());
+            drop(hosted);
+            assert_eq!(
+                super::EVENTS.with(|events| events.borrow().clone()),
+                ["drain", "close"],
+                "{kind}: drain, then close"
+            );
         }
 
         /// An async method that answers at once: its Reply is the answer, with no chain left behind.
