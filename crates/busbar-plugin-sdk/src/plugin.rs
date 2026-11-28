@@ -335,9 +335,11 @@ impl Describe<'_> {
     pub fn facts(&mut self, mask: u64) -> &mut Self {
         self.write(|w| w.put_pod(tag::D_FACTS, &MaskRec { mask }))
     }
-    /// JSON Schema of the config. Core validates config against it before `open`. Round 31: it covers every
-    /// shape `check` accepts, and core validates a returned CONFIG against it too (a mismatch fails the
-    /// instance). D_SECRET_PATH / D_TRUST_PATH / D_REF_PATH likewise declare the positions of every accepted shape.
+    /// JSON Schema of the config, carried for the operator's tools (the console's settings form, the public and
+    /// secret marks core shows). Core does NOT validate settings against it (OWNER: settings > validate > load or
+    /// fail): the plugin's own `check` and `open` are the only judges of its settings; core only holds the schema
+    /// to the settings-schema shape rules at admission. Round 31: it covers every shape `check` accepts. D_SECRET_PATH
+    /// / D_TRUST_PATH / D_REF_PATH declare the positions of every accepted shape.
     pub fn schema(&mut self, json_schema: &'static str) -> &mut Self {
         self.write(|w| w.put_text(tag::D_SCHEMA, json_schema))
     }
