@@ -1610,8 +1610,10 @@ async fn a_publication_dropped_after_its_store_still_restarts_the_leases() {
     let bucket = crate::cost::group_bucket_id("fleet", "day", None);
     let leases = b.fleet.leases();
     let lease = leases.get(bucket.as_str()).expect("B holds a lease");
+    let named: Vec<&str> = lease.named.iter().map(|&(name, _)| name).collect();
     assert_eq!(
-        lease.unit, GADGET_POINTS,
+        named,
+        [GADGET_POINTS],
         "the published cap list restarted the idle node's lease"
     );
 }
