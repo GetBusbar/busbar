@@ -94,7 +94,7 @@ mod uncompiled_tests;
 mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 22] = [
+const CHECKS: [&str; 23] = [
     "no-getrandom",
     "sdk-self-contained",
     "no-known-red",
