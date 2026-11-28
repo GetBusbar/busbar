@@ -6,8 +6,8 @@
 //! (`busbar_plugin_sdk::host_side::codec::settled`); core maps what it read onto [`SettledOut`] and applies the
 //! LIMITS value to its own limits.
 
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
 use busbar_plugin_sdk::host_side::answer::Answer;
+#[cfg(test)]
 use busbar_plugin_sdk::host_side::caller::InstanceLimits;
 use busbar_plugin_sdk::host_side::codec::settled::{self as sdk, Settled};
 use busbar_plugin_sdk::records::{RecErr, Records};
@@ -27,43 +27,10 @@ pub fn decode_settled<'o>(a: &Answer<'o>) -> Result<Option<SettledOut<'o>>, RecE
     sdk::decode_settled(a).map(|out| out.map(mapped))
 }
 
-/// The longest any limits duration may be (IF §12.22), in milliseconds.
-pub const MAX_LIMIT_MS: u32 = 600_000;
-/// The most concurrent port calls an instance may be held to (IF §12.22).
-pub const MAX_INFLIGHT: u32 = 65_535;
-
-/// `base` with the answer's LIMITS fragment (the old bag's timeout and concurrency, handed back by a migrating
-/// `open`) applied in memory: every number the kind default left unset (0) takes the plugin's value, clamped to
-/// [`MAX_LIMIT_MS`] and [`MAX_INFLIGHT`]. Nothing is filed into config.yaml; a boot that migrates nothing carries no
-/// fragment and the instance runs at the kind's defaults.
-pub fn settled_limits(base: InstanceLimits, a: &Answer<'_>) -> InstanceLimits {
-    sdk::limits_json(a).map_or(base, |json| with_limits_json(base, json))
-}
-
-/// [`settled_limits`] over one LIMITS value (a JSON object): unknown keys and non-numbers are ignored.
-pub fn with_limits_json(mut base: InstanceLimits, json: &[u8]) -> InstanceLimits {
-    let Ok(value) = json::parse_value(json) else {
-        return base;
-    };
-    let Some(map) = value.as_object() else {
-        return base;
-    };
-    let pick = |key: &str, cap: u32| {
-        map.get(&key)
-            .and_then(json::Value::as_u64)
-            .map(|v| u32::try_from(v).unwrap_or(cap).min(cap))
-    };
-    if base.timeout_ms == 0 {
-        base.timeout_ms = pick("timeout_ms", MAX_LIMIT_MS).unwrap_or(0);
-    }
-    if base.connect_timeout_ms == 0 {
-        base.connect_timeout_ms = pick("connect_timeout_ms", MAX_LIMIT_MS).unwrap_or(0);
-    }
-    if base.max_inflight == 0 {
-        base.max_inflight = pick("max_inflight", MAX_INFLIGHT).unwrap_or(0);
-    }
-    base
-}
+/// The LIMITS bounds and readers (a migrating open's LIMITS fragment): the sdk's (one codec).
+pub use busbar_plugin_sdk::host_side::codec::settled::{
+    settled_limits, with_limits_json, MAX_INFLIGHT, MAX_LIMIT_MS,
+};
 
 /// The settled part judged against the open's purpose and kind (see
 /// `busbar_plugin_sdk::host_side::codec::settled::for_purpose`).
