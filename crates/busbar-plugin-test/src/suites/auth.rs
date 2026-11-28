@@ -934,8 +934,13 @@ mod tests {
         fn describe_responder(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             d.methods(abi::M_VERIFY);
-            // MaskRec: one little-endian u64 of method bits.
-            d.item(tag::D_RESPONDER, &u64::from(METHOD_OPTIONS).to_le_bytes());
+            d.item_pod_nested(
+                tag::D_RESPONDER,
+                &busbar_plugin_sdk::records::MaskRec {
+                    mask: u64::from(METHOD_OPTIONS),
+                },
+                |_| Ok(()),
+            );
         }
 
         fn check_json(config: &[u8]) -> Result<(), Fail> {
