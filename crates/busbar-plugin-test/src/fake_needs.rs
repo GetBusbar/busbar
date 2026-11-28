@@ -198,7 +198,9 @@ enum FetchReply {
     Ready {
         status: u16,
         headers: Vec<(String, Vec<u8>)>,
-        body: Vec<u8>,
+        /// Wiped on drop: a scripted answer may carry a secret (a token response), and a wipe proof must not find
+        /// the test host's own copy.
+        body: SecureVec,
     },
     Park(parked_fetch::Script),
 }
@@ -336,7 +338,7 @@ impl FakeNeeds {
                     .iter()
                     .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
                     .collect(),
-                body: body.to_vec(),
+                body: SecureVec::from(body),
             },
         };
         self.state().fetches.push(fetch);

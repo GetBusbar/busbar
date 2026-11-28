@@ -258,6 +258,8 @@ pub struct Migrate {
     pub name: String,
     pub input: MigrateInput,
     pub needs: Needs,
+    /// `observe = { wipe = true }` only.
+    pub observe: more::Observe,
 }
 
 pub enum SuiteBody {
@@ -286,6 +288,8 @@ pub struct Suite {
     pub settings: Vec<u8>,
     pub needs: Needs,
     pub body: SuiteBody,
+    /// `observe = { wipe = true }` only.
+    pub observe: more::Observe,
 }
 
 /// The id of each case the runner runs, in order: `admit`, then `describe`, `open.<n>`, `suite.<n>` and
@@ -318,6 +322,9 @@ pub fn case_ids(cases: &Cases) -> Vec<(String, String)> {
     }
     for (n, e) in cases.more.echo.iter().enumerate() {
         ids.push((format!("echo.{n}"), format!("echo: {}", e.name)));
+    }
+    for (n, r) in cases.more.resolve.iter().enumerate() {
+        ids.push((format!("resolve.{n}"), format!("resolve: {}", r.name)));
     }
     ids
 }
@@ -410,12 +417,15 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
             let at = index("migrate", i);
             n.only(
                 &at,
-                &["name", "bag", "purpose", "legacy", "expect", "needs"],
+                &[
+                    "name", "bag", "purpose", "legacy", "expect", "needs", "observe",
+                ],
             )?;
             Ok(Migrate {
                 name: req_str(n, &at, "name")?,
                 input: migrate_input(n, &at)?,
                 needs: needs(n.get("needs"), &join(&at, "needs"))?,
+                observe: more::wipe_observe(n.get("observe"), &join(&at, "observe"))?,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -538,7 +548,7 @@ fn open_case(n: &Node, at: &str) -> Result<Open, Error> {
 
 fn suite(n: &Node, at: &str, kind: &str) -> Result<Suite, Error> {
     // The transport suite drives scripted conns only: it takes no Needs script.
-    let mut known = vec!["name", "settings"];
+    let mut known = vec!["name", "settings", "observe"];
     if kind != "transport" {
         known.push("needs");
     }
@@ -628,6 +638,7 @@ fn suite(n: &Node, at: &str, kind: &str) -> Result<Suite, Error> {
         settings: settings(n, at, "settings")?,
         needs: needs(n.get("needs"), &join(at, "needs"))?,
         body,
+        observe: more::wipe_observe(n.get("observe"), &join(at, "observe"))?,
     })
 }
 
