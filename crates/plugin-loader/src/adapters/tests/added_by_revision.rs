@@ -25,7 +25,7 @@ fn decoded(
 ) -> Result<usize, FaultReason> {
     let mut reply = Reply::new();
     write(&mut reply);
-    let declaration = Declaration::new(0, &[], &[])
+    let declaration = Declaration::new(0, &[])
         .expect("a plane declaring no attempt usage")
         .with_additions(additions);
     let mut items = 0usize;
@@ -33,8 +33,6 @@ fn decoded(
         call,
         false,
         declaration,
-        None,
-        None,
         Records::new(reply.as_bytes()),
         &mut |_| items += 1,
     )?;

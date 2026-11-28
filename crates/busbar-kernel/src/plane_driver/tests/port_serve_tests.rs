@@ -198,7 +198,7 @@ impl Calls for Plane {
         &self.rewrite_keys
     }
 
-    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
+    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>) {
         let classes: Vec<busbar_ports::plane::UsageClass> = self
             .classes
             .iter()
@@ -207,7 +207,7 @@ impl Calls for Plane {
                 expected_units: None,
             })
             .collect();
-        (self.usage_facts, classes.into(), Arc::default())
+        (self.usage_facts, classes.into())
     }
 
     fn resource_scoped(&self, _: u32) -> bool {

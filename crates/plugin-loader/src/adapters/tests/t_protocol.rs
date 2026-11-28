@@ -17,14 +17,12 @@ use busbar_ports::plane::PlaneOut;
 fn answer(call: Call, write: impl FnOnce(&mut Reply)) -> Result<Vec<String>, FaultReason> {
     let mut reply = Reply::new();
     write(&mut reply);
-    let declaration = Declaration::new(0, &[], &[]).expect("a plane declaring no attempt usage");
+    let declaration = Declaration::new(0, &[]).expect("a plane declaring no attempt usage");
     let mut words = Vec::new();
     decode_answer(
         call,
         false,
         declaration,
-        None,
-        None,
         Records::new(reply.as_bytes()),
         &mut |out| {
             if let PlaneOut::UpProtocol(word) = out {

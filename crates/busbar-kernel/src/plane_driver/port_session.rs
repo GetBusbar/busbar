@@ -96,11 +96,11 @@ use super::HeadFields;
 
 #[path = "port_prepared.rs"]
 mod prepared;
+use prepared::FrozenUsage;
 pub use prepared::RequestDeclaration;
-use prepared::{FrozenUsage, PreparationFacts};
 
-/// A plane's usage facts, its declared usage classes and its attempt classes (the plane's own shared lists).
-pub type UsageMetadata = (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>);
+/// A plane's usage facts and its declared usage classes (the plane's own shared list).
+pub type UsageMetadata = (u64, Arc<[busbar_ports::plane::UsageClass]>);
 
 /// What a session's route says of media sessions (a declared route capability, D_ROUTE_MEDIA), read once when
 /// the session begins from the mounted generation's port, so a running session can never widen it.
@@ -176,10 +176,10 @@ fn bounded(text: &str) -> &str {
 pub trait Calls {
     type Session: Send + 'static;
 
-    /// The plane's usage facts and its declared classes and attempt classes, as the plane's own
-    /// shared lists: a session freezes its declaration by sharing them, never by copying.
+    /// The plane's usage facts and its declared classes, as the plane's own shared list: a session
+    /// freezes its declaration by sharing it, never by copying.
     fn usage_metadata(&self) -> UsageMetadata {
-        (0, Arc::default(), Arc::default())
+        (0, Arc::default())
     }
 
     /// Declared resource kinds require the separate completed resource admission producer.
@@ -296,8 +296,7 @@ impl<'p> Calls for dyn PlanePort + 'p {
     }
 
     fn usage_metadata(&self) -> UsageMetadata {
-        let (classes, attempt_classes) = self.usage_shared();
-        (self.facts(), classes, attempt_classes)
+        (self.facts(), self.usage_shared())
     }
 
     fn resource_scoped(&self, route: u32) -> bool {
@@ -626,10 +625,6 @@ pub struct Answer {
     /// Where the EMITs of an answer that states a write wait in its session until it applied that write
     /// ([`Buffered::release_for`], [`EmitQueue::after_writes`]).
     emits: Option<EmitTicket>,
-    /// The answer stated an attempt's usage (ATTEMPT_USAGE): no admitted attempt takes it.
-    attempt_usage: bool,
-    attempt_end: Option<busbar_ports::codec::fallback_wire::AttemptEnd>,
-    preparation: PreparationFacts,
     resource_echo: Option<ResourceEcho>,
     pub client: Vec<ToClient>,
     pub forward: Option<Forward>,
@@ -1607,35 +1602,6 @@ impl Answer {
             }
         }
         match *out {
-            PlaneOut::SelectedResource(selected) => {
-                if origin != Origin::Upstream {
-                    return Err(Violation::BadRecords);
-                }
-                self.preparation.selected(selected)?;
-            }
-            PlaneOut::PreparedEstimates(estimates) => {
-                if origin != Origin::Upstream {
-                    return Err(Violation::BadRecords);
-                }
-                self.preparation.estimates(estimates)?;
-            }
-            PlaneOut::AttemptUsage(_) => {
-                if !matches!(origin, Origin::Piece(FROM_UPSTREAM) | Origin::End)
-                    || (matches!(origin, Origin::Piece(_)) && self.default_exchange != 0)
-                    || self.attempt_end.is_some()
-                {
-                    return Err(Violation::BadRecords);
-                }
-                self.attempt_usage = true;
-            }
-            PlaneOut::AttemptUsageEnd(end) => {
-                if !matches!(origin, Origin::Piece(FROM_UPSTREAM) | Origin::End)
-                    || (matches!(origin, Origin::Piece(_)) && self.default_exchange != 0)
-                    || self.attempt_end.replace(end).is_some()
-                {
-                    return Err(Violation::BadRecords);
-                }
-            }
             PlaneOut::ResourceEcho(echo) => {
                 if origin != Origin::Upstream || self.resource_echo.is_some() {
                     return Err(Violation::BadRecords);
@@ -2999,13 +2965,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             .attempt
             .as_ref()
             .is_some_and(|a| a.verdict == ATT_DECLINE);
-        if let Err(violation) =
-            answer
-                .preparation
-                .validate(self.declaration.declaration(), target, declined)
-        {
-            answer.violation.get_or_insert(violation);
-        }
         if !declined && answer.resource_echo.as_ref().map(ResourceEcho::borrowed) != expected {
             answer.violation.get_or_insert(Violation::BadRecords);
         }
@@ -3355,14 +3314,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
         }
-        let validate = |class: &str| {
-            self.declaration
-                .declaration()
-                .validate_session_class(class)
-                .is_err()
-        };
-        let session_class_refused =
-            self.session_class_refused || answer.usage.iter().any(|usage| validate(&usage.class));
+        // REVIEW M9: no class is attempt-owned any more (the retired attempt words are gone), so a session class
+        // is refused only as before this answer.
+        let session_class_refused = self.session_class_refused;
         if self.once.forwarded && session_class_refused {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
@@ -3404,11 +3358,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let usage = self
             .validated_usage(&answer)
             .inspect_err(|_| self.session = None)?;
-        // An attempt's usage belongs to an admitted attempt, and no walk admits one: it is a broken answer.
-        if answer.attempt_usage || answer.attempt_end.is_some() {
-            self.session = None;
-            return Err(SessionError::Violation(Violation::BadRecords));
-        }
         self.usage = usage;
         // Row 11: the plane's USAGE_UNREAD rides the session's usage, the one set every end hands
         // its books: the money marks the unit unread from it (`PortMoney::ended_taken`).

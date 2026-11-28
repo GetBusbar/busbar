@@ -619,8 +619,7 @@ fn work_tally_a_plane_answer_is_walked_once() {
         answer.put(t::BODY, b"{}").expect("body");
         answer.put(t::END, b"").expect("end");
         let describe = PlaneDescribe::default();
-        let declaration = Declaration::new(0, &describe.usage_classes, &describe.attempt_classes)
-            .expect("no usage declared");
+        let declaration = Declaration::new(0, &describe.usage_classes).expect("no usage declared");
         let mut items = 0usize;
         let before = Tally::now();
         judge(
@@ -629,7 +628,6 @@ fn work_tally_a_plane_answer_is_walked_once() {
             false,
             Call::Request,
             declaration,
-            None,
             &mut |_| items += 1,
         )
         .expect("a whole answer");
@@ -677,8 +675,7 @@ fn work_tally_an_answer_past_the_hold_is_walked_twice_never_three_times() {
                 answer.put(t::BODY, b"{}").expect("body");
                 answer.put(t::END, b"").expect("end");
                 let declaration =
-                    Declaration::new(0, &describe.usage_classes, &describe.attempt_classes)
-                        .expect("no usage declared");
+                    Declaration::new(0, &describe.usage_classes).expect("no usage declared");
                 let mut items = 0usize;
                 let before = Tally::now();
                 judge(
@@ -687,7 +684,6 @@ fn work_tally_an_answer_past_the_hold_is_walked_twice_never_three_times() {
                     false,
                     Call::Request,
                     declaration,
-                    None,
                     &mut |_| items += 1,
                 )
                 .expect("a whole answer");

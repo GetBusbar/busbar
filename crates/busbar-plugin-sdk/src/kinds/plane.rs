@@ -1456,8 +1456,8 @@ crate::kind! {
         // answer is refused. INTERFACE-MOVE row 2: the usage-observation custody intents and answers
         // 0x013B..=0x0145 (replaced by RUN_USAGE). INTERFACE-MOVE row 1-I: the selected-session words
         // SELECTED_RESOURCE 0x0160, PREPARED_ESTIMATES 0x0161, PREPARED_ESTIMATE 0x0162, ATTEMPT_USAGE 0x0163,
-        // ATTEMPT_USAGE_END 0x0164 and D_ATTEMPT_CLASS 0x0198 (no plugin stated them; core keeps its reader in
-        // busbar_ports::codec::fallback_wire until DEL-SELECTED deletes it). SDK rc.2 (money ruling): the plane's money
+        // ATTEMPT_USAGE_END 0x0164 and D_ATTEMPT_CLASS 0x0198 (no plugin stated them; REVIEW M9 deleted core's
+        // readers; the host refuses them where they stand). SDK rc.2 (money ruling): the plane's money
         // words USAGE 0x0118, USAGE_UNREAD 0x0202, EXPECT 0x013A, D_USAGE_CLASS 0x0183 and D_UNIT_SUM 0x01C8 left the
         // plane for the generic ledger (`records::tag::LEDGER`, `LEDGER_UNREAD`, `D_LEDGER`, `D_LEDGER_SUM`); core fills
         // a hook's expected units from the operator's config. Never reused.

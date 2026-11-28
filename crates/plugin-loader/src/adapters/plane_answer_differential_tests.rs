@@ -77,7 +77,6 @@ type Judge = fn(
     bool,
     Call,
     Declaration<'_>,
-    Option<u32>,
     &mut dyn FnMut(PlaneOut<'_>),
     &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), Judged>;
@@ -91,7 +90,6 @@ fn outcome(judge: Judge, input: &Input, declaration: Declaration<'_>) -> Outcome
         input.opener,
         input.call,
         declaration,
-        input.exchange,
         &mut |o| items.push(print(&o)),
         &mut |m| metrics.push((m.id, m.op, m.value.to_bits())),
     );
@@ -111,21 +109,9 @@ struct Input {
     exchange: Option<u32>,
 }
 
-/// The facts the inputs are judged under: none, and the preparation facts (an upstream answer then takes the
-/// `validate_preparation` pass).
+/// The facts the inputs are judged under: none (REVIEW M9: the retired preparation facts are refused at describe).
 fn declarations(describe: &PlaneDescribe) -> Vec<Declaration<'_>> {
-    let mut all = vec![
-        Declaration::new(0, &describe.usage_classes, &describe.attempt_classes)
-            .expect("no facts declared"),
-    ];
-    if let Ok(prepared) = Declaration::new(
-        FB_PREPARED_ESTIMATES,
-        &describe.usage_classes,
-        &describe.attempt_classes,
-    ) {
-        all.push(prepared);
-    }
-    all
+    vec![Declaration::new(0, &describe.usage_classes).expect("no facts declared")]
 }
 
 /// Both judges over `input`, under every declaration: equal outcomes, and a refusal delivers nothing. Answers how
@@ -547,21 +533,11 @@ fn decode_first(
     opener: bool,
     call: Call,
     declaration: Declaration<'_>,
-    exchange: Option<u32>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
     record: &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), Judged> {
     if status != Status::OK {
-        return old_judge::judge(
-            status,
-            bytes,
-            opener,
-            call,
-            declaration,
-            exchange,
-            sink,
-            record,
-        );
+        return old_judge::judge(status, bytes, opener, call, declaration, sink, record);
     }
     // An opener's leading TOKEN is skipped, as the envelope skips it; nothing else of the envelope runs.
     let at = match Records::new(bytes).next() {
@@ -569,8 +545,7 @@ fn decode_first(
         _ => 0,
     };
     let recs = Records::new(bytes.get(at..).unwrap_or(&[]));
-    decode_recording(call, false, declaration, None, exchange, recs, sink, record)
-        .map_err(Judged::Decode)
+    decode_recording(call, false, declaration, recs, sink, record).map_err(Judged::Decode)
 }
 
 #[test]

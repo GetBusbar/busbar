@@ -524,3 +524,38 @@ pub fn head_status(bytes: &[u8]) -> Option<u16> {
         .and_then(|rec| rec.pod::<U32Rec>().ok())
         .and_then(|status| u16::try_from(status.value).ok())
 }
+
+/// The retired plane attempt words (INTERFACE-MOVE row 1-I, CN1; REVIEW M9 deleted their decoders): their numbers
+/// stay on the plane's `RETIRED_TAGS` and `RETIRED_VALUES` and are never reused. The host refuses an image whose
+/// facts state either bit (`describe.attempt_usage`, `describe.prepared_estimates`), and an answer that states one
+/// of these records where it stands (a misplaced record).
+pub mod retired_attempt {
+    /// The retired SELECTED_RESOURCE record.
+    pub const SELECTED_RESOURCE: u16 = 0x0160;
+    /// The retired PREPARED_ESTIMATES record.
+    pub const PREPARED_ESTIMATES: u16 = 0x0161;
+    /// The retired ATTEMPT_USAGE record.
+    pub const ATTEMPT_USAGE: u16 = 0x0163;
+    /// The retired ATTEMPT_USAGE_END record.
+    pub const ATTEMPT_USAGE_END: u16 = 0x0164;
+    /// The records an answer may not state.
+    pub const RECORDS: [u16; 4] = [
+        SELECTED_RESOURCE,
+        PREPARED_ESTIMATES,
+        ATTEMPT_USAGE,
+        ATTEMPT_USAGE_END,
+    ];
+    /// The retired FB_ATTEMPT_USAGE fact bit.
+    pub const FB_ATTEMPT_USAGE: u64 = 1 << 1;
+    /// The retired FB_PREPARED_ESTIMATES fact bit.
+    pub const FB_PREPARED_ESTIMATES: u64 = 1 << 2;
+
+    #[cfg(test)]
+    #[test]
+    fn they_are_the_plane_s_retired_words() {
+        use crate::plane::{RETIRED_TAGS, RETIRED_VALUES};
+        assert!(RECORDS.iter().all(|tag| RETIRED_TAGS.contains(tag)));
+        assert!(RETIRED_VALUES.contains(&("FB_ATTEMPT_USAGE", FB_ATTEMPT_USAGE as u32)));
+        assert!(RETIRED_VALUES.contains(&("FB_PREPARED_ESTIMATES", FB_PREPARED_ESTIMATES as u32)));
+    }
+}

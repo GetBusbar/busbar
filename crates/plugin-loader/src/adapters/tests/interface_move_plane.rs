@@ -52,8 +52,6 @@ fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_sdk::fail::Faul
         call,
         false,
         Declaration::legacy(),
-        None,
-        None,
         Records::new(r.as_bytes()),
         &mut |_| items += 1,
     )

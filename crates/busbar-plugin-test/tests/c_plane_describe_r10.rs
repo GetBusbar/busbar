@@ -57,8 +57,6 @@ fn answer(call: Call, r: &Reply) -> Result<(), FaultReason> {
         call,
         true,
         busbar_ports::codec::fallback_usage::Declaration::legacy(),
-        None,
-        None,
         Records::new(r.as_bytes()),
         &mut |_: PlaneOut<'_>| {},
     )

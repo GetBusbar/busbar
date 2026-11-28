@@ -41,7 +41,7 @@ impl PlanePort for Charged {
     fn usage_classes(&self) -> &[UsageClass] {
         &[]
     }
-    fn usage_shared(&self) -> (std::sync::Arc<[UsageClass]>, std::sync::Arc<[Box<str>]>) {
+    fn usage_shared(&self) -> std::sync::Arc<[UsageClass]> {
         Default::default()
     }
     fn facts(&self) -> u64 {

@@ -178,11 +178,6 @@ pub enum PlaneOut<'o> {
     /// OUTPUT-GATE, OUTPUT_UNREAD: the answer hands the client content its OUTPUT does not state (an image,
     /// audio, a block the plane does not describe). Core refuses the window it is in (fail closed).
     OutputUnread,
-    /// Selected exchange-zero correlation; host authority is retained separately.
-    SelectedResource(crate::codec::fallback_wire::SelectedResource<'o>),
-    PreparedEstimates(crate::codec::fallback_wire::PreparedEstimates<'o>),
-    AttemptUsage(crate::codec::fallback_wire::AttemptUsage<'o>),
-    AttemptUsageEnd(crate::codec::fallback_wire::AttemptEnd),
     /// LEDGER (generic, SDK rc.2): the session's total so far of `thing`, in millionths of a unit.
     /// The LATEST row of a thing stands (never added to the earlier ones).
     Ledger {
@@ -609,14 +604,10 @@ pub trait PlanePort: Send + Sync + 'static {
         None
     }
     fn usage_classes(&self) -> &[UsageClass];
-    /// Frozen D_ATTEMPT_CLASS subset. An opted-in image cannot use the legacy empty default.
-    fn attempt_classes(&self) -> &[Box<str>] {
-        &[]
-    }
-    /// The same two lists ([`Self::usage_classes`], [`Self::attempt_classes`]) as the image's
-    /// own shared storage: a session freezes its declaration by sharing them, so it copies no
-    /// class per request. No default: a port that copied here would do it on every request.
-    fn usage_shared(&self) -> (std::sync::Arc<[UsageClass]>, std::sync::Arc<[Box<str>]>);
+    /// The same list ([`Self::usage_classes`]) as the image's own shared storage: a session freezes its
+    /// declaration by sharing it, so it copies no class per request. No default: a port that copied here
+    /// would do it on every request.
+    fn usage_shared(&self) -> std::sync::Arc<[UsageClass]>;
     fn facts(&self) -> u64;
     /// D_TICK_S, if declared.
     fn tick_s(&self) -> Option<u64>;

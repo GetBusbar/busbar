@@ -107,8 +107,7 @@ fn carrier_http_refused() {
     use busbar_ports::codec::fallback_usage::Declaration;
     const CARRIER_HTTP: u32 = 1;
     let describe = PlaneDescribe::default();
-    let declaration =
-        Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+    let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
     let mut out = Reply::new();
     out.put_pod(
         t::UP_CARRIER,
@@ -125,8 +124,6 @@ fn carrier_http_refused() {
         Call::Upstream,
         false,
         declaration,
-        None,
-        None,
         Records::new(out.as_bytes()),
         &mut |_| {},
     )

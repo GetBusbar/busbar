@@ -40,7 +40,7 @@ fn judged(
 ) -> Result<Vec<String>, FaultReason> {
     let mut reply = Reply::new();
     write(&mut reply);
-    let declaration = Declaration::new(0, &[], &[])
+    let declaration = Declaration::new(0, &[])
         .expect("a plane declaring no attempt usage")
         .with_additions(additions);
     let mut seen = Vec::new();
@@ -48,8 +48,6 @@ fn judged(
         call,
         false,
         declaration,
-        None,
-        None,
         Records::new(reply.as_bytes()),
         &mut |out: PlaneOut<'_>| match out {
             PlaneOut::Want(key, FactRef::Text(text)) => seen.push(format!("{key:#x} {text}")),

@@ -326,7 +326,7 @@ impl Calls for Script {
     type Session = Live;
 
     fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
-        (0, Arc::clone(&self.classes), Arc::default())
+        (0, Arc::clone(&self.classes))
     }
 
     fn route_media(&self, _: u32) -> MediaRule {

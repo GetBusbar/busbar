@@ -184,7 +184,7 @@ impl Calls for Plane {
                 },
             })
             .collect();
-        (0, declared.into(), Arc::default())
+        (0, declared.into())
     }
 
     fn request(
