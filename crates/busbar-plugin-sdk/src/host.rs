@@ -173,6 +173,27 @@ pub mod alg {
     /// RSA-OAEP with SHA-1 and MGF1-SHA1, encrypt only (a database full password auth over plaintext
     /// TCP): key = SPKI_DER public key, data = plaintext. Out = ciphertext. Facade `legacy::rsa_oaep_sha1_encrypt`.
     pub const RSA_OAEP_SHA1_ENCRYPT: u32 = 112;
+    // Digest streams (rc.2 HOSTDIGEST): one running digest the host keeps for the calling instance across
+    // calls and entries, so bytes that arrive over time are hashed as they come and buffered nowhere. Each
+    // call is one step of the backend's incremental digest. key_form RAW; key, aux and aad empty. A handle
+    // is the instance's that started it: under any other instance, and once finished or aborted, it is
+    // INVALID. The host wipes every stream an instance left open when the instance closes.
+    /// param = the digest (SHA256, SHA384, SHA512 or SHA1; MD5 is INVALID), data = the first bytes (may be
+    /// empty). Out = the handle, u64 little-endian, never 0. LIMIT: the instance already holds
+    /// `digest_stream::MAX_OPEN` streams. UNAVAILABLE: the backend has no incremental form of that digest.
+    pub const DIGEST_START: u32 = 128;
+    /// param = the handle, data = the next bytes. Out empty.
+    pub const DIGEST_UPDATE: u32 = 129;
+    /// param = the handle, data = the last bytes (may be empty). Out = the digest of every byte the stream
+    /// absorbed, in order. The stream ends, its state wiped.
+    pub const DIGEST_FINISH: u32 = 130;
+    /// param = the handle, data empty. Out empty. The stream ends, its state wiped.
+    pub const DIGEST_ABORT: u32 = 131;
+}
+/// The digest streams' bound (`alg::DIGEST_START` .. `alg::DIGEST_ABORT`).
+pub mod digest_stream {
+    /// The most streams one instance holds open at once; a DIGEST_START past it is LIMIT.
+    pub const MAX_OPEN: u32 = 65_536;
 }
 pub mod key_form {
     pub const RAW: u32 = 0; // MAC key, AEAD key, AES-CTR key, Ed25519 32-byte public key
@@ -187,7 +208,7 @@ pub mod crypto_status {
     pub const BAD: u32 = 1; // facade Error::Mismatch: signature invalid / AEAD authentication failed
     pub const INVALID: u32 = 2; // facade Error::Invalid, a key_form not allowed for the alg, or a bad length/param
     pub const UNAVAILABLE: u32 = 3; // facade Error::Unsupported only: the backend refuses this alg/param (a verdict)
-    pub const LIMIT: u32 = 4; // scratch arena cap (1 MiB + 64 per outermost entry, r4 H3) exceeded
+    pub const LIMIT: u32 = 4; // scratch arena cap (1 MiB + 64 per outermost entry, r4 H3) exceeded, or digest_stream::MAX_OPEN reached
     /// The crypto module failed (a backend failure, never a verdict): facade Error::Rng (the DRBG failed:
     /// random, AEAD_SEAL, SIGN_*) or, round 23, Error::SelfTest from any call (§5.2; round 20 had put it in
     /// UNAVAILABLE, which the safe layer turned into REFUSED R_UNSUPPORTED). Safe layer: Err(Rng) → FAILED.
@@ -417,6 +438,72 @@ impl fmt::Debug for Plaintext {
     }
 }
 
+/// One digest-stream request (`alg::DIGEST_*`): `param` (the digest for START, else the handle) and the bytes.
+const fn stream_req(alg: u32, param: u64, data: &[u8]) -> CryptoReq<'_> {
+    CryptoReq {
+        param,
+        ..req(alg, key_form::RAW, &[], data)
+    }
+}
+
+/// rc.2 HOSTDIGEST: a running digest the host keeps for this instance (`HostExt::hash_stream`). Each
+/// `update` hands the host the next bytes, which it absorbs into its crypto backend's incremental digest
+/// at once: nothing is buffered here, in the plugin or in the host, and the state never leaves the host.
+/// The stream is this instance's alone (the host refuses its handle under any other) and lives across
+/// calls and entries until `finish_into`, which writes the digest of every byte absorbed, in order.
+/// Dropping a stream unfinished aborts it, and the host wipes its state. A stream dropped outside an entry
+/// cannot reach the host; the host wipes it, with every stream the instance left open, when the instance
+/// closes. Not `Clone`: one handle, one owner.
+pub struct HashStream<'h> {
+    host: &'h Host,
+    /// The host's handle; 0 once finished.
+    handle: u64,
+    /// The digest's length.
+    len: usize,
+}
+
+impl HashStream<'_> {
+    /// Absorbs `data` (`alg::DIGEST_UPDATE`). On Err the host's answer is the error (Invalid: the host no
+    /// longer knows this stream).
+    pub fn update(&mut self, data: &[u8]) -> Result<(), CryptoErr> {
+        call(
+            self.host,
+            &stream_req(alg::DIGEST_UPDATE, self.handle, data),
+            |_| Ok(()),
+        )
+    }
+
+    /// Ends the stream and writes the digest of every byte it absorbed into `out`, in place
+    /// (`alg::DIGEST_FINISH`; DIGEST-INTO). `out` is wiped first, so on Err it is empty. The host ends the
+    /// stream whatever the answer.
+    pub fn finish_into(mut self, out: &mut Digest) -> Result<(), CryptoErr> {
+        out.wipe();
+        let handle = core::mem::take(&mut self.handle);
+        call(
+            self.host,
+            &stream_req(alg::DIGEST_FINISH, handle, &[]),
+            |lent| out.fill(lent, self.len),
+        )
+    }
+}
+
+impl Drop for HashStream<'_> {
+    /// An unfinished stream is aborted (`alg::DIGEST_ABORT`). A refusal changes nothing the plugin can act
+    /// on: the host wipes what it still holds when the instance closes.
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            let abort = stream_req(alg::DIGEST_ABORT, self.handle, &[]);
+            let _ = call(self.host, &abort, |_| Ok(()));
+        }
+    }
+}
+
+impl fmt::Debug for HashStream<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "HashStream({} byte digest)", self.len)
+    }
+}
+
 /// The safe host methods of IF §5.1, as an extension trait over busbar-ffi's `Host` (coordinator ruling on
 /// W1-U0: busbar-ffi owns the `Host` table and cannot name this crate's `CryptoErr`, `Digest`, `Fail` or `Key`,
 /// and an inherent method cannot be added to a foreign type). Call syntax is unchanged with the trait in scope:
@@ -475,6 +562,11 @@ pub trait HostExt {
         iterations: u32,
         out: &mut Digest,
     ) -> Result<(), CryptoErr>;
+    /// rc.2 HOSTDIGEST: a running digest the host keeps for this instance (`alg::DIGEST_START`), fed with
+    /// [`HashStream::update`] as bytes arrive, over any number of calls and entries, and ended with
+    /// [`HashStream::finish_into`]. `Md5` is Err(Invalid) before any call; past `digest_stream::MAX_OPEN`
+    /// open streams it is Err(Limit); a digest the backend has no incremental form of is Err(Unavailable).
+    fn hash_stream(&self, h: Hash) -> Result<HashStream<'_>, CryptoErr>;
     /// Ok(true) valid, Ok(false) invalid signature.
     fn verify(
         &self,
@@ -691,6 +783,27 @@ impl HostExt for Host {
         };
         call(self, &r, |lent| out.fill(lent, 32))
     }
+    fn hash_stream(&self, h: Hash) -> Result<HashStream<'_>, CryptoErr> {
+        if h == Hash::Md5 {
+            return Err(CryptoErr::Invalid);
+        }
+        let (digest, len, _) = h.algs();
+        let r = stream_req(alg::DIGEST_START, u64::from(digest), &[]);
+        let handle = call(self, &r, |lent| {
+            <[u8; 8]>::try_from(lent)
+                .map(u64::from_le_bytes)
+                .map_err(|_| CryptoErr::Rng)
+        })?;
+        // The host never mints 0: a 0 is a host bug, never a stream.
+        if handle == 0 {
+            return Err(CryptoErr::Rng);
+        }
+        Ok(HashStream {
+            host: self,
+            handle,
+            len,
+        })
+    }
     fn verify(
         &self,
         sig: Sig,
@@ -884,6 +997,10 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 #[cfg(feature = "host")]
 pub use crate::host_side::*;
+
+#[cfg(all(test, feature = "host"))]
+#[path = "host_stream_tests.rs"]
+mod stream_tests;
 
 /// The safe crypto API over a test vtable (W1-A2): each test sets this thread's canned answer, calls one method and
 /// checks the request it marshalled and the value it returned. The entry lends its output from a busbar-ffi

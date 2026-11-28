@@ -14,7 +14,7 @@ use busbar_contract::crypto::{self, Error};
 use busbar_plugin_sdk::ffi::Host;
 use busbar_plugin_sdk::host::{alg, crypto_status as status, key_form};
 use busbar_plugin_sdk::host_side::host_vt::{
-    host, CryptoOut, HostCrypto, Req, HOST_FAULTS, SELF_TEST,
+    host, CryptoOut, HostCrypto, Req, StreamDigest, HOST_FAULTS, SELF_TEST,
 };
 
 /// Core's crypto bodies, through busbar-crypto (round 21: every backend error through the facade's map).
@@ -31,6 +31,11 @@ impl HostCrypto for CoreCrypto {
 
     fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], u32> {
         crypto::hmac_sha256_parts(key, parts).map_err(status_of)
+    }
+
+    /// RED: no digest stream yet.
+    fn digest_stream(_digest: u32) -> Result<Box<dyn StreamDigest>, u32> {
+        Err(status::UNAVAILABLE)
     }
 }
 
@@ -696,6 +701,93 @@ mod tests {
                 // The smallest block that holds the answer: the status and the 32-byte tag, exactly.
                 assert_eq!(hmac_parts(alg::HMAC_SHA256, &key, &[], 36), want);
             }
+        });
+    }
+
+    /// HOSTDIGEST over core's real backend: a plugin's SHA-256 stream, fed in chunks across separate
+    /// entries of its instance, is the facade's one-shot SHA-256 of the whole message (and the FIPS 180-2
+    /// "abc" vector); the digests the backend has no incremental form of are UNAVAILABLE, MD5 INVALID.
+    #[test]
+    fn a_sha256_stream_over_the_backend_is_the_one_shot_digest() {
+        use busbar_plugin_sdk::host::{CryptoErr, Digest, Hash, HostExt as _};
+        use busbar_plugin_sdk::host_side::digest_streams::open_count;
+        fresh(|| {
+            let slot = 0x00B0_0001;
+            let mut abc = within(slot, |_| HOST.hash_stream(Hash::Sha256)).expect("a stream");
+            for chunk in [&b"a"[..], b"", b"bc"] {
+                within(slot, |_| abc.update(chunk)).expect("an update");
+            }
+            let mut out = Digest::empty();
+            within(slot, |_| abc.finish_into(&mut out)).expect("the digest");
+            assert_eq!(
+                out.as_slice(),
+                unhex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            );
+
+            let message: Vec<u8> = (0..100_003_u32).map(|i| (i % 251) as u8).collect();
+            within(slot, |_| {
+                let mut stream = HOST.hash_stream(Hash::Sha256).expect("a stream");
+                for chunk in message.chunks(4_093) {
+                    assert_eq!(stream.update(chunk), Ok(()));
+                }
+                let mut streamed = Digest::empty();
+                assert_eq!(stream.finish_into(&mut streamed), Ok(()));
+                assert_eq!(streamed.as_slice(), crypto::sha256(&message));
+                let mut one_shot = Digest::empty();
+                assert_eq!(
+                    HOST.digest_into(Hash::Sha256, &message, &mut one_shot),
+                    Ok(())
+                );
+                assert_eq!(streamed.as_slice(), one_shot.as_slice());
+
+                for h in [Hash::Sha384, Hash::Sha512, Hash::Sha1] {
+                    assert_eq!(
+                        HOST.hash_stream(h).err(),
+                        Some(CryptoErr::Unavailable),
+                        "{h:?}"
+                    );
+                }
+                assert_eq!(HOST.hash_stream(Hash::Md5).err(), Some(CryptoErr::Invalid));
+            });
+            assert_eq!(open_count(slot), 0);
+        });
+    }
+
+    /// HOSTDIGEST: releasing an instance's slot wipes every stream it left open, so the slot's next lease
+    /// starts with none and reaches none of them.
+    #[test]
+    fn releasing_a_slot_wipes_the_streams_its_instance_left_open() {
+        use crate::instance::{ErrorBook, SlotRecord, SlotTable};
+        use busbar_plugin_sdk::host::{Hash, HostExt as _};
+        use busbar_plugin_sdk::host_side::digest_streams::open_count;
+        use busbar_plugin_sdk::host_side::scrub::Scrub;
+        use busbar_plugin_sdk::types::KindCode;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        fresh(|| {
+            let record = || SlotRecord {
+                kind: KindCode::Export,
+                name: Arc::from("streams"),
+                scrub: Arc::new(Scrub::new()),
+                errors: &ErrorBook::None,
+                undeclared_warned: AtomicBool::new(false),
+            };
+            let table = Arc::new(SlotTable::new());
+            let lease = table.alloc(record(), &[5_000_000; 64]);
+            let slot = lease.slot();
+            let streams: Vec<_> = (0..3)
+                .map(|_| within(slot, |_| HOST.hash_stream(Hash::Sha256)).expect("a stream"))
+                .collect();
+            assert_eq!(open_count(slot), 3);
+            drop(lease);
+            assert_eq!(open_count(slot), 0, "the release wiped them");
+            let next = table.alloc(record(), &[5_000_000; 64]);
+            assert_eq!(next.slot(), slot, "the slot is leased again");
+            for mut stream in streams {
+                assert!(within(slot, |_| stream.update(b"x")).is_err());
+            }
+            assert_eq!(open_count(slot), 0);
         });
     }
 }

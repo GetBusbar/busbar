@@ -223,6 +223,21 @@ pub trait HostCrypto: 'static {
     /// HMAC-SHA-256 over `parts`, in order, without joining them (`core_service::HMAC_PARTS`), or a
     /// `crypto_status`.
     fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], u32>;
+    /// rc.2 HOSTDIGEST: a fresh incremental digest of `digest` (an `alg::SHA*` number) for a plugin's digest
+    /// stream ([`crate::host_side::digest_streams`] keeps it, per instance), or a `crypto_status`: INVALID for a
+    /// number the contract does not stream (MD5, anything not a digest), UNAVAILABLE when the backend has no
+    /// incremental form of it.
+    fn digest_stream(digest: u32) -> Result<Box<dyn StreamDigest>, u32>;
+}
+
+/// One running digest of core's crypto backend, held for a plugin's digest stream (`alg::DIGEST_*`). Its
+/// state is wiped when it is dropped, which is how every stream ends (finished, aborted, or left open when
+/// its instance closes).
+pub trait StreamDigest: Send + 'static {
+    /// Absorbs `data`.
+    fn update(&mut self, data: &[u8]);
+    /// The digest of everything absorbed, in order; consumes (so wipes) the state.
+    fn finish(self: Box<Self>) -> CryptoOut;
 }
 
 impl CryptoOut {
@@ -398,23 +413,30 @@ pub mod vt {
         })
     }
 
+    /// A digest-stream step (`alg::DIGEST_*`) is served for the instance whose entry is running
+    /// ([`crate::host_side::digest_streams`]); every other alg is one call of core's bodies.
     pub fn crypto<'e, C: HostCrypto>(ctx: Ctx<'e>, req: &CryptoReq<'_>) -> CryptoRet<'e> {
         contain(CryptoRet::empty(ctx, status::RNG), || {
-            if entry::deny_service() || entry::owner().is_none() {
+            if entry::deny_service() {
                 return CryptoRet::empty(ctx, status::RNG);
             }
-            lend(
-                ctx,
-                &C::crypto(&Req {
-                    alg: req.alg,
-                    key_form: req.key_form,
-                    param: req.param,
-                    key: req.key.get(),
-                    data: req.data.get(),
-                    aux: req.aux.get(),
-                    aad: req.aad.get(),
-                }),
-            )
+            let Some(slot) = entry::owner() else {
+                return CryptoRet::empty(ctx, status::RNG);
+            };
+            let r = Req {
+                alg: req.alg,
+                key_form: req.key_form,
+                param: req.param,
+                key: req.key.get(),
+                data: req.data.get(),
+                aux: req.aux.get(),
+                aad: req.aad.get(),
+            };
+            if crate::host_side::digest_streams::is_stream_step(r.alg) {
+                lend(ctx, &crate::host_side::digest_streams::serve::<C>(slot, &r))
+            } else {
+                lend(ctx, &C::crypto(&r))
+            }
         })
     }
 
@@ -655,6 +677,59 @@ impl HostCrypto for TestCrypto {
 
     fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], u32> {
         Ok(test_mix(alg::HMAC_SHA256, key, parts))
+    }
+
+    fn digest_stream(digest: u32) -> Result<Box<dyn StreamDigest>, u32> {
+        match digest {
+            alg::SHA256 | alg::SHA384 | alg::SHA512 | alg::SHA1 => Ok(Box::new(TestStream {
+                alg: digest,
+                bytes: Vec::new(),
+            })),
+            _ => Err(status::INVALID),
+        }
+    }
+}
+
+/// The sdk's own tests' running digest: it keeps what it absorbed (a test needs no constant-size state) and
+/// finishes to the same mix `TestCrypto::crypto` answers for the whole message at once. Its drop zeroes
+/// those bytes and counts itself on the dropping thread ([`test_streams_wiped`]).
+#[cfg(test)]
+struct TestStream {
+    alg: u32,
+    bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_STREAMS_WIPED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// How many test streams this thread has dropped (and so wiped) so far.
+#[cfg(test)]
+pub(crate) fn test_streams_wiped() -> u64 {
+    TEST_STREAMS_WIPED.with(core::cell::Cell::get)
+}
+
+#[cfg(test)]
+impl StreamDigest for TestStream {
+    fn update(&mut self, data: &[u8]) {
+        self.bytes.extend_from_slice(data);
+    }
+
+    fn finish(self: Box<Self>) -> CryptoOut {
+        let mix = test_mix(self.alg, b"", &[&self.bytes]);
+        CryptoOut::written(mix.len(), |out| {
+            out.copy_from_slice(&mix);
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestStream {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+        TEST_STREAMS_WIPED.with(|wiped| wiped.set(wiped.get() + 1));
     }
 }
 
