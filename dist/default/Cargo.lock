@@ -854,10 +854,9 @@ dependencies = [
 [[package]]
 name = "busbar-plane-tools"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=7d1c21adc5639af89d7e77425b35b7b4780a3b88#7d1c21adc5639af89d7e77425b35b7b4780a3b88"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=74e0549e0cb3da4488829d9eb29a2f639267b7d2#74e0549e0cb3da4488829d9eb29a2f639267b7d2"
 dependencies = [
  "base64 0.22.1",
- "busbar-contract",
  "busbar-plugin-sdk",
  "foldhash 0.2.0",
  "httpdate",
