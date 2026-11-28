@@ -349,7 +349,7 @@ impl Calls for Plane {
             class: INPUT.into(),
             expected_units: None,
         }];
-        (0, classes.into(), Arc::default())
+        (0, classes.into())
     }
 
     fn request(

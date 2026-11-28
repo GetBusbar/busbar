@@ -14,12 +14,9 @@ use busbar_plugin_sdk::records::{FailRec, TokenRec};
 /// The answer judged as `call`'s, with no usage classes declared: the result and the items the sink saw.
 fn run(status: Status, bytes: &[u8], opener: bool, call: Call) -> (Result<(), Judged>, usize) {
     let describe = PlaneDescribe::default();
-    let declaration =
-        Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+    let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
     let mut seen = 0usize;
-    let got = judge(status, bytes, opener, call, declaration, None, &mut |_| {
-        seen += 1
-    });
+    let got = judge(status, bytes, opener, call, declaration, &mut |_| seen += 1);
     (got, seen)
 }
 
@@ -347,8 +344,7 @@ fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
     };
     let run_recorded = |bytes: &[u8]| {
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let (mut items, mut metrics) = (0usize, 0usize);
         let got = judge_recorded(
             Status::OK,
@@ -356,7 +352,6 @@ fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
             false,
             Call::Request,
             declaration,
-            None,
             &mut |_| items += 1,
             &mut |_| metrics += 1,
         );
@@ -462,8 +457,7 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
     /// Judges `bytes`; checks the items arrive as RESPOND, PAIR 0..pairs, BODY, END, each once.
     fn check(bytes: &[u8], pairs: usize, metrics: bool) {
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let mut next = 0usize;
         let mut wrong = None;
         let mut seen_metrics = Vec::new();
@@ -473,7 +467,6 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
             false,
             Call::Request,
             declaration,
-            None,
             &mut |item| {
                 let fits = match (&item, next) {
                     (PlaneOut::Respond { status: 200 }, 0) => true,
@@ -522,15 +515,13 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
         bytes.extend_from_slice(bad.as_bytes());
         let (mut items, mut metrics) = (0, 0);
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let got = judge_recorded(
             Status::OK,
             &bytes,
             false,
             Call::Request,
             declaration,
-            None,
             &mut |_| items += 1,
             &mut |_| metrics += 1,
         );

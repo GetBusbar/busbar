@@ -305,7 +305,7 @@ struct ReadsTwice(Plane);
 impl Calls for ReadsTwice {
     type Session = Live;
 
-    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
+    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>) {
         self.0.usage_metadata()
     }
 

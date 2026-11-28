@@ -211,7 +211,7 @@ mod admitted {
         fn usage_classes(&self) -> &[UsageClass] {
             &[]
         }
-        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+        fn usage_shared(&self) -> Arc<[UsageClass]> {
             Default::default()
         }
         fn facts(&self) -> u64 {

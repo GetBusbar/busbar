@@ -25,6 +25,9 @@ use busbar_plugin_sdk::host_side::answer::{
     top_level, Answer, DeferredAnswer, MetricObsIn, Refusal, Unwalked,
 };
 use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::codec::plane::retired_attempt::{
+    self as rt, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES,
+};
 use busbar_plugin_sdk::host_side::codec::plane::walk::{
     self as wire_walk, check, class_text, commit_ops, demux_rules, digest, held_push, order,
     read_channel, read_issue, read_trust, split, utf8, CopyFault, Nested, TrustRead,
@@ -39,10 +42,6 @@ use busbar_plugin_sdk::records::{
 };
 use busbar_plugin_sdk::types::{Bytes, Slice, Status, Str};
 use busbar_plugin_sdk::vocab::route1;
-use busbar_ports::codec::fallback_wire::words::{
-    tag as rt, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES,
-};
-use busbar_ports::codec::fallback_wire::{self as attempt_wire, SelectedResource};
 
 use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
@@ -94,10 +93,9 @@ pub struct PlaneDescribe {
     pub protocols: Vec<Box<str>>,
     /// D_PROVIDER_SCHEMA as declared by the image that opened this port.
     pub provider_schema: Option<Box<str>>,
-    /// The declared usage classes and attempt classes: shared lists, made once when the describe
-    /// is decoded, so a session that freezes its declaration shares them and copies none.
+    /// The declared usage classes: a shared list, made once when the describe is decoded, so a session that
+    /// freezes its declaration shares it and copies none.
     pub usage_classes: Arc<[UsageClass]>,
-    pub attempt_classes: Arc<[Box<str>]>,
     /// INTERFACE-MOVE row 10: the declared usage classes that state UC_PRICE_OPTIONAL (they may stay unpriced
     /// and then cost nothing); every other declared class is price-required, judged once at config apply.
     pub price_optional: Vec<Box<str>>,
@@ -250,9 +248,6 @@ pub fn decode_describe(
     // The two class lists grow here as the describe is read and become the describe's shared
     // lists once it is whole.
     let mut usage_classes: Vec<UsageClass> = Vec::new();
-    // INTERFACE-MOVE row 1-I: D_ATTEMPT_CLASS is retired (a describe stating it is refused below), so no image
-    // declares an attempt class.
-    let attempt_classes: Vec<Box<str>> = Vec::new();
     let mut protocol_auth_words: Vec<&str> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
@@ -852,12 +847,6 @@ pub fn decode_describe(
     }
     route_charges(&mut d, &charges)?;
     unit_sums(&mut d, &sums)?;
-    d.attempt_classes = attempt_classes.into();
-    Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
-        .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
-    if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0 && methods & p::M_UPSTREAM == 0 {
-        return Err(DescribeInvalid("describe.attempt_upstream"));
-    }
     d.provider_schema = decode_provider_schema(describe)
         .map_err(|_| DescribeInvalid("describe.provider_schema"))?
         .map(Box::from);
@@ -1136,7 +1125,6 @@ struct Seen {
     resource_echo: bool,
     /// UP_OPEN was stated (at most once, in the `upstream` answer).
     open_body: bool,
-    attempt_end: bool,
     /// OUTPUT stated (once per answer, with its client records or the to-client END).
     output: bool,
     /// OUTPUT_UNREAD stated (once per answer, with its client records).
@@ -1145,8 +1133,6 @@ struct Seen {
     usage_unread: bool,
     /// RUN_USAGE stated (once per answer, INTERFACE-MOVE row 2).
     run_usage: bool,
-    selected: bool,
-    prepared: bool,
     channel: bool,
     /// The record before this one opened an upstream exchange (UP_CARRIER, UP_NEW) on CARRIER_DEFAULT: the one
     /// place its T_PROTOCOL may stand.
@@ -1292,21 +1278,10 @@ pub fn decode_answer(
     call: Call,
     demux: bool,
     declaration: Declaration<'_>,
-    selected: Option<SelectedResource<'_>>,
-    exchange: Option<u32>,
     recs: Records<'_>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
 ) -> Result<(), FaultReason> {
-    decode_recording(
-        call,
-        demux,
-        declaration,
-        selected,
-        exchange,
-        recs,
-        sink,
-        &mut |_| {},
-    )
+    decode_recording(call, demux, declaration, recs, sink, &mut |_| {})
 }
 
 /// One item of an answer's walk, in answer order: one for the sink, or a METRIC observation for the recorder.
@@ -1327,8 +1302,6 @@ fn decode_recording(
     call: Call,
     demux: bool,
     declaration: Declaration<'_>,
-    selected: Option<SelectedResource<'_>>,
-    exchange: Option<u32>,
     recs: Records<'_>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
     record: &mut dyn FnMut(MetricObsIn<'_>),
@@ -1336,20 +1309,12 @@ fn decode_recording(
     let mut held: [Option<Held<'_>>; HELD] = [const { None }; HELD];
     let mut items = 0usize;
     tally_walk();
-    walk(call, demux, declaration, exchange, recs, &mut |item| {
+    walk(call, demux, declaration, recs, &mut |item| {
         if let Some(slot) = held.get_mut(items) {
             *slot = Some(item);
         }
         items += 1;
     })?;
-    if call == Call::Upstream
-        && declaration.facts() & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
-    {
-        tally_walk();
-        declaration
-            .validate_preparation(selected, recs)
-            .map_err(fault)?;
-    }
     let mut hand = |item: Held<'_>| match item {
         Held::Out(out) => sink(out),
         Held::Metric(observation) => record(observation),
@@ -1359,7 +1324,7 @@ fn decode_recording(
         return Ok(());
     }
     tally_walk();
-    walk(call, demux, declaration, exchange, recs, &mut hand)
+    walk(call, demux, declaration, recs, &mut hand)
 }
 
 /// The plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115
@@ -1501,24 +1466,13 @@ fn one_walk(
     answer: Unwalked<'_>,
     demux: bool,
     declaration: Declaration<'_>,
-    selected: Option<SelectedResource<'_>>,
-    exchange: Option<u32>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
     record: &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), Judged> {
     answer
         .walk(|recs| {
-            decode_recording(
-                call,
-                demux,
-                declaration,
-                selected,
-                exchange,
-                recs,
-                sink,
-                record,
-            )
-            .inspect_err(|_| note_retired_word(who, refusals, recs))
+            decode_recording(call, demux, declaration, recs, sink, record)
+                .inspect_err(|_| note_retired_word(who, refusals, recs))
         })
         .map_err(Judged::from)
 }
@@ -1535,19 +1489,9 @@ pub(crate) fn judge(
     opener: bool,
     call: Call,
     declaration: Declaration<'_>,
-    exchange: Option<u32>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
 ) -> Result<(), Judged> {
-    judge_recorded(
-        status,
-        bytes,
-        opener,
-        call,
-        declaration,
-        exchange,
-        sink,
-        &mut |_| {},
-    )
+    judge_recorded(status, bytes, opener, call, declaration, sink, &mut |_| {})
 }
 
 /// `judge`, with the metric recorder's hook: what `PlaneAdapter::finish_deferred` hands `InstanceMetrics`.
@@ -1559,7 +1503,6 @@ pub(crate) fn judge_recorded(
     opener: bool,
     call: Call,
     declaration: Declaration<'_>,
-    exchange: Option<u32>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
     record: &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), Judged> {
@@ -1576,17 +1519,8 @@ pub(crate) fn judge_recorded(
             if !answer.is_ok() {
                 return Ok(());
             }
-            decode_recording(
-                call,
-                false,
-                declaration,
-                None,
-                exchange,
-                answer.records(),
-                sink,
-                record,
-            )
-            .map_err(Judged::Decode)
+            decode_recording(call, false, declaration, answer.records(), sink, record)
+                .map_err(Judged::Decode)
         }
         DeferredAnswer::Unwalked(answer) => {
             tally_answer(false);
@@ -1597,8 +1531,6 @@ pub(crate) fn judge_recorded(
                 answer,
                 false,
                 declaration,
-                None,
-                exchange,
                 sink,
                 record,
             )
@@ -1612,7 +1544,6 @@ fn walk<'o>(
     call: Call,
     demux: bool,
     declaration: Declaration<'o>,
-    exchange: Option<u32>,
     recs: Records<'o>,
     sink: &mut dyn FnMut(Held<'o>),
 ) -> Result<(), FaultReason> {
@@ -1639,19 +1570,9 @@ fn walk<'o>(
         if rec.tag == t::CHANNEL && !demux {
             return Err(FaultReason::UnknownTag(t::CHANNEL));
         }
-        let feature = match rec.tag {
-            rt::SELECTED_RESOURCE => FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES,
-            rt::PREPARED_ESTIMATES => FB_PREPARED_ESTIMATES,
-            rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => FB_ATTEMPT_USAGE,
-            _ => 0,
-        };
-        if feature != 0 && declaration.facts() & feature == 0 {
-            return Err(misplaced(rec.tag));
-        }
-        if matches!(rec.tag, rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END)
-            && matches!(call, Call::Piece(_))
-            && exchange != Some(0)
-        {
+        // The retired attempt words (REVIEW M9: their path is gone; no image may declare their facts) are misplaced
+        // wherever they stand, as they were when no declaration admitted them.
+        if rt::RECORDS.contains(&rec.tag) {
             return Err(misplaced(rec.tag));
         }
         place(call, &mut s, &rec)?;
@@ -1671,11 +1592,6 @@ fn walk<'o>(
         {
             return Err(misplaced(rec.tag));
         }
-        if let PlaneOut::AttemptUsage(usage) = &out {
-            if !declaration.is_attempt_class(usage.class) {
-                return Err(misplaced(rec.tag));
-            }
-        }
         sink(Held::Out(out));
     }
     // A raised need rides only an attempt answer that continues the walk: another member may serve the request.
@@ -1687,7 +1603,7 @@ fn walk<'o>(
     // it. One after the response is the kernel's to refuse (it alone knows the response began).
     let opens_beside = s.work_opens > 1;
     let late = s.forward && (s.intent || s.client || opens_beside);
-    if late || (s.no_client && s.client) || (s.decline && (s.up || s.selected || s.prepared)) {
+    if late || (s.no_client && s.client) || (s.decline && s.up) {
         return Err(misplaced(t::FORWARD));
     }
     if s.trailers && s.render != 4 {
@@ -1750,10 +1666,6 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::LEDGER | t::AUDIT => session,
         g::LEDGER_UNREAD => session && !core::mem::replace(&mut s.usage_unread, true),
         t::RUN_USAGE => session && !core::mem::replace(&mut s.run_usage, true),
-        rt::SELECTED_RESOURCE | rt::PREPARED_ESTIMATES => call == Call::Upstream,
-        rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => {
-            call == Call::Piece(p::FROM_UPSTREAM) || call == Call::End
-        }
         t::STORE | t::DELETE => flow || call == Call::End,
         // A held PUSH (its tail opens with PUSH_REF): a request, piece or end answer's, once; never a tick's.
         t::PUSH if held_push(rec) => {
@@ -1810,26 +1722,6 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         }
         t::FORWARD => {
             if core::mem::replace(&mut s.forward, true) {
-                return bad;
-            }
-        }
-        rt::SELECTED_RESOURCE => {
-            if core::mem::replace(&mut s.selected, true) {
-                return bad;
-            }
-        }
-        rt::PREPARED_ESTIMATES => {
-            if core::mem::replace(&mut s.prepared, true) {
-                return bad;
-            }
-        }
-        rt::ATTEMPT_USAGE => {
-            if s.attempt_end {
-                return bad;
-            }
-        }
-        rt::ATTEMPT_USAGE_END => {
-            if core::mem::replace(&mut s.attempt_end, true) {
                 return bad;
             }
         }
@@ -2063,10 +1955,6 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         g::CONVERSATION => PlaneOut::Conversation(body),
-        rt::SELECTED_RESOURCE => PlaneOut::SelectedResource(attempt_wire::decode_selected(*rec)?),
-        rt::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
-        rt::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
-        rt::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
         // SDK rc.2 (money ruling): the generic ledger, read by the sdk's one decoder of each record (the plane
         // walks its answer once, so it reads the records where they stand; `decode_ledger` is the other kinds').
         g::LEDGER_UNREAD => PlaneOut::LedgerUnread {
@@ -2676,23 +2564,19 @@ impl<N: Needs> PlaneAdapter<N> {
     }
 
     fn declaration(&self) -> Result<Declaration<'_>, PortError> {
-        Declaration::new(
-            self.proxy.instance().facts,
-            &self.describe.usage_classes,
-            &self.describe.attempt_classes,
-        )
-        .map(|declaration| {
-            declaration
-                .with_projection(
-                    &self.describe.project_keys,
-                    self.describe.content_type.as_deref(),
-                )
-                .with_output(self.describe.output_content_type.as_deref())
-                .with_wants(&self.describe.want_keys)
-                .with_who(&self.proxy.instance().name, &self.over_cap_refusals)
-                .with_additions(self.additions)
-        })
-        .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
+        Declaration::new(self.proxy.instance().facts, &self.describe.usage_classes)
+            .map(|declaration| {
+                declaration
+                    .with_projection(
+                        &self.describe.project_keys,
+                        self.describe.content_type.as_deref(),
+                    )
+                    .with_output(self.describe.output_content_type.as_deref())
+                    .with_wants(&self.describe.want_keys)
+                    .with_who(&self.proxy.instance().name, &self.over_cap_refusals)
+                    .with_additions(self.additions)
+            })
+            .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
 
     /// An answer of `call` the envelope judged whole into the sink, whole or not at all.
@@ -2701,8 +2585,6 @@ impl<N: Needs> PlaneAdapter<N> {
         call: Call,
         answer: &Answer<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
-        selected: Option<SelectedResource<'_>>,
-        exchange: Option<u32>,
     ) -> Result<(), PortError> {
         tally_answer(true);
         self.failure(answer)?;
@@ -2711,8 +2593,6 @@ impl<N: Needs> PlaneAdapter<N> {
             call,
             demux,
             self.declaration()?,
-            selected,
-            exchange,
             answer.records(),
             sink,
             &mut |observation| self.record_metric(observation),
@@ -2734,13 +2614,9 @@ impl<N: Needs> PlaneAdapter<N> {
         call: Call,
         answer: DeferredAnswer<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
-        selected: Option<SelectedResource<'_>>,
-        exchange: Option<u32>,
     ) -> Result<(), PortError> {
         let answer = match answer {
-            DeferredAnswer::Walked(answer) => {
-                return self.finish(call, &answer, sink, selected, exchange)
-            }
+            DeferredAnswer::Walked(answer) => return self.finish(call, &answer, sink),
             DeferredAnswer::Unwalked(answer) => answer,
         };
         tally_answer(false);
@@ -2762,8 +2638,6 @@ impl<N: Needs> PlaneAdapter<N> {
             answer,
             demux,
             declaration,
-            selected,
-            exchange,
             sink,
             &mut |observation| self.record_metric(observation),
         )
@@ -2940,15 +2814,8 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         &self.describe.usage_classes
     }
 
-    fn attempt_classes(&self) -> &[Box<str>] {
-        &self.describe.attempt_classes
-    }
-
-    fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
-        (
-            Arc::clone(&self.describe.usage_classes),
-            Arc::clone(&self.describe.attempt_classes),
-        )
+    fn usage_shared(&self) -> Arc<[UsageClass]> {
+        Arc::clone(&self.describe.usage_classes)
     }
 
     fn facts(&self) -> u64 {
@@ -3102,7 +2969,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 .proxy
                 .request_as(out, NOW, &req, body, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Request, answer, sink, None, None)?;
+            self.finish_deferred(Call::Request, answer, sink)?;
             session.ok_or_else(no_token)
         })
     }
@@ -3115,25 +2982,11 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         let view = target(tgt);
-        let enabled = self.proxy.instance().facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0;
-        let selected = if enabled {
-            attempt_wire::selected_from_admission(tgt.admission)
-                .map_err(|r| PortError::Call(CallError::Fault(fault(r))))?
-        } else {
-            None
-        };
-        if (enabled && selected.is_none())
-            || selected.is_some_and(|selected| selected.attempt != tgt.attempt)
-        {
-            return Err(PortError::Call(CallError::Fault(misplaced(
-                rt::SELECTED_RESOURCE,
-            ))));
-        }
         sync_out(max_out, |out| {
             let envelope = self.envelope_for(s);
             let answer = session_calls::upstream_as(s, out, NOW, &view, envelope)
                 .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Upstream, answer, sink, selected, None)
+            self.finish_deferred(Call::Upstream, answer, sink)
         })
     }
 
@@ -3160,7 +3013,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         let view = target(tgt);
         sync_out(max_out, |out| {
             let answer = session_calls::channel(s, out, NOW, &view).map_err(PortError::Call)?;
-            self.finish(Call::Channel, &answer, sink, None, None)
+            self.finish(Call::Channel, &answer, sink)
         })
     }
 
@@ -3179,7 +3032,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             let answer =
                 session_calls::piece_as(s, out, NOW, from, exchange, flags, bytes, envelope)
                     .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Piece(from), answer, sink, None, Some(exchange))
+            self.finish_deferred(Call::Piece(from), answer, sink)
         })
     }
 
@@ -3200,13 +3053,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             .map_err(PortError::Call)?;
         // Same whole-answer validation and failure translation as pooled piece. No effect escapes
         // until the caller classifies the validated fixed backing and admits its complete answer.
-        self.finish(
-            Call::Piece(from),
-            &answer,
-            &mut |_| {},
-            None,
-            Some(exchange),
-        )?;
+        self.finish(Call::Piece(from), &answer, &mut |_| {})?;
         Ok(len)
     }
 
@@ -3226,7 +3073,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         }
         let answer = Answer::parse(Status::OK, bytes)
             .map_err(|reason| PortError::Call(CallError::Fault(reason)))?;
-        self.finish(Call::Piece(from), &answer, sink, None, Some(exchange))
+        self.finish(Call::Piece(from), &answer, sink)
     }
 
     fn rewrite(
@@ -3251,7 +3098,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             let envelope = self.envelope_for(s);
             let answer = session_calls::rewrite_as(s, out, NOW, conversation, envelope)
                 .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Rewrite, answer, sink, None, None)
+            self.finish_deferred(Call::Rewrite, answer, sink)
         })
     }
 
@@ -3260,7 +3107,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sync_out(max_out, |out| {
             let envelope = self.envelope_for(&s);
             let answer = session_calls::end_as(s, out, NOW, envelope).map_err(PortError::Call)?;
-            self.finish_deferred(Call::End, answer, sink, None, None)
+            self.finish_deferred(Call::End, answer, sink)
         })
     }
 
@@ -3278,7 +3125,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 .proxy
                 .render_as(out, NOW, &req, what, arg, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Render, answer, sink, None, None)
+            self.finish_deferred(Call::Render, answer, sink)
         })
     }
 
@@ -3294,7 +3141,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 .proxy
                 .probe_as(out, NOW, &view, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Probe, answer, sink, None, None)?;
+            self.finish_deferred(Call::Probe, answer, sink)?;
             session.ok_or_else(no_token)
         })
     }
@@ -3311,7 +3158,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 .proxy
                 .demux_as(out, NOW, key, message, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Demux, answer, sink, None, None)
+            self.finish_deferred(Call::Demux, answer, sink)
         })
     }
 
@@ -3377,7 +3224,7 @@ fn admin_answer(
     recs: Records<'_>,
 ) -> Result<(), FaultReason> {
     if op == p::ADMIN_TICK {
-        return walk(Call::Tick, false, declaration, None, recs, &mut |_| {});
+        return walk(Call::Tick, false, declaration, recs, &mut |_| {});
     }
     for rec in recs {
         let rec = rec.map_err(fault)?;
@@ -3531,8 +3378,7 @@ mod tests {
     #[test]
     fn the_open_body_tag_is_one_empty_record_of_the_upstream_answer_only() {
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let answer = |opens: &[&[u8]]| {
             let mut out = Reply::new();
             out.put(g::H_METHOD, b"POST").unwrap();
@@ -3549,8 +3395,6 @@ mod tests {
                 call,
                 false,
                 declaration,
-                None,
-                None,
                 Records::new(out.as_bytes()),
                 &mut |_| seen += 1,
             )
@@ -3584,8 +3428,7 @@ mod tests {
     fn resource_echo_is_unique_upstream_only_and_checked_before_delivery() {
         use busbar_plugin_sdk::resource_admission::{write_echo, DescriptorEcho};
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let mut out = Reply::new();
         let echo = DescriptorEcho {
             invocation: 1,
@@ -3603,8 +3446,6 @@ mod tests {
             Call::Upstream,
             false,
             declaration,
-            None,
-            None,
             Records::new(out.as_bytes()),
             &mut |item| {
                 if let PlaneOut::ResourceEcho(got) = item {
@@ -3619,8 +3460,6 @@ mod tests {
             Call::Request,
             false,
             declaration,
-            None,
-            None,
             Records::new(out.as_bytes()),
             &mut |_| panic!("partial delivery")
         )
@@ -3630,8 +3469,6 @@ mod tests {
             Call::Upstream,
             false,
             declaration,
-            None,
-            None,
             Records::new(out.as_bytes()),
             &mut |_| panic!("partial delivery")
         )
@@ -3644,7 +3481,7 @@ mod tests {
     #[test]
     fn a_request_answer_hands_on_declared_project_fields_and_the_declared_content() {
         let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
-        let bare = Declaration::new(0, &[], &[]).unwrap();
+        let bare = Declaration::new(0, &[]).unwrap();
         let declaration = bare.with_projection(&keys, Some("chat1"));
         fn decode(
             declaration: Declaration<'_>,
@@ -3656,8 +3493,6 @@ mod tests {
                 call,
                 false,
                 declaration,
-                None,
-                None,
                 Records::new(out.as_bytes()),
                 &mut |item| {
                     got.push(match item {
@@ -3796,7 +3631,7 @@ mod tests {
             PJ_MEMBER, PJ_STREAM, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
         };
         let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
-        let declaration = Declaration::new(0, &[], &[])
+        let declaration = Declaration::new(0, &[])
             .unwrap()
             .with_projection(&keys, Some("chat1"));
         let decode = |out: &Reply| {
@@ -3806,8 +3641,6 @@ mod tests {
                     Call::Request,
                     false,
                     declaration,
-                    None,
-                    None,
                     Records::new(out.as_bytes()),
                     &mut |_| delivered += 1,
                 )
@@ -3888,7 +3721,7 @@ mod tests {
 
     /// The declaration the MET-05 tests decode under: its projection keys and a CONTENT type.
     fn projecting(keys: &[Box<str>]) -> Declaration<'_> {
-        Declaration::new(0, &[], &[])
+        Declaration::new(0, &[])
             .unwrap()
             .with_projection(keys, Some("chat1"))
     }
@@ -3901,8 +3734,6 @@ mod tests {
                 Call::Request,
                 false,
                 declaration,
-                None,
-                None,
                 Records::new(out.as_bytes()),
                 &mut |_| delivered += 1,
             )
@@ -4048,7 +3879,7 @@ mod tests {
     /// one in any other answer is a fault, delivered to nobody.
     #[test]
     fn a_piece_answer_hands_on_the_declared_output_document_with_the_end() {
-        let bare = Declaration::new(0, &[], &[]).unwrap();
+        let bare = Declaration::new(0, &[]).unwrap();
         let declaration = bare.with_output(Some("chat1.out"));
         fn decode(
             declaration: Declaration<'_>,
@@ -4060,8 +3891,6 @@ mod tests {
                 call,
                 false,
                 declaration,
-                None,
-                None,
                 Records::new(out.as_bytes()),
                 &mut |item| {
                     got.push(match item {
@@ -4133,7 +3962,7 @@ mod tests {
     /// The unread marker has the same delivery placement as OUTPUT, including non-upstream answers.
     #[test]
     fn output_unread_covers_every_client_delivery_path() {
-        let bare = Declaration::new(0, &[], &[]).unwrap();
+        let bare = Declaration::new(0, &[]).unwrap();
         let declared = bare.with_output(Some("chat1.out"));
         let decode = |declaration, call, out: &Reply| {
             let mut unread = 0;
@@ -4141,8 +3970,6 @@ mod tests {
                 call,
                 false,
                 declaration,
-                None,
-                None,
                 Records::new(out.as_bytes()),
                 &mut |item| {
                     if matches!(item, PlaneOut::OutputUnread) {
@@ -4195,7 +4022,7 @@ mod tests {
     /// window before the END. An OUTPUT riding no client record and no END is a fault; still once per answer.
     #[test]
     fn a_streamed_piece_answer_hands_on_its_output_delta_with_its_client_records() {
-        let bare_declaration = Declaration::new(0, &[], &[]).unwrap();
+        let bare_declaration = Declaration::new(0, &[]).unwrap();
         let declaration = bare_declaration.with_output(Some("chat1.out"));
         let decode = |out: &Reply| -> Result<Vec<String>, FaultReason> {
             let mut got = Vec::new();
@@ -4203,8 +4030,6 @@ mod tests {
                 Call::Piece(p::FROM_UPSTREAM),
                 false,
                 declaration,
-                None,
-                None,
                 Records::new(out.as_bytes()),
                 &mut |item| {
                     got.push(match item {
@@ -4328,8 +4153,6 @@ mod tests {
             call,
             true,
             Declaration::legacy(),
-            None,
-            None,
             Records::new(r.as_bytes()),
             &mut |o: PlaneOut<'_>| seen.push(label(&o)),
         )?;
@@ -4719,8 +4542,6 @@ mod tests {
             Call::Request,
             true,
             Declaration::legacy(),
-            None,
-            None,
             Records::new(reply.as_bytes()),
             &mut |_| {},
             &mut |m| sink.record_wire(m),
@@ -4735,8 +4556,6 @@ mod tests {
             Call::Request,
             true,
             Declaration::legacy(),
-            None,
-            None,
             Records::new(reply.as_bytes()),
             &mut |_| panic!("partial delivery"),
             &mut |m| sink.record_wire(m)
@@ -4817,8 +4636,6 @@ mod tests {
             Call::Request,
             true,
             Declaration::legacy(),
-            None,
-            None,
             Records::new(r.as_bytes()),
             &mut |_: PlaneOut<'_>| calls += 1,
         );
@@ -5230,8 +5047,6 @@ mod tests {
             call,
             true,
             Declaration::legacy(),
-            None,
-            None,
             Records::new(r.as_bytes()),
             &mut |o: PlaneOut<'_>| {
                 if let PlaneOut::MemberSetHealth { check, set } = o {
@@ -5295,8 +5110,7 @@ mod tests {
     #[test]
     fn emit_is_for_session_answers_and_the_tick() {
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let mut r = Reply::new();
         emit(&mut r);
         assert_eq!(run(Call::Request, &r).unwrap(), ["emit 7 line"]);
@@ -5360,8 +5174,6 @@ mod tests {
                 Call::Request,
                 false,
                 Declaration::legacy(),
-                None,
-                None,
                 recs,
                 &mut |_: PlaneOut<'_>| {}
             ),
@@ -5433,8 +5245,6 @@ mod tests {
             Call::Request,
             true,
             Declaration::legacy(),
-            None,
-            None,
             Records::new(r.as_bytes()),
             &mut |out: PlaneOut<'_>| {
                 if let PlaneOut::Channel { carrier, head, .. } = out {
@@ -5533,8 +5343,6 @@ mod tests {
             call,
             true,
             Declaration::legacy().with_wants(want_keys),
-            None,
-            None,
             Records::new(r.as_bytes()),
             &mut |o: PlaneOut<'_>| seen.push(label(&o)),
         )?;
@@ -5719,8 +5527,6 @@ mod tests {
                 Call::Channel,
                 true,
                 Declaration::legacy(),
-                None,
-                None,
                 Records::new(answer.as_bytes()),
                 &mut |_| delivered += 1
             )
