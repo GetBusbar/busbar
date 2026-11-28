@@ -3043,6 +3043,11 @@ mod provider_debug_redaction_tests;
 #[path = "tests/one_root_term.rs"]
 mod one_root_term;
 
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
+#[path = "tests/pricing_tests.rs"]
+mod pricing_tests;
+
 pub mod auth;
 pub mod hooks;
 pub mod limits;
