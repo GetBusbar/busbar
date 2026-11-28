@@ -21,6 +21,7 @@ pub use crate::records::{
     DrainHead, HEALTH_DEGRADED, HEALTH_DOWN, HEALTH_OK, HEALTH_REASON_MAX, HealthRec,
 };
 use crate::records::{RecErr, Records, tag};
+use crate::types::KindCode;
 
 /// A `health` answer as core reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +55,41 @@ pub fn decode_health(answer: &[u8]) -> Result<HealthAnswer<'_>, RecErr> {
         state: head.state,
         reason,
     })
+}
+
+/// The kind records an `open` answer may carry after the generic INSTANCE, CONFIG and CORE_CFG* part: the kind's
+/// own START_FACTS, declared in its kind part (export: its AUDIT_HEAD run then a last CUSTODY; auth: its
+/// AUTHORIZATION_ENDPOINT; every other kind none). This is the one place the generic part reads them; it names no
+/// kind tag.
+pub fn start_facts(kind: KindCode) -> &'static [u16] {
+    match kind {
+        KindCode::Export => crate::export::START_FACTS,
+        KindCode::Auth => crate::auth::START_FACTS,
+        KindCode::Store
+        | KindCode::Secret
+        | KindCode::Hook
+        | KindCode::Plane
+        | KindCode::Transport => &[],
+    }
+}
+
+/// Whether `tag` is a START_FACT of `kind`; `None` is the kind-blind reading (a limits read of an answer whose kind
+/// the caller does not name) and admits any kind's.
+pub fn is_start_fact(kind: Option<KindCode>, tag: u16) -> bool {
+    match kind {
+        Some(kind) => start_facts(kind).contains(&tag),
+        None => [
+            KindCode::Store,
+            KindCode::Secret,
+            KindCode::Auth,
+            KindCode::Hook,
+            KindCode::Export,
+            KindCode::Plane,
+            KindCode::Transport,
+        ]
+        .into_iter()
+        .any(|kind| start_facts(kind).contains(&tag)),
+    }
 }
 
 /// The `drain` call's head bytes for `deadline_ms` (what busbar-ffi's `Instance::drain` sends).
