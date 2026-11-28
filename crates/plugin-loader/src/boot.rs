@@ -25,19 +25,10 @@ pub const fn kind_of(code: KindCode) -> Kind {
     }
 }
 
-/// [`kind_of`] for the ABI's kind code (a slot record's, an admitted image's): the same seven kinds.
+/// [`kind_of`] for the ABI's kind code (a slot record's, an admitted image's): core's `KindCode` is the sdk's.
 #[must_use]
 pub const fn abi_kind_of(code: busbar_plugin_sdk::types::KindCode) -> Kind {
-    use busbar_plugin_sdk::types::KindCode as Abi;
-    match code {
-        Abi::Store => Kind::Store,
-        Abi::Secret => Kind::Secret,
-        Abi::Auth => Kind::Auth,
-        Abi::Hook => Kind::Hook,
-        Abi::Export => Kind::Export,
-        Abi::Plane => Kind::Plane,
-        Abi::Transport => Kind::Transport,
-    }
+    kind_of(code)
 }
 
 /// WHAT THE CONFIGURATION USES, by the three classes of root key (BUSBAR-1.6.0.md §4): the root keys it

@@ -55,7 +55,7 @@ pub const TOKEN_SESSION: u64 = 1 << 63;
 
 /// The seven kinds.
 #[repr(u32)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum KindCode { Store = 1, Secret = 2, Auth = 3, Hook = 4, Export = 5, Plane = 6, Transport = 7 }
 
 /// The host's context word, branded with the entry lifetime `'e` (`uintptr_t` in C). The host never
