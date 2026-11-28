@@ -6,7 +6,7 @@
 use serde::Deserialize as _;
 
 /// The CORE_CFG sections a plugin's `open` may hand back (IF §8.8): the sdk's own numbers (one alphabet).
-pub use busbar_plugin_sdk::records::core_cfg;
+pub use crate::records::core_cfg;
 
 /// THE ONE LIST of words core owns inside every plane's root block (ARCH-PLAN D1): the two tables of
 /// `docs/configuration.md` ("Reserved at the top of every plane section", "Reserved settings Busbar
@@ -24,7 +24,7 @@ pub const PLANE_RESERVED_WORDS: &[&str] = &[
     "on_exhausted",
     "affinity",
     "gates",
-    crate::member_set::MEMBER_TIER_KEY,
+    crate::plane_words::MEMBER_TIER_KEY,
     "repeatable",
     RESERVED_WORK_KEY,
     ENTRY_TIMEOUT_KEY,

@@ -43,8 +43,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use serde::de::{DeserializeOwned, DeserializeSeed};
 use serde::Serialize;
+use serde::de::{DeserializeOwned, DeserializeSeed};
 
 pub use ciborium::Value;
 pub use serde_saphyr::{Deserializer, Location, Spanned};
@@ -1717,7 +1717,7 @@ impl<S: serde::Serializer> serde::ser::SerializeTupleVariant for TagWriterVarian
     fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), S::Error> {
         let (serializer, id, written) = match self {
             Self::Through(inner) => {
-                return serde::ser::SerializeTupleVariant::serialize_field(inner, &Tagging(value))
+                return serde::ser::SerializeTupleVariant::serialize_field(inner, &Tagging(value));
             }
             Self::Enum { fields, .. } => {
                 fields.push(capture::<S::Error, _>(value)?);
@@ -2785,7 +2785,7 @@ impl<'de> serde::Deserializer<'de> for ValueDeserializer {
                         name,
                         variants,
                         visitor,
-                    )
+                    );
                 }
             },
             variant @ Value::Text(_) => (variant, None),
