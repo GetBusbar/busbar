@@ -377,7 +377,7 @@ pub fn credential_answer(
     exp: u64,
     minted: Option<(&str, &str)>,
 ) -> Result<(), Full> {
-    let minted = minted.filter(|_| status == busbar_plugin_sdk::need::need_status::OK);
+    let minted = minted.filter(|_| status == crate::need::need_status::OK);
     let exp = if minted.is_some() { exp } else { 0 };
     w.put_pod_nested(
         tag::CREDENTIAL_ANS,

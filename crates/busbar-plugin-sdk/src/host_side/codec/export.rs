@@ -111,6 +111,14 @@ impl AuditBatch<'_> {
     }
 }
 
+/// A `deliver` request: one `TEXT` record per line.
+pub fn encode_batch(w: &mut impl Writer, lines: &[&[u8]]) -> Result<(), Full> {
+    for line in lines {
+        w.put(generic::TEXT, line)?;
+    }
+    Ok(())
+}
+
 pub fn encode_snapshot(w: &mut impl Writer, families: &[FamilyIn<'_>]) -> Result<(), Full> {
     for family in families {
         w.put_pod_nested(
