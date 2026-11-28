@@ -34,6 +34,7 @@ fn the_frozen_types_exist_under_their_frozen_paths() {
 
 /// Frozen paths that busbar-ffi now defines (UNSAFE-MIN r3.1) and this crate re-exports: each resolves under its
 /// frozen path, and the type behind it is busbar-ffi's, so there is one definition on both sides of the boundary.
+/// `type_name` spells a type by its defining crate, never by a re-export, so each name is under `busbar_ffi::`.
 #[test]
 fn the_boundary_types_resolve_under_their_frozen_paths_to_busbar_ffi() {
     let names = [
@@ -48,11 +49,7 @@ fn the_boundary_types_resolve_under_their_frozen_paths_to_busbar_ffi() {
         core::any::type_name::<abi::host::Host>(),
         core::any::type_name::<abi::host::DeploymentId>(),
     ];
-    assert!(
-        names
-            .iter()
-            .all(|name| name.starts_with("busbar_plugin_sdk::ffi::"))
-    );
+    assert!(names.iter().all(|name| name.starts_with("busbar_ffi::")));
 }
 
 #[test]

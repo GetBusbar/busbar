@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(fp_text(b"foobar"), 0x8594_4171_f739_67e8);
         for item in [
             "BBC_GENERIC_TOKEN_SESSION",
-            "BBC_GENERIC_D_ERRORS",
+            "BBC_GENERIC_TAG_D_ERRORS",
             "BBC_GENERIC_CRYPTO_STATUS_OK",
             "BBC_GENERIC_STRUCT_NEED_RES_REC",
             "former_names:",
