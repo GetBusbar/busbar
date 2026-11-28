@@ -708,8 +708,8 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
 busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "d6e68e4b7cb0df2afc945dfdb41917246dfaa938" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
-busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "0f09f171021463024e6ab07c36dcec0eaa99d0a7" }
-busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "0f09f171021463024e6ab07c36dcec0eaa99d0a7" }
+busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "be92628d679da53bcdb20dda1cc1c948a099f730" }
+busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "be92628d679da53bcdb20dda1cc1c948a099f730" }
 # THE SECRET SOURCES (THE DESIGN, "Plugins"; ARCHITECT 2026-10-02 WIRE-SECRET): `busbar` links each logic
 # crate's door on the secret axis; kernel tests answer the axis with the external testkit's
 # double (`busbar_kernel_testkit::test_support::secrets`), naming neither. One rev each.
@@ -733,7 +733,7 @@ busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-h
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
-busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "a7ea93d32f5ecbff72250387a57ceeb551f65633" }
+busbar-auth-header = { git = "https://github.com/GetBusbar/busbar-auth-header", rev = "d3685305813a6b497f637c65de0920e3872bc8ba" }
 # THE OAUTH MINTING STYLES (kind: auth): the logic crate the root links on its `auths` axis (feature
 # `auth-oauth`; P2 D1: the kernel's own minting copies are deleted). One pin: the lane pin over predev's
 # rev that names the connection table's credential-unavailable cause in its exhaustive maps, plus the
@@ -759,8 +759,8 @@ busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", re
 # axis (row `hooks-ranking`). The root alone takes it: kernel tests link the external testkit's
 # R-FIX3 double (`busbar_kernel_testkit::test_support::ranking_double`) instead, and the root's
 # `linked_hook_ranking` tests prove the double states what this door states.
-busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "002a57309fc9ccc6e89053fd16c751bc3020a622" }
-busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "22d0fb6beb6060491b64004c84ec73152cae821e" }
+busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "77a219502f6b3c23a96ffe31d126a8c618b4a05e" }
+busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "cef97ce70d70966e23387e375cf161d4e4275f6a" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 1.0 head cb80ce3490 (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
