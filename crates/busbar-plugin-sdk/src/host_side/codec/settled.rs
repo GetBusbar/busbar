@@ -48,6 +48,15 @@ pub fn limits_json<'o>(a: &Answer<'o>) -> Option<&'o [u8]> {
     None
 }
 
+/// One CORE_CFG record read as its parts: the section, the name and the value (JSON, core's to parse). A name
+/// longer than the record is `RecErr::Size`.
+pub fn core_cfg_record<'a>(rec: &Rec<'a>) -> Result<(u32, &'a [u8], &'a [u8]), RecErr> {
+    let (head, tail) = rec.pod_tail::<CoreCfgRec>()?;
+    let name_len = usize::try_from(head.name_len).map_err(|_| RecErr::Size)?;
+    let (name, value) = tail.split_at_checked(name_len).ok_or(RecErr::Size)?;
+    Ok((head.section, name, value))
+}
+
 /// `[a-z0-9_.-]{1,64}`, except LIMITS and LIFT, which are always the opening instance's own (empty name).
 fn name_ok(section: u32, name: &[u8]) -> bool {
     if matches!(section, core_cfg::LIMITS | core_cfg::LIFT) {
