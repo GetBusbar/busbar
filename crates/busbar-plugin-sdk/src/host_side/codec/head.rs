@@ -58,3 +58,75 @@ pub fn first_status(head: &[u8]) -> Option<u32> {
         .and_then(|record| record.pod::<U32Rec>().ok())
         .map(|status| status.value)
 }
+
+/// A request head a server-role transport hands up: H_METHOD, H_PATH, H_AUTHORITY, H_SCHEME at most once each, and
+/// PAIR fields, nothing else.
+pub struct RequestHeadRead<'o> {
+    pub method: Option<&'o str>,
+    pub path: Option<&'o str>,
+    pub authority: Option<&'o str>,
+    pub scheme: Option<&'o str>,
+    /// How many PAIR fields, and their name and value bytes in total.
+    pub fields: usize,
+    pub field_bytes: usize,
+}
+
+/// Why a request head did not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestHeadFault {
+    /// Malformed, a text stated twice, or a record a request head does not hold.
+    Invalid,
+    /// An H_PATH past `max_target` bytes, or more than `max_fields` fields (the host's caps).
+    TooLarge,
+    /// The field byte total does not fit a `usize`.
+    Capacity,
+}
+
+/// Reads a request head (the host's caps as arguments); the PAIR fields themselves are [`head_fields`].
+pub fn read_request_head(
+    bytes: &[u8],
+    max_target: usize,
+    max_fields: usize,
+) -> Result<RequestHeadRead<'_>, RequestHeadFault> {
+    let add = |left: usize, right: usize| left.checked_add(right).ok_or(RequestHeadFault::Capacity);
+    let (mut method, mut path, mut authority, mut scheme) = (None, None, None, None);
+    let mut fields = 0usize;
+    let mut field_bytes = 0usize;
+    for record in Records::new(bytes) {
+        let record = record.map_err(|_| RequestHeadFault::Invalid)?;
+        match record.tag {
+            tag::H_METHOD | tag::H_PATH | tag::H_AUTHORITY | tag::H_SCHEME => {
+                let text = record.text().map_err(|_| RequestHeadFault::Invalid)?;
+                let destination = match record.tag {
+                    tag::H_METHOD => &mut method,
+                    tag::H_PATH => &mut path,
+                    tag::H_AUTHORITY => &mut authority,
+                    _ => &mut scheme,
+                };
+                if destination.replace(text).is_some() {
+                    return Err(RequestHeadFault::Invalid);
+                }
+                if record.tag == tag::H_PATH && text.len() > max_target {
+                    return Err(RequestHeadFault::TooLarge);
+                }
+            }
+            tag::PAIR => {
+                let (name, value) = record.pair().map_err(|_| RequestHeadFault::Invalid)?;
+                fields = add(fields, 1)?;
+                if fields > max_fields {
+                    return Err(RequestHeadFault::TooLarge);
+                }
+                field_bytes = add(add(field_bytes, name.len())?, value.len())?;
+            }
+            _ => return Err(RequestHeadFault::Invalid),
+        }
+    }
+    Ok(RequestHeadRead {
+        method,
+        path,
+        authority,
+        scheme,
+        fields,
+        field_bytes,
+    })
+}
