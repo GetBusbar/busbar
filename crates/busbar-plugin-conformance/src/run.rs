@@ -819,21 +819,22 @@ fn socket_targets(
     })
     .map_err(|e| format!("needs.sockets.limits: {e}"))?;
     for t in &s.targets {
-        let addr: std::net::SocketAddr = t
-            .addr
+        // A service leg's endpoint, TLS name and CA may come from the job: `{env:BUSBAR_TEST_*}`.
+        let addr_text = job_text(&t.addr)?;
+        let addr: std::net::SocketAddr = addr_text
             .parse()
-            .map_err(|e| format!("needs.sockets target `{}`: {e}", t.addr))?;
+            .map_err(|e| format!("needs.sockets target `{addr_text}`: {e}"))?;
         let security = match &t.tls {
             None => Security::Plaintext,
             Some(tls) => Security::Tls(TlsProfile {
-                server_name: tls.server_name.clone(),
+                server_name: job_text(&tls.server_name)?,
                 alpn: tls.alpn.clone(),
                 trust: match (&tls.trust_pointer, &tls.roots_pem) {
                     (Some(pointer), _) => TrustSource::Bound {
-                        pointer: pointer.clone(),
+                        pointer: job_text(pointer)?,
                     },
                     (None, roots) => TrustSource::Explicit {
-                        roots_pem: roots.clone().unwrap_or_default(),
+                        roots_pem: job_text(roots.as_deref().unwrap_or_default())?,
                     },
                 },
                 client: tls.client_pointer.as_ref().map(|pointer| ClientSource {
@@ -843,9 +844,17 @@ fn socket_targets(
         };
         targets
             .allow(&t.instance, addr, security)
-            .map_err(|e| format!("needs.sockets target `{}`: {e}", t.addr))?;
+            .map_err(|e| format!("needs.sockets target `{addr_text}`: {e}"))?;
     }
     Ok(targets)
+}
+
+/// A socket target's text with `{env:BUSBAR_TEST_*}` substituted (not secret; the output is redacted all the same).
+fn job_text(text: &str) -> Result<String, String> {
+    let bytes =
+        crate::scenario::plant(text.as_bytes(), None).map_err(|e| format!("needs.sockets: {e}"))?;
+    String::from_utf8(bytes.as_slice().to_vec())
+        .map_err(|_| "needs.sockets: a job value is not UTF-8".to_owned())
 }
 
 /// Bytes for a message: text when printable UTF-8, else hex.
