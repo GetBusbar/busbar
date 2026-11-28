@@ -802,9 +802,13 @@ fn production_and_test_lines_are_counted_apart() {
 #[test]
 fn engine_suite_scripts_do_not_require_the_drivers_output_directory() {
     let root = repo_root();
-    let rows = std::fs::read_to_string(root.join("testing/conformance/suites.tsv")).expect("suites.tsv");
+    let rows =
+        std::fs::read_to_string(root.join("testing/conformance/suites.tsv")).expect("suites.tsv");
     let mut scripts = BTreeSet::new();
-    for line in rows.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+    for line in rows
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+    {
         let (_, command) = line.split_once('\t').expect("<suite>\t<command>");
         let script = command
             .split_whitespace()
