@@ -171,6 +171,10 @@ crate::kind! {
         }
         consts {
             REQUIRED: u64 = 0;
+        /// rc.2 HANDSHAKE (generic + kind): the records an export `open` answer may carry after the generic INSTANCE,
+        /// CONFIG and CORE_CFG* part, in order: its AUDIT_HEAD run, then at most one last CUSTODY. The generic part
+        /// reads this list and names no export tag.
+            START_FACTS: &[u16] = &[tag::AUDIT_HEAD, tag::CUSTODY];
         /// Round 28: streams = core's `ExportStream`, same names, same numbers: each id is the stream's discriminant
         /// (ascending sensitivity; a retired id names no stream); round 29: the enum's one home is
         /// `busbar_contract::export_stream::ExportStream` (moved out of the old abi tree by D1a, §8.5). METRICS is a
