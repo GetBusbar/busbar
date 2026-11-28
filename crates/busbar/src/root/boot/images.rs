@@ -796,6 +796,8 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
         .get_or_init(|| {
             // Before any instance exists, so every breaker transition is audited.
             busbar_plugin_loader::instance::set_health_sink(plugin_health_row);
+            // OWNER (settings > validate > load or fail): every plugin that declines to load is logged and audited.
+            busbar_plugin_loader::instance::set_decline_sink(plugin_declined_row);
             // PLUGIN-FAULT-POLICY v3: the admin door's no-verdict 503 states an open auth provider's
             // remaining cooldown as its Retry-After.
             busbar_kernel::auth::set_open_auth_cooldown(|| {
@@ -863,6 +865,23 @@ fn plugin_health_row(
         instance,
         state.word(),
         cause.word(),
+    ));
+}
+
+/// OWNER (the one generic load step: settings > validate > load or fail): a plugin declined to load an instance with
+/// its FAIL `code` and its own `reason` (scrubbed and cut by the loader): one warning line and one `plugin.declined`
+/// engine row, both `plugin declined to load: <reason>`. The instance is not loaded; what that means at boot, reload
+/// and admin install is each path's own existing rule.
+fn plugin_declined_row(kind: &'static str, instance: &str, code: u32, reason: &str) {
+    tracing::warn!(
+        kind,
+        instance,
+        code,
+        "{}",
+        busbar_plugin_loader::instance::declined_message(reason)
+    );
+    busbar_kernel::audit::events::engine_transition(busbar_kernel::audit::events::plugin_declined(
+        kind, instance, code, reason,
     ));
 }
 
