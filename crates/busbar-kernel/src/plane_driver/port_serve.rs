@@ -651,13 +651,14 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         if let Some(wants) = &wants {
             issued_walk(drive.effects, req.route, wants)?;
         }
-        // The request's one admission, in three steps and in this order. (1) Its walk is
+        // The request's one admission, in four steps and in this order. (1) Its walk is
         // resolved and the key's grant of it judged: a key that may not take the walk is
         // refused here and no hook is shown its request. (2) The route's hooks, when it has
         // any: a hook that refuses has spoken before any unit is opened and before anything is
         // charged, and its refusal drops `resolved` with the monetary callback never run.
-        // (3) The money: the unit is opened and held. A route with no hook goes from (1) to (3)
-        // with nothing between them: no stage is built, nothing is allocated, no hook is called.
+        // (3) The member the walk dials first is chosen. (4) The money: the unit is opened and
+        // held at that member's price. A route with no hook goes from (1) to (3) with nothing
+        // between them: no stage is built, nothing is allocated, no hook is called.
         let resolved = pending
             .resolve_walk(
                 drive.members.as_deref_mut(),
@@ -686,15 +687,22 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         };
         // Taken before the money is asked: a money refusal ends the request's admission.
         let completion = stage.as_ref().and_then(|stage| stage.completion());
-        // The unit of work's estimates (design d), known now: the operator's expectation of each
-        // declared thing (SDK rc.2: the plane states none).
-        // The money reserves them on every budget of a unit they reach; none known reserves
-        // nothing, and such a budget is settle-only.
+        // The unit of work's estimates, known now: the operator's expectation of each declared
+        // thing. The money holds them on every budget of a unit they reach and, priced at the
+        // member chosen below, on every spend budget; none known holds nothing, and such a budget
+        // is settle-only.
         let estimates = {
             let (_, classes) = calls.usage_metadata();
             super::usage::UnitEstimates::of(&classes)
         };
-        let resolved = resolved.estimated(estimates);
+        // CHOOSE MEMBER: the walk picks the member it dials first now, after its hooks and before
+        // its money, so the admission holds at that member's price. A walk that cannot know its
+        // member before the call holds its dearest candidate's.
+        let hold = match (drive.members.as_deref_mut(), wants.as_ref()) {
+            (Some(members), Some(wants)) if resolved.walks() => members.choose(wants).await,
+            _ => super::port_upstream::RoutedHold::Unrouted,
+        };
+        let resolved = resolved.estimated(estimates).held_at(hold);
         if let Err(error) = pending.admit_money(drive.members.as_deref_mut(), resolved) {
             if let (Some(stage), SessionError::AdmissionRefused(refusal)) = (&stage, &error) {
                 stage.money_refused(refusal.status, completion.as_ref());
@@ -881,11 +889,20 @@ struct WalkEnd {
 }
 
 impl WalkEnd {
-    fn of<M: Members + ?Sized>(members: &M) -> Self {
+    /// A walk the request's money ended (a member's re-held price did not fit its spend budget) is refused
+    /// with the budget's code; any other end is the walk's own judgement.
+    fn of<M: Members + ?Sized>(members: &M, effects: &dyn Effects) -> Self {
+        let over_budget = effects
+            .admission()
+            .is_some_and(super::port_admission::Pending::rehold_refused);
         Self {
             wait: members.retry_after(),
             unsent: members.unsent(),
-            refusal: members.refusal(),
+            refusal: if over_budget {
+                Some(busbar_plugin_sdk::fail::refused::R_BUDGET)
+            } else {
+                members.refusal()
+            },
             connect: members.connect_required(),
             carrier: members.caller_carrier(),
         }
@@ -922,14 +939,14 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
                 books,
             )
             .await?;
-            Ok((walked, WalkEnd::of(&mapped)))
+            Ok((walked, WalkEnd::of(&mapped, effects)))
         }
         None => {
             let walked = run_attempts(
                 task, wants, protocol, wire_name, members, send, resolver, effects, books,
             )
             .await?;
-            Ok((walked, WalkEnd::of(&*members)))
+            Ok((walked, WalkEnd::of(&*members, effects)))
         }
     }
 }

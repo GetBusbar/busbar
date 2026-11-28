@@ -91,8 +91,12 @@
 # SDKHELP C3/C4 (lead rulings 27 Nov: plane-mcp parses its own settings with core's section reading, one source): total +13 = moving
 # yaml.rs, section.rs, the diagnostic shapes, config::UpstreamCreds and the key-pin reader busbar-contract -> busbar-plugin-sdk
 # (contract -3288, sdk +3301 by the core_lines.rs counter; the +13 is the sdk's mod/cfg lines and rustfmt's 2024 style). No behaviour.
+# Named scope "ledger pricing and holds" (LEDGER P4, mr/sdk-ledger3): total +496 = busbar-kernel +460 (governance money_hold.rs +166 new,
+# state.rs +150, plane_driver port_upstream +43, request_admission +32, port_admission +30, port_egress +27, port_serve +11, native_admission +1,
+# auth native_data +15, ingress +18, governance mod +2), busbar-ports +32 (ledger preparing/adopt), busbar +4 (port_mount unpriced reason); counted
+# by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # crate	lines
-busbar	54494
+busbar	54498
 busbar-artifact-metadata	701
 busbar-artifact-verifier	3769
 busbar-contract	24752
@@ -101,7 +105,7 @@ busbar-core-connector	25659
 busbar-core-oauth2	8718
 busbar-crypto	2718
 busbar-crypto-backend	1406
-busbar-kernel	198941
+busbar-kernel	199401
 busbar-kernel-audit	8568
 busbar-kernel-breaker	1633
 busbar-kernel-egress	2240
@@ -110,7 +114,7 @@ busbar-kernel-ledger	2424
 busbar-kernel-wal	713
 busbar-migrate	10734
 busbar-plugin-sdk	22199
-busbar-ports	4406
+busbar-ports	4438
 busbar-seal	41
 plugin-loader	21061
-total	422987
+total	423483
