@@ -42,13 +42,15 @@ fn converting_open_without_config_is_unchanged_and_canonical_open_refuses_core_f
     const CANONICAL: bool = false;
     let empty = open();
     // #432: a converting open that answers no CONFIG leaves the bag unchanged; core settles it as bound.
-    assert!(for_purpose(
-        Records::new(empty.as_bytes()),
-        CONVERT_UNSTAMPED,
-        KindCode::Store
-    )
-    .unwrap()
-    .is_none());
+    assert!(
+        for_purpose(
+            Records::new(empty.as_bytes()),
+            CONVERT_UNSTAMPED,
+            KindCode::Store
+        )
+        .unwrap()
+        .is_none()
+    );
     assert!(
         for_purpose(Records::new(empty.as_bytes()), CANONICAL, KindCode::Store)
             .unwrap()
@@ -56,22 +58,26 @@ fn converting_open_without_config_is_unchanged_and_canonical_open_refuses_core_f
     );
     let mut w = open();
     w.put(tag::CONFIG, b"{}").unwrap();
-    assert!(for_purpose(
-        Records::new(w.as_bytes()),
-        CONVERT_UNSTAMPED,
-        KindCode::Store
-    )
-    .unwrap()
-    .is_some());
+    assert!(
+        for_purpose(
+            Records::new(w.as_bytes()),
+            CONVERT_UNSTAMPED,
+            KindCode::Store
+        )
+        .unwrap()
+        .is_some()
+    );
     cfg(&mut w, core_cfg::LIFT, "", br#""/token""#);
     assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL, KindCode::Store).is_err());
-    assert!(for_purpose(
-        Records::new(w.as_bytes()),
-        CONVERT_UNSTAMPED,
-        KindCode::Store
-    )
-    .unwrap()
-    .is_some());
+    assert!(
+        for_purpose(
+            Records::new(w.as_bytes()),
+            CONVERT_UNSTAMPED,
+            KindCode::Store
+        )
+        .unwrap()
+        .is_some()
+    );
 }
 
 /// A canonical open converting an older section of a stamped document may hand back the operator's root as
