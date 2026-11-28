@@ -15,8 +15,8 @@ use busbar_plugin_test::suites::Source;
 use busbar_plugin_test::{call_cx, LoginAnswer, LoginIn, PortError};
 
 use crate::cases::more::{
-    Answer, Deliver, Echo, EchoMessage, FileFixture, Login, LoginAction, LoginExpect, Observe,
-    PortFacts, CANARY,
+    Answer, Deliver, Echo, EchoMessage, FailFacts, FileFixture, Login, LoginAction, LoginExpect,
+    Observe, PortFacts, Resolve, ResolveExpect, CANARY,
 };
 
 /// The per-case scratch directory with the file fixtures written into it; removed on drop.
@@ -66,18 +66,42 @@ impl Fixtures {
         Ok(made)
     }
 
-    /// `bytes` with `{dir}` and every `{file:<name>}` replaced by their paths.
-    pub fn subst(&self, bytes: &[u8]) -> Vec<u8> {
+    /// `bytes` with `{dir}` and every `{file:<name>}` replaced by their paths, and every `{canary}` by `canary`,
+    /// held wiped on drop.
+    ///
+    /// # Errors
+    /// A `{canary}` with no canary drawn.
+    pub fn subst(&self, bytes: &[u8], canary: Option<&[u8]>) -> Result<SecureVec, String> {
         let text = String::from_utf8_lossy(bytes);
         if !text.contains('{') {
-            return bytes.to_vec();
+            return Ok(SecureVec::from(bytes));
         }
         let mut out = text.replace("{dir}", &self.dir.to_string_lossy());
         for (name, path) in &self.files {
             out = out.replace(&format!("{{file:{name}}}"), &path.to_string_lossy());
         }
-        out.into_bytes()
+        plant(out.as_bytes(), canary)
     }
+}
+
+/// `bytes` with every `{canary}` replaced by `canary`, held wiped on drop.
+///
+/// # Errors
+/// A `{canary}` with no canary drawn.
+pub fn plant(bytes: &[u8], canary: Option<&[u8]>) -> Result<SecureVec, String> {
+    let mut out = SecureVec::new();
+    let mut rest = bytes;
+    while let Some(at) = rest
+        .windows(CANARY.len())
+        .position(|w| w == CANARY.as_bytes())
+    {
+        let canary = canary.ok_or_else(|| format!("{CANARY} is stated but no canary was drawn"))?;
+        out.extend_from_slice(&rest[..at]);
+        out.extend_from_slice(canary);
+        rest = &rest[at + CANARY.len()..];
+    }
+    out.extend_from_slice(rest);
+    Ok(out)
 }
 
 impl Drop for Fixtures {
@@ -366,6 +390,37 @@ fn coded(
     Ok(format!("{what}: {want_kind} {code} `{got_text}`"))
 }
 
+/// The FAILED answer's facts against the ones stated.
+fn fail_facts(what: &str, want: &FailFacts, got: &PortError) -> Result<(), String> {
+    let PortError::Failed {
+        retry_after_s,
+        backend_status,
+        ..
+    } = got
+    else {
+        return Ok(());
+    };
+    if want
+        .retry_after_s
+        .is_some_and(|s| Some(s) != *retry_after_s)
+    {
+        return Err(format!(
+            "{what}: Retry-After fact {retry_after_s:?}, wanted {:?}",
+            want.retry_after_s
+        ));
+    }
+    if want
+        .backend_status
+        .is_some_and(|s| Some(s) != *backend_status)
+    {
+        return Err(format!(
+            "{what}: backend status fact {backend_status:?}, wanted {:?}",
+            want.backend_status
+        ));
+    }
+    Ok(())
+}
+
 /// Drive `call` to the parked FETCH and cancel it there, through the loader's own cancellation path.
 fn cancel<F: std::future::Future>(
     h: &Harness,
@@ -443,8 +498,10 @@ pub fn deliver(
             (Answer::Refused { code, text }, Err(e)) => {
                 coded(&what, "refused", *code, text.as_deref(), e)?
             }
-            (Answer::Failed { code, text }, Err(e)) => {
-                coded(&what, "failed", *code, text.as_deref(), e)?
+            (Answer::Failed { code, text, facts }, Err(e)) => {
+                let fact = coded(&what, "failed", *code, text.as_deref(), e)?;
+                fail_facts(&what, facts, e)?;
+                fact
             }
             (_, Ok(answer)) => return Err(format!("{what}: answered {answer:?}")),
             (_, Err(e)) => {
@@ -542,6 +599,8 @@ pub fn login(
     let mut facts = Vec::new();
     let mut state: Option<SecureVec> = None;
     let mut challenges: Vec<(String, String)> = Vec::new();
+    // Every BEGIN redirect's query so far, for `fresh`.
+    let mut earlier: Vec<Vec<(String, String)>> = Vec::new();
     for (at, step) in l.steps.iter().enumerate() {
         let what = format!("steps[{at}]");
         let input = match &step.action {
@@ -602,6 +661,7 @@ pub fn login(
                     query,
                     present,
                     absent,
+                    fresh,
                 },
                 Ok(LoginAnswer::Redirect { url, state: kept }),
             ) => {
@@ -625,6 +685,21 @@ pub fn login(
                         bad.push(format!("query {name} is in the URL"));
                     }
                 }
+                for name in fresh {
+                    let value = pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+                    match value {
+                        None => bad.push(format!("query {name} is not in the URL")),
+                        Some(v) => {
+                            if earlier
+                                .iter()
+                                .any(|seen| seen.iter().any(|(k, w)| k == name && w == v))
+                            {
+                                bad.push(format!("query {name} repeats an earlier BEGIN's value"));
+                            }
+                        }
+                    }
+                }
+                earlier.push(pairs.clone());
                 challenges = pairs;
                 state = Some(kept);
                 if !bad.is_empty() {
@@ -644,8 +719,10 @@ pub fn login(
             (LoginExpect::Refused { code, text }, Err(e)) => {
                 coded(&what, "refused", *code, text.as_deref(), &e)?
             }
-            (LoginExpect::Failed { code, text }, Err(e)) => {
-                coded(&what, "failed", *code, text.as_deref(), &e)?
+            (LoginExpect::Failed { code, text, facts }, Err(e)) => {
+                let fact = coded(&what, "failed", *code, text.as_deref(), &e)?;
+                fail_facts(&what, facts, &e)?;
+                fact
             }
             (_, Ok(LoginAnswer::Identity(identity))) => {
                 return Err(format!(
@@ -797,6 +874,71 @@ pub fn echo(source: &Source, e: &Echo, settings: &[u8]) -> Result<Vec<String>, S
             (true, _) => {}
         }
     }
+    Ok(facts)
+}
+
+/// A secret instance, then each resolve in order. `expected` holds each step's expected value with `{canary}`
+/// planted (wiped on drop); every answer is released before the observations.
+///
+/// # Errors
+/// What did not hold.
+pub fn resolve(
+    source: &Source,
+    r: &Resolve,
+    needs: FakeNeeds,
+    settings: &[u8],
+    references: &[SecureVec],
+    expected: &[Option<SecureVec>],
+) -> Result<Vec<String>, String> {
+    let h = source
+        .admit(needs)
+        .map_err(|e| format!("the registry refused the image: {e}"))?;
+    let port = h
+        .open_secret(&r.instance, settings)
+        .map_err(|e| format!("open: {e:?}"))?;
+    let mut facts = Vec::new();
+    for (at, step) in r.steps.iter().enumerate() {
+        let what = format!("steps[{at}]");
+        let got = h.block_on(port.resolve(call_cx(Duration::from_secs(30)), &references[at]));
+        let fact = match (&step.expect, got) {
+            (ResolveExpect::Value(_), Ok(answer)) => {
+                let want = expected[at].as_ref().map_or(&[][..], |v| v.as_ref());
+                if answer.value.as_ref() != want {
+                    return Err(format!(
+                        "{what}: resolved {} bytes, not the {} stated (values not shown)",
+                        answer.value.len(),
+                        want.len()
+                    ));
+                }
+                format!("{what}: resolved the stated {} bytes", want.len())
+            }
+            (ResolveExpect::Refused { code, text }, Err(e)) => {
+                coded(&what, "refused", *code, text.as_deref(), &e)?
+            }
+            (ResolveExpect::Failed { code, text, facts }, Err(e)) => {
+                let fact = coded(&what, "failed", *code, text.as_deref(), &e)?;
+                fail_facts(&what, facts, &e)?;
+                fact
+            }
+            (_, Ok(answer)) => {
+                return Err(format!(
+                    "{what}: resolved {} bytes where a refusal or failure is stated",
+                    answer.value.len()
+                ))
+            }
+            (_, Err(e)) => {
+                let (kind, code, text) = error_text(&e);
+                return Err(format!(
+                    "{what}: answered {} {code} `{text}`",
+                    kind.unwrap_or("a call error")
+                ));
+            }
+        };
+        facts.push(fact);
+    }
+    facts.extend(observe(&r.observe, &h, &r.instance)?);
+    drop(port);
+    drop(h);
     Ok(facts)
 }
 

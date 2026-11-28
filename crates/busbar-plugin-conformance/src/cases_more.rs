@@ -15,12 +15,13 @@ use super::{
 use crate::node::error;
 
 /// The top-level keys this module reads.
-pub const TOP: [&str; 6] = [
+pub const TOP: [&str; 7] = [
     "source",
     "files",
     "deliver",
     "login",
     "echo",
+    "resolve",
     "suite_exempt",
 ];
 
@@ -35,6 +36,7 @@ pub struct More {
     pub deliver: Vec<Deliver>,
     pub login: Vec<Login>,
     pub echo: Vec<Echo>,
+    pub resolve: Vec<Resolve>,
     /// A stated reason the kind suite cannot run here (it is written into the verdict); without it the kind
     /// suite must run at least once.
     pub suite_exempt: Option<String>,
@@ -89,6 +91,33 @@ pub struct Observe {
     pub wipe: bool,
 }
 
+impl Observe {
+    /// Whether nothing but `wipe` is stated (what a suite or migrate case, whose harness the suite owns, takes).
+    pub fn wipe_only(&self) -> bool {
+        self.logs.is_empty()
+            && !self.only_logs
+            && self.undeclared_errors.is_none()
+            && self.scrub_slots.is_none()
+            && self.records.is_none()
+            && self.settled.is_none()
+            && self.seen.is_none()
+            && self.endpoints.is_none()
+            && self.fetches.is_none()
+    }
+}
+
+/// A suite or migrate case's `observe`: `wipe` only.
+pub fn wipe_observe(n: Option<&Node>, at: &str) -> Result<Observe, Error> {
+    let o = observe(n, at)?;
+    if !o.wipe_only() {
+        return Err(error(
+            at,
+            "a suite or migrate case runs its own harness: only `wipe` applies here",
+        ));
+    }
+    Ok(o)
+}
+
 /// Facts of the opened port.
 #[derive(Default)]
 pub struct PortFacts {
@@ -96,6 +125,22 @@ pub struct PortFacts {
     pub streams: Option<u32>,
     /// An auth port's credential header names, exactly, in order.
     pub cred_headers: Option<Vec<String>>,
+}
+
+/// The facts a FAILED answer states, each compared when stated.
+#[derive(Default)]
+pub struct FailFacts {
+    /// FACT_RETRY_AFTER_S.
+    pub retry_after_s: Option<u64>,
+    /// FACT_BACKEND_STATUS.
+    pub backend_status: Option<u64>,
+}
+
+fn fail_facts(e: &Node, at: &str) -> Result<FailFacts, Error> {
+    Ok(FailFacts {
+        retry_after_s: opt_u64(e, at, "retry_after_s")?,
+        backend_status: opt_u64(e, at, "backend_status")?,
+    })
 }
 
 pub enum Answer {
@@ -116,6 +161,7 @@ pub enum Answer {
     Failed {
         code: u32,
         text: Option<String>,
+        facts: FailFacts,
     },
 }
 
@@ -168,6 +214,9 @@ pub enum LoginExpect {
         query: Vec<(String, String)>,
         present: Vec<String>,
         absent: Vec<String>,
+        /// Query parameters whose value must differ from the same parameter in every earlier BEGIN redirect of this
+        /// login (each BEGIN draws a fresh one, e.g. `code_challenge`, `state`).
+        fresh: Vec<String>,
     },
     Subject(String),
     Grant,
@@ -178,6 +227,7 @@ pub enum LoginExpect {
     Failed {
         code: u32,
         text: Option<String>,
+        facts: FailFacts,
     },
 }
 
@@ -244,6 +294,7 @@ pub fn parse(root: &Node, kind: &str) -> Result<More, Error> {
     only_for("deliver", "export")?;
     only_for("login", "auth")?;
     only_for("echo", "transport")?;
+    only_for("resolve", "secret")?;
     let deliver = tables(root, "", "deliver")?
         .iter()
         .enumerate()
@@ -259,6 +310,11 @@ pub fn parse(root: &Node, kind: &str) -> Result<More, Error> {
         .enumerate()
         .map(|(i, n)| echo(n, &index("echo", i)))
         .collect::<Result<Vec<_>, _>>()?;
+    let resolve = tables(root, "", "resolve")?
+        .iter()
+        .enumerate()
+        .map(|(i, n)| resolve(n, &index("resolve", i)))
+        .collect::<Result<Vec<_>, _>>()?;
     let suite_exempt = opt_str(root, "", "suite_exempt")?;
     if suite_exempt.as_deref().is_some_and(|r| r.trim().is_empty()) {
         return Err(error("suite_exempt", "state the reason"));
@@ -269,6 +325,7 @@ pub fn parse(root: &Node, kind: &str) -> Result<More, Error> {
         deliver,
         login,
         echo,
+        resolve,
         suite_exempt,
     })
 }
@@ -489,7 +546,15 @@ fn deliver(n: &Node, at: &str) -> Result<Deliver, Error> {
             e.only(
                 &e_at,
                 &[
-                    "acked", "custody", "append", "dest", "refused", "failed", "text",
+                    "acked",
+                    "custody",
+                    "append",
+                    "dest",
+                    "refused",
+                    "failed",
+                    "text",
+                    "retry_after_s",
+                    "backend_status",
                 ],
             )?;
             if let Some(a) = e.get("acked") {
@@ -507,7 +572,11 @@ fn deliver(n: &Node, at: &str) -> Result<Deliver, Error> {
                 Answer::Refused { code, text }
             } else if e.get("failed").is_some() {
                 let (code, text) = coded(e, &e_at, "failed")?;
-                Answer::Failed { code, text }
+                Answer::Failed {
+                    code,
+                    text,
+                    facts: fail_facts(e, &e_at)?,
+                }
             } else {
                 return Err(error(
                     &e_at,
@@ -620,10 +689,21 @@ fn login(n: &Node, at: &str) -> Result<Login, Error> {
             Node::Str(w) if w == "grant" => LoginExpect::Grant,
             Node::Str(w) if w == "cancelled" => LoginExpect::Cancelled,
             e => {
-                e.only(&e_at, &["redirect", "subject", "refused", "failed", "text"])?;
+                e.only(
+                    &e_at,
+                    &[
+                        "redirect",
+                        "subject",
+                        "refused",
+                        "failed",
+                        "text",
+                        "retry_after_s",
+                        "backend_status",
+                    ],
+                )?;
                 if let Some(r) = e.get("redirect") {
                     let r_at = join(&e_at, "redirect");
-                    r.only(&r_at, &["prefix", "query", "present", "absent"])?;
+                    r.only(&r_at, &["prefix", "query", "present", "absent", "fresh"])?;
                     let mut query = Vec::new();
                     for (name, value) in pairs(r, &r_at, "query")? {
                         let value = String::from_utf8(value)
@@ -635,6 +715,7 @@ fn login(n: &Node, at: &str) -> Result<Login, Error> {
                         query,
                         present: strings(r, &r_at, "present")?,
                         absent: strings(r, &r_at, "absent")?,
+                        fresh: strings(r, &r_at, "fresh")?,
                     }
                 } else if let Some(subject) = opt_str(e, &e_at, "subject")? {
                     LoginExpect::Subject(subject)
@@ -643,7 +724,11 @@ fn login(n: &Node, at: &str) -> Result<Login, Error> {
                     LoginExpect::Refused { code, text }
                 } else if e.get("failed").is_some() {
                     let (code, text) = coded(e, &e_at, "failed")?;
-                    LoginExpect::Failed { code, text }
+                    LoginExpect::Failed {
+                        code,
+                        text,
+                        facts: fail_facts(e, &e_at)?,
+                    }
                 } else {
                     return Err(error(
                         &e_at,
@@ -702,6 +787,91 @@ fn echo(n: &Node, at: &str) -> Result<Echo, Error> {
     })
 }
 
+pub enum ResolveExpect {
+    /// The resolved bytes, exactly (`{canary}` allowed).
+    Value(Vec<u8>),
+    Refused {
+        code: u32,
+        text: Option<String>,
+    },
+    Failed {
+        code: u32,
+        text: Option<String>,
+        facts: FailFacts,
+    },
+}
+
+pub struct ResolveStep {
+    /// The reference bytes the port is given (the SourceReference JSON, e.g. `{"path":"{file:token}"}`).
+    pub reference: Vec<u8>,
+    pub expect: ResolveExpect,
+}
+
+/// A secret instance, then each resolve in order; the answers are released before the observations.
+pub struct Resolve {
+    pub name: String,
+    pub instance: String,
+    pub settings: Vec<u8>,
+    pub needs: Needs,
+    pub steps: Vec<ResolveStep>,
+    pub observe: Observe,
+}
+
+fn resolve(n: &Node, at: &str) -> Result<Resolve, Error> {
+    n.only(
+        at,
+        &["name", "instance", "settings", "needs", "steps", "observe"],
+    )?;
+    let mut steps = Vec::new();
+    for (i, s) in tables(n, at, "steps")?.iter().enumerate() {
+        let s_at = index(&join(at, "steps"), i);
+        s.only(&s_at, &["reference", "expect"])?;
+        let e_at = join(&s_at, "expect");
+        let e = req(s, &s_at, "expect")?;
+        e.only(
+            &e_at,
+            &[
+                "value",
+                "refused",
+                "failed",
+                "text",
+                "retry_after_s",
+                "backend_status",
+            ],
+        )?;
+        let expect = if let Some(v) = e.get("value") {
+            ResolveExpect::Value(v.as_bytes(&join(&e_at, "value"))?)
+        } else if e.get("refused").is_some() {
+            let (code, text) = coded(e, &e_at, "refused")?;
+            ResolveExpect::Refused { code, text }
+        } else if e.get("failed").is_some() {
+            let (code, text) = coded(e, &e_at, "failed")?;
+            ResolveExpect::Failed {
+                code,
+                text,
+                facts: fail_facts(e, &e_at)?,
+            }
+        } else {
+            return Err(error(&e_at, "state one of value, refused, failed"));
+        };
+        steps.push(ResolveStep {
+            reference: req(s, &s_at, "reference")?.as_bytes(&join(&s_at, "reference"))?,
+            expect,
+        });
+    }
+    if steps.is_empty() {
+        return Err(error(&join(at, "steps"), "state at least one resolve"));
+    }
+    Ok(Resolve {
+        name: req_str(n, at, "name")?,
+        instance: opt_str(n, at, "instance")?.unwrap_or_else(|| "conformance".to_owned()),
+        settings: settings(n, at, "settings")?,
+        needs: super::needs(n.get("needs"), &join(at, "needs"))?,
+        steps,
+        observe: observe(n.get("observe"), &join(at, "observe"))?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use crate::cases::parse;
@@ -719,6 +889,50 @@ settings = { "limits.request_body_max_bytes" = 1048576 }
 messages = [{ text = "hello" }, { binary = { hex = "00ff" } }]
 connections = 2
 "#;
+
+    #[test]
+    fn resolve_cases_and_wipe_only_observations_parse() {
+        let text = r#"
+format = "busbar.conformance.cases/1"
+kind = "secret"
+
+[[files]]
+name = "token"
+contents = "{canary}"
+
+[[secret]]
+name = "files"
+absent = ['{"path":"/nothing"}']
+observe = { wipe = true }
+
+[[resolve]]
+name = "the file's bytes, then released"
+observe = { wipe = true }
+[[resolve.steps]]
+reference = '{"path":"{file:token}"}'
+expect = { value = "{canary}" }
+[[resolve.steps]]
+reference = '{"path":"/nothing"}'
+expect = { refused = "R_NOT_FOUND" }
+"#;
+        let cases = parse(text, "secret").expect("parses");
+        assert!(cases.suites[0].observe.wipe);
+        assert_eq!(cases.more.resolve[0].steps.len(), 2);
+        let ids: Vec<String> = crate::cases::case_ids(&cases)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, ["admit", "suite.0", "resolve.0"]);
+        let too_much = text.replacen(
+            "observe = { wipe = true }",
+            "observe = { wipe = true, scrub_slots = 0 }",
+            1,
+        );
+        assert_eq!(
+            parse(&too_much, "secret").err().expect("refused").at,
+            "secret[0].observe"
+        );
+    }
 
     #[test]
     fn an_echo_case_parses_for_a_transport_only() {

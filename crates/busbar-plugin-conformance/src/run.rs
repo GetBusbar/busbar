@@ -11,6 +11,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use busbar_contract::secure::SecureVec;
 use busbar_plugin_loader::instance::OpenError;
 use busbar_plugin_sdk::types::{Bytes, Str};
 use busbar_plugin_test::fake_needs::{ConnScript, FakeNeeds, ParkedFetch};
@@ -19,7 +20,7 @@ use busbar_plugin_test::suites::{self, on, AuthIn, Pair, PlaneIn, Source};
 
 use busbar_plugin_test::canary_scan::WipeProof;
 
-use crate::cases::more::{Observe, CANARY};
+use crate::cases::more::{Observe, ResolveExpect, CANARY};
 use crate::cases::{
     self, Answer, AuthExpect, Call, Cases, Migrate, MigrateExpect, MigrateInput, Needs, Open,
     OpenExpect, Purpose, Step, Suite, SuiteBody,
@@ -51,33 +52,63 @@ pub fn case(
             .ok_or_else(|| "the cases file states no [source]".to_owned())?;
         return crate::scenario::scan(cases_file, dir);
     }
+    // The case's observations, its Needs, and every byte template the runner plants `{canary}` into.
+    let mut planted: Vec<&[u8]> = Vec::new();
     let (observe, needs): (Option<&Observe>, Option<&Needs>) = match section {
         "open" => {
             let c = &cases.open[at(cases.open.len())?];
+            planted.push(&c.settings);
             (Some(&c.observe), Some(&c.needs))
         }
         "deliver" => {
             let c = &cases.more.deliver[at(cases.more.deliver.len())?];
+            planted.push(&c.settings);
             (Some(&c.observe), Some(&c.needs))
         }
         "login" => {
             let c = &cases.more.login[at(cases.more.login.len())?];
+            planted.push(&c.settings);
             (Some(&c.observe), Some(&c.needs))
         }
-        "suite" => (None, Some(&cases.suites[at(cases.suites.len())?].needs)),
-        "migrate" => (None, Some(&cases.migrate[at(cases.migrate.len())?].needs)),
+        "suite" => {
+            let c = &cases.suites[at(cases.suites.len())?];
+            planted.push(&c.settings);
+            if let SuiteBody::Transport { cases: conns } = &c.body {
+                planted.extend(conns.iter().flat_map(|t| t.input.iter().map(Vec::as_slice)));
+            }
+            (Some(&c.observe), Some(&c.needs))
+        }
+        "migrate" => {
+            let c = &cases.migrate[at(cases.migrate.len())?];
+            planted.push(&c.input.bag);
+            (Some(&c.observe), Some(&c.needs))
+        }
+        "resolve" => {
+            let c = &cases.more.resolve[at(cases.more.resolve.len())?];
+            planted.push(&c.settings);
+            for s in &c.steps {
+                planted.push(&s.reference);
+                if let ResolveExpect::Value(v) = &s.expect {
+                    planted.push(v);
+                }
+            }
+            (Some(&c.observe), Some(&c.needs))
+        }
+        "echo" => {
+            planted.push(&cases.more.echo[at(cases.more.echo.len())?].settings);
+            (None, None)
+        }
         _ => (None, None),
     };
+    let names_canary = |bytes: &[u8]| bytes.windows(CANARY.len()).any(|w| w == CANARY.as_bytes());
     let wipe = observe.is_some_and(|o| o.wipe);
     let canary_used = needs.is_some_and(|n| {
         n.secrets
             .iter()
             .any(|(_, value)| value.as_slice() == CANARY.as_bytes())
-    }) || cases.more.files.iter().any(|f| {
-        f.contents
-            .windows(CANARY.len())
-            .any(|w| w == CANARY.as_bytes())
-    });
+            || n.fetch.iter().any(|f| names_canary(&f.body))
+    }) || planted.iter().any(|b| names_canary(b))
+        || cases.more.files.iter().any(|f| names_canary(&f.contents));
     if wipe && !cfg!(target_os = "linux") {
         return Err(
             "the wipe proof reads this process's memory through /proc/self/mem: run this case with the Linux runner \
@@ -130,7 +161,7 @@ pub fn case(
                     &source,
                     d,
                     parked_needs(&d.needs, &ctx)?,
-                    &fixtures.subst(&d.settings),
+                    &ctx.subst(&d.settings)?,
                 )
             }
             "login" => {
@@ -139,12 +170,36 @@ pub fn case(
                     &source,
                     l,
                     parked_needs(&l.needs, &ctx)?,
-                    &fixtures.subst(&l.settings),
+                    &ctx.subst(&l.settings)?,
+                )
+            }
+            "resolve" => {
+                let r = &cases.more.resolve[at(cases.more.resolve.len())?];
+                let references = r
+                    .steps
+                    .iter()
+                    .map(|s| ctx.subst(&s.reference))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let expected = r
+                    .steps
+                    .iter()
+                    .map(|s| match &s.expect {
+                        ResolveExpect::Value(v) => ctx.subst(v).map(Some),
+                        _ => Ok(None),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                crate::scenario::resolve(
+                    &source,
+                    r,
+                    fake_needs(&r.needs, &ctx)?,
+                    &ctx.subst(&r.settings)?,
+                    &references,
+                    &expected,
                 )
             }
             "echo" => {
                 let e = &cases.more.echo[at(cases.more.echo.len())?];
-                crate::scenario::echo(&source, e, &fixtures.subst(&e.settings))
+                crate::scenario::echo(&source, e, &ctx.subst(&e.settings)?)
             }
             _ => Err(format!("no case `{id}` in the cases file")),
         }
@@ -167,6 +222,13 @@ struct Ctx<'a> {
     identity: &'a str,
     fixtures: &'a Fixtures,
     canary: Option<&'a [u8]>,
+}
+
+impl Ctx<'_> {
+    /// A settings bag (or any template) with `{dir}`, `{file:<name>}` and `{canary}` replaced, held wiped on drop.
+    fn subst(&self, bytes: &[u8]) -> Result<SecureVec, String> {
+        self.fixtures.subst(bytes, self.canary)
+    }
 }
 
 fn admit_facts(image: &Path, source: &Source, identity: &str) -> Result<Vec<String>, String> {
@@ -306,7 +368,7 @@ fn open(source: &Source, case: &Open, ctx: &Ctx<'_>) -> Result<Vec<String>, Stri
     let harness = source
         .admit(fake_needs(&case.needs, ctx)?)
         .map_err(|r| format!("the registry refused the image: {r}"))?;
-    let settings = ctx.fixtures.subst(&case.settings);
+    let settings = ctx.subst(&case.settings)?;
     let port_stated = case.port.streams.is_some() || case.port.cred_headers.is_some();
     let calls: &[&str] = match case.call {
         Call::Check => &["check"],
@@ -422,7 +484,7 @@ fn expected(expect: &OpenExpect) -> &'static str {
 }
 
 fn suite(source: &Source, suite: &Suite, ctx: &Ctx<'_>) -> Result<Vec<String>, String> {
-    let settings = ctx.fixtures.subst(&suite.settings);
+    let settings = ctx.subst(&suite.settings)?;
     let settings = settings.as_slice();
     let needs = fake_needs(&suite.needs, ctx)?;
     match &suite.body {
@@ -473,7 +535,7 @@ fn suite(source: &Source, suite: &Suite, ctx: &Ctx<'_>) -> Result<Vec<String>, S
                 Some(m) => {
                     let legacy: Vec<&str> = m.legacy.iter().map(String::as_str).collect();
                     let core_cfg = core_cfg(&m.expect);
-                    let bag = ctx.fixtures.subst(&m.bag);
+                    let bag = ctx.subst(&m.bag)?;
                     on::auth_migrated(
                         source,
                         migrate_case(m, &bag),
@@ -536,9 +598,19 @@ fn suite(source: &Source, suite: &Suite, ctx: &Ctx<'_>) -> Result<Vec<String>, S
             on::plane(source, settings, needs, &plane_cases);
         }
         SuiteBody::Transport { cases } => {
-            let inputs: Vec<Vec<&[u8]>> = cases
+            // Each input piece with `{canary}` planted, held wiped on drop.
+            let planted: Vec<Vec<SecureVec>> = cases
                 .iter()
-                .map(|c| c.input.iter().map(Vec::as_slice).collect())
+                .map(|c| {
+                    c.input
+                        .iter()
+                        .map(|piece| crate::scenario::plant(piece, ctx.canary))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let inputs: Vec<Vec<&[u8]>> = planted
+                .iter()
+                .map(|c| c.iter().map(|p| p.as_ref()).collect())
                 .collect();
             let conn_cases: Vec<suites::TransportConnCase<'_>> = cases
                 .iter()
@@ -564,7 +636,7 @@ fn suite(source: &Source, suite: &Suite, ctx: &Ctx<'_>) -> Result<Vec<String>, S
 
 fn migrate(source: &Source, case: &Migrate, ctx: &Ctx<'_>) -> Result<Vec<String>, String> {
     let needs = fake_needs(&case.needs, ctx)?;
-    let bag = ctx.fixtures.subst(&case.input.bag);
+    let bag = ctx.subst(&case.input.bag)?;
     let legacy: Vec<&str> = case.input.legacy.iter().map(String::as_str).collect();
     let core_cfg = core_cfg(&case.input.expect);
     on::migrate(
@@ -690,7 +762,8 @@ fn parked_needs(needs: &Needs, ctx: &Ctx<'_>) -> Result<(FakeNeeds, Option<Parke
             .iter()
             .map(|(n, v)| (n.as_str(), v.as_slice()))
             .collect();
-        fake.fetch(&f.method, &f.url, f.status, &headers, &f.body);
+        let body = crate::scenario::plant(&f.body, ctx.canary)?;
+        fake.fetch(&f.method, &f.url, f.status, &headers, &body);
     }
     for (dest, steps) in &needs.conns {
         fake.conn(dest, script(steps));
