@@ -55,42 +55,15 @@ impl ConnectorPushSink {
         pinned: Option<&'a TrustAnchor>,
     ) -> BoxFut<'a, Result<(), PortError>> {
         Box::pin(async move {
-            let mut records = Records::new(recs);
-            let method = records.next().ok_or_else(invalid)?.map_err(|_| invalid())?;
-            if method.tag != tag::H_METHOD {
-                return Err(invalid());
-            }
-            let method = method.text().map_err(|_| invalid())?;
-            let url = records.next().ok_or_else(invalid)?.map_err(|_| invalid())?;
-            if url.tag != plane::PUSH_URL {
-                return Err(invalid());
-            }
-            let url = url.text().map_err(|_| invalid())?;
-            if method.is_empty() || url.is_empty() {
-                return Err(invalid());
-            }
-            // Reply wipes its buffer on drop, including copied credential headers.
-            let mut headers = Reply::new();
-            let mut body = None;
-            for rec in records {
-                let rec = rec.map_err(|_| invalid())?;
-                if body.is_some() {
-                    return Err(invalid());
-                }
-                match rec.tag {
-                    tag::PAIR => {
-                        let (name, value) = rec.pair().map_err(|_| invalid())?;
-                        headers
-                            .put_pair(tag::PAIR, name, value)
-                            .map_err(|_| invalid())?;
-                    }
-                    // Core's own bookkeeping (the outcome is reported under it); never sent.
-                    plane::PUSH_REF => {}
-                    plane::BODY => body = Some(rec.body),
-                    _ => return Err(invalid()),
-                }
-            }
-            let body = body.ok_or_else(invalid)?;
+            // The push is read by the sdk (`read_push`); its headers come back in a Reply, which wipes its buffer on
+            // drop, including copied credential headers.
+            let busbar_plugin_sdk::host_side::codec::plane::push::PushRead {
+                method,
+                url,
+                headers,
+                body,
+            } = busbar_plugin_sdk::host_side::codec::plane::push::read_push(recs)
+                .map_err(|()| invalid())?;
             let answer = self
                 .fetch
                 .fetch(

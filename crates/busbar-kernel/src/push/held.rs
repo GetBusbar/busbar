@@ -277,12 +277,8 @@ fn judge_delete_in(
     let setter = setter
         .filter(|s| !s.subject.is_empty())
         .ok_or(Refusal::NotStanding)?;
-    let mut records = Records::new(recs).map_while(Result::ok);
-    let task = records
-        .next()
-        .filter(|rec| rec.tag == plane::PUSH_REF)
-        .and_then(|rec| rec.text().ok())
-        .ok_or(Refusal::Invalid)?;
+    let task =
+        busbar_plugin_sdk::host_side::codec::plane::push::held_ref(recs).ok_or(Refusal::Invalid)?;
     let held = table.by_ref.load();
     if !held
         .values()
@@ -583,17 +579,8 @@ impl HeldTable {
     }
 
     fn take(&self, recs: &[u8], now: u64) -> Result<(), Refusal> {
-        let mut records = Records::new(recs).map_while(Result::ok);
-        let named = records
-            .next()
-            .filter(|rec| rec.tag == plane::PUSH_REF)
-            .and_then(|rec| rec.text().ok())
+        let (named, body) = busbar_plugin_sdk::host_side::codec::plane::push::held_take(recs)
             .ok_or(Refusal::Invalid)?;
-        let body = records
-            .next()
-            .filter(|rec| rec.tag == plane::BODY)
-            .ok_or(Refusal::Invalid)?
-            .body;
         let (reference, task) = named.split_once('.').ok_or(Refusal::Unknown)?;
         let reference = parse_ref(reference).ok_or(Refusal::Unknown)?;
         let targets = self.by_ref.load();
@@ -837,50 +824,19 @@ struct Set<'r> {
 }
 
 fn parse_set(recs: &[u8]) -> Result<Set<'_>, Refusal> {
-    let mut method = None;
-    let mut url = None;
-    let mut task = None;
-    let mut headers = Reply::new();
-    let mut count = 0;
-    for rec in Records::new(recs) {
-        let rec = rec.map_err(|_| Refusal::Invalid)?;
-        match rec.tag {
-            g::H_METHOD if method.is_none() => {
-                method = Some(rec.text().map_err(|_| Refusal::Invalid)?);
-            }
-            plane::PUSH_URL if url.is_none() => {
-                url = Some(rec.text().map_err(|_| Refusal::Invalid)?);
-            }
-            plane::PUSH_REF if task.is_none() => {
-                task = Some(rec.text().map_err(|_| Refusal::Invalid)?);
-            }
-            g::PAIR => {
-                let (name, value) = rec.pair().map_err(|_| Refusal::Invalid)?;
-                count += 1;
-                if count > HEADERS_MAX || name.is_empty() {
-                    return Err(Refusal::Invalid);
-                }
-                headers
-                    .put_pair(g::PAIR, name, value)
-                    .map_err(|_| Refusal::Invalid)?;
-                if headers.as_bytes().len() > HEADER_BYTES_MAX {
-                    return Err(Refusal::Invalid);
-                }
-            }
-            _ => return Err(Refusal::Invalid),
-        }
-    }
-    let method = method
-        .filter(|m| !m.is_empty() && m.len() <= 16 && m.bytes().all(|b| b.is_ascii_uppercase()))
-        .ok_or(Refusal::Invalid)?;
-    let task = task
-        .filter(|t| !t.is_empty() && t.len() <= TASK_MAX)
-        .ok_or(Refusal::Invalid)?;
+    // The records are read by the sdk (`read_set`); core keeps the bounds it holds a target to.
+    let set = busbar_plugin_sdk::host_side::codec::plane::push::read_set(
+        recs,
+        HEADERS_MAX,
+        HEADER_BYTES_MAX,
+        TASK_MAX,
+    )
+    .map_err(|()| Refusal::Invalid)?;
     Ok(Set {
-        method,
-        url: url.ok_or(Refusal::Invalid)?,
-        task,
-        headers,
+        method: set.method,
+        url: set.url,
+        task: set.task,
+        headers: set.headers,
     })
 }
 
@@ -1091,10 +1047,7 @@ fn held_row(target: &Target, body: &[u8]) -> Option<Reply> {
 
 /// Whether a queued row is a held push (its records open with PUSH_REF; an addressed push opens with H_METHOD).
 pub(super) fn is_held(recs: &[u8]) -> bool {
-    Records::new(recs)
-        .next()
-        .and_then(Result::ok)
-        .is_some_and(|rec| rec.tag == plane::PUSH_REF)
+    busbar_plugin_sdk::host_side::codec::plane::push::is_held(recs)
 }
 
 /// The refusal of a held row whose target is gone (or whose instance holds no targets).
@@ -1782,16 +1735,8 @@ impl StorePushQueue {
         sink: &super::ConnectorPushSink,
         recs: &[u8],
     ) -> Result<(), PortError> {
-        let named = Records::new(recs)
-            .next()
-            .and_then(Result::ok)
-            .and_then(|rec| rec.text().ok())
+        let (named, body) = busbar_plugin_sdk::host_side::codec::plane::push::held_named_body(recs)
             .ok_or_else(gone)?;
-        let body = Records::new(recs)
-            .map_while(Result::ok)
-            .find(|rec| rec.tag == plane::BODY)
-            .ok_or_else(gone)?
-            .body;
         let (reference, task) = named.split_once('.').ok_or_else(gone)?;
         let target = parse_ref(reference)
             .and_then(|reference| table.get(&reference))

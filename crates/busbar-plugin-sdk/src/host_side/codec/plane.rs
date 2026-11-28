@@ -15,6 +15,7 @@ use crate::types::Pair;
 use zerocopy::IntoBytes;
 
 pub mod describe;
+pub mod push;
 pub mod walk;
 
 /// One TRUST answer core encodes for P_TRUST (§12.14). `named` = TRUST_VERIFY's SIGNED_ALGORITHM/SIGNED_CRITICAL
