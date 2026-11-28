@@ -563,3 +563,8 @@ crate::kind! {
         }
     }
 }
+
+/// The parts a `AuthReq` puts in a call: its fields', in order (`kind!` lists them as `FIELD_PARTS`).
+impl crate::call::Parts for auth::AuthReq<'_> {
+    const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+}

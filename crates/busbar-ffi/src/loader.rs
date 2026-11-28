@@ -86,11 +86,13 @@ impl Opened {
     /// bounds-check every header part (admit step 9). Runs the image's initializers: call it on the
     /// loader's ffi worker.
     pub fn open(path: &OsStr, bytes: &[u8]) -> Result<Opened, ImageError> {
-        // SAFETY: loading runs the image's initializers. The loader calls this only for an image whose
-        // signature, stamp and manifest it verified (admit steps 1-7), on its permanent ffi worker, and
-        // native plugins are trusted code (UNSAFE-MIN §2.1 trust note).
-        let lib =
-            unsafe { libloading::Library::new(path) }.map_err(|e| ImageError::Load(Box::new(e)))?;
+        // SAFETY: `Library::new` runs the image's initializers, whose soundness no check here can prove;
+        // native plugins are trusted code (UNSAFE-MIN §2.1 trust note). The one caller, plugin-loader's
+        // admit step 8 (`stage::open_on_worker`), passes only a path it staged with the verified bytes
+        // unchanged after checking their signature, stamp and manifest (admit steps 1-7), and calls this
+        // on its permanent ffi worker, the only thread that runs an image's code before admission.
+        let loaded = unsafe { libloading::Library::new(path) };
+        let lib = loaded.map_err(|e| ImageError::Load(Box::new(e)))?;
         // SAFETY: `busbar_plugin` is emitted only by `export!`, with exactly this signature.
         let symbol = unsafe { lib.get::<EntryFn>(SYMBOL) };
         let entry = match symbol {

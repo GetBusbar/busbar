@@ -117,8 +117,7 @@ struct Ffi {
     total: usize,
     files: BTreeMap<String, FileRow>,
     dependencies: BTreeMap<String, String>,
-    /// busbar-ffi's dependents (registers before the sdk crate); every engine crate and plugin names the sdk, so
-    /// no dependent is pinned now.
+    /// busbar-ffi's dependents (manifest path → `host`, `forwards host` or `no host`), exactly (E12).
     #[serde(default)]
     dependents: BTreeMap<String, String>,
     /// The owner's approved rises of `total`, each exact (see [`approved_rise_holds`]).
@@ -380,12 +379,31 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
         },
         None => failures.push(format!("{FFI_MANIFEST} is missing")),
     }
-    if !now.ffi.dependents.is_empty() {
-        failures.push(format!(
-            "unsafe.yaml: ffi.dependents names {:?}; every crate names busbar-plugin-sdk, so no dependent \
-             is pinned: remove the rows",
-            now.ffi.dependents
-        ));
+    let mut dependents = BTreeMap::new();
+    for (path, text) in &tree.manifests {
+        if path == FFI_MANIFEST {
+            continue;
+        }
+        if let Some(role) = manifest::ffi_dependent(text) {
+            dependents.insert(path.clone(), role);
+        }
+    }
+    for (path, role) in &dependents {
+        if now.ffi.dependents.get(path) != Some(role) {
+            failures.push(format!(
+                "{path} depends on busbar-ffi ({role}); the pinned dependents are {:?} (E12: only the sdk \
+                 forwards `host`, the loader enables it, the crates whose OS calls or test allocator moved into \
+                 busbar-ffi name it without; a plugin never enables `host`)",
+                now.ffi.dependents
+            ));
+        }
+    }
+    for path in now.ffi.dependents.keys() {
+        if !dependents.contains_key(path) {
+            failures.push(format!(
+                "unsafe.yaml: ffi.dependents names {path}, which does not depend on busbar-ffi; remove the row (E12)"
+            ));
+        }
     }
 
     // One unsafe crate: the loader's door to an image is busbar-ffi's `loader` module, so a loader row is a second
@@ -732,6 +750,25 @@ mod manifest {
             }
         }
         Ok(())
+    }
+
+    /// How a manifest depends on busbar-ffi: `host` (a row enables `host`, or `loader`, which implies it),
+    /// `forwards host` (a feature enables `busbar-ffi/host`), `no host`; None when it does not.
+    pub(crate) fn ffi_dependent(text: &str) -> Option<String> {
+        let mut role = None;
+        let mut forwards = false;
+        for (section, key, value) in entries(text) {
+            if key == "busbar-ffi" && section.ends_with("dependencies") {
+                let host = value.contains("\"host\"")
+                    || value.contains("\"loader\"")
+                    || role == Some("host");
+                role = Some(if host { "host" } else { "no host" });
+            }
+            if section == "features" && value.contains("busbar-ffi/host") {
+                forwards = true;
+            }
+        }
+        role.map(|role| if forwards { "forwards host" } else { role }.to_string())
     }
 
     /// busbar-ffi's dependencies, each with its role: `always`, the first feature (in manifest order) that

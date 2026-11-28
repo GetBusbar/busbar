@@ -1391,73 +1391,73 @@ impl RawWrite for Reply {
         self.buf.truncate(len);
     }
 }
-/// The `Writer` of an owned growing buffer over its `RawWrite` (`Reply`, `Appender`): one body, so both write
-/// every record the same way.
-macro_rules! owned_writer {
-    ($T:ty) => {
-        impl Writer for $T {
-            fn put_records(&mut self, records: &Reply) -> Result<(), Full> {
-                put_records_in(self, records)
-            }
-            fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
-                put_parts(self, tag, parts)
-            }
-            fn put_pod_nested<T: Pod>(
-                &mut self,
-                tag: u16,
-                prefix: &T,
-                fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
-            ) -> Result<(), Full> {
-                put_prefixed_nested_in(self, tag, prefix.as_bytes(), fill)
-            }
-            fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full> {
-                put_parts(self, tag, &[body])
-            }
-            fn put_u32s(
-                &mut self,
-                tag: u16,
-                fill: impl FnOnce(&mut U32s<'_>) -> Result<(), Full>,
-            ) -> Result<(), Full> {
-                put_u32s_in(self, tag, fill)
-            }
-            fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full> {
-                put_parts(self, tag, &[v.as_bytes()])
-            }
-            fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full> {
-                put_parts(self, tag, &[v.as_bytes(), tail])
-            }
-            fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full> {
-                put_parts(self, tag, &[s.as_bytes()])
-            }
-            fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
-                put_pair_in(self, tag, name, value)
-            }
-            fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full> {
-                put_fact_in(self, key, value)
-            }
-            fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full> {
-                put_fact_text_in(self, key, value)
-            }
-            fn put_metric(
-                &mut self,
-                id: u32,
-                op: u32,
-                value: f64,
-                labels: &[&str],
-            ) -> Result<(), Full> {
-                put_metric_in(self, id, op, value, labels)
-            }
-            fn put_nested(
-                &mut self,
-                tag: u16,
-                f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
-            ) -> Result<(), Full> {
-                put_nested_in(self, tag, f)
-            }
+/// The `Writer` methods of an owned growing buffer over its `RawWrite` (`Reply`, `Appender`): one body, so both
+/// write every record the same way. Each `impl Writer` is written out and holds this list.
+macro_rules! owned_writer_methods {
+    () => {
+        fn put_records(&mut self, records: &Reply) -> Result<(), Full> {
+            put_records_in(self, records)
+        }
+        fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
+            put_parts(self, tag, parts)
+        }
+        fn put_pod_nested<T: Pod>(
+            &mut self,
+            tag: u16,
+            prefix: &T,
+            fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+        ) -> Result<(), Full> {
+            put_prefixed_nested_in(self, tag, prefix.as_bytes(), fill)
+        }
+        fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full> {
+            put_parts(self, tag, &[body])
+        }
+        fn put_u32s(
+            &mut self,
+            tag: u16,
+            fill: impl FnOnce(&mut U32s<'_>) -> Result<(), Full>,
+        ) -> Result<(), Full> {
+            put_u32s_in(self, tag, fill)
+        }
+        fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full> {
+            put_parts(self, tag, &[v.as_bytes()])
+        }
+        fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full> {
+            put_parts(self, tag, &[v.as_bytes(), tail])
+        }
+        fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full> {
+            put_parts(self, tag, &[s.as_bytes()])
+        }
+        fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
+            put_pair_in(self, tag, name, value)
+        }
+        fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full> {
+            put_fact_in(self, key, value)
+        }
+        fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full> {
+            put_fact_text_in(self, key, value)
+        }
+        fn put_metric(
+            &mut self,
+            id: u32,
+            op: u32,
+            value: f64,
+            labels: &[&str],
+        ) -> Result<(), Full> {
+            put_metric_in(self, id, op, value, labels)
+        }
+        fn put_nested(
+            &mut self,
+            tag: u16,
+            f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
+        ) -> Result<(), Full> {
+            put_nested_in(self, tag, f)
         }
     };
 }
-owned_writer!(Reply);
+impl Writer for Reply {
+    owned_writer_methods!();
+}
 
 impl Drop for Reply {
     fn drop(&mut self) {
@@ -1541,7 +1541,9 @@ impl RawWrite for Appender {
         self.buf.truncate(len);
     }
 }
-owned_writer!(Appender);
+impl Writer for Appender {
+    owned_writer_methods!();
+}
 
 impl Drop for Appender {
     fn drop(&mut self) {

@@ -42,23 +42,16 @@ pub const MECHANISM_VERSION: u32 = busbar_artifact_metadata::versions::MECHANISM
 pub use busbar_plugin_sdk::types::KindCode;
 
 /// The ONE version of a kind's ABI the host accepts (no legacy loading: older and newer are refused), from the
-/// shared kind version table. A core reading of the sdk's `KindCode`, so it is a trait here.
-pub trait KindAbi {
-    /// This kind's accepted ABI version.
-    fn abi_version(self) -> u32;
-}
-
-impl KindAbi for KindCode {
-    fn abi_version(self) -> u32 {
-        match self {
-            KindCode::Store => busbar_artifact_metadata::versions::STORE.raw(),
-            KindCode::Secret => busbar_artifact_metadata::versions::SECRET.raw(),
-            KindCode::Auth => busbar_artifact_metadata::versions::AUTH.raw(),
-            KindCode::Hook => busbar_artifact_metadata::versions::HOOK.raw(),
-            KindCode::Export => busbar_artifact_metadata::versions::EXPORT.raw(),
-            KindCode::Plane => busbar_artifact_metadata::versions::PLANE.raw(),
-            KindCode::Transport => busbar_artifact_metadata::versions::TRANSPORT.raw(),
-        }
+/// shared kind version table: core's reading of the sdk's `KindCode`.
+pub const fn abi_version(kind: KindCode) -> u32 {
+    match kind {
+        KindCode::Store => busbar_artifact_metadata::versions::STORE.raw(),
+        KindCode::Secret => busbar_artifact_metadata::versions::SECRET.raw(),
+        KindCode::Auth => busbar_artifact_metadata::versions::AUTH.raw(),
+        KindCode::Hook => busbar_artifact_metadata::versions::HOOK.raw(),
+        KindCode::Export => busbar_artifact_metadata::versions::EXPORT.raw(),
+        KindCode::Plane => busbar_artifact_metadata::versions::PLANE.raw(),
+        KindCode::Transport => busbar_artifact_metadata::versions::TRANSPORT.raw(),
     }
 }
 

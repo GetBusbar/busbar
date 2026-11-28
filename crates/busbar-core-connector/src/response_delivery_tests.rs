@@ -8,8 +8,8 @@
 use super::*;
 use crate::outbound::delivery::Breach;
 use crate::outbound::records::{
-    Session, SessionStated as _, WireEnd, WirePart, END_FAILED, END_FLUSH, END_NO_BODY,
-    END_SHUTDOWN, WIRE_CONTROL, WIRE_PAYLOAD,
+    session_stated, WireEnd, WirePart, END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN,
+    WIRE_CONTROL, WIRE_PAYLOAD,
 };
 use busbar_contract::response_delivery::CarrierFault;
 use busbar_contract::storage::StorageSource;
@@ -90,7 +90,7 @@ fn ledger() -> DeliveryLedger {
     let mut ledger = DeliveryLedger::default();
     answer(
         &mut ledger,
-        &[(Out::Session(Session::stated(true, 1 << 20, 4 << 20)), &[])],
+        &[(Out::Session(session_stated(true, 1 << 20, 4 << 20)), &[])],
     )
     .unwrap();
     ledger
@@ -535,7 +535,7 @@ fn a_ledger_makes_nothing_until_its_first_stream_and_has_no_fixed_capacity() {
     assert!(!ledger.has_responses());
     answer(
         &mut ledger,
-        &[(Out::Session(Session::stated(true, 1 << 20, 4 << 20)), &[])],
+        &[(Out::Session(session_stated(true, 1 << 20, 4 << 20)), &[])],
     )
     .unwrap();
     // Far past the old fixed shape (200 responses, 4,096 spans): nothing is refused for room.
@@ -658,9 +658,9 @@ fn body(stream: u64, len: u32) -> Item {
 /// A ledger whose session stated small windows: 64 bytes a stream, 256 the connection.
 fn windowed(multiplex: bool) -> DeliveryLedger {
     let session = if multiplex {
-        Session::stated(true, 64, 256)
+        session_stated(true, 64, 256)
     } else {
-        Session::stated(false, 0, 0)
+        session_stated(false, 0, 0)
     };
     let mut ledger = DeliveryLedger::default();
     answer(&mut ledger, &[(Out::Session(session), &[])]).unwrap();
@@ -905,7 +905,7 @@ fn the_next_answer_of_a_turn_is_refused_once_the_connection_took_a_byte() {
     assert_eq!(
         answer_next(
             &mut fresh,
-            &[(Out::Session(Session::stated(true, 1 << 20, 4 << 20)), &[])]
+            &[(Out::Session(session_stated(true, 1 << 20, 4 << 20)), &[])]
         )
         .err(),
         Some(Fault::Queue),

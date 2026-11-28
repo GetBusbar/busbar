@@ -2233,7 +2233,7 @@ fn validate_selects_a_dropped_plugin_without_opening_it_and_reports_in_1_5_5s_wo
 fn validate_refuses_a_selected_plugin_built_for_another_host() {
     use busbar_contract::kinds::codes::KindCode;
     let dir = fixture_dir("stated-abi");
-    let abi = busbar_contract::kinds::codes::KindAbi::abi_version(KindCode::Store) + 1;
+    let abi = busbar_contract::kinds::codes::abi_version(KindCode::Store) + 1;
     let name = plugins::native_image(&real_image("BUSBAR_TEST_SQLITE_CDYLIB")).name;
     let alias = write_real_image(&dir, "store", "BUSBAR_TEST_SQLITE_CDYLIB", Some(abi));
     write_configs(

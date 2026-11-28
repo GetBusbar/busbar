@@ -52,7 +52,8 @@ pub enum Part {
     Blobs,
 }
 
-/// The parts an argument type puts in a call: one for a value, one per field for a view (`kind!` writes a view's).
+/// The parts an argument type puts in a call: one for a value, one per field for a view (a view's impl sits beside
+/// its `kind!` block and names the `FIELD_PARTS` the macro lists).
 pub trait Parts {
     const PARTS: &'static [Part];
 }

@@ -38,9 +38,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use crate::outbound::delivery::Reason;
-use crate::outbound::records::{
-    self, Out, PartStated as _, ResetStated as _, SealedStated as _, SessionStated as _,
-};
+use crate::outbound::records::{self, Out};
 use crate::outbound::wire::Fault;
 use crate::response_delivery::{DeliveryControl, DeliveryLedger, ResponseHandles};
 use busbar_contract::response_delivery::{CarrierProgressReader, ResponseKey, ResponseStop};
@@ -496,11 +494,10 @@ impl Answers {
                     stream,
                     payload,
                     bytes,
-                } if !self.closing => self.acts.part(
-                    stream,
-                    records::WirePart::stated(stream, payload).class,
-                    bytes,
-                )?,
+                } if !self.closing => {
+                    self.acts
+                        .part(stream, records::part_stated(stream, payload).class, bytes)?
+                }
                 TransportOut::WireEnd { stream, how, arg } if !self.closing => {
                     self.acts.push(Act::WireEnd { stream, how, arg })?;
                 }
@@ -518,17 +515,15 @@ impl Answers {
                 stream,
                 payload,
                 bytes,
-            } => self.acts.part(
-                stream,
-                records::WirePart::stated(stream, payload).class,
-                bytes,
-            )?,
+            } => self
+                .acts
+                .part(stream, records::part_stated(stream, payload).class, bytes)?,
             TransportOut::WireSealed {
                 stream,
                 slot,
                 offset,
                 len,
-            } => self.acts.push(Act::WireSealed(records::WireSealed::stated(
+            } => self.acts.push(Act::WireSealed(records::sealed_stated(
                 stream, slot, offset, len,
             )))?,
             TransportOut::WireEnd { stream, how, arg } => {
@@ -542,7 +537,7 @@ impl Answers {
             } => {
                 if self.called == Called::Begin && !self.stated {
                     self.stated = true;
-                    self.acts.push(Act::Session(records::Session::stated(
+                    self.acts.push(Act::Session(records::session_stated(
                         multiplex,
                         stream_window,
                         conn_window,
@@ -604,7 +599,7 @@ impl Answers {
                 self.acts.push(Act::Reset {
                     stream,
                     code,
-                    flags: records::StreamReset::stated(stream, code, not_processed).flags,
+                    flags: records::reset_stated(stream, code, not_processed).flags,
                 })?;
             }
             TransportOut::StreamTrailers { stream, pairs } => self.acts.push(Act::Trailers {
@@ -961,7 +956,7 @@ impl TransportConn {
             .answers
             .acts
             .iter()
-            .any(|act| matches!(act, Act::Session(stated) if stated.multiplexes()));
+            .any(|act| matches!(act, Act::Session(stated) if records::multiplexes(stated)));
         session.input = Input::stated(conn.role, multiplex);
         Ok(session)
     }
@@ -976,9 +971,9 @@ impl TransportConn {
         multiplex: bool,
     ) -> Self {
         let session = if multiplex {
-            records::Session::stated(true, 1 << 20, 4 << 20)
+            records::session_stated(true, 1 << 20, 4 << 20)
         } else {
-            records::Session::stated(false, 0, 0)
+            records::session_stated(false, 0, 0)
         };
         Self::scripted_stating(script, stall_ms, now, session)
     }
@@ -1018,7 +1013,7 @@ impl TransportConn {
             lost: false,
             core_closed: false,
             // A scripted session is a dial unless its test states otherwise ([`Self::state_role`]).
-            input: Input::stated(wire::ROLE_CLIENT, session.multiplexes()),
+            input: Input::stated(wire::ROLE_CLIENT, records::multiplexes(&session)),
         }
     }
 
@@ -1029,7 +1024,7 @@ impl TransportConn {
             .answers
             .acts
             .iter()
-            .any(|act| matches!(act, Act::Session(stated) if stated.multiplexes()));
+            .any(|act| matches!(act, Act::Session(stated) if records::multiplexes(stated)));
         self.input = Input::stated(role, multiplex);
     }
 

@@ -2085,3 +2085,13 @@ crate::kind! {
         }
     }
 }
+
+/// The parts a `PlaneReq` puts in a call: its fields', in order (`kind!` lists them as `FIELD_PARTS`).
+impl crate::call::Parts for plane::PlaneReq<'_> {
+    const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+}
+
+/// The parts a `Target` puts in a call: its fields', in order (`kind!` lists them as `FIELD_PARTS`).
+impl crate::call::Parts for plane::Target<'_> {
+    const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+}

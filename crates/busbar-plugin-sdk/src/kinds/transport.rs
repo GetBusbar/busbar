@@ -706,6 +706,11 @@ crate::kind! {
     }
 }
 
+/// The parts a `ConnInfo` puts in a call: its fields', in order (`kind!` lists them as `FIELD_PARTS`).
+impl crate::call::Parts for transport::ConnInfo<'_> {
+    const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+}
+
 #[cfg(test)]
 mod tests {
     use super::transport::{self as t, tag};
