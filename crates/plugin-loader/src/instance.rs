@@ -2889,6 +2889,9 @@ impl SlotTable {
         e.cell.store(None);
         e.record.store(None);
         e.breaker.store(None);
+        // rc.2 HOSTDIGEST: every digest stream the instance left open is wiped before the slot can be leased
+        // again (the last entry that could run under it has returned).
+        busbar_plugin_sdk::host_side::digest_streams::close_slot(slot);
         cold.0.push(slot);
         if let Some(kind) = kind {
             self.note_open_until_locked(kind);

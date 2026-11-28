@@ -33,9 +33,31 @@ impl HostCrypto for CoreCrypto {
         crypto::hmac_sha256_parts(key, parts).map_err(status_of)
     }
 
-    /// RED: no digest stream yet.
-    fn digest_stream(_digest: u32) -> Result<Box<dyn StreamDigest>, u32> {
-        Err(status::UNAVAILABLE)
+    /// rc.2 HOSTDIGEST: the facade's incremental SHA-256 (`busbar_contract::crypto::Sha256`, the backend's
+    /// `Sha256State`), the same backend the one-shot digests use. The backend contract has no incremental
+    /// SHA-384, SHA-512 or SHA-1, so those are UNAVAILABLE (never served over a buffered copy); MD5 and every
+    /// other number are no stream (INVALID).
+    fn digest_stream(digest: u32) -> Result<Box<dyn StreamDigest>, u32> {
+        match digest {
+            alg::SHA256 => Ok(Box::new(Sha256Stream(crypto::Sha256::new()))),
+            alg::SHA384 | alg::SHA512 | alg::SHA1 => Err(status::UNAVAILABLE),
+            _ => Err(status::INVALID),
+        }
+    }
+}
+
+/// One plugin digest stream over the facade's incremental SHA-256. AWS-LC cleanses the digest context when
+/// it is dropped, which is how the stream's state is wiped on finish, abort and instance close.
+struct Sha256Stream(crypto::Sha256);
+
+impl StreamDigest for Sha256Stream {
+    fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    fn finish(self: Box<Self>) -> CryptoOut {
+        let Sha256Stream(hash) = *self;
+        fixed(|| Ok(hash.finish()))
     }
 }
 
