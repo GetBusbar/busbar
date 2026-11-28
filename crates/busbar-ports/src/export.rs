@@ -7,20 +7,9 @@ use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 use crate::{CallCx, PortError};
 
-pub struct FamilyIn<'a> {
-    pub kind: u32,
-    pub name: &'a str,
-    pub help: &'a str,
-    pub samples: &'a [SampleIn<'a>],
-}
-
-pub struct SampleIn<'a> {
-    pub value: f64,
-    pub bound: f64,
-    pub ts_ms: u64,
-    pub role: u32,
-    pub labels: &'a [(&'a str, &'a str)],
-}
+pub use busbar_plugin_sdk::host_side::codec::export::{
+    AuditBatch, AuditBounds, AuditMark, FamilyIn, SampleIn,
+};
 
 pub struct ScopeInfo {
     pub scope: u32,
@@ -74,80 +63,6 @@ pub enum Delivered {
         bytes: Option<Vec<u8>>,
         accepted: u64,
     },
-}
-
-/// Row 21. A position on one node's audit chain (`node` = the 128-bit stable node identity, W2): `hash` = the
-/// hash of the line at `position` (position 0 with an
-/// all-zero hash = nothing held).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AuditMark {
-    pub node: [u8; 16],
-    pub position: u64,
-    pub hash: [u8; 32],
-}
-
-/// Row 21. The largest audit batch an image takes (D_AUDIT): `max_bytes` over the line bodies, `max_lines` lines.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AuditBounds {
-    pub max_bytes: u64,
-    pub max_lines: u32,
-}
-
-/// Row 21. One per-node batch the flusher built (the chain finished in core): positions `first..=last`, one line
-/// each, in order, each the `/audit/range` envelope line; `prev_hash` links it to `first - 1`, `last_hash` is the
-/// hash of the last line (the stamp), the batch's one commitment. The caller keeps it until [`AuditAnswer::Durable`]
-/// or [`AuditAnswer::Append`] is made durable, and a retry hands the same value (the same bytes).
-#[derive(Clone, Copy)]
-pub struct AuditBatch<'a> {
-    pub node: [u8; 16],
-    pub first: u64,
-    pub last: u64,
-    pub prev_hash: [u8; 32],
-    pub last_hash: [u8; 32],
-    pub lines: &'a [&'a [u8]],
-}
-
-/// W6: counts and positions only; never a line body (subjects, key ids) nor the node or a hash.
-impl core::fmt::Debug for AuditBatch<'_> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("AuditBatch")
-            .field("first", &self.first)
-            .field("last", &self.last)
-            .field("lines", &self.lines.len())
-            .field("bytes", &self.bytes())
-            .finish()
-    }
-}
-
-impl AuditBatch<'_> {
-    /// What a durable acknowledgement must repeat: (node, last, last_hash).
-    pub fn acknowledged(&self) -> AuditMark {
-        AuditMark {
-            node: self.node,
-            position: self.last,
-            hash: self.last_hash,
-        }
-    }
-
-    /// The head this batch continues: (node, first - 1, prev_hash). None for a batch whose positions are not
-    /// `first >= 1`, contiguous and one per line.
-    pub fn continues(&self) -> Option<AuditMark> {
-        let count = u64::try_from(self.lines.len()).ok()?;
-        let prev = self.first.checked_sub(1)?;
-        (count > 0 && prev.checked_add(count) == Some(self.last)).then_some(AuditMark {
-            node: self.node,
-            position: prev,
-            hash: self.prev_hash,
-        })
-    }
-
-    /// The sum of the line bodies, the quantity `AuditBounds::max_bytes` bounds.
-    pub fn bytes(&self) -> u64 {
-        self.lines
-            .iter()
-            .map(|line| line.len() as u64)
-            .fold(0, u64::saturating_add)
-    }
 }
 
 /// Row 21. What the exporter answered for one audit batch. Only `Durable` (and `Append` once core's disk lane has
