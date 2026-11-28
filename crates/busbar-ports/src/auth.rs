@@ -60,30 +60,19 @@ impl Identity {
 
     /// Lazy typed accessors over the same bytes (policy, audit). No allocation.
     pub fn subject(&self) -> &str {
-        self.prefix()
-            .find(|r| r.tag == tag::ID_SUBJECT)
-            .and_then(|r| r.text().ok())
-            .unwrap_or_default()
+        codec::identity_subject(self.identity_records())
     }
 
     pub fn groups(&self) -> impl Iterator<Item = &str> {
-        self.prefix()
-            .filter(|r| r.tag == tag::ID_GROUP)
-            .filter_map(|r| r.text().ok())
+        codec::identity_groups(self.identity_records())
     }
 
     pub fn claims(&self) -> impl Iterator<Item = (&str, &[u8])> {
-        self.prefix()
-            .filter(|r| r.tag == tag::ID_CLAIM)
-            .filter_map(|r| r.pair().ok())
+        codec::identity_claims(self.identity_records())
     }
 
     pub fn strip(&self) -> impl Iterator<Item = &str> {
-        let tail = self.recs.get(self.id_len as usize..).unwrap_or_default();
-        Records::new(tail)
-            .map_while(Result::ok)
-            .filter(|r| r.tag == t::STRIP)
-            .filter_map(|r| r.text().ok())
+        codec::answer_strip(self.recs.get(self.id_len as usize..).unwrap_or_default())
     }
 
     /// None when the answer carried REPLAY (never verdict-cached), else F_CACHE_S.
@@ -101,16 +90,7 @@ impl Identity {
     /// VF_AUDIENCE: the opaque audience the verifying instance stated the credential is bound to (`None` = bound
     /// to none). Read lazily from the kept FACT_TEXT frame; core compares it as text, never parses it.
     pub fn audience(&self) -> Option<&str> {
-        let tail = self.recs.get(self.id_len as usize..).unwrap_or_default();
-        Records::new(tail)
-            .map_while(Result::ok)
-            .filter(|r| r.tag == tag::FACT_TEXT)
-            .find_map(|r| {
-                let (head, value) = r.pod_tail::<FactTextRec>().ok()?;
-                (head.key == abi::VF_AUDIENCE)
-                    .then(|| core::str::from_utf8(value).ok())
-                    .flatten()
-            })
+        codec::answer_audience(self.recs.get(self.id_len as usize..).unwrap_or_default())
     }
 
     /// VF_BOUND: the instance stated the credential sender-constrained and its proof verified.
@@ -132,15 +112,8 @@ impl Identity {
     /// Built by core for a verified ticket (§12.11): ID_SUBJECT = the ticket subject, ID_CLAIM `scope`. The two
     /// records are written once, into the buffer they live in, sized exactly.
     pub fn from_ticket(subject: &str, scope: &str) -> Identity {
-        let room = record_size(subject.len())
-            .zip(record_size(
-                size_of::<PairRec>() + "scope".len() + scope.len(),
-            ))
-            .and_then(|(a, b)| a.checked_add(b))
-            .unwrap_or(0);
-        Self::written(room, |w| {
-            w.put_text(tag::ID_SUBJECT, subject)
-                .and_then(|()| w.put_pair(tag::ID_CLAIM, "scope", scope.as_bytes()))
+        Self::written(codec::ticket_identity_size(subject, scope), |w| {
+            codec::write_ticket_identity(w, subject, scope)
         })
     }
 
@@ -148,7 +121,9 @@ impl Identity {
     /// recovery work): one ID_SUBJECT record, written once into the buffer it lives in. Called once per request
     /// that is served as that principal; shared by count from there.
     pub fn of_subject(subject: &str) -> Identity {
-        Self::written(16 + subject.len(), |w| w.put_text(tag::ID_SUBJECT, subject))
+        Self::written(16 + subject.len(), |w| {
+            codec::write_subject_identity(w, subject)
+        })
     }
 
     /// An identity whose records `write` puts into `room` zeroed bytes (the image interface's `Fixed` writer:
@@ -169,11 +144,6 @@ impl Identity {
             bound: false,
             live_until_s: None,
         }
-    }
-
-    /// The identity prefix as records.
-    fn prefix(&self) -> impl Iterator<Item = Rec<'_>> {
-        Records::new(self.identity_records()).map_while(Result::ok)
     }
 }
 

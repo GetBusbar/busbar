@@ -1132,3 +1132,73 @@ mod describe_tests;
 #[cfg(test)]
 #[path = "auth_respond_tests.rs"]
 mod respond_tests;
+
+/// The identity prefix of a verify/login answer (or one core wrote): its generic ID_* records in order; a
+/// malformed record ends the walk.
+pub fn identity_records(recs: &[u8]) -> impl Iterator<Item = crate::records::Rec<'_>> {
+    Records::new(recs).map_while(Result::ok)
+}
+
+/// The identity's ID_SUBJECT text ("" when it states none).
+pub fn identity_subject(recs: &[u8]) -> &str {
+    identity_records(recs)
+        .find(|r| r.tag == tag::ID_SUBJECT)
+        .and_then(|r| r.text().ok())
+        .unwrap_or_default()
+}
+
+/// The identity's ID_GROUP texts, in order.
+pub fn identity_groups(recs: &[u8]) -> impl Iterator<Item = &str> {
+    identity_records(recs)
+        .filter(|r| r.tag == tag::ID_GROUP)
+        .filter_map(|r| r.text().ok())
+}
+
+/// The identity's ID_CLAIM pairs, in order.
+pub fn identity_claims(recs: &[u8]) -> impl Iterator<Item = (&str, &[u8])> {
+    identity_records(recs)
+        .filter(|r| r.tag == tag::ID_CLAIM)
+        .filter_map(|r| r.pair().ok())
+}
+
+/// The STRIP texts after a verify answer's identity prefix (`tail`).
+pub fn answer_strip(tail: &[u8]) -> impl Iterator<Item = &str> {
+    Records::new(tail)
+        .map_while(Result::ok)
+        .filter(|r| r.tag == t::STRIP)
+        .filter_map(|r| r.text().ok())
+}
+
+/// The VF_AUDIENCE text after a verify answer's identity prefix (`tail`), if it states one.
+pub fn answer_audience(tail: &[u8]) -> Option<&str> {
+    Records::new(tail)
+        .map_while(Result::ok)
+        .filter(|r| r.tag == tag::FACT_TEXT)
+        .find_map(|r| {
+            let (head, value) = r.pod_tail::<FactTextRec>().ok()?;
+            (head.key == abi::VF_AUDIENCE)
+                .then(|| core::str::from_utf8(value).ok())
+                .flatten()
+        })
+}
+
+/// The bytes the identity of a core-verified ticket takes ([`write_ticket_identity`]).
+pub fn ticket_identity_size(subject: &str, scope: &str) -> usize {
+    crate::records::record_size(subject.len())
+        .zip(crate::records::record_size(
+            core::mem::size_of::<crate::records::PairRec>() + "scope".len() + scope.len(),
+        ))
+        .and_then(|(a, b)| a.checked_add(b))
+        .unwrap_or(0)
+}
+
+/// The identity of a ticket core verified (§12.11): ID_SUBJECT = the ticket subject, ID_CLAIM `scope`.
+pub fn write_ticket_identity(w: &mut impl Writer, subject: &str, scope: &str) -> Result<(), Full> {
+    w.put_text(tag::ID_SUBJECT, subject)
+        .and_then(|()| w.put_pair(tag::ID_CLAIM, "scope", scope.as_bytes()))
+}
+
+/// The identity of a principal core verified outside the auth chain: one ID_SUBJECT record.
+pub fn write_subject_identity(w: &mut impl Writer, subject: &str) -> Result<(), Full> {
+    w.put_text(tag::ID_SUBJECT, subject)
+}
