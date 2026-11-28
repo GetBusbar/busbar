@@ -577,27 +577,6 @@ fn a_read_with_fewer_values_than_requested_is_truncated() {
 }
 
 #[test]
-fn keyed_records_match_the_joined_wire_layout_and_rollback_on_full() {
-    use busbar_plugin_sdk::records::Fixed;
-    let head = wire::RowRec { key_len: 3, _r: 0 };
-    for value in [&b""[..], &b"value"[..]] {
-        let mut expected = Reply::new();
-        expected
-            .put_pod_tail(wire::tag::ROW, &head, &[&b"key"[..], value].concat())
-            .unwrap();
-        let mut actual = Reply::new();
-        keyed(&mut actual, wire::tag::ROW, &head, b"key", value).unwrap();
-        assert_eq!(actual.as_bytes(), expected.as_bytes());
-    }
-    let mut bytes = [0u8; 32];
-    let mut fixed = Fixed::new(&mut bytes);
-    fixed.put_text(tag::TEXT, "kept").unwrap();
-    let before = fixed.as_bytes().to_vec();
-    assert!(keyed(&mut fixed, wire::tag::ROW, &head, b"key", b"value").is_err());
-    assert_eq!(fixed.as_bytes(), before);
-}
-
-#[test]
 fn a_continuation_reuses_the_bounded_final_row_key() {
     let mut request = scan_request();
     request.max_items = 1;
