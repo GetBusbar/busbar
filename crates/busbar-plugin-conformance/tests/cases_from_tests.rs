@@ -467,3 +467,50 @@ fn an_env_value_is_substituted_refused_when_unset_and_never_shown() {
     assert!(ran.verdict.contains("{env:HOME}"), "{}", ran.verdict);
     std::fs::remove_dir_all(&out).expect("clean");
 }
+
+/// `{env:BUSBAR_TEST_*}` in `needs.sockets` targets (a service leg's endpoint, TLS name and CA): substituted,
+/// unset refused naming the variable, and a value never shown in a failure.
+#[test]
+fn socket_targets_take_job_values() {
+    let out = scratch("env-sockets");
+    let write = |name: &str, addr: &str| {
+        let cases = out.join(name);
+        std::fs::write(
+            &cases,
+            format!("format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[open]]\nname = \"a socket target from the job\"\nexpect = \"ok\"\n\n[open.needs.sockets]\nlimits = {{ connect_ms = 1000, io_ms = 1000, live = 1, idle = 1, idle_lifetime_ms = 1000, read = 4096 }}\ntargets = [{{ instance = \"conformance\", addr = \"{addr}\" }}]\n"),
+        )
+        .expect("cases");
+        cases
+    };
+    let cases = write("set.toml", "{env:BUSBAR_TEST_CONFORMANCE_ADDR}");
+    let ran = run_env(
+        &ref_export(),
+        &cases,
+        &out.join("set"),
+        &[("BUSBAR_TEST_CONFORMANCE_ADDR", "127.0.0.1:65001")],
+    );
+    assert_passed(&ran, &["open.0"]);
+    // A value the socket host refuses (not loopback): the failure names the variable, never the value.
+    let ran = run_env(
+        &ref_export(),
+        &cases,
+        &out.join("refused"),
+        &[("BUSBAR_TEST_CONFORMANCE_ADDR", "192.0.2.77:5432")],
+    );
+    assert_failed(&ran, "open.0");
+    assert!(!ran.report.contains("192.0.2.77"), "{}", ran.report);
+    assert!(
+        ran.report.contains("{env:BUSBAR_TEST_CONFORMANCE_ADDR}"),
+        "{}",
+        ran.report
+    );
+    let unset = write("unset.toml", "{env:BUSBAR_TEST_CONFORMANCE_UNSET}");
+    let ran = run_env(&ref_export(), &unset, &out.join("unset"), &[]);
+    assert_failed(&ran, "open.0");
+    assert!(
+        ran.report.contains("BUSBAR_TEST_CONFORMANCE_UNSET"),
+        "{}",
+        ran.report
+    );
+    std::fs::remove_dir_all(&out).expect("clean");
+}
