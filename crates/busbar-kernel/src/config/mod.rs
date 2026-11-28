@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 pub mod measurement_rates;
+pub mod pricing;
 pub mod rate_card;
 pub use measurement_rates::PluginRateCards;
 pub mod overlay;
@@ -975,6 +976,11 @@ pub struct DeployCfg {
     /// The top-level `groups:` block - THE one limit tree. Optional; absent = no groups.
     #[serde(default)]
     pub groups: std::collections::BTreeMap<String, GroupCfg>,
+    /// THE ONE PRICING TABLE (owner pricing model): `<kind>/<instance>[/<lane>]: {<thing>: <rate>}`, trailing
+    /// wildcards, the most specific entry wins whole ([`pricing`]). Absent = no entry: a plane's own
+    /// `rate_card:` (its permanent alias) prices it alone.
+    #[serde(default)]
+    pub pricing: pricing::PricingCfg,
     /// Every plane's own rate card (#47), keyed by instance name: the reserved `rate_card:` sub-key of
     /// that plane's section, stripped off it before the plane parses the rest (#43). A lifted
     /// CARRIER, like the plane sections below; [`resolve`] composes them into [`RootCfg::rate_card`].
@@ -2574,6 +2580,19 @@ fn resolve_advised(
         }
     }
 
+    // THE ONE PRICING TABLE, lowered onto the rate card's lanes beside the planes' own cards (their alias).
+    let (priced_planes, priced_measured) =
+        match pricing::lower(&deploy.pricing, &deploy.plane_rate_cards) {
+            Ok(lowered) => lowered,
+            Err(refused) => {
+                errors.extend(refused);
+                Default::default()
+            }
+        };
+    if let Err(why) = measurement_rates::validate(&priced_measured) {
+        errors.push(format!("pricing: {why}"));
+    }
+
     if errors.is_empty() {
         let security = deploy.security.clone().unwrap_or_default();
         let retained_catalogs = std::sync::Arc::new(catalogs.clone());
@@ -2604,11 +2623,15 @@ fn resolve_advised(
                 groups: deploy.groups.clone(),
                 // INTERFACE-MOVE row 10, once at config apply: each price-optional class a named lane
                 // leaves unpriced is stated at 0 (free); a price-required one is validation's refusal.
-                rate_card: rate_card::with_optional_zeros(
-                    compose_plane_rate_cards(None, &deploy.plane_rate_cards),
-                    &(crate::plane_driver::registry::plane_decls().iter())
-                        .map(|d| &d.declaration)
-                        .collect::<Vec<_>>(),
+                rate_card: measurement_rates::compose(
+                    rate_card::with_optional_zeros(
+                        compose_plane_rate_cards(None, &priced_planes),
+                        &(crate::plane_driver::registry::plane_decls().iter())
+                            .map(|d| &d.declaration)
+                            .collect::<Vec<_>>(),
+                    )
+                    .as_ref(),
+                    &priced_measured,
                 ),
                 plane_fees: deploy.plane_fees.clone(),
                 plane_expected_units: deploy.plane_expected_units.clone(),

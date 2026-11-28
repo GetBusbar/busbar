@@ -95,7 +95,7 @@ pub use rate::{
     compose_plane_rate_cards, fee_lane_of, flat_rate_card_present, measurement_lane, nano_rate,
     plane_fee_lane, representable_nano_rate, split_measurement_lane, split_plane_lane, CellPrices,
     ClassPrice, FeeRefused, FeeTarget, FeeUnits, LaneClass, LanePricing, LaneRates, PlaneFees,
-    RateCard, MEASUREMENT_LANE_PREFIX, PER_REQUEST, PER_SESSION,
+    RateCard, MEASUREMENT_LANE_PREFIX, PER_REQUEST, PER_SESSION, WILDCARD,
 };
 pub use rollup::budget_remaining;
 pub use unit_rate::UnitRate;
