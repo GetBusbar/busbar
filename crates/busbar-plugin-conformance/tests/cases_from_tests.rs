@@ -367,3 +367,103 @@ fn each_begin_draws_a_fresh_state() {
     );
     std::fs::remove_dir_all(&out).expect("clean");
 }
+
+/// `{env:NAME}`: a `BUSBAR_TEST_*` value a CI service leg exports, substituted at case load and never shown.
+fn env_cases(dir: &Path, name: &str, settings: &str, observe: &str) -> PathBuf {
+    let cases = dir.join(name);
+    std::fs::write(
+        &cases,
+        format!("format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[open]]\nname = \"settings from the job\"\nsettings = {settings}\nexpect = \"ok\"\nobserve = {observe}\n"),
+    )
+    .expect("cases");
+    cases
+}
+
+fn run_env(image: &Path, cases: &Path, out: &Path, env: &[(&str, &str)]) -> Ran {
+    let mut command = Command::new(RUNNER);
+    command
+        .arg("--image")
+        .arg(image)
+        .arg("--kind")
+        .arg("export")
+        .arg("--cases")
+        .arg(cases)
+        .arg("--out")
+        .arg(out)
+        .env_remove("BUSBAR_TEST_CONFORMANCE_UNSET");
+    for (k, v) in env {
+        command.env(k, v);
+    }
+    let output = command.output().expect("the runner starts");
+    Ran {
+        code: output.status.code(),
+        verdict: std::fs::read_to_string(out.join("verdict.json")).unwrap_or_default(),
+        report: std::fs::read_to_string(out.join("report.txt")).unwrap_or_default(),
+    }
+}
+
+#[test]
+fn an_env_value_is_substituted_refused_when_unset_and_never_shown() {
+    let out = scratch("env");
+    let url = "http://127.0.0.1:9/zz-job-secret-77";
+    // Substituted: the check declares the endpoint the job's value names.
+    let set = env_cases(
+        &out,
+        "set.toml",
+        "{ url = \"{env:BUSBAR_TEST_CONFORMANCE_URL}\" }",
+        "{ endpoints = [{ op = \"fetch\", dest = \"http://127.0.0.1:9/zz-job-secret-77\" }] }",
+    );
+    let ran = run_env(
+        &ref_export(),
+        &set,
+        &out.join("set"),
+        &[("BUSBAR_TEST_CONFORMANCE_URL", url)],
+    );
+    assert_passed(&ran, &["open.0"]);
+    // Never shown: a failing observation prints what it saw, with the value redacted to its name.
+    let shown = env_cases(
+        &out,
+        "shown.toml",
+        "{ url = \"{env:BUSBAR_TEST_CONFORMANCE_URL}\" }",
+        "{ endpoints = [{ op = \"fetch\", dest = \"http://other.test/\" }] }",
+    );
+    let ran = run_env(
+        &ref_export(),
+        &shown,
+        &out.join("shown"),
+        &[("BUSBAR_TEST_CONFORMANCE_URL", url)],
+    );
+    assert_failed(&ran, "open.0");
+    assert!(!ran.report.contains("zz-job-secret-77"), "{}", ran.report);
+    assert!(!ran.verdict.contains("zz-job-secret-77"), "{}", ran.verdict);
+    assert!(
+        ran.report.contains("{env:BUSBAR_TEST_CONFORMANCE_URL}"),
+        "{}",
+        ran.report
+    );
+    // Unset: the case is refused naming the variable, never run with an empty string.
+    let unset = env_cases(
+        &out,
+        "unset.toml",
+        "{ url = \"{env:BUSBAR_TEST_CONFORMANCE_UNSET}\" }",
+        "{}",
+    );
+    let ran = run_env(&ref_export(), &unset, &out.join("unset"), &[]);
+    assert_failed(&ran, "open.0");
+    assert!(
+        ran.report.contains("BUSBAR_TEST_CONFORMANCE_UNSET"),
+        "{}",
+        ran.report
+    );
+    // Disallowed: a name outside BUSBAR_TEST_* refuses the whole file at parse.
+    let other = env_cases(&out, "other.toml", "{ url = \"{env:HOME}\" }", "{}");
+    let ran = run_env(&ref_export(), &other, &out.join("other"), &[]);
+    assert_eq!(ran.code, Some(1), "{}\n{}", ran.verdict, ran.report);
+    assert!(
+        ran.verdict.contains(r#""status":"fail""#),
+        "{}",
+        ran.verdict
+    );
+    assert!(ran.verdict.contains("{env:HOME}"), "{}", ran.verdict);
+    std::fs::remove_dir_all(&out).expect("clean");
+}
