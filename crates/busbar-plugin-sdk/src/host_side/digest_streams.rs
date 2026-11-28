@@ -16,26 +16,157 @@
 //! Hashing runs under the stream's own lock, never the table's, so two instances' streams never wait on
 //! each other's bytes.
 
-use crate::host::{alg, crypto_status as status};
-use crate::host_side::host_vt::{CryptoOut, HostCrypto, Req};
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+
+use crate::host::{alg, crypto_status as status, digest_stream::MAX_OPEN, key_form};
+use crate::host_side::host_vt::{CryptoOut, HostCrypto, Req, StreamDigest};
+
+/// One open stream. `None` once a finish or an abort took its state.
+type Running = Arc<Mutex<Option<Box<dyn StreamDigest>>>>;
+
+/// Every open stream, by slot, then by handle.
+static STREAMS: LazyLock<Mutex<HashMap<u32, HashMap<u64, Running>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The next handle (never 0, never reused).
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+fn streams() -> MutexGuard<'static, HashMap<u32, HashMap<u64, Running>>> {
+    STREAMS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Whether `alg` is a digest-stream step, served here rather than by core's one-shot bodies.
 pub(crate) const fn is_stream_step(alg: u32) -> bool {
     matches!(alg, alg::DIGEST_START..=alg::DIGEST_ABORT)
 }
 
-/// RED: no stream is served yet.
-pub(crate) fn serve<C: HostCrypto>(_slot: u32, _r: &Req<'_>) -> CryptoOut {
-    CryptoOut::status(status::UNAVAILABLE)
+/// One digest-stream step for the instance of `slot` (the entry running on this thread). A step carries
+/// no key, aux or aad (key form RAW); anything else is INVALID before any work.
+pub(crate) fn serve<C: HostCrypto>(slot: u32, r: &Req<'_>) -> CryptoOut {
+    if r.key_form != key_form::RAW || !r.key.is_empty() || !r.aux.is_empty() || !r.aad.is_empty() {
+        return CryptoOut::status(status::INVALID);
+    }
+    match r.alg {
+        alg::DIGEST_START => start::<C>(slot, r.param, r.data),
+        alg::DIGEST_UPDATE => update(slot, r.param, r.data),
+        alg::DIGEST_FINISH => finish(slot, r.param, r.data),
+        alg::DIGEST_ABORT if r.data.is_empty() => abort(slot, r.param),
+        _ => CryptoOut::status(status::INVALID),
+    }
 }
 
-/// RED: nothing is kept yet.
-pub fn open_count(_slot: u32) -> usize {
-    0
+/// How many streams the instance of `slot` holds open (tests, and a gauge's reading).
+pub fn open_count(slot: u32) -> usize {
+    streams().get(&slot).map_or(0, HashMap::len)
 }
 
-/// RED: nothing is kept yet.
-pub fn close_slot(_slot: u32) {}
+/// Core's slot release: wipes every stream `slot` still holds. Called only once the last entry that can
+/// run under the slot has returned, before the slot can be leased again.
+pub fn close_slot(slot: u32) {
+    let gone = streams().remove(&slot);
+    for running in gone.into_iter().flat_map(HashMap::into_values) {
+        drop(take_state(&running));
+    }
+}
+
+/// The state out of `running` (None if a finish or an abort already took it).
+fn take_state(running: &Running) -> Option<Box<dyn StreamDigest>> {
+    running
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
+/// START: room is checked before the backend is asked and again when the stream is entered, so a full
+/// instance never holds more than `MAX_OPEN`. The answer is the handle; if that answer cannot be lent the
+/// stream stays open, unreachable, until its instance closes.
+fn start<C: HostCrypto>(slot: u32, param: u64, data: &[u8]) -> CryptoOut {
+    let Ok(digest) = u32::try_from(param) else {
+        return CryptoOut::status(status::INVALID);
+    };
+    let max = MAX_OPEN as usize;
+    if open_count(slot) >= max {
+        return CryptoOut::status(status::LIMIT);
+    }
+    let mut state = match C::digest_stream(digest) {
+        Ok(state) => state,
+        Err(refused) => return CryptoOut::status(refused),
+    };
+    state.update(data);
+    let handle = NEXT.fetch_add(1, Relaxed);
+    let refused = {
+        let mut table = streams();
+        let open = table.entry(slot).or_default();
+        if open.len() >= max {
+            Some(state)
+        } else {
+            open.insert(handle, Arc::new(Mutex::new(Some(state))));
+            None
+        }
+    };
+    if let Some(state) = refused {
+        drop(state);
+        return CryptoOut::status(status::LIMIT);
+    }
+    CryptoOut::written(8, |out| {
+        out.copy_from_slice(&handle.to_le_bytes());
+        Ok(())
+    })
+}
+
+/// The stream `handle` of `slot`'s instance, still in the table.
+fn running(slot: u32, handle: u64) -> Option<Running> {
+    streams().get(&slot)?.get(&handle).map(Arc::clone)
+}
+
+/// The stream `handle` of `slot`'s instance, out of the table, with its state.
+fn take(slot: u32, handle: u64) -> Option<Box<dyn StreamDigest>> {
+    let running = {
+        let mut table = streams();
+        let open = table.get_mut(&slot)?;
+        let running = open.remove(&handle)?;
+        if open.is_empty() {
+            table.remove(&slot);
+        }
+        running
+    };
+    take_state(&running)
+}
+
+fn update(slot: u32, handle: u64, data: &[u8]) -> CryptoOut {
+    let Some(running) = running(slot, handle) else {
+        return CryptoOut::status(status::INVALID);
+    };
+    let mut held = running.lock().unwrap_or_else(PoisonError::into_inner);
+    match held.as_mut() {
+        Some(state) => {
+            state.update(data);
+            CryptoOut::status(status::OK)
+        }
+        None => CryptoOut::status(status::INVALID),
+    }
+}
+
+fn finish(slot: u32, handle: u64, data: &[u8]) -> CryptoOut {
+    match take(slot, handle) {
+        Some(mut state) => {
+            state.update(data);
+            state.finish()
+        }
+        None => CryptoOut::status(status::INVALID),
+    }
+}
+
+fn abort(slot: u32, handle: u64) -> CryptoOut {
+    match take(slot, handle) {
+        Some(state) => {
+            drop(state);
+            CryptoOut::status(status::OK)
+        }
+        None => CryptoOut::status(status::INVALID),
+    }
+}
 
 #[cfg(test)]
 mod tests {
