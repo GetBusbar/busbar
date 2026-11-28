@@ -7,6 +7,7 @@
 //! (borrowed where it can) and refuses exactly what the interface refuses; what core does with it is core's.
 
 pub mod auth;
+pub mod check;
 pub mod export;
 pub mod hook;
 pub mod plane;
