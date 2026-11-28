@@ -12,34 +12,6 @@ pub mod op {
     pub const TRUST_DECIDE: u32 = 25;
 }
 
-/// `value` of `records.get`: no such record.
-pub const ABSENT: u64 = 0;
-/// `value` of `records.get`: the record is in span `0`.
-pub const FOUND: u64 = 1;
-/// `value` of `records.claim`: this call made the claim.
-pub const CLAIM_WON: u64 = 1;
-/// `value` of `records.claim`: the key was already claimed.
-pub const CLAIM_TAKEN: u64 = 2;
-/// `value` of ANY service's REFUSED answer: the host backs the service for no caller here, so it is
-/// read as UNSERVED, exactly as an absent slot (the `records.*` services on a deployment with no
-/// store bound). Every other REFUSED `value` is a refusal, and an older host's REFUSED (`0`) stays
-/// one: the reading only ever narrows to "unserved" on the host's word, never by default. A host
-/// answers it only once the caller's own standing (admission, declared kind, a well-formed `in`) is
-/// judged, so a misconfigured caller is REFUSED, never UNSERVED.
-pub const REFUSED_UNSERVED: u64 = u64::MAX;
-
-/// The length of a work handle's reference, in hex digits: 128 bits.
-pub const WORK_REFERENCE_LEN: usize = 32;
-
-/// `trust.sight` verdict: never seen before.
-pub const TRUST_NEW: u64 = 1;
-/// `trust.sight` verdict: the pinned catalogue.
-pub const TRUST_SAME: u64 = 2;
-/// `trust.sight` verdict: the catalogue moved from its pin.
-pub const TRUST_DRIFTED: u64 = 3;
-/// `trust.sight` verdict: the counterparty is quarantined.
-pub const TRUST_QUARANTINED: u64 = 4;
-
 /// THE ONE TRUST VOCABULARY (`trust.serves`'s value, and `abi::plane::RefusalIn::trust`): it serves.
 pub const DISTRUST_NONE: u64 = busbar_plugin_sdk::plane::DISTRUST_NONE as u64;
 /// The instance declares no such counterparty.
@@ -55,37 +27,9 @@ pub const DISTRUST_CHANGED: u64 = busbar_plugin_sdk::plane::DISTRUST_CHANGED as 
 /// The item was never sighted at this counterparty: an unknown item (a 404's case).
 pub const DISTRUST_UNKNOWN_ITEM: u64 = busbar_plugin_sdk::plane::DISTRUST_UNKNOWN_ITEM as u64;
 
-/// A REFUSED `ticket.mint`'s code: no ticket is minted, for a reason the reason text gives.
-pub const TICKET_REFUSED_OTHER: u32 = 0;
-/// A REFUSED `ticket.mint`'s code: the principal's key holds its maximum of unredeemed tickets.
-pub const KEY_SATURATED: u32 = 1;
-/// A REFUSED `ticket.mint`'s code: this node holds its maximum of unredeemed tickets.
-pub const NODE_SATURATED: u32 = 2;
-
-/// A REFUSED `ticket.mint`'s `ServiceOut::value`: its refusal `code` ([`TICKET_REFUSED_OTHER`],
-/// [`KEY_SATURATED`], [`NODE_SATURATED`]) in the high 32 bits, and the seconds after which a retry
-/// may find a free slot (`0` = none stated) in the low 32. [`TicketRefused::of`] reads it back.
-#[must_use]
-pub const fn ticket_refused(code: u32, retry_after_secs: u32) -> u64 {
-    ((code as u64) << 32) | retry_after_secs as u64
-}
-
-/// A REFUSED `ticket.mint`'s value, read back ([`ticket_refused`]'s inverse).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TicketRefused {
-    /// The refusal code: [`TICKET_REFUSED_OTHER`], [`KEY_SATURATED`] or [`NODE_SATURATED`].
-    pub code: u32,
-    /// The seconds after which a retry may find a free slot; `0` = none stated.
-    pub retry_after_secs: u32,
-}
-
-impl TicketRefused {
-    /// The refusal `value` carries.
-    #[must_use]
-    pub const fn of(value: u64) -> Self {
-        Self {
-            code: (value >> 32) as u32,
-            retry_after_secs: value as u32,
-        }
-    }
-}
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::service::{
+    ticket_refused, TicketRefused, ABSENT, CLAIM_TAKEN, CLAIM_WON, FOUND, KEY_SATURATED,
+    NODE_SATURATED, REFUSED_UNSERVED, TICKET_REFUSED_OTHER, TRUST_DRIFTED, TRUST_NEW,
+    TRUST_QUARANTINED, TRUST_SAME, WORK_REFERENCE_LEN,
+};

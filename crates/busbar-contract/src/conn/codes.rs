@@ -26,17 +26,6 @@ pub const EGRESS_OPEN_WEB: u32 = busbar_plugin_sdk::need::egress::OPEN_WEB;
 /// A need's `egress_class` `loopback-allowed`: a secure connection, or plaintext to loopback; the
 pub const EGRESS_LOOPBACK_ALLOWED: u32 = busbar_plugin_sdk::need::egress::LOOPBACK_ALLOWED;
 
-/// A need's `direction`: the plugin is reached (it listens).
-pub const DIRECTION_INBOUND: u32 = 1;
-/// A need's `direction`: the plugin reaches out (it dials).
-pub const DIRECTION_OUTBOUND: u32 = 2;
-
-/// A need's `keep_mode`: only the fields its `keep_response_headers` names cross.
-pub const KEEP_NAMED: u32 = 0;
-
-/// A need's `keep_mode`: every response head field crosses but the kernel's [`ALWAYS_DENIED`] and
-pub const KEEP_ALL_EXCEPT_DENIED: u32 = 1;
-
 /// What [`KEEP_ALL_EXCEPT_DENIED`] always strips, the kernel's list: every hop-by-hop field
 pub const ALWAYS_DENIED: &[&str] = &["content-length", "content-encoding"];
 
@@ -192,3 +181,8 @@ pub const CAUSE_FRAMER: u64 = 5;
 /// own TLS, its answer to CONNECT). The proxy's, never a provider's: no breaker is charged for it.
 /// Core's own numbering, never lowered to the plugin interface.
 pub const CAUSE_PROXY: u64 = 9;
+
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::conn::{
+    DIRECTION_INBOUND, DIRECTION_OUTBOUND, KEEP_ALL_EXCEPT_DENIED, KEEP_NAMED,
+};
