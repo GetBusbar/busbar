@@ -422,7 +422,7 @@ impl<'call> Out<'call> {
         self.host
     }
     /// The same channel for a shorter borrow (safe: it only reborrows `&mut RawOut`). The shims hand the
-    /// adapters `&mut Out`; plugin-abi's `records::Out` wraps one of these per call (W1-A4).
+    /// adapters `&mut Out`; the sdk's `records::Out` wraps one of these per call (W1-A4).
     pub fn reborrow(&mut self) -> Out<'_> {
         Out {
             raw: &mut *self.raw,
@@ -582,7 +582,7 @@ impl Host {
             fns,
         }
     }
-    /// The nine entries, for the plugin-abi safe API.
+    /// The nine entries, for the sdk safe API.
     pub const fn fns(&self) -> &HostFns {
         &self.fns
     }

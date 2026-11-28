@@ -46,7 +46,7 @@ pub struct WorkAnswer<'a> {
 }
 
 /// RUN_USAGE (RUN-ONCE), as [`decode_run_usage`] reads it: the run (its WK_REF text, the work core
-/// opened for it) whose final usage the answer's USAGE rows are, and the plane's evidence digest, recorded beside
+/// opened for it) whose final usage the answer's LEDGER rows are, and the plane's evidence digest, recorded beside
 /// the run's receipt and never compared (the receipt digest is the run id, class and count only).
 /// Rows of the plane's declared fee-unit classes are the answering request's fee report and stay on it; only the
 /// other rows are the run's usage.
