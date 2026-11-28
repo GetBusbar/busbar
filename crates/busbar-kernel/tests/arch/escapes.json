@@ -58,6 +58,7 @@
     "crates/busbar-kernel/src/lib.rs",
     "crates/busbar-migrate/src/lib.rs",
     "crates/busbar-plugin-bench/src/lib.rs",
+    "crates/busbar-plugin-conformance/src/main.rs",
     "crates/busbar-plugin-sdk/src/count/json_span.rs",
     "crates/busbar-plugin-sdk/src/count/mod.rs",
     "crates/busbar-plugin-sdk/src/json/mod.rs",
@@ -70,6 +71,8 @@
     "crates/busbar/src/main.rs",
     "crates/plugin-loader/src/lib.rs",
     "crates/plugin-loader/src/pack.rs",
+    "tools/abi-canon/src/lib.rs",
+    "tools/abi-canon/src/main.rs",
     "tools/ci-checks/src/main.rs",
     "tools/openapi-diff/src/main.rs",
     "tools/openapi-gen/src/lib.rs",
@@ -77,7 +80,7 @@
     "tools/release-tools/src/main.rs"
   ],
   "admitted": {
-    "crates/busbar-contract/src/yaml.rs": "owner rule (27 Nov 2026: «I just for core<->plugin comms, but shared code in 1/x libs'; lead C3: the plugin parses its own settings with the same section reading core uses): this file moved to crates/busbar-plugin-sdk/src/yaml.rs and keeps its forbid",
+    "crates/busbar-contract/src/yaml.rs": "owner rule (27 Nov 2026: 'ABI just for core<->plugin comms, but shared code in 1/x libs'; lead C3: the plugin parses its own settings with the same section reading core uses): this file moved to crates/busbar-plugin-sdk/src/yaml.rs and keeps its forbid",
     "crates/busbar-count/src/json_span.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2, `publish = false`, at engine `crates/busbar-plugin-sdk`'; this file moved to crates/busbar-plugin-sdk/src/count/json_span.rs and keeps its forbid",
     "crates/busbar-count/src/lib.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2, `publish = false`, at engine `crates/busbar-plugin-sdk`'; this file moved to crates/busbar-plugin-sdk/src/count/mod.rs and keeps its forbid",
     "crates/busbar-json/src/lib.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2, `publish = false`, at engine `crates/busbar-plugin-sdk`'; this file moved to crates/busbar-plugin-sdk/src/json/mod.rs and keeps its forbid",

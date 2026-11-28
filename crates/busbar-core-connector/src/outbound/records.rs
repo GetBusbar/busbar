@@ -5,94 +5,69 @@
 //! output rules and the client role's statements).
 //!
 //! The records and their numbers are the sdk's own (`busbar_plugin_sdk::transport`): one alphabet, one codec.
-//! This file names them for the parts, adds the parts' readings of them ([`SessionStated`],
-//! [`ResetStated`], [`PartStated`], [`SealedStated`]) and keeps [`Out`]: no part names a number directly.
+//! This file names them for the parts, adds the parts' readings of them
+//! ([`session_stated`], [`multiplexes`], [`reset_stated`], [`not_processed`], [`part_stated`], [`sealed_stated`])
+//! and keeps [`Out`]: no part names a number directly.
 
 pub(crate) use busbar_plugin_sdk::transport::{
     SessionRec as Session, StreamReset, WireEnd, WirePart, WireSealed, END_FAILED, END_FLUSH,
     END_NO_BODY, END_SHUTDOWN, RESET_NOT_PROCESSED, S_MULTIPLEX, WIRE_CONTROL, WIRE_PAYLOAD,
 };
 
-/// `SESSION` as the parts read it.
-pub(crate) trait SessionStated {
-    /// From the port's decoded statement (`TransportOut::Session { multiplex, stream_window, conn_window }`).
-    fn stated(multiplex: bool, stream_window: u32, conn_window: u32) -> Self;
-    /// The session carries several lanes at once ([`S_MULTIPLEX`]).
-    fn multiplexes(&self) -> bool;
-}
-
-impl SessionStated for Session {
-    fn stated(multiplex: bool, stream_window: u32, conn_window: u32) -> Self {
-        Session {
-            flags: if multiplex { S_MULTIPLEX } else { 0 },
-            stream_window,
-            conn_window,
-            _r: 0,
-        }
-    }
-
-    fn multiplexes(&self) -> bool {
-        self.flags & S_MULTIPLEX != 0
+/// `SESSION` as the parts read it, from the port's decoded statement (`TransportOut::Session { multiplex,
+/// stream_window, conn_window }`).
+pub(crate) fn session_stated(multiplex: bool, stream_window: u32, conn_window: u32) -> Session {
+    Session {
+        flags: if multiplex { S_MULTIPLEX } else { 0 },
+        stream_window,
+        conn_window,
+        _r: 0,
     }
 }
 
-/// `STREAM_RESET` as the parts read it.
-pub(crate) trait ResetStated {
-    /// From the port's decoded reset (`TransportOut::StreamReset { stream, code, not_processed }`).
-    fn stated(stream: u64, code: u32, not_processed: bool) -> Self;
-    /// The far end states it did not act on the stream ([`RESET_NOT_PROCESSED`]).
-    fn not_processed(&self) -> bool;
+/// The session carries several lanes at once ([`S_MULTIPLEX`]).
+pub(crate) fn multiplexes(session: &Session) -> bool {
+    session.flags & S_MULTIPLEX != 0
 }
 
-impl ResetStated for StreamReset {
-    fn stated(stream: u64, code: u32, not_processed: bool) -> Self {
-        StreamReset {
-            stream,
-            code,
-            flags: if not_processed {
-                RESET_NOT_PROCESSED
-            } else {
-                0
-            },
-        }
-    }
-
-    fn not_processed(&self) -> bool {
-        self.flags & RESET_NOT_PROCESSED != 0
+/// `STREAM_RESET` as the parts read it, from the port's decoded reset (`TransportOut::StreamReset { stream,
+/// code, not_processed }`).
+pub(crate) fn reset_stated(stream: u64, code: u32, not_processed: bool) -> StreamReset {
+    StreamReset {
+        stream,
+        code,
+        flags: if not_processed {
+            RESET_NOT_PROCESSED
+        } else {
+            0
+        },
     }
 }
 
-/// `WIRE_PART`'s fixed part as the parts build it.
-pub(crate) trait PartStated {
-    /// From the port's decoded part (`TransportOut::WirePart { stream, payload, .. }`).
-    fn stated(stream: u64, payload: bool) -> Self;
+/// The far end states it did not act on the stream ([`RESET_NOT_PROCESSED`]).
+pub(crate) fn not_processed(reset: &StreamReset) -> bool {
+    reset.flags & RESET_NOT_PROCESSED != 0
 }
 
-impl PartStated for WirePart {
-    fn stated(stream: u64, payload: bool) -> Self {
-        WirePart {
-            stream,
-            class: if payload { WIRE_PAYLOAD } else { WIRE_CONTROL },
-            _r: 0,
-        }
+/// `WIRE_PART`'s fixed part as the parts build it, from the port's decoded part (`TransportOut::WirePart {
+/// stream, payload, .. }`).
+pub(crate) fn part_stated(stream: u64, payload: bool) -> WirePart {
+    WirePart {
+        stream,
+        class: if payload { WIRE_PAYLOAD } else { WIRE_CONTROL },
+        _r: 0,
     }
 }
 
-/// `WIRE_SEALED` as the parts build it.
-pub(crate) trait SealedStated {
-    /// From the port's decoded mark (`TransportOut::WireSealed { stream, slot, offset, len }`).
-    fn stated(stream: u64, slot: u32, offset: u32, len: u32) -> Self;
-}
-
-impl SealedStated for WireSealed {
-    fn stated(stream: u64, slot: u32, offset: u32, len: u32) -> Self {
-        WireSealed {
-            stream,
-            slot,
-            offset,
-            len,
-            _r: 0,
-        }
+/// `WIRE_SEALED` as the parts build it, from the port's decoded mark (`TransportOut::WireSealed { stream, slot,
+/// offset, len }`).
+pub(crate) fn sealed_stated(stream: u64, slot: u32, offset: u32, len: u32) -> WireSealed {
+    WireSealed {
+        stream,
+        slot,
+        offset,
+        len,
+        _r: 0,
     }
 }
 
@@ -149,13 +124,12 @@ mod tests {
 
     #[test]
     fn a_session_multiplexes_only_when_it_says_so() {
-        assert!(!Session::stated(false, 0, 0).multiplexes());
-        assert!(Session {
+        assert!(!multiplexes(&session_stated(false, 0, 0)));
+        assert!(multiplexes(&Session {
             flags: S_MULTIPLEX,
-            ..Session::stated(false, 0, 0)
-        }
-        .multiplexes());
-        assert_eq!(Session::stated(true, 64, 256).flags, S_MULTIPLEX);
+            ..session_stated(false, 0, 0)
+        }));
+        assert_eq!(session_stated(true, 64, 256).flags, S_MULTIPLEX);
     }
 
     #[test]
@@ -165,7 +139,7 @@ mod tests {
             code: 7,
             flags,
         };
-        assert!(!reset(0).not_processed());
-        assert!(reset(RESET_NOT_PROCESSED).not_processed());
+        assert!(!not_processed(&reset(0)));
+        assert!(not_processed(&reset(RESET_NOT_PROCESSED)));
     }
 }

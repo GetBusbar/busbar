@@ -10,8 +10,8 @@ use super::*;
 use crate::framed_stream::session::{Flow, Payload, Task};
 use crate::outbound::delivery::{Breach, State};
 use crate::outbound::records::{
-    SealedStated as _, Session, SessionStated as _, WireSealed, END_FAILED, END_FLUSH, END_NO_BODY,
-    END_SHUTDOWN, WIRE_CONTROL, WIRE_PAYLOAD,
+    sealed_stated, session_stated, Session, END_FAILED, END_FLUSH, END_NO_BODY, END_SHUTDOWN,
+    WIRE_CONTROL, WIRE_PAYLOAD,
 };
 use crate::response_delivery::{DeliveryRecord, ResponseHandles};
 use busbar_contract::response_delivery::{DeliveryTerminal, ResponseKey};
@@ -49,9 +49,9 @@ struct Rig<S = Carrier> {
 /// What `begin` states: a session that carries several lanes, or one that carries one.
 fn stated(multiplex: bool) -> Session {
     if multiplex {
-        Session::stated(true, 1 << 20, 4 << 20)
+        session_stated(true, 1 << 20, 4 << 20)
     } else {
-        Session::stated(false, 0, 0)
+        session_stated(false, 0, 0)
     }
 }
 
@@ -742,7 +742,7 @@ async fn l9_an_answer_carries_no_sealed_value() {
     let mut rig = rig();
     let _one = rig.admitted(1).await;
     let mut acts = rig.acts();
-    acts.push(Act::WireSealed(WireSealed::stated(1, 0, 0, 16)))
+    acts.push(Act::WireSealed(sealed_stated(1, 0, 0, 16)))
         .unwrap();
     assert!(matches!(
         rig.apply(acts).await,
@@ -960,7 +960,7 @@ async fn a_reading_that_claims_more_than_was_written_delivers_nothing() {
     let mut io = DeliveryIo::new(stream, Delivery::new(ledger, Arc::new(Liar)));
     let mut begin = Actions::new(&source).unwrap();
     begin
-        .push(Act::Session(Session::stated(false, 0, 0)))
+        .push(Act::Session(session_stated(false, 0, 0)))
         .unwrap();
     io.answered(&begin).unwrap();
     io.ledger().emitting(1, E_END, 0);
@@ -1066,7 +1066,7 @@ async fn a_session_with_one_stream_is_not_read_while_its_reader_is_behind() {
 #[tokio::test]
 async fn a_multiplexing_session_is_given_credit_as_its_reader_reads() {
     // Small windows, so the test holds little: 64 bytes a stream, 256 the connection.
-    let mut rig = rig_stating(|raw| raw, Session::stated(true, 64, 256));
+    let mut rig = rig_stating(|raw| raw, session_stated(true, 64, 256));
     let _one = rig.admitted(1).await;
     let half = 32usize;
     let mut acts = rig.acts();
