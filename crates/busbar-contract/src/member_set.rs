@@ -48,8 +48,8 @@ pub const SET_MEMBERS_KEY: &str = "members";
 pub use busbar_plugin_sdk::plane_words::MEMBER_NAME_KEY;
 
 /// The key of one member's routing tier: a word (a label read by ordering hooks) or an unsigned
-/// integer (a rung of the walk).
-pub const MEMBER_TIER_KEY: &str = "tier";
+/// integer (a rung of the walk). An sdk plane word.
+pub use busbar_plugin_sdk::plane_words::MEMBER_TIER_KEY;
 
 /// The key of one member's relative weight in its set.
 pub const MEMBER_WEIGHT_KEY: &str = "weight";

@@ -5,6 +5,9 @@
 
 use std::borrow::Cow;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
 /// PLUGIN-URL-CREDENTIAL: the one core text for a plugin-declared network destination that holds userinfo or an
 /// '@' after its authority would end. It names the rule and never the destination.
 pub const DEST_USERINFO_REFUSED: &str = "a declared network destination holds userinfo or an '@': a plugin \
@@ -1147,6 +1150,56 @@ fn prefix_eq(net: &[u8], addr: &[u8], len: u8) -> bool {
     let (whole, rest) = (usize::from(len / 8), len % 8);
     net[..whole] == addr[..whole]
         && (rest == 0 || (net[whole] ^ addr[whole]) & (0xff_u8 << (8 - rest)) == 0)
+}
+
+/// The tag a SHA-256 digest is shown under: `sha256/` (moved from busbar-contract `digest`, which re-exports it).
+pub const SHA256_TAG: &str = "sha256/";
+
+/// A SHA-256 `digest`, tagged: `sha256/<standard base64, padded>`. The ONE place a tagged digest is
+#[must_use]
+pub fn tagged(digest: &[u8; 32]) -> String {
+    format!("{SHA256_TAG}{}", STANDARD.encode(digest))
+}
+
+/// THE TAG of a key pin's canonical spelling: `sha256/<standard base64>`, the spelling an operator
+pub const KEY_PIN_TAG: &str = SHA256_TAG;
+
+/// A written key pin that names no SHA-256 digest: why, never the value itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BadKeyPin(pub &'static str);
+
+impl std::fmt::Display for BadKeyPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the key pin is not `sha256/<base64>` of a 32-byte SHA-256 SubjectPublicKeyInfo digest \
+             (nor its plain base64 alias): {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for BadKeyPin {}
+
+/// THE ONE READER OF A WRITTEN KEY PIN, to its canonical spelling (busbar-contract `key_pin`), surrounding
+pub fn canonical_key_pin(written: &str) -> Result<String, BadKeyPin> {
+    use base64::Engine as _;
+    let decode = |encoded: &str| -> Option<[u8; 32]> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
+        bytes.try_into().ok()
+    };
+    let written = written.trim();
+    let digest = written
+        .strip_prefix(KEY_PIN_TAG)
+        .and_then(decode)
+        .or_else(|| decode(written))
+        .ok_or(BadKeyPin(
+            "it is neither `sha256/` and the standard, padded base64 of 32 bytes, nor that base64 \
+             alone",
+        ))?;
+    Ok(tagged(&digest))
 }
 
 #[cfg(test)]

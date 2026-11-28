@@ -98,6 +98,8 @@ pub mod dest;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod diagnostic;
+/// The coded-message constructor macro (`coded_text!`): the sdk's, beside its `diagnostic` shapes.
+pub use busbar_plugin_sdk::coded_text;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub use busbar_plugin_sdk::duration;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -187,14 +189,14 @@ pub mod plugin_settings;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secret_fields;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod section;
 /// HOST-SIDE: the version this engine reports, stamped at build from the release tag (RC1-VERSION-STRINGS); owned
 /// by the artifact metadata crate beside the one comparator that orders it.
 pub use busbar_artifact_metadata::release;
 /// SemVer 2.0 precedence for plugin version floors (#359 SEC-L11); owned by the artifact metadata
 /// crate so the standalone artifact verifier compares floors with the same one comparator.
 pub use busbar_artifact_metadata::semver;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
+pub use busbar_plugin_sdk::section;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod services;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -223,7 +225,7 @@ pub use busbar_plugin_sdk::upstream;
 pub mod work_count;
 /// YAML: serde-saphyr pinned to 1.5.5's meaning, with ciborium's ordered `Value` as the tree.
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod yaml;
+pub use busbar_plugin_sdk::yaml;
 
 /// THE HEADER VOCABULARY the protocol-seam shapes name (`HeaderMap`, `HeaderName`, `HeaderValue`,
 pub use http;

@@ -86,6 +86,9 @@
 # helpers busbar-contract -> busbar-plugin-sdk (upstream, protocol, duration, spans, jsonrpc, media, net, audit_vocab, plane_words,
 # bounded::SlabBytes, billing shapes): contract -2131, sdk +2144, kernel -2 by the core_lines.rs counter; the +11 is the sdk's
 # new `pub mod` + feature `cfg` lines beside contract's re-exports. No behaviour, no new code. Needs the CORE-SIZE-PLAN row (lead).
+# SDKHELP C3/C4 (lead rulings 27 Nov: plane-mcp parses its own settings with core's section reading, one source): total +13 = moving
+# yaml.rs, section.rs, the diagnostic shapes, config::UpstreamCreds and the key-pin reader busbar-contract -> busbar-plugin-sdk
+# (contract -3288, sdk +3301 by the core_lines.rs counter; the +13 is the sdk's mod/cfg lines and rustfmt's 2024 style). No behaviour.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -108,4 +111,4 @@ busbar-plugin-sdk	21994
 busbar-ports	4406
 busbar-seal	41
 plugin-loader	21030
-total	422621
+total	422634
