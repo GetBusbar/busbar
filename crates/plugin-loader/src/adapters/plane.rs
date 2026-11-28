@@ -2017,7 +2017,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     fn decode_fixed_piece(
         &self,
         from: u32,
-        exchange: u32,
+        _exchange: u32,
         bytes: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {

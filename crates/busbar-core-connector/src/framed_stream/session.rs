@@ -45,7 +45,7 @@ use crate::outbound::wire::Fault;
 use crate::response_delivery::{DeliveryControl, DeliveryLedger, ResponseHandles};
 use busbar_contract::response_delivery::{CarrierProgressReader, ResponseKey, ResponseStop};
 use busbar_plugin_sdk::fail::FaultReason;
-use busbar_plugin_sdk::records::{tag, RecErr, Records, U32Rec};
+use busbar_plugin_sdk::records::RecErr;
 use busbar_plugin_sdk::transport as wire;
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut, TransportPort, TransportSession};
 use busbar_ports::PortError;

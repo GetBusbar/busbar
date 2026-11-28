@@ -21,7 +21,7 @@ use foldhash::HashMap;
 use std::sync::Arc;
 
 use busbar_plugin_sdk::host_side::caller::BoxFut;
-use busbar_plugin_sdk::plane::{tag as t, EmitRec, PushRec, MSG_ASK};
+use busbar_plugin_sdk::plane::MSG_ASK;
 use busbar_plugin_sdk::records::{RecErr, Records};
 use busbar_ports::plane::{PlaneOut, PlanePort};
 use busbar_ports::PortError;
