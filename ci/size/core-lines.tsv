@@ -1,14 +1,3 @@
-# SDKCRATE (mr/sdk-int b95f47f72a, the one-unsafe-crate ruling SDK-CRATE-DESIGN §10): busbar-ffi is a new core crate
-# row (5097), the designed single crate that holds `unsafe`, split back out of busbar-plugin-sdk's src/ffi, so its
-# lines were already in the sdk row and move between rows (the split itself is +3). Total 423483 -> 426974 (+3491):
-# the exact count by the core_lines.rs rules (count_tree) at this tip, every crate row re-taken there. The growth is
-# the SDK branch's commits that did not record their own delta here, per commit by the same rules: busbar-plugin-sdk
-# made one crate +785, its http1/date/codec helpers +907, secure::SecureString +136, the generic handshake +354,
-# host_side codec modules +9, lint and canon -2/+30; the one-codec moves (core names the sdk's numbers, records and
-# packers) +679 net; busbar-ffi takes all of core's unsafe +296; the generic LEDGER record and non-plane LEDGER rows
-# and the one pricing table +911; sr5c (a plane holds its lent request body) +231; REVIEW M9 (the retired plane
-# attempt path deleted) -847; one-codec MAX_DEPTH named from the sdk -1. No crate is counted twice (no source file
-# appears under two crates). Needs the CORE-SIZE-PLAN rows "busbar-ffi" and "sdk crate growth" (lead/PM).
 # PT2a named scope "host streaming digest" (PM ACK 2026-11-28, rc.2 HOSTDIGEST): busbar-plugin-sdk +205,
 # plugin-loader +31 (ACK +18; +13 the SHA-384/512 stream arms), busbar-crypto +65 and busbar-crypto-backend +52 (backend API 5, PM item 2); total +353, no headroom.
 # PT1 remaining operation scopes: PM named scope ACK (2026-11-27), two sites and redundant block.
@@ -107,26 +96,25 @@
 # auth native_data +15, ingress +18, governance mod +2), busbar-ports +32 (ledger preparing/adopt), busbar +4 (port_mount unpriced reason); counted
 # by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # crate	lines
-busbar	55368
-busbar-artifact-metadata	751
-busbar-artifact-verifier	3772
-busbar-contract	19425
-busbar-core-admin	22174
-busbar-core-connector	25906
-busbar-core-oauth2	9301
+busbar	54498
+busbar-artifact-metadata	701
+busbar-artifact-verifier	3769
+busbar-contract	24752
+busbar-core-admin	22086
+busbar-core-connector	25659
+busbar-core-oauth2	8718
 busbar-crypto	2718
 busbar-crypto-backend	1406
-busbar-ffi	5097
-busbar-kernel	197484
-busbar-kernel-audit	8433
-busbar-kernel-breaker	1732
-busbar-kernel-egress	2377
+busbar-kernel	199401
+busbar-kernel-audit	8568
+busbar-kernel-breaker	1633
+busbar-kernel-egress	2240
 busbar-kernel-identity	505
-busbar-kernel-ledger	2507
+busbar-kernel-ledger	2424
 busbar-kernel-wal	713
-busbar-migrate	11260
-busbar-plugin-sdk	32408
-busbar-ports	2417
+busbar-migrate	10734
+busbar-plugin-sdk	22199
+busbar-ports	4438
 busbar-seal	41
-plugin-loader	21179
-total	426974
+plugin-loader	21061
+total	423483
