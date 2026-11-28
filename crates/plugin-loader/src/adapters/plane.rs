@@ -52,13 +52,13 @@ use busbar_ports::plane::{
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, FactRef, PortError};
 
-/// `RouteRec.methods` bits. IF gap: the MIN-3 abi names no method bits; these are the kept encoding of
-/// busbar-contract abi/transport/route.rs (`METHOD_GET` = 1, `METHOD_POST` = 1 << 2), which K8C's path claims
-/// also read (§12.26).
-const GET: u32 = 1;
-const POST: u32 = 1 << 2;
-const ROUTE_BITS: u32 =
-    p::ROUTE_CATALOG | p::ROUTE_ADMIN | p::ROUTE_LINE | p::ROUTE_RECOVERY | p::ROUTE_UPGRADE;
+#[cfg(test)]
+use busbar_plugin_sdk::host_side::codec::plane::describe::METHOD_POST as POST;
+use busbar_plugin_sdk::host_side::codec::plane::describe::{
+    self, bad_run_lifetime, dotted_ok, is_content_type_name, mount_ok, name_ok, run_lifetime_ok,
+    word_ok, CORE_SPANS, METHOD_GET as GET,
+};
+
 const MSG_BITS: u32 = p::MSG_TEXT | p::MSG_BINARY | p::MSG_FIN;
 const DX_BITS: u32 = p::DX_RESIGHT | p::DX_OUTSTANDING | p::DX_BROADCAST | p::DX_FINAL;
 
@@ -199,103 +199,15 @@ pub struct PlaneDescribe {
     pub caller_carriers: Vec<busbar_ports::plane::ProtocolCallerCarrier>,
 }
 
-/// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
-/// (`[A-Za-z0-9._~-]`), none empty, `.` or `..` (so the resource `<public_url><mount>` is a path no
-/// normalisation moves), no trailing `/`, at most 128 bytes.
-fn mount_ok(mount: &str) -> bool {
-    mount.len() <= 128
-        && mount.strip_prefix('/').is_some_and(|path| {
-            path.split('/').all(|segment| {
-                !segment.is_empty()
-                    && segment != "."
-                    && segment != ".."
-                    && segment
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
-            })
-        })
-}
-
-/// The spans core opens itself: a plane may not state either as a route's entry span.
-const CORE_SPANS: [&str; 2] = ["forward", "forward_once"];
-
-/// A 1.6 name: `[a-z]` then up to `max - 1` of `[a-z0-9]` and `extra`.
-fn name_ok(w: &str, max: usize, extra: &[u8]) -> bool {
-    let b = w.as_bytes();
-    (1..=max).contains(&b.len())
-        && b[0].is_ascii_lowercase()
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c))
-}
-
-/// One D_HEAD_SPAN rule, its nested records in order: HS_FIELD, HS_PREFIX?, HS_SPAN?, HS_ROUTE+. A
-/// field name off `[a-z0-9-]{1,128}`, a prefix outside 1..=128 bytes, a span name off D_ROUTE_SPAN's
-/// grammar or one of core's own spans, an `own` other than 0 or 1, a route named twice, no route
-/// or a record out of that order is refused. Whether each route is declared is judged once the
-/// describe is whole.
+/// One D_HEAD_SPAN rule: the sdk reads it ([`describe::head_span`]); core keeps what it read as a `HeadSpan`.
 fn head_span(body: &[u8]) -> Result<HeadSpan, DescribeInvalid> {
-    let bad = DescribeInvalid("describe.head_span");
-    let parts = Records::new(body)
-        .collect::<Result<Vec<Rec<'_>>, RecErr>>()
-        .map_err(|_| bad)?;
-    let mut at = 0;
-    let mut next_if = |tag: u16| {
-        let r = parts.get(at).filter(|r| r.tag == tag)?;
-        at += 1;
-        Some(r)
-    };
-    let field = next_if(t::HS_FIELD).ok_or(bad)?.text().map_err(|_| bad)?;
-    let lower = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-';
-    if !(1..=128).contains(&field.len()) || !field.bytes().all(lower) {
-        return Err(bad);
-    }
-    let prefix = match next_if(t::HS_PREFIX) {
-        Some(r) => {
-            let prefix = r.text().map_err(|_| bad)?;
-            if !(1..=128).contains(&prefix.len()) {
-                return Err(bad);
-            }
-            Some(prefix.into())
-        }
-        None => None,
-    };
-    let span = match next_if(t::HS_SPAN) {
-        Some(r) => {
-            let name = r.text().map_err(|_| bad)?;
-            if !name_ok(name, 32, b"_") || CORE_SPANS.contains(&name) {
-                return Err(bad);
-            }
-            Some(name.into())
-        }
-        None => None,
-    };
-    let mut routes: Vec<(u32, bool)> = Vec::new();
-    while let Some(r) = next_if(t::HS_ROUTE) {
-        let on: p::HeadRouteRec = r.pod().map_err(|_| bad)?;
-        if on.own > 1 || routes.iter().any(|(route, _)| *route == on.route) {
-            return Err(bad);
-        }
-        routes.push((on.route, on.own == 1));
-    }
-    if routes.is_empty() || at != parts.len() {
-        return Err(bad);
-    }
+    let rule = describe::head_span(body).map_err(DescribeInvalid)?;
     Ok(HeadSpan {
-        field: field.into(),
-        prefix,
-        span,
-        routes: routes.into(),
+        field: rule.field,
+        prefix: rule.prefix,
+        span: rule.span,
+        routes: rule.routes,
     })
-}
-
-/// A dotted config path (D_ADOPTS_ROOT): 1..=128 bytes of dot-separated `[a-z0-9_-]` segments.
-fn dotted_ok(w: &str) -> bool {
-    (1..=128).contains(&w.len())
-        && w.split('.').all(|s| {
-            !s.is_empty()
-                && s.bytes()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
-        })
 }
 
 /// The longest session ceiling the engine can enforce: whole seconds its nanosecond clock holds.
@@ -971,13 +883,9 @@ pub fn decode_describe(
     Ok(d)
 }
 
-/// One D_ROUTE_MEDIA's policy, or `None` when the load rules refuse it: `accepts` 1..=1 (a wider range is
-/// a later decision), no flag outside MS_REMOTE | MS_MIRROR_ONLY, and MS_REMOTE only with MS_MIRROR_ONLY
-/// (the remote leg is the one that mirrors the accepted caller leg).
+/// One D_ROUTE_MEDIA's policy, or `None` when the load rules refuse it ([`describe::route_media_ok`]).
 fn route_media_policy(accepts: u32, flags: u32) -> Option<RouteMedia> {
-    let known = p::MS_REMOTE | p::MS_MIRROR_ONLY;
-    let remote_mirrors = flags & p::MS_REMOTE == 0 || flags & p::MS_MIRROR_ONLY != 0;
-    (accepts == 1 && flags & !known == 0 && remote_mirrors).then_some(RouteMedia { accepts, flags })
+    describe::route_media_ok(accepts, flags).then_some(RouteMedia { accepts, flags })
 }
 
 /// GENERIC-UNITS: each D_UNIT_SUM item names itself once and adds only classes this describe declares
@@ -1109,40 +1017,14 @@ fn route_admission_rules(d: &PlaneDescribe, methods: u64) -> Result<(), Describe
     Ok(())
 }
 
-/// The RouteRec.flags rules of §8.6 (rounds 8, 10 and 13). The callers are judged by [`caller_rules`].
+/// The RouteRec.flags rules of §8.6 (rounds 8, 10 and 13): the sdk judges them ([`describe::route_rules`]).
 fn route_rules(r: &p::RouteRec) -> Result<(), DescribeInvalid> {
-    if r.flags & !ROUTE_BITS != 0 || r.methods == 0 {
-        return Err(DescribeInvalid("describe.route"));
-    }
-    let alone = |bit: u32| r.flags & bit == 0 || r.flags == bit;
-    if !alone(p::ROUTE_LINE) || !alone(p::ROUTE_RECOVERY) || !alone(p::ROUTE_UPGRADE) {
-        return Err(DescribeInvalid("describe.route.flags"));
-    }
-    if r.flags & p::ROUTE_LINE != 0 && r.methods != POST {
-        return Err(DescribeInvalid("describe.route_line"));
-    }
-    if r.flags & p::ROUTE_RECOVERY != 0 && r.methods != GET {
-        return Err(DescribeInvalid("describe.route_recovery"));
-    }
-    if r.flags & p::ROUTE_UPGRADE != 0 && r.methods != GET {
-        return Err(DescribeInvalid("describe.route_upgrade"));
-    }
-    if r.flags & p::ROUTE_ADMIN != 0 && r.flags & p::ROUTE_CATALOG != 0 {
-        return Err(DescribeInvalid("describe.route_admin"));
-    }
-    Ok(())
+    describe::route_rules(r).map_err(DescribeInvalid)
 }
 
-/// The caller-class rules of a route (1.6.0, in place of the retired mask rules): a ROUTE_RECOVERY route
-/// and a ROUTE_ADMIN route are CALLER_HOLDER only (a verified principal; an operator on an admin route).
+/// The caller-class rules of a route: the sdk judges them ([`describe::caller_rules`]).
 fn caller_rules(flags: u32, class: u32) -> Result<(), DescribeInvalid> {
-    if flags & p::ROUTE_RECOVERY != 0 && class != p::CALLER_HOLDER {
-        return Err(DescribeInvalid("describe.route_recovery"));
-    }
-    if flags & p::ROUTE_ADMIN != 0 && class != p::CALLER_HOLDER {
-        return Err(DescribeInvalid("describe.route_admin"));
-    }
-    Ok(())
+    describe::caller_rules(flags, class).map_err(DescribeInvalid)
 }
 
 /// One D_PROTOCOL_AUTH body: nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`), TEXT style word
@@ -2532,15 +2414,6 @@ fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>,
     Ok(PlaneOut::Want(f.key, FactRef::Text(text)))
 }
 
-/// A content document name (D_CONTENT_TYPE, D_OUTPUT_CONTENT_TYPE): `[a-z0-9][a-z0-9.+-]{0,63}`.
-fn is_content_type_name(name: &str) -> bool {
-    let b = name.as_bytes();
-    (1..=64).contains(&b.len())
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b".+-".contains(c))
-}
-
 /// CONTENT (1.6 growth): the plane's content document, of the type it declared (D_CONTENT_TYPE). A plane that
 /// declared no content type states no CONTENT.
 fn content<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
@@ -2615,39 +2488,12 @@ fn plane_carrier(carrier: u32) -> bool {
     carrier == p::CARRIER_DEFAULT || carrier == p::CARRIER_DATAGRAM
 }
 
-/// A protocol word: `[A-Za-z0-9._-]{1,max}`.
-fn word_ok(w: &str, max: usize) -> bool {
-    (1..=max).contains(&w.len())
-        && w.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-}
-
 fn fact(key: u32, v: FactRef<'_>) -> PlaneOut<'_> {
     if is_want(key) {
         PlaneOut::Want(key, v)
     } else {
         PlaneOut::Fact(key, v)
     }
-}
-
-/// A run lifetime a WORK_OPEN may state (INTERFACE-MOVE row 2): 1..=RUN_LIFETIME_MAX_S seconds.
-fn run_lifetime_ok(seconds: u32) -> bool {
-    (1..=p::RUN_LIFETIME_MAX_S).contains(&seconds)
-}
-
-/// Whether `recs` holds a WORK_OPEN whose run lifetime is missing or outside [`run_lifetime_ok`].
-fn bad_run_lifetime(recs: Records<'_>) -> bool {
-    recs.filter_map(Result::ok)
-        .filter(|rec| rec.tag == t::WORK)
-        .filter_map(|rec| rec.pod_tail::<p::WorkRec>().ok())
-        .filter(|(w, _)| w.op == p::WORK_OPEN)
-        .any(|(_, tail)| {
-            let lifetime = Records::new(tail)
-                .filter_map(Result::ok)
-                .find(|r| r.tag == t::WK_LIFETIME)
-                .and_then(|r| r.pod::<U32Rec>().ok());
-            !lifetime.is_some_and(|l| l._r == 0 && run_lifetime_ok(l.value))
-        })
 }
 
 fn digest(b: &[u8]) -> Result<[u8; 32], RecErr> {
