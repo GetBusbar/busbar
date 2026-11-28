@@ -446,3 +446,54 @@ pub fn lookup_chain(tail: &[u8]) -> Option<(&[u8], u64)> {
 pub fn chain_seq(seq: u64) -> [u8; 8] {
     seq.to_be_bytes()
 }
+
+/// What an `ADMIN_TICK` answer asks core to do, read off the answer itself (checked whole by [`read_tick`]): its
+/// PUSHes and its EMITs, each in answer order, borrowed, never copied.
+#[derive(Debug, Clone, Copy)]
+pub struct Tick<'a>(&'a [u8]);
+
+impl<'a> Tick<'a> {
+    /// A tick answer [`read_tick`] already checked (the caller kept its bytes).
+    pub fn of_checked(answer: &'a [u8]) -> Self {
+        Tick(answer)
+    }
+
+    /// (ttl_s, the nested push records) for the push queue.
+    pub fn pushes(self) -> impl Iterator<Item = (u64, &'a [u8])> {
+        crate::records::Records::new(self.0)
+            .filter_map(Result::ok)
+            .filter(|rec| rec.tag == crate::plane::tag::PUSH)
+            .filter_map(|rec| rec.pod_tail::<crate::plane::PushRec>().ok())
+            .map(|(push, nested)| (push.ttl_s, nested))
+    }
+
+    /// (carrier, bytes) for `LineCarriers::emit_from_plane`.
+    pub fn emits(self) -> impl Iterator<Item = (u64, &'a [u8])> {
+        crate::records::Records::new(self.0)
+            .filter_map(Result::ok)
+            .filter(|rec| rec.tag == crate::plane::tag::EMIT)
+            .filter_map(|rec| rec.pod_tail::<crate::plane::EmitRec>().ok())
+            .map(|(emit, bytes)| (emit.carrier, bytes))
+    }
+}
+
+/// Reads the answer of `admin(ADMIN_TICK)`: every record must frame, and every PUSH and EMIT read, before any is
+/// acted on. The adapter admits PUSH and EMIT only; anything else here is a core bug and is skipped.
+///
+/// # Errors
+/// The bytes do not frame as records.
+pub fn read_tick(answer: &[u8]) -> Result<Tick<'_>, RecErr> {
+    for rec in crate::records::Records::new(answer) {
+        let rec = rec?;
+        match rec.tag {
+            crate::plane::tag::PUSH => {
+                rec.pod_tail::<crate::plane::PushRec>()?;
+            }
+            crate::plane::tag::EMIT => {
+                rec.pod_tail::<crate::plane::EmitRec>()?;
+            }
+            _ => {}
+        }
+    }
+    Ok(Tick(answer))
+}
