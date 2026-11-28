@@ -418,9 +418,10 @@ macro_rules! kind {
                             ::core::mem::align_of::<$vt>() as u64,
                         )*
                     ];
-                }
-                impl<$lt> $crate::call::Parts for $V<$lt> {
-                    const PARTS: &'static [$crate::call::Part] =
+                    /// The parts the view puts in a call, one per field, in order: its `call::Parts`
+                    /// impl, written beside the `kind!` block, names this list.
+                    #[doc(hidden)]
+                    pub const FIELD_PARTS: &'static [$crate::call::Part] =
                         &[$( <$vt as $crate::call::Parts>::PARTS[0], )*];
                 }
             )*

@@ -24,7 +24,7 @@ use busbar_contract::secure::SecureVec;
 use super::credit::{Credit, Overrun, StreamCredit};
 use super::delivery::{Breach, Delivery, Ledger, Reason, Role, State};
 use super::lend::InUse;
-use super::records::{Out, ResetStated as _, SessionStated as _, StreamReset, WIRE_PAYLOAD};
+use super::records::{self, Out, StreamReset, WIRE_PAYLOAD};
 use super::redial::Ended;
 use super::seal::{Covered, SealBreach, Slots};
 use super::tunnel::Dialling;
@@ -311,12 +311,12 @@ impl Wire {
                     // states none (the engine stops reading the socket instead).
                     let stated =
                         session.stream_window != 0 && session.conn_window >= session.stream_window;
-                    if session.multiplexes() && !stated {
+                    if records::multiplexes(&session) && !stated {
                         return Err(Fault::Order("a multiplexing SESSION states no window"));
                     }
                     // A session begun with CONN_UPGRADED is one answer on stream 1 (delivery
                     // evidence E.5): it carries one stream.
-                    if self.adopted && session.multiplexes() {
+                    if self.adopted && records::multiplexes(&session) {
                         return Err(Fault::Order("an adopted SESSION carries one stream"));
                     }
                     self.credit = Some(Credit::new(session));
@@ -521,7 +521,7 @@ impl Wire {
     /// itself; `None` = the connection's own failure decides (`Connection`, `Deadline`, ...).
     pub(crate) fn ended_how(&self, stream: u64) -> Option<Ended> {
         let reset = self.lanes[self.at(stream)?].reset?;
-        Some(if reset.not_processed() {
+        Some(if records::not_processed(&reset) {
             Ended::NotProcessed
         } else {
             Ended::Connection
@@ -1410,9 +1410,7 @@ mod wire_check {
 
     use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 
-    use super::super::records::{
-        PartStated as _, Session, SessionStated as _, WireEnd, WirePart, END_FLUSH,
-    };
+    use super::super::records::{part_stated, session_stated, WireEnd, END_FLUSH};
     use super::*;
 
     /// A storage account that counts what it holds: the bytes charged to the connection.
@@ -1460,12 +1458,8 @@ mod wire_check {
     /// four-byte body and end asked of it.
     fn accepted() -> Wire {
         let mut wire = Wire::new(Role::Answer);
-        wire.check(
-            &[Out::Session(Session::stated(false, 0, 0))],
-            |_| &[][..],
-            0,
-        )
-        .unwrap();
+        wire.check(&[Out::Session(session_stated(false, 0, 0))], |_| &[][..], 0)
+            .unwrap();
         wire.announced(1).unwrap();
         wire.emitting_body(1, BODY.len() as u64);
         wire.emitting_end(1);
@@ -1475,11 +1469,11 @@ mod wire_check {
     fn items() -> [Out; 3] {
         [
             Out::Part {
-                part: WirePart::stated(1, false),
+                part: part_stated(1, false),
                 len: HEAD.len() as u32,
             },
             Out::Part {
-                part: WirePart::stated(1, true),
+                part: part_stated(1, true),
                 len: BODY.len() as u32,
             },
             Out::End(WireEnd {
@@ -1562,7 +1556,7 @@ mod wire_check {
             let mut dial = Dialling::direct(false);
             queueing
                 .answer(
-                    &[Out::Session(Session::stated(false, 0, 0))],
+                    &[Out::Session(session_stated(false, 0, 0))],
                     |_| &[][..],
                     None,
                     &mut dial,
@@ -1605,12 +1599,8 @@ mod wire_check {
         let account = Arc::new(Counted::default());
         let held = held(&StorageSource::new(account));
         let mut wire = Wire::new(Role::Answer);
-        wire.check(
-            &[Out::Session(Session::stated(false, 0, 0))],
-            |_| &[][..],
-            0,
-        )
-        .unwrap();
+        wire.check(&[Out::Session(session_stated(false, 0, 0))], |_| &[][..], 0)
+            .unwrap();
         wire.announced(1).unwrap();
         // The engine asked for no end: an end mark is L5, the whole answer refused.
         let fault = wire

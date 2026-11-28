@@ -14,6 +14,7 @@
 //! Exit 0: done (diff: no change; check: equal); 1: a difference; 2: usage or read error.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 use std::path::PathBuf;
 use std::process::ExitCode;

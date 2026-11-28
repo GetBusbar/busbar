@@ -303,21 +303,6 @@ crate::kind! {
                 fn migrate_admit(&self, recoverable: u64) -> Result<(), crate::fail::Fail>;
             }
 
-            impl HostExt for crate::host::Host {
-                fn migrate_admit(&self, recoverable: u64) -> Result<(), crate::fail::Fail> {
-                    let head = recoverable.to_le_bytes();
-                    let call = crate::types::Call::new(0, &head, &[], &[]);
-                    let mut answer = [0u8; crate::ffi::RawOut::MIN];
-                    if crate::host::HostExt::service(self, SERVICE_MIGRATE_ADMIT, &call, &mut answer).0
-                        == crate::types::Status::OK
-                    {
-                        Ok(())
-                    } else {
-                        Err(crate::fail::Fail::refused(crate::fail::refused::R_CONFIG))
-                    }
-                }
-            }
-
             /// The host side of the store kind: a typed face over busbar-ffi's `Instance` (IF §10.4).
             /// `live` points into the plugin image and is valid because `inst` holds the image (I13).
             #[cfg(feature = "host")]
@@ -422,6 +407,22 @@ crate::kind! {
                 }
 
             }
+        }
+    }
+}
+
+/// The store kind's host service on the plugin's `Host` (`store::HostExt`), written beside the `kind!` block.
+impl store::HostExt for crate::host::Host {
+    fn migrate_admit(&self, recoverable: u64) -> Result<(), crate::fail::Fail> {
+        let head = recoverable.to_le_bytes();
+        let call = crate::types::Call::new(0, &head, &[], &[]);
+        let mut answer = [0u8; crate::ffi::RawOut::MIN];
+        if crate::host::HostExt::service(self, store::SERVICE_MIGRATE_ADMIT, &call, &mut answer).0
+            == crate::types::Status::OK
+        {
+            Ok(())
+        } else {
+            Err(crate::fail::Fail::refused(crate::fail::refused::R_CONFIG))
         }
     }
 }

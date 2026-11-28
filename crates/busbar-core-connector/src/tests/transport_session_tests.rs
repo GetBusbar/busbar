@@ -16,9 +16,7 @@ use tokio::sync::mpsc::error::TrySendError;
 
 use super::*;
 use crate::framed_stream::STREAM_STALL_DEFAULT_MS;
-use crate::outbound::records::{
-    ResetStated as _, SealedStated as _, SessionStated as _, END_FAILED, END_FLUSH, WIRE_CONTROL,
-};
+use crate::outbound::records::{END_FAILED, END_FLUSH, WIRE_CONTROL};
 use busbar_plugin_sdk::transport::{
     CR_DRAIN, CR_NORMAL, E_BODY, E_CLOSE, E_END, E_HEAD, E_REFUSE, E_REFUSE_HEAD_SENT, E_RESET,
     RESET_STALLED,
@@ -397,7 +395,7 @@ fn scripted(respond: Respond, stall_ms: Option<u32>, quarantined: bool) -> Scrip
         respond,
         stall_ms,
         quarantined,
-        records::Session::stated(true, 1 << 20, 4 << 20),
+        records::session_stated(true, 1 << 20, 4 << 20),
         Credits::default(),
     )
 }
@@ -1445,7 +1443,7 @@ struct Rig {
 #[test]
 fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
     use crate::outbound::records::{
-        Out as Item, StreamReset, WireSealed, RESET_NOT_PROCESSED, WIRE_PAYLOAD,
+        reset_stated, sealed_stated, Out as Item, RESET_NOT_PROCESSED, WIRE_PAYLOAD,
     };
     let mut answers = Answers::new(None, Instant::now());
     answers.start(Called::Timer, Instant::now());
@@ -1476,7 +1474,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
     assert!(
         matches!(&acts[0], Act::WirePart { stream: 3, class: WIRE_PAYLOAD, bytes } if acts.bytes(*bytes) == b"body")
     );
-    assert_eq!(acts[1], Act::WireSealed(WireSealed::stated(3, 0, 4, 20)));
+    assert_eq!(acts[1], Act::WireSealed(sealed_stated(3, 0, 4, 20)));
     assert_eq!(
         acts[2],
         Act::WireEnd {
@@ -1506,7 +1504,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
     assert_eq!(driven[3], Item::NoNewLanes);
     assert_eq!(
         driven[4],
-        Item::Reset(StreamReset::stated(5, 7, true)),
+        Item::Reset(reset_stated(5, 7, true)),
         "the far end's guarantee reaches the redial decision"
     );
 }
@@ -1528,7 +1526,7 @@ fn session_is_begins_statement_once_and_nobody_elses() {
     stated(&mut answers, Called::Begin, 1).expect("begin states the session");
     assert_eq!(
         answers.acts.as_slice(),
-        [Act::Session(crate::outbound::records::Session::stated(
+        [Act::Session(crate::outbound::records::session_stated(
             true,
             1 << 16,
             1 << 18
@@ -4363,7 +4361,7 @@ async fn a_reset_stream_s_late_body_does_not_close_the_window_of_an_accepted_con
         windowed(Arc::clone(&credits)),
         None,
         false,
-        records::Session::stated(true, 64, 256),
+        records::session_stated(true, 64, 256),
         Arc::clone(&credits),
     );
     let mut r = rig();
@@ -4766,7 +4764,7 @@ fn scripted_role(respond: Respond, role: u32) -> Scripted {
         respond,
         None,
         false,
-        records::Session::stated(false, 0, 0),
+        records::session_stated(false, 0, 0),
         Credits::default(),
     );
     s.conn.state_role(role);

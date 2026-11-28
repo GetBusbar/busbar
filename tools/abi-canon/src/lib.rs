@@ -17,6 +17,7 @@
 //! (`abi-canon render --rev <sha>`), and two renderings diff as text (`abi-canon diff`).
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod diff;
 pub mod lex;
