@@ -1,3 +1,5 @@
+# PT2a named scope "host streaming digest" (PM ACK 2026-11-28, rc.2 HOSTDIGEST): busbar-plugin-sdk +205,
+# plugin-loader +31 (ACK +18; +13 the SHA-384/512 stream arms), busbar-crypto +65 and busbar-crypto-backend +52 (backend API 5, PM item 2); total +353, no headroom.
 # PT1 remaining operation scopes: PM named scope ACK (2026-11-27), two sites and redundant block.
 # Exact count 422845 -> 422857 (+12); no added headroom or lint waiver.
 # PT1 stable statement attributes: PM named scope ACK (2026-11-27), 16 required bindings.
@@ -97,8 +99,8 @@ busbar-contract	24752
 busbar-core-admin	22086
 busbar-core-connector	25659
 busbar-core-oauth2	8718
-busbar-crypto	2653
-busbar-crypto-backend	1354
+busbar-crypto	2718
+busbar-crypto-backend	1406
 busbar-kernel	198941
 busbar-kernel-audit	8568
 busbar-kernel-breaker	1633
@@ -107,8 +109,8 @@ busbar-kernel-identity	505
 busbar-kernel-ledger	2424
 busbar-kernel-wal	713
 busbar-migrate	10734
-busbar-plugin-sdk	21994
+busbar-plugin-sdk	22199
 busbar-ports	4406
 busbar-seal	41
-plugin-loader	21030
-total	422634
+plugin-loader	21061
+total	422987

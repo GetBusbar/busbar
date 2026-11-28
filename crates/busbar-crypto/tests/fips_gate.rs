@@ -8,10 +8,11 @@
 //! CRYPTO-SEAM style, in a scratch workspace under this target's tmp dir. The scratch manifest names
 //! the stub as the facade's `busbar-crypto-backend` by path: the swap a private build makes with
 //! `[patch]`, without the git source a `[patch]` must resolve (the build runs offline). Asserted:
-//! - the stub as written (`API = 4`, `EXTERNAL_PLUGINS = false`) builds;
+//! - the stub as written (`API = 5`, `EXTERNAL_PLUGINS = false`) builds;
 //! - the facade without its `dtls` feature builds over that stub (no DTLS item) and its
 //!   `dtls_provider` and `dtls_self_signed` answer `ProviderUnavailable` (DTLS grows beside the contract);
-//! - the same stub keeping `API = 1`, 2 or 3 (3 still carried the DTLS provider), or not defining
+//! - the same stub keeping `API = 1`, 2, 3 (3 still carried the DTLS provider) or 4 (4 had no
+//!   incremental SHA-384/SHA-512), or not defining
 //!   `EXTERNAL_PLUGINS`, fails to compile at the facade's contract block, so a backend that never
 //!   heard of the gate cannot admit by omission;
 //! - the same stub not defining `VALIDATION` (feature `missing`) fails to compile with the error
@@ -70,6 +71,7 @@ test-support = []
 api1 = ["busbar-crypto-backend/api1"]
 api2 = ["busbar-crypto-backend/api2"]
 api3 = ["busbar-crypto-backend/api3"]
+api4 = ["busbar-crypto-backend/api4"]
 silent = ["busbar-crypto-backend/silent"]
 missing = ["busbar-crypto-backend/missing"]
 conformance = []
@@ -98,6 +100,7 @@ path = '{lib}'
 api1 = []
 api2 = []
 api3 = []
+api4 = []
 silent = []
 missing = []
 "#,
@@ -157,7 +160,7 @@ fn fails_in(o: &Output, file: &str, item: &str) -> bool {
 }
 
 /// The 1.6.0 contract's refusal of any other API (ADMIN-API-1.6-ONE-MODEL CA-17).
-const API_REFUSAL: &str = "busbar-crypto-backend API must be 4 (the 1.6.0 contract: VALIDATION and the checked operations, no DTLS provider); update the backend";
+const API_REFUSAL: &str = "busbar-crypto-backend API must be 5 (the 1.6.0 contract: VALIDATION, the checked operations and the incremental SHA-384/SHA-512, no DTLS provider); update the backend";
 
 #[test]
 fn c_fips_gate_and_fill_checked_on_a_stub_backend() {
@@ -166,19 +169,19 @@ fn c_fips_gate_and_fill_checked_on_a_stub_backend() {
     let control = cargo(&dir, &["check"], "");
     assert!(
         control.status.success(),
-        "the deny-list stub as written (API = 4, EXTERNAL_PLUGINS = false) must build:\n{}",
+        "the deny-list stub as written (API = 5, EXTERNAL_PLUGINS = false) must build:\n{}",
         shown(&control)
     );
 
     // DTLS grows beside the contract (DATAGRAM-CARRIER design section 9): without its `dtls` feature
-    // the facade names no backend DTLS item, so this API 4 stub (no DTLS_API, no dtls_provider)
+    // the facade names no backend DTLS item, so this API 5 stub (no DTLS_API, no dtls_provider)
     // builds it, and both DTLS calls answer ProviderUnavailable.
     let dtls = cargo(&dir, &["run", "--bin", "dtls_probe"], "");
     let want =
         "dtls_provider=Err(ProviderUnavailable)\ndtls_self_signed=Err(ProviderUnavailable)\n";
     assert!(
         dtls.status.success() && String::from_utf8_lossy(&dtls.stdout) == want,
-        "the facade without `dtls` over the API 4 stub: want\n{want}got\n{}",
+        "the facade without `dtls` over the API 5 stub: want\n{want}got\n{}",
         shown(&dtls)
     );
 
@@ -201,6 +204,13 @@ fn c_fips_gate_and_fill_checked_on_a_stub_backend() {
         fails_with(&stale_api3, API_REFUSAL),
         "a backend that keeps API = 3 (the DTLS provider) must fail to compile at the contract block:\n{}",
         shown(&stale_api3)
+    );
+
+    let stale_api4 = cargo(&dir, &["check", "--features", "api4"], "");
+    assert!(
+        fails_with(&stale_api4, API_REFUSAL),
+        "a backend that keeps API = 4 (no incremental SHA-384/SHA-512) must fail to compile at the contract block:\n{}",
+        shown(&stale_api4)
     );
 
     let silent = cargo(&dir, &["check", "--features", "silent"], "");
