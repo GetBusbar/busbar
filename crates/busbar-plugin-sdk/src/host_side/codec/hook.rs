@@ -11,9 +11,9 @@ use crate::kinds::hook::hook::{
 use crate::records::{Full, RecErr, Records, Writer, tag as gtag};
 
 /// The most D_WORD items one describe answer may carry.
-const MAX_WORDS: usize = 8;
+pub const MAX_WORDS: usize = 8;
 /// The longest strategy word, in bytes.
-const MAX_WORD_LEN: usize = 32;
+pub const MAX_WORD_LEN: usize = 32;
 
 /// One fact's value in a view: a number or a text.
 #[derive(Clone, Copy, Debug)]
