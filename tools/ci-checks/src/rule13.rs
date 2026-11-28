@@ -581,7 +581,7 @@ impl<'ast> Visit<'ast> for Probe<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{unload_findings, ADMIT, IMAGE_TABLE, STAGE};
+    use super::{unload_findings, ADMIT, DOOR, IMAGE_TABLE, STAGE};
 
     const STAGE_OK: &str = r#"
 use libloading::Library;
