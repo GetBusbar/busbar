@@ -117,7 +117,7 @@ fn check_deployment(
     planes: &[LinkedClaims],
     linked: &[crate::root::min3_framers::LinkedCarrier],
     installed: &[crate::root::min3_framers::InstalledCarrier],
-    described: impl Fn(&str) -> Option<(busbar_plugin_abi::types::KindCode, u64)>,
+    described: impl Fn(&str) -> Option<(busbar_plugin_sdk::types::KindCode, u64)>,
 ) -> Result<(), BootRefusal> {
     let carriers = crate::root::min3_framers::assignment(linked, installed, |identity| {
         described(identity).is_some()

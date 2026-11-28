@@ -492,7 +492,7 @@ mod signer {
         let mut altered = bytes.clone();
         let at = altered
             .windows(crate::scan::STAMP_SIZE)
-            .position(|w| w.starts_with(&busbar_plugin_abi::stamp::STAMP_MAGIC))
+            .position(|w| w.starts_with(&busbar_plugin_sdk::stamp::STAMP_MAGIC))
             .expect("the fixture carries a stamp");
         // Stamp offset 40: the kind fingerprint (`layout`).
         altered[at + 40] ^= 1;
