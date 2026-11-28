@@ -205,11 +205,12 @@ fn scan_in(toks: &[Tok], module: Option<&str>, found: &mut Found) -> Result<(), 
                     let module = module.ok_or("a vocab! block outside a module")?;
                     found.vocabs.push((module.to_string(), items(body, &[])?));
                 }
-                "kind" if module.is_none() || module == Some("kinds") => {
-                    // Only a block starting with the trait line is a kind; `@`-prefixed internal calls are not.
-                    if !is_punct(body.first(), "@") {
-                        found.kinds.push(kind(body)?);
-                    }
+                // Only a block starting with the trait line is a kind; `@`-prefixed internal calls are not.
+                "kind"
+                    if (module.is_none() || module == Some("kinds"))
+                        && !is_punct(body.first(), "@") =>
+                {
+                    found.kinds.push(kind(body)?);
                 }
                 _ => {}
             }
@@ -697,7 +698,7 @@ fn ty_at(toks: &[Tok]) -> Result<(Ty, &[Tok]), String> {
                 }
                 match t.get(i) {
                     Some(Tok::Ident(x)) => {
-                        last = x.clone();
+                        last.clone_from(x);
                         i += 1;
                     }
                     _ => break,
@@ -942,7 +943,7 @@ fn consts(b: &[Tok]) -> Result<Vec<Const>, String> {
         let parts = split_commas(&expr);
         if parts.len() == 2 && is_ident(parts[1].first(), "since") {
             since = lit_u64(parts[1].get(2));
-            expr = parts[0].clone();
+            expr.clone_from(&parts[0]);
         }
         out.push(Const {
             scope: Vec::new(),

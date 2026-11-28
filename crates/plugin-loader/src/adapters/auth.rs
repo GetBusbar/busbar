@@ -27,10 +27,12 @@ use crate::call::kinds::auth::Proxy;
 use crate::call::Mono;
 use crate::instance::ErrorBook;
 use busbar_plugin_sdk::host_side::codec::auth as codec;
+#[cfg(test)]
+use busbar_ports::auth::decode_login_identity;
 use busbar_ports::auth::{
-    decode_login_identity, decode_respond_ok, decode_verify_ok, AuthIn, AuthPort, FrameIn,
-    FrameOut, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn,
-    Verify, VerifyAnswer, VerifyOk,
+    decode_respond_ok, decode_verify_ok, AuthIn, AuthPort, FrameIn, FrameOut, Identity,
+    LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify, VerifyAnswer,
+    VerifyOk,
 };
 use busbar_ports::codec::auth as enc;
 use busbar_ports::PluginCode;

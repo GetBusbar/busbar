@@ -7,12 +7,13 @@
 use std::sync::Arc;
 
 use busbar_contract::secure::SecureVec;
+#[cfg(test)]
 use busbar_plugin_sdk::auth::{self as abi, tag as t};
 use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_plugin_sdk::host_side::codec::auth::{self as codec, VerifiedIdentity, VerifyRead};
-use busbar_plugin_sdk::records::{
-    record_size, tag, FactTextRec, Fixed, Full, PairRec, Rec, RecErr, Records, Writer,
-};
+#[cfg(test)]
+use busbar_plugin_sdk::records::{tag, Writer};
+use busbar_plugin_sdk::records::{Fixed, Full, RecErr, Records};
 
 use crate::{CallCx, PortError};
 

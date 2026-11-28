@@ -30,9 +30,12 @@ use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 use busbar_plugin_sdk::host_side::scrub::Scrub;
 use busbar_plugin_sdk::host_side::watch::ENTRY_DESCRIBE;
-use busbar_plugin_sdk::need::{egress, need_flag, op};
-use busbar_plugin_sdk::plugin::{ENDPOINTS_MAX, ENDPOINT_DEST_MAX};
-use busbar_plugin_sdk::records::{tag, CeilingRec, EndpointRec, Records};
+use busbar_plugin_sdk::need::need_flag;
+#[cfg(test)]
+use busbar_plugin_sdk::need::{egress, op};
+#[cfg(test)]
+use busbar_plugin_sdk::records::EndpointRec;
+use busbar_plugin_sdk::records::{tag, CeilingRec, Records};
 use busbar_plugin_sdk::types::KindCode;
 
 use crate::admit::Admitted;
