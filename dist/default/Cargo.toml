@@ -697,7 +697,7 @@ members = [".", "airgap-proof"]
 default-members = ["."]
 
 [workspace.dependencies]
-busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "cb5443c8329c20b14f4a6dc779cb422170ffbf69" }
+busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "8c7573f75d3d9ae2893d3c39af62df1f1c5c9f5d" }
 busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "d48de086a0ef47dffc68e861d41dd125c059a55b" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
@@ -729,7 +729,7 @@ busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", 
 # negotiate h2 makes hyper's connection at its first byte, so an accepted idle conn holds none.
 # 9f38add153 (integration head): hyper's own HTTP/1.1 and HTTP/2 servers (hyper-util dropped), a cut HTTP/2 body
 # sends RST_STREAM CANCEL also after a finished answer, and a sized HTTP/2 body's one DATA carries END_STREAM.
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "68295575a7528845fe368585638adef7a12955dc" }
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "301f6c4193706f6e7fca77a18815030e7193df78" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
@@ -765,7 +765,7 @@ busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-compl
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 1.0 head cb80ce3490 (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
 # that repo's plugin CI. Its media stack (str0m, aes) is pinned in that repo's own manifest.
-busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "e618c1f0aec61279ba891e65384f5f6e018b272f" }
+busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "5341b4aa7238b1d9de4a0a9622d2dca8f48c3d06" }
 # THE MEMORY STORE (kind: store), pulled at a pinned rev: the logic crate the root links on its store
 # axis in every build (`[package.metadata.busbar.linked] store-memory`) and the plugin loader's `store`
 # both-ways fixture. The kernel names it under no name: its tests link the external testkit's R-FIX3

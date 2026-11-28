@@ -1007,7 +1007,7 @@ dependencies = [
 [[package]]
 name = "busbar-store-sqlite"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=cb5443c8329c20b14f4a6dc779cb422170ffbf69#cb5443c8329c20b14f4a6dc779cb422170ffbf69"
+source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=8c7573f75d3d9ae2893d3c39af62df1f1c5c9f5d#8c7573f75d3d9ae2893d3c39af62df1f1c5c9f5d"
 dependencies = [
  "busbar-plugin-sdk",
  "rusqlite",
@@ -1017,7 +1017,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=68295575a7528845fe368585638adef7a12955dc#68295575a7528845fe368585638adef7a12955dc"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=301f6c4193706f6e7fca77a18815030e7193df78#301f6c4193706f6e7fca77a18815030e7193df78"
 dependencies = [
  "busbar-plugin-sdk",
  "bytes",
@@ -1035,7 +1035,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-webrtc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=e618c1f0aec61279ba891e65384f5f6e018b272f#e618c1f0aec61279ba891e65384f5f6e018b272f"
+source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=5341b4aa7238b1d9de4a0a9622d2dca8f48c3d06#5341b4aa7238b1d9de4a0a9622d2dca8f48c3d06"
 dependencies = [
  "busbar-plugin-sdk",
  "foldhash 0.2.0",
