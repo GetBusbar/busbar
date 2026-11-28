@@ -32,6 +32,10 @@ struct UnitEntry {
     invocation_owner: Option<busbar_contract::services::Incarnation>,
     child_ancestry: Vec<Arc<str>>,
     record: Option<Arc<UnitRecord>>,
+    /// SDK rc.2: the unit's generic ledger (`busbar_ports::ledger`): open from its registration, so a LEDGER row
+    /// a non-plane call states for it (its auth admission, its hooks, its custody) is kept on it; held until the
+    /// unit ends.
+    ledger: Option<Arc<busbar_ports::ledger::OpenLedger>>,
     /// What admitted the unit, for `ticket.take`: `Some(Some(record))` the record of the ticket
     /// the gate spent admitting it, `Some(None)` a key; `None` never stated, or taken. The unit's
     /// end drops what was never taken.
@@ -102,6 +106,9 @@ impl UnitRecords {
     pub fn admitted(&self, unit: u64, record: UnitRecord) {
         let mut units = self.lock(unit);
         let entry = units.entry(unit).or_default();
+        if entry.ledger.is_none() {
+            entry.ledger = busbar_ports::ledger::open(unit);
+        }
         entry.signed_authority = None;
         entry.data_gate = None;
         entry.invocation_owner = None;
@@ -120,6 +127,9 @@ impl UnitRecords {
     ) {
         let mut units = self.lock(unit);
         let entry = units.entry(unit).or_default();
+        if entry.ledger.is_none() {
+            entry.ledger = busbar_ports::ledger::open(unit);
+        }
         entry.signed_authority = None;
         entry.data_gate = None;
         entry.invocation_owner = Some(caller.incarnation().clone());
@@ -145,6 +155,7 @@ impl UnitRecords {
             return false;
         };
         slot.insert(UnitEntry {
+            ledger: busbar_ports::ledger::open(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::pending(),
@@ -172,6 +183,7 @@ impl UnitRecords {
         };
         let record = Arc::new(record);
         slot.insert(UnitEntry {
+            ledger: busbar_ports::ledger::open(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::pending(),
@@ -205,6 +217,7 @@ impl UnitRecords {
         };
         let record = Arc::new(record);
         slot.insert(UnitEntry {
+            ledger: busbar_ports::ledger::open(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::unbilled(),
@@ -252,6 +265,7 @@ impl UnitRecords {
             return false;
         };
         slot.insert(UnitEntry {
+            ledger: busbar_ports::ledger::open(unit),
             record: Some(Arc::new(UnitRecord {
                 principal: Some(authority.original_key().clone()),
                 depth,

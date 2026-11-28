@@ -495,6 +495,7 @@ impl Shared {
             request_id: delivery,
             stack: CallStack::default(),
             mono_ns: at.mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         }
     }
 

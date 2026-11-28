@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::measurement::UnitCount;
-use busbar_contract::measurement::UNITS_REPORTED;
+use busbar_contract::measurement::{UNITS_REPORTED, UNITS_REPORTED_MICROS};
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::UnitKey;
 use busbar_plugin_sdk::plane::{AUDIT_APPLIED, AUDIT_REJECTED};
@@ -36,13 +36,23 @@ fn classes() -> Arc<[String]> {
     Arc::from(vec!["requests".to_string(), "tokens".to_string()])
 }
 
+/// A session whose plane stated each row's total so far in WHOLE units (kept as `whole * 1_000_000` micros).
 fn usage(rows: &[(&str, u64)]) -> SessionUsage {
+    let micros: Vec<(&str, u64)> = rows
+        .iter()
+        .map(|&(class, whole)| (class, whole * 1_000_000))
+        .collect();
+    usage_micros(&micros)
+}
+
+/// A session whose plane stated each row as its LEDGER total so far, in millionths of a unit (the wire form).
+fn usage_micros(rows: &[(&str, u64)]) -> SessionUsage {
     // The plane described every class these rows name (NEEDS 142); the unit's class list is the
     // money's own second check.
     let described: Vec<&str> = rows.iter().map(|row| row.0).collect();
     let mut u = SessionUsage::declaring(&described);
-    for &(class, amount) in rows {
-        u.ledger(class, amount * 1_000_000).unwrap();
+    for &(class, total_micros) in rows {
+        u.ledger(class, total_micros).unwrap();
     }
     u
 }
@@ -110,15 +120,18 @@ fn a_usage_becomes_a_count_at_its_class_index_and_source() {
 }
 
 #[test]
-fn a_whole_count_is_stated_whole_and_nothing_is_rounded() {
+fn a_whole_count_is_stated_whole_a_fraction_in_micro_units_and_nothing_is_rounded() {
     let counted = unit_counts(&usage(&[("tokens", 1_234_567)]), &classes());
     assert_eq!(counted.counts[0].amount, 1_234_567);
     assert_eq!(counted.counts[0].source, UNITS_REPORTED);
     assert!(counted.rounded.is_empty());
-    let counted = unit_counts(&usage(&[("tokens", 1_500_001)]), &classes());
+    // 1.500001 tokens: a LEDGER total is in millionths, so the count is stated in micro-units, exactly.
+    let counted = unit_counts(&usage_micros(&[("tokens", 1_500_001)]), &classes());
+    assert_eq!(counted.counts[0].amount, 1_500_001);
+    assert_eq!(counted.counts[0].source, UNITS_REPORTED_MICROS);
     assert!(
         counted.rounded.is_empty(),
-        "a LEDGER count has no scale to round"
+        "a LEDGER total is never finer than a micro-unit, so nothing is rounded"
     );
 }
 
@@ -136,11 +149,20 @@ fn a_checkpoint_hands_the_budget_the_cumulative_counts_and_returns_its_verdict()
         ..Seam::default()
     });
     let m = money(Arc::clone(&seam), Arc::default());
-    let verdict = m.checkpoint(&ctx(), &usage(&[("tokens", 10)]), None);
+    let mut held = usage(&[("tokens", 10)]);
+    let verdict = m.checkpoint(&ctx(), &held, None);
     assert_eq!(verdict, Checkpoint::Cut);
     assert_eq!(
         seam.counts.lock().unwrap()[0],
         vec![(1, UNITS_REPORTED, 10)]
+    );
+    // A later, lower total corrects the session's figure: the next checkpoint hands the budget 4, not 14.
+    held.ledger("tokens", 4_000_000).unwrap();
+    assert_eq!(m.checkpoint(&ctx(), &held, None), Checkpoint::Cut);
+    assert_eq!(
+        seam.counts.lock().unwrap()[1],
+        vec![(1, UNITS_REPORTED, 4)],
+        "the latest total, never a sum"
     );
 }
 
@@ -293,13 +315,18 @@ fn the_usage_audit_actions_are_registered_diagnostics_named_by_their_slug() {
 }
 
 #[test]
-fn a_whole_count_is_never_audited_rounded() {
+fn a_ledger_total_is_never_audited_rounded() {
     let audits = Arc::new(Audits::default());
     let m = money(Arc::new(Seam::default()), Arc::clone(&audits));
     m.checkpoint(&ctx(), &usage(&[("tokens", 1_234_567)]), Some("alice"));
+    m.checkpoint(
+        &ctx(),
+        &usage_micros(&[("tokens", 1_234_567_891)]),
+        Some("alice"),
+    );
     assert!(
         audits.0.lock().unwrap().is_empty(),
-        "a LEDGER count carries no scale, so no row is rounded"
+        "a LEDGER total is in millionths (scale 6), so no row is rounded"
     );
 }
 
@@ -481,12 +508,12 @@ fn a_refused_report_after_a_stated_unread_is_still_one_row_naming_both() {
     let seam = Arc::new(Marks::default());
     let audits = Arc::new(Audits::default());
     let m = PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _);
-    m.refused(&ctx(), UsageInvalid::Overflow, &held, None);
+    m.refused(&ctx(), UsageInvalid::Class, &held, None);
     m.ended(&ctx(), Ending::Failed, &held, None);
     let rows = unread_rows(&audits);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
         rows[0].1,
-        "unit:9 lane: reason:unpriced refused:overflow unread:truncated"
+        "unit:9 lane: reason:unpriced refused:class unread:truncated"
     );
 }

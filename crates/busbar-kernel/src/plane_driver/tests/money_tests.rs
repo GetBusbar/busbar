@@ -4254,7 +4254,7 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
         for _ in 0..3 {
             port.refused(
                 &ctx(1),
-                UsageInvalid::Overflow,
+                UsageInvalid::Class,
                 &SessionUsage::default(),
                 Some("k"),
             );

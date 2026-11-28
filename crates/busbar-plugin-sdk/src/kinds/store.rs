@@ -870,7 +870,8 @@ pub mod plumbing {
             match recs.next_rec() {
                 None => return Ok(None),
                 Some(Err(e)) => return Err(CommitErr::Fault(e)),
-                Some(Ok(rec)) if rec.tag == tag::METRIC => {}
+                Some(Ok(rec))
+                    if matches!(rec.tag, tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD) => {}
                 Some(Ok(rec)) => return Ok(Some(rec)),
             }
         }

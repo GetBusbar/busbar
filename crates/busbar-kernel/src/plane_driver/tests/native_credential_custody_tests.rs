@@ -397,6 +397,7 @@ async fn the_per_hop_binding_never_renders_the_secret_in_a_debug_line() {
         request_id: 1,
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     assert!(
         binding.credential(cx(), &input, None).await.is_err(),

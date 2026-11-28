@@ -13,7 +13,7 @@ use crate::adapters::plane::{
 use busbar_plugin_sdk::fail::FaultReason;
 use busbar_plugin_sdk::plane::{self as p, tag as t};
 use busbar_plugin_sdk::records::tag as g;
-use busbar_plugin_sdk::records::{LedgerDeclRec, RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{RecErr, Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::Declaration;
 
 // Row 8: the SIGN intent (SignRec { check, flags } + payload), retired by the move.
@@ -236,13 +236,13 @@ fn a_work_open_states_its_run_lifetime_within_thirty_days() {
     );
 }
 
-/// A describe of one admitted route and one usage class whose reserved word is `word`.
-fn usage_class(word: u32) -> Result<PlaneDescribe, DescribeInvalid> {
-    decode_describe(Records::new(class_describe(word).as_bytes()), p::ALL, 0)
+/// A describe of one admitted route and one ledger thing named `thing`.
+fn usage_class(thing: &[u8]) -> Result<PlaneDescribe, DescribeInvalid> {
+    decode_describe(Records::new(class_describe(thing).as_bytes()), p::ALL, 0)
 }
 
 /// The items of [`usage_class`]'s describe.
-fn class_describe(word: u32) -> Reply {
+fn class_describe(thing: &[u8]) -> Reply {
     let mut r = Reply::new();
     r.put_pod(
         t::D_ROUTE_CALLER,
@@ -266,25 +266,21 @@ fn class_describe(word: u32) -> Reply {
     }
     admission.extend_from_slice(b"agent");
     r.put(t::D_ROUTE_ADMISSION, &admission).unwrap();
-    r.put_pod_tail(
-        g::D_LEDGER,
-        &LedgerDeclRec { flags: word, _r: 0 },
-        b"tokens.in",
-    )
-    .unwrap();
+    r.put(g::D_LEDGER, thing).unwrap();
     r
 }
 
 #[test]
-fn a_usage_class_states_whether_its_price_is_optional() {
-    let required = usage_class(0).expect("a required class loads");
-    let optional = usage_class(1).expect("an optional class loads");
-    assert_eq!(required.usage_classes.len(), 1);
-    assert_eq!(optional.usage_classes.len(), 1);
+/// SDK rc.2 (owner): a ledger thing is its name alone (no price flag): an unpriced thing is recorded, never billed,
+/// and never refuses a configuration, so every declared thing may stay unpriced.
+fn a_ledger_thing_is_its_name_alone_and_may_stay_unpriced() {
+    let declared = usage_class(b"tokens.in").expect("a thing loads");
+    assert_eq!(declared.usage_classes.len(), 1);
+    assert_eq!(declared.price_optional, vec![Box::<str>::from("tokens.in")]);
     assert_eq!(
-        usage_class(2).unwrap_err(),
+        usage_class(b"Tokens In").unwrap_err(),
         DescribeInvalid("describe.ledger"),
-        "no other flag"
+        "a name outside the thing grammar"
     );
 }
 
@@ -297,7 +293,7 @@ fn the_retired_money_describe_items_are_refused_as_retired() {
             p::RETIRED_TAGS.contains(&tag),
             "{tag:#06x} is on the plane retired list"
         );
-        let mut r = class_describe(0);
+        let mut r = class_describe(b"tokens.in");
         r.put(tag, b"tokens.in").unwrap();
         assert_eq!(
             decode_describe(Records::new(r.as_bytes()), p::ALL, 0).err(),
@@ -346,7 +342,7 @@ fn the_selected_session_words_are_retired_and_refused_as_retired() {
 /// Row 1-I: a describe stating D_ATTEMPT_CLASS is refused as a retired item, whatever else it states.
 #[test]
 fn a_describe_stating_an_attempt_class_is_refused_as_retired() {
-    let mut r = class_describe(0);
+    let mut r = class_describe(b"tokens.in");
     r.put(D_ATTEMPT_CLASS, b"tokens.in").unwrap();
     assert_eq!(
         decode_describe(Records::new(r.as_bytes()), p::ALL, 0).err(),
@@ -376,18 +372,18 @@ fn each_instance_counts_its_own_coded_refusals_and_logs_its_first() {
 /// (BUSBAR-7115); any other describe refusal is not.
 #[test]
 fn a_retired_describe_word_is_coded_as_a_retired_word() {
-    let mut r = class_describe(0);
+    let mut r = class_describe(b"tokens.in");
     r.put(D_ATTEMPT_CLASS, b"tokens.in").unwrap();
     let refused = decode_describe(Records::new(r.as_bytes()), p::ALL, 0).unwrap_err();
     assert!(crate::adapters::plane::retired_describe(refused));
     let fact = decode_describe(
-        Records::new(class_describe(0).as_bytes()),
+        Records::new(class_describe(b"tokens.in").as_bytes()),
         p::ALL,
         u64::from(FB_ATTEMPT_USAGE),
     )
     .unwrap_err();
     assert!(crate::adapters::plane::retired_describe(fact));
     assert!(!crate::adapters::plane::retired_describe(
-        usage_class(2).unwrap_err()
+        usage_class(b"Tokens In").unwrap_err()
     ));
 }

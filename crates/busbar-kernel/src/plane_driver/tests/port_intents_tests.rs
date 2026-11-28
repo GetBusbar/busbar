@@ -3490,7 +3490,7 @@ fn r13_a_run_usage_answer_keeps_its_fee_unit_row_on_the_unit_and_hands_the_run_o
         Task::begin_booked(&script, &req(), b"", &Quiet, &NoBooks, &resolver).expect("opens");
     let fee = crate::plane_driver::port_session::UsageItem {
         class: busbar_contract::plane::PER_REQUEST.into(),
-        amount: 1,
+        amount: 1_000_000,
     };
     assert_eq!(
         first.usage,
@@ -3504,13 +3504,13 @@ fn r13_a_run_usage_answer_keeps_its_fee_unit_row_on_the_unit_and_hands_the_run_o
         .iter()
         .map(|row| (&*row.class, row.amount))
         .collect();
-    assert_eq!(kept, [(busbar_contract::plane::PER_REQUEST, 1)]);
+    assert_eq!(kept, [(busbar_contract::plane::PER_REQUEST, 1_000_000)]);
     let mut answers = Vec::new();
     finish(task.resolve(first, &mut answers, &resolver, &Quiet)).expect("resolves");
     // The run's statement (what its receipt digest is taken over) carries no fee-unit row.
     assert_eq!(
         host.seen(),
-        [r#"run_usage run=wk-1 evidence=true rows=[("widgets", 18)]"#]
+        [r#"run_usage run=wk-1 evidence=true rows=[("widgets", 18000000)]"#]
     );
 }
 

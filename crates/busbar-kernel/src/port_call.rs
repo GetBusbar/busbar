@@ -166,6 +166,7 @@ mod tests {
             request_id: 1,
             stack: CallStack::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         }
     }
 

@@ -242,6 +242,7 @@ fn cx() -> CallCx {
         request_id: 1,
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 fn input(scope: Option<&str>) -> UpstreamIn<'_> {

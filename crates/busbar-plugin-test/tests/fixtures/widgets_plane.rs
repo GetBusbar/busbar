@@ -20,8 +20,9 @@
 //! - `upstream`: `POST` [`PATH`] on CARRIER_DEFAULT (the member URL's scheme picks its HTTP carrier) with no
 //!   credential, [`COUNT_HEADER`]: N, the client's body.
 //! - The far end's 2xx head becomes the client's head (status as given), its body the client's body, and at its
-//!   end the plane states LEDGER [`WIDGETS`] = N (what this answer added) before END. A 5xx head asks core to retry
-//!   (ATTEMPT RETRY, server class); any other status reaches the client with no usage.
+//!   end the plane states one LEDGER row, [`WIDGETS`] = the request's total N in millionths (`N * ledger::MICROS`),
+//!   before END. A 5xx head asks core to retry (ATTEMPT RETRY, server class); any other status reaches the client
+//!   with no usage.
 //!
 //! - One sum (D_LEDGER_SUM): [`WIDGET_POINTS`] = [`WIDGETS`] + [`GADGETS`], a unit in the same list as the two
 //!   classes. A booted node's start stage installs it from this describe under the instance's name.
@@ -35,7 +36,7 @@ use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::need::ChainBytes;
 use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
 use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_sdk::records::{tag as head, Out, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::records::{ledger, tag as head, Out, Records, Reply, U32Rec, Writer};
 use busbar_plugin_sdk::types::Bytes;
 use busbar_plugin_sdk::vocab::route1::{self, Has};
 use busbar_plugin_sdk::Plane;
@@ -118,7 +119,7 @@ impl Open for WidgetsPlane {
             .upstream_path("/members/*")
             .item_text(t::D_GROUP_PATH, "/groups/*");
         // The two things (D_LEDGER): counts, both price-required.
-        d.ledger(WIDGETS, 0).ledger(GADGETS, 0);
+        d.ledger(WIDGETS).ledger(GADGETS);
         let mut items = Reply::new();
         // The route in the one legal shape (D_ROUTE, D_ROUTE_ADMISSION, D_ROUTE_CALLER), judged by the load rules
         // before it is written, then the classes it charges (D_ROUTE_CHARGES).
@@ -242,7 +243,8 @@ impl Plane for WidgetsPlane {
         }
         if flags & p::P_END != 0 {
             if s.succeeded {
-                out.put_ledger(WIDGETS, s.widgets.saturating_mul(1_000_000))?;
+                // The request's total so far of widgets, in millionths: one LEDGER row, the final total.
+                out.put_ledger(WIDGETS, s.widgets.saturating_mul(ledger::MICROS))?;
             }
             out.put(t::END, b"")?;
         }

@@ -484,6 +484,7 @@ fn resolve_ref_answers_kernel_callers_and_registers_in_no_instance() {
         request_id: 0,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let value = fx
         .custody
@@ -571,6 +572,7 @@ fn kernel_cx() -> CallCx {
         request_id: 0,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 

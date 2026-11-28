@@ -47,6 +47,8 @@ pub struct HookAdapter<N: Needs> {
     /// Where the METRIC records of an OK answer go (core's recorder, by the instance's configured name); `None`
     /// when core made no recorder.
     metrics: Option<Arc<InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
 }
 
 impl<N: Needs> HookAdapter<N> {
@@ -62,6 +64,7 @@ impl<N: Needs> HookAdapter<N> {
             latch: AtomicBool::new(false),
             io,
             metrics: None,
+            ledger: None,
         }
     }
 
@@ -69,6 +72,14 @@ impl<N: Needs> HookAdapter<N> {
     #[must_use]
     pub fn recording(mut self, metrics: Option<Arc<InstanceMetrics>>) -> Self {
         self.metrics = metrics;
+        self
+    }
+
+    pub(crate) fn ledgering(
+        mut self,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
+    ) -> Self {
+        self.ledger = ledger;
         self
     }
 
@@ -95,12 +106,20 @@ impl<N: Needs> HookAdapter<N> {
     }
 
     /// An answer as the port's value. REFUSED and FAILED are `PortError`s; any other status is a contract break.
-    fn finish(&self, answer: &Answer<'_>) -> Result<HookAnswer, PortError> {
+    fn finish(
+        &self,
+        answer: &Answer<'_>,
+        key: busbar_ports::ledger::LedgerKey,
+    ) -> Result<HookAnswer, PortError> {
         let inst = self.proxy.instance();
         let status = answer.status;
         if status == Status::OK {
-            return decode_ok(answer, &inst.scrub, self.metrics.as_deref())
-                .map_err(|e| PortError::Call(CallError::Fault(e)));
+            let out = decode_ok(answer, &inst.scrub, self.metrics.as_deref())
+                .map_err(|e| PortError::Call(CallError::Fault(e)))?;
+            // SDK rc.2: the hook's LEDGER rows, kept on the request the call was made for.
+            super::record_ledger(answer, self.ledger.as_deref(), key)
+                .map_err(|e| PortError::Call(CallError::Fault(e)))?;
+            return Ok(out);
         }
         let refused = status == Status::REFUSED;
         if !refused && status != Status::FAILED {
@@ -156,7 +175,7 @@ impl<N: Needs> HookPort for HookAdapter<N> {
                     .proxy
                     .on(out, crate::call::at(&cx), point, args.bytes())
                     .map_err(PortError::Call)?;
-                self.finish(&answer)
+                self.finish(&answer, cx.ledger)
             });
             return HookCall::Done(r);
         }
@@ -171,7 +190,7 @@ impl<N: Needs> HookPort for HookAdapter<N> {
                 .on_io(&mut drv, crate::call::at(&cx), req, point)
                 .await
                 .map_err(PortError::Call)?;
-            self.finish(&owned.answer())
+            self.finish(&owned.answer(), cx.ledger)
         }))
     }
 }

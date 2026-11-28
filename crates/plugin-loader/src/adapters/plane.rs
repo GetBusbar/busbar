@@ -348,17 +348,16 @@ pub fn decode_describe(
             // expectation: core's expectation of a thing is the operator's (`<plane>.expected_units`).
             g::D_LEDGER => {
                 let bad = DescribeInvalid("describe.ledger");
-                let (flags, thing) =
-                    busbar_plugin_sdk::host_side::answer::decode_ledger_decl(rec.body)
-                        .map_err(|_| bad)?;
+                let thing = busbar_plugin_sdk::host_side::answer::decode_ledger_decl(rec.body)
+                    .map_err(|_| bad)?;
                 if usage_classes.len() >= ledger::THINGS_MAX
                     || usage_classes.iter().any(|x| *x.class == *thing)
                 {
                     return Err(bad);
                 }
-                if flags & ledger::LD_PRICE_OPTIONAL != 0 {
-                    d.price_optional.push(thing.into());
-                }
+                // SDK rc.2 (owner): an unpriced thing is recorded, never billed, and never refuses a configuration: every
+                // thing is what `price_optional` meant (a lane that leaves it out states it at 0 at apply).
+                d.price_optional.push(thing.into());
                 usage_classes.push(UsageClass {
                     class: thing.into(),
                     expected_units: None,
@@ -4457,8 +4456,7 @@ mod tests {
             "/poll/{*rest}",
         );
         r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
-        let thing = busbar_plugin_sdk::records::LedgerDeclRec { flags: 0, _r: 0 };
-        r.put_pod_tail(g::D_LEDGER, &thing, b"tokens.in").unwrap();
+        r.put(g::D_LEDGER, b"tokens.in").unwrap();
         // A token-unit thing is added by a declared sum (the pin guard refuses an image without one).
         r.put(
             g::D_LEDGER_SUM,
@@ -4485,25 +4483,23 @@ mod tests {
     /// loads, and a D_LEDGER with an unknown flag or a bad thing is `describe.ledger`.
     #[test]
     fn a_usage_class_is_a_retired_word_and_a_ledger_thing_loads() {
-        let state = |tag: u16, flags: u32, thing: &[u8]| {
+        let state = |tag: u16, thing: &[u8]| {
             let mut r = Reply::new();
             route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/chat");
-            let decl = busbar_plugin_sdk::records::LedgerDeclRec { flags, _r: 0 };
-            r.put_pod_tail(tag, &decl, thing).unwrap();
+            r.put(tag, thing).unwrap();
             describe(&r, p::ALL, 0)
         };
         assert_eq!(
-            state(0x0183, 0, b"tokens.in").unwrap_err(),
+            state(0x0183, b"tokens.in").unwrap_err(),
             DescribeInvalid("describe.retired")
         );
-        assert!(state(g::D_LEDGER, 0, b"tokens.in").is_ok());
-        assert!(state(g::D_LEDGER, ledger::LD_PRICE_OPTIONAL, b"tokens.in").is_ok());
+        assert!(state(g::D_LEDGER, b"tokens.in").is_ok());
         assert_eq!(
-            state(g::D_LEDGER, 2, b"tokens.in").unwrap_err(),
+            state(g::D_LEDGER, b"tokens in").unwrap_err(),
             DescribeInvalid("describe.ledger")
         );
         assert_eq!(
-            state(g::D_LEDGER, 0, b"Tokens In").unwrap_err(),
+            state(g::D_LEDGER, b"Tokens In").unwrap_err(),
             DescribeInvalid("describe.ledger")
         );
     }

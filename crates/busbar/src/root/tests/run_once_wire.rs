@@ -231,11 +231,11 @@ impl Host {
         }
     }
 
-    /// The plane's RUN_USAGE for `run`: [`STATED`] [`CLASS`], stated by the creator.
+    /// The plane's RUN_USAGE for `run`: [`STATED`] [`CLASS`], stated by the creator as its LEDGER total (millionths).
     async fn state(&self, run: &str, identity: &[u8]) -> RunStated {
         let rows = [UsageItem {
             class: CLASS.into(),
-            amount: STATED,
+            amount: STATED * 1_000_000,
         }];
         let statement = RunStatement {
             run,

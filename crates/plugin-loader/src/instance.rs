@@ -970,6 +970,7 @@ impl Registry {
                 .open_reserved_instance::<k::Store, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Store, spec.name, &opened.described.metrics)?;
+            let ledger = ledger_door(KindCode::Store, spec.name, &opened.described);
             let proxy = crate::call::kinds::store::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             let blocking = proxy.instance().facts
@@ -985,6 +986,7 @@ impl Registry {
                     &runtime,
                     adapter_seal,
                     metrics,
+                    ledger,
                     opened.errors,
                 )
             };
@@ -1042,6 +1044,7 @@ impl Registry {
                 .open_reserved_instance::<k::Secret, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Secret, spec.name, &opened.described.metrics)?;
+            let ledger = ledger_door(KindCode::Secret, spec.name, &opened.described);
             let proxy = crate::call::kinds::secret::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             self.remember(&spec, KindCode::Secret, &needs, &refs, None);
@@ -1051,7 +1054,8 @@ impl Registry {
                     Arc::clone(&needs),
                     opened.errors,
                 )
-                .recording(metrics),
+                .recording(metrics)
+                .ledgering(ledger),
             );
             Ok(port)
         })
@@ -1094,6 +1098,7 @@ impl Registry {
                 .open_reserved_instance::<k::Auth, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Auth, spec.name, &opened.described.metrics)?;
+            let ledger = ledger_door(KindCode::Auth, spec.name, &opened.described);
             // INTERFACE-MOVE row 26: the stated authorization endpoint, judged and pinned once, here.
             let authorization =
                 self.pin_authorization(&spec, &opened.described, &opened.answer.answer())?;
@@ -1114,7 +1119,7 @@ impl Registry {
                 ))
             })?;
             self.remember(&spec, KindCode::Auth, &needs, &refs, None);
-            let port: Arc<dyn AuthPort> = Arc::new(adapter.recording(metrics));
+            let port: Arc<dyn AuthPort> = Arc::new(adapter.recording(metrics).ledgering(ledger));
             Ok(AuthOpening {
                 port,
                 limits,
@@ -1177,6 +1182,7 @@ impl Registry {
                 })
                 .map_or(0, |p| p.mask);
             let metrics = metric_sink(KindCode::Hook, spec.name, &opened.described.metrics)?;
+            let ledger = ledger_door(KindCode::Hook, spec.name, &opened.described);
             self.remember(&spec, KindCode::Hook, &needs, &refs, None);
             let port: Arc<dyn HookPort> = Arc::new(
                 crate::adapters::hook::HookAdapter::new(
@@ -1185,7 +1191,8 @@ impl Registry {
                     points,
                     opened.errors,
                 )
-                .recording(metrics),
+                .recording(metrics)
+                .ledgering(ledger),
             );
             Ok((port, limits))
         })
@@ -1218,6 +1225,7 @@ impl Registry {
                 .open_reserved_instance::<k::Export, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Export, spec.name, &opened.described.metrics)?;
+            let ledger = ledger_door(KindCode::Export, spec.name, &opened.described);
             let proxy = crate::call::kinds::export::Proxy::bind(Arc::clone(&opened.instance))
                 .ok_or_else(not_this_kind)?;
             let frame = chains::frame(&opened.described.items);
@@ -1239,7 +1247,7 @@ impl Registry {
             )
             .map_err(OpenError::Call)?;
             self.remember(&spec, KindCode::Export, &needs, &refs, None);
-            let port: Arc<dyn ExportPort> = Arc::new(adapter.recording(metrics));
+            let port: Arc<dyn ExportPort> = Arc::new(adapter.recording(metrics).ledgering(ledger));
             Ok(port)
         })
     }
@@ -1336,6 +1344,7 @@ impl Registry {
                 .open_reserved_instance::<k::Transport, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Transport, spec.name, &opened.described.metrics)?;
+            let ledger = ledger_door(KindCode::Transport, spec.name, &opened.described);
             let proxy = crate::call::kinds::transport::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             let protocols: Box<[Box<str>]> = opened
@@ -1373,6 +1382,7 @@ impl Registry {
                 protocols,
                 listener_slots,
                 metrics,
+                ledger,
             )
             .map_err(crate::answer::open_error)?
             .with_declares(declares);
@@ -1910,6 +1920,20 @@ impl Described {
     /// never decoded again. Read at check time only. A browser login reads its `browser-redirect` ones.
     pub fn endpoint_paths(&self) -> &[busbar_ports::codec::endpoint_paths::EndpointPath] {
         &self.endpoint_paths
+    }
+
+    /// SDK rc.2: the ledger things this image declared (its D_LEDGER items, judged once by `decode_described`), in
+    /// describe order: the only things its LEDGER rows may name.
+    pub fn ledger_things(&self) -> std::sync::Arc<[Box<str>]> {
+        self.items
+            .iter()
+            .filter(|(t, _)| *t == tag::D_LEDGER)
+            .filter_map(|(_, body)| {
+                busbar_plugin_sdk::host_side::answer::decode_ledger_decl(body)
+                    .ok()
+                    .map(Box::from)
+            })
+            .collect()
     }
 
     /// Exact describe texts, in image order. Admission validates D_UPSTREAM_PATH before exposing it.
@@ -3860,4 +3884,19 @@ pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<()
             want: "one CeilingRec per kind method bit 0..=55 or CEIL_OPEN".to_owned(),
             link: None,
         })
+}
+
+/// SDK rc.2: the instance's ledger door, made at open from its describe (its D_LEDGER things); `None` when the image
+/// declared none, so a LEDGER row it states is a FAULT (an undeclared thing).
+fn ledger_door(
+    kind: KindCode,
+    name: &str,
+    described: &Described,
+) -> Option<Arc<busbar_ports::ledger::InstanceLedger>> {
+    let things = described.ledger_things();
+    (!things.is_empty()).then(|| {
+        Arc::new(busbar_ports::ledger::InstanceLedger::new(
+            kind, name, things,
+        ))
+    })
 }

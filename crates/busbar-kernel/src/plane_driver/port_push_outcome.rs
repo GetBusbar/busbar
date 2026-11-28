@@ -33,6 +33,7 @@ impl PortDriver {
             request_id: 0,
             stack: Default::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         if let Err(error) = self
             .port
