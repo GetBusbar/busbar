@@ -23,16 +23,16 @@ use std::sync::Arc;
 
 use zerocopy::{FromBytes, Immutable, KnownLayout};
 
-use crate::ffi::header::Plugin;
-use crate::ffi::image::Admitted;
-use crate::ffi::raw::{Bytes, Ctx, Host, RawLent, RawOut, Status, TOKEN_SESSION, Token};
-use crate::ffi::vt::{Call, Entry, Kind};
+use crate::header::Plugin;
+use crate::image::Admitted;
+use crate::raw::{Bytes, Ctx, Host, RawLent, RawOut, Status, TOKEN_SESSION, Token};
+use crate::vt::{Call, Entry, Kind};
 
 // Bounded fixed output loans (bd913873ef). Inline: busbar-ffi holds only the files its register pins.
 #[cfg(all(test, not(loom)))]
 mod fixed_loan_tests {
     use super::*;
-    use crate::ffi::raw::{HostFns, Out};
+    use crate::raw::{HostFns, Out};
 
     static HOST: Host = Host::new(
         0,
@@ -144,7 +144,7 @@ mod fixed_loan_tests {
 #[cfg(all(test, not(loom)))]
 mod grow_class_tests {
     use super::*;
-    use crate::ffi::raw::{HostFns, Out};
+    use crate::raw::{HostFns, Out};
 
     extern "C" fn grow_entry(_ctx: Ctx<'_>, raw: &mut RawOut, need: usize) -> bool {
         grow(raw, need)
@@ -535,7 +535,7 @@ impl OutLease<'static> {
     ///
     /// The higher-ranked closure cannot return a lease into the lender:
     /// ```compile_fail
-    /// use busbar_plugin_sdk::ffi::host::OutLease;
+    /// use busbar_ffi::host::OutLease;
     /// let mut bytes = [0; 32];
     /// let escaped = OutLease::with_fixed(&mut bytes, |lease| {
     ///     std::mem::replace(lease, OutLease::new(Vec::new(), 0).unwrap())
@@ -686,7 +686,7 @@ impl Drop for OutLease<'_> {
 /// A host table with no entries: the writer [`answer`] uses can never grow its block.
 static NO_GROW: Host = Host::new(
     0,
-    crate::ffi::raw::HostFns {
+    crate::raw::HostFns {
         now: None,
         mono: None,
         random: None,
@@ -704,7 +704,7 @@ static NO_GROW: Host = Host::new(
 /// service answer is never grown, because the block is the plugin's own storage and not a buffer of
 /// this host's. No allocation, and `bytes` is copied exactly once, into the block.
 pub fn answer(raw: &mut RawOut, bytes: &[u8]) -> bool {
-    crate::ffi::raw::Out::new(raw, &NO_GROW).append(bytes)
+    crate::raw::Out::new(raw, &NO_GROW).append(bytes)
 }
 
 /// The host side of `Host::grow`: grow this thread's ACTIVE buffer by `need` (I10, §10.1). False if
@@ -1376,11 +1376,11 @@ mod call_tests {
     use core::task::Poll;
     use std::sync::Arc;
 
-    use crate::ffi::header::{LinkedPlugin, STAMP_KIND_AT, STAMP_SIZE, StampBytes, plugin};
-    use crate::ffi::raw::{ChainBytes, HostFns, KindCode, Out, Str};
-    use crate::ffi::shim::{self, ChainFut, Image, Opening, Step};
-    use crate::ffi::slots::{ChainBox, ChainRef, Inst, Slots, unpack};
-    use crate::ffi::vt::{Args, ChainArgs, Table, kind};
+    use crate::header::{LinkedPlugin, STAMP_KIND_AT, STAMP_SIZE, StampBytes, plugin};
+    use crate::raw::{ChainBytes, HostFns, KindCode, Out, Str};
+    use crate::shim::{self, ChainFut, Image, Opening, Step};
+    use crate::slots::{ChainBox, ChainRef, Inst, Slots, unpack};
+    use crate::vt::{Args, ChainArgs, Table, kind};
 
     const PLAIN: usize = 0;
     const OPENS: usize = 1;

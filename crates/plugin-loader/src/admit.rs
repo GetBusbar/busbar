@@ -4,7 +4,7 @@
 //! Admission: read once, verify, load those bytes (IF §11.1, r4 §3.6, MIN-3 §3.2).
 //!
 //! W1-L1, under UNSAFE-MIN r3.1 (owner-approved, after IF r34): every pointer step is busbar-ffi's. Step 8's
-//! dlopen and step 9's `busbar_plugin()` call and H4 bounds check are `crate::image::Opened::open`, run on
+//! dlopen and step 9's `busbar_plugin()` call and H4 bounds check are `busbar_ffi::loader::Opened::open`, run on
 //! the loader's permanent ffi worker; exit a is `Opened::admit` (the library is leaked, never unloaded, I13) and
 //! exit b is `stage::close_on_worker`. An `Admitted` holds busbar-ffi's `Admitted` (an address of the immutable
 //! `'static` header) in place of the IF's `NonNull<Plugin>`, so it is `Send + Sync` with no `unsafe impl`.
@@ -852,7 +852,7 @@ pub(crate) fn verify_bytes(
 #[cfg(any(unix, windows))]
 pub(crate) fn open_checked(
     v: &Verified,
-) -> Result<(crate::image::Opened, crate::stage::Staged), Refusal> {
+) -> Result<(busbar_ffi::loader::Opened, crate::stage::Staged), Refusal> {
     // 8: stage and open on the permanent worker (busbar-ffi runs dlopen, `busbar_plugin()` and the H4 checks).
     let (opened, staged) = crate::stage::open_image(&v.bytes, &v.name).map_err(|e| {
         match e {

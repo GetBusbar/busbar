@@ -14,25 +14,20 @@
 //! `unsafe` here (pinned in unsafe.yaml's `loader` row): `Library::new`, `Library::get`, the opened header view and
 //! the admitted header view (`'static` once the library is leaked).
 
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks)]
-#![deny(clippy::multiple_unsafe_ops_per_block)]
-
 use std::ffi::OsStr;
 
 use object::{Object, ObjectSegment};
 
-use busbar_plugin_sdk::ffi::header::{stamp_kind, EntryFn, Plugin, StampBytes, STAMP_SIZE, SYMBOL};
-use busbar_plugin_sdk::ffi::host::{describe_header, OutLease};
-use busbar_plugin_sdk::ffi::image::{null_field_of, stamp_of, Admitted, ImageError};
-use busbar_plugin_sdk::ffi::raw::{Bytes, Host, KindCode, Shared, Status};
-use busbar_plugin_sdk::ffi::vt::Entry;
+use crate::header::{EntryFn, Plugin, STAMP_SIZE, SYMBOL, StampBytes, stamp_kind};
+use crate::host::{OutLease, describe_header};
+use crate::image::{Admitted, ImageError, null_field_of, stamp_of};
+use crate::raw::{Bytes, Host, KindCode, Shared, Status};
+use crate::vt::Entry;
 
 /// The size in bytes of a table of `entries` entries. None: more than a kind may have.
 fn table_size(entries: u32) -> Option<usize> {
     let entries = usize::try_from(entries).ok()?;
-    (entries <= busbar_plugin_sdk::ffi::header::ENTRIES_MAX)
-        .then(|| entries * size_of::<Option<Entry>>())
+    (entries <= crate::header::ENTRIES_MAX).then(|| entries * size_of::<Option<Entry>>())
 }
 
 /// The image's mapped segments, at run time.

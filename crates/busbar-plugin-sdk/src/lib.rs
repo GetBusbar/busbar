@@ -6,7 +6,7 @@
 //!
 //! Layout (prepared for the generic + kind split, `abi::generic` + `abi::kind::<kind>`): the generic contract
 //! (records, host, need, call, stamp, plugin, fp) and the seven kinds (`kinds::*`) at the root; `ffi`, the C-layout
-//! boundary and its entry glue, the one module that holds `unsafe` (pinned in `unsafe.yaml`); `secure` (always);
+//! boundary and its entry glue, re-exported from busbar-ffi, the one crate of the tree that holds `unsafe`; `secure` (always);
 //! features `host` (core's side of the calling glue, with core's HostFns bodies injected), `json`, `count`,
 //! `http1`, `date`, `codec`, `memio`. The loader's side (dlopen, symbol resolve, image bounds) is core's, never here.
 //!
@@ -17,16 +17,12 @@
 //!
 //! Wave 0 (W0-ABI) landed every frozen signature as a compiling stub; each wave-1 task replaces the stubs in
 //! the files it owns. W1-A1 owns this file, `types.rs`, `records.rs`, `fail.rs`, `fp.rs`, `versions.rs` and the
-//! `mechanism!` block. Outside `ffi` the crate has no `unsafe` (owner ruling, `deny(unsafe_code)`): every IF item that needs it
-//! lives in `ffi`, the plugin boundary (UNSAFE-MIN r3.1), and is re-exported here under its frozen path: the
+//! `mechanism!` block. The crate has no `unsafe` (owner ruling, `forbid(unsafe_code)`): every IF item that needs it
+//! lives in busbar-ffi (`ffi`), the one unsafe crate (SDK-CRATE-DESIGN §10), and is re-exported here under its frozen path: the
 //! views, `Status`/`KindCode`/`Token`, the `Host` table, the `Plugin` header, `ChainBytes`, the slot table and
 //! `Out`'s in-place writes (wrapped by `records::Out`). The safe host methods are `host::HostExt`.
 
-// `unsafe` is denied crate-wide; only the `ffi` module's files allow it, each pinned in `unsafe.yaml`.
-#![deny(unsafe_code)]
-#![deny(unsafe_op_in_unsafe_fn)]
-#![deny(clippy::undocumented_unsafe_blocks)]
-#![deny(clippy::multiple_unsafe_ops_per_block)]
+#![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
 /// The `mechanism!` block (IF §7.5). It emits its items unchanged and records their tokens, doc comments
@@ -59,7 +55,8 @@ pub mod count;
 #[cfg(feature = "date")]
 pub mod date;
 pub mod fail;
-pub mod ffi;
+/// The plugin boundary's C-layout values and entry glue: busbar-ffi, the one crate that holds `unsafe`.
+pub use busbar_ffi as ffi;
 pub mod fp;
 pub mod generic;
 pub mod host;
@@ -96,5 +93,7 @@ pub use kinds::secret::{Secret, secret};
 pub use kinds::store::{Store, store};
 pub use kinds::transport::{Transport, transport};
 
-// `export!` (IF §7.7) is `ffi`'s, exported at the crate root: its `#[unsafe(no_mangle)]` is the one `unsafe`
-// token a plugin's cdylib crate cannot avoid.
+/// `export!` emits the one exported symbol (IF §7.7). It is busbar-ffi's, the only macro that crate exports,
+/// because its `#[unsafe(no_mangle)]` is the one `unsafe` a plugin's cdylib cannot avoid (expanded from busbar-ffi's
+/// macro and justified there; the plugin's own source holds no `unsafe` token).
+pub use busbar_ffi::export;

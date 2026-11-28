@@ -101,7 +101,7 @@ pub fn complete(
 
 #[cfg(any(unix, windows))]
 struct Inspection {
-    opened: Option<crate::image::Opened>,
+    opened: Option<busbar_ffi::loader::Opened>,
     _staged: crate::stage::Staged,
 }
 
@@ -119,7 +119,7 @@ impl Drop for Inspection {
 /// (`instance::describe_with` and the inspection checks), rendered with its verified `stamp`.
 #[cfg(any(unix, windows))]
 fn stated(
-    opened: &crate::image::Opened,
+    opened: &busbar_ffi::loader::Opened,
     stamp: &busbar_plugin_sdk::stamp::Stamp,
     kind: busbar_plugin_sdk::types::KindCode,
     name: &str,
@@ -154,7 +154,7 @@ enum Undescribed {
 fn inspect<T>(
     bytes: &[u8],
     name: &str,
-    then: impl FnOnce(&crate::image::Opened) -> Result<T, Undescribed>,
+    then: impl FnOnce(&busbar_ffi::loader::Opened) -> Result<T, Undescribed>,
 ) -> Result<(Vec<String>, T), String> {
     let (opened, staged) = crate::stage::open_image(bytes, name).map_err(|error| match error {
         crate::stage::Unopened::Stage(why) => format!("native pack staging: {why}"),

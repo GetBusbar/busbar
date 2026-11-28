@@ -71,14 +71,17 @@ pub(crate) enum Unopened {
     Panicked,
 }
 
-/// Admit steps 8-9 (IF §11.1): `crate::image::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
+/// Admit steps 8-9 (IF §11.1): `busbar_ffi::loader::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
 /// check of the header, the stamp, the kind table and `former_names`) on the permanent ffi worker, the only
 /// thread that runs an image's code before admission.
 #[cfg(any(unix, windows))]
-fn open_on_worker(path: &std::ffi::OsStr, bytes: &[u8]) -> Result<crate::image::Opened, Unopened> {
+fn open_on_worker(
+    path: &std::ffi::OsStr,
+    bytes: &[u8],
+) -> Result<busbar_ffi::loader::Opened, Unopened> {
     match crate::ffi_thread::on_plugin_thread(|| {
         crate::ffi_thread::debug_assert_permanent("dlopen");
-        crate::image::Opened::open(path, bytes)
+        busbar_ffi::loader::Opened::open(path, bytes)
     }) {
         Ok(opened) => opened.map_err(Unopened::Image),
         Err(_) => Err(Unopened::Panicked),
@@ -87,7 +90,7 @@ fn open_on_worker(path: &std::ffi::OsStr, bytes: &[u8]) -> Result<crate::image::
 
 /// Exit b (IF §11.1, I13): a refused image's library is dropped on the permanent ffi worker.
 #[cfg(any(unix, windows))]
-pub(crate) fn close_on_worker(opened: crate::image::Opened) {
+pub(crate) fn close_on_worker(opened: busbar_ffi::loader::Opened) {
     #[cfg(test)]
     crate::UNLOADS_ON_WORKER.with(|n| n.set(n.get() + 1));
     // The thread `dlclose` (and with it the image's finalizers) ran on, when that thread is a permanent worker.
@@ -109,7 +112,7 @@ pub(crate) fn close_on_worker(opened: crate::image::Opened) {
 pub(crate) fn open_image(
     bytes: &[u8],
     display: &str,
-) -> Result<(crate::image::Opened, Staged), Unopened> {
+) -> Result<(busbar_ffi::loader::Opened, Staged), Unopened> {
     if let Some(guard) = NATIVE_LOAD_GUARD.get() {
         guard(bytes, display).map_err(Unopened::Stage)?;
     }
@@ -152,7 +155,7 @@ pub(crate) fn open_image(
 fn open_staged_file(
     bytes: &[u8],
     before_verify: &mut dyn FnMut(&std::path::Path),
-) -> Result<(crate::image::Opened, Staged), Unopened> {
+) -> Result<(busbar_ffi::loader::Opened, Staged), Unopened> {
     let (path, pin) = stage_temp_file(bytes).map_err(Unopened::Stage)?;
     let abandon = |pin: std::fs::File, path: &PathBuf| {
         drop(pin);

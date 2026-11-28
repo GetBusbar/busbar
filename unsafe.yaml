@@ -2,52 +2,39 @@
 # Read by crates/busbar-kernel/tests/arch/escapes.rs through the YAML facade (busbar_contract::yaml).
 # CI fails on any drift between this file and the code, in either direction.
 #
-# The plugin boundary's unsafe lives in exactly two places (SDK-CRATE-DESIGN §2): busbar-plugin-sdk's `ffi`
-# module (the codec and entry glue, the `ffi` row) and core's loader module (dlopen, symbol resolve, the image
-# bounds check: the `loader` row). Their sum never rises. Neither is a place where any other unsafe can be parked:
-# a non-plugin need (allocators, ACLs, AsyncFd, OS calls) uses a safe crate or goes to the owner. busbar-ffi, which
-# held both, was split into them (its total 81: ffi 71 + loader 4).
+# ONE unsafe crate (owner ruling, SDK-CRATE-DESIGN §10: "1 crate with all unsafe code, every unsafe needs 100%
+# justification"): busbar-ffi. It holds the plugin boundary (the sdk's codec and entry glue), core's door to an
+# image (feature `loader`), core's OS calls (feature `os`) and test allocators (feature `test-support`). Every
+# other crate is #![forbid(unsafe_code)] and counts 0 (escapes.rs `only_busbar_ffi_holds_unsafe`); the interim rows
+# below are the tokens still to move in or replace. Every block carries a SAFETY comment and a test
+# (the audit table names both per block). Its total never rises without an owner-approved row.
 version: 2
 ffi:
-  # The one module of busbar-plugin-sdk that may hold `unsafe`. It does not move.
-  path: crates/busbar-plugin-sdk/src/ffi
-  # Every `unsafe` token in the module (tests and doc code included) plus every allow/expect(unsafe_code).
-  # It never rises with the loader row (against the merge base and origin/dev) and only falls.
-  total: 71
-  # The only files the module may hold, each with its own pinned count: no file is added, and unsafe
+  # The one crate that may hold `unsafe`. It does not move.
+  path: crates/busbar-ffi
+  # Every `unsafe` token in the crate (tests and doc code included) plus every allow/expect(unsafe_code).
+  # It never rises (against the merge base and the target tip) and only falls.
+  total: 74
+  # The only files the crate may hold, each with its own pinned count: no file is added, and unsafe
   # cannot move between files without the owner's approval of this file.
   files:
-    mod.rs: { tokens: 1, reason: "the module root: the one allow(unsafe_code) under the crate root's deny, and the three unsafe lints denied again" }
-    raw.rs: { tokens: 10, reason: "the three non-empty view reads, the Out append (the answer block is the caller's and not pre-filled, so the spare part is written through the pointer) and the Out written-part view, the RawLent read, the pair-list blob retyping (as_pairs, def), the ChainBytes read and Send + Sync for Shared. Core 3.0: the view-argument read is gone; append's block and as_pairs are new (net +1 in this file, -27 in the crate)" }
-    header.rs: { tokens: 1, reason: "export!'s #[unsafe(no_mangle)]" }
-    vt.rs: { tokens: 4, reason: "the three instance-taking entry fn-pointer aliases (Entry, CancelFn, CloseFn), the one pair-list blob read (Args::pairs)" }
-    shim.rs: { tokens: 20, reason: "enter (def and block); the five kind shims (plain, opens, on_session, ends, starts: def and enter block each); describe and open (defs: they are Entry-typed); resume and cancel (def and enter block); close (def and drop)" }
-    slots.rs: { tokens: 10, reason: "the raw slot write, exclusive value borrow and take, Sync for Slots, tie (the chain-future lifetime erasure), drop_inst (def, the in-place drops of chains and of the owned rest, and the free), the C-CLOSE-PARKED test's one block" }
-    host.rs: { tokens: 7, reason: "the one invoke call block, the describe, open, resume, cancel and close calls, Arena::lend's append" }
-    test_watch.rs: { tokens: 15, reason: "test code only (feature test-support): the allocation watch's GlobalAlloc impl and its four fns, their forwarding calls, the canary and freed-block reads, realloc's layout, alloc, copy and free. These tokens moved INTO busbar-ffi from busbar-contract (abi/sdk/test_support/watch.rs, interim 14): unsafe outside ffi falls by 14 when the cut deletes that copy; the two extra are realloc's copy and free split in two blocks and this file's allow" }
-    image.rs: { tokens: 3, reason: "the admitted header view, the stamp view, the entry-table view (dlopen and the opened view moved to the loader row)" }
-  # Exactly busbar-plugin-sdk's dependencies, each with its role: always, the first feature that enables an
-  # optional one, dev, or the cfg. None is a busbar crate, a path or a workspace row: the sdk builds alone. No
-  # loader crate (libloading, object): loading is the loader row's. Every engine crate and plugin names the sdk,
-  # so no dependent is pinned; plugins never enable `host` (tools/ci-checks plugin-rules, §15 rule 3).
+    src/lib.rs: { tokens: 0, reason: "the root: the three unsafe lints denied; no unsafe" }
+    src/raw.rs: { tokens: 10, reason: "the three non-empty view reads, the Out append (the answer block is the caller's and not pre-filled, so the spare part is written through the pointer) and the Out written-part view, the RawLent read, the pair-list blob retyping (as_pairs, def), the ChainBytes read and Send + Sync for Shared. Core 3.0: the view-argument read is gone; append's block and as_pairs are new (net +1 in this file, -27 in the crate)" }
+    src/header.rs: { tokens: 1, reason: "export!'s #[unsafe(no_mangle)]" }
+    src/vt.rs: { tokens: 4, reason: "the three instance-taking entry fn-pointer aliases (Entry, CancelFn, CloseFn), the one pair-list blob read (Args::pairs)" }
+    src/shim.rs: { tokens: 20, reason: "enter (def and block); the five kind shims (plain, opens, on_session, ends, starts: def and enter block each); describe and open (defs: they are Entry-typed); resume and cancel (def and enter block); close (def and drop)" }
+    src/slots.rs: { tokens: 10, reason: "the raw slot write, exclusive value borrow and take, Sync for Slots, tie (the chain-future lifetime erasure), drop_inst (def, the in-place drops of chains and of the owned rest, and the free), the C-CLOSE-PARKED test's one block" }
+    src/host.rs: { tokens: 7, reason: "the one invoke call block, the describe, open, resume, cancel and close calls, Arena::lend's append" }
+    src/test_watch.rs: { tokens: 15, reason: "test code only (feature test-support): the allocation watch's GlobalAlloc impl and its four fns, their forwarding calls, the canary and freed-block reads, realloc's layout, alloc, copy and free" }
+    src/image.rs: { tokens: 3, reason: "the admitted header view, the stamp view, the entry-table view" }
+    src/loader.rs: { tokens: 4, reason: "feature loader: Library::new (dlopen), Library::get (the symbol resolve), the opened header view, the admitted header view ('static once admit leaks the library)" }
+  # Exactly these dependencies, each with its role: always, the first feature that enables an optional one, dev,
+  # or the cfg. None is a busbar crate, a path or a workspace row: busbar-ffi builds alone.
   dependencies:
     zerocopy: always
-    zeroize: always
-    crossbeam-queue: host
-    arc-swap: host
-    base64: host
-    percent-encoding: host
-    hex: host
-    serde: count
-    sonic-rs: count
-    memchr: json
-    serde_path_to_error: json
-    jsonschema: json-schema
-    axum-core: json-axum
-    http: json-axum
-    hyper: memio
+    libloading: loader
+    object: loader
     loom: cfg(loom)
-    futures: dev
   # The owner's approved rises of `total`, each exact: against a comparison revision whose total is `from`,
   # the total may be `to` only when the measured total is exactly `to`, the named file measures exactly
   # `tokens` (= to - from) and is a module behind `feature`, and every other busbar-ffi file together still
@@ -60,12 +47,6 @@ ffi:
       feature: test-support
       ruling: "owner, 18 Nov 2026: 'Yes: move it into ffi'"
       reason: "the allocation watch (Watch, Freed, Block; a GlobalAlloc, test code only) leaves busbar-contract (abi/sdk/test_support/watch.rs, 14 tokens outside ffi) for ffi; 16 here because ffi's lints split realloc's copy and free into two blocks and the file carries its own allow. Two copies exist until the cut: the 14 interim tokens outside ffi go with the cut's deletion of abi/."
-# Core's loader module: dlopen (Library::new), the symbol resolve (Library::get), the opened header view and the
-# admitted header view ('static once admit leaks the library). Its count is exact and never rises with ffi's.
-loader:
-  path: crates/plugin-loader/src/image.rs
-  tokens: 4
-  reason: "Library::new, Library::get, the opened header view, the admitted header view (moved here with dlopen from busbar-ffi image.rs)"
 # E1: every other tracked .rs file holding an escape token (unsafe, a linker identifier, an extern block,
 # an allow/expect/warn of unsafe_code, an OUT_DIR include, a build.rs writing .rs), with its exact count
 # and the package that deletes it. Rows are never added or raised; the whole map is deleted at the end

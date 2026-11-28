@@ -39,9 +39,9 @@ use core::panic::AssertUnwindSafe;
 use core::pin::Pin;
 use std::panic::catch_unwind;
 
-use crate::ffi::raw::{Bytes, ChainBytes, ChainId, Host, Out, RawOut, Status, Token};
-use crate::ffi::slots::{ChainBox, ChainRef, Inst, Slots, drop_inst, pack, tie, unpack};
-use crate::ffi::vt::{Args, Call, ChainArgs, Entry, Slot};
+use crate::raw::{Bytes, ChainBytes, ChainId, Host, Out, RawOut, Status, Token};
+use crate::slots::{ChainBox, ChainRef, Inst, Slots, drop_inst, pack, tie, unpack};
+use crate::vt::{Args, Call, ChainArgs, Entry, Slot};
 
 /// A boxed chain future that may borrow the plugin for `'i`.
 pub type ChainFut<'i, R> = Pin<Box<dyn Future<Output = R> + Send + 'i>>;

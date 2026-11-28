@@ -59,6 +59,7 @@
     "crates/busbar-plugin-sdk/src/count/json_span.rs",
     "crates/busbar-plugin-sdk/src/count/mod.rs",
     "crates/busbar-plugin-sdk/src/json/mod.rs",
+    "crates/busbar-plugin-sdk/src/lib.rs",
     "crates/busbar-plugin-sdk/src/secure.rs",
     "crates/busbar-plugin-test/src/lib.rs",
     "crates/busbar-ports/src/lib.rs",
@@ -74,7 +75,7 @@
     "crates/busbar-count/src/json_span.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2, `publish = false`, at engine `crates/busbar-plugin-sdk`'; this file moved to crates/busbar-plugin-sdk/src/count/json_span.rs and keeps its forbid",
     "crates/busbar-count/src/lib.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2, `publish = false`, at engine `crates/busbar-plugin-sdk`'; this file moved to crates/busbar-plugin-sdk/src/count/mod.rs and keeps its forbid",
     "crates/busbar-json/src/lib.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2, `publish = false`, at engine `crates/busbar-plugin-sdk`'; this file moved to crates/busbar-plugin-sdk/src/json/mod.rs and keeps its forbid",
-    "crates/busbar-plugin-abi/src/lib.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2' and '`unsafe` only in: the sdk's shared codec/entry glue module, and core's loader module'; the crate root (crates/busbar-plugin-sdk/src/lib.rs) holds that module, so it denies unsafe_code and only src/ffi allows it (unsafe.yaml)",
+    "crates/busbar-plugin-abi/src/lib.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2' and '`unsafe` only in: the sdk's shared codec/entry glue module, and core's loader module'; this file moved to crates/busbar-plugin-sdk/src/lib.rs and forbids unsafe_code again under the later ruling '1 crate with all unsafe code' (SDK-CRATE-DESIGN §10: busbar-ffi)",
     "crates/busbar-secure/src/lib.rs": "owner ruling (SDK-CRATE-DESIGN rev 3, BUILD GO, 27 Nov 2026): 'ONE crate `busbar-plugin-sdk` 1.6.0-rc.2, `publish = false`, at engine `crates/busbar-plugin-sdk`'; this file moved to crates/busbar-plugin-sdk/src/secure.rs and keeps its forbid"
   }
 }
