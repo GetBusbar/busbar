@@ -37,7 +37,7 @@
 //!   no auth repo carries a `-<alias>-as` crate of an issuer entry or states `D_SERVE_PUBLIC` with one of
 //!   its `issuer_paths:`, the repo's own crates depend on no engine crate but `busbar-plugin-sdk`, and the engine
 //!   reaches the lock only as `busbar-plugin-sdk` from the forge at `?tag=sdk-v<its version>#<full commit>` and
-//!   busbar-ffi beneath it from that very source (SDK-CRATE-DESIGN §3, §10; GitHub, in any case, is mirror-only);
+//!   busbar-ffi beneath it from that very source (SDK-CRATE-DESIGN §3, §10; the `MIRROR`, in any case, never is);
 //! - S10 fs-by-capability: file access only in a repo whose manifest declares the filesystem need
 //!   (`[package.metadata.busbar] needs = ["filesystem"]`), never by repo name (CC-64).
 //!
@@ -146,6 +146,8 @@ const AUTH_NEVER: [&str; 4] = ["plane", "planes", "route", "routes"];
 const PLUGIN_ENGINE_DEPS: [&str; 1] = [super::plugin_rules::SDK];
 /// S9: the engine crate beneath the sdk (the one-unsafe-crate ruling): in the lock, never a direct dependency.
 const FFI: &str = "busbar-ffi";
+/// S9: GetBusbar's mirror, which is never a source of an engine crate (any scheme, any case).
+const MIRROR: &str = "https://github.com/GetBusbar/";
 /// S9: an engine crate no plugin graph may hold at all.
 const NEVER_IN_PLUGIN: [&str; 1] = ["busbar-ports"];
 /// S10: the manifest need that grants file access.
@@ -2037,7 +2039,7 @@ fn git_repo(source: &str) -> Option<(String, String)> {
     Some((repo.trim_end_matches(".git").to_string(), rev.to_string()))
 }
 
-/// S9's source rule for one locked package: GetBusbar on GitHub is never a source (the mirror; any case), and the
+/// S9's source rule for one locked package: GetBusbar on the `MIRROR` is never a source (any case), and the
 /// engine is one only as `busbar-plugin-sdk` from [`ENGINE_GIT`](super::plugin_rules::ENGINE_GIT) at
 /// `?tag=sdk-v<the package's version>#<full commit>`, plus busbar-ffi beneath it (the one-unsafe-crate ruling,
 /// SDK-CRATE-DESIGN §10) from the sdk's very source at the sdk's version. Which commit the tag names is
@@ -2051,9 +2053,13 @@ fn engine_source_finding(
     let name = &package.name;
     let url = source.strip_prefix("git+")?;
     let place = url.split(['?', '#']).next().unwrap_or(url);
-    if place.to_ascii_lowercase().contains("github.com/getbusbar/") {
+    let mirror = MIRROR.split_once("://").map_or(MIRROR, |(_, rest)| rest);
+    if place
+        .to_ascii_lowercase()
+        .contains(&mirror.to_ascii_lowercase())
+    {
         return Some(format!(
-            "{name} comes from {source}; GitHub is mirror-only, never a source"
+            "{name} comes from {source}; the mirror ({MIRROR}) is never a source"
         ));
     }
     if git_repo(source).is_none_or(|(repo, _)| !repo.eq_ignore_ascii_case("busbar")) {

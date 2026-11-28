@@ -586,10 +586,10 @@ busbar-plugin-conformance ws-target <linked|signed-drop-in> IMAGE READY STOP REP
 
 `READY`, `STOP` and `REPORT` are paths that must not exist yet. It admits `IMAGE` as the cases run do, writes the
 listener's address to `READY`, serves until `STOP` exists, the first failure, or two hours, then writes the report
-JSON to `REPORT` and exits 0 if the run was clean. Both modes serve the admitted library (there is no linked image
-outside the plugin's own build). Its settings come from the environment: `BUSBAR_CONFORMANCE_WS_SETTINGS` (default
-`{}`) and `BUSBAR_CONFORMANCE_FORMER_NAMES` (comma-separated header words). `{env:NAME}` and the cases file do not
-apply here.
+JSON to `REPORT` and exits 0 if the run was clean. Both modes serve the admitted library and the mode is not
+read (there is no other image outside the plugin's own build). Its settings come from the environment:
+`BUSBAR_CONFORMANCE_WS_SETTINGS` (default `{}`) and `BUSBAR_CONFORMANCE_FORMER_NAMES` (comma-separated header words).
+`{env:NAME}` and the cases file do not apply here.
 
 ## `observe`
 

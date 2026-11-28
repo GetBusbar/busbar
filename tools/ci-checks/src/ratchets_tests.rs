@@ -935,7 +935,7 @@ fn the_patch_points_every_engine_crate_at_its_directory() {
         .collect();
     let crates = vec![
         (
-            "busbar-plugin-abi".to_owned(),
+            "busbar-plugin-sdk".to_owned(),
             PathBuf::from("/builds/busbar/crates/busbar-plugin-sdk"),
         ),
         (
@@ -946,7 +946,7 @@ fn the_patch_points_every_engine_crate_at_its_directory() {
     assert_eq!(
         render_patch(&urls, &crates),
         "[patch.\"https://github.com/GetBusbar/busbar\"]\n\
-\"busbar-plugin-abi\" = { path = \"/builds/busbar/crates/busbar-plugin-abi\" }\n\
+\"busbar-plugin-sdk\" = { path = \"/builds/busbar/crates/busbar-plugin-sdk\" }\n\
 \"busbar-plugin-test\" = { path = \"/builds/bus\\\"bar/crates/busbar-plugin-test\" }\n\n"
     );
 }

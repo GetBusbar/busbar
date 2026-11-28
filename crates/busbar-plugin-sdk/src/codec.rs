@@ -125,8 +125,8 @@ fn push_escape(out: &mut String, b: u8) {
 }
 
 /// Append `input` percent-encoded: a byte of the unreserved set (`A-Z a-z 0-9 - . _ ~`) or of `keep` as
-/// itself, every other byte as `%XX` in uppercase hex. `keep` empty is a query or form value (OAuth, the
-/// GitHub authorize URL); `b"/"` is a SigV4 canonical path.
+/// itself, every other byte as `%XX` in uppercase hex. `keep` empty is a query or form value (an
+/// authorize URL's query); `b"/"` is a signed request's canonical path.
 pub fn push_percent_encoded(out: &mut String, input: &[u8], keep: &[u8]) {
     for &b in input {
         if unreserved(b) || keep.contains(&b) {

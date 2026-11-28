@@ -27,7 +27,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///
 /// ONE TYPE, BOTH LANES: the discriminant is the stream's id, the number the export kind's D_STREAMS
 /// and `deliver` carry it as ([`ExportStream::from_id`]); the serde token is [`ExportStream::as_token`].
-/// F10: ids 7 and 8 (1.5.5's `prompts` and `completions`) are retired, named by no stream and never
+/// F10: ids 7 and 8 (two 1.5.5 content streams of one plane) are retired, named by no stream and never
 /// reused, so the ids are not positions in [`ExportStream::ALL`].
 ///
 /// `audit` is deliberately NOT here. It was a USE CASE masquerading as a data type: an auditor is a

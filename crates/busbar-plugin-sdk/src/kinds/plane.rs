@@ -1261,7 +1261,7 @@ crate::kind! {
         /// F_NAMED_UNIT (FACT_TEXT): the name of the unit of work the request asks the far end to run, in the
         /// protocol's own vocabulary (a callable's name, an operation's name); core reads no word of it. The
         /// number 0x207 is unchanged; only its name changed.
-        /// 0x200 (F_MEMBER, formerly F_MODEL) and 0x206 (F_TASK_ID) are retired (PT2b F12, RETIRED_VALUES), never
+        /// 0x200 (F_MEMBER) and 0x206 (F_TASK_ID) are retired (PT2b F12, RETIRED_VALUES), never
         /// reused: a fact only one plane means (its task id, its member word) is a key that plane declares
         /// (D_FACT_KEY, 0x300..=0x3FF) under its own name; core reads no word of it.
         /// 0x208 (F_UPSTREAM_REQUEST_ID) and 0x209 (F_UPSTREAM_STATUS) are retired the same way (PT2b F12, PM

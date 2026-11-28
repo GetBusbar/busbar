@@ -18,7 +18,7 @@
 //! and `custody1` (the secret step) name the step sets of `crate::need` as they stand; their definitions
 //! have not been lifted out of that file's block yet (see the revision's notes).
 
-/// A vocabulary module's body: its items unchanged. tools/abi-canon renders them into the generic section
+/// A vocabulary module's body: its items unchanged. The abi-canon renderer writes them into the generic section
 /// (`BBC_GENERIC_VOCAB_<MODULE>_*`), whose FNV is `crate::fp::GENERIC_FP`.
 macro_rules! vocab {
     ($($item:tt)*) => {

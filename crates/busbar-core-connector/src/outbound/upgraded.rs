@@ -21,8 +21,8 @@
 //! * the delivery verdict of the session: `whole` when the engine's close was accepted and
 //!   flushed (the ledger's rule for any stream; nothing per message).
 
-/// The status that opens an upgraded session (RFC 9110 section 15.2.2).
-pub(crate) const SWITCHING_PROTOCOLS: u32 = 101;
+/// The status that opens an upgraded session (RFC 9110 section 15.2.2): the transport codec's own.
+pub(crate) use busbar_plugin_sdk::host_side::codec::transport::SWITCHING_PROTOCOLS;
 
 /// Transport message flags (`MSG_*`): the transport kind's own numbers.
 pub(crate) use busbar_plugin_sdk::transport::{MSG_BINARY, MSG_FIN, MSG_TEXT};

@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Calendar maths over the host's clock (S5): the host hands a plugin `now_s` (Unix seconds) and nothing
-//! else, so the proleptic-Gregorian date, the wire stamps a plugin writes (SigV4 `x-amz-date`, RFC 3339,
+//! else, so the proleptic-Gregorian date, the wire stamps a plugin writes (AWS `x-amz-date`, RFC 3339,
 //! the HTTP IMF-fixdate) and the ones it reads (`Retry-After`, HTTP-date in its three RFC 9110 forms) live
 //! here once instead of in every plugin. Pure arithmetic: no clock read, no dependency, no record.
 //!
 //! The day maths is Howard Hinnant's public-domain `days_from_civil` / `civil_from_days`. The parsers keep
-//! the exact accept sets of the plugin code they replace (named on each), so a plugin that moves to them
-//! keeps its behaviour byte for byte.
+//! the exact accept sets of the plugin code they replace, so a plugin that moves to them keeps its
+//! behaviour byte for byte.
 
 use std::fmt::Write as _;
 
@@ -150,10 +150,10 @@ fn fixed_digits(text: &str, width: usize) -> Option<u32> {
     }
 }
 
-// --- SigV4 `x-amz-date` (ISO 8601 basic, UTC) ---
+// --- AWS `x-amz-date` (ISO 8601 basic, UTC) ---
 
-/// Append the SigV4 `x-amz-date` of `secs`: `YYYYMMDD'T'HHMMSS'Z'`. A year past 9999 widens (as
-/// `{year:04}` does). Byte for byte busbar-auth-sigv4's `amz_stamps`.
+/// Append the AWS `x-amz-date` of `secs`: `YYYYMMDD'T'HHMMSS'Z'`. A year past 9999 widens (as
+/// `{year:04}` does).
 pub fn push_amz_date(out: &mut String, secs: u64) {
     let t = DateTime::from_unix(i64::try_from(secs).unwrap_or(i64::MAX));
     let _ = write!(
@@ -171,7 +171,7 @@ pub fn amz_date(secs: u64) -> String {
     out
 }
 
-/// The SigV4 credential-scope date of `secs`: `YYYYMMDD`, the first field of [`amz_date`].
+/// The AWS credential-scope date of `secs`: `YYYYMMDD`, the first field of [`amz_date`].
 #[must_use]
 pub fn amz_day(secs: u64) -> String {
     let t = DateTime::from_unix(i64::try_from(secs).unwrap_or(i64::MAX));
@@ -182,7 +182,6 @@ pub fn amz_day(secs: u64) -> String {
 
 /// An `x-amz-date` (`YYYYMMDD'T'HHMMSS'Z'`, exactly 16 ASCII bytes, every field plain digits) as Unix
 /// seconds. `None` for any other shape, an impossible date, a second of 60, or a date before 1970.
-/// The accept set of busbar-auth-sigv4's inbound `parse_amz_date`.
 #[must_use]
 pub fn parse_amz_date(text: &str) -> Option<u64> {
     let b = text.as_bytes();
@@ -419,8 +418,7 @@ fn asctime(text: &str) -> Option<u64> {
 }
 
 /// An HTTP-date in any of RFC 9110's three forms (IMF-fixdate, obsolete RFC 850, asctime) as Unix seconds,
-/// clamped to 0 before 1970; `now_s` places an RFC 850 two-digit year. A second of 60 is admitted. The
-/// accept set of busbar-auth-oauth's `http_date` (origin/dev 9761243).
+/// clamped to 0 before 1970; `now_s` places an RFC 850 two-digit year. A second of 60 is admitted.
 #[must_use]
 pub fn parse_http_date(text: &str, now_s: u64) -> Option<u64> {
     match text.len() {
@@ -432,7 +430,7 @@ pub fn parse_http_date(text: &str, now_s: u64) -> Option<u64> {
 
 /// A `Retry-After` value (RFC 9110 section 10.2.3) as seconds from `now_s`: `delay-seconds` as stated
 /// (saturating at `u64::MAX`), or an HTTP-date's distance from now (0 once passed). Surrounding
-/// whitespace is ignored. busbar-auth-oauth's `retry_after_at`.
+/// whitespace is ignored.
 #[must_use]
 pub fn retry_after(value: &[u8], now_s: u64) -> Option<u64> {
     let text = std::str::from_utf8(value).ok()?.trim();

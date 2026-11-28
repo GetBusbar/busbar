@@ -1348,8 +1348,9 @@ pub fn rate_card_advisories(cfg: &RootCfg) -> Vec<String> {
 fn plane_rate_card(
     cfg: &RootCfg,
 ) -> Option<&std::collections::BTreeMap<String, crate::config::RateEntryCfg>> {
-    cfg.rate_card.as_ref().filter(|card| {
-        card.keys()
+    cfg.rate_card.as_ref().filter(|rates| {
+        rates
+            .keys()
             .any(|key| busbar_kernel_ledger::cost::split_measurement_lane(key).is_none())
     })
 }
@@ -1401,7 +1402,7 @@ fn judge_plane_rate_card(
     let mut unnamed: Vec<&str> = Vec::new();
     for key in lanes {
         let (plane, lane) = split_plane_lane(key);
-        // OWNER pricing model: the exact entry, else the plane's `plane/<term>/*`, else `plane/*`.
+        // OWNER pricing scheme: the exact entry, else the plane's `plane/<term>/*`, else `plane/*`.
         let sep = busbar_kernel_ledger::cost::PLANE_LANE_SEP;
         let any = busbar_kernel_ledger::cost::WILDCARD;
         let rate = rate_card

@@ -331,7 +331,7 @@ impl Probe<'_> {
 /// `busbar_ffi::loader::Opened`, the handle that owns an opened library in the new admit path.
 fn opened_handle(path: &syn::Path) -> bool {
     path.segments.last().is_some_and(|s| s.ident == "Opened")
-        && path.segments.iter().any(|s| s.ident == "image")
+        && path.segments.iter().any(|s| s.ident == "loader")
 }
 
 fn tail(block: &Block) -> Option<&Expr> {
