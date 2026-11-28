@@ -363,10 +363,7 @@ fn ordinary_cli_flags_of(argv: &Argv) -> Option<i32> {
         None => None,
         Some(OPTION_METADATA_BLOCKLIST) => {
             if let Some(refusal) = crate::root::boot::start_refusal() {
-                eprintln!(
-                    "[error] {}",
-                    diagnostics::CLI_VALIDATE_CONFIG_INVALID.coded(refusal)
-                );
+                eprintln!("[error] {}", diagnostics::BOOT_FATAL_ERROR.coded(refusal));
                 return Some(EXIT_FAILURE);
             }
             let mut entries = config_validate::metadata_enforced_entries();
@@ -457,6 +454,9 @@ pub(crate) struct Validated {
 /// Which step of `--validate`'s judgement refused, with the refusal it carried.
 #[derive(Debug)]
 pub(crate) enum ValidateRefusal {
+    /// Process start refused the plugins directory: boot refuses the same condition with the same
+    /// code and message.
+    Start(String),
     /// `load_config_from_disk` refused the files.
     Load(String),
     /// `config::resolve` refused the loaded documents.
@@ -469,6 +469,7 @@ impl ValidateRefusal {
     /// The coded refusal `--validate` prints for this outcome.
     pub(crate) fn render(&self) -> String {
         match self {
+            Self::Start(e) => format!("[error] {}", diagnostics::BOOT_FATAL_ERROR.coded(e)),
             Self::Load(e) => format!(
                 "[error] {}",
                 diagnostics::CLI_VALIDATE_CONFIG_INVALID.coded(e)
@@ -530,7 +531,7 @@ async fn validate_read(
     ignore_overlay: bool,
 ) -> Result<Option<Validated>, ValidateRefusal> {
     if let Some(refusal) = crate::root::boot::start_refusal() {
-        return Err(ValidateRefusal::Load(refusal));
+        return Err(ValidateRefusal::Start(refusal));
     }
     // Read under the boot's own rules: the start stage's native image prepare supplies the grammar (the linked
     // secret images' shorthand and sources), as every boot read does. The kernel's default rules prepare no
@@ -681,6 +682,9 @@ pub(crate) async fn validate_config_command() -> i32 {
     let config_path = std::path::PathBuf::from(resolve_config_path(argv.config.as_deref()));
     let ignore_overlay = argv.ignore_overlay;
 
+    // The refusals of the stages boot runs before it reads the configuration (process start, the
+    // migration, the operator credential) are boot's own: the same condition prints the same code
+    // and message here as at boot.
     // Old settings are migrated, never refused: an unstamped (1.5.5) config.yaml is judged as boot
     // runs it, the document boot's migration plans in memory, and the plan's report is said. Nothing
     // is written.
@@ -696,10 +700,7 @@ pub(crate) async fn validate_config_command() -> i32 {
             }
         }
         Err(refusal) => {
-            eprintln!(
-                "[error] {}",
-                diagnostics::CLI_VALIDATE_CONFIG_INVALID.coded(refusal)
-            );
+            eprintln!("[error] {}", diagnostics::BOOT_FATAL_ERROR.coded(refusal));
             return EXIT_FAILURE;
         }
     }
@@ -707,10 +708,7 @@ pub(crate) async fn validate_config_command() -> i32 {
     // the operator credential at process start, and it is judged from the planned document's block, so a
     // 1.5.5 `plugins:` block the upgrade converts is never refused as not yet converted.
     if let Err(refusal) = crate::root::auth_bindings::bind_from_planned(&config_path) {
-        eprintln!(
-            "[error] {}",
-            diagnostics::CLI_VALIDATE_CONFIG_INVALID.coded(refusal)
-        );
+        eprintln!("[error] {}", diagnostics::BOOT_FATAL_ERROR.coded(refusal));
         return EXIT_FAILURE;
     }
 
