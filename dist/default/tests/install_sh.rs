@@ -34,6 +34,34 @@ fn key_span(s: &str) -> (usize, usize) {
     (start, end)
 }
 
+/// The `QA_RELEASE_KEY='...'` block of install.sh (the key an rc, BUSBAR_STAGE=qa, is verified with).
+fn qa_key_span(s: &str) -> (usize, usize) {
+    let start = s
+        .find("QA_RELEASE_KEY='")
+        .expect("install.sh pins QA_RELEASE_KEY")
+        + "QA_RELEASE_KEY='".len();
+    let end = start + s[start..].find('\'').expect("the qa key block is closed");
+    (start, end)
+}
+
+#[test]
+fn install_sh_pins_the_qa_key_this_repository_publishes() {
+    let s = script();
+    let (a, b) = qa_key_span(&s);
+    let published =
+        std::fs::read_to_string(repo_root().join("release/engine-artifacts.qa.pub")).unwrap();
+    assert_eq!(
+        &s[a..b],
+        published.trim_end(),
+        "install.sh's QA_RELEASE_KEY is release/engine-artifacts.qa.pub"
+    );
+    let (p, q) = key_span(&s);
+    assert!(
+        p < a && q < a,
+        "RELEASE_KEY comes first, so key_span never finds the QA block"
+    );
+}
+
 #[test]
 fn install_sh_pins_the_release_key_this_repository_publishes() {
     let s = script();
@@ -238,6 +266,8 @@ impl StageFixture {
             std::fs::create_dir(root.join(dir)).unwrap();
         }
         sh(&root, "openssl ecparam -name prime256v1 -genkey -noout -out k.pem && openssl ec -in k.pem -pubout -out k.pub 2>/dev/null");
+        // An rc is signed by the QA key, never the release key (D-REL-RC): getbusbar.qa gets its own key pair.
+        sh(&root, "openssl ecparam -name prime256v1 -genkey -noout -out kq.pem && openssl ec -in kq.pem -pubout -out kq.pub 2>/dev/null");
         // Both hosts are fully populated. A fallback can succeed, so assertions must catch it.
         for (host, version) in [("getbusbar.com", "1.6.0"), ("getbusbar.qa", RC)] {
             let rel = format!("host/{host}/download/busbar/v{version}");
@@ -272,7 +302,12 @@ impl StageFixture {
                 &root.join(&rel),
                 &format!("(sha256sum {sums} 2>/dev/null || shasum -a 256 {sums}) > SHA256SUMS"),
             );
-            sh(&root, &format!("openssl dgst -sha256 -sign k.pem -out sig {rel}/SHA256SUMS && printf '{{\"base64Signature\":\"%s\"}}' \"$(openssl base64 -A -in sig)\" > {rel}/SHA256SUMS.sigstore.json"));
+            let signer = if host == "getbusbar.qa" {
+                "kq.pem"
+            } else {
+                "k.pem"
+            };
+            sh(&root, &format!("openssl dgst -sha256 -sign {signer} -out sig {rel}/SHA256SUMS && printf '{{\"base64Signature\":\"%s\"}}' \"$(openssl base64 -A -in sig)\" > {rel}/SHA256SUMS.sigstore.json"));
             std::fs::write(
                 root.join(format!("host/{host}/download/busbar/latest.json")),
                 "{\"tag\":\"v1.6.0\"}\n",
@@ -325,9 +360,17 @@ cp "$f" "$out"
         let source = script();
         let (start, end) = key_span(&source);
         let key = std::fs::read_to_string(root.join("k.pub")).unwrap();
+        let source = format!("{}{}{}", &source[..start], key.trim_end(), &source[end..]);
+        let (start, end) = qa_key_span(&source);
+        let qa_key = std::fs::read_to_string(root.join("kq.pub")).unwrap();
         std::fs::write(
             root.join("install.sh"),
-            format!("{}{}{}", &source[..start], key.trim_end(), &source[end..]),
+            format!(
+                "{}{}{}",
+                &source[..start],
+                qa_key.trim_end(),
+                &source[end..]
+            ),
         )
         .unwrap();
         Self { root }
@@ -642,4 +685,24 @@ exec real-mv "$@"
             .trim(),
         "binary-rename-injected"
     );
+}
+
+#[test]
+fn install_sh_qa_refuses_an_rc_signed_by_the_release_key() {
+    // getbusbar.qa re-signed with the release (prod) key: a qa install verifies with the QA key only.
+    let fixture = StageFixture::new("qa-prod-signed", Some(CATALOG), false);
+    let rel = format!("host/getbusbar.qa/download/busbar/v{RC}");
+    sh(&fixture.root, &format!("openssl dgst -sha256 -sign k.pem -out sig {rel}/SHA256SUMS && printf '{{\"base64Signature\":\"%s\"}}' \"$(openssl base64 -A -in sig)\" > {rel}/SHA256SUMS.sigstore.json"));
+    let out = fixture.run(Some("qa"), Some(RC));
+    assert_refused(&out);
+    assert_qa_requests(&out.requests);
+}
+
+#[test]
+fn install_sh_production_refuses_a_final_signed_by_the_qa_key() {
+    let fixture = StageFixture::new("prod-qa-signed", Some(CATALOG), false);
+    let rel = "host/getbusbar.com/download/busbar/v1.6.0";
+    sh(&fixture.root, &format!("openssl dgst -sha256 -sign kq.pem -out sig {rel}/SHA256SUMS && printf '{{\"base64Signature\":\"%s\"}}' \"$(openssl base64 -A -in sig)\" > {rel}/SHA256SUMS.sigstore.json"));
+    let out = fixture.run(None, None);
+    assert_refused(&out);
 }
