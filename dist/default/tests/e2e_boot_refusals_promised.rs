@@ -787,6 +787,7 @@ fn tamper_fixture(tag: &str, changed: bool) -> (PathBuf, String) {
 /// at start, naming the archive, and serves nothing.
 #[test]
 fn e2e_boot_refusals_promised_c24_one_changed_byte_is_not_loaded() {
+    common::needs_dropped_in_plugins(WEBREQUEST_HOOK_IMAGE);
     for (tag, changed) in [("c24-intact-boot", false), ("c24-tampered-boot", true)] {
         let (dir, file) = tamper_fixture(tag, changed);
         let (data, admin) = (common::boot::free_port(), common::boot::free_port());
@@ -842,6 +843,7 @@ fn e2e_boot_refusals_promised_c24_one_changed_byte_lists_tampered() {
 /// `auth.signing_key` a `{ file: }` reference) lists the same archive.
 #[test]
 fn e2e_boot_refusals_promised_c24_list_plugins_reads_the_deployment_it_boots() {
+    common::needs_dropped_in_plugins(WEBREQUEST_HOOK_IMAGE);
     let (dir, file) = tamper_fixture("c24-list-deployment", false);
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     let signing = common::chat_spend::signing_key(&dir);
