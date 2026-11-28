@@ -11,9 +11,9 @@ use crate::secret;
 use crate::secure::SecureVec;
 
 /// At most this many D_SUGAR items per plugin (IF §8.2).
-const SUGARS_MAX: usize = 4;
+pub const SUGARS_MAX: usize = 4;
 /// A shorthand word is `[a-z][a-z0-9_-]{0,31}` (IF §8.2).
-const WORD_MAX: usize = 32;
+pub const WORD_MAX: usize = 32;
 
 /// One D_SUGAR item as the describe bytes state it. The declaring plugin's identity is not in the bytes; core
 /// tags it with the verified stamp name.
