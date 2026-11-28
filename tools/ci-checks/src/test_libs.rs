@@ -31,6 +31,52 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use crate::Outcome;
 
+/// The pre-SDKCRATE engine (old pt2a) whose contract the A1 proof diffs against (SDK-CRATE-DESIGN §4).
+const CANONICAL_BEFORE: &str = "552ef8c489";
+
+/// SDK-CRATE-DESIGN §4 evidence, kept before any test lib is built (a test lib refused for an unfilled pin
+/// must not hide it): this tree's canonical contract text (`abi-canon`), every section file and its
+/// fingerprint, the text as of [`CANONICAL_BEFORE`] and the diff between them, in `ci-reports/abi-canon/` (the
+/// test job's artifact). Only in CI (`CI_PROJECT_DIR`); it never fails the check, it reports why it wrote
+/// nothing instead.
+fn keep_canonical_text(root: &Path) {
+    let Ok(project) = std::env::var("CI_PROJECT_DIR") else {
+        return;
+    };
+    let dir = Path::new(&project).join("ci-reports/abi-canon");
+    if let Err(error) = write_canonical_text(root, &dir) {
+        eprintln!("test-libs: abi-canon evidence not written: {error}");
+    }
+}
+
+fn write_canonical_text(root: &Path, dir: &Path) -> Result<(), String> {
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).map_err(|error| format!("{name}: {error}"))
+    };
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let now = busbar_abi_canon::from_dir(root)?;
+    for section in &now {
+        write(&format!("{}.h", section.name), &section.text)?;
+    }
+    let text = busbar_abi_canon::joined(&now);
+    write("canonical.txt", &text)?;
+    let table: String = now
+        .iter()
+        .map(|s| format!("{} 0x{:016x}\n", s.name, busbar_abi_canon::fp(&s.text)))
+        .collect();
+    write("fingerprints.txt", &table)?;
+    eprint!("test-libs: abi-canon fingerprints of this tree:\n{table}");
+    match busbar_abi_canon::from_rev(root, CANONICAL_BEFORE) {
+        Ok(before) => {
+            let before = busbar_abi_canon::joined(&before);
+            write("canonical-before.txt", &before)?;
+            write("diff.txt", &busbar_abi_canon::diff::diff(&before, &text))?;
+        }
+        Err(error) => write("canonical-before.error.txt", &error)?,
+    }
+    Ok(())
+}
+
 pub(crate) const PINS: &str = "scripts/ci-product-pins.json";
 const OUT: &str = "target/test-libs";
 pub(crate) const ENV: &str = "target/test-libs/env";
@@ -638,6 +684,7 @@ fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 
 /// `test-libs`: build every image and write the env file; each miss is one finding.
 pub(crate) fn test_libs(root: &Path) -> Outcome {
+    keep_canonical_text(root);
     let pins = std::fs::read(root.join(PINS)).map_err(|error| format!("{PINS}: {error}"))?;
     let pins = json::parse_value(&pins).map_err(|error| format!("{PINS}: {error}"))?;
     let members = members(root)?;
