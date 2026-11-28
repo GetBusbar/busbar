@@ -92,7 +92,7 @@ pub mod config_time;
 pub mod confined_path;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod conn;
-pub use busbar_plugin_sdk::count::count;
+pub use busbar_plugin_sdk::count::quantity as count;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod dest;
 

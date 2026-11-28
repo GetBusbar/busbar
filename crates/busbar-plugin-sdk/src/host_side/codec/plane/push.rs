@@ -69,47 +69,49 @@ pub fn read_set(
     headers_max: usize,
     header_bytes_max: usize,
     task_max: usize,
-) -> Result<PushSet<'_>, ()> {
+) -> Result<PushSet<'_>, crate::host_side::codec::Invalid> {
     let mut method = None;
     let mut url = None;
     let mut task = None;
     let mut headers = Reply::new();
     let mut count = 0;
     for rec in Records::new(recs) {
-        let rec = rec.map_err(|_| ())?;
+        let rec = rec.map_err(|_| crate::host_side::codec::Invalid)?;
         match rec.tag {
             g::H_METHOD if method.is_none() => {
-                method = Some(rec.text().map_err(|_| ())?);
+                method = Some(rec.text().map_err(|_| crate::host_side::codec::Invalid)?);
             }
             plane::tag::PUSH_URL if url.is_none() => {
-                url = Some(rec.text().map_err(|_| ())?);
+                url = Some(rec.text().map_err(|_| crate::host_side::codec::Invalid)?);
             }
             plane::tag::PUSH_REF if task.is_none() => {
-                task = Some(rec.text().map_err(|_| ())?);
+                task = Some(rec.text().map_err(|_| crate::host_side::codec::Invalid)?);
             }
             g::PAIR => {
-                let (name, value) = rec.pair().map_err(|_| ())?;
+                let (name, value) = rec.pair().map_err(|_| crate::host_side::codec::Invalid)?;
                 count += 1;
                 if count > headers_max || name.is_empty() {
-                    return Err(());
+                    return Err(crate::host_side::codec::Invalid);
                 }
-                headers.put_pair(g::PAIR, name, value).map_err(|_| ())?;
+                headers
+                    .put_pair(g::PAIR, name, value)
+                    .map_err(|_| crate::host_side::codec::Invalid)?;
                 if headers.as_bytes().len() > header_bytes_max {
-                    return Err(());
+                    return Err(crate::host_side::codec::Invalid);
                 }
             }
-            _ => return Err(()),
+            _ => return Err(crate::host_side::codec::Invalid),
         }
     }
     let method = method
         .filter(|m| !m.is_empty() && m.len() <= 16 && m.bytes().all(|b| b.is_ascii_uppercase()))
-        .ok_or(())?;
+        .ok_or(crate::host_side::codec::Invalid)?;
     let task = task
         .filter(|t| !t.is_empty() && t.len() <= task_max)
-        .ok_or(())?;
+        .ok_or(crate::host_side::codec::Invalid)?;
     Ok(PushSet {
         method,
-        url: url.ok_or(())?,
+        url: url.ok_or(crate::host_side::codec::Invalid)?,
         task,
         headers,
     })
@@ -126,44 +128,54 @@ pub struct PushRead<'r> {
 }
 
 /// Reads an addressed push. `Err` is the host's invalid push.
-pub fn read_push(recs: &[u8]) -> Result<PushRead<'_>, ()> {
+pub fn read_push(recs: &[u8]) -> Result<PushRead<'_>, crate::host_side::codec::Invalid> {
     let mut records = Records::new(recs);
-    let method = records.next().ok_or(())?.map_err(|_| ())?;
+    let method = records
+        .next()
+        .ok_or(crate::host_side::codec::Invalid)?
+        .map_err(|_| crate::host_side::codec::Invalid)?;
     if method.tag != g::H_METHOD {
-        return Err(());
+        return Err(crate::host_side::codec::Invalid);
     }
-    let method = method.text().map_err(|_| ())?;
-    let url = records.next().ok_or(())?.map_err(|_| ())?;
+    let method = method
+        .text()
+        .map_err(|_| crate::host_side::codec::Invalid)?;
+    let url = records
+        .next()
+        .ok_or(crate::host_side::codec::Invalid)?
+        .map_err(|_| crate::host_side::codec::Invalid)?;
     if url.tag != plane::tag::PUSH_URL {
-        return Err(());
+        return Err(crate::host_side::codec::Invalid);
     }
-    let url = url.text().map_err(|_| ())?;
+    let url = url.text().map_err(|_| crate::host_side::codec::Invalid)?;
     if method.is_empty() || url.is_empty() {
-        return Err(());
+        return Err(crate::host_side::codec::Invalid);
     }
     let mut headers = Reply::new();
     let mut body = None;
     for rec in records {
-        let rec = rec.map_err(|_| ())?;
+        let rec = rec.map_err(|_| crate::host_side::codec::Invalid)?;
         if body.is_some() {
-            return Err(());
+            return Err(crate::host_side::codec::Invalid);
         }
         match rec.tag {
             g::PAIR => {
-                let (name, value) = rec.pair().map_err(|_| ())?;
-                headers.put_pair(g::PAIR, name, value).map_err(|_| ())?;
+                let (name, value) = rec.pair().map_err(|_| crate::host_side::codec::Invalid)?;
+                headers
+                    .put_pair(g::PAIR, name, value)
+                    .map_err(|_| crate::host_side::codec::Invalid)?;
             }
             // Core's own bookkeeping (the outcome is reported under it); never sent.
             plane::tag::PUSH_REF => {}
             plane::tag::BODY => body = Some(rec.body),
-            _ => return Err(()),
+            _ => return Err(crate::host_side::codec::Invalid),
         }
     }
     Ok(PushRead {
         method,
         url,
         headers,
-        body: body.ok_or(())?,
+        body: body.ok_or(crate::host_side::codec::Invalid)?,
     })
 }
 

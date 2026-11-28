@@ -505,15 +505,16 @@ pub fn read_tick(answer: &[u8]) -> Result<Tick<'_>, RecErr> {
 /// The one RESOURCE_ECHO a piece states, if any (a second, or one that does not read, is `Err`).
 pub fn expected_resource_echo(
     bytes: &[u8],
-) -> Result<Option<crate::resource_admission::DescriptorEcho<'_>>, ()> {
+) -> Result<Option<crate::resource_admission::DescriptorEcho<'_>>, super::Invalid> {
     let mut expected = None;
     for rec in Records::new(bytes) {
-        let rec = rec.map_err(|_| ())?;
+        let rec = rec.map_err(|_| super::Invalid)?;
         if rec.tag == tag::RESOURCE_ECHO {
             if expected.is_some() {
-                return Err(());
+                return Err(super::Invalid);
             }
-            expected = Some(crate::resource_admission::echo_record(rec).map_err(|_| ())?);
+            expected =
+                Some(crate::resource_admission::echo_record(rec).map_err(|_| super::Invalid)?);
         }
     }
     Ok(expected)

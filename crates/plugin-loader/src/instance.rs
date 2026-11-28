@@ -2387,7 +2387,7 @@ pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), O
     };
     use busbar_plugin_sdk::host_side::codec::check::{holds_any, SETTLED_TAGS};
     match holds_any(answer, &SETTLED_TAGS) {
-        Err(()) => Err(refuse(format!("{name}: the check answer holds a malformed record"))),
+        Err(_) => Err(refuse(format!("{name}: the check answer holds a malformed record"))),
         Ok(true) => Err(refuse(format!(
             "{name}: the check answer holds settled records, but the image does not state FMT_CHECK_SETTLES"
         ))),
@@ -2399,7 +2399,7 @@ pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), O
 /// they are refused (R_CONFIG).
 pub(crate) fn refuse_unstated_narration(answer: &[u8], name: &str) -> Result<(), OpenError> {
     match busbar_plugin_sdk::host_side::codec::check::holds_any(answer, &[tag::BOOT_LINE]) {
-        Err(()) => Err(boot_line_refusal(format!(
+        Err(_) => Err(boot_line_refusal(format!(
             "{name}: the answer holds a malformed record"
         ))),
         Ok(true) => Err(boot_line_refusal(format!(

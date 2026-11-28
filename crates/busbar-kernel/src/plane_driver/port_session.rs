@@ -2948,7 +2948,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     ) -> Result<Answer, SessionError> {
         let expected = match expected_resource_echo(target.admission) {
             Ok(expected) => expected,
-            Err(()) => {
+            Err(_) => {
                 self.session = None;
                 return Err(SessionError::Violation(Violation::BadRecords));
             }

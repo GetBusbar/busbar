@@ -471,10 +471,10 @@ fn typed_number(lexeme: &str) -> Result<Value, Error> {
         return Ok(Value::from(unsigned));
     }
     // `-0` is no integer to a typed reader: it reads as the float `-0.0`.
-    if lexeme != "-0" {
-        if let Ok(signed) = lexeme.parse::<i64>() {
-            return Ok(Value::from(signed));
-        }
+    if lexeme != "-0"
+        && let Ok(signed) = lexeme.parse::<i64>()
+    {
+        return Ok(Value::from(signed));
     }
     // A finite float only: `Value::try_from` refuses infinity, so `1e400` is never rounded.
     lexeme
