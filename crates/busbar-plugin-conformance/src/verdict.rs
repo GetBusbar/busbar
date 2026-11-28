@@ -42,6 +42,8 @@ pub struct Run<'a> {
     pub image: &'a Path,
     pub image_sha256: Option<String>,
     pub cases: &'a Path,
+    /// A stated exemption the verdict carries (the kind suite did not run, and why).
+    pub note: Option<String>,
 }
 
 /// Write `verdict.json` and `report.txt` under `out`; `problem` is a run-level fault (an unreadable cases
@@ -64,7 +66,10 @@ pub fn write(
     let pass = problem.is_none() && failed == 0 && not_run == 0 && passed > 0;
     let reason = match problem {
         Some(p) => p.to_owned(),
-        None if pass => format!("{passed} of {passed} cases passed"),
+        None if pass => match &run.note {
+            Some(note) => format!("{passed} of {passed} cases passed; {note}"),
+            None => format!("{passed} of {passed} cases passed"),
+        },
         None => {
             let failing: Vec<&str> = outcomes
                 .iter()
@@ -108,6 +113,9 @@ pub fn write(
     );
     if let Some(p) = problem {
         report.push_str(&format!("RUN FAULT {p}\n\n"));
+    }
+    if let Some(note) = &run.note {
+        report.push_str(&format!("NOTE {note}\n\n"));
     }
     for o in outcomes {
         report.push_str(&format!(
@@ -158,6 +166,7 @@ mod tests {
             image: Path::new("lib.so"),
             image_sha256: None,
             cases: Path::new("cases.toml"),
+            note: None,
         };
         assert!(write(&dir, &run, &[outcome(Status::Pass)], None).expect("write"));
         let text = std::fs::read_to_string(dir.join("verdict.json")).expect("verdict");

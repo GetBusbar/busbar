@@ -166,6 +166,17 @@ pub struct Seen {
     pub egress: u32,
 }
 
+/// One FETCH request as the plugin made it: what `busbar-plugin-conformance` compares a case's expected request
+/// bytes with. Header values and the body are held wiped on drop (they may carry a resolved secret).
+#[derive(Clone, Debug)]
+pub struct Fetched {
+    pub method: String,
+    pub url: String,
+    /// The header records it stated, as (name, value) pairs in order.
+    pub headers: Vec<(String, SecureVec)>,
+    pub body: SecureVec,
+}
+
 /// The kernel answers a plane suite scripts (FROM_CORE results of ENTITLE, ISSUE_FOR_RESOURCE, rendezvous and
 /// trust intents and the shared channels), in the order they were added.
 #[derive(Clone, Debug, Default)]
@@ -208,6 +219,8 @@ struct State {
     record_steps: VecDeque<RecordStep>,
     record_calls: Vec<RecordCall>,
     seen: Vec<Seen>,
+    /// Every FETCH request as the plugin made it (method, URL, header pairs, body), in order.
+    fetched: Vec<Fetched>,
     /// The URL of every FETCH that reached its script flagged status-only, in order.
     status_only: Vec<String>,
     #[cfg(test)]
@@ -475,6 +488,11 @@ impl FakeNeeds {
         self.lock().seen.clone()
     }
 
+    /// Every FETCH request the plugin made, as it made it, in order (scripted or not, denied or not).
+    pub fn fetched(&self) -> Vec<Fetched> {
+        self.lock().fetched.clone()
+    }
+
     /// The URL of every FETCH the plugin made as a status-only FETCH (core 2.0, `need::fetch_status`) and
     /// that reached its scripted answer, in order. Such a FETCH is recorded in [`FakeNeeds::seen`] and
     /// judged by [`FakeNeeds::deny`] exactly like a full one; what differs is its answer: the scripted
@@ -554,6 +572,18 @@ impl State {
             dest: n.url.to_owned(),
             tls: n.url.starts_with("https://"),
             egress: n.egress,
+        });
+        self.fetched.push(Fetched {
+            method: n.method.to_owned(),
+            url: n.url.to_owned(),
+            headers: n
+                .headers
+                .filter_map(|rec| {
+                    let (name, value) = rec.ok()?.pair().ok()?;
+                    Some((name.to_owned(), SecureVec::from(value)))
+                })
+                .collect(),
+            body: SecureVec::from(n.body),
         });
         if self.denies(n.url) {
             return Err(NeedErr::Denied);
