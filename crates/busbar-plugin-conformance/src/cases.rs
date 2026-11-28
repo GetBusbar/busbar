@@ -9,6 +9,8 @@
 //! the engine's own kind suites. Every key is read below; an unknown key is an error naming its path. The
 //! reference for the format is `CASES-FORMAT.md` in this crate.
 
+use busbar_contract::secure::SecureVec;
+
 use crate::node::{error, index, join, Error, Node};
 
 pub const FORMAT: &str = "busbar.conformance.cases/1";
@@ -99,7 +101,7 @@ pub struct Answer {
 pub struct Open {
     pub name: String,
     pub instance: String,
-    pub settings: Vec<u8>,
+    pub settings: SecureVec,
     pub call: Call,
     pub expect: OpenExpect,
     pub needs: Needs,
@@ -288,7 +290,7 @@ pub enum SuiteBody {
 /// One run of the kind's suite.
 pub struct Suite {
     pub name: String,
-    pub settings: Vec<u8>,
+    pub settings: SecureVec,
     pub needs: Needs,
     pub body: SuiteBody,
     /// `observe = { wipe = true }` only.
@@ -636,7 +638,7 @@ fn open_case(n: &Node, at: &str) -> Result<Open, Error> {
     Ok(Open {
         name: req_str(n, at, "name")?,
         instance: opt_str(n, at, "instance")?.unwrap_or_else(|| "conformance".to_owned()),
-        settings: settings(n, at, "settings")?,
+        settings: SecureVec::from(settings(n, at, "settings")?),
         call,
         expect,
         needs: needs(n.get("needs"), &join(at, "needs"))?,
@@ -734,7 +736,7 @@ fn suite(n: &Node, at: &str, kind: &str) -> Result<Suite, Error> {
     }
     Ok(Suite {
         name: req_str(n, at, "name")?,
-        settings: settings(n, at, "settings")?,
+        settings: SecureVec::from(settings(n, at, "settings")?),
         needs: needs(n.get("needs"), &join(at, "needs"))?,
         body,
         observe: more::wipe_observe(n.get("observe"), &join(at, "observe"))?,
@@ -1410,8 +1412,8 @@ needs.secrets = [{ pointer = "/token", value = "t" }]
     fn a_secret_file_parses_into_its_cases() {
         let cases = parse(SECRET, "secret").expect("parses");
         assert_eq!(cases.open.len(), 2);
-        assert_eq!(cases.open[0].settings, br#"{"prefix":"APP_"}"#);
-        assert_eq!(cases.open[1].settings, b"{ nope");
+        assert_eq!(cases.open[0].settings.as_slice(), br#"{"prefix":"APP_"}"#);
+        assert_eq!(cases.open[1].settings.as_slice(), b"{ nope");
         assert_eq!(cases.open[1].call, Call::Check);
         assert!(matches!(
             &cases.open[1].expect,
