@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! [`SecureString`]: text wiped on drop, held in a [`SecureVec`] (B-SDK-SECURE). The plugin ABI
-//! re-exports it from `busbar_plugin_abi::secure`, so a plugin keeps no wiping text type of its own
+//! re-exports it from `busbar_plugin_sdk::secure`, so a plugin keeps no wiping text type of its own
 //! (busbar-transport-webrtc's `secure.rs` was the model). The core contract keeps its own
 //! `busbar_contract::secure::SecureString`; this one is the SDK's.
 

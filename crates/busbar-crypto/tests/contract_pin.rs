@@ -465,7 +465,7 @@ fn busbar_crypto_backend_api() -> u32 {
 }
 
 #[test]
-fn the_hash_is_busbar_plugin_abi_fp_parts() {
+fn the_hash_is_busbar_plugin_sdk_fp_parts() {
     assert_eq!(fp_parts(&[]), OFFSET);
     assert_eq!(fp_parts(&["foobar".into()]), 0x8594_4171_f739_67e8);
     assert_eq!(

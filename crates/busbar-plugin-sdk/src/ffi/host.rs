@@ -954,7 +954,7 @@ impl<K: Kind> Instance<K> {
     }
 
     /// The generic lifecycle's health (rc.2 HANDSHAKE), the same entry for every kind: an empty call, whose
-    /// answer is exactly one HEALTH record (busbar-plugin-abi's `generic::decode_health` reads it).
+    /// answer is exactly one HEALTH record (busbar-plugin-sdk's `generic::decode_health` reads it).
     pub fn health(&self, lease: &mut OutLease) -> Status {
         match self.image.header().lifecycle().0 {
             Some(entry) => cross(self, entry, &Call::EMPTY, lease.arm()),
