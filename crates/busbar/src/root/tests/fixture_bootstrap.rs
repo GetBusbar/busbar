@@ -443,6 +443,7 @@ async fn admitted_initial_store_build_retains_its_resolver_and_runtime_requires_
             boot_store: Arc::clone(&admitted.core),
             secret_resolver: Arc::clone(&resolver),
             narrator: None,
+            ledger: None,
         })
         .await
         .expect("owned initial build does not attempt runtime OPEN before NodeBook");

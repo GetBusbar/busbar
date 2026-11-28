@@ -1736,6 +1736,7 @@ fn build(
     guard: Guard,
     cfg: &RootCfg,
     images: busbar_plugin_loader::instance::Images,
+    ledger: Option<busbar_ports::ledger::LedgerTx>,
 ) -> Result<Built, String> {
     super::native_secrets::NATIVE.publish_instances(cfg.grammar().map_err(|error| error.0)?);
     let sugars = cfg.grammar().map_err(|error| error.0)?.sugars.clone();
@@ -1753,6 +1754,11 @@ fn build(
     });
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
+    // SDK rc.2: every ledger door this registry makes sends its rows down core's ledger channel.
+    let registry = match ledger {
+        Some(ledger) => registry.with_ledger(ledger),
+        None => registry,
+    };
     // Both boot and --validate build this registry before opening any instance. A named
     // store must resolve here, before unrelated semantic errors can hide its refusal.
     // A blank module names no image: it is not resolved here, so the config validator's collecting
@@ -2693,6 +2699,9 @@ pub(crate) struct BootstrapReady {
     pub(crate) core: Arc<CoreSecrets>,
     converting: bool,
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
+    /// SDK rc.2: the receiving end of core's ledger channel, until the boot's build takes it (`None` for a
+    /// runtime candidate: the running governor already drains it).
+    ledger: Option<busbar_ports::ledger::LedgerRx>,
 }
 
 /// Only the immutable S5/S6 authorities survive across serving generations.
@@ -2706,6 +2715,11 @@ pub(crate) struct BootstrapSources {
 }
 
 impl BootstrapSources {
+    /// Core's ledger channel, the one every generation's ledger doors and units send down.
+    pub(crate) fn ledger(&self) -> busbar_ports::ledger::LedgerTx {
+        self.candidate_secrets.ledger().clone()
+    }
+
     fn leases(&self) -> Result<super::boot::walk::BootstrapLeases<Option<OpenedPort>>, String> {
         let opened = self
             .leases
@@ -2770,6 +2784,7 @@ impl BootstrapSources {
                 core,
                 converting: false,
                 normalization_source: None,
+                ledger: None,
             },
             (*images).clone(),
             cfg,
@@ -2874,9 +2889,18 @@ pub(crate) struct ServingReady {
     /// This generation's judged breaker source (N3 point 3): its own registry's leases already take it; it becomes
     /// the process's source only when this generation is published ([`Self::breaker_cfgs`]).
     breaker_cfgs: busbar_plugin_loader::instance::BreakerCfgs,
+    /// SDK rc.2: the receiving end of core's ledger channel, until the boot's build takes it
+    /// ([`Self::take_ledger`]).
+    ledger: Option<busbar_ports::ledger::LedgerRx>,
 }
 
 impl ServingReady {
+    /// The receiving end of core's ledger channel, taken once by the boot's build (`None` for a runtime
+    /// candidate, or once taken).
+    pub(crate) fn take_ledger(&mut self) -> Option<busbar_ports::ledger::LedgerRx> {
+        self.ledger.take()
+    }
+
     /// This generation's judged breaker source (N3 point 3): what the process's source becomes when the
     /// generation is published ([`install_plugin_breakers`]), never for one refused before.
     pub(crate) fn breaker_cfgs(&self) -> busbar_plugin_loader::instance::BreakerCfgs {
@@ -3031,7 +3055,11 @@ pub(crate) async fn prepare_bootstrap_over(
     if let Some(sections) = stdio {
         stdio_line_plane(&images, &planes, sections)?;
     }
-    let built = build(process, guard, cfg, images)?;
+    // SDK rc.2: core's ledger channel, made before any instance opens. Every ledger door sends its rows down
+    // it; the boot's build drains it into the governor once that exists, so a row the store states before
+    // then waits here and is delivered first.
+    let (ledger, ledger_rx) = busbar_ports::ledger::channel();
+    let built = build(process, guard, cfg, images, Some(ledger.clone()))?;
     // PLUGIN-FAULT-POLICY v3, N3 point 3: each instance the bootstrap leases gets the breaker cell its block
     // resolved to over its kind's default, judged by the one enumerator before anything opens.
     install_plugin_breakers(
@@ -3115,6 +3143,7 @@ pub(crate) async fn prepare_bootstrap_over(
                     protected_images,
                     protected_instances,
                     runtime,
+                    ledger,
                 ),
                 channel_accounts: Arc::new(ChannelAccounts::new()),
                 registry: built.registry,
@@ -3124,6 +3153,7 @@ pub(crate) async fn prepare_bootstrap_over(
             core,
             converting,
             normalization_source,
+            ledger: Some(ledger_rx),
         },
         startup,
     )))
@@ -3251,6 +3281,7 @@ fn prepare_serving_owned(
         core,
         converting,
         normalization_source,
+        ledger,
     } = ready;
     let channel_accounts = Arc::clone(&sources.channel_accounts);
     let before = &sources.instances;
@@ -3565,6 +3596,7 @@ fn prepare_serving_owned(
         plane_facts,
         _bootstrap_registry: Arc::clone(&sources.registry),
         breaker_cfgs,
+        ledger,
     })
 }
 
@@ -3683,6 +3715,7 @@ pub(super) async fn finish_with_store(
         _bootstrap_registry,
         breaker_cfgs: _,
         core: core_secrets,
+        ledger: _,
         public_url,
         prefix,
         converting,
@@ -4703,7 +4736,7 @@ impl ValidateOpened {
         cfg: &RootCfg,
         guard: Guard,
     ) -> Result<Self, String> {
-        let built = build(process, guard, cfg, images)?;
+        let built = build(process, guard, cfg, images, None)?;
         let mut prefix = Arc::clone(&built.secrets);
         let mut secrets = Vec::new();
         for one in configured_secrets(cfg)? {

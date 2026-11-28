@@ -17,18 +17,19 @@ pub(crate) use crate::root::off_path::serve::*;
 pub(crate) mod native_nests;
 
 /// The serving generation's kernel services: the core store, the blocking executor, the signer and
-/// ticket press over governance, the destination judge and the credentials.
+/// ticket press over governance, the destination judge, the credentials and core's ledger channel.
 pub(crate) fn compose(
     dest: Arc<dyn DestJudge>,
     app: &busbar_kernel::state::App,
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    ledger: Option<busbar_ports::ledger::LedgerTx>,
 ) -> Arc<Services> {
-    Services::serving(Arc::new(kernel(dest, app, core)))
+    Services::serving(Arc::new(kernel(dest, app, core, ledger)))
 }
 
 /// A reload's kernel services ([`compose`]) judging and deciding in `trust`'s trust book: the one the
 /// admin trust verbs decide in ([`admin_trust`]), so a decision made at any time is the serving
-/// generation's at once (A2T-RELOAD).
+/// generation's at once (A2T-RELOAD), and sending down the running kernel's ledger channel.
 pub(crate) fn compose_next(
     dest: Arc<dyn DestJudge>,
     app: &busbar_kernel::state::App,
@@ -36,7 +37,7 @@ pub(crate) fn compose_next(
     trust: &KernelServices,
 ) -> Arc<Services> {
     Services::serving(Arc::new(
-        kernel(dest, app, core)
+        kernel(dest, app, core, trust.units().ledger().cloned())
             .sharing_trust_book(trust)
             .sharing_plane_sets(trust),
     ))
@@ -46,6 +47,7 @@ fn kernel(
     dest: Arc<dyn DestJudge>,
     app: &busbar_kernel::state::App,
     core: Arc<busbar_kernel::persistence::facade::CoreStore>,
+    ledger: Option<busbar_ports::ledger::LedgerTx>,
 ) -> KernelServices {
     let tickets = app.governance.as_ref().map(|governance| {
         Arc::new(GenerationTickets {
@@ -67,6 +69,7 @@ fn kernel(
             app.role_bindings().clone(),
         ),
         judge: dest,
+        ledger,
     })
 }
 
