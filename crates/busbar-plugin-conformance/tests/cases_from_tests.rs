@@ -402,16 +402,16 @@ fn a_call_cancelled_at_a_parked_fetch_passes_and_one_that_never_parks_fails() {
         std::fs::write(
             &cases,
             format!(
-                "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[deliver]]\nname = \"cancelled mid-POST\"\nsettings = {{ url = \"http://127.0.0.1:9/ingest\" }}\nneeds.park = {{ method = \"POST\", url = \"{park_url}\" }}\n\n[[deliver.steps]]\nstream = 1\nlines = ['{{\"a\":1}}']\nexpect = \"cancelled\"\n"
+                "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[deliver]]\nname = \"cancelled mid-POST\"\nsettings = {{ url = \"https://127.0.0.1:9/ingest\" }}\nneeds.park = {{ method = \"POST\", url = \"{park_url}\" }}\n\n[[deliver.steps]]\nstream = 1\nlines = ['{{\"a\":1}}']\nexpect = \"cancelled\"\n"
             ),
         )
         .expect("cases");
         cases
     };
-    let parked = write("parked.toml", "http://127.0.0.1:9/ingest");
+    let parked = write("parked.toml", "https://127.0.0.1:9/ingest");
     let ran = run(&ref_export(), "export", &parked, &out.join("parked-out"));
     assert_passed(&ran, &["deliver.0"]);
-    let elsewhere = write("elsewhere.toml", "http://127.0.0.1:9/other");
+    let elsewhere = write("elsewhere.toml", "https://127.0.0.1:9/other");
     let ran = run(
         &ref_export(),
         "export",
@@ -430,7 +430,7 @@ fn a_canary_in_a_fetch_answer_body_is_planted_and_proven() {
     let cases = out.join("cases.toml");
     std::fs::write(
         &cases,
-        "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[deliver]]\nname = \"a token-shaped answer body\"\nsettings = { url = \"http://127.0.0.1:9/ingest\" }\nneeds.fetch = [{ method = \"POST\", url = \"http://127.0.0.1:9/ingest\", status = 200, body = \"{canary}\" }]\nobserve = { wipe = true }\n\n[[deliver.steps]]\nstream = 1\nlines = ['{\"a\":1}']\nexpect = { acked = 1 }\n",
+        "format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[deliver]]\nname = \"a token-shaped answer body\"\nsettings = { url = \"https://127.0.0.1:9/ingest\" }\nneeds.fetch = [{ method = \"POST\", url = \"https://127.0.0.1:9/ingest\", status = 200, body = \"{canary}\" }]\nobserve = { wipe = true }\n\n[[deliver.steps]]\nstream = 1\nlines = ['{\"a\":1}']\nexpect = { acked = 1 }\n",
     )
     .expect("cases");
     let ran = run(&ref_export(), "export", &cases, &out.join("out"));
@@ -478,7 +478,7 @@ fn an_outage_answer_states_its_retry_after_and_backend_status() {
         let cases = out.join(name);
         std::fs::write(
             &cases,
-            format!("format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[deliver]]\nname = \"503 with Retry-After\"\nsettings = {{ url = \"http://127.0.0.1:9/ingest\" }}\nneeds.fetch = [{{ method = \"POST\", url = \"http://127.0.0.1:9/ingest\", status = 503, headers = [[\"retry-after\", \"7\"]] }}]\n\n[[deliver.steps]]\nstream = 1\nlines = ['{{\"a\":1}}']\nexpect = {{ failed = \"F_UPSTREAM\", backend_status = 503, retry_after_s = {retry} }}\n"),
+            format!("format = \"busbar.conformance.cases/1\"\nkind = \"export\"\n\n[image]\nformer_names = [\"ref-export\"]\n\n[[export]]\nname = \"the reference sink\"\n\n[[deliver]]\nname = \"503 with Retry-After\"\nsettings = {{ url = \"https://127.0.0.1:9/ingest\" }}\nneeds.fetch = [{{ method = \"POST\", url = \"https://127.0.0.1:9/ingest\", status = 503, headers = [[\"retry-after\", \"7\"]] }}]\n\n[[deliver.steps]]\nstream = 1\nlines = ['{{\"a\":1}}']\nexpect = {{ failed = \"F_UPSTREAM\", backend_status = 503, retry_after_s = {retry} }}\n"),
         )
         .expect("cases");
         cases
@@ -578,13 +578,13 @@ fn run_env(image: &Path, cases: &Path, out: &Path, env: &[(&str, &str)]) -> Ran 
 #[test]
 fn an_env_value_is_substituted_refused_when_unset_and_never_shown() {
     let out = scratch("env");
-    let url = "http://127.0.0.1:9/zz-job-secret-77";
+    let url = "https://127.0.0.1:9/zz-job-secret-77";
     // Substituted: the check declares the endpoint the job's value names.
     let set = env_cases(
         &out,
         "set.toml",
         "{ url = \"{env:BUSBAR_TEST_CONFORMANCE_URL}\" }",
-        "{ endpoints = [{ op = \"fetch\", dest = \"http://127.0.0.1:9/zz-job-secret-77\" }] }",
+        "{ endpoints = [{ op = \"fetch\", dest = \"https://127.0.0.1:9/zz-job-secret-77\" }] }",
     );
     let ran = run_env(
         &ref_export(),
@@ -598,7 +598,7 @@ fn an_env_value_is_substituted_refused_when_unset_and_never_shown() {
         &out,
         "shown.toml",
         "{ url = \"{env:BUSBAR_TEST_CONFORMANCE_URL}\" }",
-        "{ endpoints = [{ op = \"fetch\", dest = \"http://other.test/\" }] }",
+        "{ endpoints = [{ op = \"fetch\", dest = \"https://other.test/\" }] }",
     );
     let ran = run_env(
         &ref_export(),

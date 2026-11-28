@@ -8,12 +8,17 @@
 //! Walk 1 is the envelope (`Answer::parse` / `parse_opener`, whose per-record rule
 //! `busbar_plugin_sdk::host_side::answer::tests::top_level_is_the_old_per_record_rule_for_every_tag` pins to the
 //! old one for every tag); walks 2 and 3 are `decode_recording` and `walk` exactly as they stood on origin/dev
-//! 0e1670de4a, copied verbatim but for one thing: the metric recorder is a hook (`record`), not
-//! `Option<&InstanceMetrics>`, so the test sees what the old judge recorded. The record decoders they call (`place`,
-//! `item`, `need`, ...) are the adapter's own, unchanged by the change under test.
+//! 0e1670de4a, copied verbatim but for two things: the metric recorder is a hook (`record`), not
+//! `Option<&InstanceMetrics>`, so the test sees what the old judge recorded; and the walk states, with its own
+//! counts, the rules across records that today's interface holds and placement no longer carries in `Seen` (the
+//! MET-05 projection caps: one document, a CONTENT within MAX_CONTENT, each projection fact once; and one
+//! WORK_OPEN beside a FORWARD). The record decoders they call (`place`, `item`, `need`, ...) are the adapter's
+//! own, unchanged by the change under test.
 
 use super::*;
-use busbar_plugin_sdk::host_side::codec::plane::answer::{content, output, output_unread};
+use busbar_plugin_sdk::host_side::codec::plane::answer::{
+    content, output, output_unread, PROJECTION_FACTS,
+};
 
 /// The old host judgement of one plane answer: the whole envelope first (charged), then, for an OK answer, a
 /// validating decode into a null sink, then the same decode into `sink` and `record`.
@@ -92,6 +97,12 @@ fn walk(
         head: matches!(call, Call::Upstream | Call::Probe),
         ..Seen::default()
     };
+    // The reference's own counts of the rules placement no longer states through `Seen`: the documents of the
+    // answer (CONVERSATION and CONTENT together), the projection fact ids a `request` answer stated, and the
+    // WORK_OPENs beside its FORWARD.
+    let mut documents = 0usize;
+    let mut projected: Vec<u32> = Vec::new();
+    let mut work_opens = 0usize;
     for rec in recs {
         let rec = rec.map_err(fault)?;
         if rec.tag == g::METRIC && call != Call::Channel {
@@ -107,6 +118,34 @@ fn walk(
             return Err(misplaced(rec.tag));
         }
         place(call, &mut s, &rec)?;
+        // MET-05: one document per answer, a CONTENT of at most MAX_CONTENT bytes (the size outranks the repeat),
+        // and each projection fact id of a `request` answer once.
+        match rec.tag {
+            g::CONVERSATION | t::CONTENT => {
+                documents += 1;
+                if rec.tag == t::CONTENT && rec.body.len() > MAX_CONTENT {
+                    return Err(FaultReason::BadRecords(RecErr::Size));
+                }
+                if documents > 1 {
+                    return Err(misplaced(rec.tag));
+                }
+            }
+            g::FACT | g::FACT_TEXT if call == Call::Request => {
+                let key = fact_key(&rec).map_err(fault)?;
+                if PROJECTION_FACTS.contains(&key) {
+                    if projected.contains(&key) {
+                        return Err(misplaced(rec.tag));
+                    }
+                    projected.push(key);
+                }
+            }
+            t::WORK => {
+                if rec.pod_tail::<p::WorkRec>().map_err(fault)?.0.op == p::WORK_OPEN {
+                    work_opens += 1;
+                }
+            }
+            _ => {}
+        }
         let out = match rec.tag {
             t::PROJECT_FIELD => project_field(&rec, declaration, &mut s, &mut CoreNotes)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,
@@ -128,7 +167,8 @@ fn walk(
     if s.raised && !s.continues_walk {
         return Err(misplaced(g::FACT_TEXT));
     }
-    let late = s.forward && (s.intent || s.client);
+    // One WORK_OPEN may ride the FORWARD; a second is an intent beside it.
+    let late = s.forward && (s.intent || s.client || work_opens > 1);
     if late || (s.no_client && s.client) || (s.decline && s.up) {
         return Err(misplaced(t::FORWARD));
     }

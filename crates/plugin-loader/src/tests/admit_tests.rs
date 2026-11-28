@@ -39,8 +39,9 @@ impl Open for Fx {
     }
 }
 
-// `PLUGIN`: what `plugin!` writes for a kind declared here, stamped with this test kind's own FP, which is not the
-// engine's `secret::FP`: a mismatched SDK build.
+// `PLUGIN`: what `plugin!` writes for the kind declared here. A kind's FP is the FNV of its kind code's canonical
+// section, so this kind (kind = 2) carries the engine's own `secret::FP`; the mismatched SDK build is
+// [`OTHER_SDK`].
 busbar_plugin_sdk::plugin!(@kind [secret] Fx);
 
 const NAME: &str = "busbar-admit-fixture";
@@ -100,6 +101,23 @@ static CALL_64: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::p
     { secret::ENTRIES },
 >(&TABLE, &STAMP_CALL_64, Str::EMPTY);
 
+/// The secret fingerprint an SDK whose secret contract is not this engine's stamps: the token fingerprint the
+/// secret kind carried before the rc.2 pin made every FP the FNV of its canonical section. Same numbers, another
+/// contract text.
+const OTHER_SDK_SECRET_FP: u64 = 0xc9bc_1d13_4bc2_ce7d;
+/// The stamp `plugin!` writes for this crate, as that SDK build writes it: everything the engine's own but `layout`.
+static STAMP_OTHER_SDK: busbar_plugin_sdk::ffi::StampBytes = emit(&Spec {
+    layout: OTHER_SDK_SECRET_FP,
+    name: env!("CARGO_PKG_NAME"),
+    ..spec(false, "host")
+});
+/// A compiled-in image of a mismatched SDK build.
+static OTHER_SDK: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
+    secret::Shim<Fx>,
+    secret::Marker,
+    { secret::ENTRIES },
+>(&TABLE, &STAMP_OTHER_SDK, Str::EMPTY);
+
 const STUB: CryptoFacts = CryptoFacts {
     external_plugins: false,
     backend: "stub",
@@ -128,8 +146,11 @@ fn a_compiled_in_image_is_admitted_on_its_static() {
 
 #[test]
 fn a_mismatched_sdk_build_is_refused_layout() {
+    // The control: `plugin!` over this SDK stamps the engine's own fingerprint, and that image admits.
+    assert!(admit_linked(&PLUGIN).is_ok());
+    assert_ne!(OTHER_SDK_SECRET_FP, busbar_plugin_sdk::secret::FP);
     let refusal =
-        admit_linked(&PLUGIN).expect_err("this test kind's FP is not the engine's secret FP");
+        admit_linked(&OTHER_SDK).expect_err("another SDK's secret FP is not the engine's");
     assert_eq!(refusal.code, RefusalCode::Layout);
     assert_eq!(refusal.field, "layout");
     assert!(

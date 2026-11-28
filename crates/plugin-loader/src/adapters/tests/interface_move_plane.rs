@@ -100,9 +100,11 @@ fn a_usage_or_expect_record_is_a_retired_word_and_refused() {
             Some(RetiredWord::Tag(tag)),
             "{tag:#06x} is coded as a retired word"
         );
+        // A retired number is refused as the tag the kind no longer declares (as SIGN and OBS_SCOPE are), never
+        // read as what it once meant.
         assert_eq!(
             decoded(call, &r),
-            Err(FaultReason::BadRecords(RecErr::Unknown(tag))),
+            Err(FaultReason::UnknownTag(tag)),
             "{tag:#06x} is a plane fault, never read as what it once meant"
         );
     }
