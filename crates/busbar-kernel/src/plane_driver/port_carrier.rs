@@ -532,7 +532,7 @@ impl CarrierSession {
             not(test),
             expect(
                 clippy::disallowed_methods,
-                reason = "once per plane delivery: the Vec moves the UpExchanges the resolved answers already own (one per UP_NEW record, each of a plane answer held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room); the answers chained at most MAX_ROUNDS 64 rounds, port_intents.rs), so it is at most proportional to the held answers; the count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2); the Vec is what carry walks"
+                reason = "once per plane delivery: the Vec moves the UpExchanges the resolved answers already own (one per UP_NEW record, each of a plane answer held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room); the answers chained at most MAX_ROUNDS 64 rounds, port_intents.rs), so it is at most proportional to the held answers; the count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2); the Vec is what carry walks"
             )
         )]
         let opened: Vec<UpExchange> = answers

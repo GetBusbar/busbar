@@ -2848,7 +2848,7 @@ impl EgressFarEnd<'_> {
                 not(test),
                 expect(
                     clippy::disallowed_methods,
-                    reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+                    reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
                 )
             )]
             request
@@ -2871,7 +2871,7 @@ impl EgressFarEnd<'_> {
                 not(test),
                 expect(
                     clippy::disallowed_methods,
-                    reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+                    reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
                 )
             )]
             request.fields.push((
@@ -3146,7 +3146,7 @@ impl EgressFarEnd<'_> {
             not(test),
             expect(
                 clippy::disallowed_methods,
-                reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+                reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
             )
         )]
         head.extend(auth.iter().filter(|f| f.query).map(|f| {

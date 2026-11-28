@@ -1681,7 +1681,7 @@ impl Answer {
                     not(test),
                     expect(
                         clippy::disallowed_methods,
-                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                     )
                 )]
                 let pair = (name.as_bytes().to_vec(), value.to_vec());
@@ -1705,7 +1705,7 @@ impl Answer {
                     not(test),
                     expect(
                         clippy::disallowed_methods,
-                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                     )
                 )]
                 self.client.push(ToClient::Body(bytes.to_vec()));
@@ -1720,7 +1720,7 @@ impl Answer {
                         not(test),
                         expect(
                             clippy::disallowed_methods,
-                            reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                            reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                         )
                     )]
                     bytes: bytes.to_vec(),
@@ -1871,7 +1871,7 @@ impl Answer {
                     not(test),
                     expect(
                         clippy::disallowed_methods,
-                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                     )
                 )]
                 self.exchanges[at].msgs.push((flags, bytes.to_vec()));
@@ -1912,7 +1912,7 @@ impl Answer {
                         not(test),
                         expect(
                             clippy::disallowed_methods,
-                            reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                            reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                         )
                     )]
                     bytes: bytes.to_vec(),
