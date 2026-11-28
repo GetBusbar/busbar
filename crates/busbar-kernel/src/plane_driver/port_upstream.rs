@@ -348,11 +348,57 @@ pub struct Failure {
     pub retry_after_s: u64,
 }
 
+/// What a request's walk chose before its money is asked, by pricing lane: what its admission holds the
+/// operator's estimate at on every spend budget ([`crate::governance::HoldAt`]).
+#[derive(Clone, Debug, Default)]
+pub enum RoutedHold {
+    /// No member is known: nothing is held for money.
+    #[default]
+    Unrouted,
+    /// The member the walk chose: it is dialled first.
+    Member(std::sync::Arc<str>),
+    /// The member is not known before the call: the walk's candidates, the dearest of which is held.
+    Candidates(std::sync::Arc<[std::sync::Arc<str>]>),
+}
+
+impl RoutedHold {
+    /// The hold as admission prices it.
+    #[must_use]
+    pub fn at(&self) -> crate::governance::HoldAt<'_> {
+        match self {
+            Self::Unrouted => crate::governance::HoldAt::Nowhere,
+            Self::Member(lane) => crate::governance::HoldAt::Member(lane),
+            Self::Candidates(lanes) => crate::governance::HoldAt::Dearest(lanes),
+        }
+    }
+}
+
 /// The member walk: candidates in the walk's order, and what each attempt taught it. The egress walk and its
 /// breaker implement it.
 pub trait Members: Send {
     fn request_walk(&self) -> Option<&super::request_admission::RequestWalk> {
         None
+    }
+    /// CHOOSE MEMBER, after the walk is selected and its hooks heard and before the money is asked: the member
+    /// the walk dials first, by its pricing lane, so the admission holds at that member's price. A walk that
+    /// cannot know its member before the call answers its candidates ([`Self::dearest`]), the default.
+    fn choose(&mut self, wants: &Wants) -> impl Future<Output = RoutedHold> + Send {
+        let hold = self.dearest(wants);
+        async move { hold }
+    }
+    /// The walk's candidates by pricing lane, as the hooks are shown them ([`Self::hook_candidates`]):
+    /// [`RoutedHold::Candidates`], or [`RoutedHold::Unrouted`] when it shows none.
+    fn dearest(&mut self, wants: &Wants) -> RoutedHold {
+        let mut lanes: Vec<std::sync::Arc<str>> = Vec::new();
+        let shown = self.hook_candidates(
+            wants,
+            crate::hooks::RequestedSignals::default(),
+            &mut |_, lane| lanes.push(std::sync::Arc::from(lane.as_str())),
+        );
+        if !shown || lanes.is_empty() {
+            return RoutedHold::Unrouted;
+        }
+        RoutedHold::Candidates(std::sync::Arc::from(lanes))
     }
     fn select_request(
         &mut self,
@@ -1242,6 +1288,18 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 local_quota: false,
             });
         };
+        // The request's money follows the member: re-held at its price before it is asked. A hold that does
+        // not fit ends the walk with the budget's refusal; the member is never dialled.
+        if effects
+            .admission()
+            .is_some_and(|pending| !pending.rehold(&member.qualified_member))
+        {
+            members.declined(&member);
+            return Ok(Attempted::Exhausted {
+                attempts,
+                local_quota: false,
+            });
+        }
         attempts += 1;
         effects.routing(
             attempts,

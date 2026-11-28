@@ -621,6 +621,10 @@ pub(crate) fn blocked_client(
         LimitBlocked::Limit {
             metric: "budget", ..
         } => ReasonCode::OverBudget,
+        LimitBlocked::Limit {
+            metric: "unpriced_class",
+            ..
+        } => ReasonCode::Unpriced,
         LimitBlocked::Limit { .. } => ReasonCode::RateLimited,
         LimitBlocked::Disabled(_) => ReasonCode::GroupFrozen,
         LimitBlocked::MissingGroup(_) => ReasonCode::ScopeDenied,

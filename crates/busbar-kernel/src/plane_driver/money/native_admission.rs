@@ -239,19 +239,20 @@ impl PlaneMoney {
         // A counted unit's route charges no money unit: its budget is not judged (DESIGN-REFINE
         // MONEY-DECLARED-UNITS); its limits and its one request are, as any unit's.
         let charges = request.charges_money();
-        // HARD BUDGETS OF A UNIT (design d): the unit of work's estimates, stated by its plane
-        // before its money is asked, are reserved on every budget of a unit they reach, inside
-        // the admission's critical section. The hold rides the grant: the admission's last fee
-        // participant gives it back in the step that publishes its counts, under the same shard
-        // guards (`Open::settling_grant`), else it is given back when that participant ends,
-        // every count posted first (`FeeParticipation::drop`). No estimate holds nothing.
+        // HARD BUDGETS: the unit of work's estimates, known before its money is asked, are held on
+        // every budget of a unit they reach and, priced at the member its walk chose, on every
+        // spend budget, inside the admission's critical section. The hold rides the grant: the
+        // admission's last fee participant gives it back in the step that publishes its counts,
+        // under the same shard guards (`Open::settling_grant`), else it is given back when that
+        // participant ends, every count posted first (`FeeParticipation::drop`). No estimate
+        // holds nothing.
         let grant = {
             let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
             estimates.extend(request.estimates().each());
             // The admission fee is the route's: the sum of the fees of the units it charges
             // (designer 1A CHANGE (a)).
             self.gov
-                .try_admit_route(
+                .try_admit_route_held(
                     &money.cost,
                     &money.key,
                     &money.member_set,
@@ -260,6 +261,7 @@ impl PlaneMoney {
                     request.fee_units(),
                     charges,
                     &estimates,
+                    request.hold().at(),
                 )
                 .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?
         };
