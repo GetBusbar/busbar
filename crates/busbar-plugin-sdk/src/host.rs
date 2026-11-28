@@ -14,8 +14,6 @@ use core::ops::Deref;
 use crate::ffi::{Bytes, Status, Str};
 use zeroize::Zeroize as _;
 
-use crate::fail::{Fail, refused};
-
 pub use crate::ffi::raw::{HOST_CTX_AT, HOST_FNS_AT};
 pub use crate::ffi::{CryptoReq, CryptoRet, Ctx, DeploymentId, Host, HostFns, RawLent};
 
@@ -425,7 +423,7 @@ impl fmt::Debug for Plaintext {
 /// `use crate::host::HostExt;`. Every answer is read from `HostFns`' safe fn pointers under
 /// `Host::scoped`, so nothing lent by the host outlives the call. A null (None) entry reads as its panic
 /// fallback (round 20, I10): crypto and random Err(Rng), grow false, now/mono/log_level 0, deployment all
-/// zero, a dropped log line, `migrate_admit` REFUSED.
+/// zero, a dropped log line.
 ///
 /// The crypto methods (digest_into through rsa_oaep) are one `crypto` call each: a key form or AES key length the
 /// IF rules out, a tag-less `sealed`, and `hmac_into(Md5)` are Err(Invalid) before any call; an answer whose length
@@ -557,9 +555,6 @@ pub trait HostExt {
     /// `check` during 2a/2b is always followed by a second `check` that sees `Some` before the instance serves
     /// anything outside boot (§5 `deployment`, §11.2); a binding check skips only on `None` and decides on `Some`.
     fn deployment_id(&self) -> Option<DeploymentId>;
-    /// Round 31: the raw `migrate_admit`. Ok(()) on OK. REFUSED → Err(`Fail::refused(R_CONFIG)`), which the store
-    /// returns unchanged from `open` before its first data, DDL or marker write; core substitutes its own text.
-    fn migrate_admit(&self, recoverable: u64) -> Result<(), Fail>;
     /// Core 3.0: one of a kind's own host services, by id (`service_id(kind, n)`, allotted by that kind's
     /// contract). `call` carries the service's numbers, texts and blobs like any method call; the answer is
     /// records written into `answer` (caller storage, at least `RawOut::MIN` bytes for a fixed answer).
@@ -580,10 +575,6 @@ pub use crate::need::need::ChildAnswer;
 pub const fn service_id(kind: crate::types::KindCode, n: u32) -> u64 {
     ((kind as u64) << 32) | n as u64
 }
-/// Store service 1: the store-open recoverable gate (was the host table's `migrate_admit`). Head: the
-/// recoverable count, `u64`. Answer: no records; OK admits, REFUSED does not.
-/// E.1: moves to the store contract crate with `HostExt::migrate_admit` when the crates are split.
-pub const SERVICE_STORE_MIGRATE_ADMIT: u64 = service_id(crate::types::KindCode::Store, 1);
 
 impl HostExt for Host {
     fn now_ns(&self) -> u64 {
@@ -879,20 +870,6 @@ impl HostExt for Host {
         let deployment = self.fns().deployment?;
         let id = self.scoped(|ctx| deployment(ctx));
         (id.0 != [0; 16]).then_some(id)
-    }
-    fn migrate_admit(&self, recoverable: u64) -> Result<(), Fail> {
-        let head = recoverable.to_le_bytes();
-        let call = crate::types::Call::new(0, &head, &[], &[]);
-        let mut answer = [0u8; crate::ffi::RawOut::MIN];
-        if self
-            .service(SERVICE_STORE_MIGRATE_ADMIT, &call, &mut answer)
-            .0
-            == Status::OK
-        {
-            Ok(())
-        } else {
-            Err(Fail::refused(refused::R_CONFIG))
-        }
     }
     fn service(
         &self,
@@ -1658,7 +1635,10 @@ mod tests {
         assert_eq!(core_service::HMAC_PARTS, 1);
         assert_eq!(core_service::HMAC_PARTS_MAX, 8);
         assert_eq!(core_service::HMAC_PARTS >> 32, 0);
-        assert_ne!(core_service::HMAC_PARTS, SERVICE_STORE_MIGRATE_ADMIT);
+        assert_ne!(
+            core_service::HMAC_PARTS,
+            crate::store::SERVICE_MIGRATE_ADMIT
+        );
         for kind in crate::types::KindCode::ALL {
             assert_ne!(service_id(kind, 1), core_service::HMAC_PARTS, "{kind:?}");
         }

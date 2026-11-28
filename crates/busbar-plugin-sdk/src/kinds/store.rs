@@ -151,6 +151,10 @@ crate::kind! {
         }
         consts {
             REQUIRED: u64 = 0b11111;
+        /// rc.2 HANDSHAKE (generic + kind): the store-open recoverable gate is the store kind's own host service,
+        /// store service 1 (`service_id(Store, 1)`, was the host table's `migrate_admit`). Head: the recoverable
+        /// count, `u64`. Answer: no records; OK admits, REFUSED does not. Reached through `HostExt::migrate_admit`.
+            SERVICE_MIGRATE_ADMIT: u64 = 0x0001_0000_0001;
         /// Round 11, describe fact bit (D_FACTS): this store does blocking local-file I/O (fsync, file locks,
         /// a database busy-timeout sleeps) inside its polls and never NEEDs. Core makes every entry of such an
         /// instance on its store lane (a blocking-worker thread, never a tokio worker) under the store-lane
@@ -289,6 +293,31 @@ crate::kind! {
         sync fn info(&self, h: &Host, out: &mut Out<'_>) -> Result<(), Fail>;
 
         extras {
+            /// rc.2 HANDSHAKE (generic + kind): the store kind's host service, beside the generic `host::HostExt`
+            /// (which names no kind's service). A store writes `use busbar_plugin_sdk::store::HostExt as _;` and
+            /// calls `h.migrate_admit(n)` on its `Host` as before.
+            pub trait HostExt {
+                /// Round 31: the raw `migrate_admit`, a call of `SERVICE_MIGRATE_ADMIT`. Ok(()) on OK. REFUSED (and
+                /// a host without the service) → Err(`Fail::refused(R_CONFIG)`), which the store returns unchanged
+                /// from `open` before its first data, DDL or marker write; core substitutes its own text.
+                fn migrate_admit(&self, recoverable: u64) -> Result<(), crate::fail::Fail>;
+            }
+
+            impl HostExt for crate::host::Host {
+                fn migrate_admit(&self, recoverable: u64) -> Result<(), crate::fail::Fail> {
+                    let head = recoverable.to_le_bytes();
+                    let call = crate::types::Call::new(0, &head, &[], &[]);
+                    let mut answer = [0u8; crate::ffi::RawOut::MIN];
+                    if crate::host::HostExt::service(self, SERVICE_MIGRATE_ADMIT, &call, &mut answer).0
+                        == crate::types::Status::OK
+                    {
+                        Ok(())
+                    } else {
+                        Err(crate::fail::Fail::refused(crate::fail::refused::R_CONFIG))
+                    }
+                }
+            }
+
             /// The host side of the store kind: a typed face over busbar-ffi's `Instance` (IF §10.4).
             /// `live` points into the plugin image and is valid because `inst` holds the image (I13).
             #[cfg(feature = "host")]

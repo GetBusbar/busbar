@@ -9,6 +9,7 @@ use std::sync::Mutex;
 
 use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::host::{CryptoErr, CryptoRet, Ctx, DeploymentId, Host, HostExt, HostFns};
+use busbar_plugin_sdk::store::HostExt as _;
 use busbar_plugin_sdk::types::{Status, Str};
 
 extern "C" fn now(_: Ctx<'_>) -> u64 {

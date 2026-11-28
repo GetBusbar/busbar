@@ -194,7 +194,7 @@ mod tests {
         );
         assert_ne!(
             crate::plane::SVC_HOLD_BODY,
-            crate::host::SERVICE_STORE_MIGRATE_ADMIT
+            crate::store::SERVICE_MIGRATE_ADMIT
         );
     }
 
