@@ -556,7 +556,8 @@ mod tests {
 
     #[test]
     fn measurement_names_are_validated_on_the_input_slice_before_ownership() {
-        for (len, valid) in [(0, false), (256, true), (257, false)] {
+        // SDK rc.2: a measurement name is a ledger thing, at most 64 bytes (`ledger::THING_MAX`).
+        for (len, valid) in [(0, false), (64, true), (65, false), (256, false)] {
             let mut input = (len as u32).to_le_bytes().to_vec();
             input.resize(4 + len, b'a');
             let mut cursor = In { b: &input, at: 0 };
