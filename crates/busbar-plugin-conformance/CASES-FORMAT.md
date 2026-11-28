@@ -565,16 +565,35 @@ proof.
 name = "text, binary, fragments"
 settings = { "limits.request_body_max_bytes" = 67108864 }
 path = "/"                     # the upgrade's path (default "/")
+upgrade_head = [               # the request head's header lines after the request line and Host, sent verbatim
+  "Upgrade: websocket",
+  "Connection: Upgrade",
+  "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+  "Sec-WebSocket-Version: 13",
+]
+accept_header = "Sec-WebSocket-Accept"     # the header the 101 answer must carry (name matched without case)
+accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="     # its exact value (RFC 6455 §1.3: the accept value of the key above)
 connections = 2                # 1..=16, default 1
 messages = [{ text = "hello" }, { binary = { hex = "00ff10" } }, { text = "" }]
 ```
 
-Keys: `name`, `settings`, `path`, `connections`, `messages` (at least one; each exactly one of `text`, which must be
-UTF-8, or `binary`). There is no `needs` or `observe`. The image is served on the engine's native message-stream
-host target (kernel not present) over the HTTP upgrade; the runner's built-in RFC 6455 client (masked frames,
-ping/pong, fragments) sends each message and needs it back exactly, on each connection, and the host target must end
-clean. Then the same against the corrupting mutant (the first nonempty echo per connection altered): the client
-must catch it, or the case fails as blind.
+Keys: `name`, `settings`, `path`, `upgrade_head`, `accept_header`, `accept` (the three required), `connections`,
+`messages` (at least one; each exactly one of `text`, which must be UTF-8, or `binary`). There is no `needs` or
+`observe`. The runner knows no protocol's words; the upgrade is the case's:
+
+- `upgrade_head`: at least one `Name: value` line (a token name, no CR or LF, not `Host`). The runner sends
+  `GET <path> HTTP/1.1`, `Host: <address>`, then these lines in order, each ended by CRLF, then the blank line.
+- `accept_header`: a header name (a token). A `101` answer without it fails the case.
+- `accept`: the header's value, compared exactly after trimming the answer's spaces (not empty, no CR or LF, no
+  surrounding spaces). Another value fails the case, naming both.
+
+A missing or malformed one is a cases-file error at its key; there is no default. A host target that adopts the
+upgrade without writing a head (the plugin speaks frames at once) is accepted, as core adopts it.
+
+The image is served on the engine's native message-stream host target (kernel not present) over the HTTP upgrade;
+the runner's built-in RFC 6455 framing client (masked frames, ping/pong, fragments) sends each message and needs
+it back exactly, on each connection, and the host target must end clean. Then the same against the corrupting
+mutant (the first nonempty echo per connection altered): the client must catch it, or the case fails as blind.
 
 ### `ws-target`
 

@@ -255,11 +255,16 @@ pub enum EchoMessage {
 }
 
 /// The message echo over the transport's adopted HTTP upgrade (RFC 6455 framing on the wire), with the built-in
-/// client, then the same run against the corrupting mutant, which the client must catch.
+/// client, then the same run against the corrupting mutant, which the client must catch. The upgrade's protocol
+/// words are the case's: the request head's header lines (`upgrade_head`) and the header the `101` answer must
+/// carry (`accept_header`) with its exact value (`accept`).
 pub struct Echo {
     pub name: String,
     pub settings: SecureVec,
     pub path: String,
+    pub upgrade_head: Vec<String>,
+    pub accept_header: String,
+    pub accept: String,
     pub messages: Vec<EchoMessage>,
     pub connections: u32,
 }
@@ -749,7 +754,66 @@ fn login(n: &Node, at: &str) -> Result<Login, Error> {
 }
 
 fn echo(n: &Node, at: &str) -> Result<Echo, Error> {
-    n.only(at, &["name", "settings", "path", "messages", "connections"])?;
+    n.only(
+        at,
+        &[
+            "name",
+            "settings",
+            "path",
+            "upgrade_head",
+            "accept_header",
+            "accept",
+            "messages",
+            "connections",
+        ],
+    )?;
+    let head_at = join(at, "upgrade_head");
+    if n.get("upgrade_head").is_none() {
+        return Err(error(
+            &head_at,
+            "missing: the upgrade request's header lines (`Name: value`, at least one); the runner sends only these",
+        ));
+    }
+    let upgrade_head = strings(n, at, "upgrade_head")?;
+    if upgrade_head.is_empty() {
+        return Err(error(&head_at, "state at least one header line"));
+    }
+    for (i, line) in upgrade_head.iter().enumerate() {
+        let line_at = index(&head_at, i);
+        let Some((name, _)) = line.split_once(':') else {
+            return Err(error(&line_at, "a `Name: value` header line"));
+        };
+        if line.contains(['\r', '\n']) || !header_name(name) {
+            return Err(error(
+                &line_at,
+                "a `Name: value` header line: a token name, no CR or LF",
+            ));
+        }
+        if name.eq_ignore_ascii_case("host") {
+            return Err(error(&line_at, "the runner writes `Host` itself"));
+        }
+    }
+    let Some(accept_header) = opt_str(n, at, "accept_header")? else {
+        return Err(error(
+            &join(at, "accept_header"),
+            "missing: the header name the upgrade's `101` answer must carry",
+        ));
+    };
+    if !header_name(&accept_header) {
+        return Err(error(&join(at, "accept_header"), "a header name (a token)"));
+    }
+    let Some(accept) = opt_str(n, at, "accept")? else {
+        return Err(error(
+            &join(at, "accept"),
+            "missing: the exact value of `accept_header` in the `101` answer",
+        ));
+    };
+    if accept.is_empty() || accept.contains(['\r', '\n']) || accept.trim() != accept {
+        return Err(error(
+            &join(at, "accept"),
+            "a header value: not empty, no CR or LF, no surrounding spaces",
+        ));
+    }
     let mut messages = Vec::new();
     for (i, m) in tables(n, at, "messages")?.iter().enumerate() {
         let m_at = index(&join(at, "messages"), i);
@@ -777,9 +841,20 @@ fn echo(n: &Node, at: &str) -> Result<Echo, Error> {
         name: req_str(n, at, "name")?,
         settings: SecureVec::from(settings(n, at, "settings")?),
         path: opt_str(n, at, "path")?.unwrap_or_else(|| "/".to_owned()),
+        upgrade_head,
+        accept_header,
+        accept,
         messages,
         connections,
     })
+}
+
+/// An HTTP header name: a nonempty RFC 9110 token.
+fn header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c))
 }
 
 pub enum ResolveExpect {
@@ -881,6 +956,9 @@ name = "frames"
 [[echo]]
 name = "text and binary"
 settings = { "limits.request_body_max_bytes" = 1048576 }
+upgrade_head = ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13"]
+accept_header = "Sec-WebSocket-Accept"
+accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
 messages = [{ text = "hello" }, { binary = { hex = "00ff" } }]
 connections = 2
 "#;
@@ -978,11 +1056,75 @@ expect = { subject = "ada" }
         assert_eq!(echo.messages.len(), 2);
         assert_eq!(echo.connections, 2);
         assert_eq!(echo.path, "/");
+        assert_eq!(echo.upgrade_head.len(), 4);
+        assert_eq!(
+            echo.upgrade_head[2],
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="
+        );
+        assert_eq!(echo.accept_header, "Sec-WebSocket-Accept");
+        assert_eq!(echo.accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
         let as_plane = ECHO
             .replace("kind = \"transport\"", "kind = \"plane\"")
             .replace("[[transport]]", "[[plane]]");
         let e = parse(&as_plane, "plane").err().expect("refused");
         assert_eq!(e.at, "echo");
+    }
+
+    /// The upgrade's head, answer header and answer value are the case's, never a default: each missing or
+    /// malformed one is a case-file error at its key.
+    #[test]
+    fn an_echo_case_states_its_upgrade_head_and_answer() {
+        let drop_line = |key: &str| -> String {
+            ECHO.lines()
+                .filter(|l| !l.starts_with(&format!("{key} =")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for key in ["upgrade_head", "accept_header", "accept"] {
+            let e = parse(&drop_line(key), "transport").err().expect("refused");
+            assert_eq!(e.at, format!("echo[0].{key}"));
+            assert!(e.to_string().contains("missing"), "{e}");
+        }
+        let swap = |from: &str, to: &str| ECHO.replacen(from, to, 1);
+        let cases = [
+            (
+                swap(
+                    "upgrade_head = [\"Upgrade: websocket\",",
+                    "upgrade_head = [\"Upgrade websocket\",",
+                ),
+                "echo[0].upgrade_head[0]",
+            ),
+            (
+                swap(
+                    "\"Connection: Upgrade\"",
+                    "\"Connection: Upgrade\\r\\nX: y\"",
+                ),
+                "echo[0].upgrade_head[1]",
+            ),
+            (
+                swap("\"Connection: Upgrade\"", "\"Host: elsewhere\""),
+                "echo[0].upgrade_head[1]",
+            ),
+            (
+                drop_line("upgrade_head") + "\nupgrade_head = []\n",
+                "echo[0].upgrade_head",
+            ),
+            (
+                swap(
+                    "accept_header = \"Sec-WebSocket-Accept\"",
+                    "accept_header = \"Sec WebSocket Accept\"",
+                ),
+                "echo[0].accept_header",
+            ),
+            (
+                swap("accept = \"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\"", "accept = \"\""),
+                "echo[0].accept",
+            ),
+        ];
+        for (text, at) in cases {
+            let e = parse(&text, "transport").err().expect("refused");
+            assert_eq!(e.at, at, "{e}");
+        }
     }
 
     #[test]

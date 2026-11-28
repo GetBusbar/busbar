@@ -838,6 +838,11 @@ pub fn echo(source: &Source, e: &Echo, settings: &[u8]) -> Result<Vec<String>, S
             },
         })
         .collect();
+    let upgrade = crate::echo::Upgrade {
+        head: &e.upgrade_head,
+        accept_header: &e.accept_header,
+        accept: &e.accept,
+    };
     let mut facts = Vec::new();
     for mutant in [false, true] {
         let leg = if mutant { "mutant" } else { "subject" };
@@ -849,8 +854,13 @@ pub fn echo(source: &Source, e: &Echo, settings: &[u8]) -> Result<Vec<String>, S
             .map_err(|f| format!("{leg}: the host target did not start: {f:?}"))?;
         let mut caught = false;
         for connection in 0..e.connections {
-            match crate::echo::exchange(served.addr(), &e.path, &messages, Duration::from_secs(60))
-            {
+            match crate::echo::exchange(
+                served.addr(),
+                &e.path,
+                &upgrade,
+                &messages,
+                Duration::from_secs(60),
+            ) {
                 Ok(crate::echo::Outcome::Echoed) => {}
                 Ok(crate::echo::Outcome::Mismatch { at, got }) if mutant => {
                     caught = true;

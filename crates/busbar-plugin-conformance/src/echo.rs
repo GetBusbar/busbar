@@ -3,15 +3,13 @@
 
 //! The built-in message echo client: it opens the HTTP upgrade to the host target that serves the transport image
 //! (busbar-plugin-test `native_stream`, kernel not present), speaks RFC 6455 framing (client frames masked), sends
-//! each message and reads its echo. Plain std I/O; nothing here knows the plugin.
+//! each message and reads its echo. Plain std I/O; nothing here knows the plugin or its protocol's words: the
+//! upgrade request's header lines and the answer header it needs come from the case ([`Upgrade`]).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-/// RFC 6455 §1.3's example key and its accept value.
-const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
-const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
 /// The client's frame mask (any value is valid on the wire; the server unmasks).
 const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
 const OP_CONTINUATION: u8 = 0;
@@ -20,6 +18,27 @@ const OP_BINARY: u8 = 2;
 const OP_CLOSE: u8 = 8;
 const OP_PING: u8 = 9;
 const OP_PONG: u8 = 10;
+
+/// The upgrade a case states: the request head's header lines after the request line and `Host` (each
+/// `Name: value`, sent verbatim in order), and the header the `101` answer must carry with its exact value.
+pub struct Upgrade<'u> {
+    pub head: &'u [String],
+    pub accept_header: &'u str,
+    pub accept: &'u str,
+}
+
+impl Upgrade<'_> {
+    /// The request head sent for `path` to `addr`: the request line, `Host`, the case's lines, the blank line.
+    fn request(&self, addr: SocketAddr, path: &str) -> String {
+        let mut request = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n");
+        for line in self.head {
+            request.push_str(line);
+            request.push_str("\r\n");
+        }
+        request.push_str("\r\n");
+        request
+    }
+}
 
 /// One message: its opcode (text or binary) and payload.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -36,13 +55,16 @@ pub enum Outcome {
     Mismatch { at: usize, got: Option<Message> },
 }
 
-/// Open one connection to `addr`, upgrade on `path`, send `messages` one at a time and read each echo, then close.
+/// Open one connection to `addr`, upgrade on `path` with the case's `upgrade`, send `messages` one at a time and
+/// read each echo, then close.
 ///
 /// # Errors
-/// An I/O failure, an upgrade the server refused, or a framing error.
+/// An I/O failure, an upgrade the server refused or answered without the case's header and value, or a framing
+/// error.
 pub fn exchange(
     addr: SocketAddr,
     path: &str,
+    upgrade: &Upgrade<'_>,
     messages: &[Message],
     budget: Duration,
 ) -> Result<Outcome, String> {
@@ -52,18 +74,15 @@ pub fn exchange(
     stream
         .set_nodelay(true)
         .map_err(|e| format!("nodelay: {e}"))?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {KEY}\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    );
     stream
-        .write_all(request.as_bytes())
+        .write_all(upgrade.request(addr, path).as_bytes())
         .map_err(|e| format!("send the upgrade: {e}"))?;
     let mut reader = Reader {
         stream,
         buf: Vec::new(),
         deadline,
     };
-    reader.upgrade()?;
+    reader.upgrade(upgrade)?;
     for (at, message) in messages.iter().enumerate() {
         reader.send(
             if message.binary { OP_BINARY } else { OP_TEXT },
@@ -112,9 +131,10 @@ impl Reader {
         Ok(true)
     }
 
-    /// The server's answer to the upgrade: a `101` head whose accept value is right. A host target that adopted
-    /// the upgrade without writing a head (the plugin speaks frames at once) is accepted too, as core adopts it.
-    fn upgrade(&mut self) -> Result<(), String> {
+    /// The server's answer to the upgrade: a `101` head carrying the case's answer header with the case's value
+    /// (the name matched without case, the value exactly once trimmed). A host target that adopted the upgrade
+    /// without writing a head (the plugin speaks frames at once) is accepted too, as core adopts it.
+    fn upgrade(&mut self, upgrade: &Upgrade<'_>) -> Result<(), String> {
         if !self.fill(4)? {
             return Err("the server closed before answering the upgrade".to_owned());
         }
@@ -139,18 +159,20 @@ impl Reader {
         if status.split_whitespace().nth(1) != Some("101") {
             return Err(format!("the upgrade was answered `{status}`, not 101"));
         }
-        let accept = head.lines().find_map(|line| {
+        let want = upgrade.accept_header;
+        let got = head.lines().find_map(|line| {
             let (name, value) = line.split_once(':')?;
             name.trim()
-                .eq_ignore_ascii_case("sec-websocket-accept")
+                .eq_ignore_ascii_case(want)
                 .then(|| value.trim().to_owned())
         });
-        match accept.as_deref() {
-            Some(ACCEPT) => Ok(()),
+        match got.as_deref() {
+            Some(value) if value == upgrade.accept => Ok(()),
             Some(other) => Err(format!(
-                "the RFC 6455 accept header is `{other}`; the RFC gives `{ACCEPT}` for the key sent"
+                "the 101 answer's `{want}` header is `{other}`; the case gives `{}`",
+                upgrade.accept
             )),
-            None => Err("the 101 answer has no RFC 6455 accept header".to_owned()),
+            None => Err(format!("the 101 answer has no `{want}` header")),
         }
     }
 
@@ -266,12 +288,36 @@ impl Reader {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+    use std::sync::mpsc;
 
-    /// A plain RFC 6455 echo server in a thread, for the client's own test: it answers the upgrade with the RFC's
-    /// accept value and echoes each data frame unmasked (corrupting the first when `mutant`).
-    fn server(mutant: bool) -> SocketAddr {
+    /// The case data the client's own tests state: header names no protocol defines, so a pass proves the client
+    /// sends and checks only what the case gives.
+    fn head() -> Vec<String> {
+        vec![
+            "Upgrade: probe".to_owned(),
+            "Connection: Upgrade".to_owned(),
+            "X-Probe-Key: k3y".to_owned(),
+        ]
+    }
+    const ANSWER_HEADER: &str = "X-Probe-Answer";
+    const ANSWER: &str = "4nsw3r";
+
+    /// How the test server answers the upgrade.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        /// The case's header and value.
+        Right,
+        /// A `101` without the case's header.
+        Missing,
+    }
+
+    /// A plain RFC 6455 echo server in a thread, for the client's own test: it sends the request head it read on
+    /// the returned channel, answers the upgrade per `answer` and echoes each data frame unmasked (corrupting the
+    /// first when `mutant`).
+    fn server(answer: Answer, mutant: bool) -> (SocketAddr, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
+        let (heads, received) = mpsc::channel();
         std::thread::spawn(move || {
             let (mut s, _) = listener.accept().expect("accept");
             let mut head = Vec::new();
@@ -280,8 +326,14 @@ mod tests {
                 s.read_exact(&mut byte).expect("head");
                 head.push(byte[0]);
             }
+            let _ = heads.send(String::from_utf8(head).expect("utf-8 head"));
+            let extra = match answer {
+                Answer::Right => format!("{ANSWER_HEADER}: {ANSWER}\r\n"),
+                Answer::Missing => String::new(),
+            };
             s.write_all(
-                format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {ACCEPT}\r\n\r\n").as_bytes(),
+                format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: probe\r\nConnection: Upgrade\r\n{extra}\r\n")
+                    .as_bytes(),
             )
             .expect("101");
             let mut first = true;
@@ -310,7 +362,7 @@ mod tests {
                 s.write_all(&out).expect("echo");
             }
         });
-        addr
+        (addr, received)
     }
 
     fn messages() -> Vec<Message> {
@@ -329,13 +381,60 @@ mod tests {
     #[test]
     fn a_true_echo_passes_and_a_corrupted_one_is_caught() {
         let budget = Duration::from_secs(10);
+        let head = head();
+        let upgrade = Upgrade {
+            head: &head,
+            accept_header: ANSWER_HEADER,
+            accept: ANSWER,
+        };
+        let (addr, _) = server(Answer::Right, false);
         assert!(matches!(
-            exchange(server(false), "/", &messages(), budget).expect("exchange"),
+            exchange(addr, "/", &upgrade, &messages(), budget).expect("exchange"),
             Outcome::Echoed
         ));
+        let (addr, _) = server(Answer::Right, true);
         assert!(matches!(
-            exchange(server(true), "/", &messages(), budget).expect("exchange"),
+            exchange(addr, "/", &upgrade, &messages(), budget).expect("exchange"),
             Outcome::Mismatch { at: 0, .. }
         ));
+    }
+
+    #[test]
+    fn the_client_sends_exactly_the_cases_head_and_refuses_an_answer_without_its_header() {
+        let budget = Duration::from_secs(10);
+        let head = head();
+        let upgrade = Upgrade {
+            head: &head,
+            accept_header: ANSWER_HEADER,
+            accept: ANSWER,
+        };
+        let (addr, received) = server(Answer::Right, false);
+        exchange(addr, "/frames", &upgrade, &messages(), budget).expect("exchange");
+        assert_eq!(
+            received.recv().expect("the head the server read"),
+            format!(
+                "GET /frames HTTP/1.1\r\nHost: {addr}\r\nUpgrade: probe\r\nConnection: Upgrade\r\nX-Probe-Key: k3y\r\n\r\n"
+            )
+        );
+
+        let (addr, _) = server(Answer::Missing, false);
+        let refused = exchange(addr, "/", &upgrade, &messages(), budget)
+            .err()
+            .expect("an answer without the case's header is refused");
+        assert_eq!(refused, "the 101 answer has no `X-Probe-Answer` header");
+
+        let other = Upgrade {
+            head: &head,
+            accept_header: ANSWER_HEADER,
+            accept: "another",
+        };
+        let (addr, _) = server(Answer::Right, false);
+        let refused = exchange(addr, "/", &other, &messages(), budget)
+            .err()
+            .expect("an answer with another value is refused");
+        assert_eq!(
+            refused,
+            "the 101 answer's `X-Probe-Answer` header is `4nsw3r`; the case gives `another`"
+        );
     }
 }
