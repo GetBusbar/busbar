@@ -909,7 +909,6 @@ dependencies = [
  "busbar-ffi",
  "ciborium",
  "crossbeam-queue",
- "futures",
  "hex",
  "http",
  "hyper",

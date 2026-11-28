@@ -13456,6 +13456,13 @@
         },
         "noun": "plugin"
       },
+      "plugin.declined": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plugin"
+      },
       "plugin.health": {
         "data_schema": {
           "additionalProperties": true,

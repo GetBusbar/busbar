@@ -1215,8 +1215,9 @@ mod tests {
     fn no_host_method_returns_or_clones_a_digest_by_value() {
         let source = include_str!("host.rs");
         let production = source
-            .split_once("#[cfg(test)]\nmod tests {")
-            .map_or(source, |(production, _)| production);
+            .split_once("#[cfg(all(test, feature = \"host\"))]\nmod tests {")
+            .map(|(production, _)| production)
+            .expect("host.rs splits at its tests module");
         assert!(
             !production.contains("Result<Digest"),
             "a digest is written into the caller's `&mut Digest`, never returned"
