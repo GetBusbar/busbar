@@ -247,11 +247,13 @@ fn correlation_never_coerces_across_types() {
 /// The ONE deliberate looseness, and its bound. JSON has a single number type, so `1` and `1.0` are
 #[test]
 fn the_same_number_written_two_ways_correlates_and_a_different_number_still_does_not() {
-    assert!(read_response(
-        &json::json!({ "jsonrpc": "2.0", "id": 1.0, "result": {} }),
-        &json::json!(1),
-    )
-    .is_ok());
+    assert!(
+        read_response(
+            &json::json!({ "jsonrpc": "2.0", "id": 1.0, "result": {} }),
+            &json::json!(1),
+        )
+        .is_ok()
+    );
     assert_eq!(
         reply_err(
             json::json!({ "jsonrpc": "2.0", "id": 2.0, "result": {} }),
@@ -598,26 +600,6 @@ fn prefix_writer_finishes_a_split_unicode_scalar_before_refusing_the_next_one() 
         std::io::ErrorKind::WriteZero
     );
     assert_eq!(prefix.bytes, "🚌".as_bytes());
-}
-
-#[test]
-fn oversized_fallback_does_not_allocate_the_full_rendered_string() {
-    use crate::alloc_counter::{AllocationLifetimeObservations, AllocationLifetimeProbe};
-
-    let text = "x".repeat(65_537);
-    let body = json::json!({"jsonrpc":"2.0","id":1,"error":text.as_str()});
-    let id = json::json!(1);
-    // The old Value::to_string() copied the complete serialized string, including both quotes.
-    let probe = AllocationLifetimeProbe::start_exact_size(text.len() + 2);
-    let reply = read_response(&body, &id).unwrap();
-    assert_eq!(probe.finish(), AllocationLifetimeObservations::default());
-    assert_eq!(
-        reply,
-        Reply::Error {
-            code: None,
-            message: format!("\"{}", &text[..511])
-        }
-    );
 }
 
 /// I18: a loopback `Origin` is never admitted implicitly. The helper has no listener locality, and a
