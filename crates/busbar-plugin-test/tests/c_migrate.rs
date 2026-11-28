@@ -23,7 +23,7 @@ use busbar_plugin_sdk::types::Status;
 
 mod teardown_fixture {
     use super::*;
-    use busbar_plugin_sdk::host::HostExt;
+    use busbar_plugin_sdk::store::HostExt;
     use std::cell::Cell;
 
     std::thread_local! {
@@ -68,10 +68,10 @@ mod teardown_fixture {
 
 /// Called inside an admitted Store's initial step, so each nested raw drop must mask authority.
 pub(crate) fn probe_teardown(host: &'static Host) {
-    use busbar_plugin_sdk::host::HostExt;
     use busbar_plugin_sdk::host_side::caller::InstanceLimits;
     use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts, SlotCell};
     use busbar_plugin_sdk::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::store::HostExt;
     use std::sync::Arc;
     let admitted = Admitted::linked(&teardown_fixture::PLUGIN).expect("fixture admission");
     let lease = || OutLease::new(vec![0; 4096], 4096).expect("free ACTIVE slot");

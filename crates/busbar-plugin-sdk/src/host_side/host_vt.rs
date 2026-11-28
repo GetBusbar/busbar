@@ -567,7 +567,7 @@ extern "C" fn host_service<C: HostCrypto>(
     out: &mut RawOut,
 ) -> crate::ffi::Status {
     contain(crate::ffi::Status::FAULT, || match id {
-        crate::host::SERVICE_STORE_MIGRATE_ADMIT => {
+        crate::store::SERVICE_MIGRATE_ADMIT => {
             let recoverable = call
                 .head()
                 .get(..8)
