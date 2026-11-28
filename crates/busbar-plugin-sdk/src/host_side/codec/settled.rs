@@ -164,3 +164,50 @@ pub fn for_purpose<'a>(
 #[cfg(test)]
 #[path = "settled_tests.rs"]
 mod tests;
+
+/// The longest any limits duration may be (IF §12.22), in milliseconds.
+pub const MAX_LIMIT_MS: u32 = 600_000;
+/// The most concurrent port calls an instance may be held to (IF §12.22).
+pub const MAX_INFLIGHT: u32 = 65_535;
+
+/// `base` with the answer's LIMITS fragment (the old bag's timeout and concurrency, handed back by a migrating
+/// `open`) applied in memory: every number the kind default left unset (0) takes the plugin's value, clamped to
+/// [`MAX_LIMIT_MS`] and [`MAX_INFLIGHT`]. Nothing is filed into config.yaml; a boot that migrates nothing carries no
+/// fragment and the instance runs at the kind's defaults.
+#[cfg(feature = "json")]
+pub fn settled_limits(
+    base: crate::host_side::caller::InstanceLimits,
+    a: &Answer<'_>,
+) -> crate::host_side::caller::InstanceLimits {
+    limits_json(a).map_or(base, |json| with_limits_json(base, json))
+}
+
+/// [`settled_limits`] over one LIMITS value (a JSON object): unknown keys and non-numbers are ignored.
+#[cfg(feature = "json")]
+pub fn with_limits_json(
+    mut base: crate::host_side::caller::InstanceLimits,
+    json: &[u8],
+) -> crate::host_side::caller::InstanceLimits {
+    use crate::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    let Ok(value) = crate::json::parse_value(json) else {
+        return base;
+    };
+    let Some(map) = value.as_object() else {
+        return base;
+    };
+    let pick = |key: &str, cap: u32| {
+        map.get(&key)
+            .and_then(crate::json::Value::as_u64)
+            .map(|v| u32::try_from(v).unwrap_or(cap).min(cap))
+    };
+    if base.timeout_ms == 0 {
+        base.timeout_ms = pick("timeout_ms", MAX_LIMIT_MS).unwrap_or(0);
+    }
+    if base.connect_timeout_ms == 0 {
+        base.connect_timeout_ms = pick("connect_timeout_ms", MAX_LIMIT_MS).unwrap_or(0);
+    }
+    if base.max_inflight == 0 {
+        base.max_inflight = pick("max_inflight", MAX_INFLIGHT).unwrap_or(0);
+    }
+    base
+}
