@@ -15,13 +15,12 @@ use busbar_plugin_sdk::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_sdk::fail::{failed, CallError, FaultReason};
 use busbar_plugin_sdk::host_side::answer::{decode_metrics, Answer};
 use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::codec::hook::decode_verdict;
 use busbar_plugin_sdk::host_side::driver::Driver;
 use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::{sync_bufs, BufQueues};
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_sdk::kinds::hook::hook::{
-    tag, Verdict as VerdictRec, M_ON_IO, VERB_REJECT, VERB_REWRITE,
-};
+use busbar_plugin_sdk::kinds::hook::hook::M_ON_IO;
 use busbar_plugin_sdk::records::{tag as gtag, RecErr, Records};
 use busbar_plugin_sdk::types::Status;
 
@@ -234,66 +233,16 @@ pub fn decode_answer(recs: Records<'_>, scrub: &Scrub) -> Result<HookAnswer, Rec
 }
 
 fn decode_fields(recs: Records<'_>, scrub: &Scrub) -> Result<(HookAnswer, bool), RecErr> {
-    let mut has_metrics = false;
-    let mut recs = recs;
-    let first = recs.next().ok_or(RecErr::Truncated)??;
-    if first.tag != tag::VERDICT {
-        return Err(RecErr::Unknown(first.tag));
-    }
-    let v: VerdictRec = first.pod()?;
-    if v.verb > VERB_REWRITE {
-        return Err(RecErr::Size);
-    }
-    let mut out = HookAnswer {
-        verb: v.verb,
-        // Core clamps to 400..=499 (else 403); 0 or an out-of-range number states no status.
-        reject_status: (v.verb == VERB_REJECT)
-            .then(|| u16::try_from(v.reject_status).ok().filter(|s| *s != 0))
-            .flatten(),
-        order: Vec::new(),
-        restrict: Vec::new(),
-        message: None,
-        rewrite: None,
+    let (read, has_metrics) = decode_verdict(recs)?;
+    let out = HookAnswer {
+        verb: read.verb,
+        reject_status: read.reject_status,
+        order: read.order,
+        restrict: read.restrict,
+        // Operator text from the plugin: scrub first, cut after (I14).
+        message: read.message.map(|m| fail_text(scrub, m).as_ref().into()),
+        rewrite: read.rewrite,
     };
-    let (mut order, mut message, mut rewrite) = (false, false, false);
-    for rec in recs {
-        let rec = rec?;
-        match rec.tag {
-            tag::ORDER => {
-                if core::mem::replace(&mut order, true) || !rec.body.len().is_multiple_of(4) {
-                    return Err(RecErr::Size);
-                }
-                out.order = rec
-                    .body
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| u32::from_le_bytes(*c))
-                    .collect();
-            }
-            tag::RESTRICT => out.restrict.push(rec.text()?.into()),
-            tag::MESSAGE => {
-                if core::mem::replace(&mut message, true) {
-                    return Err(RecErr::Size);
-                }
-                // Operator text from the plugin: scrub first, cut after (I14).
-                out.message = Some(fail_text(scrub, rec.text()?).as_ref().into());
-            }
-            tag::REWRITE => {
-                if core::mem::replace(&mut rewrite, true) {
-                    return Err(RecErr::Size);
-                }
-                out.rewrite = Some(rec.body.to_vec());
-            }
-            gtag::METRIC => has_metrics = true,
-            t => return Err(RecErr::Unknown(t)),
-        }
-    }
-    // A REWRITE verdict states a rewrite: without its body the answer is malformed (a FAULT, so the
-    // hook's fallbacks and then its `on_error` decide), never "nothing to rewrite" (Aikido 1074606968).
-    if out.verb == VERB_REWRITE && !rewrite {
-        return Err(RecErr::Truncated);
-    }
     Ok((out, has_metrics))
 }
 
@@ -328,7 +277,8 @@ mod tests {
     use busbar_plugin_sdk::fail::failed;
     use busbar_plugin_sdk::fail::refused::R_POLICY;
     use busbar_plugin_sdk::kinds::hook::hook::{
-        tag, VERB_ABSTAIN, VERB_PREFER, VERB_REJECT, VERB_RESTRICT,
+        tag, Verdict as VerdictRec, VERB_ABSTAIN, VERB_PREFER, VERB_REJECT, VERB_RESTRICT,
+        VERB_REWRITE,
     };
     use busbar_plugin_sdk::records::{Reply, Writer};
 
