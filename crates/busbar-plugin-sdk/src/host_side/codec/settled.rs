@@ -11,7 +11,7 @@
 
 use crate::generic::is_start_fact;
 use crate::host_side::answer::Answer;
-use crate::records::{core_cfg, tag, CoreCfgRec, Rec, RecErr, Records};
+use crate::records::{CoreCfgRec, Rec, RecErr, Records, core_cfg, tag};
 use crate::types::KindCode;
 
 /// The optional settled part of an `open` answer, borrowed from the answer buffer. `core_cfg` = the CORE_CFG

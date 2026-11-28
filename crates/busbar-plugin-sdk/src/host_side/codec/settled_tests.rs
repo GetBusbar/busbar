@@ -5,10 +5,8 @@
 //! export CUSTODY.
 
 use crate::kinds::export::export::tag::CUSTODY;
-use crate::kinds::export::export::{CustodyRec, CUSTODY_ACCEPTED};
-use crate::records::{
-    core_cfg, tag, CoreCfgRec, InstanceRec, RecErr, Records, Reply, Writer,
-};
+use crate::kinds::export::export::{CUSTODY_ACCEPTED, CustodyRec};
+use crate::records::{CoreCfgRec, InstanceRec, RecErr, Records, Reply, Writer, core_cfg, tag};
 
 use super::*;
 
@@ -153,6 +151,12 @@ fn a_last_custody_record_ends_the_settled_part_and_is_not_in_it() {
     w.put_pod(CUSTODY, &custody).unwrap();
     w.put_pod(CUSTODY, &custody).unwrap();
     assert!(settled(&w).unwrap().is_none());
+    let answer =
+        crate::host_side::answer::Answer::parse(crate::types::Status::OK, w.as_bytes()).unwrap();
+    assert_eq!(
+        crate::host_side::codec::export::decode_ceiling(&answer),
+        Err(RecErr::Size)
+    );
     // Only start facts may follow the first one: a CORE_CFG after CUSTODY is a kind-range record there.
     let mut w = open();
     w.put(tag::CONFIG, b"{}").unwrap();
