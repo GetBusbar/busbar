@@ -330,12 +330,12 @@
     {
       "repo": "busbar-store-mysql",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-mysql",
-      "commit": "2d1f070ae86d3f687d77a05281b64d1f3c76188b",
+      "commit": "7b70cefb3fcf1b16f71933457d3be35379adf6ed",
       "package": "busbar-store-mysql-plugin",
       "kind": "store",
       "alias": "mysql",
       "image": "libbusbar_store_mysql_plugin.so",
-      "lock_sha256": "e1610a3b41aede551b3d53e55dba7106e9e1b9e1188b2a547f9c0bf70c61b44a",
+      "lock_sha256": "fbe8ae2e31e2af2da996f9458fe5c27f380bcaef9be31c7c71e1f4e931d712c5",
       "former_names": [
         "busbar-store-mysql-plugin"
       ],
