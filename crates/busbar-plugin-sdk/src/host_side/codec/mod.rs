@@ -16,3 +16,23 @@ pub mod secret;
 pub mod settled;
 pub mod store;
 pub mod transport;
+
+/// Records the interface refuses: a reader that answers this carries no further detail, and the caller answers it
+/// with its own refusal (core's R_INVALID, a Need's NeedErr::Invalid, a bad-records violation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Invalid;
+
+impl core::fmt::Display for Invalid {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the records are invalid")
+    }
+}
+
+impl core::error::Error for Invalid {}
+
+/// A refusal from a caller-supplied step (one that answers `Err(())`) is the same refusal.
+impl From<()> for Invalid {
+    fn from((): ()) -> Self {
+        Invalid
+    }
+}

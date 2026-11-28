@@ -61,9 +61,9 @@ pub fn read_endpoints<'o>(
 
 /// Whether `answer` holds a record tagged one of `tags` (before any malformed record); `Err` when a malformed
 /// record comes first.
-pub fn holds_any(answer: &[u8], tags: &[u16]) -> Result<bool, ()> {
+pub fn holds_any(answer: &[u8], tags: &[u16]) -> Result<bool, super::Invalid> {
     for rec in Records::new(answer) {
-        let rec = rec.map_err(|_| ())?;
+        let rec = rec.map_err(|_| super::Invalid)?;
         if tags.contains(&rec.tag) {
             return Ok(true);
         }

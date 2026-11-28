@@ -63,7 +63,7 @@ impl ConnectorPushSink {
                 headers,
                 body,
             } = busbar_plugin_sdk::host_side::codec::plane::push::read_push(recs)
-                .map_err(|()| invalid())?;
+                .map_err(|_| invalid())?;
             let answer = self
                 .fetch
                 .fetch(

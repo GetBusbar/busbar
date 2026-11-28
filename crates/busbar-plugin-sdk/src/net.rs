@@ -234,10 +234,10 @@ pub fn is_alternate_ipv4_encoding(host: &str) -> bool {
     if host.is_empty() {
         return false;
     }
-    if !host.contains('.') {
-        if let Some(hex) = host.strip_prefix("0x").or_else(|| host.strip_prefix("0X")) {
-            return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
-        }
+    if !host.contains('.')
+        && let Some(hex) = host.strip_prefix("0x").or_else(|| host.strip_prefix("0X"))
+    {
+        return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
     }
     if host.contains('.') {
         let parts: Vec<&str> = host.split('.').collect();
@@ -719,10 +719,10 @@ pub fn url_host_ipv4(host: &str) -> Result<Option<Ipv4Addr>, UrlRefusal> {
 /// Normalize a host for comparison with a destination rule.
 pub fn judged_host(host: &str) -> Result<String, UrlRefusal> {
     let h = host.trim_start_matches('[').trim_end_matches(']');
-    if let Some(at) = h.find('%') {
-        if h[..at].parse::<Ipv6Addr>().is_err() {
-            return Err(UrlRefusal::NoHost);
-        }
+    if let Some(at) = h.find('%')
+        && h[..at].parse::<Ipv6Addr>().is_err()
+    {
+        return Err(UrlRefusal::NoHost);
     }
     let fold = |s: &str| s.strip_suffix('.').unwrap_or(s).to_ascii_lowercase();
     if h.contains(':') && (h.is_ascii() || host_ip(h).is_some()) {
