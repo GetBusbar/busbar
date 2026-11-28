@@ -6,7 +6,8 @@
 //! give, the kind suite's inputs (secret references, auth requests, plane requests, transport conns, store
 //! settings), migration cases, the scripted answers core's Needs give (`needs`), loopback socket targets and the
 //! describe facts the admitted image must state. No plugin code runs from here: the runner drives the image with
-//! the engine's own kind suites. Every key is read below; an unknown key is an error naming its path.
+//! the engine's own kind suites. Every key is read below; an unknown key is an error naming its path. The
+//! reference for the format is `CASES-FORMAT.md` in this crate.
 
 use crate::node::{error, index, join, Error, Node};
 
