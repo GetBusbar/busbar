@@ -318,6 +318,7 @@ pub fn decode_verdict(recs: Records<'_>) -> Result<(HookVerdict<'_>, bool), RecE
                 out.rewrite = Some(rec.body.to_vec());
             }
             gtag::METRIC => has_metrics = true,
+            gtag::LEDGER | gtag::LEDGER_UNREAD => {}
             t => return Err(RecErr::Unknown(t)),
         }
     }

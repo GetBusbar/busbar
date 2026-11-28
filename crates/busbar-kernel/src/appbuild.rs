@@ -2621,6 +2621,11 @@ async fn build_app_native(
                 }
                 gs.install_transition_self_holds(transition_holds);
                 let gs = Arc::new(gs);
+                // SDK rc.2: core's side of the generic ledger (every row audited; rows with no request account posted to
+                // the stating plugin's system identity). One per process: the first governor's.
+                busbar_ports::ledger::install(Arc::new(
+                    crate::plane_driver::ledger_post::KernelLedgerSink::new(Arc::downgrade(&gs)),
+                ));
 
                 if sealed {
                     let completed = rewrap_at_rest(&gs, true).await;

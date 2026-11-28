@@ -147,7 +147,8 @@ enum It {
     /// W_NEEDS as the plane states it: FACT_TEXT `<want-key>=<decimal>`.
     Need(&'static str),
     Attempt(u32, u32, u64),
-    /// A LEDGER row the far end reported for `class`: kept only for a declared class.
+    /// A LEDGER row the far end reported for `class`: its total so far in WHOLE units (played as millionths), kept
+    /// only for a declared class.
     Usage(&'static str, u64),
     /// LEDGER_UNREAD with its one LU_* reason byte.
     Unread(u8),
@@ -1537,8 +1538,8 @@ fn a_plane_that_withholds_end_after_the_answer_began_is_no_plugin_fault_and_no_b
         &[crate::plane_driver::usage::Reported {
             class: "text_tokens_out".into(),
             source: crate::plane_driver::usage::SRC_REPORTED,
-            amount: 7,
-            scale: 0,
+            amount: 7_000_000,
+            scale: crate::plane_driver::usage::LEDGER_SCALE,
         }][..],
         "the usage read before the fault stands as stated"
     );
@@ -1610,8 +1611,8 @@ fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
         &[Reported {
             class: "calls".into(),
             source: crate::plane_driver::usage::SRC_REPORTED,
-            amount: 1,
-            scale: 0,
+            amount: 1_000_000,
+            scale: crate::plane_driver::usage::LEDGER_SCALE,
         }][..],
         "the plane's own count passes through unchanged"
     );
@@ -1666,7 +1667,7 @@ fn a_stated_usage_unread_rides_the_session_usage_its_end_hands_the_money() {
         "the plane's LEDGER_UNREAD is the session's, for its end to mark"
     );
     assert_eq!(task.usage().last().len(), 1, "the usage read before stands");
-    assert_eq!(task.usage().last()[0].amount, 7);
+    assert_eq!(task.usage().last()[0].amount, 7_000_000);
 }
 
 #[test]
@@ -2647,8 +2648,8 @@ fn a_stream_blocked_in_its_first_window_bills_the_usage_observed_so_far() {
             &[crate::plane_driver::usage::Reported {
                 class: "text_tokens_out".into(),
                 source: crate::plane_driver::usage::SRC_REPORTED,
-                amount: 7,
-                scale: 0,
+                amount: 7_000_000,
+                scale: crate::plane_driver::usage::LEDGER_SCALE,
             }][..]
         ),
         "the usage reported with the refused window is what the money was shown"

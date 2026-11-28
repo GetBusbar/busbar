@@ -56,6 +56,7 @@ fn a_c_fixture_sends_null_zero_in_every_crypto_req_field() {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let answer = harness
         .block_on(port.resolve(cx, br#"{"name":"null-empty"}"#))

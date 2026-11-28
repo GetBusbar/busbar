@@ -153,9 +153,8 @@ impl RunFees<'_> {
 /// R13-RUNBILL: but the rows of the plane's declared fee-unit classes (`fees`) are the answering request's fee
 /// report and stay on the answer: the stating unit's fee refund reads them, and they never enter the run's
 /// rows nor its receipt digest. An answer without RUN_USAGE keeps its rows; the unit bills them as before. A
-/// second RUN_USAGE in one answer is `BadRecords`, and a thing whose rows sum past the count range is
-/// `Usage(Overflow)`: a run's final usage is what the far end reported (a LEDGER row has no other source; the
-/// unread form is LEDGER_UNREAD); a fee-unit row is judged as every LEDGER row of the request is. A fee-unit row
+/// second RUN_USAGE in one answer is `BadRecords`: a run's final usage is what the far end reported (a LEDGER row has
+/// no other source; the unread form is LEDGER_UNREAD); a fee-unit row is judged as every LEDGER row of the request is. A fee-unit row
 /// on a recovery poll's answer is `BadRecords`: it has no caller, so no request holds a fee. Called on every
 /// answer as it is checked, before its usage reaches the session.
 pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Violation> {

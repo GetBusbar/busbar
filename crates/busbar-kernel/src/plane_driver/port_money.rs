@@ -513,7 +513,6 @@ impl PortMoney {
                 resource.push_str(" refused:");
                 resource.push_str(match why {
                     UsageInvalid::Class => "class",
-                    UsageInvalid::Overflow => "overflow",
                 });
             }
         }

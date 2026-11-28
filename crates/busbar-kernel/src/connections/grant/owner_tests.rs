@@ -61,6 +61,7 @@ fn cx() -> CallCx {
         request_id: 7,
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 fn request() -> UpstreamIn<'static> {

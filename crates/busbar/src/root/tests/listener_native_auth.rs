@@ -740,6 +740,7 @@ async fn verify(
         request_id: binding.invocation().request_id().get(),
         stack: Default::default(),
         mono_ns: binding.mono_ns().expect("the arrival reading"),
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     match route.prepare(preparation, cx).await {
         Ok(pending) => pending.complete().await,
@@ -979,6 +980,7 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
                 request_id: binding.invocation().request_id().get(),
                 stack: Default::default(),
                 mono_ns: binding.mono_ns().expect("reading"),
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
         .await
@@ -1131,6 +1133,7 @@ async fn actual_inbound_generation_keeps_only_original_request_authority() {
                 request_id: pending_binding.invocation().request_id().get(),
                 stack: Default::default(),
                 mono_ns: pending_binding.mono_ns().expect("reading"),
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
         .await
@@ -1202,6 +1205,7 @@ async fn actual_inbound_foreign_binding_and_session_custody() {
                 request_id: binding.invocation().request_id().get(),
                 stack: Default::default(),
                 mono_ns: binding.mono_ns().expect("reading"),
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
         .await
@@ -1735,6 +1739,7 @@ impl Rig {
                     request_id: binding.invocation().request_id().get(),
                     stack: Default::default(),
                     mono_ns: binding.mono_ns().expect("reading"),
+                    ledger: busbar_ports::ledger::LedgerKey::NONE,
                 },
             )
             .await
@@ -4994,6 +4999,7 @@ mod native_images {
             request_id: 1,
             stack: Default::default(),
             mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         match chain.prepare_snapshot(cx, request).await {
             Ok(NativePreparedAnswer::Identity(prepared)) => {

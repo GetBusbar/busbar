@@ -11,7 +11,7 @@
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_sdk::plane::{self as p, tag as t};
 use busbar_plugin_sdk::records::tag as g;
-use busbar_plugin_sdk::records::{LedgerDeclRec, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_plugin_sdk::unit_sum;
 use busbar_plugin_sdk::vocab::route1;
 
@@ -54,12 +54,7 @@ fn route(r: &mut Reply) {
 /// The plane's declared things: `widgets`, `gadgets` and `per_request`, as generic D_LEDGER items.
 fn classes(r: &mut Reply) {
     for class in ["widgets", "gadgets", "per_request"] {
-        r.put_pod_tail(
-            g::D_LEDGER,
-            &LedgerDeclRec { flags: 0, _r: 0 },
-            class.as_bytes(),
-        )
-        .unwrap();
+        r.put(g::D_LEDGER, class.as_bytes()).unwrap();
     }
 }
 

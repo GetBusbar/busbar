@@ -59,6 +59,7 @@ pub(super) async fn respond(
         request_id: binding.invocation().request_id().get(),
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     Ok(binding.respond(chain, cx).await)
 }

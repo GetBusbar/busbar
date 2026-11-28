@@ -695,6 +695,10 @@ pub(super) struct Open {
     grant: Option<Arc<AdmitGrant>>,
     pub(super) money: Arc<UnitMoney>,
     last: Vec<UnitCount>,
+    /// SDK rc.2: the request's generic ledger (`busbar_ports::ledger`): the rows the request's non-plane calls stated,
+    /// posted onto this unit's account when it settles ([`super::ledger_post::post_unit`]). Taken when the unit is
+    /// inserted; `None` when the request opened none.
+    ledger: Option<Arc<busbar_ports::ledger::OpenLedger>>,
     /// Bumped whenever a checkpoint replaces [`Self::last`].
     rev: u32,
     /// The fold of [`Self::last`] at the revision it was taken (SP-M1).
@@ -798,6 +802,7 @@ impl Open {
     ) -> Self {
         Self {
             ordinary_terminal: None,
+            ledger: None,
             spend_ceiling_micros: None,
             observation: None,
             observation_started: false,
@@ -925,7 +930,8 @@ impl Shard {
         }
     }
 
-    fn insert(&mut self, key: UnitKey, open: Open) -> Option<Open> {
+    fn insert(&mut self, key: UnitKey, mut open: Open) -> Option<Open> {
+        open.ledger = busbar_ports::ledger::held(key.get());
         let replaced = self.units.insert(key, open);
         if replaced.is_none() {
             self.open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1470,6 +1476,11 @@ impl PlaneMoney {
                 settling,
                 || delivered,
             );
+        }
+        // SDK rc.2: the request's non-plane LEDGER rows (latest total per stater and thing), posted once, onto
+        // this unit's account.
+        if let Some(ledger) = open.ledger.take() {
+            super::ledger_post::post_unit(&self.gov, &open.money, ledger.take());
         }
         open.fee.refund = open
             .money

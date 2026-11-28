@@ -54,6 +54,9 @@ const SWITCHING_PROTOCOLS: u32 = 101;
 pub struct TransportAdapter {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none. A transport
+    /// carries connections, never one request: its rows are unattributed (`LedgerKey::NONE`).
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     /// The image's error book (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
     /// The undeclared-number WARN latch `ErrorBook::resolve` takes.
@@ -78,7 +81,7 @@ impl TransportAdapter {
         protocols: Box<[Box<str>]>,
         listener_slots: Box<[Box<str>]>,
     ) -> Result<Self, PortError> {
-        Self::open_recording(proxy, errors, protocols, listener_slots, None)
+        Self::open_recording(proxy, errors, protocols, listener_slots, None, None)
     }
 
     pub(crate) fn open_recording(
@@ -87,6 +90,7 @@ impl TransportAdapter {
         protocols: Box<[Box<str>]>,
         listener_slots: Box<[Box<str>]>,
         metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     ) -> Result<Self, PortError> {
         let (facts, max_out) = {
             let inst = proxy.instance();
@@ -95,6 +99,7 @@ impl TransportAdapter {
         let mut adapter = TransportAdapter {
             proxy,
             metrics,
+            ledger,
             errors,
             warned: AtomicBool::new(false),
             max_out,
@@ -109,6 +114,14 @@ impl TransportAdapter {
             adapter.offers.set(role, offer);
         }
         Ok(adapter)
+    }
+
+    fn sinks(&self) -> super::Sinks<'_> {
+        super::Sinks {
+            metrics: self.metrics.as_deref(),
+            ledger: self.ledger.as_deref(),
+            key: busbar_ports::ledger::LedgerKey::NONE,
+        }
     }
 
     /// 1.6 growth: the declarations `codec::transport::decode_declares` judged at open.
@@ -133,7 +146,7 @@ impl TransportAdapter {
                 return Err(self.refusal(&a));
             }
             let offer = decode_offer(&a, role).map_err(|e| self.fault(Bad::Rec(e)))?;
-            super::accepted(&a, self.metrics.as_deref(), offer)
+            super::accepted(&a, self.sinks(), offer)
         })
     }
 
@@ -163,7 +176,7 @@ impl TransportAdapter {
             return Err(self.refusal(a));
         }
         decode(a.records(), call, wire, sink).map_err(|bad| self.fault(bad))?;
-        super::accepted(a, self.metrics.as_deref(), ())
+        super::accepted(a, self.sinks(), ())
     }
 
     /// A REFUSED or FAILED answer as the port's error. Until W1-L2 lands the one shared builder (§11.3, no

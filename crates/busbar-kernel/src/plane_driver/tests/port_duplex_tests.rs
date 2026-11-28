@@ -1068,7 +1068,8 @@ fn a_caller_that_drops_ends_the_session_and_what_the_plane_stated_is_what_settle
         vec![
             [commit(), vec![It::Usage("requests", 1)]].concat(),
             vec![It::UpMsg(TEXT, b"a"), It::Usage("text_tokens_in", 7)],
-            [vec![It::Usage("text_tokens_in", 2)], over()].concat(),
+            // A LEDGER row is the total so far: 7, then 9.
+            [vec![It::Usage("text_tokens_in", 9)], over()].concat(),
         ],
     )
     .run();
@@ -1082,7 +1083,10 @@ fn a_caller_that_drops_ends_the_session_and_what_the_plane_stated_is_what_settle
         Some(&(FROM_CORE, 0, P_CLIENT_GONE, Vec::new())),
         "the plane is told the caller went away, so it can state its final total"
     );
-    let stated = vec![("requests".to_owned(), 1), ("text_tokens_in".to_owned(), 9)];
+    let stated = vec![
+        ("requests".to_owned(), 1_000_000),
+        ("text_tokens_in".to_owned(), 9_000_000),
+    ];
     assert_eq!(
         ran.usage, stated,
         "the session's usage is its running total"
@@ -1224,7 +1228,10 @@ fn a_plane_call_that_fails_mid_session_ends_it_and_lets_the_far_end_go() {
     assert_eq!(ran.wire.closed.load(Ordering::SeqCst), 1);
     assert_eq!(
         ran.last_shown,
-        [("requests".to_owned(), 1), ("text_tokens_in".to_owned(), 4)],
+        [
+            ("requests".to_owned(), 1_000_000),
+            ("text_tokens_in".to_owned(), 4_000_000)
+        ],
         "what was stated before the failure is still what the unit settles on"
     );
 }
@@ -2005,7 +2012,8 @@ fn a_rejected_transcript_ends_the_session_policy_blocked_and_no_later_message_is
         ]
     );
     assert!(
-        ran.usage.contains(&("text_tokens_in".to_owned(), 7)),
+        ran.usage
+            .contains(&("text_tokens_in".to_owned(), 7_000_000)),
         "the far end's usage is settled: {:?}",
         ran.usage
     );

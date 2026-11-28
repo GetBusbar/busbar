@@ -131,13 +131,10 @@ pub const D_ERRORS: u16 = 0x004C;
     /// Answer: one metric observation (Pod MetricObs; tail = nested PAIR* label values, keys as declared).
     /// Allowed in any OK answer of any kind. Undeclared ids are dropped and audited `plugin_metric_undeclared`.
     pub const METRIC: u16 = 0x0060;
-    /// SDK rc.2 (money ruling, generic part): the ledger things this plugin may state, any kind. Body: Pod
-    /// LedgerDeclRec (`flags` = `ledger::LD_*`, `_r` 0) + the thing as tail (UTF-8, `ledger::valid_thing`: the
-    /// grammar `[a-z0-9_.:]{1,64}`). At most `ledger::THINGS_MAX`, none twice. Core reads no word of a thing: it
-    /// prices, limits and budgets it by the operator's rate card and config under its name. Without
-    /// LD_PRICE_OPTIONAL the thing is PRICE-REQUIRED (fail closed): a rate card that does not price it is refused
-    /// at config apply. LD_PRICE_OPTIONAL: an unpriced thing costs nothing. Any other bit, a nonzero `_r`, a bad
-    /// or repeated thing is DescribeInvalid.
+    /// SDK rc.2 (money ruling, generic part): one ledger thing this plugin may state, any kind. Body: the thing
+    /// (UTF-8, `ledger::valid_thing`: `[a-z0-9_.:]{1,64}`, `.` the qualifier separator). At most
+    /// `ledger::THINGS_MAX`, none twice. Core reads no word of a thing: the operator's pricing table prices it
+    /// under its name; an unpriced thing is recorded, never billed. A bad or repeated thing is DescribeInvalid.
     pub const D_LEDGER: u16 = 0x0050;
     /// SDK rc.2 (generic part): a name this plugin gives to the count of some of its D_LEDGER things together,
     /// any kind, at most `ledger::SUMS_MAX`. Body: texts as one length byte and its bytes each: the name
@@ -340,13 +337,6 @@ pub struct MetricObs {
     pub op: u32,
     pub value: f64,
 }
-/// D_LEDGER body (SDK rc.2): `flags` = `ledger::LD_*`, `_r` must be 0. The thing follows as tail.
-#[repr(C)]
-#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
-pub struct LedgerDeclRec {
-    pub flags: u32,
-    pub _r: u32,
-}
 /// LEDGER body (SDK rc.2): the request's total so far of the thing named by the tail, in millionths of one
 /// unit. The latest row of a thing replaces the earlier ones.
 #[repr(C)]
@@ -357,8 +347,6 @@ pub struct LedgerRec {
 /// The generic ledger's words (SDK rc.2): D_LEDGER flags, LEDGER_UNREAD reasons, the bounds and the thing
 /// grammar. A thing is opaque to core (`tokens.out`, `connections`).
 pub mod ledger {
-    /// LedgerDeclRec.flags: the thing may stay unpriced (it then costs nothing).
-    pub const LD_PRICE_OPTIONAL: u32 = 1;
     /// One unit of any thing (one connection, one token) as a `LedgerRec.total_micros`.
     pub const MICROS: u64 = 1_000_000;
     /// LEDGER_UNREAD reasons, the wire set (closed; a future reason is a new number, never a reuse):
@@ -488,7 +476,6 @@ impl Pod for FormatsRec {}
 impl Pod for CeilingRec {}
 impl Pod for MetricDecl {}
 impl Pod for MetricObs {}
-impl Pod for LedgerDeclRec {}
 impl Pod for LedgerRec {}
 impl Pod for RecPredRec {}
 impl Pod for RecPutRec {}

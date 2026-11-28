@@ -387,11 +387,10 @@ pub(crate) fn decode_described(
                     invalid(
                         "describe.ledger",
                         have,
-                        "LedgerDeclRec (flags LD_PRICE_OPTIONAL at most, _r 0) + a thing [a-z0-9_.:]{1,64}, \
-                         each thing once, at most 64",
+                        "a thing [a-z0-9_.:]{1,64}, each thing once, at most 64",
                     )
                 };
-                let (_, thing) = busbar_plugin_sdk::host_side::answer::decode_ledger_decl(rec.body)
+                let thing = busbar_plugin_sdk::host_side::answer::decode_ledger_decl(rec.body)
                     .map_err(|_| bad("a malformed item"))?;
                 if ledger_things.len() >= busbar_plugin_sdk::records::ledger::THINGS_MAX
                     || ledger_things.contains(&thing)

@@ -127,14 +127,34 @@ fn resolve_records_generic_metrics_only_for_accepted_completions() {
     let mut reply = ok(Some(b"value"), &[]);
     reply.put_metric(9, MX_ADD, 3.0, &[]).unwrap();
     let answer = Answer::parse(Status::OK, reply.as_bytes()).unwrap();
-    decode_accepted(&Scrub::new(), &answer, None, Some(&sink)).unwrap();
+    decode_accepted(
+        &Scrub::new(),
+        &answer,
+        None,
+        crate::adapters::Sinks {
+            metrics: Some(&sink),
+            ledger: None,
+            key: busbar_ports::ledger::LedgerKey::NONE,
+        },
+    )
+    .unwrap();
     assert_eq!(
         recorder.snapshot(Scope::Metrics)[0].samples[0].value,
         Value::Counter(3.0)
     );
     reply.put(tag::VALUE, b"second").unwrap();
     let rejected = Answer::parse(Status::OK, reply.as_bytes()).unwrap();
-    assert!(decode_accepted(&Scrub::new(), &rejected, None, Some(&sink)).is_err());
+    assert!(decode_accepted(
+        &Scrub::new(),
+        &rejected,
+        None,
+        crate::adapters::Sinks {
+            metrics: Some(&sink),
+            ledger: None,
+            key: busbar_ports::ledger::LedgerKey::NONE,
+        },
+    )
+    .is_err());
     assert_eq!(
         recorder.snapshot(Scope::Metrics)[0].samples[0].value,
         Value::Counter(3.0)

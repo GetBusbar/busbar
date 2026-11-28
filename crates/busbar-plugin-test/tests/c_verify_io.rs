@@ -63,6 +63,7 @@ fn cx(n: u64) -> CallCx {
         request_id: n,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 

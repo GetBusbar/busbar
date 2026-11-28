@@ -446,7 +446,7 @@ pub fn decode_frame(records: Records<'_>, payload_len: usize) -> Result<FrameOut
     for rec in records {
         let rec = rec?;
         match rec.tag {
-            tag::METRIC => {}
+            tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
             t::FR_OUT if out.is_none() => {
                 if rec.body.len() > payload_len.saturating_add(FRAME_OVERHEAD_MAX) {
                     return Err(RecErr::Size);
@@ -478,7 +478,7 @@ fn decode_serve_records(records: Records<'_>) -> Result<ServeOut, RecErr> {
     for rec in records {
         let rec = rec?;
         match rec.tag {
-            tag::METRIC => {}
+            tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
             t::SV_STATUS if status.is_none() => {
                 let v = rec.pod::<U32Rec>()?;
                 if v._r != 0 {
@@ -600,7 +600,7 @@ pub fn decode_verify_ok(mut records: Records<'_>) -> Result<VerifyRead, RecErr> 
         let frame = before
             .get(..before.len() - records.rest().len())
             .unwrap_or_default();
-        if rec.tag == tag::METRIC {
+        if matches!(rec.tag, tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD) {
             continue;
         }
         if wanted.is_some() {
@@ -710,7 +710,12 @@ pub fn decode_login_identity(records: Records<'_>) -> Result<VerifiedIdentity, R
     for rec in records {
         let rec = rec?;
         match rec.tag {
-            tag::ID_SUBJECT | tag::ID_GROUP | tag::ID_CLAIM | tag::METRIC => {}
+            tag::ID_SUBJECT
+            | tag::ID_GROUP
+            | tag::ID_CLAIM
+            | tag::METRIC
+            | tag::LEDGER
+            | tag::LEDGER_UNREAD => {}
             other => return Err(RecErr::Unknown(other)),
         }
     }
@@ -802,7 +807,7 @@ pub fn decode_respond_ok(
         };
         let rec = rec?;
         match rec.tag {
-            tag::METRIC => {}
+            tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
             t::RSP_FIELD => {
                 let (name, value) = rec.pair()?;
                 count += 1;
@@ -1012,7 +1017,7 @@ pub fn decode_login(step: u32, connect: bool, records: Records<'_>) -> Result<Lo
         for rec in records {
             let rec = rec?;
             match rec.tag {
-                tag::METRIC => {}
+                tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
                 t::REDIRECT if url.is_none() => url = Some(rec.text()?),
                 t::STATE if url.is_some() && state.is_none() => state = Some(rec.body),
                 other => return Err(RecErr::Unknown(other)),
@@ -1031,7 +1036,7 @@ pub fn decode_login(step: u32, connect: bool, records: Records<'_>) -> Result<Lo
         for rec in records {
             let rec = rec?;
             match rec.tag {
-                tag::METRIC => {}
+                tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
                 t::GRANT if grant.is_none() => grant = Some(rec.body),
                 other => return Err(RecErr::Unknown(other)),
             }
@@ -1058,7 +1063,7 @@ pub fn decode_outbound(records: Records<'_>, framed: bool) -> Result<OutboundAns
     for rec in records {
         let rec = rec?;
         match rec.tag {
-            tag::METRIC => {}
+            tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
             t::SET_HEADER => {
                 let (name, value) = rec.pair()?;
                 out.headers.push((Box::from(name), SecureVec::from(value)));
@@ -1096,7 +1101,7 @@ pub fn decode_refresh(records: Records<'_>) -> Result<Option<u32>, RecErr> {
     for rec in records {
         let rec = rec?;
         match rec.tag {
-            tag::METRIC => {}
+            tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
             tag::FACT if next.is_none() => {
                 let f = fact_rec(rec.pod::<FactRec>()?)?;
                 if f.key != abi::F_NEXT_REFRESH_S {

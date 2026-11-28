@@ -7,7 +7,7 @@
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_sdk::plane::{self as p, tag as t};
 use busbar_plugin_sdk::records::tag as g;
-use busbar_plugin_sdk::records::{LedgerDeclRec, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_ports::plane::route_who;
 
 const POST: u32 = 1 << 2;
@@ -275,8 +275,7 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
 fn legacy_classes_and_group_paths_are_accepted_and_kept() {
     let mut r = Reply::new();
     route(&mut r, p::CALLER_HOLDER);
-    r.put_pod_tail(g::D_LEDGER, &LedgerDeclRec { flags: 0, _r: 0 }, b"stuff")
-        .unwrap();
+    r.put(g::D_LEDGER, b"stuff").unwrap();
     let mut legacy = Reply::new();
     legacy.put_text(t::LG_FROM, "stuff_count").unwrap();
     legacy.put_text(t::LG_CLASS, "stuff").unwrap();

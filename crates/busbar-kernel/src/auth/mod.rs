@@ -454,6 +454,7 @@ pub fn admin_call_context(id: crate::state::InvocationId) -> busbar_ports::CallC
         request_id: id.request_id().get(),
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -1021,6 +1022,7 @@ async fn run_admin_chain(
                         request_id: app.next_request_id(),
                         stack: Default::default(),
                         mono_ns,
+                        ledger: busbar_ports::ledger::LedgerKey::NONE,
                     }
                 },
                 |invocation| invocation.cx,

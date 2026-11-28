@@ -193,6 +193,7 @@ fn native_operator_invocation() -> (Invocation, Arc<Operator>, RequestLease) {
             request_id: 9,
             stack: Default::default(),
             mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         },
         request,
     };
@@ -410,6 +411,7 @@ fn open_provider_invocation() -> (Invocation, Arc<OpenProvider>, RequestLease) {
             request_id: 9,
             stack: Default::default(),
             mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         },
         request,
     };

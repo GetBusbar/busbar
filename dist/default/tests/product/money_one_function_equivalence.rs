@@ -866,7 +866,7 @@ mod declared {
 
     pub(super) fn open_classes() -> Vec<String> {
         use busbar_plugin_loader::instance::{Ceilings, ImagesBuilder, SlotTable};
-        use busbar_plugin_sdk::records::{tag::D_LEDGER, LedgerDeclRec, Rec};
+        use busbar_plugin_sdk::records::tag::D_LEDGER;
         use busbar_plugin_sdk::types::KindCode;
 
         let mut builder = ImagesBuilder::new(
@@ -894,10 +894,7 @@ mod declared {
                 if *tag != D_LEDGER {
                     continue;
                 }
-                let (_, text) = Rec { tag: *tag, body }
-                    .pod_tail::<LedgerDeclRec>()
-                    .expect("admission checked the ledger declaration");
-                let class = std::str::from_utf8(text).expect("admission checked class text");
+                let class = std::str::from_utf8(body).expect("admission checked class text");
                 if !busbar_contract::test_units::RESERVED_UNITS.contains(&class) {
                     classes.insert(class.to_owned());
                 }

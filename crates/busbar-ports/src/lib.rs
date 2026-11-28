@@ -17,6 +17,7 @@
 pub mod auth;
 pub mod export;
 pub mod hook;
+pub mod ledger;
 pub mod metric;
 pub mod network;
 pub mod plane;
@@ -38,6 +39,10 @@ pub struct CallCx {
     /// The operation's one monotonic clock reading, in nanoseconds, handed to the plugin with the call;
     /// 0: none was made, and a plugin that needs the time asks the host once.
     pub mono_ns: u64,
+    /// SDK rc.2 (money ruling): the request this call is made for, as the generic ledger keeps it: a LEDGER row
+    /// the answer states is kept on that request's ledger and posted at its end ([`ledger`]).
+    /// [`ledger::LedgerKey::NONE`]: the call is made for no request.
+    pub ledger: ledger::LedgerKey,
 }
 
 /// `text` is always the scrubbed plugin text (§12.16) and is for operators and audit only. `code` may be a

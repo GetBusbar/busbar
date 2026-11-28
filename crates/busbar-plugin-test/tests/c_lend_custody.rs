@@ -220,6 +220,7 @@ fn a_lent_buffer_holds_no_earlier_answer_and_core_reads_only_what_was_written() 
         request_id: 1,
         stack: busbar_plugin_sdk::host_side::caller::CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     match verifier.verify(cx, &req, None) {
         Verify::Done(Ok(_)) => {}

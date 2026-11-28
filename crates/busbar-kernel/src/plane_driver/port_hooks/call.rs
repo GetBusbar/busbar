@@ -509,6 +509,7 @@ async fn invoke(
         request_id: input.request_id,
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::unit(input.context.unit()),
     };
     let answer = match call.port.on(cx, point, &view) {
         HookCall::Done(result) => result,

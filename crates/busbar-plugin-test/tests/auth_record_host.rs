@@ -122,6 +122,7 @@ fn cx() -> CallCx {
         request_id: 1,
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 async fn request(port: &dyn AuthPort, command: &str) -> Result<String, PortError> {

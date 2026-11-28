@@ -183,7 +183,7 @@ fn offer_from(recs: Records<'_>, role: u32) -> Result<Offer, RecErr> {
     for rec in recs {
         let rec = rec?;
         match rec.tag {
-            generic::METRIC => {}
+            generic::METRIC | generic::LEDGER | generic::LEDGER_UNREAD => {}
             tag::ALPN if defaults.is_empty() && alpn.len() < OFFER_MAX => {
                 let id = rec.text()?;
                 if id.is_empty() || id.len() > ALPN_MAX {
@@ -529,6 +529,10 @@ fn walk(
             if wire.is_some() {
                 crate::host_side::answer::decode_metric(rec.body)?;
             }
+            continue;
+        }
+        // SDK rc.2: the generic ledger rides any answer; `decode_ledger` reads it (`adapters::record_answer`).
+        if matches!(rec.tag, generic::LEDGER | generic::LEDGER_UNREAD) {
             continue;
         }
         if alone || (matches!(call, Call::Begin) && !stated && rec.tag != tag::SESSION) {

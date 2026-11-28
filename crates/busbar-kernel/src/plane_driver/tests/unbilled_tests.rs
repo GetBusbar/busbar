@@ -733,8 +733,8 @@ async fn unbilled_a_caller_whose_last_write_fails_bills_the_stated_usage() {
             It::Respond(200),
             It::Body(b"done"),
             It::End,
-            It::Usage("input", 4),
-            It::Usage("output", 7),
+            It::Usage("input", 7),
+            It::Usage("output", 11),
         ],
     );
     let caller = Caller::failing_at(0);
@@ -767,8 +767,8 @@ async fn unbilled_a_stream_whose_last_write_fails_bills_the_stated_usage() {
         vec![
             It::Body(b"data: end"),
             It::End,
-            It::Usage("input", 4),
-            It::Usage("output", 7),
+            It::Usage("input", 7),
+            It::Usage("output", 11),
         ],
     );
     let caller = Caller::failing_at(2);
@@ -804,8 +804,8 @@ async fn unbilled_a_done_piece_cut_by_budget_bills_the_stated_usage() {
             It::Respond(200),
             It::Body(b"done"),
             It::End,
-            It::Usage("input", 4),
-            It::Usage("output", 7),
+            It::Usage("input", 7),
+            It::Usage("output", 11),
         ],
     );
     let caller = Caller::staying();
@@ -842,8 +842,8 @@ async fn unbilled_an_unpriced_done_piece_bills_the_accepted_usage_once_and_recor
             It::Respond(200),
             It::Body(b"done"),
             It::End,
-            It::Usage("input", 4),
-            It::Usage("output", 7),
+            It::Usage("input", 7),
+            It::Usage("output", 11),
             It::Usage("bytes", 5),
         ],
     );
@@ -865,7 +865,7 @@ async fn unbilled_an_unpriced_done_piece_bills_the_accepted_usage_once_and_recor
         *r.rows.0.lock().unwrap(),
         [format!(
             "plane-usage-unread unit:{UNIT} lane:m reason:unpriced \
-             stated:input=7/reported,output=11/reported,bytes=5/reported"
+             stated:input=7000000e-6/reported,output=11000000e-6/reported,bytes=5000000e-6/reported"
         )],
         "one unread row: the unit, its lane and the raw stated counts"
     );
@@ -901,8 +901,8 @@ async fn unbilled_a_count_refused_done_piece_bills_the_accepted_usage_once_and_a
             It::Respond(200),
             It::Body(b"done"),
             It::End,
-            It::Usage("input", 4),
-            It::Usage("output", 7),
+            It::Usage("input", 7),
+            It::Usage("output", 11),
             It::Usage("Bad", 1),
         ],
     );
@@ -1245,7 +1245,7 @@ async fn unbilled_a_done_piece_straddling_the_deadline_bills_the_stated_usage() 
     let r = rig().await;
     tokio::time::pause();
     let at = deadline();
-    let plane = plane_done_with(&[It::Usage("input", 4), It::Usage("output", 7)]);
+    let plane = plane_done_with(&[It::Usage("input", 7), It::Usage("output", 11)]);
     let caller = Holding::default();
     let mut walk = Walk::of_b();
     let mut far = Timed::ending_at(Some(at));
@@ -1280,7 +1280,7 @@ async fn unbilled_a_done_piece_straddling_the_deadline_bills_the_stated_usage() 
 #[tokio::test]
 async fn unbilled_a_count_refused_done_piece_straddling_the_deadline_bills_the_last_accepted_report(
 ) {
-    let refused = [It::Usage("input", 4), It::Usage("Output", 7)];
+    let refused = [It::Usage("input", 7), It::Usage("Output", 11)];
 
     let raced = rig().await;
     tokio::time::pause();
@@ -1336,7 +1336,7 @@ async fn unbilled_a_count_refused_done_piece_straddling_the_deadline_bills_the_l
 #[tokio::test]
 async fn unbilled_a_done_piece_straddling_a_reload_bills_the_stated_usage() {
     let r = rig().await;
-    let plane = plane_done_with(&[It::Usage("input", 4), It::Usage("output", 7)]);
+    let plane = plane_done_with(&[It::Usage("input", 7), It::Usage("output", 11)]);
     let caller = Holding::default();
     let mut walk = Walk::of_b();
     let mut far = Far;
@@ -1377,8 +1377,8 @@ async fn unbilled_a_far_bound_done_piece_on_the_far_leg_straddling_the_deadline_
             It::Respond(200),
             It::Body(b"done"),
             It::End,
-            It::Usage("input", 4),
-            It::Usage("output", 7),
+            It::Usage("input", 7),
+            It::Usage("output", 11),
         ],
     );
     let caller = Caller::staying();
@@ -1413,7 +1413,7 @@ async fn unbilled_a_far_bound_done_piece_on_the_far_leg_straddling_the_deadline_
 #[tokio::test]
 async fn unbilled_a_unit_buried_with_its_done_piece_in_flight_records_and_bills() {
     let r = rig().await;
-    let plane = plane_done_with(&[It::Usage("input", 4), It::Usage("output", 7)]);
+    let plane = plane_done_with(&[It::Usage("input", 7), It::Usage("output", 11)]);
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
     let mut far = Timed::ending_at(None);
@@ -1452,7 +1452,7 @@ async fn unbilled_a_unit_buried_with_its_done_piece_in_flight_records_and_bills(
 #[tokio::test]
 async fn unbilled_a_unit_buried_with_its_done_piece_settled_is_attributed() {
     let r = rig().await;
-    let plane = plane_done_with(&[It::Usage("input", 4), It::Usage("output", 7)]);
+    let plane = plane_done_with(&[It::Usage("input", 7), It::Usage("output", 11)]);
     let caller = Holding::default();
     let mut walk = Walk::of_b();
     let mut far = Far;
@@ -1541,14 +1541,14 @@ async fn budget_cut_ends_stream() {
             ],
             vec![
                 It::Body(b"data: a"),
-                It::Usage("input", 2),
-                It::Usage("output", 2),
+                It::Usage("input", 5),
+                It::Usage("output", 6),
             ],
             vec![
                 It::Body(b"data: end"),
                 It::End,
-                It::Usage("input", 2),
-                It::Usage("output", 5),
+                It::Usage("input", 7),
+                It::Usage("output", 11),
             ],
         )
     };

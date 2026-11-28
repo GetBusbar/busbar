@@ -651,6 +651,7 @@ fn admin_cx() -> CallCx {
         request_id: 0,
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 

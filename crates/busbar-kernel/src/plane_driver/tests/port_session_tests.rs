@@ -1142,20 +1142,21 @@ fn target() -> TargetIn<'static> {
 }
 
 #[test]
-fn usage_is_additive_across_answers_and_the_sum_stands() {
+fn usage_is_the_latest_total_across_answers_and_a_correction_lowers_it() {
     let script = Script {
         classes: declared(&[TOKENS]),
         request: vec![It::Usage(TOKENS, 5)],
-        // A LEDGER row ADDS: 5, then 2 (7), then 2 (9); reported is the one source.
-        end: vec![It::Usage(TOKENS, 2)],
+        // A LEDGER row is the total so far (in micros): 5, then 7, then a correction down to 6; reported is the
+        // one source.
+        end: vec![It::Usage(TOKENS, 6)],
         ..Script::default()
     };
-    pieces(&script, vec![vec![It::Usage(TOKENS, 2)]]);
+    pieces(&script, vec![vec![It::Usage(TOKENS, 7)]]);
     let fx = Emitted::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
     assert_eq!(first.usage.len(), 1);
     task.piece(FROM_CORE, 0, 0, b"", &fx).unwrap();
-    assert_eq!(task.usage().last()[0].amount, 7);
+    assert_eq!(task.usage().last()[0].amount, 7_000_000);
     task.end(&fx).unwrap();
     let kept: Vec<(u64, u32)> = task
         .usage()
@@ -1163,7 +1164,7 @@ fn usage_is_additive_across_answers_and_the_sum_stands() {
         .iter()
         .map(|r| (r.amount, r.source))
         .collect();
-    assert_eq!(kept, vec![(9, SRC_REPORTED)]);
+    assert_eq!(kept, vec![(6_000_000, SRC_REPORTED)]);
 }
 
 /// The usage classes a scripted plane declares at describe (unit 0: no attempt-usage rule applies).
@@ -1205,12 +1206,11 @@ fn a_usage_of_a_class_the_plane_did_not_declare_is_refused_and_never_kept() {
 
 #[test]
 fn a_usage_the_session_may_not_keep_ends_it() {
+    // A LEDGER row of a thing the plane never declared (or one outside the grammar) is the one refusal; a
+    // latest-total row has no sum to overflow (any u64 total is taken).
     for (items, why) in [
         (vec![It::Usage("Tokens", 1)], UsageInvalid::Class),
-        (
-            vec![It::Usage(TOKENS, u64::MAX), It::Usage(TOKENS, 1)],
-            UsageInvalid::Overflow,
-        ),
+        (vec![It::Usage("images", 1_000_000)], UsageInvalid::Class),
     ] {
         let script = Script {
             classes: declared(&[TOKENS]),
@@ -1234,14 +1234,18 @@ fn a_ledger_row_rides_any_session_answer_including_an_upstream_one() {
         request: vec![It::Usage(TOKENS, 10)],
         ..Script::default()
     };
-    pieces(&script, vec![vec![It::Usage(TOKENS, 5)]]);
+    pieces(&script, vec![vec![It::Usage(TOKENS, 15)]]);
     let fx = Emitted::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
     assert_eq!(first.usage.len(), 1);
     assert_eq!(&*first.usage[0].class, TOKENS);
-    assert_eq!(first.usage[0].amount, 10);
+    assert_eq!(first.usage[0].amount, 10_000_000);
     task.piece(FROM_UPSTREAM, 0, 0, b"", &fx).unwrap();
-    assert_eq!(task.usage().last()[0].amount, 15, "the rows add");
+    assert_eq!(
+        task.usage().last()[0].amount,
+        15_000_000,
+        "the latest total stands"
+    );
 }
 
 #[test]

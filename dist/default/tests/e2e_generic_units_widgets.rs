@@ -505,7 +505,59 @@ fn monthly_hard_budget_reserves_refuses_before_the_far_end_and_gives_a_failed_ca
     .boot();
     let key = mint(&node, "gu-budget", true);
 
-NEWBODY}
+    // One in flight, held at the far end at the estimate (30 of 50): a second is refused on its own hold (60 of 50).
+    far.hold();
+    let (data, token) = (node.data, key.token.clone());
+    let first = std::thread::spawn(move || order(data, &token, 10));
+    far.reached(1);
+    let second = order(node.data, &key.token, 10);
+    assert_budget_refusal(&second);
+    assert_eq!(
+        far.posts(),
+        1,
+        "a second call reached the far end while {ESTIMATE} were held of 50"
+    );
+    far.release();
+    let first = first.join().expect("the first call");
+    assert_eq!(first.status, 200, "the held call of 10: {}", first.text());
+    // The plane's LEDGER row is the call's total in millionths (10 * 1_000_000): it settles as 10 whole widgets.
+    metered(&node, &key, 10);
+
+    // A call the far end fails settles nothing and gives its hold back. Its admission waits for the first call's
+    // hold to be given back after its counts posted (10 settled + 30 held fits 50); until then it is refused on that
+    // hold, never sent.
+    far.answer(400);
+    let failed = admitted(&node, &key, 10, &far, 1);
+    assert_eq!(
+        failed.status,
+        400,
+        "the far end's failure: {}",
+        failed.text()
+    );
+    assert_eq!(far.posts(), 2, "the failing call reached the far end once");
+
+    // Its hold given back, the next call fits: 10 settled + 30 held = 40 of 50 (with the failed hold kept it would be
+    // 70). It settles at its own count, 20.
+    far.answer(200);
+    let fits = admitted(&node, &key, 20, &far, 2);
+    assert_eq!(
+        fits.status,
+        200,
+        "a call with 10 settled and no hold left: {}",
+        fits.text()
+    );
+    assert_eq!(far.posts(), 3, "the fitting call reached the far end once");
+    metered(&node, &key, 30);
+
+    // 30 settled: the next call's estimate does not fit (30 + 30 over 50), whatever it states.
+    let over = order(node.data, &key.token, 1);
+    assert_budget_refusal(&over);
+    assert_eq!(
+        far.posts(),
+        3,
+        "a call whose estimate does not fit reached the far end"
+    );
+}
 
 /// The first answer to a call of `widgets` that the budget admits, retried while the only refusal is the budget's
 /// own (a hold not yet given back), each refused attempt reaching no far end (`reached` calls so far). A hold that is

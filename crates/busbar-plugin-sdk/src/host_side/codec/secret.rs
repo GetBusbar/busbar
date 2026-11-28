@@ -127,7 +127,7 @@ pub fn answer_value(recs: Records<'_>) -> Result<SecretValue, RecErr> {
     for rec in recs {
         let rec = rec?;
         match rec.tag {
-            tag::METRIC => {}
+            tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD => {}
             secret::tag::VALUE if value.is_none() => {
                 let mut v = SecureVec::new();
                 v.extend_from_slice(rec.body);

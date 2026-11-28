@@ -1575,6 +1575,7 @@ pub(super) async fn prepare_for(
                 request_id: binding.invocation().request_id().get(),
                 stack: Default::default(),
                 mono_ns,
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
         .await

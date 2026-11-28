@@ -407,6 +407,7 @@ fn arrival_at(
         request_id: request.binding().invocation().request_id().get(),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     (request, cx, owner)
 }

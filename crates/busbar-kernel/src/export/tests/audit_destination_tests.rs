@@ -133,6 +133,7 @@ fn a_port_that_states_nothing_carries_no_audit_stream_and_refuses_a_batch() {
         request_id: 0,
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let answer = futures::executor::block_on(sink.audit(cx, &batch));
     assert!(matches!(

@@ -31,6 +31,8 @@ use crate::instance::ErrorBook;
 pub struct SecretAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
     /// The image's `ErrorBook` (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
@@ -44,6 +46,7 @@ impl<N: Needs> SecretAdapter<N> {
         Self {
             proxy,
             metrics: None,
+            ledger: None,
             needs,
             errors,
             latch: AtomicBool::new(false),
@@ -55,6 +58,22 @@ impl<N: Needs> SecretAdapter<N> {
     ) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    pub(crate) fn ledgering(
+        mut self,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
+    ) -> Self {
+        self.ledger = ledger;
+        self
+    }
+
+    fn sinks(&self, key: busbar_ports::ledger::LedgerKey) -> super::Sinks<'_> {
+        super::Sinks {
+            metrics: self.metrics.as_deref(),
+            ledger: self.ledger.as_deref(),
+            key,
+        }
     }
 }
 
@@ -101,7 +120,7 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
                 .map_err(PortError::Call)?;
             let answer = owned.answer();
             let error = self.errors.resolve(answer.fail_error(), &self.latch);
-            match decode_accepted(&inst.scrub, &answer, error, self.metrics.as_deref()) {
+            match decode_accepted(&inst.scrub, &answer, error, self.sinks(cx.ledger)) {
                 Ok(answer) => Ok(answer),
                 // A malformed answer: charged on the instance's one fault path (its breaker counts it, the
                 // health row is written there), never a second mechanism.
@@ -118,10 +137,10 @@ fn decode_accepted(
     scrub: &Scrub,
     answer: &Answer<'_>,
     error: Option<PluginCode>,
-    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
+    sinks: super::Sinks<'_>,
 ) -> Result<SecretAnswer, PortError> {
     let value = decode_answer(scrub, answer, error)?;
-    super::accepted(answer, metrics, value)
+    super::accepted(answer, sinks, value)
 }
 
 /// The answer to a `PortError` or a `SecretAnswer`: REFUSED and FAILED become the port's refusal and failure

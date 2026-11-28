@@ -54,6 +54,7 @@ fn cx() -> CallCx {
         deadline: Instant::now() + Duration::from_secs(30),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 

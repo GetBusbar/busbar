@@ -395,6 +395,7 @@ fn export_adapter_maps_the_facts() {
             request_id: 1,
             stack: CallStack::default(),
             mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         let got = h
             .block_on(port.deliver(cx, STREAM_LOGS, 1, 1, &lines))

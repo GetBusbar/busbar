@@ -399,10 +399,8 @@ impl Describe<'_> {
         self.write(|w| built.and_then(|()| w.put_pod_tail(tag::D_METRIC, &decl, tail.as_bytes())))
     }
     /// SDK rc.2, generic part: a ledger thing this plugin may state in LEDGER rows (D_LEDGER), any kind.
-    /// `flags` = `ledger::LD_*` (0 = price-required).
-    pub fn ledger(&mut self, thing: &str, flags: u32) -> &mut Self {
-        let decl = crate::records::LedgerDeclRec { flags, _r: 0 };
-        self.write(|w| w.put_pod_tail(tag::D_LEDGER, &decl, thing.as_bytes()))
+    pub fn ledger(&mut self, thing: &str) -> &mut Self {
+        self.write(|w| w.put_text(tag::D_LEDGER, thing))
     }
     /// SDK rc.2, generic part: a name for the count of some of this plugin's ledger things together
     /// (D_LEDGER_SUM), any kind. A name or thing longer than 255 bytes cannot be written (Full).

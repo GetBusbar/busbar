@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_sdk::plane::{self as p, tag as t};
 use busbar_plugin_sdk::records::tag as g;
-use busbar_plugin_sdk::records::{LedgerDeclRec, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_plugin_sdk::vocab::route1;
 
 const POST: u32 = 1 << 2;
@@ -47,12 +47,7 @@ fn route(r: &mut Reply, route: u32, money: u32) {
 /// The plane's declared classes: two token classes and its request fee.
 fn classes(r: &mut Reply) {
     for class in ["input", "output", "per_request"] {
-        r.put_pod_tail(
-            g::D_LEDGER,
-            &LedgerDeclRec { flags: 0, _r: 0 },
-            class.as_bytes(),
-        )
-        .unwrap();
+        r.put(g::D_LEDGER, class.as_bytes()).unwrap();
     }
 }
 

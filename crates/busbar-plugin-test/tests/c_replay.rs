@@ -217,6 +217,7 @@ fn a_replay_answer_is_never_served_from_the_verdict_cache() {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let before = replay_auth::VERIFIES.load(Ordering::SeqCst);
 

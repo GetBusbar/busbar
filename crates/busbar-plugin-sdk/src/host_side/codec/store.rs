@@ -353,7 +353,7 @@ pub fn decode_info(a: &Answer<'_>) -> Result<Info, RecErr> {
 fn next<'a>(recs: &mut Records<'a>) -> Result<Option<Rec<'a>>, RecErr> {
     loop {
         match recs.next_rec().transpose()? {
-            Some(rec) if rec.tag == tag::METRIC => {}
+            Some(rec) if matches!(rec.tag, tag::METRIC | tag::LEDGER | tag::LEDGER_UNREAD) => {}
             other => return Ok(other),
         }
     }

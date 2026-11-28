@@ -130,7 +130,7 @@ fn every_once_rule_core_finds_charges_the_image_once_as_a_fault() {
         Violation::LateForward,
         Violation::ForwardOutOfPlace(Origin::Rewrite),
         Violation::AfterEnd,
-        Violation::Usage(UsageInvalid::Overflow),
+        Violation::Usage(UsageInvalid::Class),
         Violation::AttemptOutOfPlace(Origin::Request),
         Violation::AttemptWithResponse,
         Violation::BadAttempt,

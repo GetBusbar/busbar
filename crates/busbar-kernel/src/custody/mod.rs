@@ -561,6 +561,7 @@ impl<H: CustodyHost> Custody<H> {
             request_id: 0,
             stack,
             mono_ns: crate::store::monotonic_ns(),
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         let resolved = match self.resolved(cx, &binding, None).await {
             Ok(resolved) => {
@@ -783,6 +784,7 @@ impl<H: CustodyHost> Custody<H> {
             request_id: who.chain,
             stack,
             mono_ns: who.reading(crate::store::monotonic_ns),
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         let seeded = lock(&self.seeds).get(&key.instance).cloned();
         // Plugin-facing: the denial only, never the source's text (step 4).

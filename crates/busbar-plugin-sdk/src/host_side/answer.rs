@@ -500,20 +500,14 @@ pub fn decode_ledger_row(body: &[u8]) -> Result<LedgerIn<'_>, RecErr> {
     })
 }
 
-/// One D_LEDGER describe body, checked (SDK rc.2, any kind): Pod `LedgerDeclRec` (flags within `ledger::LD_*`,
-/// `_r` 0), then the thing (`ledger::valid_thing`). Answers (flags, thing). Uniqueness and the count bound are
-/// the describe reader's (it holds the list).
-pub fn decode_ledger_decl(body: &[u8]) -> Result<(u32, &str), RecErr> {
-    let (decl, thing) =
-        crate::records::LedgerDeclRec::read_from_prefix(body).map_err(|_| RecErr::Size)?;
-    if decl.flags & !ledger::LD_PRICE_OPTIONAL != 0 || decl._r != 0 {
-        return Err(RecErr::Reserved);
-    }
-    let thing = core::str::from_utf8(thing).map_err(|_| RecErr::Utf8)?;
+/// One D_LEDGER describe body, checked (SDK rc.2, any kind): exactly the thing (`ledger::valid_thing`).
+/// Uniqueness and the count bound are the describe reader's (it holds the list).
+pub fn decode_ledger_decl(body: &[u8]) -> Result<&str, RecErr> {
+    let thing = core::str::from_utf8(body).map_err(|_| RecErr::Utf8)?;
     if !ledger::valid_thing(thing) {
         return Err(RecErr::Utf8);
     }
-    Ok((decl.flags, thing))
+    Ok(thing)
 }
 
 /// One LEDGER_UNREAD body, checked: exactly one reason byte of the wire set (`ledger::LU_*`).

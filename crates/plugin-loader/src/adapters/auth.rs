@@ -40,6 +40,8 @@ use busbar_ports::{CallCx, PortError};
 pub struct AuthAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
     /// The header fields of the image's D_CARRIER items, lowercase (1.6.0: D_CARRIER is the only source).
     cred_headers: Box<[Box<str>]>,
@@ -77,6 +79,7 @@ impl<N: Needs> AuthAdapter<N> {
         Ok(AuthAdapter {
             proxy,
             metrics: None,
+            ledger: None,
             needs,
             cred_headers,
             issued_kind,
@@ -95,6 +98,22 @@ impl<N: Needs> AuthAdapter<N> {
     ) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    pub(crate) fn ledgering(
+        mut self,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
+    ) -> Self {
+        self.ledger = ledger;
+        self
+    }
+
+    fn sinks(&self, key: busbar_ports::ledger::LedgerKey) -> super::Sinks<'_> {
+        super::Sinks {
+            metrics: self.metrics.as_deref(),
+            ledger: self.ledger.as_deref(),
+            key,
+        }
     }
     pub fn proxy(&self) -> &Proxy {
         &self.proxy
@@ -125,8 +144,9 @@ impl<N: Needs> AuthAdapter<N> {
         &self,
         a: Result<Answer<'_>, CallError>,
         method: &str,
+        key: busbar_ports::ledger::LedgerKey,
     ) -> Result<VerifyAnswer, PortError> {
-        self.said_bit(a, busbar_contract::route::method_bit(method))
+        self.said_bit(a, busbar_contract::route::method_bit(method), key)
     }
 
     /// [`Self::said`] over the head method's route bit, which a verify_io chain reads before it awaits (no
@@ -135,6 +155,7 @@ impl<N: Needs> AuthAdapter<N> {
         &self,
         a: Result<Answer<'_>, CallError>,
         method_bit: u32,
+        key: busbar_ports::ledger::LedgerKey,
     ) -> Result<VerifyAnswer, PortError> {
         let a = a.map_err(PortError::Call)?;
         if a.status == Status::OK {
@@ -148,7 +169,7 @@ impl<N: Needs> AuthAdapter<N> {
                     VerifyOk::IssuedWanted(id) => VerifyAnswer::IssuedWanted(id),
                 }
             };
-            return super::accepted(&a, self.metrics.as_deref(), value);
+            return super::accepted(&a, self.sinks(key), value);
         }
         if a.status == Status::REFUSED {
             let (code, text) = a.fail().unwrap_or((0, ""));
@@ -171,9 +192,10 @@ impl<N: Needs> AuthAdapter<N> {
         at: Mono,
         req: &AuthReq<'_>,
         method: &str,
+        key: busbar_ports::ledger::LedgerKey,
     ) -> Result<VerifyAnswer, PortError> {
         sync_out(self.inst().max_out, |out| {
-            self.said(self.proxy.verify(out, at, req), method)
+            self.said(self.proxy.verify(out, at, req), method, key)
         })
     }
 
@@ -192,7 +214,7 @@ impl<N: Needs> AuthAdapter<N> {
             .verify_io(&mut drv, crate::call::at(&cx), req)
             .await
             .map_err(PortError::Call)?;
-        self.said_bit(Ok(owned.answer()), method_bit)
+        self.said_bit(Ok(owned.answer()), method_bit, cx.ledger)
     }
 }
 
@@ -237,6 +259,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 crate::call::at(&cx),
                 &codec::auth_req(req, issued.unwrap_or_default(), flags),
                 req.method,
+                cx.ledger,
             ));
         }
         if methods & abi::M_VERIFY_IO == 0 {
@@ -290,7 +313,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 return Err(self.plugin_error(&a));
             }
             let value = decode_login(code, connect, a.records()).map_err(fault)?;
-            super::accepted(&a, self.metrics.as_deref(), value)
+            super::accepted(&a, self.sinks(cx.ledger), value)
         })
     }
 
@@ -321,7 +344,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 return Err(self.plugin_error(&a));
             }
             let value = decode_outbound(a.records(), framed).map_err(fault)?;
-            super::accepted(&a, self.metrics.as_deref(), value)
+            super::accepted(&a, self.sinks(cx.ledger), value)
         })
     }
 
@@ -352,7 +375,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 return Err(self.plugin_error(&a));
             }
             let value = enc::decode_frame(a.records(), payload_len).map_err(fault)?;
-            super::accepted(&a, self.metrics.as_deref(), value)
+            super::accepted(&a, self.sinks(cx.ledger), value)
         })
     }
 
@@ -378,7 +401,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 return Err(self.plugin_error(&a));
             }
             let value = decode_refresh(a.records()).map_err(fault)?;
-            super::accepted(&a, self.metrics.as_deref(), value)
+            super::accepted(&a, self.sinks(cx.ledger), value)
         })
     }
 
@@ -409,7 +432,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 return Err(self.plugin_error(&a));
             }
             let value = enc::decode_serve(&a).map_err(fault)?;
-            super::accepted(&a, self.metrics.as_deref(), value)
+            super::accepted(&a, self.sinks(cx.ledger), value)
         })
     }
 }

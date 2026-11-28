@@ -91,6 +91,9 @@ struct State<N: Needs> {
     /// None only inside `Drop`, which hands a lane instance's last proxy (and so its `close`) to the lane.
     proxy: Option<Proxy>,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things). The store is core's own persistence: a call is
+    /// made for no request, so its rows are unattributed (`LedgerKey::NONE`).
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
     info: BackendInfo,
     errors: &'static ErrorBook,
@@ -144,7 +147,7 @@ impl<N: Needs> StoreAdapter<N> {
         rt: &tokio::runtime::Handle,
         seal: Box<dyn KernelSeal + Send + Sync>,
     ) -> Result<Self, OpenError> {
-        Self::new_recording(proxy, needs, rt, seal, None, &ErrorBook::None)
+        Self::new_recording(proxy, needs, rt, seal, None, None, &ErrorBook::None)
     }
 
     pub(crate) fn new_recording(
@@ -153,6 +156,7 @@ impl<N: Needs> StoreAdapter<N> {
         rt: &tokio::runtime::Handle,
         seal: Box<dyn KernelSeal + Send + Sync>,
         metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
         errors: &'static ErrorBook,
     ) -> Result<Self, OpenError> {
         let inst: &Instance = proxy.instance();
@@ -163,13 +167,21 @@ impl<N: Needs> StoreAdapter<N> {
             let answer = proxy.info(out).map_err(OpenError::Call)?;
             let info = info_answer(&answer, &inst.scrub, errors, &undeclared)?;
             durability(facts, &info)?;
-            super::record_metrics(&answer, metrics.as_deref())
-                .map_err(|e| OpenError::Call(CallError::Fault(e)))?;
+            super::record_answer(
+                &answer,
+                super::Sinks {
+                    metrics: metrics.as_deref(),
+                    ledger: ledger.as_deref(),
+                    key: busbar_ports::ledger::LedgerKey::NONE,
+                },
+            )
+            .map_err(|e| OpenError::Call(CallError::Fault(e)))?;
             Ok::<_, OpenError>(info)
         })?;
         let state = State {
             proxy: Some(proxy),
             metrics,
+            ledger,
             needs,
             info,
             errors,
@@ -390,7 +402,15 @@ impl<N: Needs> State<N> {
             return Err(status_failure(answer.status, commit));
         }
         let result = decode(&answer, &self.info)?;
-        super::record_metrics(&answer, self.metrics.as_deref()).map_err(|_| {
+        super::record_answer(
+            &answer,
+            super::Sinks {
+                metrics: self.metrics.as_deref(),
+                ledger: self.ledger.as_deref(),
+                key: busbar_ports::ledger::LedgerKey::NONE,
+            },
+        )
+        .map_err(|_| {
             if commit {
                 Failure::Unknown
             } else {

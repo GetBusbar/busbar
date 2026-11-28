@@ -266,6 +266,8 @@ const CONTENT_FAILED: &str = "the content sink reported a failure";
 pub struct ExportAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
     errors: &'static ErrorBook,
     undeclared_warned: AtomicBool,
@@ -303,6 +305,7 @@ impl<N: Needs> ExportAdapter<N> {
         Ok(Self {
             proxy,
             metrics: None,
+            ledger: None,
             needs,
             errors,
             undeclared_warned: AtomicBool::new(false),
@@ -319,6 +322,22 @@ impl<N: Needs> ExportAdapter<N> {
     ) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    pub(crate) fn ledgering(
+        mut self,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
+    ) -> Self {
+        self.ledger = ledger;
+        self
+    }
+
+    fn sinks(&self, key: busbar_ports::ledger::LedgerKey) -> super::Sinks<'_> {
+        super::Sinks {
+            metrics: self.metrics.as_deref(),
+            ledger: self.ledger.as_deref(),
+            key,
+        }
     }
     pub fn proxy(&self) -> &Proxy {
         &self.proxy
@@ -419,7 +438,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 decode_delivered(&a, self.described.confirm).map_err(bad_records)?;
             let result =
                 delivered_from(accepted, append, custody, self.dest_count).map_err(bad_records)?;
-            super::accepted(&a, self.metrics.as_deref(), result)
+            super::accepted(&a, self.sinks(cx.ledger), result)
         })
     }
 
@@ -493,7 +512,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
             let reply = decode_audit_reply(&a).map_err(|e| AuditError::Port(bad_records(e)))?;
             let answer = audit_answer(batch, reply, self.dest_count)
                 .map_err(|e| AuditError::Port(bad_records(e)))?;
-            super::accepted(&a, self.metrics.as_deref(), answer).map_err(AuditError::Port)
+            super::accepted(&a, self.sinks(cx.ledger), answer).map_err(AuditError::Port)
         })
     }
 
@@ -539,7 +558,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
             let custody = decode_confirmed(&answer).map_err(bad_records)?;
             super::accepted(
                 &answer,
-                self.metrics.as_deref(),
+                self.sinks(cx.ledger),
                 Custody {
                     level: custody.level,
                     recheck_s: custody.recheck_s,
@@ -565,7 +584,8 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 return Err(self.failed(&a, false));
             }
             let (content_type, body) = rendered(a.records()).map_err(bad_records)?;
-            super::accepted(&a, self.metrics.as_deref(), ())?;
+            // A render is made for no request (an exposition scrape): its rows are unattributed.
+            super::accepted(&a, self.sinks(busbar_ports::ledger::LedgerKey::NONE), ())?;
             sink(content_type, body);
             Ok(())
         })

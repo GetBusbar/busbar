@@ -361,7 +361,7 @@ impl PlaneMoney {
                     completion: Arc::default(),
                     grant: Arc::downgrade(grant),
                 });
-                let open = Open::new(
+                let mut open = Open::new(
                     money.clone(),
                     Some(grant.clone()),
                     // Rollback is owned by PendingAdmission until activation succeeds.
@@ -372,6 +372,7 @@ impl PlaneMoney {
                     ),
                     checkpoint_audit,
                 );
+                open.ledger = busbar_ports::ledger::held(key.get());
                 open_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 match activate(vacant.insert(open)) {
                     Ok(receipt) => {
