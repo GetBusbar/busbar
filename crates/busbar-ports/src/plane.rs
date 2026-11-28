@@ -393,23 +393,9 @@ pub struct TargetIn<'a> {
     pub admission: &'a [u8],
 }
 
-/// One TRUST answer core encodes for P_TRUST (§12.14). `named` = TRUST_VERIFY's SIGNED_ALGORITHM/SIGNED_CRITICAL
-/// text (round 7), "" otherwise; `items` is empty except for TRUST_STATE.
-pub struct TrustAnswer<'a> {
-    pub check: u32,
-    pub verdict: u32,
-    /// Current catalogue digest from the same coherent state read as verdict/items.
-    pub catalog: Option<[u8; 32]>,
-    pub items: &'a [TrustItem<'a>],
-    pub named: &'a str,
-}
-
-pub struct TrustItem<'a> {
-    pub name: &'a str,
-    pub verdict: u32,
-    pub approved: Option<[u8; 32]>,
-    pub sighted: Option<[u8; 32]>,
-}
+pub use busbar_plugin_sdk::host_side::codec::plane::{
+    MemberSetAnswer, RunUsage, TrustAnswer, TrustItem, WorkAnswer,
+};
 
 /// Media sessions: one route's D_ROUTE_MEDIA, as the loader judged it (`accepts` 1..=1, `flags` MS_REMOTE?
 /// | MS_MIRROR_ONLY?, MS_REMOTE only with MS_MIRROR_ONLY). Decoded once per image and fixed for the mounted
@@ -498,42 +484,6 @@ pub fn with_expected(
             expected_units: expected.get(&*class.class).copied(),
         })
         .collect())
-}
-
-/// Round 10: one answer core encodes for P_WORK (§8.8 `encode_work_answers`), in intent order. `reference` is
-/// "" when refused; `target` is "" except for FIND.
-pub struct WorkAnswer<'a> {
-    pub check: u32,
-    pub status: u32,
-    pub state: u32,
-    pub reference: &'a str,
-    pub target: &'a str,
-}
-
-/// RUN_USAGE (RUN-ONCE), as `codec::plane::decode_run_usage` reads it: the run (its WK_REF text, the work core
-/// opened for it) whose final usage the answer's USAGE rows are, and the plane's evidence digest, recorded beside
-/// the run's receipt and never compared (the receipt digest is the run id, class and count only).
-/// Rows of the plane's declared fee-unit classes are the answering request's fee report and stay on it; only the
-/// other rows are the run's usage.
-/// An answer to an RQ_RECOVERY request states no fee-unit row (BadRecords).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RunUsage<'o> {
-    pub run: &'o str,
-    pub evidence: [u8; 32],
-}
-
-/// One answer core encodes for the member-set health piece P_SET (`encode_set_answers`), in intent order.
-/// `status` 0 = answered, else a generic REFUSED code (the encoder then writes every count as 0).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MemberSetAnswer {
-    pub check: u32,
-    pub status: u32,
-    /// Any member of the set can take a call now.
-    pub usable: bool,
-    /// The calls now running on the set's members (sum).
-    pub inflight: u64,
-    /// The set's members' breaker trips (sum).
-    pub trip_count: u64,
 }
 
 /// One D_PROTOCOL_CALLER_CARRIER item (BYOK rule 1): `protocol` (one of the plane's D_PROVIDER_PROTOCOL
