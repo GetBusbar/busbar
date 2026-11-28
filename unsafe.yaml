@@ -14,7 +14,7 @@ ffi:
   path: crates/busbar-ffi
   # Every `unsafe` token in the crate (tests and doc code included) plus every allow/expect(unsafe_code).
   # It never rises (against the merge base and the target tip) and only falls.
-  total: 142
+  total: 140
   # The only files the crate may hold, each with its own pinned count: no file is added, and unsafe
   # cannot move between files without the owner's approval of this file.
   files:
@@ -25,7 +25,7 @@ ffi:
     src/shim.rs: { tokens: 20, reason: "enter (def and block); the five kind shims (plain, opens, on_session, ends, starts: def and enter block each); describe and open (defs: they are Entry-typed); resume and cancel (def and enter block); close (def and drop)" }
     src/slots.rs: { tokens: 10, reason: "the raw slot write, exclusive value borrow and take, Sync for Slots, tie (the chain-future lifetime erasure), drop_inst (def, the in-place drops of chains and of the owned rest, and the free), the C-CLOSE-PARKED test's one block" }
     src/host.rs: { tokens: 7, reason: "the one invoke call block, the describe, open, resume, cancel and close calls, Arena::lend's append" }
-    src/test_watch.rs: { tokens: 15, reason: "test code only (feature test-support): the allocation watch's GlobalAlloc impl and its four fns, their forwarding calls, the canary and freed-block reads, realloc's layout, alloc, copy and free" }
+    src/test_watch.rs: { tokens: 13, reason: "test code only (feature test-support): the allocation watch's GlobalAlloc impl and its four fns, their forwarding calls, realloc's layout, alloc, copy and free (freed blocks are copied out by the OS, never read)" }
     src/image.rs: { tokens: 3, reason: "the admitted header view, the stamp view, the entry-table view" }
     src/loader.rs: { tokens: 5, reason: "feature loader: Library::new (dlopen), Library::get (the symbol resolve), the opened header view, the admitted header view ('static once admit leaks the library), the RTLD_NOLOAD already-loaded probe (moved from plugin-loader stage.rs)" }
     src/os/mod.rs: { tokens: 0, reason: "feature os: the module list; no unsafe" }
