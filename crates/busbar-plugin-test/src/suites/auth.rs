@@ -550,7 +550,7 @@ mod tests {
                 expect: Expect::KeysStale,
             },
         ];
-        run(&Source::Linked(&PLUGIN), b"{}", FakeNeeds::new(), &cases);
+        run(&Source::Header(&PLUGIN), b"{}", FakeNeeds::new(), &cases);
         assert_eq!(
             VERIFIES.load(Ordering::SeqCst),
             2,
@@ -615,7 +615,7 @@ mod tests {
                 now_s: 1000,
             };
             run(
-                &Source::Linked(&PLUGIN),
+                &Source::Header(&PLUGIN),
                 b"{}",
                 FakeNeeds::new(),
                 &[AuthCase { req, expect }],
@@ -916,7 +916,7 @@ mod tests {
         ];
         let mut needs = FakeNeeds::new();
         needs.issued(issued::KIND, issued::ID, issued::KEY);
-        run(&Source::Linked(&issued::PLUGIN), b"{}", needs, &cases);
+        run(&Source::Header(&issued::PLUGIN), b"{}", needs, &cases);
         assert_eq!(
             issued::VERIFIES.load(Ordering::SeqCst),
             7,
@@ -1073,7 +1073,7 @@ mod tests {
             },
         ];
         run(
-            &Source::Linked(&responder::conforming::PLUGIN),
+            &Source::Header(&responder::conforming::PLUGIN),
             b"{}",
             FakeNeeds::new(),
             &cases,
@@ -1093,7 +1093,7 @@ mod tests {
             },
         }];
         run(
-            &Source::Linked(&responder::stamps_every_head::PLUGIN),
+            &Source::Header(&responder::stamps_every_head::PLUGIN),
             b"{}",
             FakeNeeds::new(),
             &cases,

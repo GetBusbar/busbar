@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The generic part of the ABI (rc.2 HANDSHAKE, owner model "a plugin is generic + kind"): the one loading
+//! The generic part of the ABI (rc.2 HANDSHAKE, owner ruling "a plugin is generic + kind"): the one loading
 //! conversation every plugin of every kind speaks identically, before any kind call.
 //!
 //! 1. **who**: the stamp (`stamp::Stamp`: name, kind, version, fingerprints) and the header's `former_names`.

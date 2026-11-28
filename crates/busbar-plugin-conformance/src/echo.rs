@@ -148,9 +148,9 @@ impl Reader {
         match accept.as_deref() {
             Some(ACCEPT) => Ok(()),
             Some(other) => Err(format!(
-                "Sec-WebSocket-Accept is `{other}`, RFC 6455 gives `{ACCEPT}` for the key sent"
+                "the RFC 6455 accept header is `{other}`; the RFC gives `{ACCEPT}` for the key sent"
             )),
-            None => Err("the 101 answer has no Sec-WebSocket-Accept".to_owned()),
+            None => Err("the 101 answer has no RFC 6455 accept header".to_owned()),
         }
     }
 

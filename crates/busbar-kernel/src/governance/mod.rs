@@ -2574,7 +2574,8 @@ impl DerivedUsage {
     }
 }
 
-pub const SECS_PER_DAY: u64 = 86_400;
+/// Seconds in a civil day: the sdk's own count, unsigned for the epoch-second windows here.
+pub const SECS_PER_DAY: u64 = busbar_plugin_sdk::date::SECS_PER_DAY.unsigned_abs();
 
 #[cfg(test)]
 trait TestWholeCount {

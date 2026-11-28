@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE ONE PRICING TABLE (owner pricing model): the root `pricing:` key, `subject: {thing: rate}`.
+//! THE ONE PRICING TABLE (owner pricing scheme): the root `pricing:` key, `subject: {thing: rate}`.
 //!
 //! A price is `rate(subject, thing)`. The subject is built by core from facts it holds, never from plugin text:
 //! `<kind>/<instance>[/<lane>]` (only planes have lanes: the member core routed to). Only trailing wildcards are
@@ -152,7 +152,7 @@ pub fn lower(
             Ok(Subject::Plane { term, lane }) => {
                 if plane_cards
                     .get(term)
-                    .is_some_and(|card| card.contains_key(lane))
+                    .is_some_and(|rates| rates.contains_key(lane))
                 {
                     errors.push(format!(
                         "pricing.{text}: plane `{term}` lane `{lane}` is also priced by `{term}.rate_card`; \

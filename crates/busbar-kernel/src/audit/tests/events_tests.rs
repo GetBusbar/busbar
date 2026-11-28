@@ -99,7 +99,7 @@ fn engine_event_actions_are_in_the_closed_catalogue() {
         store_disconnected(),
         store_connected(),
         plugin_health("plane", "llm", "quarantined", "fault"),
-        plugin_declined("auth", "sso", 5, "license_key is not valid"),
+        plugin_declined("auth", "sso", 5, "access_key is not valid"),
     ] {
         assert!(
             super::super::auditlog::AUDIT_ACTIONS.contains(&event.action),
@@ -176,17 +176,17 @@ fn plugin_health_row_names_the_instance_and_cause() {
 /// the plugin's own (already scrubbed and cut) reason, with the code and the reason in the data.
 #[test]
 fn a_declined_load_is_one_error_row_with_the_plugins_reason() {
-    let event = plugin_declined("auth", "sso", 5, "license_key is not \"valid\"");
+    let event = plugin_declined("auth", "sso", 5, "access_key is not \"valid\"");
     assert_eq!(event.action, "plugin.declined");
     assert_eq!(event.kind.as_deref(), Some("auth"));
     assert_eq!(event.instance.as_deref(), Some("sso"));
     assert_eq!(event.severity, "error");
     assert_eq!(
         event.message,
-        "plugin declined to load: license_key is not \"valid\""
+        "plugin declined to load: access_key is not \"valid\""
     );
     assert_eq!(
         event.data,
-        r#"{"code":5,"reason":"license_key is not \"valid\""}"#
+        r#"{"code":5,"reason":"access_key is not \"valid\""}"#
     );
 }

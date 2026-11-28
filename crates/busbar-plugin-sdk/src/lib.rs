@@ -27,7 +27,7 @@
 
 /// The `mechanism!` block (IF §7.5): it emits its items unchanged and marks them as generic contract. Each
 /// block holds only the `#[repr(C)]`/Pod type definitions and `pub const` items §7.5 lists; impl blocks, the
-/// safe API, slots and the bridge stay outside. tools/abi-canon renders every block (these three, records.rs,
+/// safe API, slots and the bridge stay outside. The abi-canon renderer writes every block (these three, records.rs,
 /// host.rs and need.rs, and busbar-ffi's) into `include/busbar/generic.h`, whose FNV is `fp::GENERIC_FP`
 /// (SDK-CRATE-DESIGN §4): a contract change moves the section, the fingerprint and the pin in `crates/busbar-plugin-sdk/abi.pin`,
 /// a doc comment, a refactor or a Rust-only rename moves none of them.

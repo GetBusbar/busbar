@@ -101,9 +101,11 @@ core_kind_words: [stream, streams]
 # "do not rename core KIND words; fix the checker data instead"): the auth kind's verdict on the request
 # (`auth`), the native ticket desk's record (`ticket_record`), the auth-kind binding a protocol word states
 # (`D_PROTOCOL_AUTH`), a route's auth-kind chain (`D_ROUTE_AUTH_PATH`) and the fault class of an upstream that
-# refused the credentials (`FC_AUTH`). core-boundary S5 passes exactly these identifiers in the plane kind's ABI;
-# any other authn word there (a new item, a literal, a longer name holding one of these) is still a finding.
-core_kind_items: [auth, ticket_record, D_PROTOCOL_AUTH, D_ROUTE_AUTH_PATH, FC_AUTH]
+# refused the credentials (`FC_AUTH`), with the plane's `DescribeExt` writers of the two describe items
+# (`protocol_auth` writes D_PROTOCOL_AUTH, `route_auth_path` writes D_ROUTE_AUTH_PATH). core-boundary S5 passes exactly
+# these identifiers in the plane kind's ABI; any other authn word there (a new item, a literal, a longer name holding
+# one of these) is still a finding.
+core_kind_items: [auth, ticket_record, D_PROTOCOL_AUTH, D_ROUTE_AUTH_PATH, FC_AUTH, protocol_auth, route_auth_path]
 
 # 1.5.5 customer-contract metric label keys, each `METRIC:key` (designer 1, BOUNDARY-DESIGN-GROUPS G09c, 24 Nov
 # 11:57): `busbar_route_policy_rejections_total` (kernel const ROUTE_POLICY_REJECTIONS_TOTAL) carries the label

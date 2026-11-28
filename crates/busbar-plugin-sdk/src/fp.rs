@@ -3,7 +3,7 @@
 
 //! The wire fingerprints (SDK-CRATE-DESIGN §4): each is the FNV-1a 64 of one canonical contract section, the
 //! language-neutral C file `include/busbar/<section>.h` this crate ships ([`fp_text`]: every byte but ASCII
-//! whitespace). tools/abi-canon renders the sections from this crate's `mechanism!`, `vocab!` and `kind!`
+//! whitespace). The abi-canon renderer writes the sections from this crate's `mechanism!`, `vocab!` and `kind!`
 //! blocks and its test holds the files equal to that rendering, so a contract change moves its section and
 //! its fingerprint, while a Rust-only change (a trait, argument or module renamed, a doc comment, `async`, a
 //! lifetime) moves neither. A C, Go or JS plugin recomputes every fingerprint from the header alone.

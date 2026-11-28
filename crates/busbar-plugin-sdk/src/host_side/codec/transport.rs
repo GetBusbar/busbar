@@ -14,7 +14,7 @@ use crate::transport::{
 use crate::wire::{Breach, Wire};
 
 /// The HTTP status of the one head an UPGRADE may answer (RFC 9110 §15.2.2).
-const SWITCHING_PROTOCOLS: u32 = 101;
+pub const SWITCHING_PROTOCOLS: u32 = 101;
 
 /// The most ALPN ids, and the most default lines, one `offer` answer may carry (§8.7).
 pub const OFFER_MAX: usize = 8;

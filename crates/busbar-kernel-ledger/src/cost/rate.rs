@@ -166,7 +166,7 @@ static NO_MEASUREMENT_RATE_CARD: RateCard = RateCard {
 /// Host-reserved lane prefix. Configured legacy identifiers must not contain control characters.
 pub const MEASUREMENT_LANE_PREFIX: &str = "\u{1e}measurement:";
 
-/// OWNER pricing model: the trailing wildcard of a pricing subject (`kind/*`, `plane/<term>/*`), the lane or
+/// OWNER pricing scheme: the trailing wildcard of a pricing subject (`kind/*`, `plane/<term>/*`), the lane or
 /// namespace an entry prices every instance or lane its exact entries leave out on.
 pub const WILDCARD: &str = "*";
 
@@ -382,7 +382,7 @@ impl RateCard {
         }
         match split_plane_lane(lane) {
             ("", _) => (self, lane),
-            // OWNER pricing model: an exact plane entry, else the `plane/*` wildcard (trailing wildcards only).
+            // OWNER pricing scheme: an exact plane entry, else the `plane/*` wildcard (trailing wildcards only).
             (plane, lane) => (
                 self.planes
                     .get(plane)
@@ -474,7 +474,7 @@ impl RateCard {
         if !self.present {
             return Some(LaneRates { classes: None });
         }
-        // OWNER pricing model: the exact entry wins WHOLE; else the wildcard entry (`kind/*`, `plane/<term>/*`).
+        // OWNER pricing scheme: the exact entry wins WHOLE; else the wildcard entry (`kind/*`, `plane/<term>/*`).
         self.prices
             .get(lane)
             .or_else(|| self.prices.get(WILDCARD))

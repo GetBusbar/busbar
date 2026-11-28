@@ -17,7 +17,7 @@
 //! The scan reads tokens, not text: comments, doc text and string literals are not code. A file that does not
 //! lex is a finding, so no file is skipped silently. `crates/busbar-plugin-test` is not scanned: it is being
 //! dissolved into the conformance runner, whose own crate is scanned. The scanner fixtures under
-//! `tools/ci-checks/tests/fixtures` are scanner input, not core.
+//! this crate's `tests/fixtures` are scanner input, not core.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -34,8 +34,8 @@ pub(crate) const SDK: [&str; 3] = [
     "crates/busbar-ffi",
 ];
 
-/// The first-party trees scanned for core code.
-const TREES: [&str; 6] = ["crates", "dist", "tools", "fuzz", "ci", "testing"];
+/// The first-party trees scanned for core code, each a top-level directory written as a path.
+const TREES: [&str; 6] = ["crates/", "dist/", "tools/", "fuzz/", "ci/", "testing/"];
 
 /// Paths under the trees that are not core code (see the module text).
 const NOT_CORE: [&str; 2] = [

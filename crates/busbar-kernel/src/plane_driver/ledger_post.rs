@@ -38,10 +38,10 @@ pub fn lane_of(stater: &Stater) -> String {
     measurement_lane(stater.kind.word(), &stater.instance)
 }
 
-/// Whether `card` prices `thing` on `lane` (a price of 0 is a price: the thing is free).
-fn card_prices(card: &RateCard, lane: &str, thing: &str) -> bool {
+/// Whether `rates` prices `thing` on `lane` (a price of 0 is a price: the thing is free).
+fn prices(rates: &RateCard, lane: &str, thing: &str) -> bool {
     matches!(
-        card.lane_pricing(lane).class_price(thing),
+        rates.lane_pricing(lane).class_price(thing),
         ClassPrice::Nanos(_)
     )
 }
@@ -59,8 +59,8 @@ fn priced(
         Some(history) => history
             .current()
             .rate_card_for_raw_era(era, at_s.saturating_mul(1000))
-            .is_some_and(|(_, card)| card_prices(card, lane, thing)),
-        None => fallback.is_some_and(|card| card_prices(card, lane, thing)),
+            .is_some_and(|(_, rates)| prices(rates, lane, thing)),
+        None => fallback.is_some_and(|rates| prices(rates, lane, thing)),
     }
 }
 

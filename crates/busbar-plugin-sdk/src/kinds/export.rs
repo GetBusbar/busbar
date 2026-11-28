@@ -198,7 +198,7 @@ crate::kind! {
         /// retired ids hold their slots.
             STREAM_COUNT: u32 = 10;
         /// F10 (PM ruling): the stream ids retired from the interface, never given to another stream. 7 and 8
-        /// were 1.5.5's `prompts` and `completions` (one plane's content shape, never produced; CONTENT is the
+        /// were two 1.5.5 content streams (one plane's content shape, never produced; CONTENT is the
         /// one content stream). An image that names a retired id in D_STREAMS is DescribeInvalid.
             RETIRED_STREAMS: &[u32] = &[7, 8];
         /// Row 21: the acknowledged audit stream. Declared by D_AUDIT, never in D_STREAMS (it is outside the

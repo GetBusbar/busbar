@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! OWNER (rc.2, the one generic load step): "settings > validate > load or fail". Core hands the plugin its opaque
-//! settings; the plugin validates them however it likes (a licence key among them: core knows nothing of
-//! licences) and answers OK (loaded) or a FAIL with its code and its own reason. Core then does not load the
+//! settings; the plugin validates them however it likes (an access key among them: core knows nothing of what
+//! any of them means) and answers OK (loaded) or a FAIL with its code and its own reason. Core then does not load the
 //! instance, keeps the plugin's code and reason (scrubbed and cut as every plugin text), and reports the decline
 //! once to the installed decline sink, which the root logs and audits as `plugin declined to load: <reason>`.
 //! The same for every kind; here an auth image, refused at `check` (validate) and at `open` (load).
@@ -38,14 +38,14 @@ mod declining {
             if config.with(|bytes| says(bytes, "expired")) {
                 return Err(Fail::refused_because(
                     R_DENIED,
-                    "license_key expired before load",
+                    "access_key expired before load",
                 ));
             }
             Ok(Declining)
         }
         fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
             if says(config, "forged") {
-                return Err(Fail::refused_because(R_CONFIG, "license_key is not valid"));
+                return Err(Fail::refused_because(R_CONFIG, "access_key is not valid"));
             }
             Ok(())
         }
@@ -130,52 +130,52 @@ fn open(name: &str, config: &str) -> Result<(), OpenError> {
 
 #[test]
 fn a_plugin_that_refuses_its_settings_at_validate_is_not_loaded_and_its_reason_is_reported() {
-    let refused = open("auth.declined-check", r#"{"license_key":"forged"}"#);
+    let refused = open("auth.declined-check", r#"{"access_key":"forged"}"#);
     let Err(OpenError::Config { code, text, .. }) = refused else {
         panic!("not loaded, with the plugin's own refusal: {refused:?}");
     };
     assert_eq!(
         (code, text.as_str()),
-        (R_CONFIG, "license_key is not valid"),
+        (R_CONFIG, "access_key is not valid"),
         "the plugin's code and its own reason, not core's words"
     );
     assert_eq!(
         declines_for("auth.declined-check"),
-        [("auth", R_CONFIG, "license_key is not valid".to_owned())],
+        [("auth", R_CONFIG, "access_key is not valid".to_owned())],
         "reported once, to be logged and audited"
     );
 }
 
 #[test]
 fn a_plugin_that_refuses_at_load_is_not_loaded_and_its_reason_is_reported() {
-    let refused = open("auth.declined-open", r#"{"license_key":"expired"}"#);
+    let refused = open("auth.declined-open", r#"{"access_key":"expired"}"#);
     let Err(OpenError::Config { code, text, .. }) = refused else {
         panic!("not loaded, with the plugin's own refusal: {refused:?}");
     };
     assert_eq!(
         (code, text.as_str()),
-        (R_DENIED, "license_key expired before load")
+        (R_DENIED, "access_key expired before load")
     );
     assert_eq!(
         declines_for("auth.declined-open"),
         [(
             "auth",
             R_DENIED,
-            "license_key expired before load".to_owned()
+            "access_key expired before load".to_owned()
         )]
     );
 }
 
 #[test]
 fn a_plugin_that_accepts_its_settings_loads_and_nothing_is_reported() {
-    assert!(open("auth.accepted", r#"{"license_key":"good"}"#).is_ok());
+    assert!(open("auth.accepted", r#"{"access_key":"good"}"#).is_ok());
     assert!(declines_for("auth.accepted").is_empty());
 }
 
 #[test]
 fn the_decline_reads_plugin_declined_to_load_and_the_plugins_reason() {
     assert_eq!(
-        declined_message("license_key is not valid"),
-        "plugin declined to load: license_key is not valid"
+        declined_message("access_key is not valid"),
+        "plugin declined to load: access_key is not valid"
     );
 }

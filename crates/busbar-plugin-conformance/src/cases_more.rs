@@ -254,7 +254,7 @@ pub enum EchoMessage {
     Binary(Vec<u8>),
 }
 
-/// The message echo over the transport's adopted HTTP upgrade (WebSocket framing on the wire), with the built-in
+/// The message echo over the transport's adopted HTTP upgrade (RFC 6455 framing on the wire), with the built-in
 /// client, then the same run against the corrupting mutant, which the client must catch.
 pub struct Echo {
     pub name: String,

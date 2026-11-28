@@ -335,7 +335,7 @@ impl Describe<'_> {
     pub fn facts(&mut self, mask: u64) -> &mut Self {
         self.write(|w| w.put_pod(tag::D_FACTS, &MaskRec { mask }))
     }
-    /// JSON Schema of the config, carried for the operator's tools (the console's settings form, the public and
+    /// JSON Schema of the config, carried for the operator's interfaces (the console's settings form, the public and
     /// secret marks core shows). Core does NOT validate settings against it (OWNER: settings > validate > load or
     /// fail): the plugin's own `check` and `open` are the only judges of its settings; core only holds the schema
     /// to the settings-schema shape rules at admission. Round 31: it covers every shape `check` accepts. D_SECRET_PATH

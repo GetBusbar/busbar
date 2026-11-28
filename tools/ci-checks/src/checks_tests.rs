@@ -546,6 +546,17 @@ proptest = "1"
 json = ["dep:sonic-rs"]
 "#;
 
+/// SDK_MANIFEST with `row` under `table`: under its own header when the manifest carries that table already (TOML
+/// refuses a table declared twice), else under a new header at the end.
+fn with_row(table: &str, row: &str) -> String {
+    let header = format!("{table}\n");
+    if SDK_MANIFEST.contains(&header) {
+        SDK_MANIFEST.replacen(&header, &format!("{header}{row}\n"), 1)
+    } else {
+        format!("{SDK_MANIFEST}\n{table}\n{row}\n")
+    }
+}
+
 #[test]
 fn the_sdk_manifest_with_only_third_party_and_inner_path_dependencies_is_clean() {
     let found = sdk_crate::manifest_findings(SDK_MANIFEST);
@@ -583,7 +594,10 @@ fn the_sdk_manifest_refuses_a_busbar_dependency_an_outside_path_and_workspace_in
         "[build-dependencies]",
         "[target.'cfg(unix)'.dependencies]",
     ] {
-        let manifest = format!("{SDK_MANIFEST}\n{table}\nbusbar-plugin-test = {{ path = \"../busbar-plugin-test\" }}\n");
+        let manifest = with_row(
+            table,
+            "busbar-plugin-test = { path = \"../busbar-plugin-test\" }",
+        );
         let found = sdk_crate::manifest_findings(&manifest);
         assert!(
             found.iter().any(|f| f.contains("busbar-plugin-test")),
@@ -637,7 +651,7 @@ fn the_sdk_takes_exactly_busbar_ffi_beside_it_at_its_own_version() {
     }
     // Only as a normal dependency.
     for table in ["[dev-dependencies]", "[build-dependencies]"] {
-        let manifest = format!("{SDK_MANIFEST}\n{table}\n{FFI_ROW}\n");
+        let manifest = with_row(table, FFI_ROW);
         assert!(
             sdk_crate::manifest_findings(&manifest)
                 .iter()

@@ -976,7 +976,7 @@ pub struct DeployCfg {
     /// The top-level `groups:` block - THE one limit tree. Optional; absent = no groups.
     #[serde(default)]
     pub groups: std::collections::BTreeMap<String, GroupCfg>,
-    /// THE ONE PRICING TABLE (owner pricing model): `<kind>/<instance>[/<lane>]: {<thing>: <rate>}`, trailing
+    /// THE ONE PRICING TABLE (owner pricing scheme): `<kind>/<instance>[/<lane>]: {<thing>: <rate>}`, trailing
     /// wildcards, the most specific entry wins whole ([`pricing`]). Absent = no entry: a plane's own
     /// `rate_card:` (its permanent alias) prices it alone.
     #[serde(default)]

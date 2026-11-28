@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! HTTP/1.1 head pieces for the plugins that must touch HTTP text outside busbar-transport-http (S6): a
+//! HTTP/1.1 head pieces for the plugins that must touch HTTP text outside the HTTP transport (S6): a
 //! response head reader with its body framing (`Content-Length`, one chunked coding, a chunk decoder), the
 //! line writers, RFC 9110 token/value/list checks, the registered reason phrases and an RFC 8288 `Link`
-//! reader. Lifted from the plugin code they replace (busbar-transport-ws's handshake, busbar-auth-github's
-//! Link parser, busbar-hook-webrequest's reason table), with those plugins' accept sets and error texts, so
-//! a plugin that moves to them keeps its behaviour byte for byte. Plain bytes: no socket, no dependency.
+//! reader. They keep the accept sets and error texts of the plugin code they replace (an upgrade handshake,
+//! a `Link` parser, a reason table), so a plugin that moves to them keeps its behaviour byte for byte. Plain
+//! bytes: no socket, no dependency.
 
 use std::collections::VecDeque;
 
@@ -176,7 +176,7 @@ impl ResponseHead {
 
 /// Read the response head at the start of `seen` (every byte read since the request): `Ok(None)` while it
 /// is not whole, `Err` (a fixed text) when it can never be one. Bytes before `search_from` cannot start the
-/// [`HEAD_END`]. Busbar-transport-ws's `read_answer`, with its texts.
+/// [`HEAD_END`].
 ///
 /// # Errors
 /// The status line is not `HTTP/1.x <3 digits>`, a field line has no colon, a name that is not a token or
@@ -412,7 +412,7 @@ fn rel_names(value: &str, rel: &str) -> Option<bool> {
 /// for a readable field with no such link, `None` when any part of the field is unreadable. A `rel` may list
 /// several relation types; names and values match ASCII case-insensitively; only a link's first `rel`
 /// counts (section 3.3); a quoted value is one quoted-string; links with an `anchor` are skipped (section
-/// 3.2); every link must carry a `rel`. Busbar-auth-github's `read_link`, over any relation.
+/// 3.2); every link must carry a `rel`. Any relation is read.
 #[must_use]
 pub fn link_with_rel<'a>(field: &'a str, rel: &str) -> Option<Option<&'a str>> {
     const OWS: [char; 2] = [' ', '\t'];

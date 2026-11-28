@@ -986,23 +986,21 @@ fn echo_limits(run_timeout: Duration) -> busbar_plugin_test::native_stream::Stre
 /// transport repository's former native target (the third-party Autobahn suite's subject and mutant legs) over the
 /// image admitted through the loader (trust: this image). It serves the echo on a numeric loopback listener,
 /// writes the address to READY, serves until STOP exists (or the first failure, or two hours), then writes REPORT
-/// (the same JSON fields the former target wrote). Both modes serve the admitted library: there is no linked image
-/// outside the plugin's own build. Settings: `BUSBAR_CONFORMANCE_WS_SETTINGS` (default `{}`); the header's former
-/// names: `BUSBAR_CONFORMANCE_FORMER_NAMES` (comma-separated).
+/// (the same JSON fields the former target wrote). Both modes serve the admitted library and the mode is not
+/// read: there is no other image outside the plugin's own build. Settings: `BUSBAR_CONFORMANCE_WS_SETTINGS`
+/// (default `{}`); the header's former names: `BUSBAR_CONFORMANCE_FORMER_NAMES` (comma-separated).
 ///
 /// # Errors
 /// A usage error, an admission refusal, or an unclean run.
 pub fn ws_target(args: &[String]) -> Result<(), String> {
     use busbar_plugin_test::native_stream::MessageStreamSubject;
-    let [mode, image, ready, stop, report_path, leg] = args else {
+    // The mode is the caller's label only: one arrival, one admitted library, so it is never read.
+    let [_mode, image, ready, stop, report_path, leg] = args else {
         return Err(
             "usage: busbar-plugin-conformance ws-target linked|signed-drop-in IMAGE READY STOP REPORT normal|mutant"
                 .to_owned(),
         );
     };
-    if mode != "linked" && mode != "signed-drop-in" {
-        return Err("the mode is linked or signed-drop-in".to_owned());
-    }
     let mutant = match leg.as_str() {
         "normal" => false,
         "mutant" => true,

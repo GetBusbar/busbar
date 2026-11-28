@@ -33,13 +33,13 @@ pub use busbar_ports::plane::PlaneIn;
 
 use crate::fake_needs::FakeNeeds;
 
-/// The image a suite admits. `Linked` is a compiled-in header (`PLUGIN.plugin()`), admitted through
+/// The image a suite admits. `Header` is a plugin header the caller holds (`PLUGIN.plugin()`), admitted through
 /// `admit_header` as the frozen suite signatures do. `Admitted` is an image the caller already admitted through
 /// the loader's own `admit` (a dropped-in library: stamp, fingerprints, revision and signature checked), which is
 /// how `busbar-plugin-conformance` hands the suites a built plugin image. Every suite admits it into a fresh registry.
 #[derive(Clone)]
 pub enum Source {
-    Linked(&'static Plugin),
+    Header(&'static Plugin),
     Admitted(busbar_plugin_loader::admit::Admitted),
 }
 
@@ -53,7 +53,7 @@ impl Source {
         needs: FakeNeeds,
     ) -> Result<harness::Harness, busbar_plugin_loader::refusal::Refusal> {
         match self {
-            Source::Linked(plugin) => harness::Harness::admit(*plugin, needs),
+            Source::Header(plugin) => harness::Harness::admit(*plugin, needs),
             Source::Admitted(image) => harness::Harness::admit_admitted(image.clone(), needs),
         }
     }
@@ -68,7 +68,7 @@ impl Source {
         needs: FakeNeeds,
     ) -> Result<crate::store::StoreHarness, busbar_plugin_loader::refusal::Refusal> {
         match self {
-            Source::Linked(plugin) => crate::store::StoreHarness::admit(*plugin, needs),
+            Source::Header(plugin) => crate::store::StoreHarness::admit(*plugin, needs),
             Source::Admitted(image) => {
                 crate::store::StoreHarness::admit_admitted(image.clone(), needs)
             }
@@ -268,7 +268,7 @@ pub enum Expect<'a> {
 // Every suite runs describe/open/close through the registry (round 10: inline under entry::guard, I10). Each
 // body lives in `suites/<kind>.rs`; the signatures below are frozen (IF §14).
 pub fn store(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-    store::run(&Source::Linked(plugin), config, needs);
+    store::run(&Source::Header(plugin), config, needs);
 }
 
 /// known: (reference, value) pairs the instance must answer; absent: at least one reference, well-formed in the
@@ -281,11 +281,11 @@ pub fn secret(
     known: &[(&[u8], &[u8])],
     absent: &[&[u8]],
 ) {
-    secret::run(&Source::Linked(plugin), config, needs, known, absent);
+    secret::run(&Source::Header(plugin), config, needs, known, absent);
 }
 
 pub fn auth(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds, cases: &[AuthCase<'_>]) {
-    auth::run(&Source::Linked(plugin), config, needs, cases);
+    auth::run(&Source::Header(plugin), config, needs, cases);
 }
 
 /// [`auth`] on settings core migrated from older ones. `case.bag` (older settings, a literal secret included) is
@@ -302,25 +302,25 @@ pub fn auth_migrated(
     expect: MigrateExpect<'_>,
     cases: &[AuthCase<'_>],
 ) {
-    auth::migrated(&Source::Linked(plugin), &case, legacy, needs, expect, cases);
+    auth::migrated(&Source::Header(plugin), &case, legacy, needs, expect, cases);
 }
 
 pub fn hook(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-    hook::run(&Source::Linked(plugin), config, needs);
+    hook::run(&Source::Header(plugin), config, needs);
 }
 
 pub fn export(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-    export::run(&Source::Linked(plugin), config, needs);
+    export::run(&Source::Header(plugin), config, needs);
 }
 
 pub fn plane(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds, cases: &[PlaneCase<'_>]) {
-    plane::run(&Source::Linked(plugin), config, needs, cases);
+    plane::run(&Source::Header(plugin), config, needs, cases);
 }
 
 pub fn transport(plugin: &'static Plugin, config: &[u8], cases: &[TransportCase<'_>]) {
     let cases: Vec<TransportConnCase<'_>> =
         cases.iter().copied().map(TransportConnCase::new).collect();
-    transport::run(&Source::Linked(plugin), config, &cases);
+    transport::run(&Source::Header(plugin), config, &cases);
 }
 
 /// Round 31, any kind: `open` an older `bag` (operator form) through the registry's `open_<kind>` (bind, inline
@@ -348,7 +348,7 @@ pub fn migrate_case(
     needs: FakeNeeds,
     expect: MigrateExpect<'_>,
 ) {
-    migrate::run(&Source::Linked(plugin), case, &[], needs, expect);
+    migrate::run(&Source::Header(plugin), case, &[], needs, expect);
 }
 
 /// [`migrate_case`] for a converting case whose bag carries 1.5.5 values at the D_SECRET_PATH pointers `legacy`
@@ -361,5 +361,5 @@ pub fn migrate_legacy(
     needs: FakeNeeds,
     expect: MigrateExpect<'_>,
 ) {
-    migrate::run(&Source::Linked(plugin), case, legacy, needs, expect);
+    migrate::run(&Source::Header(plugin), case, legacy, needs, expect);
 }

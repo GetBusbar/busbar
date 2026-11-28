@@ -9,7 +9,7 @@
 //!   then checks the tag's manifest), plus a kind-free helper whose only busbar dependency is the sdk with
 //!   default features; no other engine crate (`busbar-ffi` reaches a plugin only beneath the sdk, never as its own
 //!   edge; `busbar-contract`, `plugin-loader`, `busbar-kernel*`, `busbar-core-*` never), no other plugin crate, and never
-//!   GitHub (mirror-only), a rev, a branch, a path or a registry for the sdk;
+//!   the mirror, a rev, a branch, a path or a registry for the sdk;
 //! - rule 1b: no direct busbar dev-dependency at all (the repo's own crates aside): conformance is the engine's
 //!   CI job (`busbar-plugin-conformance`), a plugin keeps plain unit tests (SDK-CRATE-DESIGN §5);
 //! - rule 3: none of the sdk's core or test features on `busbar-plugin-sdk` ([`CORE_ONLY_FEATURES`]: `host`, core's
@@ -46,7 +46,7 @@ const BANNED_MODULE_WORDS: [&str; 4] =
 const VENDOR_DIRS: [&str; 3] = ["vendor", "third_party", "third-party"];
 /// The one busbar crate a plugin names (SDK-CRATE-DESIGN §2).
 pub(crate) const SDK: &str = "busbar-plugin-sdk";
-/// The engine on the forge, the one spelling plugins, their locks and deny.toml name (GitHub is mirror-only).
+/// The engine on the forge, the one spelling plugins, their locks and deny.toml name (the mirror is never a source).
 pub(crate) const ENGINE_GIT: &str = "https://git.getbusbar.dev/GetBusbar/busbar.git";
 /// The sdk's tag prefix: `sdk-v<its manifest version>`.
 pub(crate) const SDK_TAG_PREFIX: &str = "sdk-v";
@@ -93,7 +93,7 @@ fn sdk_edge_findings(pname: &str, dep: &json::Value) -> Vec<String> {
             }
         }
         _ => vec![format!(
-            "{pname}: takes {SDK} from `{source}`; its only source is git = \"{ENGINE_GIT}\", tag = \"{SDK_TAG_PREFIX}<version>\" (GitHub is mirror-only; no rev, branch, path or registry) (§15 rule 1a)"
+            "{pname}: takes {SDK} from `{source}`; its only source is git = \"{ENGINE_GIT}\", tag = \"{SDK_TAG_PREFIX}<version>\" (never the mirror, a rev, a branch, a path or a registry) (§15 rule 1a)"
         )],
     }
 }
