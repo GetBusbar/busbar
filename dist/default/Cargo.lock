@@ -996,23 +996,26 @@ dependencies = [
 [[package]]
 name = "busbar-store-memory"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=dc9904d9b7d309dfee5f09001d9b58bd85b3784d#dc9904d9b7d309dfee5f09001d9b58bd85b3784d"
+source = "git+https://github.com/GetBusbar/busbar-store-memory?rev=22dba6f646170b4037c942830e8221d06d6a6ae4#22dba6f646170b4037c942830e8221d06d6a6ae4"
 dependencies = [
  "busbar-plugin-sdk",
  "foldhash 0.2.0",
+ "jsonschema",
  "serde_json",
+ "tikv-jemallocator",
 ]
 
 [[package]]
 name = "busbar-store-postgres"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=9bb03d47d9efb41914f11e8354e21b8b5c5823c9#9bb03d47d9efb41914f11e8354e21b8b5c5823c9"
+source = "git+https://github.com/GetBusbar/busbar-store-postgres?rev=0845e40b31b1791d6bcee52b71bd3cb36ea46ebd#0845e40b31b1791d6bcee52b71bd3cb36ea46ebd"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
  "bytes",
  "fallible-iterator 0.2.0",
  "foldhash 0.2.0",
+ "jsonschema",
  "percent-encoding",
  "serde",
  "serde_json",
@@ -1024,9 +1027,10 @@ dependencies = [
 [[package]]
 name = "busbar-store-sqlite"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=a18768c389e2d15efd78cf443ead8f1b9ae572ce#a18768c389e2d15efd78cf443ead8f1b9ae572ce"
+source = "git+https://github.com/GetBusbar/busbar-store-sqlite?rev=cb5443c8329c20b14f4a6dc779cb422170ffbf69#cb5443c8329c20b14f4a6dc779cb422170ffbf69"
 dependencies = [
  "busbar-plugin-sdk",
+ "jsonschema",
  "rusqlite",
  "serde_json",
 ]
@@ -1034,16 +1038,20 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=e7cd1994765f0c7adad264ba6a361c07951a6fe8#e7cd1994765f0c7adad264ba6a361c07951a6fe8"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=68295575a7528845fe368585638adef7a12955dc#68295575a7528845fe368585638adef7a12955dc"
 dependencies = [
  "busbar-plugin-sdk",
  "bytes",
  "h2",
  "http",
  "http-body",
+ "httparse",
+ "httpdate",
  "hyper",
  "serde",
+ "serde_json",
  "sonic-rs",
+ "url",
  "zeroize",
 ]
 
