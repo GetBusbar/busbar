@@ -635,6 +635,34 @@ pub fn admit_bytes(
     admit(fd, manifest, trust)
 }
 
+/// The boot's one admission of an image dropped into the plugins directory, the same call on every platform so the
+/// boot never asks how a plugin arrived. Where dropped-in images load ([`LOADS_DROPPED_IN_PLUGINS`]: Linux) it is
+/// [`admit_bytes`]; elsewhere it refuses the boot, naming the platform ([`dropped_in_refusal`]). The error is the
+/// boot's refusal text.
+pub fn admit_dropped(
+    bytes: &[u8],
+    manifest: &SignedManifest,
+    trust: &TrustConfig,
+) -> Result<Admitted, String> {
+    #[cfg(target_os = "linux")]
+    {
+        admit_bytes(bytes, manifest, trust)
+            .map_err(|refusal| format!("plugin `{}`: {refusal}", manifest.name))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (bytes, trust);
+        Err(
+            dropped_in_refusal(std::env::consts::OS, &manifest.name).unwrap_or_else(|| {
+                format!(
+                    "plugin `{}` cannot be admitted on this platform",
+                    manifest.name
+                )
+            }),
+        )
+    }
+}
+
 /// Steps 1-7, shared by install and inspection (DES-443 r3 §3.1, B-M2): the read, sha256 against the manifest,
 /// the trust evaluation, the stamp scan, `compatible` and `manifest_matches`. Nothing is opened before all of them
 /// pass, in either mode.

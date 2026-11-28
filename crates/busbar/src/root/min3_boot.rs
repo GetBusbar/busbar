@@ -575,7 +575,11 @@ fn admit_linked_images(
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+/// Images dropped into the plugins directory, admitted by the loader's one call on every platform
+/// ([`busbar_plugin_loader::admit::admit_dropped`]); the loader decides where they load (1.6.0-rc.1: Linux only; elsewhere
+/// it refuses the boot, naming the platform). Owner rule (drop in or compiled in is the same to core): an image that does
+/// not admit refuses the boot exactly as a linked one does (`admit_linked_images`). A retired carrier's image is ignored
+/// with its notice.
 fn admit_dropped_images(
     plugins: &PluginsCfg,
     scanned: &super::loader::PluginRegistry,
@@ -588,37 +592,9 @@ fn admit_dropped_images(
         if retired_image(&row.manifest.name, &mut told) {
             continue;
         }
-        // Owner rule (drop in or compiled in is the same to core): an image that does not admit refuses the boot
-        // exactly as a linked one does (`admit_linked_images`). There is no other path for it to stay on.
         let image =
-            busbar_plugin_loader::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
-                .map_err(|refusal| format!("plugin `{}`: {refusal}", row.manifest.name))?;
+            busbar_plugin_loader::admit::admit_dropped(&row.lib_bytes, &row.manifest, &policy)?;
         admitted.push((image, row.manifest.alias.clone()));
-    }
-    Ok(())
-}
-
-/// Only Linux loads dropped-in plugin images ([`busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS`]): 1.6.0-rc.1
-/// loads bundled plugins only on macOS and Windows. A dropped-in image here refuses the boot, naming the platform
-/// ([`busbar_plugin_loader::admit::dropped_in_refusal`]); it is never ignored. A retired carrier's image is ignored
-/// with its notice, as on Linux.
-#[cfg(not(target_os = "linux"))]
-fn admit_dropped_images(
-    _plugins: &PluginsCfg,
-    scanned: &super::loader::PluginRegistry,
-    _admitted: &mut Vec<(Admitted, String)>,
-) -> Result<(), String> {
-    let mut told = Vec::new();
-    for row in scanned.loadable() {
-        if retired_image(&row.manifest.name, &mut told) {
-            continue;
-        }
-        if let Some(refusal) = busbar_plugin_loader::admit::dropped_in_refusal(
-            std::env::consts::OS,
-            &row.manifest.name,
-        ) {
-            return Err(refusal);
-        }
     }
     Ok(())
 }
