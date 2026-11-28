@@ -5,6 +5,7 @@
 //! export CUSTODY.
 
 use busbar_plugin_sdk::kinds::export::export::tag::CUSTODY;
+use busbar_plugin_sdk::kinds::export::export::{CustodyRec, CUSTODY_ACCEPTED};
 use busbar_plugin_sdk::records::{
     core_cfg, tag, CoreCfgRec, InstanceRec, RecErr, Records, Reply, Writer,
 };
@@ -136,16 +137,31 @@ fn a_last_custody_record_ends_the_settled_part_and_is_not_in_it() {
     w.put(CUSTODY, &[0; 8]).unwrap();
     assert!(settled(&w).unwrap().is_none());
 
-    // CUSTODY that is not last, or a second one, is a kind-range record there.
+    // A second CUSTODY is a start fact too, so the generic grammar stops at the first; the export decoder refuses
+    // the second (the ceiling is the answer's last record).
+    let custody = CustodyRec {
+        level: CUSTODY_ACCEPTED,
+        recheck_s: 0,
+    };
     let mut w = open();
-    w.put(CUSTODY, &[0; 8]).unwrap();
-    w.put(CUSTODY, &[0; 8]).unwrap();
-    assert_eq!(settled(&w).err(), Some(RecErr::Unknown(CUSTODY)));
+    w.put_pod(CUSTODY, &custody).unwrap();
+    w.put_pod(CUSTODY, &custody).unwrap();
+    assert!(settled(&w).unwrap().is_none());
+    let answer = busbar_plugin_sdk::host_side::answer::Answer::parse(
+        busbar_plugin_sdk::types::Status::OK,
+        w.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::codec::export::decode_ceiling(&answer),
+        Err(RecErr::Size)
+    );
+    // Only start facts may follow the first one: a CORE_CFG after CUSTODY is a kind-range record there.
     let mut w = open();
     w.put(tag::CONFIG, b"{}").unwrap();
-    w.put(CUSTODY, &[0; 8]).unwrap();
+    w.put_pod(CUSTODY, &custody).unwrap();
     cfg(&mut w, core_cfg::LIMITS, "", b"{}");
-    assert_eq!(settled(&w).err(), Some(RecErr::Unknown(CUSTODY)));
+    assert_eq!(settled(&w).err(), Some(RecErr::Unknown(tag::CORE_CFG)));
 }
 
 #[test]
@@ -244,7 +260,6 @@ fn a_settled_limits_value_is_applied_in_memory_clamped_and_never_over_a_set_numb
 
 #[test]
 fn only_export_open_admits_a_trailing_custody_record() {
-    use busbar_plugin_sdk::kinds::export::export::{CustodyRec, CUSTODY_ACCEPTED};
     let mut reply = open();
     reply
         .put_pod(

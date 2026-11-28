@@ -2,16 +2,16 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The settled part of an `open` answer, every kind (IF §8.8, round 31 §47, round 33 §49): INSTANCE, then an
-//! optional CONFIG and CORE_CFG*. The decoder is kind-blind. It stops before a last record tagged
-//! `export::tag::CUSTODY`, which A9's `decode_ceiling` reads, or an exporter's first `export::tag::AUDIT_HEAD` (row 21,
-//! `decode_audit_heads`), or (INTERFACE-MOVE row 26) an auth open's `auth::tag::AUTHORIZATION_ENDPOINT`, which
-//! `decode_authorization_statement` reads; any other record there is `RecErr::Unknown`.
+//! optional CONFIG and CORE_CFG*. The decoder is kind-blind: it names no kind tag. It stops before the opening
+//! kind's first START_FACT (`busbar_plugin_sdk::generic::start_facts`, each kind part's own list: export's
+//! AUDIT_HEAD run and last CUSTODY, auth's AUTHORIZATION_ENDPOINT), which that kind's decoder reads
+//! (`decode_audit_heads`, `decode_ceiling`, `decode_authorization_statement`); only start facts may follow the
+//! first, and any other record there is `RecErr::Unknown`.
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-use busbar_plugin_sdk::auth::tag::AUTHORIZATION_ENDPOINT;
+use busbar_plugin_sdk::generic::is_start_fact;
 use busbar_plugin_sdk::host_side::answer::Answer;
 use busbar_plugin_sdk::host_side::caller::InstanceLimits;
-use busbar_plugin_sdk::kinds::export::export::tag::{AUDIT_HEAD, CUSTODY};
 use busbar_plugin_sdk::records::{core_cfg, tag, CoreCfgRec, Rec, RecErr, Records};
 use busbar_plugin_sdk::types::KindCode;
 
@@ -110,8 +110,6 @@ fn settled_records(
         Some(rec) => return Err(RecErr::Unknown(rec.tag)),
         None => return Err(RecErr::Truncated),
     }
-    let custody_allowed = kind.is_none_or(|kind| kind == KindCode::Export);
-    let statement_allowed = kind.is_none_or(|kind| kind == KindCode::Auth);
     let mut config = None;
     // The answer's bytes from the first CORE_CFG on, and how many of them the CORE_CFG run takes.
     let mut core: Option<(&[u8], usize)> = None;
@@ -133,13 +131,19 @@ fn settled_records(
                     None => (before, used),
                 });
             }
-            other if custody_allowed && other == CUSTODY && recs.rest().is_empty() => break,
-            // Row 21: an exporter's AUDIT_HEAD run ends the settled part (`decode_audit_heads` reads it; only
-            // the last CUSTODY may follow it).
-            other if custody_allowed && other == AUDIT_HEAD => break,
-            // INTERFACE-MOVE row 26: an auth open's AUTHORIZATION_ENDPOINT statement ends the settled part; the auth
-            // decoder (`decode_authorization_statement`) judges it and everything after it.
-            other if statement_allowed && other == AUTHORIZATION_ENDPOINT => break,
+            // The kind's START_FACTS (`busbar_plugin_sdk::generic::start_facts`, declared by the kind part) end the
+            // settled part; the kind's own decoder (`decode_ceiling`, `decode_audit_heads`,
+            // `decode_authorization_statement`) judges them and everything after them. Only start facts may follow
+            // the first one: a CONFIG or CORE_CFG there is out of place.
+            other if is_start_fact(kind, other) => {
+                while let Some(rest) = recs.next_rec() {
+                    let rest = rest?;
+                    if !is_start_fact(kind, rest.tag) {
+                        return Err(RecErr::Unknown(rest.tag));
+                    }
+                }
+                break;
+            }
             other => return Err(RecErr::Unknown(other)),
         }
     }

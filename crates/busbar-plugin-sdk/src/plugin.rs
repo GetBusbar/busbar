@@ -96,7 +96,8 @@ pub trait Open: Sized + Send + Sync + 'static {
     /// (CustodyRec{level, 0}): its custody ceiling (§8.5). INTERFACE-MOVE row 26: an auth instance may also write
     /// here, last, one `auth::tag::AUTHORIZATION_ENDPOINT` record (TEXT): the browser-redirect authorization endpoint
     /// it found at open, only when no BROWSER_REDIRECT D_ENDPOINT_PATH position holds an operator value. No other
-    /// kind record is admitted after INSTANCE.
+    /// kind record is admitted after INSTANCE: each kind's own `START_FACTS` list (declared in the kind part, read
+    /// through `generic::start_facts`) names the ones it may write.
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
         let _ = w;
         Ok(())

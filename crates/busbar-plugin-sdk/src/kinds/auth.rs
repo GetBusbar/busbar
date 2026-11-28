@@ -244,6 +244,10 @@ crate::kind! {
         }
         consts {
             REQUIRED: u64 = 0;
+        /// rc.2 HANDSHAKE (generic + kind): the records an auth `open` answer may carry after the generic INSTANCE,
+        /// CONFIG and CORE_CFG* part: its AUTHORIZATION_ENDPOINT statement, last. The generic part reads this list and
+        /// names no auth tag.
+            START_FACTS: &[u16] = &[tag::AUTHORIZATION_ENDPOINT];
             LOGIN_BEGIN: u32 = 1;
             LOGIN_COMPLETE: u32 = 2;
             LOGIN_CREDENTIAL: u32 = 3;
