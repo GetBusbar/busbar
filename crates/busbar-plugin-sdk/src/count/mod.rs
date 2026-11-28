@@ -7,7 +7,7 @@
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
 
-pub mod count;
 pub mod json_span;
+pub mod quantity;
 
-pub use count::*;
+pub use quantity::*;

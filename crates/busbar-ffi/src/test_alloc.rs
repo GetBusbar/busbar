@@ -317,12 +317,12 @@ mod tests {
 
     impl Observer for Seen {
         fn freeing(&self, block: &Freeing<'_>) {
-            if let Some(watched) = *self.watched.lock().unwrap() {
-                if let Some(zero) = block.watched_is_zero(watched) {
-                    *self.zero.lock().unwrap() = Some(zero);
-                    if block.reallocated() {
-                        *self.copies.lock().unwrap() += 1;
-                    }
+            if let Some(watched) = *self.watched.lock().unwrap()
+                && let Some(zero) = block.watched_is_zero(watched)
+            {
+                *self.zero.lock().unwrap() = Some(zero);
+                if block.reallocated() {
+                    *self.copies.lock().unwrap() += 1;
                 }
             }
         }
@@ -357,10 +357,8 @@ mod tests {
         );
         assert_eq!(*alloc.observer().copies.lock().unwrap(), 1);
         // SAFETY: (test) the copied prefix of the new block.
-        assert_eq!(
-            unsafe { std::slice::from_raw_parts(grown, 64) },
-            &[7; 64][..]
-        );
+        let copied = unsafe { std::slice::from_raw_parts(grown, 64) };
+        assert_eq!(copied, &[7; 64][..]);
         // A wiped block reads zero.
         // SAFETY: (test) the new block holds 128 writable bytes.
         unsafe { grown.write_bytes(0, 128) };

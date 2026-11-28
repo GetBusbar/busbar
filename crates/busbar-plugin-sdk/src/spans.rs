@@ -288,15 +288,15 @@ fn edit_cuts<'a>(b: &'a [u8], obj: &Object, edits: &'a [Edit<'a>]) -> Option<Vec
     let mut cuts: Vec<Cut<'_>> = Vec::new();
     let mut inserted: Vec<u8> = Vec::new();
     for w in &wins {
-        if let Edit::Set(k, v) = w {
-            if !obj.members.iter().any(|m| m.key == *k) {
-                if !inserted.is_empty() {
-                    inserted.push(b',');
-                }
-                inserted.extend_from_slice(&crate::json::to_vec(k).ok()?);
-                inserted.push(b':');
-                inserted.extend_from_slice(v);
+        if let Edit::Set(k, v) = w
+            && !obj.members.iter().any(|m| m.key == *k)
+        {
+            if !inserted.is_empty() {
+                inserted.push(b',');
             }
+            inserted.extend_from_slice(&crate::json::to_vec(k).ok()?);
+            inserted.push(b':');
+            inserted.extend_from_slice(v);
         }
     }
     let kept = removed.iter().filter(|r| !**r).count();
@@ -310,10 +310,10 @@ fn edit_cuts<'a>(b: &'a [u8], obj: &Object, edits: &'a [Edit<'a>]) -> Option<Vec
     while i < n {
         let m = &obj.members[i];
         if !removed[i] {
-            if let Some(Edit::Set(_, v)) = edit_of(&m.key) {
-                if !same_value(b.get(m.value_start..m.value_end)?, v) {
-                    cuts.push((m.value_start, m.value_end, Cow::Borrowed(v.as_ref())));
-                }
+            if let Some(Edit::Set(_, v)) = edit_of(&m.key)
+                && !same_value(b.get(m.value_start..m.value_end)?, v)
+            {
+                cuts.push((m.value_start, m.value_end, Cow::Borrowed(v.as_ref())));
             }
             i += 1;
             continue;

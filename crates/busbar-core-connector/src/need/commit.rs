@@ -53,5 +53,5 @@ pub fn decode<'a>(recs: Records<'a>, ops: &mut [CommitOp<'a>; MAX_OPS]) -> Resul
         n += 1;
         Ok(())
     })
-    .map_err(|()| NeedErr::Invalid)
+    .map_err(|_| NeedErr::Invalid)
 }

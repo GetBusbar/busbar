@@ -549,7 +549,7 @@ mod tests;
 pub fn read_need_commit<'o>(
     recs: Records<'o>,
     f: &mut dyn FnMut(super::plane::walk::CommitOpRead<'o>) -> Result<(), ()>,
-) -> Result<usize, ()> {
+) -> Result<usize, crate::host_side::codec::Invalid> {
     use super::plane::walk::CommitOpRead as Op;
     use crate::records::{RecDelRec, RecPredRec, RecPutRec, commit, tag as g};
     let split = |tail: &'o [u8], key_len: u32| -> Result<(&'o [u8], &'o [u8]), ()> {
@@ -559,13 +559,15 @@ pub fn read_need_commit<'o>(
     let mut n = 0;
     let mut mutating = false;
     for rec in recs {
-        let rec = rec.map_err(|_| ())?;
+        let rec = rec.map_err(|_| crate::host_side::codec::Invalid)?;
         let op = match rec.tag {
             g::REC_PRED if !mutating => {
-                let (head, tail) = rec.pod_tail::<RecPredRec>().map_err(|_| ())?;
+                let (head, tail) = rec
+                    .pod_tail::<RecPredRec>()
+                    .map_err(|_| crate::host_side::codec::Invalid)?;
                 let (key, value) = split(tail, head.key_len)?;
                 if head.flags & commit::REC_CALLER != 0 {
-                    return Err(());
+                    return Err(crate::host_side::codec::Invalid);
                 }
                 match head.flags & commit::PRED_MASK {
                     commit::PRED_ABSENT if value.is_empty() => Op::Absent { key, caller: false },
@@ -575,15 +577,17 @@ pub fn read_need_commit<'o>(
                         value,
                         caller: false,
                     },
-                    _ => return Err(()),
+                    _ => return Err(crate::host_side::codec::Invalid),
                 }
             }
             g::REC_PUT => {
                 mutating = true;
-                let (head, tail) = rec.pod_tail::<RecPutRec>().map_err(|_| ())?;
+                let (head, tail) = rec
+                    .pod_tail::<RecPutRec>()
+                    .map_err(|_| crate::host_side::codec::Invalid)?;
                 let (key, value) = split(tail, head.key_len)?;
                 if head.flags & commit::REC_CALLER != 0 {
-                    return Err(());
+                    return Err(crate::host_side::codec::Invalid);
                 }
                 Op::Put {
                     key,
@@ -594,19 +598,21 @@ pub fn read_need_commit<'o>(
             }
             g::REC_DEL => {
                 mutating = true;
-                let (head, key) = rec.pod_tail::<RecDelRec>().map_err(|_| ())?;
+                let (head, key) = rec
+                    .pod_tail::<RecDelRec>()
+                    .map_err(|_| crate::host_side::codec::Invalid)?;
                 if head.flags & commit::REC_CALLER != 0 || head._r != 0 {
-                    return Err(());
+                    return Err(crate::host_side::codec::Invalid);
                 }
                 Op::Del { key, caller: false }
             }
-            _ => return Err(()),
+            _ => return Err(crate::host_side::codec::Invalid),
         };
         f(op)?;
         n += 1;
     }
     if n == 0 {
-        return Err(());
+        return Err(crate::host_side::codec::Invalid);
     }
     Ok(n)
 }

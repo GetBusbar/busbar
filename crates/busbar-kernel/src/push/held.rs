@@ -831,7 +831,7 @@ fn parse_set(recs: &[u8]) -> Result<Set<'_>, Refusal> {
         HEADER_BYTES_MAX,
         TASK_MAX,
     )
-    .map_err(|()| Refusal::Invalid)?;
+    .map_err(|_| Refusal::Invalid)?;
     Ok(Set {
         method: set.method,
         url: set.url,
