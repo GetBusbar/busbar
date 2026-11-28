@@ -49,7 +49,10 @@ fn print(o: &PlaneOut<'_>) -> String {
         PlaneOut::Want(key, value) => format!("Want {key} {value:?}"),
         PlaneOut::Fact(key, value) => format!("Fact {key} {value:?}"),
         PlaneOut::Conversation(b) => format!("Conversation {b:?}"),
-        PlaneOut::Ledger { thing, count } => format!("Ledger {thing} {count}"),
+        PlaneOut::Ledger {
+            thing,
+            total_micros,
+        } => format!("Ledger {thing} {total_micros}"),
         PlaneOut::LedgerUnread { reason } => format!("LedgerUnread {reason}"),
         PlaneOut::Audit {
             verdict,

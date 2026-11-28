@@ -242,7 +242,7 @@ impl Plane for WidgetsPlane {
         }
         if flags & p::P_END != 0 {
             if s.succeeded {
-                out.put_ledger(WIDGETS, s.widgets)?;
+                out.put_ledger(WIDGETS, s.widgets.saturating_mul(1_000_000))?;
             }
             out.put(t::END, b"")?;
         }

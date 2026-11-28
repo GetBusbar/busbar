@@ -160,7 +160,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             },
             It::Usage(class, amount) => PlaneOut::Ledger {
                 thing: class,
-                count: *amount,
+                total_micros: *amount * 1_000_000,
             },
             It::Attempt(verdict) => PlaneOut::Attempt {
                 verdict: *verdict,
