@@ -1367,7 +1367,7 @@ does not introduce a separate operator migration tool.
 #### Contract versions
 
 Each contract has a version `first.second`: the core contract and each of the seven kind contracts
-has its own (`busbar_plugin_abi::versions`). The first number moves when something existing is
+has its own (`busbar_plugin_sdk::versions`). The first number moves when something existing is
 changed or removed; the second when something is added. In 1.6.0:
 
 | Contract | Kind code | First number |
@@ -1404,12 +1404,12 @@ adapter.
 
 The complete glue for a plugin is:
 
-- the kind trait (`busbar_plugin_abi::{Store, Secret, Auth, Hook, Export, Plane, Transport}`) and
-  `busbar_plugin_abi::plugin::Open`, implemented by the plugin's type;
-- `busbar_plugin_abi::plugin!(<Kind>, <Type>)` in the logic crate, which emits the stamp, the kind
+- the kind trait (`busbar_plugin_sdk::{Store, Secret, Auth, Hook, Export, Plane, Transport}`) and
+  `busbar_plugin_sdk::plugin::Open`, implemented by the plugin's type;
+- `busbar_plugin_sdk::plugin!(<Kind>, <Type>)` in the logic crate, which emits the stamp, the kind
   table and `pub static PLUGIN`. Optional arms, in this order: `engine_min`, `engine_max`,
   `out_of_process`, `former_names`, `name`;
-- `busbar_plugin_abi::export!(<logic crate>::PLUGIN)` in the dropped-in `cdylib` crate only, which
+- `busbar_plugin_sdk::export!(<logic crate>::PLUGIN)` in the dropped-in `cdylib` crate only, which
   emits the one exported symbol, `busbar_plugin`.
 
 A linked build registers `&<logic crate>::PLUGIN` with the loader and exports no symbol. The usual
@@ -1429,7 +1429,7 @@ reopen.
 
 #### Preserve custody and domain ownership
 
-Secret-bearing buffers use the SDK's wiping storage (`busbar_plugin_abi::secure`). Return opaque held
+Secret-bearing buffers use the SDK's wiping storage (`busbar_plugin_sdk::secure`). Return opaque held
 values and release readable material as soon as the operation permits. Do not duplicate readable
 token storage or turn secrets into ordinary request headers when the host's credential mechanism
 applies.

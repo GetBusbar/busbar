@@ -2597,9 +2597,9 @@ pub const MAX_GUEST_KEY: usize = crate::plugin_records::MAX_KEY;
 pub const KEY_TOO_LARGE: &str = "the record key, list prefix or chain scope is over the key cap";
 
 /// The most chain operations one record transaction names: the commit cap of the records
-/// interface (`busbar_plugin_abi::records::commit::MAX_OPS`). More is refused
+/// interface (`busbar_plugin_sdk::records::commit::MAX_OPS`). More is refused
 /// ([`TOO_MANY_CHAINS`]) before any chain scope is copied.
-pub const MAX_TRANSACTION_CHAINS: usize = busbar_plugin_abi::records::commit::MAX_OPS as usize;
+pub const MAX_TRANSACTION_CHAINS: usize = busbar_plugin_sdk::records::commit::MAX_OPS as usize;
 
 pub const TOO_MANY_CHAINS: &str = "the record transaction names more chains than the chain cap";
 
