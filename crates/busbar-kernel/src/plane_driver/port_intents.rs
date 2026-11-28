@@ -1823,59 +1823,48 @@ impl<'h> Resolver<'h> {
         // At most `commit::MAX_OPS`; the common commit is a few ops, held on the stack.
         let mut ops: smallvec::SmallVec<[CommitOp<'_>; 16]> = smallvec::SmallVec::new();
         let mut caller_bound = false;
-        let mut mutating = false;
-        for rec in Records::new(raw) {
-            let Ok(rec) = rec else {
-                return refused(R_INVALID);
-            };
-            let op = match rec.tag {
-                tag::REC_PRED if !mutating => {
-                    let Ok((head, tail)) = rec.pod_tail::<RecPredRec>() else {
-                        return refused(R_INVALID);
-                    };
-                    let Some((key, value)) = split_key(tail, head.key_len) else {
-                        return refused(R_INVALID);
-                    };
-                    let caller = head.flags & commit::REC_CALLER != 0;
-                    caller_bound |= caller;
-                    match head.flags & commit::PRED_MASK {
-                        commit::PRED_ABSENT if value.is_empty() => CommitOp::Absent { key, caller },
-                        commit::PRED_PRESENT if value.is_empty() => {
-                            CommitOp::Present { key, caller }
-                        }
-                        commit::PRED_EQUALS => CommitOp::Equals { key, value, caller },
-                        _ => return refused(R_INVALID),
+        // The ops are read by the sdk (`read_commit_ops`); core keeps the scope and the commit.
+        let read = busbar_plugin_sdk::host_side::codec::plane::walk::read_commit_ops(
+            raw,
+            MAX_KEY,
+            &mut |op| {
+                use busbar_plugin_sdk::host_side::codec::plane::walk::CommitOpRead as R;
+                ops.push(match op {
+                    R::Absent { key, caller } => {
+                        caller_bound |= caller;
+                        CommitOp::Absent { key, caller }
                     }
-                }
-                tag::REC_PUT => {
-                    mutating = true;
-                    let Ok((head, tail)) = rec.pod_tail::<RecPutRec>() else {
-                        return refused(R_INVALID);
-                    };
-                    let Some((key, value)) = split_key(tail, head.key_len) else {
-                        return refused(R_INVALID);
-                    };
-                    let caller = head.flags & commit::REC_CALLER != 0;
-                    caller_bound |= caller;
-                    CommitOp::Put {
+                    R::Present { key, caller } => {
+                        caller_bound |= caller;
+                        CommitOp::Present { key, caller }
+                    }
+                    R::Equals { key, value, caller } => {
+                        caller_bound |= caller;
+                        CommitOp::Equals { key, value, caller }
+                    }
+                    R::Put {
                         key,
                         value,
-                        ttl_s: head.ttl_s,
+                        ttl_s,
                         caller,
+                    } => {
+                        caller_bound |= caller;
+                        CommitOp::Put {
+                            key,
+                            value,
+                            ttl_s,
+                            caller,
+                        }
                     }
-                }
-                tag::REC_DEL => {
-                    mutating = true;
-                    let Ok((head, key)) = rec.pod_tail::<RecDelRec>() else {
-                        return refused(R_INVALID);
-                    };
-                    let caller = head.flags & commit::REC_CALLER != 0;
-                    caller_bound |= caller;
-                    CommitOp::Del { key, caller }
-                }
-                _ => return refused(R_INVALID),
-            };
-            ops.push(op);
+                    R::Del { key, caller } => {
+                        caller_bound |= caller;
+                        CommitOp::Del { key, caller }
+                    }
+                });
+            },
+        );
+        if read.is_err() {
+            return refused(R_INVALID);
         }
         if ops.is_empty() || ops.len() > commit::MAX_OPS as usize {
             return refused(R_INVALID);
@@ -2376,14 +2365,6 @@ impl<'h> Resolver<'h> {
     }
 }
 
-fn split_key(tail: &[u8], key_len: u32) -> Option<(&[u8], &[u8])> {
-    let at = usize::try_from(key_len).ok()?;
-    if at > MAX_KEY {
-        return None;
-    }
-    tail.split_at_checked(at)
-}
-
 /// A STORE or DELETE the host refused: its key, as the plane sent it (P_STORE_FAILED).
 fn store_failed(key: &[u8]) -> Piece<'_> {
     Piece {
@@ -2813,23 +2794,9 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
         // A wake of the caller's own held stream (a long-lived HTTP event-stream GET): scoped to the
         // verified subject, so it can wake only that caller's sessions.
         Intent::Signal { flags, .. } => Some(flags & LK_CALLER != 0),
-        Intent::Commit { ops, .. } => {
-            let mut any = false;
-            for rec in Records::new(lent.bytes(*ops)) {
-                let Ok(rec) = rec else { return Some(false) };
-                let flags = match rec.tag {
-                    tag::REC_PRED => rec.pod_tail::<RecPredRec>().map(|(head, _)| head.flags),
-                    tag::REC_PUT => rec.pod_tail::<RecPutRec>().map(|(head, _)| head.flags),
-                    tag::REC_DEL => rec.pod_tail::<RecDelRec>().map(|(head, _)| head.flags),
-                    _ => return Some(false),
-                };
-                match flags {
-                    Ok(flags) if flags & commit::REC_CALLER != 0 => any = true,
-                    _ => return Some(false),
-                }
-            }
-            Some(any)
-        }
+        Intent::Commit { ops, .. } => Some(
+            busbar_plugin_sdk::host_side::codec::plane::walk::commit_all_caller(lent.bytes(*ops)),
+        ),
         _ => None,
     }
 }

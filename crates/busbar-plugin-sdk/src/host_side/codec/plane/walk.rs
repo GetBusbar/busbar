@@ -368,3 +368,109 @@ pub fn single_native_reply(answer: &[u8], max_message: usize) -> Result<SingleRe
         payload,
     })
 }
+
+/// One op of a plane's COMMIT intent, borrowed from its answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitOpRead<'o> {
+    Absent {
+        key: &'o [u8],
+        caller: bool,
+    },
+    Present {
+        key: &'o [u8],
+        caller: bool,
+    },
+    Equals {
+        key: &'o [u8],
+        value: &'o [u8],
+        caller: bool,
+    },
+    Put {
+        key: &'o [u8],
+        value: &'o [u8],
+        ttl_s: u64,
+        caller: bool,
+    },
+    Del {
+        key: &'o [u8],
+        caller: bool,
+    },
+}
+
+/// A COMMIT intent's ops, in order, handed to `f`: predicates (REC_PRED) only before the first write (REC_PUT,
+/// REC_DEL), every key at most `max_key` bytes (the records' own key bound, the host's). Anything else is `Err`,
+/// which the host answers R_INVALID; an empty COMMIT or one past `commit::MAX_OPS` ops is the caller's to refuse.
+pub fn read_commit_ops<'o>(
+    raw: &'o [u8],
+    max_key: usize,
+    f: &mut dyn FnMut(CommitOpRead<'o>),
+) -> Result<(), ()> {
+    let split_key = |tail: &'o [u8], key_len: u32| -> Option<(&'o [u8], &'o [u8])> {
+        let at = usize::try_from(key_len).ok()?;
+        if at > max_key {
+            return None;
+        }
+        tail.split_at_checked(at)
+    };
+    let mut mutating = false;
+    for rec in Records::new(raw) {
+        let rec = rec.map_err(|_| ())?;
+        let op = match rec.tag {
+            g::REC_PRED if !mutating => {
+                let (head, tail) = rec.pod_tail::<RecPredRec>().map_err(|_| ())?;
+                let (key, value) = split_key(tail, head.key_len).ok_or(())?;
+                let caller = head.flags & commit::REC_CALLER != 0;
+                match head.flags & commit::PRED_MASK {
+                    commit::PRED_ABSENT if value.is_empty() => CommitOpRead::Absent { key, caller },
+                    commit::PRED_PRESENT if value.is_empty() => {
+                        CommitOpRead::Present { key, caller }
+                    }
+                    commit::PRED_EQUALS => CommitOpRead::Equals { key, value, caller },
+                    _ => return Err(()),
+                }
+            }
+            g::REC_PUT => {
+                mutating = true;
+                let (head, tail) = rec.pod_tail::<RecPutRec>().map_err(|_| ())?;
+                let (key, value) = split_key(tail, head.key_len).ok_or(())?;
+                CommitOpRead::Put {
+                    key,
+                    value,
+                    ttl_s: head.ttl_s,
+                    caller: head.flags & commit::REC_CALLER != 0,
+                }
+            }
+            g::REC_DEL => {
+                mutating = true;
+                let (head, key) = rec.pod_tail::<RecDelRec>().map_err(|_| ())?;
+                CommitOpRead::Del {
+                    key,
+                    caller: head.flags & commit::REC_CALLER != 0,
+                }
+            }
+            _ => return Err(()),
+        };
+        f(op);
+    }
+    Ok(())
+}
+
+/// Whether every op of a COMMIT intent is caller-scoped (REC_CALLER) and there is at least one; a malformed op or
+/// a record that is not an op answers false.
+pub fn commit_all_caller(raw: &[u8]) -> bool {
+    let mut any = false;
+    for rec in Records::new(raw) {
+        let Ok(rec) = rec else { return false };
+        let flags = match rec.tag {
+            g::REC_PRED => rec.pod_tail::<RecPredRec>().map(|(head, _)| head.flags),
+            g::REC_PUT => rec.pod_tail::<RecPutRec>().map(|(head, _)| head.flags),
+            g::REC_DEL => rec.pod_tail::<RecDelRec>().map(|(head, _)| head.flags),
+            _ => return false,
+        };
+        match flags {
+            Ok(flags) if flags & commit::REC_CALLER != 0 => any = true,
+            _ => return false,
+        }
+    }
+    any
+}
