@@ -2209,7 +2209,7 @@ async fn a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit() {
 /// piece taken to see whether it joined is the stream's next piece, nothing is lost or reordered.
 #[test]
 fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
-    use busbar_plugin_sdk::records::{Fixed, Writer as _};
+    use busbar_plugin_sdk::records::{tag, Fixed, U32Rec, Writer as _};
     fn status(code: u32) -> Vec<u8> {
         let mut head = [0_u8; 64];
         let len = {
