@@ -23,6 +23,8 @@ config.json
 *.env
 .env
 .env.*
+# Not a secret: the engine's crate lists busbar-ci's engine jobs source (KEY=value).
+!ci/engine-crates.env
 
 # Editor / IDE
 .idea/
