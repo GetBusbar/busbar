@@ -77,9 +77,9 @@ pub fn run_on<F: FnOnce() -> R, R>(send: impl FnOnce(Job), f: F) -> std::thread:
     // Ok: the job ran and finished. Err: every sender is gone, so the job was dropped unrun. Either way no other
     // thread holds the slot any longer.
     let _ = done_rx.recv();
-    slot.r
-        .take()
-        .ok_or_else(|| Box::new("the job was dropped unrun") as Box<dyn std::any::Any + Send>)
+    slot.r.take().unwrap_or_else(|| {
+        Err(Box::new("the job was dropped unrun") as Box<dyn std::any::Any + Send>)
+    })
 }
 
 #[cfg(test)]
