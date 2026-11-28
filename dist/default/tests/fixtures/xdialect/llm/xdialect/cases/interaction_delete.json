@@ -1,0 +1,42 @@
+{
+  "id": "interaction_delete",
+  "op": "interaction",
+  "caller": {
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/interactions/run-1",
+        "method": "DELETE",
+        "route": "/v1beta/interactions/{id}",
+        "owns_record": true
+      }
+    }
+  },
+  "upstream": {
+    "gemini": {
+      "whole": {
+        "route": "DELETE /v1beta/interactions/{id}",
+        "answer": {
+          "status": 200,
+          "raw": "",
+          "content_type": "application/octet-stream"
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "id",
+      "on": "request",
+      "at": {
+        "gemini": "/route/id"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1
+  }
+}

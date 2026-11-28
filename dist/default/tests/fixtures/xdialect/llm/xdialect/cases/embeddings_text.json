@@ -1,0 +1,258 @@
+{
+  "id": "embeddings_text",
+  "op": "embeddings",
+  "caller": {
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/embeddings",
+        "body": {
+          "model": "xd-{upstream}",
+          "input": "Paris is in France."
+        },
+        "content_type": "application/json"
+      }
+    },
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/models/xd-{upstream}:embedContent",
+        "route": "/v1beta/models/{model}:embedContent",
+        "body": {
+          "content": {
+            "parts": [
+              {
+                "text": "Paris is in France."
+              }
+            ]
+          }
+        },
+        "content_type": "application/json"
+      }
+    },
+    "bedrock": {
+      "transport": "sigv4",
+      "sigv4": {
+        "region": "us-east-1",
+        "service": "bedrock"
+      },
+      "error": {
+        "kind": "/__type",
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/model/xd-{upstream}/invoke",
+        "route": "/model/{model}/invoke",
+        "body": {
+          "inputText": "Paris is in France."
+        },
+        "content_type": "application/json"
+      }
+    },
+    "cohere": {
+      "error": {
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/v2/embed",
+        "body": {
+          "model": "xd-{upstream}",
+          "texts": [
+            "Paris is in France."
+          ],
+          "input_type": "search_document",
+          "embedding_types": [
+            "float"
+          ]
+        },
+        "content_type": "application/json"
+      }
+    }
+  },
+  "upstream": {
+    "openai": {
+      "whole": {
+        "route": "POST /v1/embeddings",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "object": "list",
+            "model": "xd-openai",
+            "data": [
+              {
+                "object": "embedding",
+                "index": 0,
+                "embedding": [
+                  0.5,
+                  0.25
+                ]
+              }
+            ],
+            "usage": {
+              "prompt_tokens": 4,
+              "total_tokens": 4
+            }
+          }
+        }
+      }
+    },
+    "gemini": {
+      "whole": {
+        "route": "POST /v1beta/models/{model}%3AembedContent",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "embedding": {
+              "values": [
+                0.5,
+                0.25
+              ]
+            },
+            "usageMetadata": {
+              "promptTokenCount": 4
+            }
+          }
+        }
+      }
+    },
+    "bedrock": {
+      "whole": {
+        "route": "POST /model/{model}/invoke",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "embedding": [
+              0.5,
+              0.25
+            ],
+            "inputTextTokenCount": 4
+          }
+        }
+      }
+    },
+    "cohere": {
+      "whole": {
+        "route": "POST /v2/embed",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "id": "emb_xd",
+            "embeddings": {
+              "float": [
+                [
+                  0.5,
+                  0.25
+                ]
+              ]
+            },
+            "texts": [
+              "Paris is in France."
+            ],
+            "meta": {
+              "api_version": {
+                "version": "2"
+              },
+              "billed_units": {
+                "input_tokens": 4
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "openai": "/body/model",
+        "gemini": "/route/model",
+        "bedrock": "/route/model",
+        "cohere": "/body/model"
+      }
+    },
+    {
+      "id": "text",
+      "on": "request",
+      "at": {
+        "openai": "/body/input",
+        "gemini": "/body/content/parts/0/text",
+        "bedrock": "/body/inputText",
+        "cohere": "/body/texts/0"
+      }
+    },
+    {
+      "id": "purpose",
+      "on": "request",
+      "at": {
+        "openai": "@route",
+        "gemini": "@route",
+        "bedrock": "@route",
+        "cohere": "/body/input_type"
+      },
+      "value": {
+        "openai": "search_document",
+        "gemini": "search_document",
+        "bedrock": "search_document"
+      }
+    },
+    {
+      "id": "vector_type",
+      "on": "request",
+      "at": {
+        "openai": "@route",
+        "gemini": "@route",
+        "bedrock": "@route",
+        "cohere": "/body/embedding_types"
+      },
+      "value": {
+        "openai": [
+          "float"
+        ],
+        "gemini": [
+          "float"
+        ],
+        "bedrock": [
+          "float"
+        ]
+      }
+    },
+    {
+      "id": "vector",
+      "on": "answer",
+      "at": {
+        "openai": "/body/data/0/embedding",
+        "gemini": "/body/embedding/values",
+        "bedrock": "/body/embedding",
+        "cohere": "/body/embeddings/float/0"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1,
+    "input": 4
+  },
+  "set": {
+    "gemini": [
+      {
+        "at": "/body/model",
+        "why": "the Gemini writer names the routed model in the body as well as the path"
+      },
+      {
+        "at": "/body/taskType",
+        "why": "the Gemini writer states a Cohere caller's input_type as Gemini's taskType (search_document is RETRIEVAL_DOCUMENT, codec/ir/embeddings.rs GEMINI_COHERE_ROLES)"
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+# The cells of cells.tsv red in the plane (tests/xdialect_table.rs every_cell_holds_in_the_plane) that cannot
+# be made green inside this plane: the check that fails, words of its failure, and the NEEDS row that holds
+# it. A cell red and not listed fails the test; a listed cell that turns green fails it too.
+caller	upstream	op	mode	case	check	words	needs

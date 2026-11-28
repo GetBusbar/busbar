@@ -1,0 +1,793 @@
+{
+  "id": "cx_stream_options",
+  "op": "chat",
+  "caller": {
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "stream": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ],
+          "stream_options": {
+            "include_usage": true
+          }
+        },
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "end": {
+          "data": "[DONE]"
+        },
+        "failed": {
+          "cut": true
+        },
+        "content": "/choices/0/delta/content"
+      }
+    }
+  },
+  "upstream": {
+    "anthropic": {
+      "stream": {
+        "route": "POST /v1/messages",
+        "answer": {
+          "status": 200,
+          "content_type": "text/event-stream",
+          "framing": "sse",
+          "events": [
+            {
+              "name": "message_start",
+              "data": {
+                "type": "message_start",
+                "message": {
+                  "container": null,
+                  "stop_details": null,
+                  "id": "msg_xd",
+                  "type": "message",
+                  "role": "assistant",
+                  "model": "xd-anthropic",
+                  "content": [],
+                  "stop_reason": null,
+                  "stop_sequence": null,
+                  "usage": {
+                    "cache_creation": {
+                      "ephemeral_1h_input_tokens": 0,
+                      "ephemeral_5m_input_tokens": 0
+                    },
+                    "cache_creation_input_tokens": 0,
+                    "cache_read_input_tokens": 0,
+                    "inference_geo": null,
+                    "output_tokens_details": null,
+                    "server_tool_use": null,
+                    "service_tier": null,
+                    "input_tokens": 11,
+                    "output_tokens": 1
+                  }
+                }
+              }
+            },
+            {
+              "name": "content_block_start",
+              "data": {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {
+                  "type": "text",
+                  "text": "",
+                  "citations": null
+                }
+              }
+            },
+            {
+              "name": "content_block_delta",
+              "data": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {
+                  "type": "text_delta",
+                  "text": "Te"
+                }
+              }
+            },
+            {
+              "name": "content_block_delta",
+              "data": {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {
+                  "type": "text_delta",
+                  "text": "al."
+                }
+              }
+            },
+            {
+              "name": "content_block_stop",
+              "data": {
+                "type": "content_block_stop",
+                "index": 0
+              }
+            },
+            {
+              "name": "message_delta",
+              "data": {
+                "type": "message_delta",
+                "delta": {
+                  "container": null,
+                  "stop_details": null,
+                  "stop_reason": "end_turn",
+                  "stop_sequence": null
+                },
+                "usage": {
+                  "cache_creation_input_tokens": null,
+                  "cache_read_input_tokens": null,
+                  "input_tokens": null,
+                  "output_tokens_details": null,
+                  "server_tool_use": null,
+                  "output_tokens": 7
+                }
+              }
+            },
+            {
+              "name": "message_stop",
+              "data": {
+                "type": "message_stop"
+              }
+            }
+          ]
+        },
+        "content": "/delta/text"
+      },
+      "whole": {
+        "answer": {}
+      }
+    },
+    "openai": {
+      "stream": {
+        "route": "POST /v1/chat/completions",
+        "answer": {
+          "status": 200,
+          "content_type": "text/event-stream",
+          "framing": "sse",
+          "events": [
+            {
+              "data": {
+                "id": "chatcmpl-xd",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": "xd-openai",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "role": "assistant",
+                      "content": ""
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              }
+            },
+            {
+              "data": {
+                "id": "chatcmpl-xd",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": "xd-openai",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "content": "Te"
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              }
+            },
+            {
+              "data": {
+                "id": "chatcmpl-xd",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": "xd-openai",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {
+                      "content": "al."
+                    },
+                    "finish_reason": null
+                  }
+                ]
+              }
+            },
+            {
+              "data": {
+                "id": "chatcmpl-xd",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": "xd-openai",
+                "choices": [
+                  {
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "stop"
+                  }
+                ]
+              }
+            },
+            {
+              "data": {
+                "id": "chatcmpl-xd",
+                "object": "chat.completion.chunk",
+                "created": 1700000000,
+                "model": "xd-openai",
+                "choices": [],
+                "usage": {
+                  "prompt_tokens": 11,
+                  "completion_tokens": 7,
+                  "total_tokens": 18
+                }
+              }
+            },
+            {
+              "raw": "[DONE]"
+            }
+          ]
+        },
+        "content": "/choices/0/delta/content"
+      }
+    },
+    "responses": {
+      "stream": {
+        "route": "POST /v1/responses",
+        "answer": {
+          "status": 200,
+          "content_type": "text/event-stream",
+          "framing": "sse",
+          "events": [
+            {
+              "name": "response.created",
+              "data": {
+                "type": "response.created",
+                "sequence_number": 0,
+                "response": {
+                  "id": "resp_xd",
+                  "object": "response",
+                  "created_at": 1700000000,
+                  "status": "in_progress",
+                  "error": null,
+                  "incomplete_details": null,
+                  "instructions": null,
+                  "model": "xd-responses",
+                  "tools": [],
+                  "tool_choice": "auto",
+                  "parallel_tool_calls": true,
+                  "metadata": {},
+                  "temperature": 1,
+                  "top_p": 1,
+                  "output": []
+                }
+              }
+            },
+            {
+              "name": "response.output_item.added",
+              "data": {
+                "type": "response.output_item.added",
+                "sequence_number": 1,
+                "output_index": 0,
+                "item": {
+                  "type": "message",
+                  "id": "msg_xd",
+                  "status": "in_progress",
+                  "role": "assistant",
+                  "content": []
+                }
+              }
+            },
+            {
+              "name": "response.content_part.added",
+              "data": {
+                "type": "response.content_part.added",
+                "sequence_number": 2,
+                "item_id": "msg_xd",
+                "output_index": 0,
+                "content_index": 0,
+                "part": {
+                  "type": "output_text",
+                  "text": "",
+                  "annotations": [],
+                  "logprobs": []
+                }
+              }
+            },
+            {
+              "name": "response.output_text.delta",
+              "data": {
+                "type": "response.output_text.delta",
+                "sequence_number": 3,
+                "item_id": "msg_xd",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": "Te",
+                "logprobs": []
+              }
+            },
+            {
+              "name": "response.output_text.delta",
+              "data": {
+                "type": "response.output_text.delta",
+                "sequence_number": 4,
+                "item_id": "msg_xd",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": "al.",
+                "logprobs": []
+              }
+            },
+            {
+              "name": "response.output_text.done",
+              "data": {
+                "type": "response.output_text.done",
+                "sequence_number": 5,
+                "item_id": "msg_xd",
+                "output_index": 0,
+                "content_index": 0,
+                "text": "Teal.",
+                "logprobs": []
+              }
+            },
+            {
+              "name": "response.content_part.done",
+              "data": {
+                "type": "response.content_part.done",
+                "sequence_number": 6,
+                "item_id": "msg_xd",
+                "output_index": 0,
+                "content_index": 0,
+                "part": {
+                  "type": "output_text",
+                  "text": "Teal.",
+                  "annotations": [],
+                  "logprobs": []
+                }
+              }
+            },
+            {
+              "name": "response.output_item.done",
+              "data": {
+                "type": "response.output_item.done",
+                "sequence_number": 7,
+                "output_index": 0,
+                "item": {
+                  "type": "message",
+                  "id": "msg_xd",
+                  "status": "completed",
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "output_text",
+                      "text": "Teal.",
+                      "annotations": [],
+                      "logprobs": []
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "response.completed",
+              "data": {
+                "type": "response.completed",
+                "sequence_number": 8,
+                "response": {
+                  "id": "resp_xd",
+                  "object": "response",
+                  "created_at": 1700000000,
+                  "status": "completed",
+                  "error": null,
+                  "incomplete_details": null,
+                  "instructions": null,
+                  "model": "xd-responses",
+                  "tools": [],
+                  "tool_choice": "auto",
+                  "parallel_tool_calls": true,
+                  "metadata": {},
+                  "temperature": 1,
+                  "top_p": 1,
+                  "output": [
+                    {
+                      "type": "message",
+                      "id": "msg_xd",
+                      "status": "completed",
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "output_text",
+                          "text": "Teal.",
+                          "annotations": [],
+                          "logprobs": []
+                        }
+                      ]
+                    }
+                  ],
+                  "usage": {
+                    "input_tokens": 11,
+                    "input_tokens_details": {
+                      "cache_write_tokens": 0,
+                      "cached_tokens": 0
+                    },
+                    "output_tokens": 7,
+                    "output_tokens_details": {
+                      "reasoning_tokens": 0
+                    },
+                    "total_tokens": 18
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "content": "/delta"
+      }
+    },
+    "gemini": {
+      "stream": {
+        "route": "POST /v1beta/models/{model}%3AstreamGenerateContent",
+        "answer": {
+          "status": 200,
+          "content_type": "text/event-stream",
+          "framing": "sse",
+          "events": [
+            {
+              "data": {
+                "candidates": [
+                  {
+                    "content": {
+                      "role": "model",
+                      "parts": [
+                        {
+                          "text": "Te"
+                        }
+                      ]
+                    },
+                    "index": 0
+                  }
+                ],
+                "modelVersion": "xd-gemini"
+              }
+            },
+            {
+              "data": {
+                "candidates": [
+                  {
+                    "content": {
+                      "role": "model",
+                      "parts": [
+                        {
+                          "text": "al."
+                        }
+                      ]
+                    },
+                    "finishReason": "STOP",
+                    "index": 0
+                  }
+                ],
+                "usageMetadata": {
+                  "promptTokenCount": 11,
+                  "candidatesTokenCount": 7,
+                  "totalTokenCount": 18
+                },
+                "modelVersion": "xd-gemini"
+              }
+            }
+          ]
+        },
+        "content": "/candidates/0/content/parts/0/text"
+      }
+    },
+    "bedrock": {
+      "stream": {
+        "route": "POST /model/{model}/converse-stream",
+        "answer": {
+          "status": 200,
+          "content_type": "application/vnd.amazon.eventstream",
+          "framing": "aws-event-stream",
+          "events": [
+            {
+              "name": "messageStart",
+              "data": {
+                "role": "assistant"
+              }
+            },
+            {
+              "name": "contentBlockDelta",
+              "data": {
+                "contentBlockIndex": 0,
+                "delta": {
+                  "text": "Te"
+                }
+              }
+            },
+            {
+              "name": "contentBlockDelta",
+              "data": {
+                "contentBlockIndex": 0,
+                "delta": {
+                  "text": "al."
+                }
+              }
+            },
+            {
+              "name": "contentBlockStop",
+              "data": {
+                "contentBlockIndex": 0
+              }
+            },
+            {
+              "name": "messageStop",
+              "data": {
+                "stopReason": "end_turn"
+              }
+            },
+            {
+              "name": "metadata",
+              "data": {
+                "usage": {
+                  "inputTokens": 11,
+                  "outputTokens": 7,
+                  "totalTokens": 18
+                },
+                "metrics": {
+                  "latencyMs": 5
+                }
+              }
+            }
+          ]
+        },
+        "content": "/delta/text"
+      }
+    },
+    "cohere": {
+      "stream": {
+        "route": "POST /v2/chat",
+        "answer": {
+          "status": 200,
+          "content_type": "text/event-stream",
+          "framing": "sse",
+          "events": [
+            {
+              "data": {
+                "type": "message-start",
+                "id": "xd",
+                "delta": {
+                  "message": {
+                    "role": "assistant"
+                  }
+                }
+              }
+            },
+            {
+              "data": {
+                "type": "content-start",
+                "index": 0,
+                "delta": {
+                  "message": {
+                    "content": {
+                      "type": "text",
+                      "text": ""
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "data": {
+                "type": "content-delta",
+                "index": 0,
+                "delta": {
+                  "message": {
+                    "content": {
+                      "text": "Te"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "data": {
+                "type": "content-delta",
+                "index": 0,
+                "delta": {
+                  "message": {
+                    "content": {
+                      "text": "al."
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "data": {
+                "type": "content-end",
+                "index": 0
+              }
+            },
+            {
+              "data": {
+                "type": "message-end",
+                "delta": {
+                  "finish_reason": "COMPLETE",
+                  "usage": {
+                    "billed_units": {
+                      "input_tokens": 11,
+                      "output_tokens": 7
+                    },
+                    "tokens": {
+                      "input_tokens": 11,
+                      "output_tokens": 7
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "content": "/delta/message/content/text"
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/model",
+        "openai": "/body/model",
+        "responses": "/body/model",
+        "gemini": "/route/model",
+        "bedrock": "/route/model",
+        "cohere": "/body/model"
+      }
+    },
+    {
+      "id": "stream",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/stream",
+        "openai": "/body/stream",
+        "responses": "/body/stream",
+        "gemini": "@route",
+        "bedrock": "@route",
+        "cohere": "/body/stream"
+      },
+      "value": {
+        "gemini": true,
+        "bedrock": true
+      }
+    },
+    {
+      "id": "role",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/0/role",
+        "openai": "/body/messages/0/role",
+        "responses": "/body/input/0/role",
+        "gemini": "/body/contents/0/role",
+        "bedrock": "/body/messages/0/role",
+        "cohere": "/body/messages/0/role"
+      }
+    },
+    {
+      "id": "prompt",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/0/content/0",
+        "openai": "/body/messages/0/content/0",
+        "responses": "/body/input/0/content/0",
+        "gemini": "/body/contents/0/parts/0",
+        "bedrock": "/body/messages/0/content/0",
+        "cohere": "/body/messages/0/content"
+      },
+      "value": {
+        "anthropic": {
+          "type": "text",
+          "text": "Name a colour."
+        },
+        "openai": {
+          "type": "text",
+          "text": "Name a colour."
+        },
+        "responses": {
+          "type": "input_text",
+          "text": "Name a colour."
+        },
+        "gemini": {
+          "text": "Name a colour."
+        },
+        "bedrock": {
+          "text": "Name a colour."
+        },
+        "cohere": "Name a colour."
+      }
+    },
+    {
+      "id": "output_cap",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/max_tokens",
+        "openai": "/body/max_tokens",
+        "responses": "/body/max_output_tokens",
+        "gemini": "/body/generationConfig/maxOutputTokens",
+        "bedrock": "/body/inferenceConfig/maxTokens",
+        "cohere": "/body/max_tokens"
+      }
+    },
+    {
+      "id": "stream_options",
+      "on": "request",
+      "at": {
+        "openai": "/body/stream_options",
+        "anthropic": "@route",
+        "responses": "@route",
+        "gemini": "@route",
+        "bedrock": "@route",
+        "cohere": "@route"
+      },
+      "value": {
+        "anthropic": {
+          "include_usage": true
+        },
+        "responses": {
+          "include_usage": true
+        },
+        "gemini": {
+          "include_usage": true
+        },
+        "bedrock": {
+          "include_usage": true
+        },
+        "cohere": {
+          "include_usage": true
+        }
+      }
+    }
+  ],
+  "set": {
+    "openai": [
+      {
+        "at": "/body/stream_options",
+        "why": "the plane asks an openai far end for usage in the stream, the one place a streamed answer states it"
+      }
+    ],
+    "gemini": [
+      {
+        "at": "/body/model",
+        "why": "the Gemini writer names the routed model in the body as well as the path"
+      },
+      {
+        "at": "/query/alt",
+        "why": "a Gemini stream may be asked for as server-sent events"
+      }
+    ]
+  },
+  "units": {
+    "per_request": 1,
+    "input": 11,
+    "output": 7
+  }
+}
