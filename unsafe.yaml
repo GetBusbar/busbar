@@ -43,6 +43,14 @@ ffi:
     libc: loader
     windows-sys: cfg(windows)
     loom: cfg(loom)
+  # Exactly these dependents, each with its role (E12; owner approval 28 Nov 2026): the sdk forwards `host` to core; the loader enables `loader`
+  # (which implies `host`); the connector (`os`, Windows) and contract (`test-support`, dev) name it without `host`.
+  # A plugin never enables `host`.
+  dependents:
+    crates/busbar-contract/Cargo.toml: no host
+    crates/busbar-core-connector/Cargo.toml: no host
+    crates/busbar-plugin-sdk/Cargo.toml: forwards host
+    crates/plugin-loader/Cargo.toml: host
   # The owner's approved rises of `total`, each exact: against a comparison revision whose total is `from`,
   # the total may be `to` only when the measured total is exactly `to`, the named file measures exactly
   # `tokens` (= to - from) and is a module behind `feature`, and every other busbar-ffi file together still
