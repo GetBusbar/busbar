@@ -149,7 +149,7 @@ fn stated(body: &[u8]) -> u64 {
 fn usage(actual: u64, sink: &mut dyn FnMut(PlaneOut<'_>)) {
     sink(PlaneOut::Ledger {
         thing: "widgets",
-        count: actual,
+        total_micros: actual * 1_000_000,
     });
 }
 

@@ -99,7 +99,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::WakeAt(at) => PlaneOut::WakeAt(*at),
             It::Usage(class, amount) => PlaneOut::Ledger {
                 thing: class,
-                count: *amount,
+                total_micros: *amount * 1_000_000,
             },
             It::Output(bytes) => PlaneOut::Output {
                 content_type: "test.output",

@@ -544,11 +544,12 @@ impl Forward {
     }
 }
 
-/// One LEDGER row the plane stated (generic, SDK rc.2): `amount` more of the thing `class`, added to the
-/// session's sum (never a running total).
+/// One LEDGER row the plane stated (generic, SDK rc.2): the request's total so far of the thing `class`, in
+/// millionths of a unit; the latest of a thing replaces the session's kept total (never a delta).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageItem {
     pub class: Box<str>,
+    /// The request's total so far of the thing, in millionths of a unit.
     pub amount: u64,
 }
 
@@ -650,7 +651,7 @@ pub struct Answer {
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
-    /// LEDGER rows in answer order (additive; the task sums them per thing).
+    /// LEDGER rows in answer order (each a total so far; the latest of a thing stands).
     pub usage: Vec<UsageItem>,
     /// LEDGER_UNREAD (generic, SDK rc.2), the plane's statement that this answer's ledger could not be read
     /// (its `ledger::LU_*` wire reason: LU_UNREADABLE or LU_TRUNCATED). `Task::checked` keeps it on the session's usage
@@ -1917,9 +1918,12 @@ impl Answer {
                     bytes: bytes.to_vec(),
                 });
             }
-            PlaneOut::Ledger { thing, count } => self.usage.push(UsageItem {
+            PlaneOut::Ledger {
+                thing,
+                total_micros,
+            } => self.usage.push(UsageItem {
                 class: thing.into(),
-                amount: count,
+                amount: total_micros,
             }),
             PlaneOut::Attempt {
                 verdict,

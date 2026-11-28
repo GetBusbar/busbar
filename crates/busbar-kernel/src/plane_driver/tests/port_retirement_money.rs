@@ -309,7 +309,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpEnd => PlaneOut::UpEnd,
             It::Usage(class, amount) => PlaneOut::Ledger {
                 thing: class,
-                count: *amount,
+                total_micros: *amount * 1_000_000,
             },
             It::Audit(action, resource) => PlaneOut::Audit {
                 verdict: AUDIT_APPLIED,
@@ -630,7 +630,9 @@ async fn session(
 
 fn usage_of(amount: u64) -> SessionUsage {
     let mut usage = SessionUsage::declaring(&[INPUT]);
-    usage.ledger(INPUT, amount).expect("a valid report");
+    usage
+        .ledger(INPUT, amount * 1_000_000)
+        .expect("a valid report");
     usage
 }
 

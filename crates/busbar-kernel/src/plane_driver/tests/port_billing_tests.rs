@@ -77,7 +77,7 @@ fn admit(r: &Rig, group: Option<&str>) -> Admit {
 
 fn five_tokens() -> SessionUsage {
     let mut usage = SessionUsage::declaring(&["requests", "tokens"]);
-    usage.ledger("tokens", 5).unwrap();
+    usage.ledger("tokens", 5_000_000).unwrap();
     usage
 }
 

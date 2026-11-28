@@ -4,9 +4,10 @@
 //! MIN-3 plane usage (IF §12.4): the ledger kept per session, the cancel table that decides what a
 //! session's end bills, and the one generic mapping from a kept thing onto a ledger `UsageLine`.
 //!
-//! SDK rc.2 (money ruling): the plane states generic LEDGER rows `{thing, count}` (the sdk's
-//! `records::LedgerRec`, thing text in the tail), per answer and ADDITIVE. Core keeps, per session, the
-//! sum per thing of every row any `request`, `piece` or `end` answer stated. When the session ends, [`bill`] decides from core's own facts
+//! SDK rc.2 (money ruling): the plane states generic LEDGER rows `{thing, total_micros}` (the sdk's
+//! `records::LedgerRec`, thing text in the tail): the request's TOTAL SO FAR of the thing, in millionths of a
+//! unit. Core keeps, per session, the LATEST total per thing of every row any `request`, `piece` or `end`
+//! answer stated (a lower total corrects downward; the same row twice changes nothing; never added). When the session ends, [`bill`] decides from core's own facts
 //! (`far_end_answered`, `streamed`) what of that set is posted, and [`DeclaredClasses::map`] turns it
 //! into `UsageLine`s for the existing `Posting::from_usage` + `cost::price` path.
 
@@ -17,6 +18,9 @@ use std::sync::Arc;
 /// The one source a kept value has: a count the plane stated (core's ledger word for a reported figure; a
 /// LEDGER row carries no source of its own).
 pub const SRC_REPORTED: u32 = busbar_contract::measurement::UNITS_REPORTED;
+
+/// The scale of a kept LEDGER total: it is stated in millionths of a unit.
+pub const LEDGER_SCALE: u32 = 6;
 use busbar_ports::plane::UsageClass;
 
 /// The four pinned 1.5.5 cancel rules, as core's own text (IF §12.4). Byte-equal to the headings of
@@ -55,7 +59,7 @@ pub enum UsageInvalid {
     /// plane did not declare ([`SessionUsage::declares`] tells the two apart). Either way the session
     /// notes it ([`SessionUsage::refuse_undeclared`]) and its end audits `usage_class_undeclared` once.
     Class,
-    /// The thing's sum over the session would pass the count range (u64).
+    /// Retained for the refusal texts; the latest-total rule has no sum to overflow, so nothing states it.
     Overflow,
 }
 
@@ -219,12 +223,12 @@ impl SessionUsage {
         }
     }
 
-    /// Keep one LEDGER row from any `request`, `piece` or `end` answer (SDK rc.2): `count` is ADDED to what the
-    /// session kept of the thing (never a replacement). A thing the plane did not declare (a malformed thing
-    /// never is) is refused first and not kept; a sum past the count range is refused and keeps nothing. A
-    /// first row of a thing is kept even at zero (a stated zero is a statement: the session is no longer
-    /// estimated); a later zero row changes nothing.
-    pub fn ledger(&mut self, class: &str, count: u64) -> Result<(), UsageInvalid> {
+    /// Keep one LEDGER row from any `request`, `piece` or `end` answer (SDK rc.2): `total_micros` is the
+    /// request's total so far of the thing and REPLACES what the session kept (latest wins; never added). A
+    /// thing the plane did not declare (a malformed thing never is) is refused first and not kept. A first row
+    /// of a thing is kept even at zero (a stated zero is a statement: the session is no longer estimated); a
+    /// row equal to the kept value changes nothing (idempotent, the revision does not move).
+    pub fn ledger(&mut self, class: &str, total_micros: u64) -> Result<(), UsageInvalid> {
         let spelled = !class.is_empty()
             && class.len() <= MAX_CLASS
             && class
@@ -236,13 +240,10 @@ impl SessionUsage {
         let slot = declared_at * SOURCES.len();
         let held = self.slots.get(slot).copied().flatten();
         if let Some(kept) = held.and_then(|at| self.last.get_mut(at)) {
-            if count == 0 {
+            if kept.amount == total_micros {
                 return Ok(());
             }
-            kept.amount = kept
-                .amount
-                .checked_add(count)
-                .ok_or(UsageInvalid::Overflow)?;
+            kept.amount = total_micros;
         } else {
             if let Some(cell) = self.slots.get_mut(slot) {
                 *cell = Some(self.last.len());
@@ -250,8 +251,8 @@ impl SessionUsage {
             self.last.push(Reported {
                 class: class.into(),
                 source: SRC_REPORTED,
-                amount: count,
-                scale: 0,
+                amount: total_micros,
+                scale: LEDGER_SCALE,
             });
         }
         self.revision = self.revision.wrapping_add(1);

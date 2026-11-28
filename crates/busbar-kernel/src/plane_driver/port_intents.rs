@@ -58,7 +58,6 @@ use super::port_services::{MediaHeld, Services};
 use super::port_session::{
     Answer, Calls, Effects, Forward, SessionError, Task, UsageItem, Violation,
 };
-use super::usage::UsageInvalid;
 use crate::channels::SessionSignals;
 use crate::governance::batch::run_tail::{RunBinding, RunId, RunUsage};
 use crate::hashing::Sha256;
@@ -149,7 +148,7 @@ impl RunFees<'_> {
 
 /// RUN-ONCE: routes the USAGE rows of an answer that states RUN_USAGE to the run it names. The rows leave the
 /// answer (the stating unit bills none of them: they are the creator's, by the run's binding) and ride the
-/// answer's one [`Intent::RunUsage`] instead, one row per thing with the SUM of its rows (LEDGER rows are additive,
+/// answer's one [`Intent::RunUsage`] instead, one row per thing with its LATEST row (a LEDGER row is a total so far,
 /// SDK rc.2), in thing order.
 /// R13-RUNBILL: but the rows of the plane's declared fee-unit classes (`fees`) are the answering request's fee
 /// report and stay on the answer: the stating unit's fee refund reads them, and they never enter the run's
@@ -177,20 +176,11 @@ pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Vio
         .into_iter()
         .partition(|row| fees.is_fee(&row.class));
     answer.usage = kept;
+    // LATEST wins per thing (a LEDGER row is the request's total so far): a later row replaces an earlier one.
     let mut last: std::collections::BTreeMap<Box<str>, UsageItem> =
         std::collections::BTreeMap::new();
     for row in moved {
-        match last.get_mut(&row.class) {
-            Some(sum) => {
-                sum.amount = sum
-                    .amount
-                    .checked_add(row.amount)
-                    .ok_or(Violation::Usage(UsageInvalid::Overflow))?;
-            }
-            None => {
-                last.insert(row.class.clone(), row);
-            }
-        }
+        last.insert(row.class.clone(), row);
     }
     for intent in &mut answer.intents {
         if let Intent::RunUsage { rows, .. } = intent {
@@ -301,7 +291,7 @@ impl RunStatement<'_> {
         let run = RunId::new(&who.name, reference).ok()?;
         let mut units = std::collections::BTreeMap::new();
         for row in self.rows {
-            let (count, _) = super::usage::scaled(row.amount, 0)?;
+            let (count, _) = super::usage::scaled(row.amount, 6)?;
             units.insert(String::from(&*row.class), count);
         }
         Some(RunUsage {
@@ -3872,7 +3862,6 @@ mod tests;
 #[cfg(busbar_unit_tests = "a")]
 mod run_usage_tests {
     use super::super::port_session::{Answer, UsageItem, Violation};
-    use super::super::usage::UsageInvalid;
     use super::{route_run_usage, Intent, RunFees};
 
     fn usage(class: &str, amount: u64) -> UsageItem {
@@ -3943,21 +3932,25 @@ mod run_usage_tests {
     }
 
     #[test]
-    fn a_run_final_sum_past_the_count_range_is_refused() {
-        // A LEDGER row has no source: what a run's final can get wrong is a thing's rows summing past a u64.
+    fn a_run_final_is_the_latest_row_of_a_thing_never_a_sum() {
         let mut answer = stating(
             vec![usage("widgets", u64::MAX), usage("widgets", 1)],
             &["wk-1"],
         );
+        route_run_usage(&mut answer, RunFees::default())
+            .expect("nothing sums, so nothing overflows");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
         assert_eq!(
-            route_run_usage(&mut answer, RunFees::default()),
-            Err(Violation::Usage(UsageInvalid::Overflow)),
-            "a run's final never wraps a thing's sum"
+            *rows,
+            vec![usage("widgets", 1)],
+            "the later row replaces the earlier"
         );
     }
 
     #[test]
-    fn a_thing_stated_twice_in_a_run_final_is_summed() {
+    fn a_thing_stated_twice_in_a_run_final_keeps_its_latest_total() {
         let mut answer = stating(
             vec![
                 usage("widgets", 10),
@@ -3972,8 +3965,8 @@ mod run_usage_tests {
         };
         assert_eq!(
             *rows,
-            vec![usage("gadgets", 8), usage("widgets", 18),],
-            "one row per class, its last running total, in class order"
+            vec![usage("gadgets", 8), usage("widgets", 8)],
+            "one row per class, its latest total, in class order"
         );
     }
 
@@ -4040,9 +4033,9 @@ mod run_usage_tests {
     }
 
     #[test]
-    fn the_sum_rule_judges_only_the_rows_the_run_takes() {
+    fn the_latest_rule_leaves_the_fee_unit_rows_on_the_request() {
         let classes = declared();
-        // A fee-unit row that overflows is the request's to judge (as every LEDGER row is), not the run's.
+        // Fee-unit rows are the request's to judge (as every LEDGER row is), not the run's.
         let mut answer = stating(
             vec![
                 usage(busbar_contract::plane::PER_REQUEST, u64::MAX),
@@ -4052,7 +4045,7 @@ mod run_usage_tests {
             &["wk-1"],
         );
         route_run_usage(&mut answer, caller(&classes))
-            .expect("the run's rows sum; the fee-unit rows are not the run's");
+            .expect("the fee-unit rows are not the run's");
         assert_eq!(
             answer.usage,
             vec![
@@ -4060,7 +4053,7 @@ mod run_usage_tests {
                 usage(busbar_contract::plane::PER_REQUEST, 1),
             ]
         );
-        // A moved row whose sum overflows still refuses the run's final.
+        // The run's own rows: the latest of a thing stands.
         let mut answer = stating(
             vec![
                 usage(busbar_contract::plane::PER_REQUEST, 1),
@@ -4069,10 +4062,11 @@ mod run_usage_tests {
             ],
             &["wk-1"],
         );
-        assert_eq!(
-            route_run_usage(&mut answer, caller(&classes)),
-            Err(Violation::Usage(UsageInvalid::Overflow))
-        );
+        route_run_usage(&mut answer, caller(&classes)).expect("nothing sums");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert_eq!(*rows, vec![usage("widgets", 1)]);
     }
 
     #[test]

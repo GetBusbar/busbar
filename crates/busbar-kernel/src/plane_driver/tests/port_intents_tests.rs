@@ -253,7 +253,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             })),
             It::Usage { class, amount } => sink(PlaneOut::Ledger {
                 thing: class,
-                count: *amount,
+                total_micros: *amount * 1_000_000,
             }),
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,

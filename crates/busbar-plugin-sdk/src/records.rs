@@ -145,11 +145,11 @@ pub const D_ERRORS: u16 = 0x004C;
     /// names, each one of this image's D_LEDGER things, none twice. A sum is a unit in the same list as the
     /// things: a rate card, a limit and a budget name it as they name a thing. Core reads no word of a name.
     pub const D_LEDGER_SUM: u16 = 0x0051;
-    /// SDK rc.2 (generic part): one ledger row. Body: Pod LedgerRec (`_r` 0) + the thing as tail, one of this
-    /// image's D_LEDGER things. Allowed in any OK answer of any kind. ADDITIVE: each row adds `count` to the
-    /// thing for the request the answer belongs to (never a running total, never a replacement); core sums
-    /// every row of the request per thing and posts once, at the request's end. A thing not declared, a bad
-    /// thing, a nonzero `_r` or a sum past u64 is FAULT BadRecords. Absence of a thing means zero.
+    /// SDK rc.2 (generic part): one ledger row. Body: Pod LedgerRec + the thing as tail (`[a-z0-9_.:]{1,64}`).
+    /// Allowed in any OK answer of any kind. It states the request's TOTAL SO FAR of the thing, in millionths of
+    /// one unit (`ledger::MICROS` = one connection, one token): core keeps the LATEST total per (request, thing)
+    /// and bills the final one. A correction or a refund is a lower total; the same row twice changes nothing;
+    /// it is never additive. A bad thing is FAULT BadRecords. Absence of a thing means zero.
     pub const LEDGER: u16 = 0x0061;
     /// SDK rc.2 (generic part): "this answer's ledger could not be read". Body: exactly one reason byte,
     /// `ledger::LU_*`; at most once per answer, in any OK answer of any kind. The LEDGER rows the answer does
@@ -347,22 +347,20 @@ pub struct LedgerDeclRec {
     pub flags: u32,
     pub _r: u32,
 }
-/// LEDGER body (SDK rc.2): `count` units of the thing named by the tail, added for the answer's request;
-/// `flags` carries only bits in `ledger::LF_KNOWN` (none today: it must be 0).
+/// LEDGER body (SDK rc.2): the request's total so far of the thing named by the tail, in millionths of one
+/// unit. The latest row of a thing replaces the earlier ones.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct LedgerRec {
-    pub count: u64,
-    pub flags: u64,
+    pub total_micros: u64,
 }
 /// The generic ledger's words (SDK rc.2): D_LEDGER flags, LEDGER_UNREAD reasons, the bounds and the thing
 /// grammar. A thing is opaque to core (`tokens.out`, `connections`).
 pub mod ledger {
     /// LedgerDeclRec.flags: the thing may stay unpriced (it then costs nothing).
     pub const LD_PRICE_OPTIONAL: u32 = 1;
-    /// LedgerRec.flags bits core accepts. NONE today (a nonzero flags word is refused as Reserved). Pending
-    /// owner: adding a replace-flag is this one line, `pub const LEDGER_REPLACE: u64 = 1; pub const LF_KNOWN: u64 = LEDGER_REPLACE;`
-    pub const LF_KNOWN: u64 = 0;
+    /// One unit of any thing (one connection, one token) as a `LedgerRec.total_micros`.
+    pub const MICROS: u64 = 1_000_000;
     /// LEDGER_UNREAD reasons, the wire set (closed; a future reason is a new number, never a reuse):
     /// the ledger could not be read, or the answer was cut before it was read.
     pub const LU_UNREADABLE: u8 = 1;
@@ -730,14 +728,10 @@ pub trait Writer {
     /// W1-A1: each label value is one nested PAIR with an empty name (the key is the declared one at that
     /// position).
     fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full>;
-    /// One LEDGER row (generic, SDK rc.2): `count` more of `thing` (a D_LEDGER thing) for this answer's
-    /// request. Additive: state what this answer used, never a running total.
-    fn put_ledger(&mut self, thing: &str, count: u64) -> Result<(), Full> {
-        self.put_pod_tail(
-            tag::LEDGER,
-            &LedgerRec { count, flags: 0 },
-            thing.as_bytes(),
-        )
+    /// One LEDGER row (generic, SDK rc.2): the request's total so far of `thing` (a D_LEDGER thing), in millionths
+    /// of a unit. Latest wins: state the running total, never a delta; a lower total corrects downward.
+    fn put_ledger(&mut self, thing: &str, total_micros: u64) -> Result<(), Full> {
+        self.put_pod_tail(tag::LEDGER, &LedgerRec { total_micros }, thing.as_bytes())
     }
     /// The one LEDGER_UNREAD of an answer (generic, SDK rc.2): `reason` = `ledger::LU_*`.
     fn put_ledger_unread(&mut self, reason: u8) -> Result<(), Full> {
