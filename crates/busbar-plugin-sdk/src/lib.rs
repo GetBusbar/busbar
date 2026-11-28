@@ -57,10 +57,15 @@ pub mod call;
 #[cfg(feature = "codec")]
 pub mod codec;
 pub mod codes;
+/// The upstream-credential mode a section and its registrations spell (moved from busbar-contract `config`).
+#[cfg(feature = "config")]
+pub mod config;
 #[cfg(feature = "count")]
 pub mod count;
 #[cfg(feature = "date")]
 pub mod date;
+/// The diagnostic shapes: catalog entry, `BUSBAR-NNNN` banner, coded operator message (moved from busbar-contract).
+pub mod diagnostic;
 /// The neutral `<n><unit>` duration grammar (moved from busbar-contract).
 pub mod duration;
 pub mod fail;
@@ -98,6 +103,9 @@ pub mod plugin;
 pub mod protocol;
 pub mod records;
 pub mod resource_admission;
+/// The section split a plane reads its settings with, and its reserved words (moved from busbar-contract).
+#[cfg(feature = "config")]
+pub mod section;
 /// Wiping byte storage shared with the core contract.
 pub mod secure;
 pub mod slots;
@@ -112,6 +120,9 @@ pub mod upstream;
 pub mod versions;
 pub mod vocab;
 pub mod wire;
+/// YAML pinned to busbar 1.5.5's meaning and the typed reading behind `section` (moved from busbar-contract).
+#[cfg(feature = "config")]
+pub mod yaml;
 
 pub use kinds::auth::{Auth, auth};
 pub use kinds::export::{Export, export};

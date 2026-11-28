@@ -45,9 +45,11 @@ memio = ["dep:hyper"]
 # The shared plugin-side helpers moved from busbar-contract (owner: shared code lives once, here): `net`, the URL
 # reader and the destination host checks (http authority, idna, percent-encoding); `protocol`, the event-stream framing and the
 # upstream error vocabulary (sseer, memchr). `billing` and `spans`/`jsonrpc` ride `count`/`json`, `media` rides `codec`.
-net = ["dep:http", "dep:idna", "dep:idna_adapter", "dep:percent-encoding"]
+net = ["dep:base64", "dep:http", "dep:idna", "dep:idna_adapter", "dep:percent-encoding"]
 protocol = ["dep:memchr", "dep:sseer"]
-config = []
+# `config`: the settings grammar a plugin validates its own delivered settings with, the same reading core uses (`section`,
+# `config::UpstreamCreds`, `yaml`).
+config = ["json", "dep:ciborium", "dep:indexmap", "dep:serde-saphyr"]
 
 [dependencies]
 # The one unsafe crate (SDK-CRATE-DESIGN §10): the plugin boundary's C-layout values and entry glue, re-exported as
@@ -86,6 +88,12 @@ idna = { version = "1.1.0", default-features = false, features = ["alloc", "comp
 idna_adapter = { version = "=1.1.0", optional = true }
 # Feature `protocol`: the event-stream line grammar (`protocol::SseFrames`).
 sseer = { version = "0.3.1", default-features = false, optional = true }
+# Feature `config`: YAML 1.2 pinned to 1.5.5's meaning (`yaml`; the engine patches serde-saphyr to its fork, and a plugin
+# enabling `config` keeps the heal-rendered `[patch.crates-io]` serde-saphyr row), its ordered untyped tree, and the
+# insertion-ordered section registrations.
+serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize", "serialize"], optional = true }
+ciborium = { version = "0.2.2", optional = true }
+indexmap = { version = "2", features = ["serde"], optional = true }
 
 [dev-dependencies]
 futures = "0.3"
