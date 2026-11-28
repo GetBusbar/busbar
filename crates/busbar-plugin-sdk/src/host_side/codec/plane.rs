@@ -433,3 +433,16 @@ pub fn encode_work_answers(w: &mut impl Writer, answers: &[WorkAnswer<'_>]) -> R
 #[cfg(test)]
 #[path = "plane_tests.rs"]
 mod tests;
+
+/// An LK_CHAIN LOOKUP's tail (IF §8.6 `LookupRec`): the chain key, then `after` (8 bytes, u64 LE; 0 = from the first
+/// entry). None when the tail is shorter than 8 bytes.
+pub fn lookup_chain(tail: &[u8]) -> Option<(&[u8], u64)> {
+    let split = tail.len().checked_sub(8)?;
+    let (chain, after) = tail.split_at(split);
+    Some((chain, u64::from_le_bytes(after.try_into().ok()?)))
+}
+
+/// The second part of an LK_CHAIN hit's key (chain key ‖ this): the entry's sequence number, big-endian.
+pub fn chain_seq(seq: u64) -> [u8; 8] {
+    seq.to_be_bytes()
+}
