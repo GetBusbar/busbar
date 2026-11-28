@@ -19,8 +19,8 @@
 //!   `image`: the admitted image).
 //! - Feature `loader`: core's door to an image (`loader`: dlopen, symbol resolve and the bounds check).
 //! - Feature `os`: core's operating-system calls that no safe crate covers (reserved; see the module).
-//! - Feature `test-support`: test code only (`test_watch`, the allocation watch tests install as their global
-//!   allocator).
+//! - Feature `test-support`: test code only (`test_watch`, the allocation watch plugin tests install as their global
+//!   allocator; `test_alloc`, the observing allocator core crates' test binaries install).
 //!
 //! `unsafe_op_in_unsafe_fn`, `clippy::undocumented_unsafe_blocks` and `clippy::multiple_unsafe_ops_per_block`
 //! are denied here and never allowed below. No `build.rs`, no `include!`, no proc macro of this crate's own.
