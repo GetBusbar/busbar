@@ -28,6 +28,8 @@ pub(crate) struct BootstrapSecrets {
     images: Arc<BootImages>,
     instances: Arc<BootInstances>,
     runtime: Handle,
+    /// SDK rc.2: core's ledger channel, the one every candidate registry's ledger doors send down.
+    ledger: busbar_ports::ledger::LedgerTx,
 }
 
 impl BootstrapSecrets {
@@ -36,13 +38,20 @@ impl BootstrapSecrets {
         images: Arc<BootImages>,
         instances: Arc<BootInstances>,
         runtime: Handle,
+        ledger: busbar_ports::ledger::LedgerTx,
     ) -> Self {
         Self {
             prefix,
             images,
             instances,
             runtime,
+            ledger,
         }
+    }
+
+    /// Core's ledger channel.
+    pub(crate) fn ledger(&self) -> &busbar_ports::ledger::LedgerTx {
+        &self.ledger
     }
 }
 
@@ -73,11 +82,14 @@ impl CandidateSecrets {
         )?;
         let binder = new_binder(&grammar);
         let prefix = bootstrap.prefix.with_binder(Arc::clone(&binder));
-        let registry = Arc::new(Registry::new(
-            images.images.clone(),
-            Arc::clone(&binder),
-            Arc::clone(process.ids()),
-        ));
+        let registry = Arc::new(
+            Registry::new(
+                images.images.clone(),
+                Arc::clone(&binder),
+                Arc::clone(process.ids()),
+            )
+            .with_ledger(bootstrap.ledger.clone()),
+        );
         let resolver = prefix.resolver(bootstrap.runtime.clone(), grammar.sugars.clone());
         Ok(Self {
             binder,

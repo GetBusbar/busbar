@@ -687,7 +687,9 @@ impl NativeDataRoute {
     ) -> Result<PendingData, DataPreparationFailed> {
         // The ledger rows the chain's instances state while they verify the credential are kept for
         // this request and adopted by its unit when it registers, so they post to its principal.
-        let ledger = cx.ledger.is_none().then(busbar_ports::ledger::preparing);
+        let ledger = cx.ledger.is_none().then(|| {
+            busbar_ports::ledger::preparing(self.owners.generation.core().units().ledger().cloned())
+        });
         let cx = CallCx {
             ledger: ledger.as_ref().map_or(cx.ledger, |ledger| ledger.key()),
             ..cx

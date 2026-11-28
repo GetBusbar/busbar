@@ -1345,7 +1345,7 @@ async fn run(
     drop(base_store_settings);
     let _boot_store_binding = boot_store;
     let native_bootstrap_sources = bootstrap_ready.sources();
-    let serving_ready = root::min3_boot::prepare_serving(
+    let mut serving_ready = root::min3_boot::prepare_serving(
         bootstrap_ready,
         &plugin_process,
         effective_images,
@@ -1374,6 +1374,7 @@ async fn run(
         rules: root_rules.clone(),
         shutdown_rx: control_work.shutdown_rx.clone(),
         shutdown_tx: control_work.shutdown_tx.clone(),
+        ledger: serving_ready.take_ledger(),
     };
     // The boot's one App, built over the store admission it holds: the MIN-3 walk's, or the old ABI's
     // current dataset (until #274).
@@ -1442,6 +1443,7 @@ async fn run(
         store_admission
             .store()
             .unwrap_or_else(|| die("S7 has no admitted Store")),
+        Some(native_bootstrap_sources.ledger()),
     );
 
     // Explicit same-open ephemeral initialization uses its newly committed principal baseline

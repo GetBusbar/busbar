@@ -3321,15 +3321,23 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
         }
-        // SDK rc.2: every LEDGER row is audit-recorded as it is stated, the plane's as every other kind's.
+        // SDK rc.2: every LEDGER row is audit-recorded as it is stated, the plane's as every other kind's. An
+        // answer whose rows find core's ledger channel full is refused whole, as every other kind's is.
         if let Some(invocation) = &self.invocation {
             let stater = busbar_ports::ledger::Stater {
                 kind: busbar_plugin_sdk::types::KindCode::Plane,
                 instance: invocation.instance().into(),
             };
             let key = busbar_ports::ledger::LedgerKey::unit(invocation.unit());
-            for row in &answer.usage {
-                busbar_ports::ledger::audit(key, &stater, &row.class, row.amount);
+            let audited = busbar_ports::ledger::audit(
+                invocation.generation().core().units().ledger(),
+                key,
+                &stater,
+                answer.usage.iter().map(|row| (&*row.class, row.amount)),
+            );
+            if audited.is_err() {
+                self.session = None;
+                return Err(SessionError::Violation(Violation::BadRecords));
             }
         }
         // RUN-ONCE: the USAGE rows of an answer that states RUN_USAGE are its run's final usage (the

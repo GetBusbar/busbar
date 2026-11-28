@@ -897,6 +897,7 @@ fn native_record_drain_waits_for_admitted_unpolled_store_housekeeping() {
         tickets: None,
         standing: Arc::new(|principal, _| Some(Arc::clone(principal))),
         judge: Arc::new(FakeGuard::default()),
+        ledger: None,
     });
     services.trust_resync_tick();
     assert_eq!(

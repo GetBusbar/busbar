@@ -474,6 +474,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             boot_store: Arc::clone(&core),
             secret_resolver: serving.resolver(),
             narrator: Some(&serving.narration()),
+            ledger: None,
         })
         .await
         .expect("build the boot App over the application Store");
@@ -521,6 +522,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
         root::connector::dest_judge(&cfg) as Arc<dyn busbar_kernel::host_services::DestJudge>,
         &app,
         Arc::clone(&core),
+        None,
     );
     let observers = root::export_observer::ExportObservers::new();
     let reservation = observers

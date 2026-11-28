@@ -8,10 +8,11 @@
 //! - [`post_unit`]: when a plane unit settles, its request's kept rows are posted onto the unit's own account
 //!   (its key, its budget chain, its member set, its arrival and rate era), each stater under its subject lane
 //!   `kind/instance` (`measurement_lane`), the lane the rate card prices it on.
-//! - [`KernelLedgerSink`]: every row is audit-recorded as it is stated; a row no open request holds (a call made
-//!   for no request: the store backend, a transport connection, an export delivery, a boot check) and the rows of
-//!   a request that ended without a billable unit are posted to the stating plugin's system identity, with no
-//!   budget target (recorded and metered, never charged to a principal).
+//! - [`KernelLedgerSink`]: every row is audit-recorded as core's ledger channel delivers it, in the order it was
+//!   stated; a row no open request holds (a call made for no request: the store backend, a transport connection,
+//!   an export delivery, a boot check) and the rows of a request that ended without a billable unit are posted to
+//!   the stating plugin's system identity, with no budget target (recorded and metered, never charged to a
+//!   principal).
 //!
 //! An unpriced thing (its subject lane has no price for it at the posting's rate era) fails closed: it is not
 //! posted (not billed), and it is logged, once per (subject, thing) per process, and counted.
@@ -188,7 +189,7 @@ fn post_system(gov: &GovState, stater: &Stater, rows: &BTreeMap<String, u64>) {
     }
 }
 
-/// Core's ledger sink, installed once per process when the governor is built.
+/// Core's ledger sink: what core's ledger channel is drained into from the moment the governor is built.
 pub struct KernelLedgerSink {
     gov: Weak<GovState>,
 }
