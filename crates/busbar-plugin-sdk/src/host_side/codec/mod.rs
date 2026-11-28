@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod check;
 pub mod export;
+pub mod head;
 pub mod hook;
 pub mod plane;
 pub mod secret;

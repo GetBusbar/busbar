@@ -3683,11 +3683,7 @@ const SET_BODY_MAX: usize = 16 * 1024;
 /// such a head crosses alone, since what follows it may be a new owner's. A head whose status
 /// cannot be read is no upgrade (the transport refuses it), so what follows it may join it.
 fn interim_head(head: &[u8]) -> bool {
-    Records::new(head)
-        .map_while(Result::ok)
-        .find(|record| record.tag == tag::H_STATUS)
-        .and_then(|record| record.pod::<U32Rec>().ok())
-        .is_some_and(|status| status.value < 200)
+    busbar_plugin_sdk::host_side::codec::head::first_status(head).is_some_and(|status| status < 200)
 }
 
 /// SMALL ANSWER, ONE CROSSING: the pieces of `stream` core has already queued that join `set` (its

@@ -2020,33 +2020,30 @@ fn head_of(records: &[u8], answered: bool) -> Result<Inbound, NativeFailure> {
             "the transport handed up a second head on one stream",
         ));
     }
+    use busbar_plugin_sdk::host_side::codec::head::{head_parts, HeadFault, HeadPart};
     let mut status = None;
     let mut declared_len = None;
-    for record in Records::new(records) {
-        let record =
-            record.map_err(|_| NativeFailure::at(stage::FRAMER, "a malformed head record"))?;
-        match record.tag {
-            tag::H_STATUS => {
-                status = Some(
-                    record
-                        .pod::<U32Rec>()
-                        .map_err(|_| NativeFailure::at(stage::FRAMER, "a malformed status"))?
-                        .value,
-                );
+    // The records are read by the sdk (`head_parts`); core reads content-length itself.
+    head_parts(records, &mut |part| match part {
+        HeadPart::Status(value) => status = Some(value),
+        HeadPart::Field(name, value) => {
+            if name.eq_ignore_ascii_case("content-length") {
+                declared_len = std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|v| v.trim().parse::<u64>().ok());
             }
-            tag::PAIR => {
-                let (name, value) = record
-                    .pair()
-                    .map_err(|_| NativeFailure::at(stage::FRAMER, "a malformed head field"))?;
-                if name.eq_ignore_ascii_case("content-length") {
-                    declared_len = std::str::from_utf8(value)
-                        .ok()
-                        .and_then(|v| v.trim().parse::<u64>().ok());
-                }
-            }
-            _ => {}
         }
-    }
+    })
+    .map_err(|fault| {
+        NativeFailure::at(
+            stage::FRAMER,
+            match fault {
+                HeadFault::Record => "a malformed head record",
+                HeadFault::Status => "a malformed status",
+                HeadFault::Field => "a malformed head field",
+            },
+        )
+    })?;
     Ok(Inbound::Head {
         status,
         declared_len,
@@ -2058,13 +2055,7 @@ fn head_of(records: &[u8], answered: bool) -> Result<Inbound, NativeFailure> {
 /// a `connection` field nominates) dropped. Sized once.
 fn field_block(records: &[u8]) -> Result<SecureVec, NativeFailure> {
     let malformed = |_| NativeFailure::at(stage::FRAMER, "a malformed head field");
-    let pairs = || {
-        Records::new(records).filter_map(|record| match record {
-            Ok(record) if record.tag == tag::PAIR => Some(record.pair()),
-            Ok(_) => None,
-            Err(error) => Some(Err(error)),
-        })
-    };
+    let pairs = || busbar_plugin_sdk::host_side::codec::head::head_fields(records);
     // A first pass refuses a malformed field and notes whether a `connection` field names more
     // hop-by-hop fields; its lists are read in place, from the records, never gathered.
     let mut nominates = false;
