@@ -315,6 +315,46 @@ mod tests {
         assert_eq!(door.check(["calls", "bytes"]), Err(Undeclared));
     }
 
+    /// A row stated before its request's unit is registered (an auth instance's row during a data
+    /// request's credential check) is kept on the request's preparing ledger and adopted by the unit
+    /// when it opens: it posts on the unit's account, the request's principal, never to the stating
+    /// plugin's system identity. A row the unit states itself is newer and wins over an adopted one.
+    #[test]
+    fn a_row_stated_before_the_unit_opens_is_adopted_by_the_unit() {
+        let preparing = preparing();
+        assert!(!preparing.key().is_none());
+        let auth = door(KindCode::Auth);
+        let hook = door(KindCode::Hook);
+        auth.keep(preparing.key(), "calls", 2_000_000);
+        hook.keep(preparing.key(), "calls", 9_000_000);
+        let unit = open(u64::MAX - 11).expect("a unit");
+        hook.keep(unit.key(), "calls", 4_000_000);
+        assert!(adopt(&preparing, unit.key().get()), "an open unit adopts");
+        assert!(preparing.take().is_empty(), "adopted once, nothing left");
+        let rows = unit.take();
+        assert_eq!(
+            rows[auth.stater()]["calls"],
+            2_000_000,
+            "the auth row moved"
+        );
+        assert_eq!(
+            rows[hook.stater()]["calls"],
+            4_000_000,
+            "the unit's own later total wins"
+        );
+    }
+
+    /// With no unit open to adopt them, the preparing ledger keeps its rows: its drop hands them on
+    /// as unposted (recorded, never billed to a principal).
+    #[test]
+    fn rows_no_unit_adopts_stay_on_the_preparing_ledger() {
+        let preparing = preparing();
+        let auth = door(KindCode::Auth);
+        auth.keep(preparing.key(), "calls", 1_000_000);
+        assert!(!adopt(&preparing, u64::MAX - 13), "no unit is open");
+        assert_eq!(preparing.take()[auth.stater()]["calls"], 1_000_000);
+    }
+
     #[test]
     fn a_row_for_no_open_request_is_not_kept() {
         let ledger = open(u64::MAX - 9).expect("a unit");

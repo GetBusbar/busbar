@@ -38,7 +38,8 @@ use crate::plane_driver::port_intents::{IntentHost, Looked, Resolver, WorkIntent
 use crate::plane_driver::port_money::PortMoney;
 use crate::plane_driver::port_session::{Calls, Effects, SessionError, UpExchange, UsageMetadata};
 use crate::plane_driver::port_upstream::{
-    Candidate, Failure, Members, SendFailed, TargetIdentity, UpOpen, UpReply, UpSend, Wants, Whole,
+    Candidate, Failure, Members, RoutedHold, SendFailed, TargetIdentity, UpOpen, UpReply, UpSend,
+    Wants, Whole,
 };
 use crate::plane_driver::request_admission::{
     AdmittedRequest, RequestAllocation, RequestMemberSetReceipt, RequestRoutes, RequestWalk,
@@ -123,6 +124,8 @@ struct Plane {
     gov: Arc<GovState>,
     /// The window (settled, reserved) as each `upstream` call found it, in call order.
     upstreams: Mutex<Vec<(Count, Count)>>,
+    /// The money held on the group's monthly spend budget as each `upstream` call found it, in minor units.
+    monies: Mutex<Vec<i64>>,
     /// The operator's expectation of `widgets` (`<plane>.expected_units.widgets`); `None`: none stated.
     expected: Mutex<Option<u64>>,
 }
@@ -302,6 +305,7 @@ impl Calls for Plane {
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         self.upstreams.lock().unwrap().push(used(&self.gov));
+        self.monies.lock().unwrap().push(held_money(&self.gov));
         sink(PlaneOut::UpMethod("POST"));
         sink(PlaneOut::UpPath("/p"));
         sink(PlaneOut::UpEnd);
@@ -349,6 +353,12 @@ struct Walk {
     queue: VecDeque<Candidate>,
     request: Option<RequestWalk>,
     failed: usize,
+    /// The walk chooses its first member before the money is asked, as the egress walk does: the
+    /// member at the head of the queue.
+    chooses: bool,
+    /// Whether the member was chosen while the request was not yet admitted (`None`: never chosen).
+    chose_unadmitted: Option<bool>,
+    admitted: bool,
 }
 
 impl Members for Walk {
@@ -359,7 +369,17 @@ impl Members for Walk {
         receipt.walk_key().is_some()
     }
     fn admit_request(&mut self, _: &AdmittedRequest) -> bool {
+        self.admitted = true;
         true
+    }
+    async fn choose(&mut self, _: &Wants) -> RoutedHold {
+        if !self.chooses {
+            return RoutedHold::Unrouted;
+        }
+        self.chose_unadmitted = Some(!self.admitted);
+        self.queue.front().map_or(RoutedHold::Unrouted, |member| {
+            RoutedHold::Member(Arc::from(&*member.qualified_member))
+        })
     }
     async fn next(&mut self, _: &Wants) -> Option<Candidate> {
         self.queue.pop_front()
@@ -560,6 +580,7 @@ async fn rig(id: &str, cap: u64) -> Rig {
         plane: Plane {
             gov: Arc::clone(&gov),
             upstreams: Mutex::new(Vec::new()),
+            monies: Mutex::new(Vec::new()),
             expected: Mutex::new(None),
         },
         refusals: crate::plane_driver::port_session::WalkRefusals::new(),
@@ -625,6 +646,9 @@ fn request(rig: &Rig, unit: u64, members: &[&str]) -> Request {
         queue: members.iter().map(|member| candidate(member)).collect(),
         request: Some(RequestWalk::new(&context).unwrap()),
         failed: 0,
+        chooses: false,
+        chose_unadmitted: None,
+        admitted: false,
     };
     let allocation = RequestAllocation::new(context, Arc::clone(&rig.cost), NOW).unwrap();
     let refused = Arc::new(Mutex::new(None));
@@ -1306,4 +1330,137 @@ async fn n_refused_forward_walks_count_n_in_the_refused_walk_counter() {
     let (_, request, _) = answer_first(&rig, 870, b"forward m").await;
     assert!(admitted(&request));
     assert_eq!(counted.get(FAMILY), N, "a restated walk counts nothing");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The money hold: a spend budget holds the operator's estimate at the price of the member chosen
+// before admission, and follows the walk to each fallback member.
+// ---------------------------------------------------------------------------------------------
+
+/// Group `g` with a monthly spend budget of `cap` minor units, over the flat card: one widget costs
+/// one minor unit on member `m` and three on member `p`.
+fn priced(cap: u64) -> Arc<CostBasis> {
+    let limit = format!("{{ budget: {cap}, per: month }}");
+    let groups = BTreeMap::from([(
+        "g".to_string(),
+        GroupCfg {
+            enabled: true,
+            limits: vec![busbar_contract::yaml::from_str::<LimitCfg>(&limit).expect("parses")],
+            ..Default::default()
+        },
+    )]);
+    let card: BTreeMap<String, crate::config::RateEntryCfg> = BTreeMap::from([
+        (
+            "m".to_string(),
+            crate::config::RateEntryCfg::of([("widgets", 10_000_000)]),
+        ),
+        (
+            "p".to_string(),
+            crate::config::RateEntryCfg::of([("widgets", 30_000_000)]),
+        ),
+    ]);
+    Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))
+}
+
+async fn priced_rig(id: &str, cap: u64) -> Rig {
+    let mut rig = rig(id, 0).await;
+    rig.cost = priced(cap);
+    rig
+}
+
+/// The money held on group `g`'s monthly spend budget, in minor units.
+fn held_money(gov: &GovState) -> i64 {
+    gov.money_reserved_minor(
+        &crate::cost::group_bucket_id("g", "month", None),
+        budget_window("month", NOW),
+    )
+}
+
+/// The member is chosen BEFORE the money is asked, and the admission holds at that member's price:
+/// the walk's head `p` (3 a widget), not its cheaper `m`. Settling gives the hold back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admission_holds_at_the_member_chosen_before_it() {
+    let rig = priced_rig("vk_hold_chosen", 100).await;
+    rig.plane.expecting(Some(5));
+    let mut unit = request(&rig, 901, &["p", "m"]);
+    unit.walk.chooses = true;
+    Box::pin(serve(&rig, &mut unit, b"5", &mut Far::answering()))
+        .await
+        .expect("the chosen member serves");
+    assert_eq!(
+        unit.walk.chose_unadmitted,
+        Some(true),
+        "the member was chosen before the admission"
+    );
+    assert_eq!(
+        *rig.plane.monies.lock().unwrap(),
+        [15],
+        "5 widgets held at the chosen member's price before its upstream was asked"
+    );
+    settle(&rig, &unit, 200, true);
+    assert_eq!(held_money(&rig.gov), 0, "the settle gives the hold back");
+}
+
+/// On fallback the hold follows the member: `m` fails before any reply and `p` serves; `m`'s
+/// attempt found 5 held, `p`'s found 15.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fallback_reholds_at_the_next_members_price() {
+    let rig = priced_rig("vk_hold_fallback_driver", 100).await;
+    rig.plane.expecting(Some(5));
+    let mut unit = request(&rig, 902, &["m", "p"]);
+    unit.walk.chooses = true;
+    Box::pin(serve(&rig, &mut unit, b"5", &mut Far::failing(1)))
+        .await
+        .expect("the second member serves");
+    assert_eq!(unit.walk.failed, 1);
+    assert_eq!(
+        *rig.plane.monies.lock().unwrap(),
+        [5, 15],
+        "re-held at the fallback member's price before it was asked"
+    );
+    settle(&rig, &unit, 200, true);
+    assert_eq!(held_money(&rig.gov), 0);
+}
+
+/// A fallback whose hold does not fit the budget is refused under the budget's rule: the walk ends
+/// with the budget's refusal code and the dearer member is never asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fallback_whose_hold_does_not_fit_is_refused_with_the_budget_code() {
+    let rig = priced_rig("vk_hold_fallback_refused", 10).await;
+    rig.plane.expecting(Some(5));
+    let mut unit = request(&rig, 903, &["m", "p"]);
+    unit.walk.chooses = true;
+    let ran = Box::pin(serve(&rig, &mut unit, b"5", &mut Far::failing(1)))
+        .await
+        .expect("the walk ends answered");
+    assert_eq!(
+        *rig.plane.monies.lock().unwrap(),
+        [5],
+        "the dearer fallback was never asked"
+    );
+    assert_eq!(
+        ran.walk_refusal,
+        Some(busbar_plugin_sdk::fail::refused::R_BUDGET),
+        "refused with the budget's code"
+    );
+    settle(&rig, &unit, 502, false);
+    assert_eq!(held_money(&rig.gov), 0);
+}
+
+/// An admission whose hold at the chosen member's price does not fit is refused before any upstream
+/// is asked, and holds nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admission_whose_hold_does_not_fit_is_refused_before_its_upstream() {
+    let rig = priced_rig("vk_hold_admission_refused", 10).await;
+    rig.plane.expecting(Some(5));
+    let mut unit = request(&rig, 904, &["p"]);
+    unit.walk.chooses = true;
+    let refused = Box::pin(serve(&rig, &mut unit, b"5", &mut Far::answering())).await;
+    assert!(
+        matches!(refused, Err(SessionError::AdmissionRefused(_))),
+        "{refused:?}"
+    );
+    assert!(!admitted(&unit));
+    assert!(rig.plane.monies.lock().unwrap().is_empty());
+    assert_eq!(held_money(&rig.gov), 0);
 }
