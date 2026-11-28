@@ -34,6 +34,8 @@ pub struct Cases {
     pub open: Vec<Open>,
     pub suites: Vec<Suite>,
     pub migrate: Vec<Migrate>,
+    /// The source scan, fixtures and scenario cases (format 1.1 additions, `cases_more.rs`).
+    pub more: more::More,
 }
 
 /// Facts the runner needs to admit the image the way a pack would sign it.
@@ -42,6 +44,8 @@ pub struct ImageFacts {
     /// The header's `former_names` words, in order (the first is the plugin's alias word). Admission refuses an
     /// image whose header states other words.
     pub former_names: Vec<String>,
+    /// The deployment id (16 bytes) core stamps before any case runs, as a booted core would.
+    pub deployment: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -55,6 +59,10 @@ pub struct Describe {
     pub facts: Option<u64>,
     /// Items that must be present: (tag, exact body if stated).
     pub items: Vec<(u16, Option<Vec<u8>>)>,
+    /// `methods` and `facts` are the exact words, and no item beyond `items` is stated.
+    pub exact: bool,
+    /// Tags that must not be stated.
+    pub absent_items: Vec<u16>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,6 +100,8 @@ pub struct Open {
     pub call: Call,
     pub expect: OpenExpect,
     pub needs: Needs,
+    pub observe: more::Observe,
+    pub port: more::PortFacts,
 }
 
 pub enum Step {
@@ -159,6 +169,8 @@ pub struct Needs {
     pub trust: Vec<(String, String, u32)>,
     pub records: Vec<Record>,
     pub sockets: Option<Sockets>,
+    /// One FETCH (method, URL) that parks until the step that reaches it is cancelled (`cancel` steps).
+    pub park: Option<(String, String)>,
 }
 
 pub enum AuthExpect {
@@ -280,6 +292,9 @@ pub struct Suite {
 /// `migrate.<n>` as the file states them.
 pub fn case_ids(cases: &Cases) -> Vec<(String, String)> {
     let mut ids = vec![("admit".to_owned(), "admission".to_owned())];
+    if let Some(dir) = &cases.more.source {
+        ids.push(("scan".to_owned(), format!("source scan (R131): {dir}")));
+    }
     if cases.describe.is_some() {
         ids.push(("describe".to_owned(), "describe facts".to_owned()));
     }
@@ -294,6 +309,15 @@ pub fn case_ids(cases: &Cases) -> Vec<(String, String)> {
     }
     for (n, m) in cases.migrate.iter().enumerate() {
         ids.push((format!("migrate.{n}"), format!("migrate: {}", m.name)));
+    }
+    for (n, d) in cases.more.deliver.iter().enumerate() {
+        ids.push((format!("deliver.{n}"), format!("deliver: {}", d.name)));
+    }
+    for (n, l) in cases.more.login.iter().enumerate() {
+        ids.push((format!("login.{n}"), format!("login: {}", l.name)));
+    }
+    for (n, e) in cases.more.echo.iter().enumerate() {
+        ids.push((format!("echo.{n}"), format!("echo: {}", e.name)));
     }
     ids
 }
@@ -320,6 +344,7 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
         "migrate",
     ];
     known.extend(KINDS);
+    known.extend(more::TOP);
     root.only("", &known)?;
     let format = root
         .get("format")
@@ -357,9 +382,10 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
     let image = match root.get("image") {
         None => ImageFacts::default(),
         Some(n) => {
-            n.only("image", &["former_names"])?;
+            n.only("image", &["former_names", "deployment"])?;
             ImageFacts {
                 former_names: strings(n, "image", "former_names")?,
+                deployment: more::deployment(n.get("deployment"), "image.deployment")?,
             }
         }
     };
@@ -401,13 +427,23 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
         open,
         suites,
         migrate,
+        more: more::parse(&root, kind)?,
     })
 }
 
 fn describe(n: &Node, at: &str) -> Result<Describe, Error> {
     n.only(
         at,
-        &["name", "version", "schema", "methods", "facts", "items"],
+        &[
+            "name",
+            "version",
+            "schema",
+            "methods",
+            "facts",
+            "items",
+            "exact",
+            "absent_items",
+        ],
     )?;
     let mut items = Vec::new();
     for (i, item) in tables(n, at, "items")?.iter().enumerate() {
@@ -428,6 +464,8 @@ fn describe(n: &Node, at: &str) -> Result<Describe, Error> {
         methods: opt_u64(n, at, "methods")?,
         facts: opt_u64(n, at, "facts")?,
         items,
+        exact: opt_bool(n, at, "exact")?.unwrap_or(false),
+        absent_items: more::tags(n.get("absent_items"), &join(at, "absent_items"))?,
     })
 }
 
@@ -436,7 +474,7 @@ fn open_case(n: &Node, at: &str) -> Result<Open, Error> {
         at,
         &[
             "name", "instance", "settings", "call", "expect", "code", "text", "error", "field",
-            "needs",
+            "needs", "observe", "port",
         ],
     )?;
     let call = match opt_str(n, at, "call")?.as_deref() {
@@ -493,6 +531,8 @@ fn open_case(n: &Node, at: &str) -> Result<Open, Error> {
         call,
         expect,
         needs: needs(n.get("needs"), &join(at, "needs"))?,
+        observe: more::observe(n.get("observe"), &join(at, "observe"))?,
+        port: more::port_facts(n.get("port"), &join(at, "port"))?,
     })
 }
 
@@ -891,6 +931,7 @@ fn needs(n: Option<&Node>, at: &str) -> Result<Needs, Error> {
             "trust",
             "records",
             "sockets",
+            "park",
         ],
     )?;
     let mut needs = Needs {
@@ -981,6 +1022,14 @@ fn needs(n: Option<&Node>, at: &str) -> Result<Needs, Error> {
     }
     if let Some(s) = n.get("sockets") {
         needs.sockets = Some(sockets(s, &join(at, "sockets"))?);
+    }
+    if let Some(p) = n.get("park") {
+        let p_at = join(at, "park");
+        p.only(&p_at, &["method", "url"])?;
+        needs.park = Some((
+            opt_str(p, &p_at, "method")?.unwrap_or_else(|| "GET".to_owned()),
+            req_str(p, &p_at, "url")?,
+        ));
     }
     Ok(needs)
 }
@@ -1211,6 +1260,9 @@ fn settings_node(v: &Node, at: &str) -> Result<Vec<u8>, Error> {
         other => Ok(other.to_json(at)?.into_bytes()),
     }
 }
+
+#[path = "cases_more.rs"]
+pub mod more;
 
 #[cfg(test)]
 mod tests {
