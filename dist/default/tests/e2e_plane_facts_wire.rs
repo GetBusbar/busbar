@@ -1173,7 +1173,7 @@ mod e2e_plane_facts_wire {
     #[test]
     fn case3_a_file_export_record_carries_the_ledger_lines_facts_and_class_counts() {
         const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
-        busbar_plugin_loader::test_host::needs_dropped_in_plugins(FILE_IMAGE);
+        crate::common::needs_dropped_in_plugins(FILE_IMAGE);
         assert!(
             std::env::var_os(FILE_IMAGE).is_some(),
             "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file); \

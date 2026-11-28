@@ -223,7 +223,7 @@ pub fn fleet(trucks: &[(&str, String, &str)], convoys: &str) -> String {
 
 /// A deployment with the witness plane dropped in. A runner that does not provide it fails here, never later.
 pub fn witness(tag: &str) -> Deployment {
-    busbar_plugin_loader::test_host::needs_dropped_in_plugins(WITNESS_IMAGE);
+    crate::common::needs_dropped_in_plugins(WITNESS_IMAGE);
     std::env::var_os(WITNESS_IMAGE)
         .unwrap_or_else(|| panic!("busbar-ci-checks test-libs must provide {WITNESS_IMAGE}"));
     // DIAG-38790: the request path at debug, so a haul the node refuses or leaves unanswered says why in
