@@ -47,6 +47,7 @@ memio = ["dep:hyper"]
 # upstream error vocabulary (sseer, memchr). `billing` and `spans`/`jsonrpc` ride `count`/`json`, `media` rides `codec`.
 net = ["dep:http", "dep:idna", "dep:idna_adapter", "dep:percent-encoding"]
 protocol = ["dep:memchr", "dep:sseer"]
+config = []
 
 [dependencies]
 # The one unsafe crate (SDK-CRATE-DESIGN §10): the plugin boundary's C-layout values and entry glue, re-exported as
@@ -109,6 +110,10 @@ required-features = ["json"]
 [[test]]
 name = "moved_helpers_features"
 required-features = ["json", "count", "codec", "net", "protocol"]
+
+[[test]]
+name = "moved_config"
+required-features = ["config", "net"]
 
 # The workspace's lint rows, spelled here so a copy of this directory builds alone.
 [lints.rust]
