@@ -109,11 +109,16 @@ pub fn remove(path: &Path) -> io::Result<()> {
 /// A path that already exists as anything other than a directory is refused (`AlreadyExists`, as
 /// `std::fs::create_dir_all` answers), never reported as the directory the caller asked for.
 pub fn create_dir_all(path: &Path) -> io::Result<()> {
-    if path.as_os_str().is_empty() || path.is_dir() {
+    if path.as_os_str().is_empty() {
         return Ok(());
     }
-    if path.exists() {
-        return Err(crate::cold::durable::not_a_directory(path));
+    // One observation decides: separate `is_dir` and `exists` checks let a racing creator make the directory
+    // between them, and the loser then reported the new directory as "not a directory".
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(_) => return Err(crate::cold::durable::not_a_directory(path)),
+        // Missing (or unreadable): `create_dir` below creates it or reports the real failure.
+        Err(_) => {}
     }
     // Only a missing ancestor is created; an existing one that is not a directory is left to
     // `create_dir`, whose own error (`NotADirectory`) names the real failure.
@@ -123,12 +128,9 @@ pub fn create_dir_all(path: &Path) -> io::Result<()> {
     match std::fs::create_dir(path) {
         Ok(()) => sync_holding_dir(path),
         // A racing creator made it first; only its directory counts as created.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            if path.is_dir() {
-                Ok(())
-            } else {
-                Err(crate::cold::durable::not_a_directory(path))
-            }
+            Err(crate::cold::durable::not_a_directory(path))
         }
         Err(e) => Err(e),
     }
