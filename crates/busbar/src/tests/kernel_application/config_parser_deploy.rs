@@ -39,6 +39,7 @@ pub(crate) fn base_deploy() -> DeployCfg {
         plane_routes: Default::default(),
         plane_reserved: Default::default(),
         plane_registration_hooks: Default::default(),
+        pricing: Default::default(),
         instance_sections: Default::default(),
         backend_section: None,
         store: None,

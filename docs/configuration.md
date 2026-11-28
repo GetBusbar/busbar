@@ -33,6 +33,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [Listeners without TLS](#listeners-without-tls)
   - [`auth`](#auth)
   - [`groups`](#groups)
+  - [`pricing`](#pricing)
   - [`rate_card` and `per_request_fee`](#rate_card-and-per_request_fee)
   - [`store`](#store)
   - [`providers`](#providers)
@@ -1150,6 +1151,35 @@ declaring group itself enforces, and pool qualifiers inside a template are valid
 other limit's.
 
 ---
+
+### `pricing`
+
+One pricing table for every plugin kind. A price is `rate(subject, thing)`:
+
+- **subject** is `<kind>/<instance>[/<lane>]`, built by Busbar from what it knows (the instance that
+  answered, and for a plane the member it routed to), never from plugin text. Only planes have lanes.
+- **thing** is a ledger thing the plugin declares (`D_LEDGER`, `[a-z0-9_.:]{1,64}`, `.` separates a
+  qualifier such as `output.priority`), or a sum it declares.
+- **rate** is abstract micro-units per ONE unit of the thing, read exactly (the same scale as a plane's
+  `rate_card`; a string keeps a fraction exact, `"0.3"`).
+
+Only trailing wildcards are allowed: `<kind>/*` prices every instance of a kind, `plane/<term>/*` every lane
+of one plane, `plane/*` every plane. The most specific entry that matches a subject wins as a whole: its
+things are never merged with a wildcard's, so each price comes from one line. A thing no matching entry
+prices is recorded, never billed (Busbar warns once per subject and thing).
+
+```yaml
+pricing:
+  auth/corp-ldap:            { connections: 1000000 }   # "LDAP: 1 per connection"
+  plane/pools/claude-sonnet: { input: 3, output: 15, cache_read: "0.3", cache_write: "3.75" }
+  plane/pools/*:             { input: 5, output: 25 }   # any other member of `pools`
+  hook/headroom:             { checks: "0.01" }
+  export/*:                  { records: 0 }             # explicitly free
+```
+
+A plane's own `<term>.rate_card.<lane>.units` stays a permanent alias of `plane/<term>/<lane>`; writing the
+same subject both ways is refused. A plane's fees stay `<term>.fees`. Prices set here start a rate era when
+the configuration is applied; a signed rate-history amendment of the same subject wins over it.
 
 ### `rate_card` and `per_request_fee`
 
