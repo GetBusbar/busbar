@@ -183,11 +183,11 @@ pub enum PlaneOut<'o> {
     PreparedEstimates(crate::codec::fallback_wire::PreparedEstimates<'o>),
     AttemptUsage(crate::codec::fallback_wire::AttemptUsage<'o>),
     AttemptUsageEnd(crate::codec::fallback_wire::AttemptEnd),
-    /// LEDGER (generic, SDK rc.2): `count` more of `thing` for this session, ADDED to what its earlier answers
-    /// stated (never a running total).
+    /// LEDGER (generic, SDK rc.2): the session's total so far of `thing`, in millionths of a unit.
+    /// The LATEST row of a thing stands (never added to the earlier ones).
     Ledger {
         thing: &'o str,
-        count: u64,
+        total_micros: u64,
     },
     /// LEDGER_UNREAD (generic, SDK rc.2): this answer's ledger could not be read, for `reason`
     /// (`ledger::LU_UNREADABLE` or `LU_TRUNCATED`).

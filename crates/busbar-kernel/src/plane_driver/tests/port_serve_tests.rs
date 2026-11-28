@@ -112,7 +112,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpEnd => PlaneOut::UpEnd,
             It::Usage(class, amount) => PlaneOut::Ledger {
                 thing: class,
-                count: *amount,
+                total_micros: *amount * 1_000_000,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
             It::Conversation(bytes) => PlaneOut::Conversation(bytes),
@@ -2124,7 +2124,7 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
     let mut usage = SessionUsage::declaring(&["tokens"]);
-    usage.ledger("tokens", 4).unwrap();
+    usage.ledger("tokens", 4_000_000).unwrap();
     books.audit(&AuditRow {
         verdict: AUDIT_APPLIED,
         action: "act".into(),

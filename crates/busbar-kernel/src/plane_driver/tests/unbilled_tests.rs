@@ -75,7 +75,7 @@ enum It {
     UpMethod(&'static str),
     UpPath(&'static str),
     UpEnd,
-    /// An additive LEDGER row.
+    /// A LEDGER row: the total so far in WHOLE units (played as millionths).
     Usage(&'static str, u64),
 }
 
@@ -92,7 +92,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpEnd => PlaneOut::UpEnd,
             It::Usage(class, amount) => PlaneOut::Ledger {
                 thing: class,
-                count: *amount,
+                total_micros: *amount * 1_000_000,
             },
         });
     }

@@ -2193,7 +2193,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             let row = busbar_plugin_sdk::host_side::answer::decode_ledger_row(body)?;
             PlaneOut::Ledger {
                 thing: row.thing,
-                count: row.count,
+                total_micros: row.total_micros,
             }
         }
         t::ATTEMPT => {
@@ -4676,7 +4676,10 @@ mod tests {
             PlaneOut::Forward { stream } => format!("forward {stream}"),
             PlaneOut::Want(k, _) => format!("want {k:#x}"),
             PlaneOut::Fact(k, _) => format!("fact {k:#x}"),
-            PlaneOut::Ledger { thing, count } => format!("ledger {thing} {count}"),
+            PlaneOut::Ledger {
+                thing,
+                total_micros,
+            } => format!("ledger {thing} {total_micros}"),
             PlaneOut::Work {
                 op,
                 target,

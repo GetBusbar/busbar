@@ -478,27 +478,25 @@ pub fn decode_metrics(
     Ok(())
 }
 
-/// One LEDGER row as core reads it (SDK rc.2, generic part): `count` more of `thing` for the answer's request.
+/// One LEDGER row as core reads it (SDK rc.2, generic part): the request's total so far of `thing`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LedgerIn<'a> {
     pub thing: &'a str,
-    pub count: u64,
+    /// The request's total so far of the thing, in millionths of a unit.
+    pub total_micros: u64,
 }
 
-/// One LEDGER body, checked: Pod `LedgerRec` with `flags` within `ledger::LF_KNOWN`, then the thing (`ledger::valid_thing`). Whether the
+/// One LEDGER body, checked: Pod `LedgerRec`, then the thing (`ledger::valid_thing`). Whether the
 /// thing is one the image declared (D_LEDGER) is the caller's to judge: it holds the declaration.
 pub fn decode_ledger_row(body: &[u8]) -> Result<LedgerIn<'_>, RecErr> {
     let (row, thing) = LedgerRec::read_from_prefix(body).map_err(|_| RecErr::Size)?;
-    if row.flags & !ledger::LF_KNOWN != 0 {
-        return Err(RecErr::Reserved);
-    }
     let thing = core::str::from_utf8(thing).map_err(|_| RecErr::Utf8)?;
     if !ledger::valid_thing(thing) {
         return Err(RecErr::Utf8);
     }
     Ok(LedgerIn {
         thing,
-        count: row.count,
+        total_micros: row.total_micros,
     })
 }
 
@@ -1006,27 +1004,29 @@ mod tests {
         assert_eq!(calls, 0);
     }
 
-    /// SDK rc.2 money ruling: LEDGER rows are generic (any kind, any OK answer), additive per answer, read once
+    /// SDK rc.2 money ruling: LEDGER rows are generic (any kind, any OK answer), latest total per thing, read once
     /// and all or nothing; LEDGER_UNREAD is one reason byte, at most once per answer.
     #[test]
     fn ledger_rows_are_decoded_all_or_nothing() {
         use crate::records::{LedgerRec, ledger};
         let mut r = Reply::new();
-        r.put_ledger("tokens.out", 7).expect("ledger");
+        r.put_ledger("tokens.out", 7_000_000).expect("ledger");
         r.put(tag::TEXT, b"other").expect("text");
-        r.put_ledger("tokens.out", 5).expect("ledger");
-        r.put_ledger("connections", 1).expect("ledger");
+        r.put_ledger("tokens.out", 5_000_000).expect("ledger");
+        r.put_ledger("connections", ledger::MICROS).expect("ledger");
         let a = Answer::parse(Status::OK, r.as_bytes()).expect("valid");
         let mut seen = Vec::new();
-        let unread = decode_ledger(&a, &mut |row| seen.push((row.thing.to_owned(), row.count)))
-            .expect("well formed");
+        let unread = decode_ledger(&a, &mut |row| {
+            seen.push((row.thing.to_owned(), row.total_micros))
+        })
+        .expect("well formed");
         assert_eq!(unread, None);
         assert_eq!(
             seen,
             [
-                (String::from("tokens.out"), 7),
-                (String::from("tokens.out"), 5),
-                (String::from("connections"), 1)
+                (String::from("tokens.out"), 7_000_000),
+                (String::from("tokens.out"), 5_000_000),
+                (String::from("connections"), 1_000_000)
             ]
         );
 
@@ -1041,18 +1041,17 @@ mod tests {
         );
         assert_eq!(calls, 1);
 
-        // Malformed: a nonzero reserved word, a thing outside the grammar, an unknown reason, two LEDGER_UNREAD.
+        // Malformed: a body one word long, a thing outside the grammar, an unknown reason, two LEDGER_UNREAD.
         let bad_r = {
             let mut r = Reply::new();
             r.put_ledger("ok", 1).expect("ledger");
-            r.put_pod_tail(tag::LEDGER, &LedgerRec { count: 1, flags: 1 }, b"ok")
-                .expect("raw");
+            r.put(tag::LEDGER, &[1, 0, 0]).expect("raw");
             r
         };
         let bad_thing = {
             let mut r = Reply::new();
             r.put_ledger("ok", 1).expect("ledger");
-            r.put_pod_tail(tag::LEDGER, &LedgerRec { count: 1, flags: 0 }, b"Not Ok")
+            r.put_pod_tail(tag::LEDGER, &LedgerRec { total_micros: 1 }, b"Not Ok")
                 .expect("raw");
             r
         };

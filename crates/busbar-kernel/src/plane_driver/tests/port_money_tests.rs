@@ -42,7 +42,7 @@ fn usage(rows: &[(&str, u64)]) -> SessionUsage {
     let described: Vec<&str> = rows.iter().map(|row| row.0).collect();
     let mut u = SessionUsage::declaring(&described);
     for &(class, amount) in rows {
-        u.ledger(class, amount).unwrap();
+        u.ledger(class, amount * 1_000_000).unwrap();
     }
     u
 }
