@@ -6,7 +6,9 @@
 //! and maps what they read onto its own items; the refusal set is the interface's, one `RecErr` each.
 
 use crate::plane::{self as p, tag as t};
-use crate::records::{Rec, RecDelRec, RecErr, RecPredRec, RecPutRec, Records, commit, tag as g};
+use crate::records::{
+    Rec, RecDelRec, RecErr, RecPredRec, RecPutRec, Records, Writer, commit, tag as g,
+};
 
 const DX_BITS: u32 = p::DX_RESIGHT | p::DX_OUTSTANDING | p::DX_BROADCAST | p::DX_FINAL;
 
@@ -311,6 +313,24 @@ pub fn commit_ops(ops: Records<'_>) -> Result<(), RecErr> {
             }
             tag => return Err(RecErr::Unknown(tag)),
         }
+    }
+    Ok(())
+}
+
+/// Why [`copy_records`] stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyFault {
+    /// The argument is not well-framed records.
+    NotRecords,
+    /// The next record does not fit the writer.
+    NoRoom,
+}
+
+/// Copies an argument that is already §8.8 records into `w`, record by record.
+pub fn copy_records(w: &mut impl Writer, arg: &[u8]) -> Result<(), CopyFault> {
+    for rec in Records::new(arg) {
+        let rec = rec.map_err(|_| CopyFault::NotRecords)?;
+        w.put(rec.tag, rec.body).map_err(|_| CopyFault::NoRoom)?;
     }
     Ok(())
 }
