@@ -793,3 +793,34 @@ fn production_and_test_lines_are_counted_apart() {
     let source = "// comment\n\nfn a() {\n    1\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        2\n    }\n}\nfn b() {}\n";
     assert_eq!(count_lines(source), (4, 6));
 }
+
+// ---- the engine conformance suites ---------------------------------------------------------------------------------
+
+/// The release engine job runs every `testing/conformance/suites.tsv` row with `BUSBAR_BIN` and
+/// `CONFORMANCE_SUITE` only; the ModernCI driver adds `CONFORMANCE_OUT`. A suite script therefore
+/// derives its own output directory and never refuses, or indexes the environment, for the variable.
+#[test]
+fn engine_suite_scripts_do_not_require_the_drivers_output_directory() {
+    let root = repo_root();
+    let rows = std::fs::read_to_string(root.join("testing/conformance/suites.tsv")).expect("suites.tsv");
+    let mut scripts = BTreeSet::new();
+    for line in rows.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        let (_, command) = line.split_once('\t').expect("<suite>\t<command>");
+        let script = command
+            .split_whitespace()
+            .find(|w| w.starts_with("testing/"))
+            .expect("the command names a script under testing/");
+        scripts.insert(script.to_string());
+    }
+    let required = ["${CONFORMANCE_OUT:?", "environ[\"CONFORMANCE_OUT\"]"];
+    let mut found = Vec::new();
+    for script in &scripts {
+        let source = std::fs::read_to_string(root.join(script)).expect("the suite script");
+        for pattern in required {
+            if source.contains(pattern) {
+                found.push(format!("{script}: requires CONFORMANCE_OUT (`{pattern}`)"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
