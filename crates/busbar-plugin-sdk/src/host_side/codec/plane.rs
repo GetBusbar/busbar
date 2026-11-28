@@ -498,3 +498,29 @@ pub fn read_tick(answer: &[u8]) -> Result<Tick<'_>, RecErr> {
     }
     Ok(Tick(answer))
 }
+
+/// The one RESOURCE_ECHO a piece states, if any (a second, or one that does not read, is `Err`).
+pub fn expected_resource_echo(
+    bytes: &[u8],
+) -> Result<Option<crate::resource_admission::DescriptorEcho<'_>>, ()> {
+    let mut expected = None;
+    for rec in Records::new(bytes) {
+        let rec = rec.map_err(|_| ())?;
+        if rec.tag == tag::RESOURCE_ECHO {
+            if expected.is_some() {
+                return Err(());
+            }
+            expected = Some(crate::resource_admission::echo_record(rec).map_err(|_| ())?);
+        }
+    }
+    Ok(expected)
+}
+
+/// The status a far end's head piece states (its H_STATUS); `None` when it states none readable.
+pub fn head_status(bytes: &[u8]) -> Option<u16> {
+    Records::new(bytes)
+        .filter_map(Result::ok)
+        .find(|rec| rec.tag == generic::H_STATUS)
+        .and_then(|rec| rec.pod::<U32Rec>().ok())
+        .and_then(|status| u16::try_from(status.value).ok())
+}

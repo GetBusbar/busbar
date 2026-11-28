@@ -782,22 +782,7 @@ pub(crate) struct Buffered<'a> {
     emits: Owned<Vec<(u64, busbar_contract::secure::SecureVec)>>,
 }
 
-fn expected_resource_echo(
-    bytes: &[u8],
-) -> Result<Option<busbar_plugin_sdk::resource_admission::DescriptorEcho<'_>>, ()> {
-    let mut expected = None;
-    for rec in busbar_plugin_sdk::records::Records::new(bytes) {
-        let rec = rec.map_err(|_| ())?;
-        if rec.tag == busbar_plugin_sdk::plane::tag::RESOURCE_ECHO {
-            if expected.is_some() {
-                return Err(());
-            }
-            expected =
-                Some(busbar_plugin_sdk::resource_admission::echo_record(rec).map_err(|_| ())?);
-        }
-    }
-    Ok(expected)
-}
+use busbar_plugin_sdk::host_side::codec::plane::expected_resource_echo;
 
 impl<'a> Buffered<'a> {
     pub(crate) fn new(inner: &'a dyn Effects) -> Self {
@@ -1438,15 +1423,8 @@ enum Walk {
     Failed,
 }
 
-/// The status a far end's head piece states (its H_STATUS); `None` when it states none readable.
-fn head_status(bytes: &[u8]) -> Option<u16> {
-    use busbar_plugin_sdk::records::{tag, Records, U32Rec};
-    Records::new(bytes)
-        .filter_map(Result::ok)
-        .find(|rec| rec.tag == tag::H_STATUS)
-        .and_then(|rec| rec.pod::<U32Rec>().ok())
-        .and_then(|status| u16::try_from(status.value).ok())
-}
+/// The status a far end's head piece states: the sdk's reader.
+use busbar_plugin_sdk::host_side::codec::plane::head_status;
 
 /// Who a DATA unit's issue is judged for ([`Once::data_issue`]).
 pub(crate) struct IssueCaller<'a> {
