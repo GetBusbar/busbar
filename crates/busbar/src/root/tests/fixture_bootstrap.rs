@@ -132,6 +132,7 @@ pub(crate) async fn open_reader(
         Guard::from_config(&cfg.destinations())?,
         cfg,
         images.images.clone(),
+        None,
     )?;
     let configured = configured(cfg, &[])?;
     // No plane opens here with route auth facts written.
