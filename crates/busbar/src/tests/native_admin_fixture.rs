@@ -1903,6 +1903,11 @@ pub(crate) mod graceful_stop_tests {
             .output()
             .expect("run the phase in its own process");
         let out = String::from_utf8_lossy(&output.stdout).into_owned();
+        if output.status.success()
+            && busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&out)
+        {
+            crate::root::exit::needs_dropped_in_plugins("what its child needs");
+        }
         assert!(
             output.status.success() && out.contains(DONE),
             "phase {phase} failed ({}):\n{out}\n{}",

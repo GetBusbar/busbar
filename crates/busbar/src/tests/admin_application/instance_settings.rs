@@ -77,9 +77,13 @@ async fn instance_settings_survives_a_cold_store_reopen() {
                         status.success(),
                         "cold Store {phase} failed: {status}: {output}"
                     );
+                    // A first phase that ended early leaves nothing for the restart to reopen: the test ends
+                    // here as its child did, never running the restart over an empty directory.
+                    if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output) {
+                        crate::root::exit::needs_dropped_in_plugins("what its child needs");
+                    }
                     assert!(
-                        output.contains(WITNESS)
-                            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
+                        output.contains(WITNESS),
                         "cold Store {phase} did not finish"
                     );
                     break;
