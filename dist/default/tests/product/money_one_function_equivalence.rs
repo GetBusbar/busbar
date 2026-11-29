@@ -865,13 +865,12 @@ mod declared {
     include!(concat!(env!("OUT_DIR"), "/linked_native_images.rs"));
 
     pub(super) fn open_classes() -> Vec<String> {
-        use busbar_plugin_abi::plane::{tag::D_USAGE_CLASS, UsageClassRec};
-        use busbar_plugin_abi::records::Rec;
-        use busbar_plugin_abi::types::KindCode;
         use busbar_plugin_loader::instance::{Ceilings, ImagesBuilder, SlotTable};
+        use busbar_plugin_sdk::records::tag::D_LEDGER;
+        use busbar_plugin_sdk::types::KindCode;
 
         let mut builder = ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::host_vt::HOST,
+            &busbar_plugin_loader::host_fns::HOST,
             std::sync::Arc::new(SlotTable::new()),
             Ceilings::DEFAULT,
         );
@@ -892,13 +891,10 @@ mod declared {
                 .described(&identity)
                 .expect("the admitted plane remains owned");
             for (tag, body) in &described.items {
-                if *tag != D_USAGE_CLASS {
+                if *tag != D_LEDGER {
                     continue;
                 }
-                let (_, text) = Rec { tag: *tag, body }
-                    .pod_tail::<UsageClassRec>()
-                    .expect("admission checked the usage-class record");
-                let class = std::str::from_utf8(text).expect("admission checked class text");
+                let class = std::str::from_utf8(body).expect("admission checked class text");
                 if !busbar_contract::test_units::RESERVED_UNITS.contains(&class) {
                     classes.insert(class.to_owned());
                 }

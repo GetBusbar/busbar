@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use tokio::sync::Notify;
 
 use crate::config::min3::ProvisioningCfg;

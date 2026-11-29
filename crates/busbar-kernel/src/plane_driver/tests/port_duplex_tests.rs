@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     ATT_RETRY, AUDIT_DEGRADED, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
     MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT,
-    P_TIMER, SRC_REPORTED,
+    P_TIMER,
 };
 use busbar_ports::plane::{core_carrier, PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
@@ -97,11 +97,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpEnd => PlaneOut::UpEnd,
             It::UpCut => PlaneOut::UpCut,
             It::WakeAt(at) => PlaneOut::WakeAt(*at),
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: SRC_REPORTED,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                total_micros: *amount * 1_000_000,
             },
             It::Output(bytes) => PlaneOut::Output {
                 content_type: "test.output",
@@ -178,11 +176,10 @@ impl Calls for Plane {
             .into_iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect();
-        (0, classes.into(), Arc::default())
+        (0, classes.into())
     }
 
     fn request(
@@ -461,7 +458,7 @@ impl Gate {
 
 /// The refusal an output gate answers in these tests.
 fn policy_refusal() -> SessionError {
-    SessionError::CoreRefused(busbar_plugin_abi::fail::refused::R_POLICY)
+    SessionError::CoreRefused(busbar_plugin_sdk::fail::refused::R_POLICY)
 }
 
 impl<'a> Fx<'a> {
@@ -1071,6 +1068,7 @@ fn a_caller_that_drops_ends_the_session_and_what_the_plane_stated_is_what_settle
         vec![
             [commit(), vec![It::Usage("requests", 1)]].concat(),
             vec![It::UpMsg(TEXT, b"a"), It::Usage("text_tokens_in", 7)],
+            // A LEDGER row is the total so far: 7, then 9.
             [vec![It::Usage("text_tokens_in", 9)], over()].concat(),
         ],
     )
@@ -1085,7 +1083,10 @@ fn a_caller_that_drops_ends_the_session_and_what_the_plane_stated_is_what_settle
         Some(&(FROM_CORE, 0, P_CLIENT_GONE, Vec::new())),
         "the plane is told the caller went away, so it can state its final total"
     );
-    let stated = vec![("requests".to_owned(), 1), ("text_tokens_in".to_owned(), 9)];
+    let stated = vec![
+        ("requests".to_owned(), 1_000_000),
+        ("text_tokens_in".to_owned(), 9_000_000),
+    ];
     assert_eq!(
         ran.usage, stated,
         "the session's usage is its running total"
@@ -1227,7 +1228,10 @@ fn a_plane_call_that_fails_mid_session_ends_it_and_lets_the_far_end_go() {
     assert_eq!(ran.wire.closed.load(Ordering::SeqCst), 1);
     assert_eq!(
         ran.last_shown,
-        [("requests".to_owned(), 1), ("text_tokens_in".to_owned(), 4)],
+        [
+            ("requests".to_owned(), 1_000_000),
+            ("text_tokens_in".to_owned(), 4_000_000)
+        ],
         "what was stated before the failure is still what the unit settles on"
     );
 }
@@ -1583,7 +1587,7 @@ fn c_session_order_timer_and_client_pieces_are_delivered_in_turn() {
     // The wake time passes while the plane is still answering the caller's message: the timer piece is
     // handed only once that answer is done, never beside it.
     let dwell = Duration::from_millis(200);
-    let wake = busbar_plugin_abi::host_side::host_vt::vt::mono() + 50_000_000;
+    let wake = busbar_plugin_sdk::host_side::host_vt::vt::mono() + 50_000_000;
     let mut session = Session::new(
         vec![says(TEXT, b"c")],
         vec![
@@ -1740,7 +1744,7 @@ fn the_messages_of_the_committing_answer_follow_the_101_in_the_order_written() {
 #[test]
 fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
     let start = Instant::now();
-    let now = busbar_plugin_abi::host_side::host_vt::vt::mono();
+    let now = busbar_plugin_sdk::host_side::host_vt::vt::mono();
     let ms = |n: u64| now + n * 1_000_000;
     let (replaced, near, next) = (250, 50, 600);
     let ran = Session::new(
@@ -1811,7 +1815,7 @@ fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_t
     assert!(
         matches!(
             ran.result,
-            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_abi::fail::refused::R_BUDGET
+            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_sdk::fail::refused::R_BUDGET
         ),
         "the session ends refused for budget: {:?}",
         ran.result
@@ -1821,17 +1825,17 @@ fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_t
         "nothing more goes to the provider"
     );
     let mut reason = vec![0u8; 16];
-    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes());
+    reason[..4].copy_from_slice(&busbar_plugin_sdk::plane::END_BUDGET_EXHAUSTED.to_le_bytes());
     let handed = ran.plane.handed();
     assert_eq!(
         handed.last(),
-        Some(&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)),
+        Some(&(FROM_CORE, 0, busbar_plugin_sdk::plane::P_ENDING, reason)),
         "the plane is told why core ends the unit, last"
     );
     assert_eq!(
         handed
             .iter()
-            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .filter(|h| h.2 == busbar_plugin_sdk::plane::P_ENDING)
             .count(),
         1,
         "once"
@@ -1856,7 +1860,7 @@ fn a_cut_session_on_a_plane_without_d_ending_ends_with_no_last_message() {
     assert!(
         matches!(
             ran.result,
-            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_abi::fail::refused::R_BUDGET
+            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_sdk::fail::refused::R_BUDGET
         ),
         "the session ends refused for budget: {:?}",
         ran.result
@@ -1865,7 +1869,7 @@ fn a_cut_session_on_a_plane_without_d_ending_ends_with_no_last_message() {
         ran.plane
             .handed()
             .iter()
-            .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
+            .all(|h| h.2 != busbar_plugin_sdk::plane::P_ENDING),
         "no P_ENDING is sent"
     );
     assert_eq!(client_view(&ran.side_items), ["head 101"]);
@@ -1884,17 +1888,17 @@ fn a_session_at_its_limit_hands_its_plane_the_deadline_and_writes_its_last_messa
     let ran = session.run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
     let mut reason = vec![0u8; 16];
-    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes());
+    reason[..4].copy_from_slice(&busbar_plugin_sdk::plane::END_DEADLINE.to_le_bytes());
     let handed = ran.plane.handed();
     assert_eq!(
         handed.last(),
-        Some(&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)),
+        Some(&(FROM_CORE, 0, busbar_plugin_sdk::plane::P_ENDING, reason)),
         "the plane is told why core ends the unit, last"
     );
     assert_eq!(
         handed
             .iter()
-            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .filter(|h| h.2 == busbar_plugin_sdk::plane::P_ENDING)
             .count(),
         1,
         "once"
@@ -1925,22 +1929,22 @@ fn a_session_at_its_limit_on_a_plane_without_d_ending_is_told_the_caller_is_gone
     );
     assert!(handed
         .iter()
-        .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING));
+        .all(|h| h.2 != busbar_plugin_sdk::plane::P_ENDING));
     assert_eq!(client_view(&ran.side_items), ["head 101"]);
 }
 
 /// The EndingRec core hands a plane it ends for an output gate's refusal (END_POLICY_BLOCKED).
 fn policy_blocked() -> Handed {
     let mut reason = vec![0u8; 16];
-    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_POLICY_BLOCKED.to_le_bytes());
-    (FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)
+    reason[..4].copy_from_slice(&busbar_plugin_sdk::plane::END_POLICY_BLOCKED.to_le_bytes());
+    (FROM_CORE, 0, busbar_plugin_sdk::plane::P_ENDING, reason)
 }
 
 fn ended_policy_blocked(ran: &Ran) {
     assert!(
         matches!(
             ran.result,
-            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_abi::fail::refused::R_POLICY
+            Err(SessionError::CoreRefused(code)) if code == busbar_plugin_sdk::fail::refused::R_POLICY
         ),
         "the session ends with the gate's refusal: {:?}",
         ran.result
@@ -1954,7 +1958,7 @@ fn ended_policy_blocked(ran: &Ran) {
     assert_eq!(
         handed
             .iter()
-            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .filter(|h| h.2 == busbar_plugin_sdk::plane::P_ENDING)
             .count(),
         1,
         "once"
@@ -2008,7 +2012,8 @@ fn a_rejected_transcript_ends_the_session_policy_blocked_and_no_later_message_is
         ]
     );
     assert!(
-        ran.usage.contains(&("text_tokens_in".to_owned(), 7)),
+        ran.usage
+            .contains(&("text_tokens_in".to_owned(), 7_000_000)),
         "the far end's usage is settled: {:?}",
         ran.usage
     );
@@ -2100,7 +2105,7 @@ fn a_session_with_no_gate_relays_every_message_and_is_never_blocked() {
         ran.plane
             .handed()
             .iter()
-            .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
+            .all(|h| h.2 != busbar_plugin_sdk::plane::P_ENDING),
         "no P_ENDING is sent"
     );
 }
@@ -2126,15 +2131,15 @@ fn a_draining_engine_hands_a_held_sessions_plane_the_reason_and_answers_after_it
     session.plane.ending = true;
     let ran = session.run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
-    let mut reason = vec![0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
-    reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DRAINING.to_le_bytes());
+    let mut reason = vec![0u8; std::mem::size_of::<busbar_plugin_sdk::plane::EndingRec>()];
+    reason[..4].copy_from_slice(&busbar_plugin_sdk::plane::END_DRAINING.to_le_bytes());
     let handed = ran.plane.handed();
     assert_eq!(
         handed
             .iter()
-            .filter(|h| h.2 == busbar_plugin_abi::plane::P_ENDING)
+            .filter(|h| h.2 == busbar_plugin_sdk::plane::P_ENDING)
             .collect::<Vec<_>>(),
-        [&(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, reason)],
+        [&(FROM_CORE, 0, busbar_plugin_sdk::plane::P_ENDING, reason)],
         "the plane is told once that core ends the unit for a drain"
     );
     assert_eq!(
@@ -2168,7 +2173,7 @@ fn a_draining_engine_answers_at_once_for_a_plane_without_d_ending() {
         ran.plane
             .handed()
             .iter()
-            .all(|h| h.2 != busbar_plugin_abi::plane::P_ENDING),
+            .all(|h| h.2 != busbar_plugin_sdk::plane::P_ENDING),
         "no P_ENDING is sent"
     );
     assert_eq!(ran.endings, [Ending::Draining]);
@@ -2244,16 +2249,16 @@ fn ending_record_carries_an_additive_drain_window_tail() {
     let caller = Side::new(&script);
     let fx = Fx::new(&caller);
     let (mut task, _) = Task::begin(&plane, &req(), b"", &fx).unwrap();
-    let _ = task.ending(busbar_plugin_abi::plane::END_DEADLINE, &fx);
+    let _ = task.ending(busbar_plugin_sdk::plane::END_DEADLINE, &fx);
     let mut expected = vec![0u8; 16];
-    expected[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DEADLINE.to_le_bytes());
+    expected[..4].copy_from_slice(&busbar_plugin_sdk::plane::END_DEADLINE.to_le_bytes());
     assert_eq!(
-        std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>(),
+        std::mem::size_of::<busbar_plugin_sdk::plane::EndingRec>(),
         16
     );
     assert_eq!(
         plane.handed(),
-        vec![(FROM_CORE, 0, busbar_plugin_abi::plane::P_ENDING, expected)]
+        vec![(FROM_CORE, 0, busbar_plugin_sdk::plane::P_ENDING, expected)]
     );
 }
 

@@ -25,9 +25,10 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///   contract: adding a field to it widens what a `fields:`-less sink receives, so it is a
 ///   DISCLOSURE change and belongs in release notes as one.
 ///
-/// ONE TYPE, BOTH LANES: the discriminant is the stream's position in [`ExportStream::ALL`], the
-/// order the export kind's Statement tail (`streams[]`) and `DeliverIn` carry it in; the serde
-/// token is [`ExportStream::as_token`].
+/// ONE TYPE, BOTH LANES: the discriminant is the stream's id, the number the export kind's D_STREAMS
+/// and `deliver` carry it as ([`ExportStream::from_id`]); the serde token is [`ExportStream::as_token`].
+/// F10: ids 7 and 8 (two 1.5.5 content streams of one plane) are retired, named by no stream and never
+/// reused, so the ids are not positions in [`ExportStream::ALL`].
 ///
 /// `audit` is deliberately NOT here. It was a USE CASE masquerading as a data type: an auditor is a
 /// SINK whose projection includes the right streams (`logs` + `identity` + `routing` + `events` +
@@ -36,33 +37,26 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ExportStream {
     /// Aggregate counters/gauges/histograms; no individual attribution. Lowest sensitivity.
-    Metrics = 0,
+    Metrics = busbar_plugin_sdk::export::STREAM_METRICS as u8,
     /// The per-request operational record.
-    Logs = 1,
+    Logs = busbar_plugin_sdk::export::STREAM_LOGS as u8,
     /// The per-request span tree.
-    Traces = 2,
-    /// Per-request tokens + spend.
-    Costs = 3,
+    Traces = busbar_plugin_sdk::export::STREAM_TRACES as u8,
+    /// Per-request spend, with the unit's sealed usage classes (`usage`).
+    Costs = busbar_plugin_sdk::export::STREAM_COSTS as u8,
     /// Per-request ROUTING PROVENANCE — candidates, exclusions and their reasons, the selection,
     /// failovers, hook verdicts. The stream that answers "why did this go THERE".
-    Rulings = 4,
+    Rulings = busbar_plugin_sdk::export::STREAM_ROUTING as u8,
     /// Engine lifecycle, hash-chained: admin mutations, config applies, plugin loads AND refusals,
     /// boot, shutdown. The only non-aggregate stream that is not per-request.
-    Events = 5,
+    Events = busbar_plugin_sdk::export::STREAM_EVENTS as u8,
     /// Per-request WHO — the pseudonymization switch: a sink without it gets the same records with
     /// nobody's name attached.
-    Identity = 6,
-    /// Reserved: request content, superseded by [`ExportStream::Content`] and never produced. The
-    /// number stays (never renumbered or reused); its token is refused at config load.
-    ReservedRequest = 7,
-    /// Reserved: response content, superseded by [`ExportStream::Content`] and never produced. The
-    /// number stays (never renumbered or reused); its token is refused at config load.
-    ReservedResponse = 8,
+    Identity = busbar_plugin_sdk::export::STREAM_IDENTITY as u8,
     /// Request and response content as chunked lines, one stream (IF r33 section 49). Highest
-    /// sensitivity. 7 and 8 stay reserved ([`ExportStream::ReservedRequest`],
-    /// [`ExportStream::ReservedResponse`]), which are never produced.
+    /// sensitivity. Ids 7 and 8 are retired (F10), never reused.
     /// No producer exists in 1.6.0, so a `content` subscription is refused at config load.
-    Content = 9,
+    Content = busbar_plugin_sdk::export::STREAM_CONTENT as u8,
 }
 
 impl ExportStream {
@@ -75,8 +69,6 @@ impl ExportStream {
         ExportStream::Rulings,
         ExportStream::Events,
         ExportStream::Identity,
-        ExportStream::ReservedRequest,
-        ExportStream::ReservedResponse,
         ExportStream::Content,
     ];
 
@@ -91,10 +83,17 @@ impl ExportStream {
             ExportStream::Rulings => "routing",
             ExportStream::Events => "events",
             ExportStream::Identity => "identity",
-            ExportStream::ReservedRequest => "request_content",
-            ExportStream::ReservedResponse => "response_content",
             ExportStream::Content => "content",
         }
+    }
+
+    /// The stream an export id names: `None` for an id past the vocabulary and for a retired one (F10:
+    /// 7 and 8), which no stream ever holds again.
+    pub fn from_id(id: u32) -> Option<ExportStream> {
+        ExportStream::ALL
+            .iter()
+            .copied()
+            .find(|s| u32::from(*s as u8) == id)
     }
 
     /// Parse a config/wire token into a stream. `None` for anything not in the frozen vocabulary —
@@ -126,7 +125,6 @@ impl ExportStream {
                 F::MemberSet,
                 F::MemberRequested,
                 F::MemberServed,
-                F::Provider,
                 F::Outcome,
                 F::Status,
                 F::LatencyMs,
@@ -144,15 +142,13 @@ impl ExportStream {
                 F::Ingress,
                 F::Op,
                 F::Lane,
-                F::Provider,
                 F::Member,
             ],
             ExportStream::Costs => &[
                 F::CorrelationId,
                 F::Ts,
-                F::UnitsIn,
-                F::UnitsOut,
                 F::CostCents,
+                F::Usage,
                 F::MemberSet,
                 F::Member,
             ],
@@ -183,8 +179,6 @@ impl ExportStream {
                 F::KeyId,
                 F::Groups,
             ],
-            // Reserved slots: refused at config load and never produced, so they grant nothing.
-            ExportStream::ReservedRequest | ExportStream::ReservedResponse => &[],
             ExportStream::Content => &[
                 F::CorrelationId,
                 F::Ts,
@@ -199,9 +193,7 @@ impl ExportStream {
     pub const fn pinned_fields(self) -> &'static [ExportField] {
         use ExportField as F;
         match self {
-            ExportStream::Metrics
-            | ExportStream::ReservedRequest
-            | ExportStream::ReservedResponse => &[],
+            ExportStream::Metrics => &[],
 
             ExportStream::Logs
             | ExportStream::Costs

@@ -14,7 +14,7 @@ use busbar_core_connector::framed_stream::session::{Inbound, Payload};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 use busbar_kernel::plane_driver::port_duplex::{ClientEvent, Ending};
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
-use busbar_plugin_abi::transport::{MSG_BINARY, MSG_FIN, MSG_TEXT};
+use busbar_plugin_sdk::transport::{MSG_BINARY, MSG_FIN, MSG_TEXT};
 
 use super::{event_of, handed_on, handed_target, UpgradePipe, ADOPTED_STREAM};
 

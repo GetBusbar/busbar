@@ -36,7 +36,7 @@ use foldhash::HashMap;
 
 use busbar_contract::records::VirtualKey;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 use busbar_ports::auth::Identity;
 
 use super::admission_table::{Admission, Facts, Verified, VerifyBy};

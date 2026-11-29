@@ -214,6 +214,7 @@ pub(crate) async fn build_boot_generation(
         boot_store: opened.core,
         secret_resolver,
         narrator: None,
+        ledger: None,
     })
     .await
 }

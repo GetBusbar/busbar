@@ -7,7 +7,7 @@ use busbar_artifact_metadata::{
     settings_schema::statement_schema,
     BLOB_ABSENT, BLOB_JSON,
 };
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 use zerocopy::FromZeros;
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"}}}"#;

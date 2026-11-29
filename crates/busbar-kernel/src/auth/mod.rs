@@ -454,6 +454,7 @@ pub fn admin_call_context(id: crate::state::InvocationId) -> busbar_ports::CallC
         request_id: id.request_id().get(),
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -675,7 +676,7 @@ pub(crate) fn principal_of_identity(identity: &busbar_ports::auth::Identity) -> 
             not(test),
             expect(
                 clippy::disallowed_methods,
-                reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-abi host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
+                reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-sdk host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
             )
         )]
         id: identity.subject().to_owned(),
@@ -684,7 +685,7 @@ pub(crate) fn principal_of_identity(identity: &busbar_ports::auth::Identity) -> 
             not(test),
             expect(
                 clippy::disallowed_methods,
-                reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-abi host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
+                reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-sdk host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
             )
         )]
         roles: identity.groups().map(str::to_owned).collect(),
@@ -1021,6 +1022,7 @@ async fn run_admin_chain(
                         request_id: app.next_request_id(),
                         stack: Default::default(),
                         mono_ns,
+                        ledger: busbar_ports::ledger::LedgerKey::NONE,
                     }
                 },
                 |invocation| invocation.cx,

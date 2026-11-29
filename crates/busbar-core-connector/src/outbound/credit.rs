@@ -21,7 +21,7 @@
 //! Nothing here allocates. One [`Credit`] per connection, one [`StreamCredit`] in each stream
 //! own slot.
 
-use super::records::Session;
+use super::records::{self, Session};
 
 /// The engine gives credit once this share of a window is owed: one half, the proportion HTTP/2
 /// libraries use (a window update per piece would be one call per piece; one at the window's end
@@ -77,8 +77,8 @@ impl Credit {
     }
 
     /// The session carries several lanes at once.
-    pub(crate) const fn multiplexes(&self) -> bool {
-        self.session.multiplexes()
+    pub(crate) fn multiplexes(&self) -> bool {
+        records::multiplexes(&self.session)
     }
 
     /// The transport handed up `len` inbound body bytes of a stream.

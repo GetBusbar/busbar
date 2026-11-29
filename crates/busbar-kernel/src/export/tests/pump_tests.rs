@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::export_calls::{Delivered as Queued, Family, Sample};
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::kinds::export::export as x;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::kinds::export::export as x;
 
 use super::{BoundDisk, PortDoor};
 use crate::off_path::export_pump;
@@ -170,7 +170,7 @@ impl ExportPort for Double {
     fn confirm(&self, _cx: CallCx, _delivery: u64) -> BoxFut<'_, Result<Custody, PortError>> {
         Box::pin(async {
             Err(PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
                 text: "the double does not declare confirm".into(),
                 error: None,
             })
@@ -944,7 +944,7 @@ fn each_attempt_lends_the_tail_not_yet_accepted() {
 fn a_terminal_limit_failure_is_not_reoffered() {
     let (port, rx) = Double::new(&[x::STREAM_LOGS]);
     port.answer(Err(PortError::Failed {
-        code: busbar_plugin_abi::fail::failed::F_LIMIT,
+        code: busbar_plugin_sdk::fail::failed::F_LIMIT,
         text: "limit".into(),
         retry_after_s: None,
         backend_status: None,
@@ -1215,7 +1215,7 @@ fn a_refused_events_set_is_dropped_counted_and_the_next_stream_still_delivers() 
     let events = x::STREAM_EVENTS as u8;
     let (port, calls) = Double::new(&[x::STREAM_EVENTS, x::STREAM_LOGS]);
     port.answer(Err(denied()));
-    port.answer(Err(failed(busbar_plugin_abi::fail::failed::F_LIMIT)));
+    port.answer(Err(failed(busbar_plugin_sdk::fail::failed::F_LIMIT)));
     let (door, observer) = observed(port, Disk::at(0).bound());
     // An id-mint failure: the set is never offered.
     let minted = [super::Line {
@@ -1276,7 +1276,7 @@ fn observer_records_exact_accepted_prefixes_and_terminal_remainder() {
         custody: ACCEPTED,
     }));
     port.answer(Err(PortError::Failed {
-        code: busbar_plugin_abi::fail::failed::F_LIMIT,
+        code: busbar_plugin_sdk::fail::failed::F_LIMIT,
         text: "private".into(),
         retry_after_s: None,
         backend_status: None,
@@ -1594,7 +1594,7 @@ fn dropped_lines(
 /// to the sink until the cooldown ends, then one half-open probe goes out and a delivered answer closes it.
 #[test]
 fn a_failing_sink_is_backed_off_by_the_breaker_not_called_every_set() {
-    use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
+    use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
     let (port, calls) = Double::new(&[x::STREAM_LOGS]);
     for _ in 0..3 * super::DELIVER_ATTEMPTS {
         port.answer(Err(failed(F_UNAVAILABLE)));
@@ -1644,7 +1644,7 @@ fn a_failing_sink_is_backed_off_by_the_breaker_not_called_every_set() {
 #[test]
 fn busy_answers_never_open_the_export_breaker() {
     use busbar_contract::export_calls::ExportDropReason;
-    use busbar_plugin_abi::fail::failed::F_BUSY;
+    use busbar_plugin_sdk::fail::failed::F_BUSY;
     let (port, calls) = Double::new(&[x::STREAM_LOGS]);
     for _ in 0..3 * super::DELIVER_ATTEMPTS {
         port.answer(Err(failed(F_BUSY)));
@@ -1684,7 +1684,7 @@ fn gated(port: &Double) -> Sender<()> {
 
 fn denied() -> PortError {
     PortError::Refused {
-        code: busbar_plugin_abi::fail::refused::R_DENIED,
+        code: busbar_plugin_sdk::fail::refused::R_DENIED,
         text: "the old credential was revoked".into(),
         error: None,
     }
@@ -1929,7 +1929,7 @@ fn the_pump_is_never_handed_the_audit_stream() {
 fn an_open_export_instance_counts_its_batch_lost() {
     let (port, rx) = Double::new(&[x::STREAM_LOGS]);
     port.answer(Err(PortError::Call(
-        busbar_plugin_abi::fail::CallError::Quarantined,
+        busbar_plugin_sdk::fail::CallError::Quarantined,
     )));
     let door = open(port, Disk::at(0).bound());
     let lines = [super::Line {

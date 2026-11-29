@@ -275,7 +275,7 @@ fn native_member(r: &mut Rig, port: &Arc<crate::auth_bindings::native_tests::Nat
     use crate::auth_bindings::native_tests::native_binding;
     let binding = native_binding(
         Arc::clone(port),
-        busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+        busbar_plugin_sdk::auth::STYLE_PER_REQUEST,
         1,
     );
     r.egress

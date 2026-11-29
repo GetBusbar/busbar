@@ -88,6 +88,7 @@ async fn session(
         request_id: 0,
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let carrier = match chain.key_carriers().next() {
         Some(first) if !chain.reads_key_carrier("authorization") => first,

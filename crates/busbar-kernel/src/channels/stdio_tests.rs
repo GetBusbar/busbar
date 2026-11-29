@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_contract::secret_ref::SecretRef;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{CARRIER_STDIO, CH_FRAME_NDJSON, CH_FRAME_SSE};
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{CARRIER_STDIO, CH_FRAME_NDJSON, CH_FRAME_SSE};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 use busbar_ports::plane::core_carrier;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;

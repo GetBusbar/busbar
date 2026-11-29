@@ -9,8 +9,8 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{P_END, P_HEAD};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{P_END, P_HEAD};
 
 use super::plane_judge::PlaneJudge;
 use super::port_channels::Held;
@@ -71,12 +71,12 @@ impl MediaHeld {
 
     /// Whether the leg's piece `flags` + `bytes` may reach the plane, updating the headed streams: a P_HEAD opens
     /// its stream (once), a message needs an open one, a P_END needs one and closes it. A piece too short to name
-    /// its stream (8 bytes LE) never does.
+    /// its stream (the sdk's U64Rec prefix) never does.
     fn delivers(&mut self, flags: u32, bytes: &[u8]) -> bool {
-        let Some(id) = bytes.first_chunk::<8>() else {
+        use busbar_plugin_sdk::records::{read_prefix, U64Rec};
+        let Some((U64Rec { value: stream }, _)) = read_prefix::<U64Rec>(bytes) else {
             return false;
         };
-        let stream = u64::from_le_bytes(*id);
         if flags & P_HEAD != 0 {
             return self.headed.insert(stream);
         }

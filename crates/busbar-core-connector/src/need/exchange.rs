@@ -26,8 +26,8 @@
 //! applied to bytes nobody keeps, and the connection is dropped with the exchange, as every FETCH
 //! connection is, so nothing of the body is waited for.
 
-use busbar_plugin_abi::host_side::needs::{NeedErr, NeedOut};
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::host_side::needs::{NeedErr, NeedOut};
+use busbar_plugin_sdk::records::Records;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body as _, Bytes};
 use hyper::client::conn::{http1, http2};
@@ -407,7 +407,7 @@ async fn carried<P: Reply>(
     // No added credential: the transport's own default client lines go on every head it frames.
     let defaults = carrier
         .port
-        .defaults(busbar_plugin_abi::transport::ROLE_CLIENT);
+        .defaults(busbar_plugin_sdk::transport::ROLE_CLIENT);
     if defaults.iter().any(|(name, _)| names_a_credential(name)) {
         return Err(NeedErr::Denied);
     }
@@ -458,7 +458,7 @@ async fn carried<P: Reply>(
         };
         let offered: Vec<Vec<u8>> = carrier
             .port
-            .alpn(busbar_plugin_abi::transport::ROLE_CLIENT)
+            .alpn(busbar_plugin_sdk::transport::ROLE_CLIENT)
             .iter()
             .map(|id| id.as_bytes().to_vec())
             .collect();

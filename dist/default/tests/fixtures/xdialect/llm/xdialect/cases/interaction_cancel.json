@@ -1,0 +1,79 @@
+{
+  "id": "interaction_cancel",
+  "op": "interaction",
+  "caller": {
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/interactions/run-1/cancel",
+        "method": "POST",
+        "content": "/steps/0/content/0/text",
+        "route": "/v1beta/interactions/{id}/cancel",
+        "owns_record": true,
+        "run": {
+          "input": 18,
+          "cache_read": 2,
+          "output": 8
+        }
+      }
+    }
+  },
+  "upstream": {
+    "gemini": {
+      "whole": {
+        "route": "POST /v1beta/interactions/{id}/cancel",
+        "answer": {
+          "status": 200,
+          "body": {
+            "id": "run-1",
+            "model": "gemini-2.5-pro",
+            "status": "cancelled",
+            "created": "2026-11-20T00:00:00Z",
+            "updated": "2026-11-20T00:00:01Z",
+            "steps": [
+              {
+                "type": "model_output",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "blue"
+                  }
+                ]
+              }
+            ],
+            "usage": {
+              "total_input_tokens": 20,
+              "total_cached_tokens": 2,
+              "total_output_tokens": 5,
+              "total_thought_tokens": 3,
+              "total_tool_use_tokens": 0,
+              "total_tokens": 28
+            }
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "id",
+      "on": "request",
+      "at": {
+        "gemini": "/route/id"
+      }
+    },
+    {
+      "id": "interaction",
+      "on": "answer",
+      "at": {
+        "gemini": "/body"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1
+  }
+}

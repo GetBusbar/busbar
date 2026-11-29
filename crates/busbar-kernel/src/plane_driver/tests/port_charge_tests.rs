@@ -8,8 +8,8 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::plane::{
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
@@ -41,7 +41,7 @@ impl PlanePort for Charged {
     fn usage_classes(&self) -> &[UsageClass] {
         &[]
     }
-    fn usage_shared(&self) -> (std::sync::Arc<[UsageClass]>, std::sync::Arc<[Box<str>]>) {
+    fn usage_shared(&self) -> std::sync::Arc<[UsageClass]> {
         Default::default()
     }
     fn facts(&self) -> u64 {
@@ -130,7 +130,7 @@ fn every_once_rule_core_finds_charges_the_image_once_as_a_fault() {
         Violation::LateForward,
         Violation::ForwardOutOfPlace(Origin::Rewrite),
         Violation::AfterEnd,
-        Violation::Usage(UsageInvalid::Scale),
+        Violation::Usage(UsageInvalid::Class),
         Violation::AttemptOutOfPlace(Origin::Request),
         Violation::AttemptWithResponse,
         Violation::BadAttempt,

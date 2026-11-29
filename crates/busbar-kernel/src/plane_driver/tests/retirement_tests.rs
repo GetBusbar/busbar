@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use std::sync::atomic::AtomicPtr;
 
 /// The rig's one member: the slot a watched far end's attempt holds is on it.
 const WATCHED: DestinationId = DestinationId::new(1);
@@ -17,7 +16,6 @@ type SlotWait = std::pin::Pin<
 >;
 
 struct Probe {
-    state: AtomicPtr<Mutex<State>>,
     seen: Mutex<Vec<(&'static str, bool)>>,
     /// The watched member's one slot, shared with the far end's real permit store.
     slots: Arc<tokio::sync::Semaphore>,
@@ -26,7 +24,6 @@ struct Probe {
 impl Default for Probe {
     fn default() -> Self {
         Self {
-            state: AtomicPtr::default(),
             seen: Mutex::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -44,15 +41,9 @@ impl std::task::Wake for Wakes {
 
 impl Probe {
     fn check(&self, effect: &'static str) {
-        let state = self.state.load(Ordering::Acquire);
-        assert!(
-            !state.is_null(),
-            "the pinned far end owns the checked mutex"
-        );
-        // SAFETY: each test installs this pointer only after pinning its owned EgressFarEnd,
-        // invokes effects only through shared borrows while that owner is live, and clears
-        // it immediately after the owner drops. No released or spare allocation is read.
-        let available = unsafe { &*state }.try_lock().is_ok();
+        // The far end marks the thread while its state lock is held (`state_held_here`): an effect that runs
+        // with the lock free records `true`.
+        let available = !state_held_here();
         self.seen.lock().unwrap().push((effect, available));
     }
 
@@ -116,17 +107,12 @@ fn watching(script: Script) -> (Rig, Arc<Probe>) {
 async fn settling_an_unanswered_attempt_retires_outside_the_state_mutex() {
     let (r, probe) = watching(Script::Silent);
     let far = Box::pin(r.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let t = token();
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     let _released = probe.watch_release("permit");
     assert!(far.send(&t, request()).await);
     far.settle();
     probe.assert_effects(&["close", "journal", "permit"]);
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }
 
@@ -134,10 +120,6 @@ async fn settling_an_unanswered_attempt_retires_outside_the_state_mutex() {
 async fn settling_a_buffered_success_refunds_outside_the_state_mutex() {
     let (r, probe) = watching(Script::Answer(200, None, vec![b"body"]));
     let far = Box::pin(r.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let t = token();
     let _ = far.member(&t, 1).await;
     let _released = probe.watch_release("permit");
@@ -147,7 +129,6 @@ async fn settling_a_buffered_success_refunds_outside_the_state_mutex() {
     far.settle();
     probe.assert_effects(&["close", "refund", "permit"]);
     assert_eq!(r.book.refunded.load(Ordering::SeqCst), 1);
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }
 
@@ -155,10 +136,6 @@ async fn settling_a_buffered_success_refunds_outside_the_state_mutex() {
 async fn a_complete_attempt_retires_outside_the_state_mutex() {
     let (r, probe) = watching(Script::Answer(200, None, vec![b"body"]));
     let far = Box::pin(r.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let t = token();
     let _ = far.member(&t, 1).await;
     let _released = probe.watch_release("permit");
@@ -167,7 +144,6 @@ async fn a_complete_attempt_retires_outside_the_state_mutex() {
     assert!(pieces.last().is_some_and(|piece| piece.last));
     probe.assert_effects(&["close", "permit"]);
     assert_eq!(r.book.refunded.load(Ordering::SeqCst), 0);
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
     probe.assert_effects(&["close", "permit"]);
 }
@@ -176,10 +152,6 @@ async fn a_complete_attempt_retires_outside_the_state_mutex() {
 async fn a_cut_buffered_answer_refunds_and_closes_outside_the_state_mutex() {
     let (r, probe) = watching(Script::Broken(200, vec![b"body"]));
     let far = Box::pin(r.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let t = token();
     let _ = far.member(&t, 1).await;
     let _released = probe.watch_release("permit");
@@ -187,7 +159,6 @@ async fn a_cut_buffered_answer_refunds_and_closes_outside_the_state_mutex() {
     let pieces = drain(&far, &t).await;
     assert!(pieces.last().is_some_and(|piece| piece.last && piece.cut));
     probe.assert_effects(&["close", "refund", "permit"]);
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }
 
@@ -195,17 +166,12 @@ async fn a_cut_buffered_answer_refunds_and_closes_outside_the_state_mutex() {
 async fn an_open_error_abandons_its_dispatch_outside_the_state_mutex() {
     let (r, probe) = watching(Script::Refused);
     let far = Box::pin(r.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let t = token();
     let _ = far.member(&t, 1).await;
     let _released = probe.watch_release("permit");
     assert!(!far.send(&t, request()).await);
     probe.assert_effects(&["journal", "permit"]);
     assert_eq!(r.table.closed.load(Ordering::SeqCst), 0);
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }
 
@@ -215,10 +181,6 @@ async fn an_unwinding_close_still_retires_the_detached_resources_outside_the_mut
     let _recording = metrics::set_default_local_recorder(&counters);
     let (r, probe) = all_watching(Script::Silent, &counters);
     let far = Box::pin(r.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let t = token();
     let _ = far.member(&t, 1).await;
     let _released = probe.watch_release("permit");
@@ -257,7 +219,6 @@ async fn an_unwinding_close_still_retires_the_detached_resources_outside_the_mut
         "the state mutex is not poisoned"
     );
     assert_eq!(far.lock().retiring, 0, "unwinding restores selection");
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }
 
@@ -265,17 +226,12 @@ async fn an_unwinding_close_still_retires_the_detached_resources_outside_the_mut
 async fn dropping_an_unanswered_far_end_retires_its_live_attempt_once() {
     let (r, probe) = watching(Script::Silent);
     let far = Box::pin(r.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let t = token();
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     let _released = probe.watch_release("permit");
     assert!(far.send(&t, request()).await);
 
     drop(far);
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     probe.assert_effects(&["close", "journal", "permit"]);
 }
 
@@ -494,10 +450,6 @@ async fn selection_classification_clock_and_telemetry_callbacks_leave_state_unlo
     for script in scripts {
         let (rig, probe) = all_watching(script, &counters);
         let far = Box::pin(rig.egress.unit(route()));
-        probe.state.store(
-            (&far.state as *const Mutex<State>).cast_mut(),
-            Ordering::Release,
-        );
         let token = token();
         assert!(matches!(far.member(&token, 1).await, Pick::Member { .. }));
         if far.send(&token, request()).await {
@@ -513,7 +465,6 @@ async fn selection_classification_clock_and_telemetry_callbacks_leave_state_unlo
             "{seen:?}"
         );
         drop(seen);
-        probe.state.store(std::ptr::null_mut(), Ordering::Release);
         drop(far);
     }
 }
@@ -528,10 +479,6 @@ async fn queued_selection_parking_waiting_and_recheck_leave_state_unlocked() {
         .try_acquire_owned()
         .expect("the watched member's one slot is free before the request");
     let far = Box::pin(rig.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let token = token();
     let mut pick = Box::pin(far.member(&token, 1));
     let first = std::future::poll_fn(|cx| Poll::Ready(pick.as_mut().poll(cx))).await;
@@ -552,7 +499,6 @@ async fn queued_selection_parking_waiting_and_recheck_leave_state_unlocked() {
         "{seen:?}"
     );
     drop(seen);
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }
 
@@ -560,10 +506,6 @@ async fn queued_selection_parking_waiting_and_recheck_leave_state_unlocked() {
 async fn returning_a_semaphore_permit_wakes_a_waiter_outside_the_state_mutex() {
     let (r, probe) = watching(Script::Silent);
     let far = Box::pin(r.egress.unit(route()));
-    probe.state.store(
-        (&far.state as *const Mutex<State>).cast_mut(),
-        Ordering::Release,
-    );
     let t = token();
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     assert!(far.send(&t, request()).await);
@@ -574,6 +516,5 @@ async fn returning_a_semaphore_permit_wakes_a_waiter_outside_the_state_mutex() {
     far.settle();
     probe.assert_effects(&["close", "journal", "permit_wake"]);
     assert!(waiting.as_mut().poll(&mut cx).is_ready());
-    probe.state.store(std::ptr::null_mut(), Ordering::Release);
     drop(far);
 }

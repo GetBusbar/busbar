@@ -9,8 +9,8 @@ use std::sync::Arc;
 use busbar_contract::secret_ref::Sugars;
 use busbar_kernel::config::grammar::{Item, Owner, SecretSource};
 use busbar_kernel::config::Grammar;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::Images;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::secret::SugarDecl;
 
 pub(crate) fn of_images(
@@ -31,7 +31,7 @@ pub(crate) fn of_images(
         let schemas: Vec<_> = described
             .items
             .iter()
-            .filter(|(tag, _)| *tag == busbar_plugin_abi::secret::tag::D_REF_SCHEMA)
+            .filter(|(tag, _)| *tag == busbar_plugin_sdk::secret::tag::D_REF_SCHEMA)
             .collect();
         let [(_, body)] = schemas.as_slice() else {
             return Err(format!(
@@ -113,8 +113,8 @@ fn sugars(decls: &[SugarDecl]) -> Result<Sugars, String> {
             rewrites.push((REWRITE_SUGAR_SHOWN, word.clone(), decl.shown.to_string()));
             rewrites.push((REWRITE_SUGAR_NAMES, word.clone(), decl.names.to_string()));
             let role = match decl.role {
-                busbar_plugin_abi::secret::SUGAR_ROLE_FILL => Some(SUGAR_ROLE_FILL),
-                busbar_plugin_abi::secret::SUGAR_ROLE_PATH => Some(SUGAR_ROLE_PATH),
+                busbar_plugin_sdk::secret::SUGAR_ROLE_FILL => Some(SUGAR_ROLE_FILL),
+                busbar_plugin_sdk::secret::SUGAR_ROLE_PATH => Some(SUGAR_ROLE_PATH),
                 _ => None,
             };
             if let Some(role) = role {

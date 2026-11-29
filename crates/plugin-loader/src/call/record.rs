@@ -3,7 +3,7 @@
 
 //! The crossing recorder: one hook on the one crossing place (DESIGN-interface-revision G.1 item 7, F2).
 //!
-//! Every call of every kind is built by `call::frame` and invoked by `call` (the five functions of
+//! Every call of every kind is built by the sdk's packer (`call::kinds`) and invoked by `call` (the five functions of
 //! `call/mod.rs`), so this hook sees every byte the engine lets a plugin read (the head, every text,
 //! every blob, every pair of a lent list, every result a resumed chain is handed) and every answer that
 //! comes back. With no recorder installed a crossing pays one load and one untaken branch.
@@ -15,8 +15,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use busbar_plugin_abi::host_side::driver::Instance;
-use busbar_plugin_abi::types::{Bytes, KindCode, Pair, Status, Str};
+use busbar_plugin_sdk::host_side::driver::Instance;
+use busbar_plugin_sdk::types::{Bytes, KindCode, Pair, Status, Str};
 
 use super::ffi::Call;
 use super::layout::{self, Drift};
@@ -86,7 +86,7 @@ pub fn install(recorder: &'static dyn Recorder) -> bool {
     let first = HOOK.set(recorder).is_ok();
     if first {
         // The host half taps every resume through the same recorder.
-        busbar_plugin_abi::host_side::driver::set_resume_tap(resume_tap);
+        busbar_plugin_sdk::host_side::driver::set_resume_tap(resume_tap);
     }
     first
 }
@@ -146,7 +146,7 @@ fn open_cold(hook: &dyn Recorder, who: &Who<'_>, flags: u32, config: &[u8]) {
     let blobs = [Bytes::new(config)];
     hook.toward(
         who,
-        busbar_plugin_abi::host_side::watch::ENTRY_OPEN,
+        busbar_plugin_sdk::host_side::watch::ENTRY_OPEN,
         &Seen {
             session: 0,
             mono_ns: 0,
@@ -400,7 +400,7 @@ impl Recorder for Crossings {
         self.crossings.fetch_add(1, Ordering::Relaxed);
         self.by_kind[who.kind as usize - 1].fetch_add(1, Ordering::Relaxed);
         // Header entries (open, resume) are not rows of a kind's method table.
-        if method < busbar_plugin_abi::host_side::watch::ENTRY_DESCRIBE {
+        if method < busbar_plugin_sdk::host_side::watch::ENTRY_DESCRIBE {
             if let Err(drift) = layout::check(who.kind, method, seen) {
                 self.drifts
                     .lock()
@@ -447,7 +447,7 @@ impl Recorder for Crossings {
                 instance: 0,
                 slot,
             },
-            busbar_plugin_abi::host_side::watch::ENTRY_RESUME,
+            busbar_plugin_sdk::host_side::watch::ENTRY_RESUME,
             Place::Resume,
             results,
         );
@@ -489,7 +489,6 @@ fn base64_stem(bytes: &[u8], alphabet: &[u8; 64]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::frame::{Frame, Mono};
 
     const KEY: &[u8] = b"sk-planted-0f3a9c1e77b2-provider-credential";
 
@@ -519,8 +518,8 @@ mod tests {
         assert!(rec.plant("provider-key", KEY, &["vault"]));
         let mut head = b"authorization: Bearer ".to_vec();
         head.extend_from_slice(KEY);
-        let frame = Frame::new((), [], [head.as_slice()]);
-        let call = frame.call(Mono::NONE);
+        let blobs = [Bytes::new(head.as_slice())];
+        let call = Call::new(0, &[], &[], &blobs);
         rec.toward(&transport(), 2, &Seen::of(0, &call, &[]));
         let leaks = rec.leaks();
         assert_eq!(leaks.len(), 1);
@@ -537,8 +536,8 @@ mod tests {
     fn the_owner_may_read_its_own_secret() {
         let rec = Crossings::new();
         rec.plant("provider-key", KEY, &["vault"]);
-        let frame = Frame::new((), [], [KEY]);
-        let call = frame.call(Mono::NONE);
+        let blobs = [Bytes::new(KEY)];
+        let call = Call::new(0, &[], &[], &blobs);
         rec.toward(&vault(), 0, &Seen::of(0, &call, &[]));
         assert!(rec.leaks().is_empty());
         assert_eq!(rec.crossings(), 1);
@@ -553,8 +552,8 @@ mod tests {
             name: Str::new("x-api-key"),
             value: Bytes::new(KEY),
         }];
-        let frame = Frame::new((), [text.as_str()], []);
-        let call = frame.call(Mono::NONE);
+        let texts = [Str::new(text.as_str())];
+        let call = Call::new(0, &[], &texts, &[]);
         rec.toward(&transport(), 1, &Seen::of(0, &call, &pairs));
         let places: Vec<Place> = rec.leaks().iter().map(|leak| leak.place).collect();
         assert_eq!(places, [Place::Text(0), Place::PairValue(0)]);
@@ -565,13 +564,13 @@ mod tests {
         let rec = Crossings::new();
         rec.plant("provider-key", KEY, &[]);
         let as_hex = hex(KEY);
-        let frame = Frame::new((), [], [as_hex.as_bytes()]);
-        let call = frame.call(Mono::NONE);
+        let blobs = [Bytes::new(as_hex.as_bytes())];
+        let call = Call::new(0, &[], &[], &blobs);
         rec.toward(&transport(), 1, &Seen::of(0, &call, &[]));
         let mut basic = b"Basic ".to_vec();
         basic.extend_from_slice(&base64_stem(KEY, B64_STANDARD));
-        let frame = Frame::new((), [], [basic.as_slice()]);
-        let call = frame.call(Mono::NONE);
+        let blobs = [Bytes::new(basic.as_slice())];
+        let call = Call::new(0, &[], &[], &blobs);
         rec.toward(&transport(), 1, &Seen::of(0, &call, &[]));
         assert_eq!(rec.leaks().len(), 2);
     }
@@ -580,8 +579,7 @@ mod tests {
     fn a_resume_is_attributed_to_the_slot_it_was_seen_on() {
         let rec = Crossings::new();
         rec.plant("provider-key", KEY, &["vault"]);
-        let frame = Frame::new((), [], []);
-        let call = frame.call(Mono::NONE);
+        let call = Call::new(0, &[], &[], &[]);
         rec.toward(&transport(), 1, &Seen::of(0, &call, &[]));
         rec.resumed(9, KEY);
         let leaks = rec.leaks();

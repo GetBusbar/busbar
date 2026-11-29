@@ -126,12 +126,12 @@ pub fn plane_words() -> &'static [(String, Vec<String>)] {
             .iter()
             .filter_map(|(identity, alias)| {
                 let described = files.images.described(identity)?;
-                if described.kind != busbar_plugin_abi::types::KindCode::Plane {
+                if described.kind != busbar_plugin_sdk::types::KindCode::Plane {
                     return None;
                 }
                 let instance = if alias.is_empty() { identity } else { alias };
                 let words: Vec<String> = described
-                    .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
+                    .paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_PROTOCOL)
                     .map(str::to_owned)
                     .collect();
                 Some((instance.clone(), words))

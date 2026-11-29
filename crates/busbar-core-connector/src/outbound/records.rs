@@ -1,163 +1,79 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE TRANSPORT 2.0 RECORDS THE OUTBOUND PARTS READ, in the layouts the interface revision fixes
-//! (its section E.2: the one set of output rules and the client role's statements).
+//! THE TRANSPORT 2.0 RECORDS THE OUTBOUND PARTS READ (the interface revision's section E.2: the one set of
+//! output rules and the client role's statements).
 //!
-//! These are the contract's records, restated here so the parts are written before the contract
-//! crate compiles. When the contract crate is the dependency, each type and number below is
-//! replaced by a `pub(crate) use` of the contract's own name and this file keeps only [`Out`]:
-//! no part names a number directly, so nothing else changes.
+//! The records and their numbers are the sdk's own (`busbar_plugin_sdk::transport`): one alphabet, one codec.
+//! This file names them for the parts, adds the parts' readings of them
+//! ([`session_stated`], [`multiplexes`], [`reset_stated`], [`not_processed`], [`part_stated`], [`sealed_stated`])
+//! and keeps [`Out`]: no part names a number directly.
 
-/// A byte that carries a byte of a body piece the engine gave the transport, one for one.
-pub(crate) const WIRE_PAYLOAD: u32 = 2;
-/// Everything else: heads, trailers, framing, padding, end markers, resets, connection control.
-pub(crate) const WIRE_CONTROL: u32 = 1;
+pub(crate) use busbar_plugin_sdk::transport::{
+    SessionRec as Session, StreamReset, WireEnd, WirePart, WireSealed, END_FAILED, END_FLUSH,
+    END_NO_BODY, END_SHUTDOWN, RESET_NOT_PROCESSED, S_MULTIPLEX, WIRE_CONTROL, WIRE_PAYLOAD,
+};
 
-/// `WIRE_END.how`: complete once flushed.
-pub(crate) const END_FLUSH: u32 = 1;
-/// `WIRE_END.how`: complete once the connection is shut down; nothing may follow in the session.
-pub(crate) const END_SHUTDOWN: u32 = 2;
-/// `WIRE_END.how`: the transport failed the stream output.
-pub(crate) const END_FAILED: u32 = 3;
-/// `WIRE_END.arg`: a successful end whose protocol carries no body for this message.
-pub(crate) const END_NO_BODY: u32 = 1;
-
-/// `SESSION.flags`: the session carries several lanes at once.
-pub(crate) const S_MULTIPLEX: u32 = 1;
-/// `STREAM_RESET.flags`: the far end guarantees it did not act on the stream.
-pub(crate) const RESET_NOT_PROCESSED: u32 = 1;
-
-/// The fixed part of `WIRE_PART`; its tail is the bytes, never empty.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WirePart {
-    /// The stream the bytes belong to; 0 is the connection itself.
-    pub(crate) stream: u64,
-    /// [`WIRE_PAYLOAD`] or [`WIRE_CONTROL`].
-    pub(crate) class: u32,
-    /// Reserved, zero.
-    pub(crate) _r: u32,
-}
-
-impl WirePart {
-    /// From the port's decoded part (`TransportOut::WirePart { stream, payload, .. }`).
-    pub(crate) const fn stated(stream: u64, payload: bool) -> Self {
-        Self {
-            stream,
-            class: if payload { WIRE_PAYLOAD } else { WIRE_CONTROL },
-            _r: 0,
-        }
+/// `SESSION` as the parts read it, from the port's decoded statement (`TransportOut::Session { multiplex,
+/// stream_window, conn_window }`).
+pub(crate) fn session_stated(multiplex: bool, stream_window: u32, conn_window: u32) -> Session {
+    Session {
+        flags: if multiplex { S_MULTIPLEX } else { 0 },
+        stream_window,
+        conn_window,
+        _r: 0,
     }
 }
 
-/// `WIRE_SEALED`, no tail. Always control.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WireSealed {
-    /// The request's own stream.
-    pub(crate) stream: u64,
-    /// The sealed value, by its order among the head's sealed records, from 0.
-    pub(crate) slot: u32,
-    /// Where in the value this run starts.
-    pub(crate) offset: u32,
-    /// How many bytes of the value go here.
-    pub(crate) len: u32,
-    /// Reserved, zero.
-    pub(crate) _r: u32,
+/// The session carries several lanes at once ([`S_MULTIPLEX`]).
+pub(crate) fn multiplexes(session: &Session) -> bool {
+    session.flags & S_MULTIPLEX != 0
 }
 
-impl WireSealed {
-    /// From the port's decoded mark (`TransportOut::WireSealed { stream, slot, offset, len }`).
-    pub(crate) const fn stated(stream: u64, slot: u32, offset: u32, len: u32) -> Self {
-        Self {
-            stream,
-            slot,
-            offset,
-            len,
-            _r: 0,
-        }
+/// `STREAM_RESET` as the parts read it, from the port's decoded reset (`TransportOut::StreamReset { stream,
+/// code, not_processed }`).
+pub(crate) fn reset_stated(stream: u64, code: u32, not_processed: bool) -> StreamReset {
+    StreamReset {
+        stream,
+        code,
+        flags: if not_processed {
+            RESET_NOT_PROCESSED
+        } else {
+            0
+        },
     }
 }
 
-/// `WIRE_END`, no tail.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WireEnd {
-    /// The stream that ended.
-    pub(crate) stream: u64,
-    /// [`END_FLUSH`], [`END_SHUTDOWN`] or [`END_FAILED`].
-    pub(crate) how: u32,
-    /// [`END_NO_BODY`] on a successful end without body, else 0.
-    pub(crate) arg: u32,
+/// The far end states it did not act on the stream ([`RESET_NOT_PROCESSED`]).
+pub(crate) fn not_processed(reset: &StreamReset) -> bool {
+    reset.flags & RESET_NOT_PROCESSED != 0
 }
 
-/// `SESSION`: what `begin` states about the session.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Session {
-    /// [`S_MULTIPLEX`].
-    pub(crate) flags: u32,
-    /// The most inbound body bytes of one stream the far end may send before credit.
-    pub(crate) stream_window: u32,
-    /// The same bound over all the session's lanes.
-    pub(crate) conn_window: u32,
-    /// Reserved, zero.
-    pub(crate) _r: u32,
-}
-
-impl Session {
-    /// From the port's decoded statement (`TransportOut::Session { multiplex, stream_window, conn_window }`).
-    pub(crate) const fn stated(multiplex: bool, stream_window: u32, conn_window: u32) -> Self {
-        Self {
-            flags: if multiplex { S_MULTIPLEX } else { 0 },
-            stream_window,
-            conn_window,
-            _r: 0,
-        }
-    }
-
-    /// The session carries several lanes at once.
-    pub(crate) const fn multiplexes(&self) -> bool {
-        self.flags & S_MULTIPLEX != 0
+/// `WIRE_PART`'s fixed part as the parts build it, from the port's decoded part (`TransportOut::WirePart {
+/// stream, payload, .. }`).
+pub(crate) fn part_stated(stream: u64, payload: bool) -> WirePart {
+    WirePart {
+        stream,
+        class: if payload { WIRE_PAYLOAD } else { WIRE_CONTROL },
+        _r: 0,
     }
 }
 
-/// `STREAM_RESET`: the far end reset a stream.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct StreamReset {
-    /// The stream.
-    pub(crate) stream: u64,
-    /// The wire's own code, opaque to the engine.
-    pub(crate) code: u32,
-    /// [`RESET_NOT_PROCESSED`].
-    pub(crate) flags: u32,
-}
-
-impl StreamReset {
-    /// From the port's decoded reset (`TransportOut::StreamReset { stream, code, not_processed }`).
-    pub(crate) const fn stated(stream: u64, code: u32, not_processed: bool) -> Self {
-        Self {
-            stream,
-            code,
-            flags: if not_processed {
-                RESET_NOT_PROCESSED
-            } else {
-                0
-            },
-        }
-    }
-
-    /// The far end states it did not act on the stream.
-    pub(crate) const fn not_processed(&self) -> bool {
-        self.flags & RESET_NOT_PROCESSED != 0
+/// `WIRE_SEALED` as the parts build it, from the port's decoded mark (`TransportOut::WireSealed { stream, slot,
+/// offset, len }`).
+pub(crate) fn sealed_stated(stream: u64, slot: u32, offset: u32, len: u32) -> WireSealed {
+    WireSealed {
+        stream,
+        slot,
+        offset,
+        len,
+        _r: 0,
     }
 }
 
 /// One item of a transport's answer as the outbound parts read it, in the answer's own order. The
 /// session adapter decodes an answer into these; the parts never see a record tag.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Out {
     /// `SESSION`, in the answer to `begin`.
     Session(Session),
@@ -208,12 +124,12 @@ mod tests {
 
     #[test]
     fn a_session_multiplexes_only_when_it_says_so() {
-        assert!(!Session::default().multiplexes());
-        assert!(Session {
+        assert!(!multiplexes(&session_stated(false, 0, 0)));
+        assert!(multiplexes(&Session {
             flags: S_MULTIPLEX,
-            ..Session::default()
-        }
-        .multiplexes());
+            ..session_stated(false, 0, 0)
+        }));
+        assert_eq!(session_stated(true, 64, 256).flags, S_MULTIPLEX);
     }
 
     #[test]
@@ -223,7 +139,7 @@ mod tests {
             code: 7,
             flags,
         };
-        assert!(!reset(0).not_processed());
-        assert!(reset(RESET_NOT_PROCESSED).not_processed());
+        assert!(!not_processed(&reset(0)));
+        assert!(not_processed(&reset(RESET_NOT_PROCESSED)));
     }
 }

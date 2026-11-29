@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
@@ -267,6 +268,114 @@ fn every_release_platform_compiles_the_staged_image_inspection() {
     );
 }
 
+/// The value `const name: bool = cfg!(..)` in `file` states for `platform` (the one such const compiled there).
+fn cfg_const(file: &syn::File, name: &str, platform: Platform) -> Option<bool> {
+    let consts: Vec<&syn::ItemConst> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Const(c) if c.ident == name && compiled(&c.attrs, platform) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let [c] = consts.as_slice() else {
+        return None;
+    };
+    match &*c.expr {
+        syn::Expr::Macro(m) if m.mac.path.is_ident("cfg") => Some(holds(
+            &m.mac.parse_body::<Meta>().expect("a cfg! predicate"),
+            platform,
+        )),
+        other => panic!("{name} is not a cfg! constant: {other:?}"),
+    }
+}
+
+/// DROPIN: every release platform admits a dropped-in image exactly as Linux does. The verified bytes are staged
+/// (a sealed memfd on Linux, else the pinned private temp file re-verified at its name before and after the load)
+/// and opened through the one admission path: the same verifier call, the same stamp, agreement and manifest
+/// steps, and the same refusals. The boot's `admit_dropped_images` and the admin API's describe-only inspection
+/// reach that path everywhere, and `LOADS_DROPPED_IN_PLUGINS` is true on every release platform.
+#[test]
+fn every_release_platform_admits_dropped_in_images() {
+    let admit = parsed("admit.rs");
+    let inspect = parsed("inspect.rs");
+    let stage = parsed("stage.rs");
+    let lib = parsed("lib.rs");
+    let boot_path = root().join("../busbar/src/root/min3_boot.rs");
+    let boot_text =
+        std::fs::read_to_string(&boot_path).unwrap_or_else(|e| panic!("{boot_path:?}: {e}"));
+    let boot = syn::parse_file(&boot_text).unwrap_or_else(|e| panic!("{boot_path:?}: {e}"));
+    let mut refused = Vec::new();
+    for (target, platform) in platforms() {
+        let at = (target.as_str(), platform);
+        if cfg_const(&admit, "LOADS_DROPPED_IN_PLUGINS", platform) != Some(true) {
+            refused.push(format!(
+                "{target}: LOADS_DROPPED_IN_PLUGINS is not true (dropped-in images are not admitted)"
+            ));
+        }
+        let checks = [
+            one(
+                "admit.rs",
+                &admit,
+                "admit_bytes",
+                &["verify_held", "admit_verified"],
+                at,
+            ),
+            one(
+                "admit.rs",
+                &admit,
+                "verify_bytes",
+                &[
+                    "MAX_IMAGE_BYTES",
+                    "sha256",
+                    "evaluate_with_verification",
+                    "stamp",
+                    "checked",
+                    "manifest_matches",
+                ],
+                at,
+            ),
+            one(
+                "admit.rs",
+                &admit,
+                "admit_verified",
+                &["resident", "open_checked", "close_on_worker"],
+                at,
+            ),
+            one("admit.rs", &admit, "open_checked", &["open_image"], at),
+            one("lib.rs", &lib, "inspect", &[], at),
+            one("inspect.rs", &inspect, "describe", &["verify_held"], at),
+            one(
+                "inspect.rs",
+                &inspect,
+                "open_and_describe",
+                &["open_checked", "still_loaded"],
+                at,
+            ),
+            one(
+                "stage.rs",
+                &stage,
+                "name_still_loaded",
+                &["on_plugin_thread"],
+                at,
+            ),
+            one(
+                "../../busbar/src/root/min3_boot.rs",
+                &boot,
+                "admit_dropped_images",
+                &["admit_bytes"],
+                at,
+            ),
+        ];
+        refused.extend(checks.into_iter().filter_map(Result::err));
+    }
+    assert!(
+        refused.is_empty(),
+        "a release platform does not admit dropped-in images as Linux does:\n{}",
+        refused.join("\n")
+    );
+}
+
 #[test]
 fn the_cfg_reading_tells_linux_windows_and_macos_apart() {
     let linux = Platform::of_format("elf");
@@ -285,6 +394,6 @@ fn the_cfg_reading_tells_linux_windows_and_macos_apart() {
     assert!(!holds(&cfg("all(windows, test)"), windows));
     assert!(!holds(&cfg("feature = \"pack\""), linux));
     let lib = parsed("lib.rs");
-    assert_eq!(compiled_items(&lib, "inspect", linux).len(), 1);
-    assert!(compiled_items(&lib, "inspect", windows).is_empty());
+    assert_eq!(compiled_items(&lib, "admit", windows).len(), 1);
+    assert!(compiled_items(&lib, "test_host", linux).is_empty());
 }

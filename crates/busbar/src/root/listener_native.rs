@@ -20,7 +20,6 @@ use busbar_kernel::inbound::{Fields, Head};
 use busbar_kernel::limits::process_admission::{
     AdmissionClass, ByteCredit, ProcessAdmission, RequestLease,
 };
-use busbar_plugin_abi::records::{tag, Records};
 use busbar_ports::transport::{ConnIn, TransportPort};
 
 #[path = "listener_native_answer.rs"]
@@ -115,7 +114,7 @@ impl NativeListener {
         limits: NativeLimits,
         admin: Option<axum::Router>,
     ) -> Result<Self, InputError> {
-        use busbar_plugin_abi::transport::{FB_DATAGRAM, FB_SERVER};
+        use busbar_plugin_sdk::transport::{FB_DATAGRAM, FB_SERVER};
         let NativeAdmission { budget, class } = admission;
         if !port
             .listener_slots()
@@ -322,7 +321,7 @@ impl NativeListener {
         if alpn.is_some_and(|protocol| {
             !self
                 .port
-                .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
+                .alpn(busbar_plugin_sdk::transport::ROLE_SERVER)
                 .iter()
                 .any(|offered| offered.as_ref() == protocol)
         }) {
@@ -361,8 +360,8 @@ impl NativeListener {
         let conn = TransportConn::begin(
             self.port.clone(),
             &ConnIn {
-                role: busbar_plugin_abi::transport::ROLE_SERVER,
-                flags: busbar_plugin_abi::transport::CONN_ACCEPT,
+                role: busbar_plugin_sdk::transport::ROLE_SERVER,
+                flags: busbar_plugin_sdk::transport::CONN_ACCEPT,
                 alpn: alpn.unwrap_or(""),
                 sni,
                 peer,
@@ -372,7 +371,7 @@ impl NativeListener {
                 head: &[],
                 local_fingerprint: "",
                 // The host clock the plugin's Host::mono_ns and WAKE_AT are stated on.
-                mono_ns: busbar_plugin_abi::host_side::host_vt::vt::mono(),
+                mono_ns: busbar_plugin_sdk::host_side::host_vt::vt::mono(),
             },
             self.limits.stall_ms,
             opened,
@@ -935,38 +934,23 @@ fn decode_head(bytes: &[u8], request: &RequestLease) -> Result<DecodedHead, Inpu
     if bytes.len() > MAX_HEAD_BYTES {
         return Err(InputError::HeadTooLarge);
     }
-    let (mut method, mut path, mut authority, mut scheme) = (None, None, None, None);
-    let mut fields = 0usize;
-    let mut field_bytes = 0usize;
-    for record in Records::new(bytes) {
-        let record = record.map_err(|_| InputError::Invalid)?;
-        match record.tag {
-            tag::H_METHOD | tag::H_PATH | tag::H_AUTHORITY | tag::H_SCHEME => {
-                let text = record.text().map_err(|_| InputError::Invalid)?;
-                let destination = match record.tag {
-                    tag::H_METHOD => &mut method,
-                    tag::H_PATH => &mut path,
-                    tag::H_AUTHORITY => &mut authority,
-                    _ => &mut scheme,
-                };
-                if destination.replace(text).is_some() {
-                    return Err(InputError::Invalid);
-                }
-                if record.tag == tag::H_PATH && text.len() > MAX_REQUEST_TARGET_BYTES {
-                    return Err(InputError::HeadTooLarge);
-                }
+    use busbar_plugin_sdk::host_side::codec::head::{read_request_head, RequestHeadFault};
+    // The records are read by the sdk (`read_request_head`, core's caps as arguments); core charges and copies.
+    let read =
+        read_request_head(bytes, MAX_REQUEST_TARGET_BYTES, MAX_HEAD_FIELDS).map_err(|fault| {
+            match fault {
+                RequestHeadFault::Invalid => InputError::Invalid,
+                RequestHeadFault::TooLarge => InputError::HeadTooLarge,
+                RequestHeadFault::Capacity => InputError::Capacity,
             }
-            tag::PAIR => {
-                let (name, value) = record.pair().map_err(|_| InputError::Invalid)?;
-                fields = add(fields, 1)?;
-                if fields > MAX_HEAD_FIELDS {
-                    return Err(InputError::HeadTooLarge);
-                }
-                field_bytes = add(add(field_bytes, name.len())?, value.len())?;
-            }
-            _ => return Err(InputError::Invalid),
-        }
-    }
+        })?;
+    let (method, path, authority, fields, field_bytes) = (
+        read.method,
+        read.path,
+        read.authority,
+        read.fields,
+        read.field_bytes,
+    );
     let method = method
         .filter(|method| !method.is_empty())
         .ok_or(InputError::Invalid)?;
@@ -1000,12 +984,9 @@ fn decode_head(bytes: &[u8], request: &RequestLease) -> Result<DecodedHead, Inpu
     head.authority = text_copy(authority)?;
     // Every field line is copied once, into one allocation (HEADER-COPY), inside the charge above.
     head.fields = Fields::with_room(fields, field_bytes).ok_or(InputError::Capacity)?;
-    for record in Records::new(bytes) {
-        let record = record.map_err(|_| InputError::Invalid)?;
-        if record.tag == tag::PAIR {
-            let (name, value) = record.pair().map_err(|_| InputError::Invalid)?;
-            head.fields.push(name, value).ok_or(InputError::Capacity)?;
-        }
+    for field in busbar_plugin_sdk::host_side::codec::head::head_fields(bytes) {
+        let (name, value) = field.map_err(|_| InputError::Invalid)?;
+        head.fields.push(name, value).ok_or(InputError::Capacity)?;
     }
     // H_SCHEME is validated text only; physical security comes from the accepted socket.
     Ok(DecodedHead { head, credit })

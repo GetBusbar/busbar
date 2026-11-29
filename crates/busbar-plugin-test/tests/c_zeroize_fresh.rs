@@ -7,8 +7,8 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_plugin_abi::host::{BufQueues, HostOut};
-use busbar_plugin_abi::records::{tag, Records, Writer};
+use busbar_plugin_sdk::host::{BufQueues, HostOut};
+use busbar_plugin_sdk::records::{tag, Records, Writer};
 
 /// A block drawn from the pool is zero over its whole capacity, so an answer that claims `len = cap` parses
 /// zeros (never an earlier request's bytes); a block that held a credential comes back the same.
@@ -47,7 +47,7 @@ fn a_fresh_miss_parses_as_zero() {
 /// The source arm: out_bufs.rs never exposes uninitialised storage as capacity.
 #[test]
 fn pool_rs_has_no_uninitialised_storage() {
-    let source = include_str!("../../busbar-plugin-abi/src/host_side/out_bufs.rs");
+    let source = include_str!("../../busbar-plugin-sdk/src/host_side/out_bufs.rs");
     let code: Vec<&str> = source
         .lines()
         .take_while(|line| !line.starts_with("#[cfg(test)]"))

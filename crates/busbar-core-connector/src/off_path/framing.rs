@@ -83,6 +83,6 @@ pub(crate) fn since_epoch() -> std::time::Duration {
 pub(crate) fn session_clock() -> (Instant, u64) {
     (
         Instant::now(),
-        busbar_plugin_abi::host_side::host_vt::vt::mono(),
+        busbar_plugin_sdk::host_side::host_vt::vt::mono(),
     )
 }

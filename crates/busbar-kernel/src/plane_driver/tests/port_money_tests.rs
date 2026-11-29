@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::measurement::UnitCount;
-use busbar_contract::measurement::UNITS_REPORTED;
+use busbar_contract::measurement::{UNITS_REPORTED, UNITS_REPORTED_MICROS};
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::UnitKey;
-use busbar_plugin_abi::plane::{UsageRec, AUDIT_APPLIED, AUDIT_REJECTED, SRC_REPORTED};
+use busbar_plugin_sdk::plane::{AUDIT_APPLIED, AUDIT_REJECTED};
 
 use super::{unit_counts, AuditRow, PortMoney};
 use crate::plane_driver::cancel::{CancelBill, Checkpoint, MoneySeam};
@@ -36,21 +36,23 @@ fn classes() -> Arc<[String]> {
     Arc::from(vec!["requests".to_string(), "tokens".to_string()])
 }
 
-fn usage(rows: &[(&str, u64, u32, u32)]) -> SessionUsage {
+/// A session whose plane stated each row's total so far in WHOLE units (kept as `whole * 1_000_000` micros).
+fn usage(rows: &[(&str, u64)]) -> SessionUsage {
+    let micros: Vec<(&str, u64)> = rows
+        .iter()
+        .map(|&(class, whole)| (class, whole * 1_000_000))
+        .collect();
+    usage_micros(&micros)
+}
+
+/// A session whose plane stated each row as its LEDGER total so far, in millionths of a unit (the wire form).
+fn usage_micros(rows: &[(&str, u64)]) -> SessionUsage {
     // The plane described every class these rows name (NEEDS 142); the unit's class list is the
     // money's own second check.
     let described: Vec<&str> = rows.iter().map(|row| row.0).collect();
     let mut u = SessionUsage::declaring(&described);
-    for &(class, amount, scale, source) in rows {
-        u.answer(
-            class,
-            UsageRec {
-                amount,
-                scale,
-                source,
-            },
-        )
-        .unwrap();
+    for &(class, total_micros) in rows {
+        u.ledger(class, total_micros).unwrap();
     }
     u
 }
@@ -107,13 +109,7 @@ fn money(seam: Arc<Seam>, audits: Arc<Audits>) -> PortMoney {
 
 #[test]
 fn a_usage_becomes_a_count_at_its_class_index_and_source() {
-    let counted = unit_counts(
-        &usage(&[
-            ("tokens", 120, 0, SRC_REPORTED),
-            ("requests", 1, 0, SRC_REPORTED),
-        ]),
-        &classes(),
-    );
+    let counted = unit_counts(&usage(&[("tokens", 120), ("requests", 1)]), &classes());
     let got: Vec<(u32, u32, u64)> = counted
         .counts
         .iter()
@@ -124,24 +120,24 @@ fn a_usage_becomes_a_count_at_its_class_index_and_source() {
 }
 
 #[test]
-fn a_fractional_usage_is_stated_in_micro_units_and_a_deep_scale_is_rounded_and_named() {
-    let counted = unit_counts(
-        &usage(&[("tokens", 1_500_000, 6, SRC_REPORTED)]),
-        &classes(),
+fn a_whole_count_is_stated_whole_a_fraction_in_micro_units_and_nothing_is_rounded() {
+    let counted = unit_counts(&usage(&[("tokens", 1_234_567)]), &classes());
+    assert_eq!(counted.counts[0].amount, 1_234_567);
+    assert_eq!(counted.counts[0].source, UNITS_REPORTED);
+    assert!(counted.rounded.is_empty());
+    // 1.500001 tokens: a LEDGER total is in millionths, so the count is stated in micro-units, exactly.
+    let counted = unit_counts(&usage_micros(&[("tokens", 1_500_001)]), &classes());
+    assert_eq!(counted.counts[0].amount, 1_500_001);
+    assert_eq!(counted.counts[0].source, UNITS_REPORTED_MICROS);
+    assert!(
+        counted.rounded.is_empty(),
+        "a LEDGER total is never finer than a micro-unit, so nothing is rounded"
     );
-    assert_eq!(counted.counts[0].amount, 1_500_000);
-    assert_eq!(counted.counts[0].source, UNITS_REPORTED + 3);
-    let counted = unit_counts(
-        &usage(&[("tokens", 1_500_000_001, 9, SRC_REPORTED)]),
-        &classes(),
-    );
-    assert_eq!(counted.rounded.len(), 1);
-    assert_eq!(&*counted.rounded[0], "tokens");
 }
 
 #[test]
 fn a_class_the_plane_never_declared_is_dropped_and_named() {
-    let counted = unit_counts(&usage(&[("images", 2, 0, SRC_REPORTED)]), &classes());
+    let counted = unit_counts(&usage(&[("images", 2)]), &classes());
     assert!(counted.counts.is_empty());
     assert_eq!(&*counted.dropped[0], "images");
 }
@@ -153,11 +149,20 @@ fn a_checkpoint_hands_the_budget_the_cumulative_counts_and_returns_its_verdict()
         ..Seam::default()
     });
     let m = money(Arc::clone(&seam), Arc::default());
-    let verdict = m.checkpoint(&ctx(), &usage(&[("tokens", 10, 0, SRC_REPORTED)]), None);
+    let mut held = usage(&[("tokens", 10)]);
+    let verdict = m.checkpoint(&ctx(), &held, None);
     assert_eq!(verdict, Checkpoint::Cut);
     assert_eq!(
         seam.counts.lock().unwrap()[0],
         vec![(1, UNITS_REPORTED, 10)]
+    );
+    // A later, lower total corrects the session's figure: the next checkpoint hands the budget 4, not 14.
+    held.ledger("tokens", 4_000_000).unwrap();
+    assert_eq!(m.checkpoint(&ctx(), &held, None), Checkpoint::Cut);
+    assert_eq!(
+        seam.counts.lock().unwrap()[1],
+        vec![(1, UNITS_REPORTED, 4)],
+        "the latest total, never a sum"
     );
 }
 
@@ -165,7 +170,7 @@ fn a_checkpoint_hands_the_budget_the_cumulative_counts_and_returns_its_verdict()
 fn a_dropped_class_is_audited_degraded_under_the_principal_once_per_checkpoint() {
     let audits = Arc::new(Audits::default());
     let m = money(Arc::new(Seam::default()), Arc::clone(&audits));
-    m.checkpoint(&ctx(), &usage(&[("images", 2, 0, SRC_REPORTED)]), None);
+    m.checkpoint(&ctx(), &usage(&[("images", 2)]), None);
     let rows = audits.0.lock().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, super::ACTION_UNDECLARED);
@@ -178,12 +183,7 @@ fn a_dropped_class_is_audited_degraded_under_the_principal_once_per_checkpoint()
 fn an_end_posts_the_final_counts_then_finishes_and_an_end_with_no_usage_only_finishes() {
     let seam = Arc::new(Seam::default());
     let m = money(Arc::clone(&seam), Arc::default());
-    m.ended(
-        &ctx(),
-        Ending::End,
-        &usage(&[("tokens", 5, 0, SRC_REPORTED)]),
-        None,
-    );
+    m.ended(&ctx(), Ending::End, &usage(&[("tokens", 5)]), None);
     assert_eq!(*seam.log.lock().unwrap(), vec!["checkpoint", "finished"]);
     let seam = Arc::new(Seam::default());
     let m = money(Arc::clone(&seam), Arc::default());
@@ -199,7 +199,7 @@ fn a_cancel_bills_reported_units_only_when_the_far_end_answered_and_a_byte_strea
         streamed,
     };
     // INTERFACE-MOVE row 20 (doctor-authorised): a plane states reported usage only; no estimate is held.
-    let held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
+    let held = usage(&[("tokens", 5)]);
     for (answered, streamed, billed) in [
         (true, true, 1),
         (true, false, 0),
@@ -235,7 +235,7 @@ fn a_cancel_bills_reported_units_only_when_the_far_end_answered_and_a_byte_strea
 fn a_failed_session_bills_its_accepted_usage_once_and_no_cancel() {
     let seam = Arc::new(Seam::default());
     // INTERFACE-MOVE row 20 (doctor-authorised): a plane states reported usage only; no estimate is held.
-    let held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
+    let held = usage(&[("tokens", 5)]);
     money(Arc::clone(&seam), Arc::default()).ended(&ctx(), Ending::Failed, &held, None);
     assert_eq!(*seam.log.lock().unwrap(), vec!["checkpoint", "finished"]);
     assert_eq!(
@@ -315,20 +315,19 @@ fn the_usage_audit_actions_are_registered_diagnostics_named_by_their_slug() {
 }
 
 #[test]
-fn a_fraction_past_micro_units_is_audited_rounded_degraded_once_per_class() {
+fn a_ledger_total_is_never_audited_rounded() {
     let audits = Arc::new(Audits::default());
     let m = money(Arc::new(Seam::default()), Arc::clone(&audits));
+    m.checkpoint(&ctx(), &usage(&[("tokens", 1_234_567)]), Some("alice"));
     m.checkpoint(
         &ctx(),
-        &usage(&[("tokens", 1_234_567_891, 9, SRC_REPORTED)]),
+        &usage_micros(&[("tokens", 1_234_567_891)]),
         Some("alice"),
     );
-    let rows = audits.0.lock().unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, super::ACTION_ROUNDED);
-    assert!(rows[0].1.contains("tokens"));
-    assert_eq!(rows[0].2, busbar_contract::vocab::OUTCOME_DEGRADED);
-    assert_eq!(rows[0].3, "alice");
+    assert!(
+        audits.0.lock().unwrap().is_empty(),
+        "a LEDGER total is in millionths (scale 6), so no row is rounded"
+    );
 }
 
 /// MONEY-DECLARED-UNITS: a unit bound to its route's charges counts only those classes. A class the
@@ -341,10 +340,7 @@ fn a_unit_counts_only_the_classes_its_route_charges() {
     let audits = Arc::new(Audits::default());
     let mut m = money(Arc::clone(&seam), Arc::clone(&audits));
     m.bind_charges(Charges::Only(Arc::from([Box::<str>::from("tokens")])));
-    let reported = usage(&[
-        ("tokens", 10, 0, SRC_REPORTED),
-        ("requests", 1, 0, SRC_REPORTED),
-    ]);
+    let reported = usage(&[("tokens", 10), ("requests", 1)]);
     m.checkpoint(&ctx(), &reported, Some("k1"));
     assert_eq!(
         seam.counts.lock().unwrap()[0],
@@ -368,7 +364,7 @@ fn a_unit_counts_only_the_classes_its_route_charges() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// X4U-UNREAD point 2 (reviewer 1 RULING X4 Q-A): the money reads row 11's USAGE_UNREAD. A session
+// X4U-UNREAD point 2 (reviewer 1 RULING X4 Q-A): the money reads row 11's LEDGER_UNREAD. A session
 // whose plane stated it marks its unit unread at its end, once (one `plane-usage-unread` row naming
 // core's word for the reason), BEFORE the unit is finished or its cancel is ledgered, so an open
 // unit's terminal record carries the mark. The mark is not a usage figure: the unit bills exactly
@@ -417,9 +413,9 @@ fn unread_rows(audits: &Audits) -> Vec<(String, String, &'static str, String)> {
 
 #[test]
 fn a_plane_stated_unread_marks_the_unit_once_and_bills_only_what_it_stated() {
-    use busbar_plugin_abi::plane::UR_TRUNCATED;
-    let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
-    held.state_unread(UR_TRUNCATED);
+    use busbar_plugin_sdk::records::ledger::LU_TRUNCATED;
+    let mut held = usage(&[("tokens", 5)]);
+    held.state_unread(LU_TRUNCATED);
     let seam = Arc::new(Marks::default());
     let audits = Arc::new(Audits::default());
     PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _).ended(
@@ -451,10 +447,10 @@ fn a_plane_stated_unread_marks_the_unit_once_and_bills_only_what_it_stated() {
 
 #[test]
 fn a_plane_stated_unread_with_no_usage_is_marked_and_bills_nothing() {
-    use busbar_plugin_abi::plane::UR_UNREADABLE;
+    use busbar_plugin_sdk::records::ledger::LU_UNREADABLE;
     for ending in [Ending::End, Ending::Failed] {
         let mut held = SessionUsage::default();
-        held.state_unread(UR_UNREADABLE);
+        held.state_unread(LU_UNREADABLE);
         let seam = Arc::new(Marks::default());
         let audits = Arc::new(Audits::default());
         PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _).ended(
@@ -476,9 +472,9 @@ fn a_plane_stated_unread_with_no_usage_is_marked_and_bills_nothing() {
 
 #[test]
 fn a_cancelled_session_the_plane_stated_unread_is_marked_before_its_cancel_is_ledgered() {
-    use busbar_plugin_abi::plane::UR_TRUNCATED;
-    let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
-    held.state_unread(UR_TRUNCATED);
+    use busbar_plugin_sdk::records::ledger::LU_TRUNCATED;
+    let mut held = usage(&[("tokens", 5)]);
+    held.state_unread(LU_TRUNCATED);
     let seam = Arc::new(Marks::default());
     let audits = Arc::new(Audits::default());
     PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _).ended(
@@ -501,23 +497,23 @@ fn a_cancelled_session_the_plane_stated_unread_is_marked_before_its_cancel_is_le
     assert_eq!(unread_rows(&audits).len(), 1);
 }
 
-/// A session refused a report after the plane stated USAGE_UNREAD: the refusal's row is the unit's
+/// A session refused a report after the plane stated LEDGER_UNREAD: the refusal's row is the unit's
 /// one row and names the plane's word too; its `Failed` end writes no second row.
 #[test]
 fn a_refused_report_after_a_stated_unread_is_still_one_row_naming_both() {
     use crate::plane_driver::usage::UsageInvalid;
-    use busbar_plugin_abi::plane::UR_TRUNCATED;
-    let mut held = usage(&[("tokens", 5, 0, SRC_REPORTED)]);
-    held.state_unread(UR_TRUNCATED);
+    use busbar_plugin_sdk::records::ledger::LU_TRUNCATED;
+    let mut held = usage(&[("tokens", 5)]);
+    held.state_unread(LU_TRUNCATED);
     let seam = Arc::new(Marks::default());
     let audits = Arc::new(Audits::default());
     let m = PortMoney::new(Arc::clone(&seam) as _, classes(), Arc::clone(&audits) as _);
-    m.refused(&ctx(), UsageInvalid::Scale, &held, None);
+    m.refused(&ctx(), UsageInvalid::Class, &held, None);
     m.ended(&ctx(), Ending::Failed, &held, None);
     let rows = unread_rows(&audits);
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(
         rows[0].1,
-        "unit:9 lane: reason:unpriced refused:scale unread:truncated"
+        "unit:9 lane: reason:unpriced refused:class unread:truncated"
     );
 }

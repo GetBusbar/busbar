@@ -1,0 +1,157 @@
+{
+  "id": "rerank_documents",
+  "op": "rerank",
+  "caller": {
+    "bedrock": {
+      "transport": "sigv4",
+      "sigv4": {
+        "region": "us-east-1",
+        "service": "bedrock"
+      },
+      "error": {
+        "kind": "/__type",
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/model/xd-{upstream}/invoke",
+        "route": "/model/{model}/invoke",
+        "body": {
+          "query": "capital of France",
+          "documents": [
+            "Paris is the capital.",
+            "Berlin is a city."
+          ],
+          "top_n": 1,
+          "api_version": 2
+        },
+        "content_type": "application/json"
+      }
+    },
+    "cohere": {
+      "error": {
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/v2/rerank",
+        "body": {
+          "model": "xd-{upstream}",
+          "query": "capital of France",
+          "documents": [
+            "Paris is the capital.",
+            "Berlin is a city."
+          ],
+          "top_n": 1
+        },
+        "content_type": "application/json"
+      }
+    }
+  },
+  "upstream": {
+    "bedrock": {
+      "whole": {
+        "route": "POST /model/{model}/invoke",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "id": "rr_xd",
+            "results": [
+              {
+                "index": 0,
+                "relevance_score": 0.98
+              }
+            ],
+            "meta": {
+              "billed_units": {
+                "search_units": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "cohere": {
+      "whole": {
+        "route": "POST /v2/rerank",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "id": "rr_xd",
+            "results": [
+              {
+                "index": 0,
+                "relevance_score": 0.98
+              }
+            ],
+            "meta": {
+              "api_version": {
+                "version": "2"
+              },
+              "billed_units": {
+                "search_units": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "bedrock": "/route/model",
+        "cohere": "/body/model"
+      }
+    },
+    {
+      "id": "query",
+      "on": "request",
+      "at": {
+        "bedrock": "/body/query",
+        "cohere": "/body/query"
+      }
+    },
+    {
+      "id": "documents",
+      "on": "request",
+      "at": {
+        "bedrock": "/body/documents",
+        "cohere": "/body/documents"
+      }
+    },
+    {
+      "id": "top_n",
+      "on": "request",
+      "at": {
+        "bedrock": "/body/top_n",
+        "cohere": "/body/top_n"
+      }
+    },
+    {
+      "id": "version",
+      "on": "request",
+      "at": {
+        "bedrock": "/body/api_version",
+        "cohere": "@route"
+      },
+      "value": {
+        "cohere": 2
+      }
+    },
+    {
+      "id": "ranking",
+      "on": "answer",
+      "at": {
+        "bedrock": "/body/results",
+        "cohere": "/body/results"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1,
+    "search_units": 1
+  }
+}

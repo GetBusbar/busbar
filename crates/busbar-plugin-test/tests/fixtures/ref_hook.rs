@@ -17,15 +17,15 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::hook::{self, CandidateRec, Verdict};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as record, FactRec, Out, Records, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::Hook;
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID};
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::hook::{self, CandidateRec, Verdict};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as record, FactRec, Out, Records, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::Hook;
 
 /// One `on` call as the plugin read it: the point, the stage of a stage tap, the candidates counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,4 +139,4 @@ impl Hook for RefHook {
     }
 }
 
-busbar_plugin_abi::plugin!(Hook, RefHook, name: "reference-hook");
+busbar_plugin_sdk::plugin!(Hook, RefHook, name: "reference-hook");

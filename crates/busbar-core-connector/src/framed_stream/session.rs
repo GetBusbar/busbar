@@ -42,9 +42,9 @@ use crate::outbound::records::{self, Out};
 use crate::outbound::wire::Fault;
 use crate::response_delivery::{DeliveryControl, DeliveryLedger, ResponseHandles};
 use busbar_contract::response_delivery::{CarrierProgressReader, ResponseKey, ResponseStop};
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::records::{tag, RecErr, Records, U32Rec};
-use busbar_plugin_abi::transport as wire;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::records::RecErr;
+use busbar_plugin_sdk::transport as wire;
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut, TransportPort, TransportSession};
 use busbar_ports::PortError;
 use foldhash::HashMap;
@@ -494,11 +494,10 @@ impl Answers {
                     stream,
                     payload,
                     bytes,
-                } if !self.closing => self.acts.part(
-                    stream,
-                    records::WirePart::stated(stream, payload).class,
-                    bytes,
-                )?,
+                } if !self.closing => {
+                    self.acts
+                        .part(stream, records::part_stated(stream, payload).class, bytes)?
+                }
                 TransportOut::WireEnd { stream, how, arg } if !self.closing => {
                     self.acts.push(Act::WireEnd { stream, how, arg })?;
                 }
@@ -516,17 +515,15 @@ impl Answers {
                 stream,
                 payload,
                 bytes,
-            } => self.acts.part(
-                stream,
-                records::WirePart::stated(stream, payload).class,
-                bytes,
-            )?,
+            } => self
+                .acts
+                .part(stream, records::part_stated(stream, payload).class, bytes)?,
             TransportOut::WireSealed {
                 stream,
                 slot,
                 offset,
                 len,
-            } => self.acts.push(Act::WireSealed(records::WireSealed::stated(
+            } => self.acts.push(Act::WireSealed(records::sealed_stated(
                 stream, slot, offset, len,
             )))?,
             TransportOut::WireEnd { stream, how, arg } => {
@@ -540,7 +537,7 @@ impl Answers {
             } => {
                 if self.called == Called::Begin && !self.stated {
                     self.stated = true;
-                    self.acts.push(Act::Session(records::Session::stated(
+                    self.acts.push(Act::Session(records::session_stated(
                         multiplex,
                         stream_window,
                         conn_window,
@@ -602,7 +599,7 @@ impl Answers {
                 self.acts.push(Act::Reset {
                     stream,
                     code,
-                    flags: records::StreamReset::stated(stream, code, not_processed).flags,
+                    flags: records::reset_stated(stream, code, not_processed).flags,
                 })?;
             }
             TransportOut::StreamTrailers { stream, pairs } => self.acts.push(Act::Trailers {
@@ -959,7 +956,7 @@ impl TransportConn {
             .answers
             .acts
             .iter()
-            .any(|act| matches!(act, Act::Session(stated) if stated.multiplexes()));
+            .any(|act| matches!(act, Act::Session(stated) if records::multiplexes(stated)));
         session.input = Input::stated(conn.role, multiplex);
         Ok(session)
     }
@@ -974,9 +971,9 @@ impl TransportConn {
         multiplex: bool,
     ) -> Self {
         let session = if multiplex {
-            records::Session::stated(true, 1 << 20, 4 << 20)
+            records::session_stated(true, 1 << 20, 4 << 20)
         } else {
-            records::Session::stated(false, 0, 0)
+            records::session_stated(false, 0, 0)
         };
         Self::scripted_stating(script, stall_ms, now, session)
     }
@@ -1016,7 +1013,7 @@ impl TransportConn {
             lost: false,
             core_closed: false,
             // A scripted session is a dial unless its test states otherwise ([`Self::state_role`]).
-            input: Input::stated(wire::ROLE_CLIENT, session.multiplexes()),
+            input: Input::stated(wire::ROLE_CLIENT, records::multiplexes(&session)),
         }
     }
 
@@ -1027,7 +1024,7 @@ impl TransportConn {
             .answers
             .acts
             .iter()
-            .any(|act| matches!(act, Act::Session(stated) if stated.multiplexes()));
+            .any(|act| matches!(act, Act::Session(stated) if records::multiplexes(stated)));
         self.input = Input::stated(role, multiplex);
     }
 
@@ -3681,11 +3678,7 @@ const SET_BODY_MAX: usize = 16 * 1024;
 /// such a head crosses alone, since what follows it may be a new owner's. A head whose status
 /// cannot be read is no upgrade (the transport refuses it), so what follows it may join it.
 fn interim_head(head: &[u8]) -> bool {
-    Records::new(head)
-        .map_while(Result::ok)
-        .find(|record| record.tag == tag::H_STATUS)
-        .and_then(|record| record.pod::<U32Rec>().ok())
-        .is_some_and(|status| status.value < 200)
+    busbar_plugin_sdk::host_side::codec::head::first_status(head).is_some_and(|status| status < 200)
 }
 
 /// SMALL ANSWER, ONE CROSSING: the pieces of `stream` core has already queued that join `set` (its

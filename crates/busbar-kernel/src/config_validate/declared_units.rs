@@ -134,7 +134,12 @@ fn judge_owner(
         return;
     }
     let present = if own.is_empty() {
-        flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0))
+        flat_rate_card_present(
+            rate_card
+                .keys()
+                .filter(|key| busbar_kernel_ledger::cost::split_measurement_lane(key).is_none())
+                .map(|key| split_plane_lane(key).0),
+        )
     } else {
         rate_card.keys().any(|key| split_plane_lane(key).0 == own)
     };

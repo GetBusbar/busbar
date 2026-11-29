@@ -16,11 +16,13 @@ pub(crate) const PORTED_REPOS: usize = 33;
 /// Never a plugin: kept in `excluded_repos` with no manifest entry.
 pub(crate) const EXCLUDED: [&str; 2] = ["hindsight-hook", "busbar-hook-headroom"];
 /// Crates a plugin's normal and build graph may not name (IF §15 rule 1a).
-pub(crate) const CLOSURE_FORBIDDEN: [&str; 4] = [
+pub(crate) const CLOSURE_FORBIDDEN: [&str; 6] = [
     "busbar-contract",
     "plugin-loader",
     "busbar-kernel",
     "busbar-core-connector",
+    "busbar-plugin-abi",
+    "busbar-plugin-test",
 ];
 
 /// One `plugins.yaml` entry.
@@ -197,10 +199,18 @@ pub(crate) fn fleet_findings(deps_toml: &str, plugins_yaml: &str) -> Vec<String>
     if closure.is_empty() {
         findings.push("fleet/deps.toml: no [min3-closure] table".to_string());
     }
+    // SDK-CRATE-DESIGN §6: one busbar crate, the sdk; no busbar dev-dependency (busbar-plugin-test is gone).
+    if let Some((key, value)) = closure
+        .iter()
+        .find(|(name, _)| name == "plugin_busbar_dev_dependency")
+    {
+        findings.push(format!(
+            "fleet/deps.toml: [min3-closure] {key} is {value}; a plugin has no busbar dev-dependency (IF §15 rule 1b)"
+        ));
+    }
     for (key, want) in [
-        ("plugin_busbar_dependency", "busbar-plugin-abi"),
-        ("helper_busbar_dependency", "busbar-plugin-abi"),
-        ("plugin_busbar_dev_dependency", "busbar-plugin-test"),
+        ("plugin_busbar_dependency", super::plugin_rules::SDK),
+        ("helper_busbar_dependency", super::plugin_rules::SDK),
     ] {
         let got = closure.iter().find(|(name, _)| name == key);
         match got {

@@ -40,7 +40,7 @@ path = "benches/b_hold.rs"
 
 [dev-dependencies]
 # B-SYNC (W1-H0) times the host side directly.
-busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host"] }
 # B-SYNC REFUSED arm through the auth adapter (W1-L5).
 busbar-plugin-loader = { path = "../plugin-loader" }
 # The OK arms of B-SYNC and B-OPEN: the transport port as core calls it, over a linked fixture the SDK test host

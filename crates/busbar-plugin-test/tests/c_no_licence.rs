@@ -11,7 +11,7 @@
 
 use core::mem::{align_of, offset_of, size_of};
 
-use busbar_plugin_abi::stamp::{Stamp, STAMP_FLAGS_KNOWN, STAMP_LOCAL_BUILD, STAMP_OUT_OF_PROCESS};
+use busbar_plugin_sdk::stamp::{Stamp, STAMP_FLAGS_KNOWN, STAMP_LOCAL_BUILD, STAMP_OUT_OF_PROCESS};
 
 #[test]
 fn the_retired_flag_bits_are_unknown_flags() {
@@ -33,16 +33,16 @@ fn the_stamp_is_272_bytes_with_reserved_at_256() {
 /// formats are the dev builds' 2 and 3 (VERSIONS-ARE-155-PLUS-ONE: 1.6.0 ships format 1).
 #[test]
 fn a_stamp_with_flag_2_or_4_format_2_or_3_or_size_320_is_stamp_malformed() {
-    use busbar_plugin_abi::stamp::{emit, Spec};
-    use busbar_plugin_abi::types::KindCode;
     use busbar_plugin_loader::refusal::RefusalCode;
     use busbar_plugin_loader::scan::{self, StampScanErr};
+    use busbar_plugin_sdk::stamp::{emit, Spec};
+    use busbar_plugin_sdk::types::KindCode;
 
     let good = emit(&Spec {
         kind: KindCode::Secret,
         kind_abi: 3,
         kind_minor: 0,
-        layout: busbar_plugin_abi::secret::FP,
+        layout: busbar_plugin_sdk::secret::FP,
         out_of_process: false,
         engine_min: None,
         engine_max: None,

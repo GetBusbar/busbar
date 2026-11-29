@@ -122,6 +122,7 @@ pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> 
         admin_auth: config::default_admin_auth_names(),
         groups: std::collections::BTreeMap::new(),
         plane_fees: Default::default(),
+        plane_expected_units: Default::default(),
         store: Some(config::StoreCfg {
             module: {
                 let path = crate::root::test_plugins::application_store_library();
@@ -3424,40 +3425,38 @@ fn test_validate_all_zero_rate_card_warns_but_does_not_fail() {
     );
 }
 
-/// #77(5), inverted by the 1.6.0 card (docs/configuration.md "Per-plane rate cards"): a lane that
-/// leaves a declared price-required class out is REFUSED at config apply (INTERFACE-MOVE row 10,
-/// RULING lane 1A money 24 Nov 20:5x: it replaces the warning this test asserted), and the money
-/// layer never prices such a lane at a silent zero. Migrate writes the explicit 0 that 1.5.5 billed.
+/// #77(5), as SDK rc.2 settles it (owner, M2 of d90ca20481: "every declared thing may stay unpriced
+/// (recorded, not billed, never refuses a configuration)"; it replaces INTERFACE-MOVE row 10's
+/// price-required refusal, RULING lane 1A money 24 Nov 20:5x): a lane that leaves a declared class
+/// out is NOT refused at config apply, and the applied card states that class at an explicit 0, so
+/// the money layer bills it nothing rather than refusing it unpriced. Pricing it is the operator's
+/// explicit rate.
 #[test]
-fn test_validate_rate_card_entry_omitting_a_class_is_refused_and_never_bills_it_at_zero() {
-    let partial: std::collections::BTreeMap<String, config::RateEntryCfg> =
-        busbar_contract::yaml::from_str("claude-sonnet:\n  units: { input: 3, output: 15 }\n")
-            .expect("the two-class card must parse");
+fn test_validate_rate_card_entry_omitting_a_class_applies_and_bills_it_nothing() {
     let doc = cost_doc(&["claude-sonnet"]).block(
         "rate_card",
         serde_json::json!({ "claude-sonnet": { "units": { "input": 3, "output": 15 } } }),
     );
-    let refused = doc
-        .refusals()
-        .expect_err("boot REFUSES a card that leaves price-required classes unpriced")
-        .join("\n");
     assert!(
-        refused.contains("BUSBAR-3118")
-            && refused.contains(
-                "pools.rate_card['claude-sonnet'] leaves price-required class(es) cache_read"
-            ),
-        "refused by code, lane and class: {refused}"
+        doc.refusals().is_ok(),
+        "an unpriced thing never refuses a configuration: {:?}",
+        doc.refusals().err()
     );
 
     let priced = |card: &std::collections::BTreeMap<String, config::RateEntryCfg>,
                   units: &std::collections::BTreeMap<String, u64>| {
+        let lane = card
+            .keys()
+            .find(|key| key.ends_with("claude-sonnet"))
+            .expect("the card names the lane")
+            .clone();
         let model = busbar_kernel::cost::CostBasis::resolve_parts(
             Some(card),
             0,
             &std::collections::BTreeMap::new(),
         );
         let entry = units.iter().fold(
-            busbar_kernel_ledger::cost::LedgerEntry::new("claude-sonnet", 0),
+            busbar_kernel_ledger::cost::LedgerEntry::new(lane.as_str(), 0),
             |entry, (class, count)| entry.with_whole(class, *count),
         );
         busbar_kernel_ledger::cost::price_ledger(
@@ -3467,10 +3466,15 @@ fn test_validate_rate_card_entry_omitting_a_class_is_refused_and_never_bills_it_
     };
     let a_day_of_cache_reads =
         std::collections::BTreeMap::from([("cache_read".to_string(), 10_000_000u64)]);
-    assert!(
-        priced(&partial, &a_day_of_cache_reads).is_err(),
-        "no silent zero: ten million cache-read tokens on a lane that prices no cache_read are \
-         unpriced, not free"
+    let applied = doc.cfg().rate_card.expect("the applied card is present");
+    assert_eq!(
+        priced(&applied, &a_day_of_cache_reads)
+            .expect("the applied card states cache_read at 0: recorded, never refused unpriced")
+            .micros_i64()
+            .expect("the fixture fits"),
+        0,
+        "ten million cache-read tokens on a lane that prices no cache_read are recorded and billed \
+         nothing"
     );
 
     let full: config::RateEntryCfg = busbar_contract::yaml::from_str(
@@ -3486,7 +3490,7 @@ fn test_validate_rate_card_entry_omitting_a_class_is_refused_and_never_bills_it_
         .micros_i64()
         .expect("the fixture fits"),
         3_000_000,
-        "three whole units (1e6 micro-units each) a day is what the silent zero swallowed"
+        "an operator's explicit cache_read rate bills it: three whole units (1e6 micro-units each)"
     );
 }
 
@@ -4553,7 +4557,7 @@ fn boot_narration_is_once_and_admission_outside_boot_still_narrates() {
 
 /// The explicit plaintext acceptance the root-listener fixtures write (#359 SEC-L1).
 fn fixture_plaintext() -> busbar_kernel::config::min3::InsecureTransport {
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
     busbar_kernel::config::min3::InsecureTransport {
         accept: Accept(Accept::PLAINTEXT),
         reason: "test fixture listener".into(),

@@ -14,10 +14,10 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use busbar_contract::secret_ref::{SecretRef, SourceReference, TemplateRefused};
 use busbar_contract::secure::{SecureString, SecureVec};
 use busbar_contract::Secret;
-use busbar_plugin_abi::fail::refused::R_NOT_FOUND;
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller};
-use busbar_plugin_abi::host_side::scrub::{Scrub, MIN_NEEDLE};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::fail::refused::R_NOT_FOUND;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller};
+use busbar_plugin_sdk::host_side::scrub::{Scrub, MIN_NEEDLE};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::secret::SecretPort;
 use busbar_ports::{CallCx, PortError};
 use foldhash::HashMap;
@@ -561,6 +561,7 @@ impl<H: CustodyHost> Custody<H> {
             request_id: 0,
             stack,
             mono_ns: crate::store::monotonic_ns(),
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         let resolved = match self.resolved(cx, &binding, None).await {
             Ok(resolved) => {
@@ -783,6 +784,7 @@ impl<H: CustodyHost> Custody<H> {
             request_id: who.chain,
             stack,
             mono_ns: who.reading(crate::store::monotonic_ns),
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         let seeded = lock(&self.seeds).get(&key.instance).cloned();
         // Plugin-facing: the denial only, never the source's text (step 4).
@@ -1057,7 +1059,7 @@ fn denied(error: PortError) -> SourceRefusal {
     use busbar_contract::secret::codes::{
         ERROR_KIND_DENIED, ERROR_KIND_INTERNAL, ERROR_KIND_INVALID, ERROR_KIND_NOT_FOUND,
     };
-    use busbar_plugin_abi::fail::refused::{R_CONFIG, R_DENIED, R_INVALID};
+    use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_DENIED, R_INVALID};
     // The source's own free text is dropped: it is source-authored and a source that echoes the value would
     // print it. Only the class survives, as fixed core text (SA-14).
     let reason = |error_kind: u32, _text: Box<str>| {

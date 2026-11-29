@@ -61,7 +61,7 @@ pub type Open = Box<
             String,
             String,
         )
-            -> busbar_plugin_abi::host_side::caller::BoxFut<'static, Arc<dyn PersistenceBackend>>
+            -> busbar_plugin_sdk::host_side::caller::BoxFut<'static, Arc<dyn PersistenceBackend>>
         + Send
         + Sync,
 >;

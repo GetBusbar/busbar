@@ -233,7 +233,7 @@ impl Verdict {
 // A kept line costs no more than the `Pair` each `with_auth_input` view charged per line.
 const _: () = assert!(
     std::mem::size_of::<HeadLine>()
-        <= std::mem::size_of::<busbar_plugin_abi::types::Pair<'static>>()
+        <= std::mem::size_of::<busbar_plugin_sdk::types::Pair<'static>>()
 );
 
 /// A range of the header block as kept offsets; `None` past `u32` (never, under a request budget).

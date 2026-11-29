@@ -5,13 +5,13 @@
 //! `plugin!` line. An accepting sink: it declares the logs stream and answers every `deliver` with an ACK for
 //! the whole batch (one TEXT record per line), keeping nothing. No `unsafe`: the glue is `plugin!`'s output.
 
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
-use busbar_plugin_abi::Export;
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as record, Records, Reply, Writer};
+use busbar_plugin_sdk::Export;
 
 /// The accepting sink.
 pub struct AckSink;
@@ -34,10 +34,10 @@ impl Open for AckSink {
 
     fn describe(d: &mut Describe<'_>) {
         d.schema(r#"{"type":"object"}"#);
-        d.methods(busbar_plugin_abi::export::M_DELIVER);
+        d.methods(busbar_plugin_sdk::export::M_DELIVER);
         d.item(
-            busbar_plugin_abi::export::tag::D_STREAMS,
-            &[busbar_plugin_abi::export::STREAM_LOGS as u8],
+            busbar_plugin_sdk::export::tag::D_STREAMS,
+            &[busbar_plugin_sdk::export::STREAM_LOGS as u8],
         );
     }
 }
@@ -60,12 +60,12 @@ impl Export for AckSink {
         let mut reply = Reply::new();
         reply
             .put_pod(
-                busbar_plugin_abi::export::tag::ACK,
-                &busbar_plugin_abi::export::Ack { accepted },
+                busbar_plugin_sdk::export::tag::ACK,
+                &busbar_plugin_sdk::export::Ack { accepted },
             )
             .map_err(Fail::from)?;
         Ok(reply)
     }
 }
 
-busbar_plugin_abi::plugin!(Export, AckSink, name: "fixture-export-a");
+busbar_plugin_sdk::plugin!(Export, AckSink, name: "fixture-export-a");

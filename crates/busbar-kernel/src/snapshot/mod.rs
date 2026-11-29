@@ -256,6 +256,10 @@ pub const ROUTE_POLICY_REJECTIONS_TOTAL: &str = "busbar_route_policy_rejections_
 /// Shared with the plugin loader, which refuses and counts an over-cap projection.
 pub use busbar_contract::plane::HOOK_PROJECT_OVER_CAP_TOTAL;
 
+/// F13G, BUSBAR-6021: hook REWRITEs core refused before the plane (not one JSON object, or a top-level key the
+/// plane did not declare rewritable).
+pub const HOOK_REWRITE_REFUSED_TOTAL: &str = "busbar_hook_rewrite_refused_total";
+
 /// Shared with the plugin loader, which refuses and counts a plane answer stating a retired word (BUSBAR-7115/7116).
 pub use busbar_contract::plane::PLANE_RETIRED_WORD_REFUSALS_TOTAL;
 

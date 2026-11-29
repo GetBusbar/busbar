@@ -184,7 +184,7 @@ async fn holder_opening(card: RateCard) -> (&'static Holder, tokio::sync::MutexG
 
 /// The sum these cases read back by name (`DerivedUsage::unit_count`): the plane that owns the bare
 /// lanes declares it over the classes these cases ledger, as a plane image states it
-/// (`D_UNIT_SUM`). Core derives no sum of its own. Installing it again changes nothing.
+/// (`D_LEDGER_SUM`). Core derives no sum of its own. Installing it again changes nothing.
 fn declare_fallback_sum() {
     use busbar_kernel::governance::units::{install_unit_sums, UnitSum};
     install_unit_sums(vec![UnitSum {

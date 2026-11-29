@@ -32,8 +32,6 @@
 //! instance's chain table; completion, cancellation and instance teardown drop those futures before their
 //! plugin or host buffers. No shim other than `close` frees the instance.
 
-#![allow(unsafe_code)]
-
 use core::cell::Cell;
 use core::ffi::c_void;
 use core::future::Future;
@@ -106,6 +104,19 @@ pub trait Image: Sized + 'static {
     fn parked(token: Token, out: &mut Out<'_>) -> Status;
     /// After a session opener's `Ok`: write the session TOKEN first in the answer; returns OK.
     fn opened(token: Token, out: &mut Out<'_>) -> Status;
+
+    /// The generic lifecycle's health (rc.2 HANDSHAKE): write exactly one HEALTH record of the instance. `kind!`
+    /// forwards it to the plugin's one generic hook, the same for every kind; an image without one is FAULT.
+    fn health(_p: &Self::Plugin, _h: &'static Host, _out: &mut Out<'_>) -> Status {
+        Status::FAULT
+    }
+
+    /// The generic lifecycle's drain (rc.2 HANDSHAKE): `args.head()` is the DrainHead (deadline_ms: u64);
+    /// answer OK with no records. `kind!` forwards it to the plugin's one generic hook. An image without one has
+    /// nothing of its own to stop, so the default answers OK: core drains every instance before it closes it.
+    fn drain(_p: &Self::Plugin, _h: &'static Host, _args: Args<'_>, _out: &mut Out<'_>) -> Status {
+        Status::OK
+    }
 
     /// The plain sync method at slot `S`.
     fn call<const S: usize>(
@@ -245,7 +256,30 @@ unsafe extern "C" fn plain_entry<M: Image, const S: usize>(
     };
     let mut out = Out::new(out, h);
     let _clock = Clock::enter(call.mono_ns());
-    contain(|| M::call::<S>(i.plugin(), h, Args::new(call), &mut out))
+    contain(|| plain_call::<M, S>(i.plugin(), h, Args::new(call), &mut out))
+}
+
+/// The `S` the generic `health` header entry runs [`plain_entry`] with: past every kind table slot (a table
+/// holds at most 56), so no kind method is ever reached through it.
+const HEALTH_AT: usize = usize::MAX;
+/// The `S` of the generic `drain` header entry.
+const DRAIN_AT: usize = usize::MAX - 1;
+
+/// What a plain entry runs: the two generic lifecycle entries (health, drain) share the plain shim, so they
+/// take the instance under the same contract as a plain kind method; every other `S` is the kind's slot.
+fn plain_call<M: Image, const S: usize>(
+    p: &M::Plugin,
+    h: &'static Host,
+    args: Args<'_>,
+    out: &mut Out<'_>,
+) -> Status {
+    if S == HEALTH_AT {
+        M::health(p, h, out)
+    } else if S == DRAIN_AT {
+        M::drain(p, h, args, out)
+    } else {
+        M::call::<S>(p, h, args, out)
+    }
 }
 
 /// # Safety
@@ -364,6 +398,16 @@ unsafe extern "C" fn starts_entry<M: Image, const S: usize>(
 pub const fn plain<M: Image, const S: usize>() -> Slot<M> {
     let entry: Entry = plain_entry::<M, S>;
     Slot::new(entry)
+}
+/// The generic `health` header entry of image `M` (rc.2 HANDSHAKE): the plain shim at [`HEALTH_AT`].
+pub(crate) const fn health<M: Image>() -> Entry {
+    let entry: Entry = plain_entry::<M, HEALTH_AT>;
+    entry
+}
+/// The generic `drain` header entry of image `M`: the plain shim at [`DRAIN_AT`].
+pub(crate) const fn drain<M: Image>() -> Entry {
+    let entry: Entry = plain_entry::<M, DRAIN_AT>;
+    entry
 }
 /// The table position of a session opener.
 pub const fn opens<M: Image, const S: usize>() -> Slot<M> {

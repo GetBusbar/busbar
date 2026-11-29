@@ -870,7 +870,7 @@ impl busbar_ports::auth::AuthPort for Module {
         req: &busbar_ports::auth::AuthIn<'_>,
         _: Option<&[u8]>,
     ) -> busbar_ports::auth::Verify<'a> {
-        use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
+        use busbar_plugin_sdk::records::{tag, Records, Reply, U64Rec, Writer};
         use busbar_ports::auth::{decode_verify_ok, Verify, VerifyAnswer, VerifyOk};
         let mine = format!("Bearer cred-{}", self.0);
         let presented = req.headers.iter().any(|pair| {
@@ -887,7 +887,7 @@ impl busbar_ports::auth::AuthPort for Module {
         records.put_text(tag::ID_GROUP, "reader").unwrap();
         records
             .put_pod_tail(
-                busbar_plugin_abi::auth::tag::REPLAY,
+                busbar_plugin_sdk::auth::tag::REPLAY,
                 &U64Rec { value: 60 },
                 b"nonce",
             )
@@ -902,7 +902,7 @@ impl busbar_ports::auth::AuthPort for Module {
         &'a self,
         _: busbar_ports::CallCx,
         _: busbar_ports::auth::LoginIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::LoginAnswer, busbar_ports::PortError>,
     > {
@@ -912,7 +912,7 @@ impl busbar_ports::auth::AuthPort for Module {
         &'a self,
         _: busbar_ports::CallCx,
         _: &'a busbar_ports::auth::UpstreamIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::OutboundAnswer, busbar_ports::PortError>,
     > {
@@ -921,7 +921,7 @@ impl busbar_ports::auth::AuthPort for Module {
     fn refresh<'a>(
         &'a self,
         _: busbar_ports::CallCx,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<u32>, busbar_ports::PortError>,
     > {
@@ -931,7 +931,7 @@ impl busbar_ports::auth::AuthPort for Module {
         &'a self,
         _: busbar_ports::CallCx,
         _: &'a busbar_ports::auth::ServeIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::ServeOut, busbar_ports::PortError>,
     > {
@@ -940,7 +940,7 @@ impl busbar_ports::auth::AuthPort for Module {
 }
 
 fn not_declared() -> busbar_ports::PortError {
-    busbar_ports::PortError::Call(busbar_plugin_abi::fail::CallError::NotDeclared)
+    busbar_ports::PortError::Call(busbar_plugin_sdk::fail::CallError::NotDeclared)
 }
 
 /// Owners no admin door verdict reaches: the swap test never completes a claim or looks up an
@@ -953,7 +953,7 @@ impl busbar_kernel::issued::IssuedCredentials for Unreached {
         _: u64,
         _: &'a str,
         _: &'a str,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, busbar_contract::secure::SecureVec> {
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, busbar_contract::secure::SecureVec> {
         panic!("an identity answer performs no issued lookup")
     }
 }
@@ -961,10 +961,10 @@ impl busbar_kernel::issued::IssuedCredentials for Unreached {
 impl busbar_kernel::plane_grants::ReplayGuard for Unreached {
     fn claim<'a>(
         &'a self,
-        _: &'a busbar_plugin_abi::host_side::caller::Caller<'_>,
+        _: &'a busbar_plugin_sdk::host_side::caller::Caller<'_>,
         _: &'a [u8],
         _: u64,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<bool, busbar_kernel::plugin_records::RecordsDenied>,
     > {
@@ -972,10 +972,10 @@ impl busbar_kernel::plane_grants::ReplayGuard for Unreached {
     }
     fn claim_until<'a>(
         &'a self,
-        _: &'a busbar_plugin_abi::host_side::caller::Caller<'_>,
+        _: &'a busbar_plugin_sdk::host_side::caller::Caller<'_>,
         _: &'a [u8],
         _: u64,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<bool, busbar_kernel::plugin_records::RecordsDenied>,
     > {
@@ -1038,9 +1038,9 @@ async fn swapped_chain_over(
                 slot: 4,
             },
             port,
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
-            limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+            limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
         })
         .collect();
     let (_directory, holds, _refresh) = busbar_kernel::directory::KernelDirectory::prepare(
@@ -1139,7 +1139,7 @@ impl busbar_ports::auth::AuthPort for CachedModule {
         req: &busbar_ports::auth::AuthIn<'_>,
         _: Option<&[u8]>,
     ) -> busbar_ports::auth::Verify<'a> {
-        use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+        use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
         use busbar_ports::auth::{decode_verify_ok, Verify, VerifyAnswer, VerifyOk};
         self.verifies
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1166,7 +1166,7 @@ impl busbar_ports::auth::AuthPort for CachedModule {
         &'a self,
         _: busbar_ports::CallCx,
         _: busbar_ports::auth::LoginIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::LoginAnswer, busbar_ports::PortError>,
     > {
@@ -1176,7 +1176,7 @@ impl busbar_ports::auth::AuthPort for CachedModule {
         &'a self,
         _: busbar_ports::CallCx,
         _: &'a busbar_ports::auth::UpstreamIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::OutboundAnswer, busbar_ports::PortError>,
     > {
@@ -1185,7 +1185,7 @@ impl busbar_ports::auth::AuthPort for CachedModule {
     fn refresh<'a>(
         &'a self,
         _: busbar_ports::CallCx,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<u32>, busbar_ports::PortError>,
     > {
@@ -1195,7 +1195,7 @@ impl busbar_ports::auth::AuthPort for CachedModule {
         &'a self,
         _: busbar_ports::CallCx,
         _: &'a busbar_ports::auth::ServeIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::ServeOut, busbar_ports::PortError>,
     > {
@@ -1304,7 +1304,7 @@ impl busbar_ports::auth::AuthPort for Responder {
         &'a self,
         _: busbar_ports::CallCx,
         _: busbar_ports::auth::LoginIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::LoginAnswer, busbar_ports::PortError>,
     > {
@@ -1314,7 +1314,7 @@ impl busbar_ports::auth::AuthPort for Responder {
         &'a self,
         _: busbar_ports::CallCx,
         _: &'a busbar_ports::auth::UpstreamIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::OutboundAnswer, busbar_ports::PortError>,
     > {
@@ -1323,7 +1323,7 @@ impl busbar_ports::auth::AuthPort for Responder {
     fn refresh<'a>(
         &'a self,
         _: busbar_ports::CallCx,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<u32>, busbar_ports::PortError>,
     > {
@@ -1333,7 +1333,7 @@ impl busbar_ports::auth::AuthPort for Responder {
         &'a self,
         _: busbar_ports::CallCx,
         _: &'a busbar_ports::auth::ServeIn<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::auth::ServeOut, busbar_ports::PortError>,
     > {
@@ -1361,9 +1361,9 @@ async fn installed_with_responder(
             slot: 4,
         },
         port: Arc::new(Responder) as Arc<dyn busbar_ports::auth::AuthPort>,
-        methods: busbar_plugin_abi::auth::M_VERIFY,
+        methods: busbar_plugin_sdk::auth::M_VERIFY,
         out_of_process: false,
-        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+        limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
     }];
     let (_directory, holds, _refresh) = busbar_kernel::directory::KernelDirectory::prepare(
         crate::root::real_store::core().await,

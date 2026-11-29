@@ -21,7 +21,7 @@ use busbar_kernel::plane_driver::request_admission::AdmittedRequest;
 use busbar_kernel_audit::{
     AuditInputs, Controls, FinishClass, HookApplied, OpClassId, OutcomeFacts, Subject, Usage, What,
 };
-use busbar_plugin_abi::transport::{E_BODY, E_END, E_HEAD, E_TRAILERS, SH_END_STREAM};
+use busbar_plugin_sdk::transport::{E_BODY, E_END, E_HEAD, E_TRAILERS, SH_END_STREAM};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 

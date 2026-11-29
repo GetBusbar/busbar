@@ -61,8 +61,8 @@ impl UpstreamDef {
     #[must_use]
     pub fn accept_or(
         &self,
-        plane: busbar_plugin_abi::host_side::caller::Accept,
-    ) -> busbar_plugin_abi::host_side::caller::Accept {
+        plane: busbar_plugin_sdk::host_side::caller::Accept,
+    ) -> busbar_plugin_sdk::host_side::caller::Accept {
         self.insecure_transport
             .as_ref()
             .map_or(plane, |own| own.accept)

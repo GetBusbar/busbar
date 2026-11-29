@@ -23,12 +23,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use busbar_contract::Secret;
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::refused::{
     R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{WORK_LIVE, WORK_SETTLED};
-use busbar_plugin_abi::records::{tag as g, Records};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{WORK_LIVE, WORK_SETTLED};
+use busbar_plugin_sdk::records::{tag as g, Records};
 
 use super::port_intents::{DurableWork, RefusedRuns, RunUsageSink};
 use crate::governance::batch::run_tail::{RunBinding, RunId};
@@ -440,7 +440,7 @@ impl RunNotRecorded {
     pub fn answer(&self) -> Vec<super::port_session::ToClient> {
         let refusal = crate::refusal::ClientRefusal {
             status: u16::try_from(super::refusal_status(self.code)).unwrap_or(503),
-            code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+            code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
             text: std::borrow::Cow::Borrowed("the run could not be recorded in time; retry"),
         };
         let mut items = super::port_auth::plain_refusal(&refusal);
@@ -1346,7 +1346,7 @@ impl StoreWork {
     ) -> Result<(), u32> {
         use crate::persistence::scoped::Error;
         use busbar_contract::persistence::Failure;
-        use busbar_plugin_abi::{
+        use busbar_plugin_sdk::{
             records::record_size,
             store::{AddressRec, ReadDone, ReadHead, ValueRec},
         };

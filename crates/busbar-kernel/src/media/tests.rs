@@ -7,8 +7,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 use futures::executor::block_on;
 
 use super::{
@@ -308,7 +308,7 @@ const EVENTS: u64 = 7;
 
 /// A caller leg with one audio line (stream `AUDIO`, SK_MEDIA) and one channel (stream `EVENTS`, SK_CHANNEL).
 fn carrying() -> Carrier {
-    use busbar_plugin_abi::plane::{SK_CHANNEL, SK_MEDIA};
+    use busbar_plugin_sdk::plane::{SK_CHANNEL, SK_MEDIA};
     Carrier {
         caller: Some(lines(&["audio"], &["events"])),
         kinds: vec![(AUDIO, SK_MEDIA), (EVENTS, SK_CHANNEL)],
@@ -358,7 +358,7 @@ fn drain(held: &mut crate::plane_driver::port_services::MediaHeld) -> Vec<(u32, 
 #[test]
 fn a_plane_message_on_a_headed_stream_reaches_the_legs_send() {
     use crate::plane_driver::port_channels::Held;
-    use busbar_plugin_abi::plane::MSG_BINARY;
+    use busbar_plugin_sdk::plane::MSG_BINARY;
     let core = media(carrying());
     let mut held = accepted(&core);
     assert!(held.rendezvous());
@@ -377,7 +377,7 @@ fn a_plane_message_on_a_headed_stream_reaches_the_legs_send() {
 #[test]
 fn a_flush_on_a_media_stream_reaches_the_legs_send_with_msg_flush() {
     use crate::plane_driver::port_channels::Held;
-    use busbar_plugin_abi::plane::{MSG_FLUSH, SK_MEDIA};
+    use busbar_plugin_sdk::plane::{MSG_FLUSH, SK_MEDIA};
     let core = media(carrying());
     let mut held = accepted(&core);
     assert_eq!(held.stream_kind(AUDIO), Some(SK_MEDIA));
@@ -392,7 +392,7 @@ fn a_flush_on_a_media_stream_reaches_the_legs_send_with_msg_flush() {
 #[test]
 fn an_empty_message_without_flush_is_refused_and_never_reaches_the_leg() {
     use crate::plane_driver::port_channels::Held;
-    use busbar_plugin_abi::plane::MSG_BINARY;
+    use busbar_plugin_sdk::plane::MSG_BINARY;
     let core = media(carrying());
     let mut held = accepted(&core);
     assert_eq!(
@@ -407,7 +407,7 @@ fn an_empty_message_without_flush_is_refused_and_never_reaches_the_leg() {
 #[test]
 fn a_plane_message_on_a_stream_with_no_head_or_a_flush_off_a_media_stream_never_reaches_the_leg() {
     use crate::plane_driver::port_channels::Held;
-    use busbar_plugin_abi::plane::{MSG_BINARY, MSG_FLUSH, MSG_PACED, MSG_TEXT};
+    use busbar_plugin_sdk::plane::{MSG_BINARY, MSG_FLUSH, MSG_PACED, MSG_TEXT};
     let core = media(carrying());
     let mut held = accepted(&core);
     assert_eq!(held.stream_kind(99), None);
@@ -434,7 +434,7 @@ fn a_plane_message_on_a_stream_with_no_head_or_a_flush_off_a_media_stream_never_
 /// and a closed leg ends the exchange.
 #[test]
 fn an_accepted_legs_pieces_come_from_the_client_in_order_then_the_end() {
-    use busbar_plugin_abi::plane::{FROM_CLIENT, P_BINARY, P_END, P_FIN, P_HEAD};
+    use busbar_plugin_sdk::plane::{FROM_CLIENT, P_BINARY, P_END, P_FIN, P_HEAD};
     let core = media(carrying());
     core.carrier.pieces.lock().unwrap().extend([
         leg_piece(P_HEAD, AUDIO, b"head"),
@@ -460,7 +460,7 @@ fn an_accepted_legs_pieces_come_from_the_client_in_order_then_the_end() {
 /// The pieces of a dialled (UP_NEW) leg reach the session FROM_UPSTREAM.
 #[test]
 fn a_dialled_legs_pieces_come_from_upstream() {
-    use busbar_plugin_abi::plane::{FROM_UPSTREAM, P_BINARY, P_FIN, P_HEAD};
+    use busbar_plugin_sdk::plane::{FROM_UPSTREAM, P_BINARY, P_FIN, P_HEAD};
     let core = media(carrying());
     core.carrier.pieces.lock().unwrap().extend([
         leg_piece(P_HEAD, AUDIO, b"head"),
@@ -481,7 +481,7 @@ fn a_dialled_legs_pieces_come_from_upstream() {
 /// name its stream) is never delivered; the streams that were announced still are.
 #[test]
 fn a_leg_message_on_a_stream_with_no_head_is_never_delivered() {
-    use busbar_plugin_abi::plane::{FROM_CLIENT, P_BINARY, P_END, P_FIN, P_HEAD, P_TEXT};
+    use busbar_plugin_sdk::plane::{FROM_CLIENT, P_BINARY, P_END, P_FIN, P_HEAD, P_TEXT};
     let core = media(carrying());
     core.carrier.pieces.lock().unwrap().extend([
         leg_piece(P_BINARY | P_FIN, AUDIO, b"before its head"),

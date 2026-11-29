@@ -5,16 +5,16 @@
 //! `"$migrated": {"legacy": [..]}` into the bag of a converting open only, from the migration plan's marks
 //! (`Registry::mark_legacy`), after checking each pointer against the image's D_SECRET_PATH items; it strips the
 //! marker from the settled answer; and it refuses an operator bag that carries it on every other path.
-use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::records::{settled, Full, Out};
+use busbar_plugin_sdk::fail::{refused, Fail};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::records::{settled, Full, Out};
 
 mod marker_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
-    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_sdk::plugin::Describe;
 
     /// Echoes the bag it was opened with, `$migrated` included, and records the marked pointers it saw as `seen`.
     pub struct Fixture(Vec<u8>);
@@ -50,8 +50,8 @@ mod marker_fixture {
         }
     }
 
-    impl busbar_plugin_abi::Auth for Fixture {}
-    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-migrated-marker");
+    impl busbar_plugin_sdk::Auth for Fixture {}
+    busbar_plugin_sdk::plugin!(Auth, Fixture, name: "fixture-migrated-marker");
 }
 
 const BAG: &[u8] = br#"{"token":{"module":"file","path":"/private/original"}}"#;

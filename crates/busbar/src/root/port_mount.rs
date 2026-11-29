@@ -51,7 +51,7 @@ use busbar_kernel::plane_driver::request_admission::RequestAllocation;
 use busbar_kernel::plane_driver::{HeadFields, NativeAdmissionError};
 use busbar_kernel::plane_routes::{PlaneReqCtx, PlaneResponse, PlaneRouteFuture, PlaneRouteSpec};
 use busbar_kernel::state::{App, AppHandle};
-use busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL;
+use busbar_plugin_sdk::fail::refused::R_BAD_CREDENTIAL;
 use busbar_ports::plane::route_who;
 use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
@@ -621,6 +621,10 @@ pub(crate) fn blocked_client(
         LimitBlocked::Limit {
             metric: "budget", ..
         } => ReasonCode::OverBudget,
+        LimitBlocked::Limit {
+            metric: "unpriced_class",
+            ..
+        } => ReasonCode::Unpriced,
         LimitBlocked::Limit { .. } => ReasonCode::RateLimited,
         LimitBlocked::Disabled(_) => ReasonCode::GroupFrozen,
         LimitBlocked::MissingGroup(_) => ReasonCode::ScopeDenied,
@@ -977,7 +981,7 @@ async fn answer(
                         use busbar_kernel::refusal::RefusalMap;
                         let unavailable = || {
                             busbar_kernel::refusal::CoreRefusals::new()
-                                .for_core(route_id, busbar_plugin_abi::fail::refused::R_NO_ROUTE)
+                                .for_core(route_id, busbar_plugin_sdk::fail::refused::R_NO_ROUTE)
                         };
                         let receipt = receipt.begin().map_err(|_| unavailable())?;
                         let request = billing
@@ -1154,7 +1158,7 @@ pub(crate) fn upgrade_step(
     carrier: Option<&super::min3_boot::transports::ServedTransport>,
 ) -> UpgradeStep<'_> {
     use busbar_kernel::refusal::ClientRefusal;
-    use busbar_plugin_abi::fail::refused::{R_INVALID, R_UNSUPPORTED};
+    use busbar_plugin_sdk::fail::refused::{R_INVALID, R_UNSUPPORTED};
     match (asks, carrier) {
         (false, _) => UpgradeStep::Refuse(ClientRefusal {
             status: 400,

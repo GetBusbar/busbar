@@ -5,10 +5,10 @@
 //! needs a plugin image (the conformance suites, which wait on `Registry::new`); what the adapter adds on top of
 //! it is these two pure steps.
 
-use busbar_plugin_abi::fail::{fact, refused, FAIL_TEXT_WIRE_MAX};
-use busbar_plugin_abi::host_side::scrub::{Scrub, FAIL_TEXT_SHOWN};
-use busbar_plugin_abi::kinds::secret::secret::{tag, F_LEASE_S};
-use busbar_plugin_abi::records::{RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::fail::{refused, FAIL_TEXT_WIRE_MAX};
+use busbar_plugin_sdk::host_side::scrub::{Scrub, FAIL_TEXT_SHOWN};
+use busbar_plugin_sdk::kinds::secret::secret::tag;
+use busbar_plugin_sdk::records::{Reply, Writer};
 
 use super::*;
 
@@ -23,35 +23,6 @@ fn ok(value: Option<&[u8]>, facts: &[(u32, u64)]) -> Reply {
         w.put_fact(*k, *v).unwrap();
     }
     w
-}
-
-fn decode(w: &Reply) -> Result<SecretAnswer, RecErr> {
-    answer_value(Records::new(w.as_bytes()))
-}
-
-#[test]
-fn an_ok_answer_is_the_value_and_the_lease_it_stated() {
-    let a = decode(&ok(Some(SECRET), &[(F_LEASE_S, 90)])).unwrap();
-    assert_eq!(a.value.as_slice(), SECRET);
-    assert_eq!(a.lease_s, Some(90));
-    let a = decode(&ok(Some(b""), &[])).unwrap();
-    assert!(a.value.is_empty());
-    assert_eq!(a.lease_s, None);
-}
-
-#[test]
-fn a_malformed_ok_answer_is_a_contract_break() {
-    assert_eq!(decode(&ok(None, &[])).err(), Some(RecErr::Size));
-    let mut two = ok(Some(b"a"), &[]);
-    two.put(tag::VALUE, b"b").unwrap();
-    assert_eq!(decode(&two).err(), Some(RecErr::Size));
-    let twice = ok(Some(b"a"), &[(F_LEASE_S, 1), (F_LEASE_S, 2)]);
-    assert_eq!(decode(&twice).err(), Some(RecErr::Size));
-    let other = ok(Some(b"a"), &[(fact::FACT_RETRY_AFTER_S, 1)]);
-    assert_eq!(decode(&other).err(), Some(RecErr::Size));
-    let mut foreign = ok(Some(b"a"), &[]);
-    foreign.put(0x0155, b"x").unwrap();
-    assert_eq!(decode(&foreign).err(), Some(RecErr::Unknown(0x0155)));
 }
 
 #[test]
@@ -136,8 +107,8 @@ fn the_failure_text_is_scrubbed_whole_and_then_cut() {
 
 #[test]
 fn resolve_records_generic_metrics_only_for_accepted_completions() {
-    use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER};
+    use busbar_plugin_sdk::types::KindCode;
     use busbar_ports::metric::{MetricDecl, Recorder, Scope, Value};
 
     let recorder = Recorder::new(|_, _, _| panic!("unexpected refused metric"));
@@ -156,14 +127,34 @@ fn resolve_records_generic_metrics_only_for_accepted_completions() {
     let mut reply = ok(Some(b"value"), &[]);
     reply.put_metric(9, MX_ADD, 3.0, &[]).unwrap();
     let answer = Answer::parse(Status::OK, reply.as_bytes()).unwrap();
-    decode_accepted(&Scrub::new(), &answer, None, Some(&sink)).unwrap();
+    decode_accepted(
+        &Scrub::new(),
+        &answer,
+        None,
+        crate::adapters::Sinks {
+            metrics: Some(&sink),
+            ledger: None,
+            key: busbar_ports::ledger::LedgerKey::NONE,
+        },
+    )
+    .unwrap();
     assert_eq!(
         recorder.snapshot(Scope::Metrics)[0].samples[0].value,
         Value::Counter(3.0)
     );
     reply.put(tag::VALUE, b"second").unwrap();
     let rejected = Answer::parse(Status::OK, reply.as_bytes()).unwrap();
-    assert!(decode_accepted(&Scrub::new(), &rejected, None, Some(&sink)).is_err());
+    assert!(decode_accepted(
+        &Scrub::new(),
+        &rejected,
+        None,
+        crate::adapters::Sinks {
+            metrics: Some(&sink),
+            ledger: None,
+            key: busbar_ports::ledger::LedgerKey::NONE,
+        },
+    )
+    .is_err());
     assert_eq!(
         recorder.snapshot(Scope::Metrics)[0].samples[0].value,
         Value::Counter(3.0)

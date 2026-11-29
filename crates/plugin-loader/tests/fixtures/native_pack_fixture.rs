@@ -3,11 +3,11 @@
 
 #![forbid(unsafe_code)]
 
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::Secret;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::Secret;
 
 pub struct Fixture;
 impl Secret for Fixture {
@@ -15,7 +15,7 @@ impl Secret for Fixture {
         &self,
         _host: &'static Host,
         _reference: ChainBytes,
-    ) -> Result<busbar_plugin_abi::records::Reply, Fail> {
+    ) -> Result<busbar_plugin_sdk::records::Reply, Fail> {
         panic!("pack must never resolve a secret")
     }
 }
@@ -30,10 +30,10 @@ impl Open for Fixture {
 
     /// Pack describes the image (T107-S2: it signs the image's own Statement rendering), and so does
     /// admission: the fixture answers the default describe, the secret kind's required methods only.
-    fn describe(describe: &mut busbar_plugin_abi::plugin::Describe<'_>) {
+    fn describe(describe: &mut busbar_plugin_sdk::plugin::Describe<'_>) {
         let _ = describe;
     }
 }
 
-busbar_plugin_abi::plugin!(Secret, Fixture, name: "native-pack-fixture", former_names: "old-native,native");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Secret, Fixture, name: "native-pack-fixture", former_names: "old-native,native");
+busbar_plugin_sdk::export!(PLUGIN);

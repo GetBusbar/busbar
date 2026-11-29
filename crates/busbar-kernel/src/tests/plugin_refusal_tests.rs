@@ -201,8 +201,8 @@ async fn a_fips_backend_refusal_of_an_unattested_first_party_seal_is_audited() {
             kind: "store".into(),
             version: "1.0.0".into(),
             publisher: FIRST_PARTY_PUBLISHER.into(),
-            abi_version: busbar_plugin_abi::versions::abi_of(
-                busbar_plugin_abi::types::KindCode::Store,
+            abi_version: busbar_plugin_sdk::versions::abi_of(
+                busbar_plugin_sdk::types::KindCode::Store,
             ),
             ..Manifest::default()
         },
@@ -279,7 +279,7 @@ async fn a_fips_backend_refusal_of_an_unsigned_drop_in_seals_one_external_crypto
         kind: "store".into(),
         version: "1.0.0".into(),
         publisher: "acme".into(),
-        abi_version: busbar_plugin_abi::versions::abi_of(busbar_plugin_abi::types::KindCode::Store),
+        abi_version: busbar_plugin_sdk::versions::abi_of(busbar_plugin_sdk::types::KindCode::Store),
         sha256: sha256_hex(lib),
         ..Manifest::default()
     };

@@ -8,16 +8,16 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_REJECTED, FROM_CLIENT,
-    FROM_CORE, FROM_UPSTREAM, SRC_REPORTED,
+    FROM_CORE, FROM_UPSTREAM,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
 
 use super::{render, run_local, Calls, Effects, Origin, SessionError, Task, ToClient, Violation};
 use crate::plane_driver::port_auth::refuse;
-use crate::plane_driver::usage::UsageInvalid;
+use crate::plane_driver::usage::{UsageInvalid, SRC_REPORTED};
 
 #[path = "port_translation_tests.rs"]
 mod translation;
@@ -25,12 +25,6 @@ mod translation;
 /// One scripted sink item.
 #[derive(Clone)]
 enum It {
-    Prepared(
-        &'static [(
-            &'static str,
-            busbar_ports::codec::fallback_wire::EstimateValue,
-        )],
-    ),
     /// UP_NEW: opens upstream exchange `n` on the session's current target.
     UpNew(u32),
     UpMethod,
@@ -39,8 +33,6 @@ enum It {
     UpOpen,
     /// UP_CARRIER: opens exchange 0 on this carrier.
     UpCarrier(u32),
-    AttemptUsage,
-    SelectedResource,
     ResourceEcho,
     Respond(u16),
     Header(&'static str, &'static [u8]),
@@ -58,8 +50,7 @@ enum It {
     Lookup,
     /// WORK(WORK_OPEN) with its target and run lifetime.
     WorkOpen,
-    Usage(&'static str, u64, u32, u32),
-    Expect(&'static str),
+    Usage(&'static str, u64),
     Attempt(u32),
     Audit(u32, &'static str, &'static str),
 }
@@ -67,39 +58,10 @@ enum It {
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
     for it in items {
         sink(match it {
-            It::Prepared(entries) => {
-                use busbar_ports::codec::fallback_wire as wire;
-                let mut records = busbar_plugin_abi::records::Reply::new();
-                let entries: Vec<_> = entries
-                    .iter()
-                    .map(|(class, value)| wire::Estimate {
-                        class,
-                        value: *value,
-                    })
-                    .collect();
-                wire::write_prepared_estimates(
-                    &mut records,
-                    wire::SelectedResource {
-                        attempt: 1,
-                        exchange: 0,
-                        resource: "configured",
-                    },
-                    &entries,
-                )
-                .unwrap();
-                let record = busbar_plugin_abi::records::Records::new(records.as_bytes())
-                    .next()
-                    .unwrap()
-                    .unwrap();
-                sink(PlaneOut::PreparedEstimates(
-                    wire::decode_prepared(record).unwrap(),
-                ));
-                continue;
-            }
             It::UpNew(exchange) => PlaneOut::UpNew {
                 exchange: *exchange,
-                carrier: busbar_plugin_abi::plane::CARRIER_DEFAULT,
-                outbound: busbar_plugin_abi::plane::OUTBOUND_DEFAULT,
+                carrier: busbar_plugin_sdk::plane::CARRIER_DEFAULT,
+                outbound: busbar_plugin_sdk::plane::OUTBOUND_DEFAULT,
             },
             It::UpMethod => PlaneOut::UpMethod("POST"),
             It::UpEnd => PlaneOut::UpEnd,
@@ -108,24 +70,8 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 carrier: *carrier,
                 outbound: 0,
             },
-            It::AttemptUsage => {
-                PlaneOut::AttemptUsage(busbar_ports::codec::fallback_wire::AttemptUsage {
-                    attempt: 1,
-                    class: "tokens",
-                    amount: 7,
-                    scale: 0,
-                    source: busbar_ports::codec::fallback_wire::UsageSource::Reported,
-                })
-            }
-            It::SelectedResource => {
-                PlaneOut::SelectedResource(busbar_ports::codec::fallback_wire::SelectedResource {
-                    attempt: 1,
-                    exchange: 0,
-                    resource: "configured",
-                })
-            }
             It::ResourceEcho => {
-                PlaneOut::ResourceEcho(busbar_plugin_abi::resource_admission::DescriptorEcho {
+                PlaneOut::ResourceEcho(busbar_plugin_sdk::resource_admission::DescriptorEcho {
                     invocation: 7,
                     generation: 8,
                     route: 9,
@@ -154,21 +100,14 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             },
             It::WorkOpen => PlaneOut::Work {
                 check: 9,
-                op: busbar_plugin_abi::plane::WORK_OPEN,
+                op: busbar_plugin_sdk::plane::WORK_OPEN,
                 target: Some("/poll"),
                 reference: None,
                 lifetime_s: Some(3_600),
             },
-            It::Usage(class, amount, scale, source) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: *scale,
-                source: *source,
-            },
-            It::Expect(class) => PlaneOut::Expect {
-                class,
-                amount: 10,
-                scale: 0,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                total_micros: *amount * 1_000_000,
             },
             It::Attempt(verdict) => PlaneOut::Attempt {
                 verdict: *verdict,
@@ -187,7 +126,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
 
 #[test]
 fn command_callback_rejects_trailing_effects_and_duplicate_channels() {
-    use busbar_plugin_abi::plane::{CARRIER_STDIO, CH_FRAME_NDJSON};
+    use busbar_plugin_sdk::plane::{CARRIER_STDIO, CH_FRAME_NDJSON};
     for duplicate in [false, true] {
         let effects = Emitted::default();
         let mut once = super::Once::default();
@@ -198,7 +137,7 @@ fn command_callback_rejects_trailing_effects_and_duplicate_channels() {
             flags: 0,
             framing: CH_FRAME_NDJSON,
             key: "command",
-            head: busbar_plugin_abi::records::Records::new(&[]),
+            head: busbar_plugin_sdk::records::Records::new(&[]),
         };
         answer.take(&channel(), Origin::Channel, &mut once, &effects);
         assert_eq!(answer.intents.len(), 1);
@@ -233,30 +172,8 @@ fn an_unadmitted_resource_echo_cannot_be_ignored_in_request() {
 }
 
 #[test]
-fn unadmitted_attempt_records_cannot_release_an_answer_prefix() {
-    for record in [It::AttemptUsage, It::SelectedResource] {
-        let script = Script {
-            classes: declared(&["tokens"]),
-            request: vec![
-                It::Emit(1, b"held"),
-                It::Usage("tokens", 3, 0, SRC_REPORTED),
-                record,
-            ],
-            ..Script::default()
-        };
-        let effects = Emitted::default();
-        assert!(matches!(
-            Task::begin(&script, &req(), b"", &effects),
-            Err(SessionError::Violation(Violation::BadRecords))
-        ));
-        assert!(effects.0.lock().unwrap().is_empty());
-        assert!(script.dropped.load(Ordering::SeqCst));
-    }
-}
-
-#[test]
 fn the_actual_resource_echo_is_retained_on_exchange_zero() {
-    use busbar_plugin_abi::resource_admission::DescriptorEcho;
+    use busbar_plugin_sdk::resource_admission::DescriptorEcho;
     let echo = DescriptorEcho {
         invocation: 7,
         generation: 8,
@@ -302,7 +219,7 @@ fn an_unsolicited_upstream_echo_releases_neither_emits_nor_usage() {
         classes: declared(&["requests"]),
         upstream_items: Mutex::new(VecDeque::from([vec![
             It::Emit(5, b"must stay private"),
-            It::Usage("requests", 3, 0, SRC_REPORTED),
+            It::Usage("requests", 3),
             It::ResourceEcho,
         ]])),
         ..Script::default()
@@ -316,86 +233,6 @@ fn an_unsolicited_upstream_echo_releases_neither_emits_nor_usage() {
 }
 
 /// A session handle that says when it was dropped (a drop without `end` is a cancel).
-#[test]
-fn complete_preparation_requires_every_declared_class_before_any_effect() {
-    use busbar_ports::codec::fallback_wire::{self as wire, EstimateValue};
-    const COMPLETE: &[(&str, EstimateValue)] = &[
-        ("tokens", EstimateValue::Unknown),
-        (
-            "requests",
-            EstimateValue::Known {
-                amount: 1,
-                scale: 0,
-            },
-        ),
-    ];
-    const PARTIAL: &[(&str, EstimateValue)] = &[("tokens", EstimateValue::Unknown)];
-    for (entries, valid) in [(PARTIAL, false), (COMPLETE, true)] {
-        let script = Script {
-            facts: busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES,
-            classes: ["tokens", "requests"]
-                .into_iter()
-                .map(|class| busbar_ports::plane::UsageClass {
-                    class: class.into(),
-                    unit: 0,
-                    expected_units: None,
-                })
-                .collect(),
-            upstream_items: Mutex::new(VecDeque::from([vec![
-                It::Emit(1, b"held"),
-                It::SelectedResource,
-                It::Prepared(entries),
-                It::UpMethod,
-                It::UpEnd,
-            ]])),
-            ..Script::default()
-        };
-        let mut admission = busbar_plugin_abi::records::Reply::new();
-        wire::write_selected(
-            &mut admission,
-            wire::SelectedResource {
-                attempt: 1,
-                exchange: 0,
-                resource: "configured",
-            },
-        )
-        .unwrap();
-        let mut input = target();
-        input.admission = admission.as_bytes();
-        let effects = Emitted::default();
-        let (mut task, _) = Task::begin(&script, &req(), b"", &effects).unwrap();
-        let result = task.upstream(&input, &effects);
-        assert_eq!(result.is_ok(), valid);
-        assert_eq!(!effects.0.lock().unwrap().is_empty(), valid);
-        if !valid {
-            assert!(!task.open());
-        }
-    }
-}
-
-#[test]
-fn later_forward_rejects_prior_attempt_owned_session_usage() {
-    let script = Script {
-        facts: busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
-        classes: vec![busbar_ports::plane::UsageClass {
-            class: "tokens".into(),
-            unit: busbar_plugin_abi::plane::UNIT_COUNT,
-            expected_units: None,
-        }],
-        attempt_classes: vec!["tokens".into()],
-        request: vec![It::Usage("tokens", 0, 0, SRC_REPORTED)],
-        pieces: Mutex::new(VecDeque::from([vec![It::Emit(1, b"held"), It::Forward]])),
-        ..Script::default()
-    };
-    let effects = Emitted::default();
-    let (mut task, _) = Task::begin(&script, &req(), b"", &effects).unwrap();
-    assert!(matches!(
-        task.piece(FROM_CORE, 0, 0, b"", &effects),
-        Err(SessionError::Violation(Violation::BadRecords))
-    ));
-    assert!(effects.0.lock().unwrap().is_empty());
-}
-
 struct Live(Arc<AtomicBool>);
 
 impl Drop for Live {
@@ -408,7 +245,6 @@ impl Drop for Live {
 struct Script {
     facts: u64,
     classes: Vec<busbar_ports::plane::UsageClass>,
-    attempt_classes: Vec<Box<str>>,
     request: Vec<It>,
     pieces: Mutex<VecDeque<Vec<It>>>,
     end: Vec<It>,
@@ -431,12 +267,8 @@ fn refused() -> PortError {
 impl Calls for Script {
     type Session = Live;
 
-    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
-        (
-            self.facts,
-            self.classes.as_slice().into(),
-            self.attempt_classes.as_slice().into(),
-        )
+    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>) {
+        (self.facts, self.classes.as_slice().into())
     }
 
     fn request(
@@ -474,7 +306,7 @@ impl Calls for Script {
     ) -> Result<(), PortError> {
         if self.refuse_rewrite {
             return Err(PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_INVALID,
+                code: busbar_plugin_sdk::fail::refused::R_INVALID,
                 text: "rewrite does not fit this request".into(),
                 error: None,
             });
@@ -579,7 +411,7 @@ fn a_hook_projection_is_driven_without_exposing_it_to_the_client() {
         ..Script::default()
     };
     let mut request = req();
-    request.flags = busbar_plugin_abi::plane::RQ_PROJECT;
+    request.flags = busbar_plugin_sdk::plane::RQ_PROJECT;
     let fx = Emitted::default();
     let (task, first) = Task::begin(&script, &request, b"", &fx).unwrap();
     assert!(!first.later, "CONVERSATION is a native hook projection");
@@ -606,7 +438,7 @@ fn an_inapplicable_hook_rewrite_keeps_the_original_session() {
     assert!(matches!(
         result,
         Err(SessionError::Port(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_INVALID,
+            code: busbar_plugin_sdk::fail::refused::R_INVALID,
             ..
         }))
     ));
@@ -655,7 +487,7 @@ fn a_deferred_forward_in_a_from_core_answer_is_the_first_forward() {
 /// DELETE, COMMIT) are not intents in that sense, and a FORWARD with only its wants is the first FORWARD.
 #[test]
 fn c_plane_deferred_forward_beside_an_intent_is_a_fault() {
-    use busbar_plugin_abi::plane::{P_LOOKUP, W_MEMBER};
+    use busbar_plugin_sdk::plane::{P_LOOKUP, W_MEMBER};
     for (order, answer) in [
         (
             "FORWARD then LOOKUP",
@@ -718,7 +550,7 @@ fn c_plane_deferred_forward_beside_an_intent_is_a_fault() {
 /// the session is cancelled.
 #[test]
 fn a_deferred_forward_before_the_response_may_carry_one_work_open() {
-    use busbar_plugin_abi::plane::{P_LOOKUP, W_MEMBER};
+    use busbar_plugin_sdk::plane::{P_LOOKUP, W_MEMBER};
     let deferred = |answer: Vec<It>| {
         let script = Script {
             request: vec![It::Lookup],
@@ -785,7 +617,7 @@ fn a_deferred_forward_before_the_response_may_carry_one_work_open() {
 /// forwarded has no target: an UP_NEW in its `piece(FROM_CORE)` answer is FAULT and the session is cancelled.
 #[test]
 fn c_plane_deferred_forward_up_new_before_any_forward_is_a_fault() {
-    use busbar_plugin_abi::plane::P_LOOKUP;
+    use busbar_plugin_sdk::plane::P_LOOKUP;
     let script = Script {
         request: vec![It::Lookup],
         ..Script::default()
@@ -1156,20 +988,21 @@ fn target() -> TargetIn<'static> {
 }
 
 #[test]
-fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
+fn usage_is_the_latest_total_across_answers_and_a_correction_lowers_it() {
     let script = Script {
         classes: declared(&[TOKENS]),
-        request: vec![It::Usage(TOKENS, 5, 0, SRC_REPORTED)],
-        // INTERFACE-MOVE row 20 (doctor-authorised): reported is the one source; the last value stands.
-        end: vec![It::Usage(TOKENS, 9, 0, SRC_REPORTED)],
+        request: vec![It::Usage(TOKENS, 5)],
+        // A LEDGER row is the total so far (in micros): 5, then 7, then a correction down to 6; reported is the
+        // one source.
+        end: vec![It::Usage(TOKENS, 6)],
         ..Script::default()
     };
-    pieces(&script, vec![vec![It::Usage(TOKENS, 7, 0, SRC_REPORTED)]]);
+    pieces(&script, vec![vec![It::Usage(TOKENS, 7)]]);
     let fx = Emitted::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
     assert_eq!(first.usage.len(), 1);
     task.piece(FROM_CORE, 0, 0, b"", &fx).unwrap();
-    assert_eq!(task.usage().last()[0].amount, 7);
+    assert_eq!(task.usage().last()[0].amount, 7_000_000);
     task.end(&fx).unwrap();
     let kept: Vec<(u64, u32)> = task
         .usage()
@@ -1177,7 +1010,7 @@ fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
         .iter()
         .map(|r| (r.amount, r.source))
         .collect();
-    assert_eq!(kept, vec![(9, SRC_REPORTED)]);
+    assert_eq!(kept, vec![(6_000_000, SRC_REPORTED)]);
 }
 
 /// The usage classes a scripted plane declares at describe (unit 0: no attempt-usage rule applies).
@@ -1186,7 +1019,6 @@ fn declared(classes: &[&str]) -> Vec<busbar_ports::plane::UsageClass> {
         .iter()
         .map(|class| busbar_ports::plane::UsageClass {
             class: (*class).into(),
-            unit: 0,
             expected_units: None,
         })
         .collect()
@@ -1201,7 +1033,7 @@ fn a_usage_of_a_class_the_plane_did_not_declare_is_refused_and_never_kept() {
     for classes in [declared(&[TOKENS]), Vec::new()] {
         let script = Script {
             classes,
-            request: vec![It::Usage("requests", 1, 0, SRC_REPORTED)],
+            request: vec![It::Usage("requests", 1)],
             ..Script::default()
         };
         let fx = Emitted::default();
@@ -1220,14 +1052,15 @@ fn a_usage_of_a_class_the_plane_did_not_declare_is_refused_and_never_kept() {
 
 #[test]
 fn a_usage_the_session_may_not_keep_ends_it() {
-    for (item, why) in [
-        (It::Usage("Tokens", 1, 0, SRC_REPORTED), UsageInvalid::Class),
-        (It::Usage(TOKENS, 1, 10, SRC_REPORTED), UsageInvalid::Scale),
-        (It::Usage(TOKENS, 1, 0, 9), UsageInvalid::Source),
+    // A LEDGER row of a thing the plane never declared (or one outside the grammar) is the one refusal; a
+    // latest-total row has no sum to overflow (any u64 total is taken).
+    for (items, why) in [
+        (vec![It::Usage("Tokens", 1)], UsageInvalid::Class),
+        (vec![It::Usage("images", 1_000_000)], UsageInvalid::Class),
     ] {
         let script = Script {
             classes: declared(&[TOKENS]),
-            request: vec![item],
+            request: items,
             ..Script::default()
         };
         let fx = Emitted::default();
@@ -1241,22 +1074,24 @@ fn a_usage_the_session_may_not_keep_ends_it() {
 }
 
 #[test]
-fn an_expect_rides_a_forward_and_is_out_of_place_after_upstream_has_answered() {
+fn a_ledger_row_rides_any_session_answer_including_an_upstream_one() {
     let script = Script {
-        request: vec![It::Forward, It::Expect(TOKENS)],
+        classes: declared(&[TOKENS]),
+        request: vec![It::Usage(TOKENS, 10)],
         ..Script::default()
     };
-    pieces(&script, vec![vec![It::Expect(TOKENS)]]);
+    pieces(&script, vec![vec![It::Usage(TOKENS, 15)]]);
     let fx = Emitted::default();
     let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
-    assert_eq!(first.expects.len(), 1);
-    assert_eq!(&*first.expects[0].class, TOKENS);
-    assert_eq!(first.expects[0].amount, 10);
-    let err = task.piece(FROM_UPSTREAM, 1, 0, b"", &fx).unwrap_err();
-    assert!(matches!(
-        err,
-        SessionError::Violation(Violation::ForwardOutOfPlace(Origin::Piece(FROM_UPSTREAM)))
-    ));
+    assert_eq!(first.usage.len(), 1);
+    assert_eq!(&*first.usage[0].class, TOKENS);
+    assert_eq!(first.usage[0].amount, 10_000_000);
+    task.piece(FROM_UPSTREAM, 0, 0, b"", &fx).unwrap();
+    assert_eq!(
+        task.usage().last()[0].amount,
+        15_000_000,
+        "the latest total stands"
+    );
 }
 
 #[test]
@@ -1383,9 +1218,9 @@ mod ticks {
 
     use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::services::Caller;
-    use busbar_plugin_abi::fail::FaultReason;
-    use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::ADMIN_TICK;
+    use busbar_plugin_sdk::fail::FaultReason;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
+    use busbar_plugin_sdk::plane::ADMIN_TICK;
     use busbar_ports::plane::{
         route_who, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -1417,7 +1252,7 @@ mod ticks {
 
     impl PlanePort for Ticking {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
-            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            use busbar_plugin_sdk::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
         }
         fn routes(&self) -> &[RouteInfo] {
@@ -1429,7 +1264,7 @@ mod ticks {
         fn usage_classes(&self) -> &[UsageClass] {
             &[]
         }
-        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+        fn usage_shared(&self) -> Arc<[UsageClass]> {
             Default::default()
         }
         fn facts(&self) -> u64 {
@@ -1699,7 +1534,7 @@ mod ticks {
 #[test]
 fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
     use crate::config_validate::schemes::UNCARRIED;
-    use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT};
+    use busbar_plugin_sdk::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT};
 
     let fx = Emitted::default();
     let run = |items: Vec<PlaneOut<'static>>| {
@@ -1819,8 +1654,8 @@ fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_wit
     for out in [
         PlaneOut::UpNew {
             exchange: 1,
-            carrier: busbar_plugin_abi::plane::CARRIER_DEFAULT,
-            outbound: busbar_plugin_abi::plane::OUTBOUND_DEFAULT,
+            carrier: busbar_plugin_sdk::plane::CARRIER_DEFAULT,
+            outbound: busbar_plugin_sdk::plane::OUTBOUND_DEFAULT,
         },
         PlaneOut::UpOpen,
     ] {
@@ -1929,7 +1764,7 @@ fn the_origin_relative_flag_marks_only_a_path_of_its_one_form_once() {
 mod media_sessions {
     use super::super::{MediaRule, Once, UpExchange};
     use crate::plane_driver::port_intents::{Intent, Lent, Span};
-    use busbar_plugin_abi::plane::{
+    use busbar_plugin_sdk::plane::{
         CARRIER_DATAGRAM, CARRIER_DEFAULT, MS_MIRROR_ONLY, MS_REMOTE, RV_ACCEPT, RV_REMOTE,
     };
     use busbar_ports::plane::RouteMedia;
@@ -2132,7 +1967,7 @@ fn issuing(n: usize) -> super::Answer {
         let resource = answer.lent.put(b"streams:test-model");
         answer.intents.push(Intent::Issue {
             check: 1,
-            flags: busbar_plugin_abi::plane::ISSUE_ONCE,
+            flags: busbar_plugin_sdk::plane::ISSUE_ONCE,
             ttl_s: 60,
             resource,
             record: None,
@@ -2153,14 +1988,14 @@ fn seated() -> super::IssueCaller<'static> {
 
 /// The far end's head piece, answering `status`.
 fn head_of(status: u16) -> Vec<u8> {
-    let mut head = busbar_plugin_abi::records::Reply::new();
+    let mut head = busbar_plugin_sdk::records::Reply::new();
     busbar_ports::codec::plane::encode_upstream_head(&mut head, status, &[], None, None).unwrap();
     head.as_bytes().to_vec()
 }
 
 /// A session that forwarded, whose walk (exchange 0) answered `status` and ended.
 fn walked(status: u16) -> super::Once {
-    use busbar_plugin_abi::plane::{P_END, P_HEAD};
+    use busbar_plugin_sdk::plane::{P_END, P_HEAD};
     let mut once = super::Once::default();
     assert!(once
         .forward(Origin::Request, &super::Answer::default())
@@ -2177,7 +2012,7 @@ fn walked(status: u16) -> super::Once {
 /// audited as core's not-trusted refusal; an answer stating no issue is untouched.
 #[test]
 fn a_data_unit_issues_once_after_a_successful_walk_for_its_own_verified_caller_only() {
-    use busbar_plugin_abi::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
+    use busbar_plugin_sdk::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
     let rows = IssueRows::default();
     let refused_row = "credential.issue streams:test-model not_trusted alice";
 

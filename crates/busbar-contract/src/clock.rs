@@ -10,7 +10,7 @@
 //! with completed work or [`Expired`] when the timer wins. Behind
 //! [`HostClock`] sits the engine's one reader of the operating-system clock, [`os`].
 //!
-//! HOLD (owner, 18 Nov): the design puts that reader in `busbar_plugin_abi::host_side::clock` so the
+//! HOLD (owner, 18 Nov): the design puts that reader in `busbar_plugin_sdk::host_side::clock` so the
 //! plugins' host table shares its origin; the plugin boundary is frozen, so it lives here until the
 //! hold lifts, and the host table keeps its own origin meanwhile.
 //!

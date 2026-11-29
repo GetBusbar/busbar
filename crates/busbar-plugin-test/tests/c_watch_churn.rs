@@ -7,7 +7,7 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_plugin_abi::host::{enter, full_total, init, leave, live, WatchWord, WATCH_CAP};
+use busbar_plugin_sdk::host::{enter, full_total, init, leave, live, WatchWord, WATCH_CAP};
 
 /// Three table-fulls of threads, each making one entry and exiting: every exit releases its word (else the
 /// table fills after 1,024 and later entries run unwatched, counted in `full_total`), and the word table never

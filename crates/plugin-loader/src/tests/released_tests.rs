@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The released lines (RELEASE-ENGINE): `pins/<contract>.pin` against `ci/abi.frozen`, the compiled-in table
+//! The released lines (RELEASE-ENGINE): `pins/<contract>.pin` against `crates/busbar-plugin-sdk/abi.frozen`, the compiled-in table
 //! against the file, and what an engine built for release admits and refuses with them.
 
 use std::path::PathBuf;
 
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{Build, Contract, Disagree, Line, Version};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{Build, Contract, Disagree, Line, Version};
 
 use super::{core, kind, speaks_a_released_line};
 use crate::agree::{agree, Claim, Claims};
@@ -22,9 +22,9 @@ const KINDS: [KindCode; 7] = [
     KindCode::Transport,
 ];
 
-/// Every contract as this engine admits it: (its pin file's word, its `ci/abi.frozen` word, the contract).
+/// Every contract as this engine admits it: (its pin file's word, its `crates/busbar-plugin-sdk/abi.frozen` word, the contract).
 fn contracts() -> Vec<(&'static str, &'static str, Contract)> {
-    let mut all = vec![("core", "mechanism", core())];
+    let mut all = vec![("core", "generic", core())];
     for k in KINDS {
         all.push((k.word(), k.word(), kind(k, crate::admit::kind_fp(k))));
     }
@@ -75,7 +75,7 @@ fn lines_of(path: &str, text: &str) -> Vec<Line> {
         .collect()
 }
 
-/// `ci/abi.frozen`'s line for `word`: its first number and fingerprint.
+/// `crates/busbar-plugin-sdk/abi.frozen`'s line for `word`: its first number and fingerprint.
 fn frozen(text: &str, word: &str) -> (u32, u64) {
     let found: Vec<(u32, u64)> = text
         .lines()
@@ -89,13 +89,17 @@ fn frozen(text: &str, word: &str) -> (u32, u64) {
             words.next().is_none().then_some((first, wire))
         })
         .collect();
-    assert_eq!(found.len(), 1, "ci/abi.frozen has one `{word}` line");
+    assert_eq!(
+        found.len(),
+        1,
+        "crates/busbar-plugin-sdk/abi.frozen has one `{word}` line"
+    );
     found[0]
 }
 
 /// How a pin file's lines stand against `frozen`: the version the source speaks with the fingerprint
-/// `ci/abi.frozen` states for that contract. `bound` is an rc or final build. Designer 2B-console 22:03
-/// (RULED): a line at the frozen version with another fingerprint is always refused; on an rc or final the
+/// `crates/busbar-plugin-sdk/abi.frozen` states for that contract. `bound` is an rc or final build.
+/// A line at the frozen version with another fingerprint is always refused; on an rc or final the
 /// last line IS the frozen value (never an empty file); off a tag an empty file passes, otherwise the frozen
 /// value is the last line or a strictly higher version.
 fn frozen_against_pins(bound: bool, lines: &[Line], frozen: Line) -> Result<(), String> {
@@ -104,7 +108,7 @@ fn frozen_against_pins(bound: bool, lines: &[Line], frozen: Line) -> Result<(), 
         .find(|line| line.version == frozen.version && line.wire != frozen.wire)
     {
         return Err(format!(
-            "{} is released at {:#018x}, ci/abi.frozen says {:#018x}: a released line is never edited",
+            "{} is released at {:#018x}, crates/busbar-plugin-sdk/abi.frozen says {:#018x}: a released line is never edited",
             line.version, line.wire, frozen.wire
         ));
     }
@@ -135,7 +139,7 @@ fn frozen_against_pins(bound: bool, lines: &[Line], frozen: Line) -> Result<(), 
     ))
 }
 
-/// Designer 2B-console 22:03 (RULED), frozen vs the last pin. Off a tag: the frozen value equals the last pin
+/// Frozen vs the last pin. Off a tag: the frozen value equals the last pin
 /// or is a strictly higher version; an empty pin file passes. On an rc or final: equal, never empty. The same
 /// version with another fingerprint is always refused.
 #[test]
@@ -238,17 +242,17 @@ fn a_pin_file_stands_against_the_frozen_value_as_ruled() {
 }
 
 /// Designer 2A-move (15:55), designer 2B-console 22:03 (RULED): every `pins/<contract>.pin` stands against the
-/// value `ci/abi.frozen` states for that contract at the version the source speaks as ruled
+/// value `crates/busbar-plugin-sdk/abi.frozen` states for that contract at the version the source speaks as ruled
 /// ([`frozen_against_pins`]; an rc or final build per `RELEASE_KIND`); the lines ascend; `pins/` holds exactly
 /// the eight contracts.
 #[test]
 fn every_pin_file_stands_against_the_frozen_value() {
-    let frozen_text = read("ci/abi.frozen");
+    let frozen_text = read("crates/busbar-plugin-sdk/abi.frozen");
     let bound = super::binds(option_env!("RELEASE_KIND"));
     for (word, frozen_word, contract) in contracts() {
         let path = format!("pins/{word}.pin");
         let lines = lines_of(&path, &read(&path));
-        // Designer 2B-console 19:41 B2: 0x0 is the move pin commit's placeholder, never a released fingerprint.
+        // 0x0 is the move pin commit's placeholder, never a released fingerprint.
         for line in &lines {
             assert_ne!(
                 line.wire, 0,
@@ -259,7 +263,7 @@ fn every_pin_file_stands_against_the_frozen_value() {
         let (first, wire) = frozen(&frozen_text, frozen_word);
         assert_eq!(
             first, contract.speaks.first,
-            "ci/abi.frozen `{frozen_word}` is the first number the source speaks"
+            "crates/busbar-plugin-sdk/abi.frozen `{frozen_word}` is the first number the source speaks"
         );
         let at_frozen = Line {
             version: contract.speaks,
@@ -267,7 +271,7 @@ fn every_pin_file_stands_against_the_frozen_value() {
         };
         if let Err(why) = frozen_against_pins(bound, &lines, at_frozen) {
             panic!(
-                "{path} against ci/abi.frozen `{frozen_word}` (RELEASE_KIND {:?}): {why}",
+                "{path} against crates/busbar-plugin-sdk/abi.frozen `{frozen_word}` (RELEASE_KIND {:?}): {why}",
                 option_env!("RELEASE_KIND")
             );
         }
@@ -310,6 +314,41 @@ fn the_loader_table_is_the_pin_file() {
             contract.released,
             lines_of(&path, &read(&path)).as_slice(),
             "{path}: the compiled-in released lines"
+        );
+    }
+}
+
+/// A dev engine admits an image built from this same source, for every kind: the stamp names the version each
+/// contract speaks at the fingerprint this source computes. `agree` reads a released line of that version
+/// before the dev arm, so a fingerprint move that keeps the version while `pins/<kind>.pin` still releases
+/// that version at the old fingerprint refuses every image built after the move (and admits the ones built
+/// before it). The move's pin commit therefore carries the kind's released line too, or moves the first number.
+#[test]
+fn a_dev_engine_admits_an_image_built_from_its_own_source() {
+    let core = core();
+    for k in KINDS {
+        let of_kind = kind(k, crate::admit::kind_fp(k));
+        let own = Claims {
+            core: Claim {
+                version: core.speaks,
+                wire: core.wire,
+            },
+            kind: k,
+            of_kind: Claim {
+                version: of_kind.speaks,
+                wire: of_kind.wire,
+            },
+        };
+        let agreed = agree(Build::Dev, &own, &core, &of_kind);
+        assert!(
+            agreed.is_ok(),
+            "{}: a dev engine refuses its own build {} wire {:#018x} ({:?}): pins/{}.pin releases that version \
+             at another fingerprint",
+            k.word(),
+            of_kind.speaks,
+            of_kind.wire,
+            agreed.map(|_| ()).map_err(|refused| refused.why),
+            k.word()
         );
     }
 }
@@ -504,7 +543,7 @@ fn the_own_contract_assertion_binds_rc_and_final_builds_only() {
     }
 }
 
-/// Designer 2B-console 19:41 B2: a pin line with the 0x0 placeholder fails the build (the loader's one parse);
+/// A pin line with the 0x0 placeholder fails the build (the loader's one parse);
 /// a real fingerprint parses.
 #[test]
 fn a_zero_fingerprint_is_not_a_pin_line() {
@@ -524,7 +563,7 @@ fn a_zero_fingerprint_is_not_a_pin_line() {
 }
 
 /// A scratch repository holding a copy of `scripts/release/released-pins.sh`, a `versions.rs` speaking 2.0 of
-/// every contract and a `ci/abi.frozen` stating `wire` for every contract.
+/// every contract and a `crates/busbar-plugin-sdk/abi.frozen` stating `wire` for every contract.
 #[cfg(unix)]
 fn script_tree(tag: &str, wire: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -533,7 +572,7 @@ fn script_tree(tag: &str, wire: &str) -> PathBuf {
         std::thread::current().id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    for sub in ["scripts/release", "ci", "crates/busbar-plugin-abi/src"] {
+    for sub in ["scripts/release", "ci", "crates/busbar-plugin-sdk/src"] {
         std::fs::create_dir_all(dir.join(sub)).expect("a scratch directory");
     }
     std::fs::write(
@@ -544,7 +583,7 @@ fn script_tree(tag: &str, wire: &str) -> PathBuf {
     let mut versions = String::new();
     let mut frozen = String::new();
     for (name, frozen_word) in [
-        ("CORE", "mechanism"),
+        ("CORE", "generic"),
         ("STORE", "store"),
         ("SECRET", "secret"),
         ("AUTH", "auth"),
@@ -559,11 +598,12 @@ fn script_tree(tag: &str, wire: &str) -> PathBuf {
         frozen.push_str(&format!("{frozen_word} 2 {wire}\n"));
     }
     std::fs::write(
-        dir.join("crates/busbar-plugin-abi/src/versions.rs"),
+        dir.join("crates/busbar-plugin-sdk/src/versions.rs"),
         versions,
     )
     .expect("the versions.rs copy");
-    std::fs::write(dir.join("ci/abi.frozen"), frozen).expect("the abi.frozen copy");
+    std::fs::write(dir.join("crates/busbar-plugin-sdk/abi.frozen"), frozen)
+        .expect("the abi.frozen copy");
     dir
 }
 
@@ -581,14 +621,17 @@ fn run_script(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
     )
 }
 
-/// Designer 2B-console 19:41 B2: the one writer refuses the 0x0 placeholder (in ci/abi.frozen, and in a pin
+/// The one writer refuses the 0x0 placeholder (in crates/busbar-plugin-sdk/abi.frozen, and in a pin
 /// file under --check) and writes nothing; a real fingerprint is written.
 #[cfg(unix)]
 #[test]
 fn the_script_refuses_a_zero_fingerprint() {
     let zero = script_tree("zero", "0x0000000000000000");
     let (ok, stderr) = run_script(&zero, &[]);
-    assert!(!ok, "the script refuses a 0x0 ci/abi.frozen line: {stderr}");
+    assert!(
+        !ok,
+        "the script refuses a 0x0 crates/busbar-plugin-sdk/abi.frozen line: {stderr}"
+    );
     assert!(stderr.contains("0x0"), "it names the placeholder: {stderr}");
     assert!(
         !zero.join("pins/core.pin").exists(),

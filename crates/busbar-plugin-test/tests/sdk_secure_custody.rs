@@ -8,8 +8,8 @@
 #[path = "support/process.rs"]
 mod fixture_process;
 
-use busbar_plugin_abi::need::{need, SecretHandle};
-use busbar_plugin_abi::secure::{SecureVec, Tail};
+use busbar_plugin_sdk::need::{need, SecretHandle};
+use busbar_plugin_sdk::secure::{SecureVec, Tail};
 
 #[cfg(target_os = "linux")]
 use busbar_plugin_test::canary_scan::{WipeProof, CANARY_LEN, OFFSET, PAYLOAD_LEN};
@@ -135,12 +135,12 @@ fn sdk_unwind_wipes_uncommitted_read_loan() {
 
 mod fixture {
     use super::*;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
-    use busbar_plugin_abi::Secret;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::{egress, ChainBytes, TrustHandle};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
+    use busbar_plugin_sdk::Secret;
 
     /// The reference a resolve was asked for: the host port sends it as one CONFIG record (IF 8.2, the
     /// loader's `encode_reference`); a chain started raw (`start1` below) carries the bytes themselves.
@@ -172,7 +172,7 @@ mod fixture {
             ends.fetch(URL, egress::DEFAULT);
             ends.open(
                 DEST,
-                busbar_plugin_abi::need::need_flag::TLS_REQUIRED,
+                busbar_plugin_sdk::need::need_flag::TLS_REQUIRED,
                 egress::DEFAULT,
             );
             Ok(())
@@ -181,10 +181,10 @@ mod fixture {
             d.schema(r#"{"type":"object"}"#);
             d.secret_path("/credential");
             d.item(
-                busbar_plugin_abi::secret::tag::D_REF_SCHEMA,
+                busbar_plugin_sdk::secret::tag::D_REF_SCHEMA,
                 br#"{"type":"object"}"#,
             );
-            d.methods(busbar_plugin_abi::secret::M_RESOLVE);
+            d.methods(busbar_plugin_sdk::secret::M_RESOLVE);
         }
     }
 
@@ -193,7 +193,7 @@ mod fixture {
             &self,
             _: &'static Host,
             reference: ChainBytes,
-        ) -> Result<busbar_plugin_abi::records::Reply, Fail> {
+        ) -> Result<busbar_plugin_sdk::records::Reply, Fail> {
             if reference.with(|bytes| asked(bytes) == b"park") {
                 let scratch = Scratch(SecureVec::from(&b"owned-request"[..]));
                 let request = need::Fetch {
@@ -296,11 +296,11 @@ mod fixture {
             assert_eq!(body.as_slice(), b"token");
             need::close(opened.conn, false).await?;
             let mut reply = Reply::new();
-            reply.put(busbar_plugin_abi::secret::tag::VALUE, &body)?;
+            reply.put(busbar_plugin_sdk::secret::tag::VALUE, &body)?;
             Ok(reply)
         }
     }
-    busbar_plugin_abi::plugin!(Secret, Probe, name: "fixture-sdk-custody");
+    busbar_plugin_sdk::plugin!(Secret, Probe, name: "fixture-sdk-custody");
 }
 
 #[test]
@@ -322,6 +322,7 @@ fn safe_parked_fetch_checks_lifecycle_and_rejects_counterfeit_cancellation() {
         deadline: Instant::now() + Duration::from_secs(10),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let host = |url: &str, denied: bool, inspect: fn(FetchNeed<'_>)| {
         let mut needs = FakeNeeds::new();
@@ -472,6 +473,7 @@ fn safe_parked_fetch_wipes_request_and_secret_script_owners() {
                 deadline: Instant::now() + Duration::from_secs(10),
                 stack: Default::default(),
                 mono_ns: 0,
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
             &input,
         ),
@@ -516,6 +518,7 @@ fn safe_host_decodes_owned_results_and_preserves_batch_partial_success() {
         deadline: Instant::now() + Duration::from_secs(10),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let answer = h
         .block_on(port.resolve(cx, b"{}"))
@@ -566,18 +569,18 @@ fn failed_read_loan_wipes_the_entire_written_extent() {
 #[cfg(target_os = "linux")]
 #[test]
 fn cancelling_pending_fetch_drops_its_owned_request_scratch() {
-    use busbar_ffi::host::{ChainBufs, OpenAnswer, OutLease, Started};
-    use busbar_ffi::image::Admitted;
-    use busbar_ffi::Status;
-    use busbar_plugin_abi::host_side::HOST;
-    use busbar_plugin_abi::need::{op, NeedRec};
-    use busbar_plugin_abi::records::{tag, Records};
+    use busbar_plugin_loader::host_fns::HOST;
+    use busbar_plugin_sdk::ffi::host::{ChainBufs, OpenAnswer, OutLease, Started};
+    use busbar_plugin_sdk::ffi::image::Admitted;
+    use busbar_plugin_sdk::ffi::Status;
+    use busbar_plugin_sdk::need::{op, NeedRec};
+    use busbar_plugin_sdk::records::{tag, Records};
 
     let proof = WipeProof::new();
     let mut lease = OutLease::new(vec![0; 64 * 1024], 64 * 1024).expect("lease");
     let image = Admitted::linked(&fixture::PLUGIN).expect("fixture image");
     let instance =
-        match image.open::<busbar_plugin_abi::secret::Marker>(&HOST, b"{}".to_vec(), 0, &mut lease)
+        match image.open::<busbar_plugin_sdk::secret::Marker>(&HOST, b"{}".to_vec(), 0, &mut lease)
         {
             OpenAnswer::Done(Status::OK, Some(instance)) => instance,
             _ => panic!("fixture did not open"),
@@ -586,9 +589,9 @@ fn cancelling_pending_fetch_drops_its_owned_request_scratch() {
     // This existing host chain owner wipes every argument on drop; no FakeNeeds script keeps a copy.
     let index = arguments.push(payload(&proof).into_vec());
     let chain = match instance.start(
-        busbar_plugin_abi::secret::slot::resolve,
+        busbar_plugin_sdk::secret::slot::resolve,
         arguments,
-        |arguments, cross| busbar_plugin_abi::secret::pack::resolve(0, arguments.get(index), cross),
+        |arguments, cross| busbar_plugin_sdk::secret::pack::resolve(0, arguments.get(index), cross),
         &mut lease,
     ) {
         Started::Need(chain) => chain,
@@ -611,18 +614,18 @@ fn cancelling_pending_fetch_drops_its_owned_request_scratch() {
 #[cfg(target_os = "linux")]
 #[test]
 fn malformed_later_batch_result_drops_completed_secret_owners() {
-    use busbar_ffi::host::{ChainBufs, OpenAnswer, OutLease, Resumed, Started};
-    use busbar_ffi::image::Admitted;
-    use busbar_ffi::Status;
-    use busbar_plugin_abi::host_side::HOST;
-    use busbar_plugin_abi::need::{op, NeedResRec};
-    use busbar_plugin_abi::records::{tag, Reply, Writer};
+    use busbar_plugin_loader::host_fns::HOST;
+    use busbar_plugin_sdk::ffi::host::{ChainBufs, OpenAnswer, OutLease, Resumed, Started};
+    use busbar_plugin_sdk::ffi::image::Admitted;
+    use busbar_plugin_sdk::ffi::Status;
+    use busbar_plugin_sdk::need::{op, NeedResRec};
+    use busbar_plugin_sdk::records::{tag, Reply, Writer};
 
     let proof = WipeProof::new();
     let mut lease = OutLease::new(vec![0; 64 * 1024], 64 * 1024).expect("lease");
     let image = Admitted::linked(&fixture::PLUGIN).expect("fixture image");
     let instance =
-        match image.open::<busbar_plugin_abi::secret::Marker>(&HOST, b"{}".to_vec(), 0, &mut lease)
+        match image.open::<busbar_plugin_sdk::secret::Marker>(&HOST, b"{}".to_vec(), 0, &mut lease)
         {
             OpenAnswer::Done(Status::OK, Some(instance)) => instance,
             _ => panic!("fixture did not open"),
@@ -630,9 +633,9 @@ fn malformed_later_batch_result_drops_completed_secret_owners() {
     let mut arguments = ChainBufs::new();
     let index = arguments.push(b"batch".to_vec());
     let mut chain = match instance.start(
-        busbar_plugin_abi::secret::slot::resolve,
+        busbar_plugin_sdk::secret::slot::resolve,
         arguments,
-        |arguments, cross| busbar_plugin_abi::secret::pack::resolve(0, arguments.get(index), cross),
+        |arguments, cross| busbar_plugin_sdk::secret::pack::resolve(0, arguments.get(index), cross),
         &mut lease,
     ) {
         Started::Need(chain) => chain,

@@ -33,6 +33,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
   - [Listeners without TLS](#listeners-without-tls)
   - [`auth`](#auth)
   - [`groups`](#groups)
+  - [`pricing`](#pricing)
   - [`rate_card` and `per_request_fee`](#rate_card-and-per_request_fee)
   - [`store`](#store)
   - [`providers`](#providers)
@@ -1058,6 +1059,21 @@ groups:
   including fee units. The `budget` amount is in MINOR units: hundredths of the abstract cost unit
   the card is priced in (cents when you price in dollars), so `budget: 5000` is 50 cost units. Rejection: the vendor's native
   quota status (429 for most protocols; Bedrock's quota shape is 400-class), naming the bucket.
+  A `budget` is a HOLD at the price of the member Busbar routes to. A request runs in this order:
+  the plane reads it, Busbar verifies the caller, approves its grant (and runs its hooks), CHOOSES the
+  member it will dial first, admits it, then carries it. At admission the request holds its expected
+  usage (the plane's [`expected_units`](#reserved-settings-busbar-owns), rounded up) priced at that member's rate, on
+  every `budget` of its chain: spent + every hold in flight + this hold must fit the amount, or the
+  request is refused (or downgraded, below) before anything is dialled. When the walk falls back to
+  another member, the hold is re-held at that member's price (topped up or released); a fallback whose
+  hold does not fit is refused with the budget's code and that member is never dialled. A walk that
+  cannot know its member before the call holds the price of its dearest candidate. The hold is given
+  back when the request's usage is posted, and the actual usage is what is billed. With no
+  `expected_units` nothing is held and the budget is settle-only. A principal whose chain carries a
+  `budget` is refused `409 unpriced_class` for a member whose usage the card cannot price (its plane
+  has no card, the card has no entry for it, or no price for an expected thing): unpriced usage is
+  never held or billed at nothing. A principal with no `budget` is served and its unpriced usage is
+  recorded, not billed.
 - **`concurrent`** is an in-flight gauge: incremented at admission, released when the response
   stream completes. Rejection: 429, no `Retry-After`. Takes no `pool:` (the gauge is per group).
 
@@ -1100,6 +1116,12 @@ to the plain quota rejection), and cascades are cycle-bounded. Absent (or `on_ex
 exhaustion rejects with the vendor's quota status, today's default. `downgrade` requires
 `downgrade_to:` naming a different existing pool, a `pool:` scope, and the `budget` metric (all
 validated at the door).
+
+A budget is dry for the downgrade when what is spent plus what requests in flight hold reaches its
+amount; the request is then re-routed before its member is chosen, and holds at the price of the member
+chosen in `value`. A request whose own hold does not fit a budget that is not dry is refused with the
+vendor's quota status naming the budget and its `downgrade_to` (it is not re-routed after its member
+was chosen); so is a fallback whose re-held price does not fit.
 
 **Live sessions and streams (`on_exhaustion`).** A budget is a hard ceiling for a SESSION or
 STREAM unit: a realtime voice session, a WebSocket session, a held stream. At each usage report
@@ -1150,6 +1172,44 @@ declaring group itself enforces, and pool qualifiers inside a template are valid
 other limit's.
 
 ---
+
+### `pricing`
+
+One pricing table for every plugin kind. A price is `rate(subject, thing)`:
+
+- **subject** is `<kind>/<instance>[/<lane>]`, built by Busbar from what it knows (the instance that
+  answered, and for a plane the member it routed to), never from plugin text. Only planes have lanes.
+- **thing** is a ledger thing the plugin declares (`D_LEDGER`, `[a-z0-9_.:]{1,64}`, `.` separates a
+  qualifier such as `output.priority`), or a sum it declares.
+- **rate** is abstract micro-units per ONE unit of the thing, read exactly (the same scale as a plane's
+  `rate_card`; a string keeps a fraction exact, `"0.3"`).
+
+Only trailing wildcards are allowed: `<kind>/*` prices every instance of a kind, `plane/<term>/*` every lane
+of one plane, `plane/*` every plane. The most specific entry that matches a subject wins as a whole: its
+things are never merged with a wildcard's, so each price comes from one line. A thing no matching entry
+prices is recorded, never billed (Busbar warns once per subject and thing). A principal with a spend
+`budget` is refused `409 unpriced_class` for a member whose usage cannot be priced, never served at
+nothing; a spend budget holds a request's expected usage at the price of the member Busbar routes to
+(see [`budget`](#groups)).
+
+Every row a plugin states (`{thing, total}`, the request's latest total of the thing in millionths) is
+audited as it is stated and posted to the principal of the request it was stated for. The rows an auth
+instance states while it verifies a data request's credential are kept for that request and posted with
+its usage once it is admitted; rows stated for no admitted request are recorded under the stating
+plugin's system identity, never billed to a principal.
+
+```yaml
+pricing:
+  auth/corp-ldap:            { connections: 1000000 }   # "LDAP: 1 per connection"
+  plane/pools/claude-sonnet: { input: 3, output: 15, cache_read: "0.3", cache_write: "3.75" }
+  plane/pools/*:             { input: 5, output: 25 }   # any other member of `pools`
+  hook/headroom:             { checks: "0.01" }
+  export/*:                  { records: 0 }             # explicitly free
+```
+
+A plane's own `<term>.rate_card.<lane>.units` stays a permanent alias of `plane/<term>/<lane>`; writing the
+same subject both ways is refused. A plane's fees stay `<term>.fees`. Prices set here start a rate era when
+the configuration is applied; a signed rate-history amendment of the same subject wins over it.
 
 ### `rate_card` and `per_request_fee`
 
@@ -1225,7 +1285,7 @@ store:
 | `memory` | a plugin, compiled in | none |
 | a `kind: store` plugin alias | signed plugin tarball in `plugins.dir` | the plugin's own keys; see the plugin's documentation |
 
-`settings` is the store module's OWN opaque configuration, passed through verbatim. A non-`memory` store requires `plugins.enabled: true` and the store's tarball in `plugins.dir`, or Busbar refuses to boot naming the flag/plugin. In 1.6.0-rc.1 a dropped-in store loads on Linux only; on macOS and Windows `memory` is the only Store, and a tarball in `plugins.dir` refuses the boot (see [plugins](plugins.md#plugins)). Which durable stores exist, what each one's `settings` take, and whether a store is single-node or cluster-shared are the store plugin's own documentation, not core's.
+`settings` is the store module's OWN opaque configuration, passed through verbatim. A non-`memory` store requires `plugins.enabled: true` and the store's tarball in `plugins.dir`, or Busbar refuses to boot naming the flag/plugin. Which durable stores exist, what each one's `settings` take, and whether a store is single-node or cluster-shared are the store plugin's own documentation, not core's.
 
 **Atomic commit and the money store:** busbar keeps spend, budgets and its journal in the store, and refuses at `--validate` and at boot (BUSBAR-3180) any store image that does not declare `FB_ATOMIC_COMMIT`. The Valkey store declares it, with written conditions, and is not refused as the money store. Checked at open and refused at boot if unmet: a standalone Valkey 8 or newer primary (never Valkey Cluster), `maxmemory-policy noeviction`, and healthy AOF with `appendfsync always`. Kept by the operator: a single writing server (replication is asynchronous and the store issues no `WAIT`, so a failover can lose acknowledged commits), memory headroom for the largest commit, and nothing else writing the `busbar:v4:` keyspace. The full conditions, and what the store's tests do and do not cover, are in the Valkey store's README (section "Atomic commit: declared, and the conditions it holds under").
 
@@ -1728,8 +1788,6 @@ full admin contract (which carries its own version, independent of the binary's 
 
 ### `plugins`
 
-**1.6.0-rc.1 loads dropped-in tarballs on Linux only.** On macOS and Windows the bundled plugins are the only plugins, and with `plugins.enabled: true` a tarball in `dir` (or one `plugins.fetch` downloads there) refuses boot, `--validate` and reload, naming the plugin and the platform. Dropped-in loading on macOS and Windows arrives in 1.6.0-rc.2 ([plugins](plugins.md#plugins)).
-
 The dynamic plugin subsystem: signed plugin tarballs (the seven kinds, store, secret, auth, hook, export, plane and transport, share the same machinery) that Busbar verifies and loads at boot. **Off by default**: with `plugins.enabled: false` (or the whole block absent) no plugin is ever discovered or loaded, and a tarball dropped into the directory is inert. See [plugins.md](plugins.md) for the plugin author guide, the artifact format, and the full trust model.
 
 ```yaml
@@ -1922,6 +1980,7 @@ for them. A plane that declares no member-set path has no member sets.
 | `timeout` | A registration's wall-clock bound on one attempt to reach it. |
 | `rate_card` | The plane's rate card, one lane per entry. See [Per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). |
 | `fees` | The plane's `per_request` and `per_session` fees. |
+| `expected_units` | The operator's expectation per request of each ledger thing the plane declares (`{<thing>: <count>}`, each a finite number at or above zero): what Busbar shows a hook as a cost term's expected units and holds before the call: as a count on a budget of a unit, and priced at the member Busbar routes to on a spend `budget` (see [`limits`](#groups)). A thing with none is left out of cost recipes and its budget is settle-only. Busbar's, never part of the plane's settings; a thing the plane does not ledger is refused when the plane opens. |
 
 ---
 

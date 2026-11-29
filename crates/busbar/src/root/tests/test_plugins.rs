@@ -302,7 +302,7 @@ pub fn native_image(path: &Path) -> NativeImage {
 /// Where each copy of the stamp magic lies in an image the stamp scan refused: its file offset, the
 /// ELF section that holds it, and the 32 bytes before it, so a refused test image names its second copy.
 fn stamp_magic_sites(path: &Path, bytes: &[u8]) -> String {
-    let magic = busbar_plugin_abi::stamp::STAMP_MAGIC;
+    let magic = busbar_plugin_sdk::stamp::STAMP_MAGIC;
     let sections = elf_sections(bytes);
     let mut out = format!("{} ({} bytes):", path.display(), bytes.len());
     for (at, _) in bytes
@@ -612,7 +612,7 @@ pub fn operator_client() -> reqwest::Client {
 pub(crate) fn plaintext_listeners(
     mut cfg: busbar_kernel::config::RootCfg,
 ) -> busbar_kernel::config::RootCfg {
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
     let plain = || busbar_kernel::config::min3::InsecureTransport {
         accept: Accept(Accept::PLAINTEXT),
         reason: "test fixture listener".into(),

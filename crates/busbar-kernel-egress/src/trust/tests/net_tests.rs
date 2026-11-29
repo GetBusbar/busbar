@@ -745,7 +745,7 @@ fn a_list_entry_is_read_as_a_targets_host_is_read() {
 /// redactor, byte for byte, so the egress refusal text, config_validate and the instance scrub set agree.
 #[test]
 fn refusal_and_dial_urls_come_from_the_one_scrub_redactor() {
-    use busbar_plugin_abi::host_side::scrub;
+    use busbar_plugin_sdk::host_side::scrub;
     for url in [
         "https://svc:hunter2@good.example/rpc",
         "alpha://admin:s3cret@10.0.0.5/db?sslmode=require",

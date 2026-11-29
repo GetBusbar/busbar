@@ -884,6 +884,9 @@ pub struct AdmitGrant {
     /// ([`GovState::resize_unit_hold`]), and released by the drop on every other end (a refund,
     /// a cancel, a drain, a panic).
     unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
+    /// The admission's hold was priced at a member (or the dearest candidate): each member its walk
+    /// takes re-holds at that member's price ([`GovState::rehold`]).
+    follows_member: std::sync::atomic::AtomicBool,
     /// THE SWITCH: the live-admission counts of the cells this admission charged, left when the
     /// grant drops (the admission's end).
     live_cells: Vec<std::sync::Arc<LiveAdmissions>>,
@@ -1221,6 +1224,7 @@ pub(crate) use state::identity_runtime::{
 };
 pub use state::identity_runtime::{IdentityClaimKey, IdentityMutationGuard};
 pub(crate) use state::key_row_expired;
+pub use state::money_hold::HoldAt;
 pub(crate) use state::native_runtime::{lanes, KeyScrape};
 pub use state::{
     metering_lane, self_subject_id, AdjustRefused, Adjustment, KeyEdit, KeyMutationError,
@@ -2464,6 +2468,11 @@ mod unit_reserve_tests;
 
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "b")]
+#[path = "tests/money_hold_tests.rs"]
+mod money_hold_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/unit_total_tests.rs"]
 mod unit_total_tests;
 
@@ -2565,7 +2574,8 @@ impl DerivedUsage {
     }
 }
 
-pub const SECS_PER_DAY: u64 = 86_400;
+/// Seconds in a civil day: the sdk's own count, unsigned for the epoch-second windows here.
+pub const SECS_PER_DAY: u64 = busbar_plugin_sdk::date::SECS_PER_DAY.unsigned_abs();
 
 #[cfg(test)]
 trait TestWholeCount {

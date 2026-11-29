@@ -131,40 +131,6 @@ pub fn sanitize_reject_message_counted(raw: &str) -> (String, Option<usize>) {
     }
 }
 
-use crate::hooks::RewriteReply;
-use crate::json::{JsonContainerTrait, JsonValueTrait, Value};
-
-/// The top-level keys a `rewrite` reply may carry. Any other key makes the reply invalid, never
-/// ignored: a hook that sends a key core does not read would otherwise be bypassed silently.
-pub const REWRITE_REPLY_KEYS: [&str; 2] = ["messages", "definitions"];
-
-/// Parse the untyped `rewrite` value fail-closed: it must be an object with only
-/// [`REWRITE_REPLY_KEYS`], a nonempty `messages` array, and an optional `definitions` array (absent
-/// or `null` is empty). Any other shape returns `None`, so the caller keeps the original body.
-pub fn parse_rewrite(value: &Value) -> Option<RewriteReply> {
-    crate::stage_probe::tick(crate::stage_probe::Derive::ProjectCopy);
-    if value
-        .as_object()?
-        .iter()
-        .any(|(key, _)| !REWRITE_REPLY_KEYS.contains(&key))
-    {
-        return None;
-    }
-    let messages: Vec<Value> = value.get("messages")?.as_array()?.to_vec();
-    if messages.is_empty() {
-        return None;
-    }
-    let definitions = match value.get("definitions") {
-        None => Vec::new(),
-        Some(t) if t.is_null() => Vec::new(),
-        Some(t) => t.as_array()?.to_vec(),
-    };
-    Some(RewriteReply {
-        messages,
-        definitions,
-    })
-}
-
 /// Reject-status clamp range + fallback: any status outside 400..=499 becomes 403.
 pub const REJECT_STATUS_DEFAULT: u16 = 403;
 
@@ -184,40 +150,4 @@ pub const REJECT_MESSAGE_DEFAULT: &str = "Request rejected by the routing policy
 /// Sanitize a reject message for the client error body AND the operator log line: strip control
 pub fn sanitize_reject_message(raw: &str) -> String {
     sanitize_reject_message_counted(raw).0
-}
-
-#[cfg(test)]
-mod bc2_rewrite_tests {
-    use super::*;
-    use crate::json::json;
-
-    #[test]
-    fn non_array_definitions_is_refused() {
-        let v = json!({"messages":[{}],"definitions":"x"});
-        assert!(parse_rewrite(&v).is_none());
-        assert!(parse_rewrite(&json!({"messages":[{}],"definitions":null})).is_some());
-    }
-
-    /// 1.6.0 renamed the 1.5.5 reply key `tools` to `definitions`. A reply still carrying the old key
-    /// is refused, whatever it holds: a hook stripping definitions with `"tools": []` must not be
-    /// ignored while the original definitions stay.
-    #[test]
-    fn old_key_tools_is_refused() {
-        for old in [json!([]), json!(null), json!([{}])] {
-            let v = json!({"messages":[{}],"tools":old});
-            assert!(parse_rewrite(&v).is_none(), "{v}");
-        }
-        let both = json!({"messages":[{}],"definitions":[],"tools":[]});
-        assert!(parse_rewrite(&both).is_none());
-    }
-
-    #[test]
-    fn unknown_key_is_refused_and_known_keys_parse() {
-        let v = json!({"messages":[{}],"extra":1});
-        assert!(parse_rewrite(&v).is_none());
-        assert!(parse_rewrite(&json!(["messages"])).is_none());
-        let ok = parse_rewrite(&json!({"messages":[{}],"definitions":[{"n":1}]}))
-            .expect("known keys parse");
-        assert_eq!(ok.definitions, vec![json!({"n":1})]);
-    }
 }

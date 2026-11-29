@@ -1235,7 +1235,7 @@ async fn security_upgrade_inherits_the_declared_or_per_open_timeout() {
 /// default class, which refuses private addresses), and the admitted addresses are dialled.
 #[tokio::test]
 async fn a_need_dials_localhost_through_the_system_resolver() {
-    use busbar_plugin_abi::need::egress::{DEFAULT, LOOPBACK_ALLOWED};
+    use busbar_plugin_sdk::need::egress::{DEFAULT, LOOPBACK_ALLOWED};
     let (l, addr) = listener().await;
     tokio::spawn(async move {
         let (mut s, _) = l.accept().await.unwrap();
@@ -1315,8 +1315,8 @@ impl Drop for SocketPath {
 /// operator-infrastructure need in plaintext (`accept: plaintext`, TLS_NONE), no address route.
 #[cfg(unix)]
 fn unix_dial(dest: &str) -> Dial<'_> {
-    use busbar_plugin_abi::host_side::needs::TlsMode;
-    use busbar_plugin_abi::need::egress::OPERATOR_INFRASTRUCTURE;
+    use busbar_plugin_sdk::host_side::needs::TlsMode;
+    use busbar_plugin_sdk::need::egress::OPERATOR_INFRASTRUCTURE;
     let path = super::super::unix::unix_rules(dest, &TlsMode::None, OPERATOR_INFRASTRUCTURE)
         .expect("an operator-infrastructure plaintext unix need is admitted");
     Dial {

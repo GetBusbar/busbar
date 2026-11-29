@@ -250,6 +250,7 @@ fn walk_secret_refs_with_boot_token<'a>(
         groups: _,
         rate_card: _,
         plane_fees: _,
+        plane_expected_units: _,
         limits: _,
         blocked_metadata_hosts: _,
         allow_metadata_hosts: _,

@@ -16,11 +16,11 @@ use core::pin::{pin, Pin};
 use core::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host::{
+use busbar_plugin_sdk::host::{
     BufQueues, CallStack, Caller, Driver, First, HostOut, InstanceLimits,
 };
-use busbar_plugin_abi::records::tag;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::records::tag;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_test::FakeNeeds;
 
 use crate::bridge_fixture as fx;

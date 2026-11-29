@@ -174,7 +174,7 @@ fn every_live_pair_view_has_its_own_credit_and_refusal_does_not_enter_callback()
     let measured = ChargedRequestSnapshot::capture(input(&headers), &request).unwrap();
     let size = measuring.used().0;
     drop((measured, request));
-    let pair_size = std::mem::size_of::<busbar_plugin_abi::types::Pair<'_>>();
+    let pair_size = std::mem::size_of::<busbar_plugin_sdk::types::Pair<'_>>();
     let budget = ProcessAdmission::with_limits(2, u32::try_from(size + pair_size).unwrap(), 0);
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     let snapshot = ChargedRequestSnapshot::capture(input(&headers), &request).unwrap();

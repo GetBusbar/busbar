@@ -12,8 +12,8 @@
 //! transport gate, `policy`). No DNS, no guard address check, no `not_the_node`: there is no
 //! address.
 
-use busbar_plugin_abi::host_side::needs::{NeedErr, TlsMode};
-use busbar_plugin_abi::need::egress::OPERATOR_INFRASTRUCTURE;
+use busbar_plugin_sdk::host_side::needs::{NeedErr, TlsMode};
+use busbar_plugin_sdk::need::egress::OPERATOR_INFRASTRUCTURE;
 
 use crate::socket::{unix_path, UNIX_TARGET};
 

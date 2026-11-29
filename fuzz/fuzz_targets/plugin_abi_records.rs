@@ -7,8 +7,8 @@
 
 #![no_main]
 
-use busbar_plugin_abi::records::{Rec, Records};
-use busbar_plugin_abi::resource_admission;
+use busbar_plugin_sdk::records::{Rec, Records};
+use busbar_plugin_sdk::resource_admission;
 use libfuzzer_sys::fuzz_target;
 
 /// Every record the walker yields, read under every shape the host reads records with.

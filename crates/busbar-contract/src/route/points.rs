@@ -3,17 +3,6 @@
 
 //! THE AUTH POINTS: the one vocabulary a transport and an auth meet on (THE DESIGN, "Auth
 
-/// [`AuthPoints`] bit of [`AuthPoint::Peer`].
-pub const POINT_PEER: u32 = 1;
-/// [`AuthPoints`] bit of [`AuthPoint::Head`].
-pub const POINT_HEAD: u32 = 2;
-/// [`AuthPoints`] bit of [`AuthPoint::HeadBody`].
-pub const POINT_HEAD_BODY: u32 = 4;
-/// Per-message auth on a held stream is built as the auth kind's STYLE_FRAME style and its `frame` method
-/// (busbar-plugin-abi `kinds/auth.rs`, M_FRAME), not as this point: this vestigial bit stays refused.
-/// [`AuthPoints`] bit of [`AuthPoint::Frame`]: RESERVED. No set may hold it yet
-pub const POINT_FRAME: u32 = 8;
-
 /// One auth point. Its value is its [`AuthPoints`] bit, so the order is the design's:
 /// `Peer` < `Head` < `HeadBody`.
 #[repr(u32)]
@@ -73,3 +62,6 @@ impl AuthPoints {
         self.0 == 0
     }
 }
+
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::route::{POINT_FRAME, POINT_HEAD, POINT_HEAD_BODY, POINT_PEER};

@@ -19,10 +19,10 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use busbar_contract::crypto;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
-use busbar_plugin_abi::host_side::caller::Caller as AbiCaller;
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
+use busbar_plugin_sdk::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
+use busbar_plugin_sdk::host_side::caller::Caller as AbiCaller;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::records::{tag, Records, Reply, U64Rec, Writer};
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
     UpstreamIn, Verify, VerifyAnswer, VerifyOk,
@@ -149,7 +149,7 @@ impl Sender {
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }
@@ -172,7 +172,7 @@ impl AuthPort for Sender {
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.down.load(Ordering::SeqCst) {
             return Verify::Done(Err(PortError::Call(
-                busbar_plugin_abi::fail::CallError::NotDeclared,
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
             )));
         }
         if !req
@@ -184,7 +184,7 @@ impl AuthPort for Sender {
         }
         let Some(verified) = check(SECRET, req.headers, req.body, req.now_s) else {
             return Verify::Done(Ok(VerifyAnswer::Refused {
-                code: busbar_plugin_abi::auth::BAD_CREDENTIAL,
+                code: busbar_plugin_sdk::auth::BAD_CREDENTIAL,
                 text: "signature".into(),
             }));
         };
@@ -194,7 +194,7 @@ impl AuthPort for Sender {
             let key = format!("standard-webhooks/{}/{}", verified.timestamp, verified.id);
             records
                 .put_pod_tail(
-                    busbar_plugin_abi::auth::tag::REPLAY,
+                    busbar_plugin_sdk::auth::tag::REPLAY,
                     &U64Rec {
                         value: TOLERANCE_S + 1,
                     },
@@ -262,7 +262,7 @@ impl Fixture {
                     slot: 4,
                 },
                 port: sender.clone(),
-                methods: busbar_plugin_abi::auth::M_VERIFY,
+                methods: busbar_plugin_sdk::auth::M_VERIFY,
                 out_of_process: false,
                 limits: InstanceLimits::default(),
             },
@@ -317,6 +317,7 @@ impl Fixture {
                 request_id: 1,
                 stack: Default::default(),
                 mono_ns: 0,
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
             snapshot,
         }

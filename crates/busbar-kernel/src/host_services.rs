@@ -918,6 +918,8 @@ pub struct CoreServicesInputs {
     pub tickets: Option<Arc<dyn TicketPress>>,
     pub standing: Standing,
     pub judge: Arc<dyn DestJudge>,
+    /// SDK rc.2: core's ledger channel, the one this generation's units' ledgers send down.
+    pub ledger: Option<busbar_ports::ledger::LedgerTx>,
 }
 
 pub use crate::channels::line_carriers::CarrierSink;
@@ -1101,7 +1103,7 @@ impl KernelServices {
             persistence: Some(inputs.persistence),
             workers: Some(inputs.workers),
             pending: Arc::default(),
-            units: Arc::default(),
+            units: Arc::new(crate::host_units::UnitRecords::with_ledger(inputs.ledger)),
             batcher: Arc::default(),
             chains: Arc::default(),
             trust: Arc::default(),
@@ -2597,9 +2599,9 @@ pub const MAX_GUEST_KEY: usize = crate::plugin_records::MAX_KEY;
 pub const KEY_TOO_LARGE: &str = "the record key, list prefix or chain scope is over the key cap";
 
 /// The most chain operations one record transaction names: the commit cap of the records
-/// interface (`busbar_plugin_abi::records::commit::MAX_OPS`). More is refused
+/// interface (`busbar_plugin_sdk::records::commit::MAX_OPS`). More is refused
 /// ([`TOO_MANY_CHAINS`]) before any chain scope is copied.
-pub const MAX_TRANSACTION_CHAINS: usize = busbar_plugin_abi::records::commit::MAX_OPS as usize;
+pub const MAX_TRANSACTION_CHAINS: usize = busbar_plugin_sdk::records::commit::MAX_OPS as usize;
 
 pub const TOO_MANY_CHAINS: &str = "the record transaction names more chains than the chain cap";
 

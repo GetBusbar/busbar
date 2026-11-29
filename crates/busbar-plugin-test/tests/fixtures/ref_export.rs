@@ -26,15 +26,15 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::export::{self, Ack};
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-use busbar_plugin_abi::fail::{fact, failed, Fail};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::need::{self as step, Fetch};
-use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
-use busbar_plugin_abi::Export;
+use busbar_plugin_sdk::export::{self, Ack};
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID};
+use busbar_plugin_sdk::fail::{fact, failed, Fail};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::need::{self as step, Fetch};
+use busbar_plugin_sdk::need::{egress, ChainBytes, TrustHandle};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as record, Records, Reply, Writer};
+use busbar_plugin_sdk::Export;
 
 /// The numbers of one `deliver` call, as the plugin read them from the call's head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +80,7 @@ impl Open for RefSink {
         d.schema(r#"{"type":"object"}"#);
         d.ref_path("/url");
         // INTERFACE-MOVE row 17: `/url` is the endpoint setting whose host the loopback-class FETCH dials.
-        d.endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/url");
+        d.endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/url");
         d.secret_path("/auth_header/value");
         d.secret_path("/auth_header/1");
         d.methods(export::M_DELIVER);
@@ -89,7 +89,7 @@ impl Open for RefSink {
 }
 
 /// `Retry-After` as delta-seconds.
-fn retry_after(headers: &[(String, busbar_plugin_abi::secure::SecureVec)]) -> Option<u64> {
+fn retry_after(headers: &[(String, busbar_plugin_sdk::secure::SecureVec)]) -> Option<u64> {
     headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
@@ -197,4 +197,4 @@ impl Export for RefSink {
     }
 }
 
-busbar_plugin_abi::plugin!(Export, RefSink, former_names: "ref-export", name: "reference-export");
+busbar_plugin_sdk::plugin!(Export, RefSink, former_names: "ref-export", name: "reference-export");

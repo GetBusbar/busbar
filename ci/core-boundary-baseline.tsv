@@ -1,9 +1,7 @@
 # core-boundary findings: <rule>\t<path>\t<count> (ci/scripts/boundary.sh); commit as ci/core-boundary-baseline.tsv
 S2:concept-words	crates/busbar-contract/src/config/outbound_styles.rs	4
 S2:concept-words	crates/busbar-contract/src/export_stream.rs	9
-S2:concept-words	crates/busbar-contract/src/hook_wire/reply.rs	2
 S2:concept-words	crates/busbar-contract/src/records.rs	30
-S2:concept-words	crates/busbar-contract/src/section.rs	1
 S2:concept-words	crates/busbar-core-admin/src/keys.rs	14
 S2:concept-words	crates/busbar-core-admin/src/v1/json/kinds.rs	1
 S2:concept-words	crates/busbar-kernel/src/auth/native_data.rs	1
@@ -34,12 +32,13 @@ S2:concept-words	crates/busbar-kernel/src/plane_driver/port_prepared.rs	4
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_session.rs	6
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_upstream.rs	4
 S2:concept-words	crates/busbar-kernel/src/plane_grants/grant.rs	8
-S2:concept-words	crates/busbar-plugin-abi/src/fail.rs	2
-S2:concept-words	crates/busbar-plugin-abi/src/kinds/export.rs	2
-S2:concept-words	crates/busbar-plugin-abi/src/kinds/hook.rs	1
-S2:concept-words	crates/busbar-plugin-abi/src/kinds/plane.rs	9
-S2:concept-words	crates/busbar-plugin-abi/src/kinds/secret.rs	2
-S2:concept-words	crates/busbar-plugin-abi/src/kinds/transport.rs	12
+S2:concept-words	crates/busbar-plugin-sdk/src/fail.rs	2
+S2:concept-words	crates/busbar-plugin-sdk/src/kinds/export.rs	2
+S2:concept-words	crates/busbar-plugin-sdk/src/kinds/hook.rs	1
+S2:concept-words	crates/busbar-plugin-sdk/src/kinds/plane.rs	9
+S2:concept-words	crates/busbar-plugin-sdk/src/kinds/secret.rs	2
+S2:concept-words	crates/busbar-plugin-sdk/src/kinds/transport.rs	12
+S2:concept-words	crates/busbar-plugin-sdk/src/section.rs	1
 S2:concept-words	crates/busbar-plugin-test/src/spec.rs	1
 S2:concept-words	crates/busbar-plugin-test/src/suites/hook.rs	3
 S2:concept-words	crates/busbar-plugin-test/src/suites/plane.rs	11
@@ -57,5 +56,5 @@ S2:concept-words	crates/plugin-loader/src/adapters/transport.rs	7
 S2:concept-words	crates/plugin-loader/src/call/kinds/plane.rs	2
 S3:no-plane-string-branch	crates/busbar-contract/src/records.rs	1
 S3:no-plane-string-branch	crates/busbar-kernel/src/plane_grants/grant.rs	2
-S5:abi-kind-neutral	crates/busbar-plugin-abi/src/kinds/plane.rs	5
+S5:abi-kind-neutral	crates/busbar-plugin-sdk/src/kinds/plane.rs	5
 S5:abi-kind-neutral	crates/busbar-contract/src/plane/codes.rs	1

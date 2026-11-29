@@ -35,7 +35,7 @@ pub fn reference_fields(extensions: &[u8]) -> Result<Vec<String>, String> {
     let Some(value) = get(extensions, EXT_REFERENCE_FIELDS) else {
         return Ok(Vec::new());
     };
-    let paths: Vec<String> = busbar_json::parse(value).map_err(|_| {
+    let paths: Vec<String> = busbar_plugin_sdk::json::parse(value).map_err(|_| {
         format!("extensions.{EXT_REFERENCE_FIELDS} is not a JSON list of settings paths")
     })?;
     if paths.iter().any(String::is_empty) {

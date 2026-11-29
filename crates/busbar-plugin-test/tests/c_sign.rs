@@ -7,7 +7,7 @@
 //! retired and never set). A plane stating the retired SIGN number is refused by the loader (plugin-loader
 //! `adapters/tests/interface_move_plane.rs`).
 
-use busbar_plugin_abi::plane::P_SIGNED;
+use busbar_plugin_sdk::plane::P_SIGNED;
 
 use crate::k10_rig::{if_order, order, resolve, runtime, Deployment};
 

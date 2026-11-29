@@ -316,19 +316,19 @@ async fn plane_trust_host() -> Host {
 
 /// A native plane's caller as the port adapter builds it (IF §12.14): `name` is the configured
 /// instance name every trust row keys off.
-fn plane(name: &str) -> busbar_plugin_abi::host_side::caller::Caller<'_> {
-    busbar_plugin_abi::host_side::caller::Caller {
+fn plane(name: &str) -> busbar_plugin_sdk::host_side::caller::Caller<'_> {
+    busbar_plugin_sdk::host_side::caller::Caller {
         plugin: "plane",
-        kind: busbar_plugin_abi::types::KindCode::Plane,
+        kind: busbar_plugin_sdk::types::KindCode::Plane,
         name,
         instance: 1,
         slot: 0,
         chain: 1,
         deadline: std::time::Instant::now() + Duration::from_secs(30),
-        stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
+        stack: busbar_plugin_sdk::host_side::caller::CallStack::default(),
         out_of_process: false,
         mono_ns: 0,
-        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+        limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
     }
 }
 
@@ -349,7 +349,7 @@ fn serves(h: &Host, name: &str, party: &str, item: Option<(&str, Option<&str>)>)
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configured_item_approval_is_bound_to_its_actual_digest() {
-    use busbar_plugin_abi::plane::{DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_UNKNOWN_ITEM};
+    use busbar_plugin_sdk::plane::{DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_UNKNOWN_ITEM};
     let h = plane_trust_host().await;
     let c = caller("plane");
     assert_eq!(
@@ -375,7 +375,7 @@ async fn configured_item_approval_is_bound_to_its_actual_digest() {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn item_sightings_refuse_wrong_owners_and_invalid_evidence_without_changing_approval() {
-    use busbar_plugin_abi::plane::DISTRUST_NONE;
+    use busbar_plugin_sdk::plane::DISTRUST_NONE;
     let h = plane_trust_host().await;
     let c = caller("plane");
     assert_eq!(
@@ -417,7 +417,7 @@ async fn trust_serves_item_less_answers_the_counterpartys_own_verdict() {
         reverify::Policy,
         section::{DeclaredPin, TrustEntry},
     };
-    use busbar_plugin_abi::plane::{
+    use busbar_plugin_sdk::plane::{
         DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNKNOWN, DISTRUST_UNKNOWN_ITEM,
     };
     let entry = || TrustEntry {
@@ -480,7 +480,7 @@ async fn trust_serves_item_less_answers_the_counterpartys_own_verdict() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sightings_never_rewrite_the_actual_configured_item_approval() {
-    use busbar_plugin_abi::plane::{DISTRUST_NONE, DISTRUST_NOT_APPROVED};
+    use busbar_plugin_sdk::plane::{DISTRUST_NONE, DISTRUST_NOT_APPROVED};
     let h = plane_trust_host().await;
     let c = caller("plane");
     for evidence in [ONE, ONE, TWO] {

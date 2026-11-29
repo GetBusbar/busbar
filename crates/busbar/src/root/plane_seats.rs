@@ -69,8 +69,8 @@ use busbar_kernel::teller::Kernel;
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamDef, Upstreams};
 use busbar_kernel_breaker::budget::LifetimeBudget;
 use busbar_kernel_egress::ports::{Dispatched, DurabilityUnavailable, Journal};
-use busbar_plugin_abi::host_side::caller::{transport_verdict, Accept, BoxFut, Verdict};
-use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_sdk::host_side::caller::{transport_verdict, Accept, BoxFut, Verdict};
+use busbar_plugin_sdk::need::need_flag::{TLS_NONE, TLS_REQUIRED};
 use busbar_ports::plane::PlanePort;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::Command;
@@ -564,7 +564,7 @@ impl UpstreamHttp {
     ) -> Result<Option<NativeCredential>, RecordsDenied> {
         use busbar_kernel::auth_bindings::native::SelectedCredential;
         use busbar_kernel::plane_driver::AuthBinding;
-        use busbar_plugin_abi::types::Pair;
+        use busbar_plugin_sdk::types::Pair;
         let Some(auth) = upstream.auth.as_ref() else {
             return Ok(None);
         };
@@ -623,6 +623,7 @@ impl UpstreamHttp {
             request_id: 0,
             stack: Default::default(),
             mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         binding
             .credential(cx, &input, None)
@@ -1616,7 +1617,7 @@ fn breaker_policy(
     sections: &BTreeMap<String, ConfiguredSectionGroup>,
     facts: u64,
 ) -> super::adapters::BreakerPolicy {
-    let trip_only = facts & busbar_plugin_abi::plane::FB_TRIP_ONLY != 0;
+    let trip_only = facts & busbar_plugin_sdk::plane::FB_TRIP_ONLY != 0;
     let cell = |configured: Option<&busbar_kernel::config::BreakerCfg>| {
         let mut cfg = busbar_kernel::store::set_breaker_cfg(configured);
         if trip_only {
@@ -1887,7 +1888,7 @@ fn probes_of(
     catalog: Option<&CatalogSeat>,
 ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
     use busbar_kernel::config::providers::HealthMode;
-    if port.facts() & busbar_plugin_abi::plane::FB_PROBES == 0 || seat.members.is_empty() {
+    if port.facts() & busbar_plugin_sdk::plane::FB_PROBES == 0 || seat.members.is_empty() {
         return None;
     }
     let (default_interval, default_timeout) = busbar_kernel::config::limits::installed().map_or(
@@ -2202,7 +2203,7 @@ pub(crate) fn compose(
     };
     let channels = channels_of(shared, channel_budget.clone(), who, caller, port, held);
     let clock: Arc<dyn Fn() -> u64 + Send + Sync> =
-        Arc::new(busbar_plugin_abi::host_side::host_vt::vt::mono);
+        Arc::new(busbar_plugin_sdk::host_side::host_vt::vt::mono);
     let carrier = PortCarrier::new(
         Arc::new(channels),
         table_upstreams,
