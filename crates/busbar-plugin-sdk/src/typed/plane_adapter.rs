@@ -964,12 +964,12 @@ pub mod entry {
     ) -> Result<(), Fail> {
         p.render(Ctx::new(h), &Req { r: req }, what, arg.get(), &mut out(w))
     }
-    pub fn admin<T: Plane>(
-        p: &T,
+    pub fn admin<'a, T: Plane>(
+        p: &'a T,
         h: &'static Host,
         op: u32,
         arg: ChainBytes,
-    ) -> impl Future<Output = Result<Reply, Fail>> + Send + '_ {
+    ) -> impl Future<Output = Result<Reply, Fail>> + Send + 'a {
         async move {
             let mut staged = Staged::new();
             p.admin(Ctx::new(h), op, Arg(arg), &mut staged).await?;
