@@ -39,7 +39,7 @@ pub trait Plugin: Sized + Send + Sync + 'static {
     /// proof, a dial or a migration; a store calls it its connect). Default: none.
     fn opened(self, cx: Ctx<'static>) -> impl Future<Output = Result<Self, Fail>> + Send {
         let _ = cx;
-        async { Ok(self) }
+        async move { Ok(self) }
     }
 
     /// Judge `settings` at `--validate` and state every endpoint they will reach. Default: `open` them.

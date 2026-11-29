@@ -94,7 +94,7 @@ impl<'o> Settled<'_, 'o> {
     /// The answer block, for a kind adapter that writes its own records where the plugin's settled calls it (export's
     /// CUSTODY).
     pub(crate) fn out(&mut self) -> &mut Out<'o> {
-        self.out
+        &mut *self.out
     }
 }
 
