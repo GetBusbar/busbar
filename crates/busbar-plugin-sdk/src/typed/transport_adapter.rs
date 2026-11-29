@@ -26,7 +26,7 @@ pub mod piece {
         E_BODY as BODY, E_CLOSE as CLOSE, E_CONSUMED as CONSUMED, E_END as END, E_FLUSH as FLUSH,
         E_HEAD as HEAD, E_IDLE as IDLE, E_PACED as PACED, E_REFUSE as REFUSE,
         E_REFUSE_HEAD_SENT as REFUSE_HEAD_SENT, E_RESET as RESET, E_TOGETHER as TOGETHER,
-        RESET_STALLED, SH_END_STREAM as END_STREAM,
+        E_TRAILERS as TRAILERS, RESET_STALLED, SH_END_STREAM as END_STREAM,
     };
 }
 /// Message flags of a stream body (`Sink::body`, `Emit::arg` with BODY).
