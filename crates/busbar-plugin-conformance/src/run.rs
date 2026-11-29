@@ -166,7 +166,7 @@ pub fn case(
                 .map_err(|_| "a deployment id is 16 bytes".to_owned())?;
             busbar_plugin_sdk::host_side::host_vt::set_deployment(id);
         }
-        let source = Source::Admitted(admitted);
+        let source = Source::Admitted(Box::new(admitted));
         let ctx = Ctx {
             identity: &identity,
             fixtures: &fixtures,

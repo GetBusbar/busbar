@@ -7,7 +7,6 @@
 //! `rate_card:` stays a permanent alias; naming the same subject both ways is refused.
 
 use super::*;
-use crate::config::*;
 use std::collections::HashMap;
 
 fn resolved(text: &str) -> Result<RootCfg, Vec<String>> {
