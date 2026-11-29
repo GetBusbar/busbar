@@ -17,9 +17,10 @@ use std::os::fd::AsRawFd;
 const ACL_TYPE_EXTENDED: libc::c_uint = 0x100;
 
 // SAFETY: the declarations are libSystem's ACL API exactly as sys/acl.h states them (acl_t is an opaque pointer,
-// acl_type_t an unsigned int); each call below states its own contract.
+// acl_type_t an unsigned int); each call below states its own contract. acl_init is declared `safe`: it takes a
+// count and answers a newly owned ACL or null, with no pointer or state for a caller to get wrong.
 unsafe extern "C" {
-    fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+    safe fn acl_init(count: libc::c_int) -> *mut libc::c_void;
     fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_uint) -> *mut libc::c_void;
     fn acl_to_text(acl: *mut libc::c_void, len: *mut libc::ssize_t) -> *mut libc::c_char;
     fn acl_from_text(text: *const libc::c_char) -> *mut libc::c_void;
@@ -69,14 +70,12 @@ pub fn read_extended<R>(file: &File, f: impl FnOnce(&[u8]) -> R) -> io::Result<R
 /// Sets the file's extended ACL from its text (`bytes` empty: no extended entries).
 pub fn set_extended(file: &File, bytes: &[u8]) -> io::Result<()> {
     let text = CString::new(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    // SAFETY: an empty ACL is initialised explicitly; otherwise `text` is a NUL-terminated string that lives for
-    // the call, parsed by the native parser. Both answer a newly owned ACL or null.
-    let acl = unsafe {
-        if bytes.is_empty() {
-            acl_init(0)
-        } else {
-            acl_from_text(text.as_ptr())
-        }
+    let acl = if bytes.is_empty() {
+        acl_init(0)
+    } else {
+        // SAFETY: `text` is a NUL-terminated string that lives for the call, parsed by the native parser; it
+        // answers a newly owned ACL or null.
+        unsafe { acl_from_text(text.as_ptr()) }
     };
     if acl.is_null() {
         return Err(io::Error::from(io::ErrorKind::InvalidData));

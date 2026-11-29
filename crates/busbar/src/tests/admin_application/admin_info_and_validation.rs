@@ -623,8 +623,8 @@ async fn process_state_crypto_members() {
     );
     assert_eq!(
         crypto["api"].as_u64(),
-        Some(4),
-        "api is the backend contract's API, 4 in 1.6.0: {crypto:?}"
+        Some(5),
+        "api is the backend contract's API, 5 in 1.6.0 (rc.2 HOSTDIGEST: incremental SHA-384/512): {crypto:?}"
     );
     assert_eq!(
         crypto["api"].as_u64(),

@@ -9,8 +9,8 @@
 //!
 //! MCP is one dialect in four revisions and five carried forms, so its table is not the generic
 //! request/answer matrix of [`super::xdialect`]: a row is a caller REVISION, an upstream FORM and an
-//! OPERATION (`plane-mcp-plugin/tests/vendor_spec/xdialect/cells.tsv` at the revision the engine is
-//! pinned to, read through `common::pinned_planes::resolve`; nothing is copied). ONE node is booted
+//! OPERATION (the plane's `vendor_spec/xdialect/cells.tsv`, kept as the engine's own copy in
+//! `tests/fixtures/xdialect/mcp/`, its source revision in SOURCE.md). ONE node is booted
 //! with one registration per form (`deploy.yaml` names them; the harness refuses a table whose forms
 //! it does not hold), each a far end of this module's own:
 //!
@@ -59,7 +59,6 @@ use busbar_contract::json::{
 use busbar_plugin_test::spec;
 
 use super::{Deployment, Key, Node, WAIT};
-use crate::common;
 
 // ---------------------------------------------------------------------------------------------
 // The revisions and the operations
@@ -174,12 +173,10 @@ fn read(path: &Path) -> String {
         .unwrap_or_else(|why| panic!("XDIALECT mcp: {} does not read: {why}", path.display()))
 }
 
-/// The table at the revision the engine is pinned to.
+/// The table the engine owns: the plane's product pin no longer publishes it (the plugin repository
+/// archived its vendor_spec); the copy and its source revision are `tests/fixtures/xdialect/mcp/` (SOURCE.md).
 fn table_dir() -> PathBuf {
-    common::pinned_planes::resolve(
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-        "crates/busbar-plane-tools-plugin/tests/vendor_spec/xdialect",
-    )
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdialect/mcp/vendor_spec/xdialect")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -197,7 +194,7 @@ struct Schemas {
 impl Schemas {
     /// The documents in `vendor_spec/`, held to the digests the plane's own `vendor_spec.rs` pins.
     fn load(vendor_spec: &Path) -> Schemas {
-        let pins = read(&vendor_spec.with_file_name("vendor_spec.rs"));
+        let pins = read(&vendor_spec.with_file_name("vendor_spec.rs.txt"));
         let mut docs = BTreeMap::new();
         for revision in REVISIONS {
             let file = format!("schema-{revision}.json");

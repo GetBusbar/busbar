@@ -787,7 +787,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=798d468407c949115b8016e6762435b31fc26e2a#798d468407c949115b8016e6762435b31fc26e2a"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=fa9c3424a965a02dcd7195d8ac0cc4cd140fe477#fa9c3424a965a02dcd7195d8ac0cc4cd140fe477"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
