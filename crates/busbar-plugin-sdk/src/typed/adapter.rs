@@ -13,7 +13,10 @@
 //! settled writer (default [`settled`]), lets a kind write records after the plugin's CONFIG (auth-oidc's endpoint).
 
 use super::conn::{Close, Open, OpenParts, Opened, Read, ReadInto, StartTls, Write};
-use super::{CoreSection, Fail, Fetch, Fetched, Need, NeedErr, Plugin, SecretHandle};
+use super::{
+    Child, ChildAnswer, CoreSection, Fail, Fetch, FetchHead, Fetched, Need, NeedErr, Plugin,
+    SecretHandle,
+};
 use crate::host::Host;
 use crate::need::ChainBytes;
 use crate::need::api as io;
@@ -82,13 +85,23 @@ need! {
     Read<'a> => SecureVec, |r| io::read(r.conn, r.max);
     ReadInto<'a> => bool, |r| io::read_into(r.conn, r.max, r.buf);
     Close => (), |r| io::close(r.conn, r.reusable);
+    Child<'a> => ChildAnswer, |r| io::child(r.0);
+    FetchHead<'a> => Fetched, |r| io::fetch_status(r.0);
     io::Dir<'a> => io::DirOut, |r| io::directory(r);
+}
+
+impl<'o> Settled<'_, 'o> {
+    /// The answer block, for a kind adapter that writes its own records where the plugin's settled calls it (export's
+    /// CUSTODY).
+    pub(crate) fn out(&mut self) -> &mut Out<'o> {
+        self.out
+    }
 }
 
 impl Settled<'_, '_> {
     /// The settings in their current shape (one CONFIG record).
     pub fn config(&mut self, bag: &[u8]) -> Result<(), Full> {
-        answer::config(self.out, bag)
+        answer::config(self.out(), bag)
     }
 
     /// One fragment core keeps in `section` (one CORE_CFG record).
