@@ -189,8 +189,8 @@ mod tests {
     /// table states (converted from the hand head records' sizes: the heads are the sdk's now).
     #[test]
     fn the_heads_are_the_sizes_the_method_table_states() {
-        type Pack = dyn Fn(&mut dyn FnMut(&call::Call<'_>));
-        let head = |pack: &Pack| {
+        type Pack<'p> = dyn Fn(&mut dyn FnMut(&call::Call<'_>)) + 'p;
+        let head = |pack: &Pack<'_>| {
             let mut len = None;
             pack(&mut |call| len = Some(call.head().len()));
             len.expect("the packer crossed")
