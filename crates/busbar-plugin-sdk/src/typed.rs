@@ -17,7 +17,7 @@ pub mod secret;
 pub mod secret_adapter;
 
 pub use crate::fail::{Fail, fact, failed, refused};
-pub use crate::need::api::{Fetch, Fetched, NeedErr};
+pub use crate::need::api::{ChildAnswer, Fetch, Fetched, NeedErr};
 pub use crate::need::{SecretHandle, TrustHandle, egress};
 pub use crate::plugin::{BootLines, Describe, Endpoints, Health, Lane, Lanes};
 pub use crate::records::{Full, endpoint_purpose};
@@ -106,3 +106,9 @@ pub enum CoreSection {
     Limits,
     Lift,
 }
+
+/// A CHILD need: run the payload as a child call and answer its result (`cx.need(Child(payload))`).
+pub struct Child<'a>(pub &'a [u8]);
+
+/// A status-only FETCH: the host reads and discards the body and answers the status and headers.
+pub struct FetchHead<'a>(pub &'a Fetch<'a>);
