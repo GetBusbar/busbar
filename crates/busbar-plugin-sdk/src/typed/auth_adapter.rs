@@ -251,6 +251,12 @@ pub struct Outbound<'w> {
     w: &'w mut Reply,
 }
 impl Outbound<'_> {
+    /// Size the answer once, before the first write, so a credential is never left in a grown-out copy.
+    pub fn reserve(&mut self, bytes: usize) {
+        if self.w.is_empty() {
+            *self.w = Reply::with_capacity(bytes);
+        }
+    }
     pub fn header(&mut self, name: &str, value: &[u8]) -> Result<(), Full> {
         self.w.put_pair(atag::SET_HEADER, name, value)
     }
@@ -323,6 +329,8 @@ pub enum Step {
     Complete,
     /// A username and password form.
     Credential,
+    /// A step this vocabulary does not name: the plugin refuses it in its own words.
+    Other(u32),
 }
 
 /// One presented request header (lowercase name).
@@ -682,7 +690,7 @@ pub async fn verify_io<T: Auth>(p: &T, h: &'static Host, req: ChainBytes) -> Res
     Ok(out)
 }
 
-/// The legacy async `Auth::login`. A step core does not define is refused.
+/// The legacy async `Auth::login`. A step core does not define reaches the plugin as `Step::Other`.
 pub async fn login<T: Auth>(
     p: &T,
     h: &'static Host,
@@ -693,7 +701,7 @@ pub async fn login<T: Auth>(
         wire::LOGIN_BEGIN => Step::Begin,
         wire::LOGIN_COMPLETE => Step::Complete,
         wire::LOGIN_CREDENTIAL => Step::Credential,
-        _ => return Err(Fail::unsupported()),
+        other => Step::Other(other),
     };
     let mut out = Reply::new();
     let input = Input {
