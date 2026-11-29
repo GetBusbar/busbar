@@ -84,8 +84,11 @@ pub fn install() {
     busbar_plugin_sdk::host_side::scrub::set_digest(sha256_feed);
 }
 
+/// What `scrub` hands a digest: a call that feeds it every slice, in order.
+type Feed<'f> = dyn FnMut(&mut dyn FnMut(&[u8])) + 'f;
+
 /// SHA-256 over every slice `feed` hands it, in order.
-fn sha256_feed(feed: &mut dyn FnMut(&mut dyn FnMut(&[u8]))) -> [u8; 32] {
+fn sha256_feed(feed: &mut Feed<'_>) -> [u8; 32] {
     let mut hash = crypto::Sha256::new();
     feed(&mut |bytes| hash.update(bytes));
     hash.finish()
