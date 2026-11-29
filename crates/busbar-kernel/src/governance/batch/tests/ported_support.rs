@@ -579,7 +579,7 @@ pub(super) fn admit(r: &Rig, unit: u64, lane: &str) -> FeeCharge {
         UnitMoney {
             key: r.key.clone(),
             cost: r.cost.clone(),
-            member_set: String::new(),
+            member_set: Default::default(),
             lane: lane.into(),
             classes: Arc::from(vec![
                 "widgets".to_string(),

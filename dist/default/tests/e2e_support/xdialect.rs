@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! THE CROSS-DIALECT TRANSLATION MATRIX (DESIGN-REFINE §24.3, card XD-1): one generic runner every
 //! plane's table is run by, on the real binary. OUR OWN TEST, never called conformance: no outside
 //! suite judges a translated pair.
 //!
 //! A plane's table (`<plane>-plugin/tests/vendor_spec/xdialect/`, read by
 //! `busbar_plugin_test::spec`) is taken from the plane checkout the engine is pinned to
-//! (`common::pinned_planes::resolve`), except A2A's explicitly pinned engine-owned test corpus:
+//! (`common::pinned_planes::resolve`), except the A2A and llm engine-owned test corpora
+//! (`tests/fixtures/xdialect/<plane>/`, each with its source revision):
 //! the binary is judged against the table of the recorded revision
 //! it links. ONE node is booted from the table's `deploy.yaml` with one far end per upstream
 //! dialect (a stream row's failing run, and a whole row whose far end answers a transient status,
@@ -1307,52 +1311,8 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
     })
 }
 
-/// Whether the wire holds an entire self-delimited HTTP answer. An unframed answer
-/// still needs EOF; a framed answer does not borrow the peer's connection lifetime.
-fn http_answer_complete(raw: &[u8]) -> bool {
-    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return false;
-    };
-    let Ok(head) = std::str::from_utf8(&raw[..split]) else {
-        return false;
-    };
-    let field = |name: &str| {
-        head.lines()
-            .skip(1)
-            .filter_map(|line| line.split_once(':'))
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.trim())
-    };
-    let mut body = &raw[split + 4..];
-    if field("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-        loop {
-            let Some(end) = body.windows(2).position(|w| w == b"\r\n") else {
-                return false;
-            };
-            let size = body[..end].split(|b| *b == b';').next().unwrap_or(&[]);
-            let Some(size) = std::str::from_utf8(size)
-                .ok()
-                .and_then(|s| usize::from_str_radix(s.trim(), 16).ok())
-            else {
-                return false;
-            };
-            body = &body[end + 2..];
-            if size == 0 {
-                // The empty trailer section or all trailers and their final blank line.
-                return body.starts_with(b"\r\n") || body.windows(4).any(|w| w == b"\r\n\r\n");
-            }
-            let Some(rest) = body.get(size..).and_then(|r| r.strip_prefix(b"\r\n")) else {
-                return false;
-            };
-            body = rest;
-        }
-    }
-    field("content-length")
-        .and_then(|s| s.parse::<usize>().ok())
-        .is_some_and(|length| body.len() >= length)
-}
-
-/// One HTTP/1.1 request on its own connection, read to the end of the answer.
+/// One HTTP/1.1 request on a kept-alive connection to `port` ([`super::kept_exchange`]), read to the end
+/// of the answer: partial bytes on EOF or timeout are kept, so a cut answer is judged as it stands.
 pub fn http_call(
     port: u16,
     method: &str,
@@ -1360,11 +1320,7 @@ pub fn http_call(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<Answered, String> {
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", port)).map_err(|error| format!("connect: {error}"))?;
-    let _ = stream.set_read_timeout(Some(WAIT));
-    let mut head =
-        format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -1372,24 +1328,8 @@ pub fn http_call(
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     head.push_str("\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .map_err(|error| format!("send the head: {error}"))?;
-    // A node that answers on the head may close before the body is taken: that is its answer.
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
-    let mut raw = Vec::new();
-    let mut chunk = [0; 8192];
-    // Keep partial bytes on EOF or timeout so a cut answer is still judged as it stands.
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => raw.extend_from_slice(&chunk[..n]),
-        }
-        if http_answer_complete(&raw) {
-            break;
-        }
-    }
+    let raw = super::kept_exchange(port, method, &head, body, WAIT)
+        .map_err(|error| format!("connect: {error}"))?;
     parse_answer(&raw)
 }
 
@@ -1611,8 +1551,10 @@ async fn serve_ws(
     received: Arc<Mutex<Vec<Received>>>,
 ) {
     use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     let head: Arc<Mutex<Option<(String, Vec<(String, String)>)>>> = Arc::new(Mutex::new(None));
     let seen = Arc::clone(&head);
+    #[allow(clippy::result_large_err)] // the handshake callback's Err type is fixed by tungstenite
     let callback = move |request: &Request, response: Response| {
         let headers = request
             .headers()
@@ -2044,7 +1986,9 @@ fn base64_embeddings_read(message: &Value) -> Option<Value> {
                 return None;
             }
             let vector: Vec<Value> = bytes
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .map(|f| Value::new_f64(f64::from(f32::from_le_bytes([f[0], f[1], f[2], f[3]]))))
                 .collect::<Option<_>>()?;
             read.insert("embedding", Value::from(vector));
@@ -2368,10 +2312,16 @@ pub fn degraded_rows(node: &Node, expect_rows: bool, unit: Option<&str>) -> Vec<
     }
 }
 
+/// The degraded row a plane's unreadable usage leaves (BUSBAR-5046).
+const PLANE_USAGE_UNREAD: &str = "plane-usage-unread";
+
 /// CHECK 4, exactness. The AUDIT_DEGRADED rows of a served unit are exactly the actions its case
 /// declares dropped for the pair: a declared drop with no row is reported by the fact check; here a
 /// row the case never declared (an undeclared drop, or a degraded row for a case that drops
-/// nothing) is a fault. The action spelling is the case's own (`dropped[].audit`).
+/// nothing) is a fault. The action spelling is the case's own (`dropped[].audit`). One row is no
+/// drop: `plane-usage-unread` (BUSBAR-5046) is the plane's statement that the far end's usage could
+/// not be read (SDK rc.2 LEDGER_UNREAD), expected of a case that bills no unit on this upstream (its
+/// far end states no readable usage); a case that bills units and carries it is still a fault.
 fn degraded_equal(
     case: &Case,
     caller: &str,
@@ -2379,12 +2329,15 @@ fn degraded_equal(
     audit: &[Value],
     unit: Option<&str>,
 ) -> Vec<Fault> {
-    let declared: BTreeSet<&str> = case
+    let mut declared: BTreeSet<&str> = case
         .dropped
         .iter()
         .filter(|d| d.caller == caller && d.upstream == upstream)
         .map(|d| d.audit.as_str())
         .collect();
+    if case.units_for(upstream).is_empty() {
+        declared.insert(PLANE_USAGE_UNREAD);
+    }
     // Each action seen, with its rows (printed with the fault: the row says what was dropped).
     let mut seen: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for row in audit {
@@ -3615,13 +3568,13 @@ fn stream_decoded_holds(
 }
 
 /// The classes whose count the HOST measures while a unit runs, never a far end's stated count, so
-/// no case can state it exactly: each with the unit family its plane must declare it in
-/// (`billable_classes`) for it to be measured here. A plane that does not declare it so has it
-/// judged exactly, as any class. `session_ms`: a streaming session's duration, the whole
-/// milliseconds from the far end's acceptance on the host's monotonic clock (busbar-plane-streaming
-/// docs/voice.md), declared `UNIT_MILLISECONDS` (family `duration`). Listed once, here, never per
-/// cell or case.
-const MEASURED: &[(&str, &str)] = &[("session_ms", "duration")];
+/// no case can state it exactly: measured here when the plane declares the class
+/// (`billable_classes`); a plane that does not declare it has it judged exactly, as any class.
+/// `session_ms`: a streaming session's duration, the whole milliseconds from the far end's
+/// acceptance on the host's monotonic clock (busbar-plane-streaming docs/voice.md). Read by name:
+/// SDK rc.2 carries no unit on a ledger thing, so every declared class is family `count` and a
+/// family no longer tells a measured class apart. Listed once, here, never per cell or case.
+const MEASURED: &[&str] = &["session_ms"];
 
 /// How a plane's units are billed, read once from the plane's own declaration on the node (its
 /// `/kinds` instance's `runtime.plane.facts`): the fee units core counts in a record's
@@ -3630,7 +3583,7 @@ const MEASURED: &[(&str, &str)] = &[("session_ms", "duration")];
 pub struct PlaneBilling {
     /// `fee_units`: a case's count of one is judged against `usage.fee_count`.
     pub fee_units: BTreeSet<String>,
-    /// The [`MEASURED`] classes the plane declares in their family: billed above 0, never compared
+    /// The [`MEASURED`] classes the plane declares: billed above 0, never compared
     /// as a count.
     pub measured: BTreeSet<String>,
 }
@@ -3653,12 +3606,12 @@ impl PlaneBilling {
             .ok_or_else(|| format!("the plane's facts list no `billable_classes`: {facts}"))?;
         let measured = MEASURED
             .iter()
-            .filter(|(class, family)| {
-                declared.iter().any(|row| {
-                    row["class"].as_str() == Some(*class) && row["family"].as_str() == Some(*family)
-                })
+            .filter(|class| {
+                declared
+                    .iter()
+                    .any(|row| row["class"].as_str() == Some(**class))
             })
-            .map(|(class, _)| (*class).to_owned())
+            .map(|class| (*class).to_owned())
             .collect();
         Ok(PlaneBilling {
             fee_units,
@@ -3677,10 +3630,10 @@ impl PlaneBilling {
 
 /// CHECK 6. One unit sealed, billing exactly the case's units for this upstream: each stated class
 /// at its count, `usage.fee_count` the sum of the stated fee units (0 when the case states none:
-/// a case whose unit carries a fee states it), and every measured class of the plane above 0 and
-/// at most `observed`, the wall time the harness measured around the call it opened and closed
-/// (a [`MEASURED`] class is whole milliseconds of that call). A case stating a measured class is a
-/// bad case: no case can know its count.
+/// a case whose unit carries a fee states it), and every measured class of the plane at most
+/// `observed`, the wall time the harness measured around the call it opened and closed (a
+/// [`MEASURED`] class is whole milliseconds of that call; absent or 0 for a session under one).
+/// A case stating a measured class is a bad case: no case can know its count.
 /// The units of a run the answer shows finished are never the record's: they are the run's one
 /// bill, judged on its payer's ([`Matrix::run_bill`]).
 pub fn bill_holds(
@@ -3718,18 +3671,20 @@ pub fn bill_holds(
     let observed_ms = u64::try_from(observed.as_micros().div_ceil(1000)).unwrap_or(u64::MAX);
     for class in &billing.measured {
         match got.remove(class).map(|count| (count.parse::<u64>(), count)) {
-            Some((Ok(n), _)) if n > 0 && n <= observed_ms => {}
-            Some((Ok(n), _)) if n > 0 => faults.push(Fault::product(
+            // A session under one whole millisecond (a scripted loopback far end) counts 0, and SDK rc.2
+            // states no LEDGER row for a zero count: absent is that 0, never a fault.
+            None => {}
+            Some((Ok(n), _)) if n <= observed_ms => {}
+            Some((Ok(n), _)) => faults.push(Fault::product(
                 6,
                 format!(
                     "the unit billed `{class}` {n}; the harness observed the call for {observed_ms} ms, so a measured class bills at most that"
                 ),
             )),
-            count => faults.push(Fault::product(
+            Some((Err(_), text)) => faults.push(Fault::product(
                 6,
                 format!(
-                    "the unit billed `{class}` {:?}; the plane measures it, so a served unit bills it above 0",
-                    count.map(|(_, text)| text)
+                    "the unit billed `{class}` {text:?}; a measured class bills whole milliseconds"
                 ),
             )),
         }
@@ -4172,17 +4127,17 @@ pub fn standard_webhooks_signature(
     )
 }
 
-/// The plane's test corpus. A2A's product pin does not publish its XD-5 test artifacts;
-/// the engine owns a complete copy with its independent source revision recorded alongside it.
+/// The plane's test corpus. The A2A, llm and mcp product pins do not publish their XD test artifacts
+/// (the plugin repositories archived them); the engine owns a complete copy of each, its source revision
+/// recorded alongside it (`tests/fixtures/xdialect/<plane>/SOURCE.md`).
 fn table_dir(plane: &str) -> PathBuf {
-    if plane == "a2a" {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdialect/a2a/xdialect");
+    if plane == "a2a" || plane == "llm" {
+        return Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/xdialect/{plane}/xdialect"));
     }
-    // The llm plane's twin is named for its noun since PLANE-RENAME-NOUNS (busbar-plane-models).
-    let noun = if plane == "llm" { "models" } else { plane };
     common::pinned_planes::resolve(
         Path::new(env!("CARGO_MANIFEST_DIR")),
-        &format!("crates/busbar-plane-{noun}-plugin/tests/vendor_spec/xdialect"),
+        &format!("crates/busbar-plane-{plane}-plugin/tests/vendor_spec/xdialect"),
     )
 }
 
@@ -4539,13 +4494,12 @@ pub fn schedule_with(cells: &[Cell], benches: impl Fn(&Cell) -> bool) -> Vec<Pas
     let mut rounds: BTreeMap<&str, usize> = BTreeMap::new();
     for (at, cell) in cells.iter().enumerate() {
         let mut runs = runs_of(cell);
-        let isolated = if runs.last() == Some(&Run::Failing) {
-            runs.pop()
-        } else if runs == [Run::Whole] && benches(cell) {
-            runs.pop()
-        } else {
-            None
-        };
+        let isolated =
+            if runs.last() == Some(&Run::Failing) || (runs == [Run::Whole] && benches(cell)) {
+                runs.pop()
+            } else {
+                None
+            };
         if let Some(run) = isolated {
             let round = rounds.entry(cell.upstream.as_str()).or_insert(0);
             *round += 1;
@@ -4999,7 +4953,7 @@ impl<'t> Matrix<'t> {
                 .chain("[keys, aws]");
         }
         let public_url = deployment.public_url();
-        let node = deployment.section(&config).boot();
+        let node = deployment.section(&config).boot().kept_alive();
         for agent in &plan.approve {
             let path = format!("/api/v1/admin/agents/{agent}");
             let report = node.operator("POST", &format!("{path}/connect"), None);

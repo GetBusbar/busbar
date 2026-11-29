@@ -22,13 +22,17 @@ use busbar_kernel::channels::budget::{ChannelBudget, Claim, UnitBudget};
 use busbar_kernel::channels::carrier::Wires;
 use busbar_kernel::channels::ChannelReq;
 use busbar_kernel::upstreams::{ProgramPin, StdioCommand, UpstreamTls};
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::plane::CARRIER_STDIO;
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::plane::CARRIER_STDIO;
+use busbar_plugin_sdk::records::Records;
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlaneSession, RouteInfo, TargetIn, UsageClass};
 use busbar_ports::{CallCx, PortError};
+// Used only by the process-tree test, which reads `/proc` and so runs on Linux alone.
+#[cfg(target_os = "linux")]
 use std::time::Instant;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(target_os = "linux")]
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::*;
 
@@ -57,7 +61,7 @@ impl PlanePort for Quiet {
     fn usage_classes(&self) -> &[UsageClass] {
         &[]
     }
-    fn usage_shared(&self) -> (std::sync::Arc<[UsageClass]>, std::sync::Arc<[Box<str>]>) {
+    fn usage_shared(&self) -> std::sync::Arc<[UsageClass]> {
         Default::default()
     }
     fn facts(&self) -> u64 {
@@ -325,7 +329,7 @@ impl busbar_kernel::issued::IssuedCredentials for UnusedAuth {
 impl busbar_kernel::plane_grants::ReplayGuard for UnusedAuth {
     fn claim<'a>(
         &'a self,
-        _: &'a busbar_plugin_abi::host_side::caller::Caller<'_>,
+        _: &'a busbar_plugin_sdk::host_side::caller::Caller<'_>,
         _: &'a [u8],
         _: u64,
     ) -> BoxFut<'a, Result<bool, RecordsDenied>> {
@@ -333,7 +337,7 @@ impl busbar_kernel::plane_grants::ReplayGuard for UnusedAuth {
     }
     fn claim_until<'a>(
         &'a self,
-        _: &'a busbar_plugin_abi::host_side::caller::Caller<'_>,
+        _: &'a busbar_plugin_sdk::host_side::caller::Caller<'_>,
         _: &'a [u8],
         _: u64,
     ) -> BoxFut<'a, Result<bool, RecordsDenied>> {
@@ -1084,7 +1088,6 @@ fn the_configured_error_body_cap_reaches_both_egress_constructors() {
 async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
-    use busbar_kernel_egress::ports::Breaker as _;
     let (catalog, fast, _) = catalog().await;
     let direct = catalog
         .plan
@@ -1178,7 +1181,6 @@ async fn a_direct_routes_fault_is_recorded_on_the_lanes_default_cell() {
 async fn after_one_failed_dial(facts: u64) -> (u64, bool) {
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
-    use busbar_kernel_egress::ports::Breaker as _;
     let (catalog, _, _) = catalog().await;
     let direct = catalog
         .plan
@@ -1252,7 +1254,7 @@ async fn a_plane_stating_trip_only_keeps_its_member_through_one_sub_threshold_fa
         benched > 0 && !ready,
         "unstated: one sub-threshold failure benches the cell (cooldown {benched}s, ready {ready})"
     );
-    let (benched, ready) = after_one_failed_dial(busbar_plugin_abi::plane::FB_TRIP_ONLY).await;
+    let (benched, ready) = after_one_failed_dial(busbar_plugin_sdk::plane::FB_TRIP_ONLY).await;
     assert_eq!(
         benched, 0,
         "stated FB_TRIP_ONLY: a failure that did not trip the cell does not bench it"
@@ -1275,7 +1277,7 @@ fn a_planes_trip_only_fact_reaches_every_cell_of_its_seat() {
         &seat,
         None,
         &read["mcp"],
-        busbar_plugin_abi::plane::FB_TRIP_ONLY,
+        busbar_plugin_sdk::plane::FB_TRIP_ONLY,
     );
     let unstated = breaker_policy(&seat, None, &read["mcp"], 0);
     for set in ["", "tuned", "plain"] {
@@ -1334,7 +1336,7 @@ async fn a_member_binds_every_need_its_style_names_one_per_transport() {
     let mut needs: std::collections::BTreeSet<NeedId> = registration
         .routes
         .values()
-        .flat_map(|route| std::iter::once(route.need).chain(route.rides.iter().map(|(n, _)| *n)))
+        .flat_map(|route| std::iter::once(route.need).chain(route.rides.keys().copied()))
         .collect();
     assert!(!catalog.sealed.routes.is_empty());
     for route in catalog.sealed.routes.values() {
@@ -2611,7 +2613,7 @@ mod breaker_across_applies {
     use super::*;
     use busbar_contract::caps::Route;
     use busbar_kernel::plane_driver::{FarEnd, OutboundRequest, Pick, UnitRoute};
-    use busbar_kernel_egress::ports::{Breaker as _, DestinationId, Outcome};
+    use busbar_kernel_egress::ports::{DestinationId, Outcome};
 
     fn now() -> u64 {
         std::time::SystemTime::now()
@@ -3173,7 +3175,7 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
             &operator,
             &|_, style| {
                 if style == "caller-connection" {
-                    busbar_plugin_abi::auth::STYLE_CALLER
+                    busbar_plugin_sdk::auth::STYLE_CALLER
                 } else {
                     0
                 }
@@ -3365,7 +3367,7 @@ mod held_http_credential {
     fn undeclared<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
         Box::pin(async {
             Err(PortError::Call(
-                busbar_plugin_abi::fail::CallError::NotDeclared,
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
             ))
         })
     }
@@ -3382,7 +3384,7 @@ mod held_http_credential {
         }
         fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
             Verify::Done(Err(PortError::Call(
-                busbar_plugin_abi::fail::CallError::NotDeclared,
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
             )))
         }
         fn login<'a>(
@@ -3470,7 +3472,7 @@ mod held_http_credential {
                 &operator,
                 &|_, style| {
                     if style == "caller-connection" {
-                        busbar_plugin_abi::auth::STYLE_CALLER
+                        busbar_plugin_sdk::auth::STYLE_CALLER
                     } else {
                         0
                     }

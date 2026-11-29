@@ -10,9 +10,9 @@ use std::time::Instant;
 
 use busbar_contract::records::ScopeRef;
 use busbar_kernel::plane_grants::grant::approves;
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::records::{Reply, Writer};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::records::{Reply, Writer};
+use busbar_plugin_sdk::types::KindCode;
 
 use super::*;
 

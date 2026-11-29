@@ -451,7 +451,6 @@ async fn a_door_callback_hands_the_plugin_the_cookies_state_and_nonce() {
     let cookie = door_cookie().encode(&seal());
     let (finished, principal) = run_callback(&door, Some(cookie), "code=the-code&state=st")
         .await
-        .ok()
         .expect("an identified principal passes through");
     assert_eq!(principal.id, "alice");
     assert_eq!(finished.method, "idp");
@@ -1118,7 +1117,6 @@ async fn the_callback_hands_the_door_the_raw_query_unchanged() {
     let query = "code=a%2Fb+c&state=st&iss=https%3A%2F%2Fidp.example.com&session_state=x%3Dy&&bare";
     run_callback(&door, Some(door_cookie().encode(&seal())), query)
         .await
-        .ok()
         .expect("signed in");
     let seen = door.seen();
     assert_eq!(seen.len(), 1);
@@ -1290,7 +1288,6 @@ async fn a_redirect_completion_writes_one_audit_row_without_secret_material() {
     )));
     run_callback(&door, Some(cookie()), query)
         .await
-        .ok()
         .expect("signed in");
     let rows = door.rows();
     assert_eq!(
@@ -1802,7 +1799,6 @@ async fn a_sign_in_after_sixty_rejection_rows_in_its_minute_still_writes_its_suc
         "code=c&state=st",
     )
     .await
-    .ok()
     .expect("alice signs in");
     assert_eq!(principal.id, "alice");
     assert_eq!(
@@ -2242,7 +2238,14 @@ fn every_early_form_refusal_writes_one_audit_row_through_the_gate() {
     let mut credential = door_cookie();
     credential.plugin_state = String::new();
     let cookie = credential.encode(&seal());
-    let cases: [(&str, &str, &str, Option<LoginKind>, Option<FailReason>); 5] = [
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        Option<LoginKind>,
+        Option<FailReason>,
+    );
+    let cases: [Case<'_>; 5] = [
         (
             "a foreign state",
             &cookie,
@@ -2327,7 +2330,6 @@ async fn a_redirect_callback_completes_under_the_public_url_its_bind_checked() {
         "code=c&state=st",
     )
     .await
-    .ok()
     .expect("an identified principal passes through");
     assert_eq!(&*signed_in.public_url, "https://checked.example");
     assert_eq!(

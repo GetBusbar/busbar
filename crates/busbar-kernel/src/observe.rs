@@ -5,6 +5,6 @@
 pub use busbar_ports::metric::{INSTANCE_LABEL, KIND_LABEL};
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/observe_tests.rs"]
 mod tests;

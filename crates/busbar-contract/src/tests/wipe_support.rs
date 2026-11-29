@@ -4,20 +4,15 @@
 //! Deallocation and wipe assertions for the wiping buffer tests,
 //! over this crate's own observing allocator ([`crate::alloc_counter`]).
 
-use crate::alloc_counter::{watch_initialized_payload, InitializedPayloadProbe};
+use crate::alloc_counter::{watch_payload_at, InitializedPayloadProbe};
 
 /// Observe the original allocation being freed. Linux also verifies its initialized bytes.
 #[track_caller]
 pub(crate) fn assert_released<T>(pointer: *const u8, len: usize, run: impl FnOnce() -> T) -> T {
-    // SAFETY: the caller names the base of a live allocation it owns exclusively, `len` bytes of
-    // it initialized, freed (if at all) on this thread inside `run`.
-    #[allow(unsafe_code)]
-    let probe = unsafe { InitializedPayloadProbe::start() }.expect("the payload probe starts");
-    // SAFETY: as above; the slice is read only while the owner still holds the allocation.
-    #[allow(unsafe_code)]
-    unsafe {
-        watch_initialized_payload(std::slice::from_raw_parts(pointer, len));
-    }
+    // The caller names the base of a live allocation it owns, `len` bytes of it initialized, freed (if at
+    // all) on this thread inside `run`; only its address and length are kept.
+    let probe = InitializedPayloadProbe::start().expect("the payload probe starts");
+    watch_payload_at(pointer as usize, len);
     let result = run();
     let observed = probe.finish();
     assert!(!observed.reentered);

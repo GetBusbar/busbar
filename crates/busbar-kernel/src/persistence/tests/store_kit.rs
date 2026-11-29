@@ -61,7 +61,7 @@ pub type Open = Box<
             String,
             String,
         )
-            -> busbar_plugin_abi::host_side::caller::BoxFut<'static, Arc<dyn PersistenceBackend>>
+            -> busbar_plugin_sdk::host_side::caller::BoxFut<'static, Arc<dyn PersistenceBackend>>
         + Send
         + Sync,
 >;
@@ -1116,6 +1116,6 @@ fn passed(case: &str) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "store_kit_tests.rs"]
 mod tests;

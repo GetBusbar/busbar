@@ -759,7 +759,7 @@ async fn a_grant_held_past_its_unit_s_end_reports_its_charge_once_inside_that_en
         UnitMoney {
             key: r.key.clone(),
             cost: r.cost.clone(),
-            member_set: String::new(),
+            member_set: Default::default(),
             lane: LANE.into(),
             classes: Arc::from(vec!["widgets".to_string(), "gadgets".to_string()]),
             arrived: NOW,

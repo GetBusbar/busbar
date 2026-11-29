@@ -387,6 +387,23 @@ pub fn plugin_health(
     }
 }
 
+/// `plugin.declined` (OWNER, the one generic load step: settings > validate > load or fail): the plugin refused to
+/// load instance `instance` of kind `kind` with FAIL `code` and its own `reason`, which the loader already scrubbed
+/// and cut as every plugin text. The instance is not loaded. An error; the message is
+/// `plugin declined to load: <reason>`, the reason and the code also in the data.
+#[must_use]
+pub fn plugin_declined(kind: &str, instance: &str, code: u32, reason: &str) -> EngineEvent {
+    EngineEvent {
+        action: "plugin.declined",
+        kind: Some(kind.to_string()),
+        instance: Some(instance.to_string()),
+        severity: "error",
+        outcome: Some(OUTCOME_DEGRADED),
+        message: format!("plugin declined to load: {reason}"),
+        data: format!("{{\"code\":{code},\"reason\":{}}}", json_str(reason)),
+    }
+}
+
 /// `diagnostic.raised`: a diagnostic of severity `Actionable` fired (`count` is the times so far).
 #[must_use]
 pub fn diagnostic_raised(code: u16, name: &str, count: u64) -> EngineEvent {
@@ -420,11 +437,11 @@ pub fn note_diagnostic(code: u16, name: &str) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/events_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/transition_rows_tests.rs"]
 mod transition_rows_tests;

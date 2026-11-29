@@ -111,6 +111,6 @@ section_patch!(
 );
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/patch_tests.rs"]
 mod tests;

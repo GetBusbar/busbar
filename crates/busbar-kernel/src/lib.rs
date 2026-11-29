@@ -14,16 +14,17 @@
 // signer, the durable-state statics, the trust sweeper — stay `pub(crate)` behind one boot entry
 // point each; see `boot.rs`.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 // The serving App graph (App -> PortSeat -> SeatMemberSet -> auth bindings -> credential flights,
 // and the KernelServices it reaches) is deeper than the default 128 auto-trait steps when an
 // async fn proves its future Send. The graph is acyclic; the limit only admits its depth.
 #![recursion_limit = "256"]
-// RAM-IS-A-BUG (loom job): the loom cfg flag compiles this crate's lib test with only the loom tests (feature
-// `loom`): every other unit-test module keeps a plain `#[cfg(test)]` (the core-lines counter reads it as test code)
-// with the loom-excluding `#[cfg(not(...))]` beneath it, so the loom job no longer builds the 6287-test harness (half of
-// the crate's source) at opt-level 3 to run seven loom tests. The test-only helpers those modules use stay compiled and
-// unused under the cfg (the loom job allows those lints on its command line, not here: no product line).
+// RAM-IS-A-BUG (unit-test shards, build.rs): every unit-test module keeps a plain `#[cfg(test)]` (the core-lines
+// counter reads it as test code) with `#[cfg(busbar_unit_tests = "<shard>")]` beneath it. The build script sets
+// every shard by default, the ones BUSBAR_KERNEL_TEST_SHARD names, or none under `--cfg busbar_loom` (CI job `loom`:
+// the loom tests at opt-level 3, not the 6287-test harness). Test-only helpers stay compiled and may be unused in a
+// shard or loom build (warnings there, never in the full build the lint job checks).
 
 extern crate self as busbar_kernel;
 
@@ -371,15 +372,15 @@ pub mod operation {
 
 pub mod admission;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/admission_tests.rs"]
 mod admission_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/members/mod.rs"]
 mod member_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/operation_tests.rs"]
 mod operation_tests;
 pub mod plugin_routes;
@@ -452,19 +453,19 @@ pub mod test_hooks;
 pub mod topology;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/billing_tests.rs"]
 mod billing_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/breaker_tests.rs"]
 mod breaker_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/run_once_failure_tests.rs"]
 mod run_once_failure_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/transport_tests.rs"]
 mod transport_tests;
 pub mod trust;
@@ -517,17 +518,17 @@ pub mod preflight;
 )]
 pub mod router;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")]
 #[path = "tests/tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/secret_never_rendered.rs"]
 mod secret_never_rendered;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/caps_tests/mod.rs"]
 mod caps_tests;
 
@@ -591,23 +592,23 @@ pub(crate) mod real_store;
 
 /// Writer takeover over one real Store, for the unit tests only (crate-private store internals).
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")]
 #[path = "tests/writer_takeover.rs"]
 pub(crate) mod writer_takeover;
 
 /// Backup and restore of the in-tree memory store, for the unit tests only: the integration tests
 /// that include `real_store.rs` never restore.
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")] // a fixture: persistence (shard b) restores through it
 #[path = "tests/memory_backup.rs"]
 mod memory_backup;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/store_conformance_tests.rs"]
 mod store_conformance_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/kind_boundary_matrix_tests.rs"]
 mod kind_boundary_matrix_tests;

@@ -25,8 +25,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{
     CARRIER_STDIO, CH_PER_CALLER, CH_SERIAL, DX_BROADCAST, DX_FINAL, DX_OUTSTANDING, DX_RESIGHT,
     P_SIGNAL, P_TEXT,
 };
@@ -740,21 +740,6 @@ fn slot_queue_full(tx: &mpsc::Sender<ChannelMsg>, message: bytes::Bytes) -> bool
     )
 }
 
-#[cfg(test)]
-#[cfg(not(busbar_loom_models))]
-mod slot_queue_tests {
-    use super::*;
-
-    #[test]
-    fn only_a_full_slot_counts_as_backpressure() {
-        let (tx, rx) = mpsc::channel(1);
-        assert!(!slot_queue_full(&tx, bytes::Bytes::new()));
-        assert!(slot_queue_full(&tx, bytes::Bytes::new()));
-        drop(rx);
-        assert!(!slot_queue_full(&tx, bytes::Bytes::new()));
-    }
-}
-
 /// Writes what sessions send, framed, in arrival order. A wire with no write side refuses sends (the queue closes).
 async fn write_loop(
     generation: Arc<Generation>,
@@ -771,5 +756,20 @@ async fn write_loop(
             generation.stop.notify_one();
             return;
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod slot_queue_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_full_slot_counts_as_backpressure() {
+        let (tx, rx) = mpsc::channel(1);
+        assert!(!slot_queue_full(&tx, bytes::Bytes::new()));
+        assert!(slot_queue_full(&tx, bytes::Bytes::new()));
+        drop(rx);
+        assert!(!slot_queue_full(&tx, bytes::Bytes::new()));
     }
 }

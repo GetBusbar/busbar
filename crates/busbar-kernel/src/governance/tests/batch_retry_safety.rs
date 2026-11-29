@@ -1497,15 +1497,14 @@ async fn a_redriven_batch_never_erases_a_correction_written_to_the_same_node_row
 //     let faulty = Faulty::new();
 //     let store = process(&faulty).await;
 //     let fleet = FleetCapStore::new(store.clone());
-//     let none: [(&str, u128); 0] = [];
-//     let four = Figures { tokens_micros: 4, ..Figures::default() };
+//     let widgets = [("widgets", 10)];
+//     let four = Figures { units: [4].into_iter().collect(), ..Figures::default() };
 //     let renewal = Renewal {
 //         bucket: "group:widgets@day",
 //         window: 1,
 //         capped: Capped {
-//             caps: Caps { requests: None, tokens_micros: Some(10), spend: None },
-//             count: "widgets",
-//             units: &none,
+//             caps: Caps { requests: None, spend: None },
+//             units: &widgets,
 //         },
 //         ask: Ask { need: four.clone(), want: four },
 //         floor: Figures::default(),

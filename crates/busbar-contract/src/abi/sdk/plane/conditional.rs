@@ -264,27 +264,15 @@ fn wipe_candidate(c: &mut ConditionalCandidate) {
 }
 
 /// `Zeroize for Vec<T>`: wipe every element, drop them all, then volatile-zero every byte of the
-/// spare capacity (which now holds the dropped elements' bytes) and fence.
+/// spare capacity (which now holds the dropped elements' bytes) and fence, through zeroize's
+/// `Zeroize for [MaybeUninit<T>]` (no `unsafe` of this crate's own).
 fn wipe_list<T>(items: &mut Vec<T>, wipe: fn(&mut T)) {
+    use zeroize::Zeroize as _;
     for item in items.iter_mut() {
         wipe(item);
     }
     items.clear();
-    let spare = items.spare_capacity_mut();
-    let len = core::mem::size_of_val(spare);
-    // SAFETY: `spare` is `len` bytes of the live allocation, borrowed exclusively, and
-    // `MaybeUninit<u8>` carries no validity invariant and has alignment 1.
-    let bytes = unsafe {
-        core::slice::from_raw_parts_mut(
-            spare.as_mut_ptr().cast::<core::mem::MaybeUninit<u8>>(),
-            len,
-        )
-    };
-    for byte in bytes {
-        // SAFETY: an exclusive, aligned reference into the live allocation.
-        unsafe { core::ptr::write_volatile(byte, core::mem::MaybeUninit::new(0)) };
-    }
-    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    items.spare_capacity_mut().zeroize();
 }
 
 #[cfg(test)]

@@ -129,8 +129,8 @@ fn spend(rate_card: &BTreeMap<String, RateEntryCfg>) -> u128 {
 }
 
 /// 1. A lane pricing the sum alone prices each member at that rate: 27 widgets and 3 gadgets at
-/// rate r cost exactly 30 x r, the same as pricing each member at r; the money rate card holds
-/// the members, never the sum's own name.
+///    rate r cost exactly 30 x r, the same as pricing each member at r; the money rate card holds
+///    the members, never the sum's own name.
 #[test]
 fn a_lane_pricing_a_sum_alone_prices_each_member_at_that_rate() {
     install();
@@ -171,8 +171,8 @@ fn a_lane_pricing_a_sum_alone_prices_each_member_at_that_rate() {
 }
 
 /// 2. A lane pricing the sum and one of its members is refused naming both; the money view of
-/// such an entry (a path validation did not judge) holds the member at a rate the rate card cannot
-/// hold, so a hit refuses instead of charging either rate.
+///    such an entry (a path validation did not judge) holds the member at a rate the rate card cannot
+///    hold, so a hit refuses instead of charging either rate.
 #[test]
 fn a_lane_pricing_a_sum_and_one_of_its_members_is_refused_naming_both() {
     install();
@@ -191,7 +191,7 @@ fn a_lane_pricing_a_sum_and_one_of_its_members_is_refused_naming_both() {
 }
 
 /// 3. A lane pricing every member and not the sum is unchanged: no refusal, no gap, and the money
-/// view is exactly the entry as written.
+///    view is exactly the entry as written.
 #[test]
 fn a_lane_pricing_every_member_and_not_the_sum_is_unchanged() {
     install();
@@ -203,7 +203,7 @@ fn a_lane_pricing_every_member_and_not_the_sum_is_unchanged() {
 }
 
 /// 4. A sum another plane declared is an unknown unit on this plane's lanes, refused listing this
-/// plane's classes and its sums; it prices nothing here.
+///    plane's classes and its sums; it prices nothing here.
 #[test]
 fn a_sum_of_another_plane_is_refused_as_unknown_listing_this_planes_units() {
     install();
@@ -230,7 +230,7 @@ fn a_sum_of_another_plane_is_refused_as_unknown_listing_this_planes_units() {
 }
 
 /// 5. The configuration reads back as written: the sum's key, never its expansion, in the entry,
-/// the stored rate card and its round trip.
+///    the stored rate card and its round trip.
 #[test]
 fn a_sum_priced_lane_reads_back_under_the_sum_key_as_written() {
     install();
@@ -258,9 +258,9 @@ fn a_sum_priced_lane_reads_back_under_the_sum_key_as_written() {
 }
 
 /// 6. Completeness: a sum price prices its members, so a lane pricing the sum and the class
-/// outside it is complete; a class that is neither priced nor a member of a priced sum is still
-/// unpriced on the lane: refused, as a price-required class (INTERFACE-MOVE row 10, RULING lane 1A
-/// money 24 Nov 20:5x: a present card leaving a required class unpriced is refused, never an advisory).
+///    outside it is complete; a class that is neither priced nor a member of a priced sum is still
+///    unpriced on the lane: refused, as a price-required class (INTERFACE-MOVE row 10, RULING lane 1A
+///    money 24 Nov 20:5x: a present card leaving a required class unpriced is refused, never an advisory).
 #[test]
 fn completeness_accepts_a_sum_price_for_its_members_and_names_a_class_outside_it() {
     install();

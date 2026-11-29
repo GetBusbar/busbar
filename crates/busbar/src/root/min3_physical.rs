@@ -79,7 +79,7 @@ pub(crate) fn build_inventory(
     let wire = driver
         .port()
         .resource_facts(
-            busbar_plugin_abi::plane::RESOURCE_INVENTORY,
+            busbar_plugin_sdk::plane::RESOURCE_INVENTORY,
             &request,
             &[],
             inputs.byte_limit,
@@ -259,7 +259,7 @@ impl NativeSlot {
 /// Whether a route token is a ROUTE_UPGRADE route of its plane (§8.6: the flag stands alone).
 pub(crate) fn is_upgrade(binding: &RouteBinding) -> bool {
     matches!(binding.target(), RouteTarget::Plane(target)
-        if target.mounted().flags == busbar_plugin_abi::plane::ROUTE_UPGRADE)
+        if target.mounted().flags == busbar_plugin_sdk::plane::ROUTE_UPGRADE)
 }
 
 /// The data chain a data slot judges an unmatched path and a core keyed route (`/stats`) with.

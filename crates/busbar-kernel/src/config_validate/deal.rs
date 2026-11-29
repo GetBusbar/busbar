@@ -103,6 +103,8 @@ fn shape(key: &str) -> Option<Shape> {
         "affinity" => Shape::Fields(&["mode", "header_name"]),
         RESERVED_WORK_KEY => Shape::Fields(&[WORK_MAX_LIVE_KEY, WORK_RETAIN_S_KEY]),
         k if k == fees => Shape::Fields(&["per_request", "per_session"]),
+        // SDK rc.2: `{<thing>: <count>}`, any thing name the plane ledgers.
+        busbar_contract::section::PLANE_EXPECTED_UNITS_KEY => Shape::Fields(&["*"]),
         k if k == rate_card => Shape::MapOfMaps,
         _ => return None,
     })
@@ -637,6 +639,6 @@ impl<'de> Visitor<'de> for Probe<'_> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/deal.rs"]
 mod tests;

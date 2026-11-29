@@ -395,6 +395,6 @@ fn terminal_facts(outcome: Outcome, first_payload_written: bool) -> AuditFacts {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "native_data_audit_tests.rs"]
 mod tests;

@@ -11,8 +11,8 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Instant;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_ports::auth::{AuthPort, Head, Lines, OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 

@@ -6,7 +6,7 @@
 //!
 //! The OIDC product's MIN-3 image (`busbar-auth-oidc`, a separate plugin the default distribution does not link) is
 //! dropped in exactly as production admits it (the signed image through the loader's `admit`, from the library
-//! `scripts/test-libs.sh` builds at the product pin and names in `BUSBAR_TEST_AUTH_OIDC_CDYLIB`) and opened through
+//! `busbar-ci-checks test-libs` builds at the product pin and names in `BUSBAR_TEST_AUTH_OIDC_CDYLIB`) and opened through
 //! the real registry and the real Need handlers (`HostNeeds` over the production network owner, `ServingConnector`).
 //! The image declares `/issuer`, `/jwks_url` and `/token_endpoint` as `fetch` endpoint positions, and every URL the
 //! operator wrote there that it dials (the discovery document at the issuer, the key set, the token endpoint) is a
@@ -45,15 +45,15 @@ use busbar_kernel::plugin_config::{Binder, ConfigBinder};
 use busbar_kernel::plugin_records::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope,
 };
-use busbar_plugin_abi::host_side::caller::{Accept, BoxFut, Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
 };
+use busbar_plugin_sdk::host_side::caller::{Accept, BoxFut, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_ports::binder::RefSource;
 use busbar_ports::CallCx;
 
-/// The variable `scripts/test-libs.sh` exports for the OIDC product's dropped-in image (its `oidc` row).
+/// The variable `busbar-ci-checks test-libs` exports for the OIDC product's dropped-in image (its `oidc` row).
 const OIDC_IMAGE: &str = "BUSBAR_TEST_AUTH_OIDC_CDYLIB";
 
 /// The identity the OIDC image's stamp states: the plugin scope the test trust admits it under.
@@ -409,12 +409,12 @@ impl busbar_kernel::directory::PluginDirectory for NoDirectory {
 
 type OidcNeeds = HostNeeds<NoCustody, NoRecords, NoDirectory>;
 
-/// The OIDC image's bytes, as `scripts/test-libs.sh` built them at the product pin. A missing library is the job's
+/// The OIDC image's bytes, as `busbar-ci-checks test-libs` built them at the product pin. A missing library is the job's
 /// set-up failure, never a skipped test.
 fn oidc_image() -> Vec<u8> {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(OIDC_IMAGE);
     let path = std::env::var_os(OIDC_IMAGE).unwrap_or_else(|| {
-        panic!("{OIDC_IMAGE} names no library: provision it with scripts/test-libs.sh (row `oidc`)")
+        panic!("{OIDC_IMAGE} names no library: provision it with busbar-ci-checks test-libs (row `oidc`)")
     });
     std::fs::read(&path)
         .unwrap_or_else(|e| panic!("read the OIDC image {}: {e}", path.to_string_lossy()))
@@ -451,7 +451,7 @@ impl OidcRig {
             .expect("the dropped-in OIDC image admits");
         assert_eq!(admitted.identity(), OIDC, "the image is the OIDC product");
         let mut images = ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::HOST,
+            &busbar_plugin_loader::host_fns::HOST,
             Arc::clone(process.slots()),
             Ceilings::DEFAULT,
         );
@@ -533,6 +533,7 @@ impl OidcRig {
             token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
+            expected_units: None,
         };
         let opened = self.runtime.block_on(async {
             tokio::time::timeout(
@@ -561,6 +562,7 @@ impl OidcRig {
             token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
+            expected_units: None,
         };
         self.runtime
             .block_on(self.registry.check_endpoints(&spec))
@@ -628,7 +630,7 @@ mod oidc_private_address {
             "the issuer's discovery document, the key set and the token endpoint: {declared:?}"
         );
         for (op, class, dest) in &declared {
-            assert_eq!(*op, busbar_plugin_abi::need::op::FETCH, "{dest}");
+            assert_eq!(*op, busbar_plugin_sdk::need::op::FETCH, "{dest}");
             assert_eq!(
                 *class, EGRESS_OPERATOR_INFRASTRUCTURE,
                 "{dest}: an operator-written URL is an operator-infrastructure fetch"
@@ -639,7 +641,7 @@ mod oidc_private_address {
         assert_eq!(
             declared,
             [(
-                busbar_plugin_abi::need::op::FETCH,
+                busbar_plugin_sdk::need::op::FETCH,
                 EGRESS_OPERATOR_INFRASTRUCTURE,
                 "https://idp.example/.well-known/openid-configuration".to_owned()
             )],

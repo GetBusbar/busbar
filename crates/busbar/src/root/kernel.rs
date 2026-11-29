@@ -351,7 +351,6 @@ impl RootHistory {
         held: Vec<PriceTableApplied>,
     ) -> RestoredHistory {
         use busbar_kernel_ledger::cost::{History, PriceEntryDraft};
-        let mut refused: Vec<CorrectionRefused> = Vec::new();
         let mut opening: Option<PriceEntryDraft> = None;
         let mut rest: Vec<JournalledPriceTable> = Vec::new();
         let mut newest: Option<PriceTableForm> = None;
@@ -370,7 +369,6 @@ impl RootHistory {
                 other => rest.push(other),
             }
         }
-        let mut write = Vec::new();
         for mut applied in held {
             if opening.is_none() {
                 applied.effective_from = 0;
@@ -384,7 +382,6 @@ impl RootHistory {
                 rest.push(JournalledPriceTable::Applied(applied.clone()));
             }
             newest = Some(applied.form.clone());
-            write.push(applied);
         }
         let mut history = History::new();
         if let Some(opening) = opening {
@@ -407,7 +404,6 @@ impl RootHistory {
                                 cause,
                             };
                             tracing::error!("{finding}");
-                            refused.push(finding);
                             continue;
                         }
                     }
@@ -415,13 +411,7 @@ impl RootHistory {
             };
             history.append(draft);
         }
-        RestoredHistory {
-            history,
-            write,
-            next_epoch,
-            newest,
-            refused,
-        }
+        RestoredHistory { history }
     }
 
     pub(crate) async fn rebuild_from_chain(
@@ -1621,10 +1611,6 @@ pub enum AmendRefused<E> {
 #[cfg(test)]
 pub(crate) struct RestoredHistory {
     pub(crate) history: busbar_kernel_ledger::cost::History,
-    write: Vec<PriceTableApplied>,
-    next_epoch: u64,
-    newest: Option<PriceTableForm>,
-    refused: Vec<CorrectionRefused>,
 }
 
 #[cfg(test)]

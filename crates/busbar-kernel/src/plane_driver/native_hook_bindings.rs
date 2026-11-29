@@ -168,6 +168,13 @@ impl Bindings {
         let mut budget = key.map_or_else(Vec::new, |key| {
             self.governance.budget_state(&self.cost, key, input.now_s)
         });
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the sweep runs over this call's own budget-state Vec, bounded by the key's configured budget chain"
+            )
+        )]
         budget.retain(|b| {
             b.member_set
                 .as_deref()
@@ -375,6 +382,6 @@ impl Bindings {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "native_hook_bindings/tests/construction.rs"]
 mod tests;

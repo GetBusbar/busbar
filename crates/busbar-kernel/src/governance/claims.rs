@@ -114,6 +114,6 @@ impl<K: Ord> Drop for AsyncClaim<'_, K> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/claims_tests.rs"]
 mod async_claim_tests;

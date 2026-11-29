@@ -458,8 +458,7 @@ async fn call(node: &Node, bearer: &str, arguments: Value) -> (u16, Value, Strin
         .lines()
         .filter_map(|line| line.strip_prefix("data:"))
         .map(str::trim)
-        .filter(|data| !data.is_empty())
-        .next_back()
+        .rfind(|data| !data.is_empty())
         .unwrap_or(&body);
     let message = json::parse_value(payload.as_bytes()).unwrap_or_default();
     (status, message, body)

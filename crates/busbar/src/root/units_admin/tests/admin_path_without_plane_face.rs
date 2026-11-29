@@ -2656,7 +2656,7 @@ fn a_spent_mutation_budget_is_a_refusal_the_admin_unit_records() {
 /// `plugin.reopen`, applied or rejected, under the operator's principal.
 #[tokio::test]
 async fn an_open_instance_reopens_by_verb_and_a_stopped_one_is_refused() {
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::types::KindCode;
     let (_bare, mounted) = the_real_surface_bare_and_mounted().await;
     let open = busbar_plugin_loader::instance::faulted_instance_for_test(
         KindCode::Hook,
@@ -2750,7 +2750,7 @@ async fn an_open_instance_reopens_by_verb_and_a_stopped_one_is_refused() {
 /// `idempotency_mismatch`, and the other instance is not reopened.
 #[tokio::test]
 async fn a_replayed_reopen_key_reopens_once_and_answers_the_first_answer() {
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::types::KindCode;
     let (_bare, mounted) = the_real_surface_bare_and_mounted().await;
     let open = busbar_plugin_loader::instance::faulted_instance_for_test(
         KindCode::Hook,

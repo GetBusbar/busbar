@@ -196,7 +196,7 @@ impl Spans {
 /// under its declared name: a label `forward` declares no field for is not recorded, nor one named
 /// as a field of core's own. Below the hot-path level, or with no label declared, nothing is read.
 pub(super) fn record_labels(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVal)]) {
-    use busbar_plugin_abi::plane::FK_LABEL;
+    use busbar_plugin_sdk::plane::FK_LABEL;
     let level = crate::observability::HOTPATH_LEVEL;
     if facts.is_empty()
         || !(level <= STATIC_MAX_LEVEL && level <= LevelFilter::current())
@@ -216,7 +216,7 @@ pub(super) fn record_labels(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVa
     };
     for (key, value) in facts {
         let Some((_, _, name)) = keys.iter().find(|(declared, flags, name)| {
-            declared == key && flags & FK_LABEL != 0 && !core_field(&**name)
+            declared == key && flags & FK_LABEL != 0 && !core_field(name)
         }) else {
             continue;
         };
@@ -532,7 +532,7 @@ impl std::fmt::Display for Tried<'_> {
 }
 
 /// Why a unit was refused or failed, as its summary names it: a REFUSED code or a FAILED code
-/// (`busbar_plugin_abi::fail`), the two vocabularies kept apart because their numbers overlap.
+/// (`busbar_plugin_sdk::fail`), the two vocabularies kept apart because their numbers overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reason {
     Refused(u32),
@@ -542,7 +542,7 @@ pub(super) enum Reason {
 impl Reason {
     /// The code's ABI name, lowercased without its prefix; `None` for a kind's own code.
     fn word(self) -> Option<&'static str> {
-        use busbar_plugin_abi::fail::{failed as f, refused as r};
+        use busbar_plugin_sdk::fail::{failed as f, refused as r};
         Some(match self {
             Self::Refused(code) => match code {
                 r::R_UNSUPPORTED => "unsupported",
@@ -580,7 +580,7 @@ impl Reason {
     /// The ONE-PATH step a core refusal code belongs to; `None` for a code no step owns (a plane's
     /// own refusal, a failure).
     fn step(self) -> Option<&'static str> {
-        use busbar_plugin_abi::fail::refused as r;
+        use busbar_plugin_sdk::fail::refused as r;
         let Self::Refused(code) = self else {
             return None;
         };
@@ -873,6 +873,6 @@ impl ClientSink for Watched {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/request_summary_tests.rs"]
 mod request_summary_tests;

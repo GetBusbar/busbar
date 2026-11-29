@@ -243,10 +243,7 @@ fn extension_bytes(record: &Value, layout: &[(&str, super::Kind, Option<&str>)])
 }
 
 /// Every rule a published V9 line's own fields must meet. `layout` is the embedded page's.
-pub(super) fn check<'a>(
-    record: &Value,
-    layout: &[(&'a str, super::Kind, Option<&str>)],
-) -> Result<()> {
+pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]) -> Result<()> {
     if text(record, "link_recipe")? != LINK_RECIPE_V2 {
         return Err("a billing_link.v1 line does not frame its own recipe");
     }

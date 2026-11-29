@@ -5,8 +5,8 @@
 //! connection.
 
 pub mod codes;
-pub mod metric_labels;
 use crate::ids::OpClassId;
+pub use busbar_plugin_sdk::plane_words::metric_labels;
 
 /// THE FACTS A PLANE STATES ABOUT ITSELF, as plain data — the item a plane crate exports to be
 /// registered. Every field is a constant of the plane, read once at registration; nothing here is a
@@ -253,11 +253,9 @@ pub struct ClassParent {
     pub parent: &'static str,
 }
 
-/// The fee unit a plane counts once per billable request (`fees.per_request`).
-pub const PER_REQUEST: &str = "per_request";
-
-/// The fee unit a plane counts once per opened session (`fees.per_session`).
-pub const PER_SESSION: &str = "per_session";
+/// The fee units a plane counts once per billable request (`fees.per_request`) and once per opened session
+/// (`fees.per_session`): the sdk's plane words.
+pub use busbar_plugin_sdk::plane_words::{PER_REQUEST, PER_SESSION};
 
 /// THE DUP-CLAIM GUARD over a set of declarations' [`PlaneDeclaration::owned_config_sections`],
 pub fn check_owned_config_claims(

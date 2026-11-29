@@ -11,8 +11,8 @@ use busbar_contract::auth::{
 };
 use busbar_contract::auth_calls::{LoginCallback, RejectHint};
 use busbar_contract::redacted::Secret;
-use busbar_plugin_abi::auth::{LOGIN_BEGIN, LOGIN_COMPLETE, LOGIN_CREDENTIAL};
-use busbar_plugin_abi::fail::CallError;
+use busbar_plugin_sdk::auth::{LOGIN_BEGIN, LOGIN_COMPLETE, LOGIN_CREDENTIAL};
+use busbar_plugin_sdk::fail::CallError;
 use busbar_ports::auth::{AuthPort, LoginAnswer, LoginIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -253,6 +253,7 @@ async fn run_door(
         request_id: 0,
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     // Core ENFORCES the deadline it hands the plugin: a plugin that never answers (a wedged bind,
     // an IdP round-trip that hangs) is dropped at it, so it cannot hold one of the node's few
@@ -789,9 +790,44 @@ pub fn self_key_minted_row(
     let verb = if refresh { "rotated" } else { "issued" };
     crate::audit::auditlog::AuditRowInput {
         action: crate::off_path::governance::self_serve::SELF_SERVE_MINT_ACTION.into(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
         resource: format!("subject:{subject}"),
         outcome: crate::audit_ring::OUTCOME_APPLIED.into(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
         principal: subject.to_owned(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "x2 (2A A5/A3): one audit row per self-serve key minted (once per sign-in or token exchange that issues a key); the subject is the verified principal's id (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB), the group a configured self-serve grant, `through` a configured login module name or a constant"
+            )
+        )]
         message: format!("self-serve key {verb} through {through} (group {group})"),
         ..Default::default()
     }
@@ -932,11 +968,11 @@ pub mod seam {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/login_tests.rs"]
 mod login_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/login_fault_tests.rs"]
 mod login_fault_tests;

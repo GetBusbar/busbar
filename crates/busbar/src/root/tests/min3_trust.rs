@@ -12,9 +12,9 @@ use busbar_contract::crypto::ed25519::SigningKey;
 use busbar_kernel::trust::book::TrustBook as Judge;
 use busbar_kernel::trust::plane_book::{CoreTrustBook, TrustAudit, AUDIT_TRUST_ROOT_MISSING};
 use busbar_kernel::trust::DemotionRecord;
-use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::plane::{SIGNED_MALFORMED_ROOT, SIGNED_NOT_BY_ROOT, SIGNED_VERIFIED};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::plane::{SIGNED_MALFORMED_ROOT, SIGNED_NOT_BY_ROOT, SIGNED_VERIFIED};
+use busbar_plugin_sdk::types::KindCode;
 
 use busbar_contract::yaml::Value;
 use busbar_kernel::config::min3::trust_entries;

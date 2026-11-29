@@ -3,7 +3,6 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use base64::Engine as _;
 use busbar_contract::crypto::{ecdsa_p256, rsa as crypto_rsa};
@@ -481,7 +480,7 @@ async fn post(
     let body = resp.text().await.expect("body");
     (
         status,
-        json::parse_value(body.as_bytes()).unwrap_or(Value::new()),
+        json::parse_value(body.as_bytes()).unwrap_or_default(),
     )
 }
 

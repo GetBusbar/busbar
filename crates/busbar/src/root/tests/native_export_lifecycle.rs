@@ -46,7 +46,7 @@ fn stage_image(directory: &Path, kind: &str, path: &Path, publisher: &str) -> St
 }
 
 impl NativeExport {
-    /// `variable` names the test-library variable (scripts/test-libs.sh) that holds the image of the exporter
+    /// `variable` names the test-library variable (busbar-ci-checks test-libs) that holds the image of the exporter
     /// under test. Unset is a failure naming the variable: never a skip, never a profile-directory fallback.
     ///
     /// The deployment boots through the production composition, as the shared native admin fixture
@@ -70,7 +70,7 @@ impl NativeExport {
             crate::root::test_plugins::FIXTURE_PUBLISHER,
         );
         let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-            panic!("{variable} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+            panic!("{variable} is unset: it names the Export image under test (busbar-ci-checks test-libs); this test never skips")
         }));
         assert!(
             path.is_absolute() && path.is_file(),
@@ -194,6 +194,7 @@ impl NativeExport {
                 boot_store: Arc::clone(&core),
                 secret_resolver: ready.resolver(),
                 narrator: Some(&ready.narration()),
+                ledger: None,
             })
             .await
             .expect("build the boot App over its actual admitted native owners");
@@ -211,6 +212,7 @@ impl NativeExport {
                 as Arc<dyn busbar_kernel::host_services::DestJudge>,
             &app,
             Arc::clone(&core),
+            None,
         );
         let observers = ExportObservers::new();
         let reservation = observers
@@ -1013,7 +1015,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
     assert_eq!(
         fixture
             .door
-            .render_scope(busbar_plugin_abi::export::SCOPE_METRICS, &[])
+            .render_scope(busbar_plugin_sdk::export::SCOPE_METRICS, &[])
             .unwrap()
             .status,
         200,
@@ -1131,7 +1133,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
         assert_eq!(
             fixture
                 .door
-                .render_scope(busbar_plugin_abi::export::SCOPE_METRICS, &[])
+                .render_scope(busbar_plugin_sdk::export::SCOPE_METRICS, &[])
                 .unwrap()
                 .status,
             200

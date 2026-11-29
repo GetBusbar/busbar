@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::{CallCx, PortError};
 
 use super::native_chain::NativeChain;
@@ -74,7 +74,7 @@ impl NativeAdmin {
                 return Ok(PreparedAnswer::NotMine);
             }
             let chain = self.chains.get(name).ok_or(PortError::Call(
-                busbar_plugin_abi::fail::CallError::NotDeclared,
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
             ))?;
             chain.prepare(cx, request).await
         })
@@ -229,6 +229,13 @@ impl Pending {
         let spent = self.spent.swap(true, Ordering::AcqRel);
         let foreign = !Arc::ptr_eq(&self.invocation.request, self.prepared.request());
         let other_id = self.invocation.cx.request_id != self.invocation.id.request_id().get();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one monotonic clock read per admin completion (spent once per admission), against the request deadline fixed at admission; no allocation"
+            )
+        )]
         let late = std::time::Instant::now() >= self.invocation.cx.deadline;
         if spent || foreign || other_id || late {
             // Diagnostic: which guard refused the native admin completion.
@@ -253,7 +260,7 @@ impl Pending {
                     None => Ok(()),
                     Some(core) => match core.standing_in(app, now) {
                         Ok(key) if key.admin.is_some() => Ok(()),
-                        _ => Err(busbar_plugin_abi::fail::refused::R_POLICY),
+                        _ => Err(busbar_plugin_sdk::fail::refused::R_POLICY),
                     },
                 }
             })

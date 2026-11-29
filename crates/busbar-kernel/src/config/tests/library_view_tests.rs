@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use busbar_contract::secret_ref::SecretRef;
-use busbar_plugin_abi::host_side::caller::Accept;
+use busbar_plugin_sdk::host_side::caller::Accept;
 
 use super::*;
 use crate::config::min3::{InsecureTransport, InsecureTransportMap, PROVIDERS_SECTION};

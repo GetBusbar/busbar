@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{FROM_CORE, P_ERROR, P_RENDEZVOUS, P_RV_FAILED, RV_ACCEPT};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{FROM_CORE, P_ERROR, P_RENDEZVOUS, P_RV_FAILED, RV_ACCEPT};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
@@ -49,7 +49,7 @@ const OFFER: &str = "v=0 caller-description-secret";
 /// The media declaration (D_ROUTE_MEDIA) of [`ROUTE`]: one accept and its mirrored remote leg.
 const CALL: busbar_ports::plane::RouteMedia = busbar_ports::plane::RouteMedia {
     accepts: 1,
-    flags: busbar_plugin_abi::plane::MS_REMOTE | busbar_plugin_abi::plane::MS_MIRROR_ONLY,
+    flags: busbar_plugin_sdk::plane::MS_REMOTE | busbar_plugin_sdk::plane::MS_MIRROR_ONLY,
 };
 
 /// The leg the fake carrier hands out: the test hangs it up (`gone`), core closes it (`close`).
@@ -414,7 +414,7 @@ impl Rig {
             books,
             carrier: Some(&session),
         };
-        run_session(&self.plane, &req, OFFER.as_bytes(), drive).await
+        Box::pin(run_session(&self.plane, &req, OFFER.as_bytes(), drive)).await
     }
 
     fn pieces(&self) -> Vec<(u32, u32, u32)> {
@@ -503,7 +503,11 @@ fn the_plane_ceiling_closes_the_leg_and_ends_the_unit_with_its_reason() {
     let rig = Rig::new(1);
     let books = Slot::default();
     let ran = finish(async {
-        tokio::time::timeout(Duration::from_secs(10), rig.run(&books, Some("alice"))).await
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            Box::pin(rig.run(&books, Some("alice"))),
+        )
+        .await
     });
     ran.expect("the ceiling ended the held media session")
         .expect("a session the ceiling ended ends well");
@@ -533,7 +537,11 @@ fn the_closed_audit_row_carries_route_reason_and_duration_and_no_description() {
     // The far end hangs up as soon as the session waits on it.
     rig.leg.gone.notify_one();
     let ran = finish(async {
-        tokio::time::timeout(Duration::from_secs(10), rig.run(&books, Some("alice"))).await
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            Box::pin(rig.run(&books, Some("alice"))),
+        )
+        .await
     });
     ran.expect("the session ends with its bridge")
         .expect("a hung-up session ends well");
@@ -560,7 +568,7 @@ fn an_anonymous_caller_never_reaches_the_carrier() {
         let rig = Rig::new(0);
         let books = Slot::default();
         let ran = finish(async {
-            tokio::time::timeout(Duration::from_secs(5), rig.run(&books, principal)).await
+            tokio::time::timeout(Duration::from_secs(5), Box::pin(rig.run(&books, principal))).await
         });
         assert_eq!(
             rig.counts.accepts.load(Ordering::SeqCst),
@@ -694,7 +702,7 @@ fn a_held_media_units_open_row_is_on_the_chain_while_its_call_is_live() {
                 books: &books,
                 carrier: Some(&session),
             };
-            run_session(&rig.plane, &req, OFFER.as_bytes(), drive).await
+            Box::pin(run_session(&rig.plane, &req, OFFER.as_bytes(), drive)).await
         };
         let probe = async {
             until_accepted(&rig).await;

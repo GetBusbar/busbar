@@ -47,12 +47,12 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::fail::refused::R_NO_ROUTE;
+use busbar_plugin_sdk::plane::{
     FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY, MSG_FIN, MSG_TEXT, P_BINARY, P_CLIENT_GONE,
     P_END, P_ERROR, P_FIN, P_TEXT, P_TIMER,
 };
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_sdk::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
 
 use super::port_money::AuditRow;
@@ -63,8 +63,8 @@ use super::port_session::{
 };
 use super::port_upstream::{SendFailed, UpChunks};
 
-/// The status that commits an upgrade (RFC 6455 section 4.2.2).
-pub const SWITCHING_PROTOCOLS: u16 = 101;
+/// The status that commits an upgrade (RFC 6455 section 4.2.2): the transport codec's own.
+pub use busbar_plugin_sdk::host_side::codec::transport::SWITCHING_PROTOCOLS;
 
 /// The text of the REFUSAL a far end that failed mid-session is told to the plane with.
 const UPSTREAM_FAILED: &str = "the upstream failed before the session ended";
@@ -316,12 +316,20 @@ impl ClientMessages {
     #[must_use]
     pub fn past_limit(&self) -> bool {
         let writing_last = self.end().last_words;
-        !writing_last
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "no allocation: one clock read per check, taken only when the held session states a limit deadline and is not already reached"
+            )
+        )]
+        let past_limit = !writing_last
             && (self.limit.reached()
                 || self
                     .limit
                     .at()
-                    .is_some_and(|until| tokio::time::Instant::now() >= until))
+                    .is_some_and(|until| tokio::time::Instant::now() >= until));
+        past_limit
     }
 
     /// Observe the adopted supervisor's cut while waiting to write a message. Its
@@ -455,7 +463,7 @@ impl Asked {
     pub(super) fn take(&mut self, answer: &mut Answer) {
         for item in &answer.client {
             match item {
-                ToClient::Head { status, .. } if *status == SWITCHING_PROTOCOLS => {
+                ToClient::Head { status, .. } if u32::from(*status) == SWITCHING_PROTOCOLS => {
                     self.switched = true;
                 }
                 ToClient::End => self.client_end = true,
@@ -610,7 +618,7 @@ impl<R: UpChunks> Relay<'_, R> {
                 // The session is ending: a message for a far end that closed has nowhere to go.
                 continue;
             }
-            let (kind, mut whole) = self.partial.take().unwrap_or((flags, Vec::new()));
+            let (kind, mut whole) = self.partial.take().unwrap_or_else(|| (flags, Vec::new()));
             if whole.is_empty() {
                 whole = bytes;
             } else {
@@ -668,7 +676,7 @@ impl<R: UpChunks> Relay<'_, R> {
             match wake_at {
                 Some(at) => {
                     // WAKE_AT is absolute on the native plane's Host::mono clock.
-                    let now = busbar_plugin_abi::host_side::host_vt::vt::mono();
+                    let now = busbar_plugin_sdk::host_side::host_vt::vt::mono();
                     tokio::time::sleep(Duration::from_nanos(at.saturating_sub(now))).await;
                     Event::Timer
                 }
@@ -720,7 +728,7 @@ async fn budget_end<K: Calls + ?Sized, R: UpChunks>(
     if !effects.budget_cut() {
         return Ok(());
     }
-    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED, effects) {
+    if let Some(last) = task.ending(busbar_plugin_sdk::plane::END_BUDGET_EXHAUSTED, effects) {
         relay.apply(task, last).await?;
     }
     super::port_session::within_budget(effects)
@@ -739,7 +747,7 @@ async fn deadline_end<K: Calls + ?Sized, R: UpChunks>(
 ) -> Result<(), SessionError> {
     let client = relay.client;
     client.last_words();
-    let applied = match task.ending(busbar_plugin_abi::plane::END_DEADLINE, effects) {
+    let applied = match task.ending(busbar_plugin_sdk::plane::END_DEADLINE, effects) {
         Some(last) => relay.apply(task, last).await,
         None => Ok(()),
     };
@@ -848,7 +856,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     // more of the caller is read.
                     client.ending(Ending::Draining);
                     relay.client_open = false;
-                    if let Some(last) = task.ending(busbar_plugin_abi::plane::END_DRAINING, effects)
+                    if let Some(last) = task.ending(busbar_plugin_sdk::plane::END_DRAINING, effects)
                     {
                         relay.apply(task, last).await?;
                     }
@@ -922,6 +930,6 @@ fn first_exchange(answer: &mut Answer) -> Option<&mut super::port_session::UpExc
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_duplex_tests.rs"]
 mod tests;

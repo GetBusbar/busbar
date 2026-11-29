@@ -99,7 +99,7 @@ fn concurrent_unit_ends_land_their_money_while_the_book_is_held() {
                     UnitMoney {
                         key,
                         cost,
-                        member_set: String::new(),
+                        member_set: Default::default(),
                         lane: "m".into(),
                         classes: Arc::from(vec!["input".to_string()]),
                         arrived: EPOCH,

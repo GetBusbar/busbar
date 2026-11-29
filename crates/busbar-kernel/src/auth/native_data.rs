@@ -685,6 +685,15 @@ impl NativeDataRoute {
         preparation: DataPreparation,
         cx: CallCx,
     ) -> Result<PendingData, DataPreparationFailed> {
+        // The ledger rows the chain's instances state while they verify the credential are kept for
+        // this request and adopted by its unit when it registers, so they post to its principal.
+        let ledger = cx.ledger.is_none().then(|| {
+            busbar_ports::ledger::preparing(self.owners.generation.core().units().ledger().cloned())
+        });
+        let cx = CallCx {
+            ledger: ledger.as_ref().map_or(cx.ledger, |ledger| ledger.key()),
+            ..cx
+        };
         // A ticket route: core's ticket verifier judges the head first. The chain below runs
         // only for a request that presents no ticket, on a route whose record also admits a
         // principal; a presented ticket that is refused never reaches it.
@@ -701,7 +710,9 @@ impl NativeDataRoute {
         let preparation = match step {
             Some(issued) => match self.prepare_ticket(preparation, cx, issued).await {
                 TicketStep::Chain(preparation) => preparation,
-                TicketStep::Judged(judged) => return judged,
+                TicketStep::Judged(judged) => {
+                    return judged.map(|pending| PendingData { ledger, ..pending })
+                }
             },
             None => preparation,
         };
@@ -787,6 +798,7 @@ impl NativeDataRoute {
                 selected: None,
                 prepared,
                 deadline: cx.deadline,
+                ledger,
             }),
             Err(reason) => Err(preparation_failed(
                 preparation,
@@ -907,6 +919,7 @@ impl NativeDataRoute {
                 selected: None,
                 prepared,
                 deadline: cx.deadline,
+                ledger: None,
             })),
             Ok(None) if self.record.who.has(Who::PRINCIPAL) => TicketStep::Chain(preparation),
             // The record admits a ticket alone and none is presented: nobody verifies the caller.
@@ -1287,6 +1300,8 @@ pub struct PendingData {
     selected: Option<Arc<SelectedResources>>,
     prepared: Arc<PreparedNativeIdentity>,
     deadline: Instant,
+    /// The ledger the verifying calls kept their rows on, adopted by the unit the request registers.
+    ledger: Option<Arc<busbar_ports::ledger::OpenLedger>>,
 }
 impl PendingData {
     /// Lend the verified request to its plane's resource selector and keep what it selected:
@@ -1563,6 +1578,7 @@ impl PendingData {
             lease,
             key,
             deadline: self.deadline,
+            ledger: self.ledger,
         })
     }
 }
@@ -1686,6 +1702,9 @@ pub struct DataAuthorization {
     /// request; `None` where no ticket store is open, and for a request that may not have a
     /// ticket minted for it ([`PendingData::complete`]).
     _issuing: Option<Serving>,
+    /// The ledger the verifying calls kept their rows on: the unit this authorization registers
+    /// adopts them ([`NativeDataAllocation::register`]).
+    ledger: Option<Arc<busbar_ports::ledger::OpenLedger>>,
 }
 impl DataAuthorization {
     /// The delegate claims when the principal was admitted on a delegated `bbd_` token: the
@@ -1772,10 +1791,10 @@ impl DataAuthorization {
 
     /// Who minted the credential this request was admitted on, when core's issuer did: its
     /// reserved provider name and the client the grant was issued to. `None` otherwise.
-    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+    pub fn minted_via(&self) -> Option<(&'static str, &busbar_contract::kept::Text)> {
         self.prepared
             .issued()
-            .map(|issued| (super::native_chain::ISSUED, issued.client.as_str()))
+            .map(|issued| (super::native_chain::ISSUED, &issued.client))
     }
 
     /// The delegate tail of the unit's record, when a delegated `bbd_` token admitted the request
@@ -1904,11 +1923,19 @@ impl NativeDataEffectGate {
         self.records.clone()
     }
     pub(crate) fn effects_allowed(&self) -> bool {
-        self.ready.load(Ordering::Acquire)
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one monotonic clock read per effect gate check against the request deadline fixed at admission; no allocation, and an earlier op reading could let an effect start past its deadline"
+            )
+        )]
+        let allowed = self.ready.load(Ordering::Acquire)
             // MEDIA-OWNED: a call whose life is its media session's is not bounded by its request's
             // deadline ([`RequestBinding::media_owns`]); a cancel still ends its effects.
             && (self.binding.media_owned() || Instant::now() < self.deadline)
-            && self.binding.check_executing().is_ok()
+            && self.binding.check_executing().is_ok();
+        allowed
     }
     /// Whether core may call the route's hooks for this request
     /// ([`InvocationContext::hooks_allowed`], which has already judged the request's phase).
@@ -1999,6 +2026,11 @@ impl NativeDataAllocation {
                 gate.clone(),
             )
             .ok_or(DataRefused::Unit)?;
+        // The rows the chain stated while it verified the credential belong to this request: its unit
+        // adopts them, so they post on its principal's account.
+        if let Some(ledger) = &authorization.ledger {
+            busbar_ports::ledger::adopt(ledger, unit.get());
+        }
         let context = match InvocationContext::new(
             plan.owners.generation.clone(),
             plan.caller.clone(),
@@ -2054,7 +2086,7 @@ impl NativeDataAllocation {
     /// Who minted the credential this request was admitted on, when core's issuer did (the
     /// core-issuer design S14): the issuing provider's reserved name and the client the grant was
     /// issued to, as the issuer asserts it. `None` for every other credential. What the unit's record seals.
-    pub fn minted_via(&self) -> Option<(&'static str, &str)> {
+    pub fn minted_via(&self) -> Option<(&'static str, &busbar_contract::kept::Text)> {
         self.authorization.minted_via()
     }
 
@@ -2187,7 +2219,7 @@ impl NativeDataAllocation {
             Box::new(move |receipt, declaration| {
                 let refuse = || ClientRefusal {
                     status: 503,
-                    code: busbar_plugin_abi::fail::refused::R_POLICY,
+                    code: busbar_plugin_sdk::fail::refused::R_POLICY,
                     text: "native data admission refused".into(),
                 };
                 {
@@ -2224,6 +2256,13 @@ impl NativeDataAllocation {
                     let mut custody = commit_custody.lock().map_err(|_| refuse())?;
                     custody.phase = DataCommitPhase::MoneyAccepted;
                     let bundle = custody.bundle.as_ref().ok_or_else(refuse)?;
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "one monotonic clock read at the money-accepted commit, against the authorization deadline fixed at admission; no allocation, and an earlier op reading could commit past the deadline"
+                        )
+                    )]
                     if !admitted
                         .request
                         .context()
@@ -2668,6 +2707,13 @@ pub async fn judge_head(
     proof_url: Option<&str>,
     cx: CallCx,
 ) -> Result<Arc<PreparedNativeIdentity>, DataRefused> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "one monotonic clock read per data-chain judgement, against the request deadline fixed at admission; no allocation"
+        )
+    )]
     if !chain.is_data()
         || app.config_generation.load(Ordering::Acquire) != chain.epoch()
         || Instant::now() >= cx.deadline
@@ -2714,11 +2760,11 @@ pub async fn judge_head(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_data_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_data_hooks_tests.rs"]
 mod hooks_tests;

@@ -2,16 +2,17 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! D_ROUTE_CHARGES (DESIGN-REFINE MONEY-DECLARED-UNITS): the money units one route may charge, a
-//! subset of the plane's own D_USAGE_CLASS names. The loader keeps them per route and refuses an item
+//! subset of the plane's own D_LEDGER names. The loader keeps them per route and refuses an item
 //! on a route that moves no money, a class the plane never declared, a name stated twice, a second
 //! item on one route and a route never declared. A route without the item charges every class.
 
 use std::sync::Arc;
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
-use busbar_plugin_abi::vocab::route1;
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::tag as g;
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::vocab::route1;
 
 const POST: u32 = 1 << 2;
 const BAD: DescribeInvalid = DescribeInvalid("describe.route_charges");
@@ -46,13 +47,7 @@ fn route(r: &mut Reply, route: u32, money: u32) {
 /// The plane's declared classes: two token classes and its request fee.
 fn classes(r: &mut Reply) {
     for class in ["input", "output", "per_request"] {
-        let rec = p::UsageClassRec {
-            unit: p::UNIT_COUNT,
-            flags: 0,
-            expected_units: f64::NAN,
-        };
-        r.put_pod_tail(t::D_USAGE_CLASS, &rec, class.as_bytes())
-            .unwrap();
+        r.put(g::D_LEDGER, class.as_bytes()).unwrap();
     }
 }
 

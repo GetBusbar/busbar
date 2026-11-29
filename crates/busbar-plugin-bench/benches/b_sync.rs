@@ -31,16 +31,16 @@ use std::sync::Mutex;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::Instant;
 
-use busbar_plugin_abi::auth::BAD_CREDENTIAL;
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::entry::guard;
-use busbar_plugin_abi::host_side::out_bufs::{BufQueues, HostOut, sync_out};
-use busbar_plugin_abi::host_side::scrub::{Scrub, fail_text};
-use busbar_plugin_abi::host_side::watch;
-use busbar_plugin_abi::plugin::__rt::host::OutLease;
-use busbar_plugin_abi::transport::{pack, slot};
-use busbar_plugin_abi::types::{Bytes, Status};
 use busbar_plugin_loader::adapters::auth::rejected;
+use busbar_plugin_sdk::auth::BAD_CREDENTIAL;
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::entry::guard;
+use busbar_plugin_sdk::host_side::out_bufs::{BufQueues, HostOut, sync_out};
+use busbar_plugin_sdk::host_side::scrub::{Scrub, fail_text};
+use busbar_plugin_sdk::host_side::watch;
+use busbar_plugin_sdk::plugin::__rt::host::OutLease;
+use busbar_plugin_sdk::transport::{pack, slot};
+use busbar_plugin_sdk::types::{Bytes, Status};
 use busbar_ports::transport::TransportOut;
 
 mod ok_arm;

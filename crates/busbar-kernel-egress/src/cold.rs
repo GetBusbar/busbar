@@ -18,7 +18,7 @@ pub(crate) fn scheme_of(url: &str) -> String {
 /// a URL is refused.
 #[cold]
 pub(crate) fn scheme_refused(url: &str) -> crate::trust::net::AddressRefusal {
-    let masked = busbar_plugin_abi::host_side::scrub::mask_url(url);
+    let masked = busbar_plugin_sdk::host_side::scrub::mask_url(url);
     crate::trust::net::AddressRefusal::Scheme {
         url: format!("{masked}"),
         scheme: scheme_of(url),
@@ -29,7 +29,7 @@ pub(crate) fn scheme_refused(url: &str) -> crate::trust::net::AddressRefusal {
 /// when a URL is refused.
 #[cold]
 pub(crate) fn no_host(url: &str) -> crate::trust::net::AddressRefusal {
-    let masked = busbar_plugin_abi::host_side::scrub::mask_url(url);
+    let masked = busbar_plugin_sdk::host_side::scrub::mask_url(url);
     crate::trust::net::AddressRefusal::NoHost(format!("{masked}"))
 }
 

@@ -250,6 +250,7 @@ fn walk_secret_refs_with_boot_token<'a>(
         groups: _,
         rate_card: _,
         plane_fees: _,
+        plane_expected_units: _,
         limits: _,
         blocked_metadata_hosts: _,
         allow_metadata_hosts: _,
@@ -598,11 +599,11 @@ pub(crate) enum SecretBearing {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")] // shard c: it installs root metadata through the config tests helper
 #[path = "tests/secret_ref_coverage.rs"]
 mod secret_ref_coverage;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/central2_secret_module_tests.rs"]
 mod central2_secret_module_tests;

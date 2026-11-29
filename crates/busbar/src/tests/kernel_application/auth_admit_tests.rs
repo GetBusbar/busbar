@@ -230,20 +230,6 @@ pub(super) struct NativeAuth {
     _auth: crate::root::min3_boot::fixture::auth::AuthFixture,
 }
 
-/// `app` with the data chain over `names` installed as `App::native_data`, as root installs it:
-/// the `identity-providers` instances `cfg` configures, opened as serving opens them
-/// (`ServingFixture::auth`) through `serving`: the one open of the Store `app` holds (a second
-/// open of that Store never admits while its writer is live).
-/// Each named instance's key set is refreshed first, as core's scheduled refresh does.
-pub(super) async fn with_native_data(
-    app: busbar_kernel::state::App,
-    cfg: &busbar_kernel::config::RootCfg,
-    serving: crate::root::min3_boot::fixture::ServingFixture,
-    names: &[&str],
-) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
-    with_native_data_warming(app, cfg, serving, names, names).await
-}
-
 /// [`with_native_data`], refreshing the key sets of `warm` only: an instance that declares no
 /// key-set refresh (the fixture verifier) is in the chain but never warmed.
 pub(super) async fn with_native_data_warming(

@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::kinds::export::export as x;
+use busbar_plugin_sdk::kinds::export::export as x;
 
 use crate::export_door::{next, open, send, Disk, Double};
 

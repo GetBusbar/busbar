@@ -10,8 +10,8 @@
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
-use busbar_plugin_abi::{auth, export, hook, plane, secret, store, transport};
 use busbar_plugin_loader::instance::{InstanceSpec, Registry, SlotLease};
+use busbar_plugin_sdk::{auth, export, hook, plane, secret, store, transport};
 use busbar_plugin_test::FakeNeeds;
 use busbar_ports::plane::PlaneSession;
 
@@ -81,8 +81,8 @@ fn a_spawned_task_can_own_a_plane_session() {
 fn chain_guard_is_send_for_a_needs_fake() {
     use std::time::{Duration, Instant};
 
-    use busbar_plugin_abi::host::{BufQueues, CallStack, Caller, Driver, First, InstanceLimits};
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::host::{BufQueues, CallStack, Caller, Driver, First, InstanceLimits};
+    use busbar_plugin_sdk::types::KindCode;
 
     use crate::bridge_fixture as fx;
 

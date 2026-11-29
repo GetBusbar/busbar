@@ -31,8 +31,8 @@ use std::io;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[cfg(any(test, feature = "test-support"))]
-pub use busbar_secure::{moved_bytes, refuse_growth, wipe_counts};
-pub use busbar_secure::{Overflow, SecureVec, Tail};
+pub use busbar_plugin_sdk::secure::{moved_bytes, refuse_growth, wipe_counts};
+pub use busbar_plugin_sdk::secure::{Overflow, SecureVec, Tail};
 
 /// Secret text: a `String` that never hands out `&mut String`, so it grows only through
 /// [`SecureString::push_str`], which moves the text into a fresh block and wipes the old one.
@@ -145,7 +145,7 @@ impl From<&str> for SecureString {
 }
 
 /// Append `text` to `into`, which already has the room, one character at a time and never through
-/// `memcpy`, so no secret is left in a vector register (see [`busbar_secure::copy_bytes`]): an ASCII
+/// `memcpy`, so no secret is left in a vector register (see [`busbar_plugin_sdk::secure::copy_bytes`]): an ASCII
 /// character is one byte store, a wider one at most four. Safe code cannot copy bytes into a `String`
 /// without revalidating them, so the loop is over characters; `black_box` keeps it from becoming a
 /// `memcpy` or a vector loop.

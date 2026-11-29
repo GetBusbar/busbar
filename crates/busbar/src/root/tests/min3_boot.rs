@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use busbar_kernel::plane_grants::{TicketAdmitted, TicketDenied, TicketMint};
-use busbar_plugin_abi::plane::DEST_INTERNAL;
+use busbar_plugin_sdk::plane::DEST_INTERNAL;
 
 use super::*;
 
@@ -25,7 +25,7 @@ fn a_refused_compiled_image_refuses_boot_instead_of_falling_back() {
             ))
         },
     }];
-    let refusal = admit_linked_images(&rows).err().expect("boot must refuse");
+    let refusal = admit_linked_images(&rows).expect_err("boot must refuse");
     assert!(refusal.contains("layout"), "{refusal}");
     assert!(refusal.contains("old"), "{refusal}");
     assert!(refusal.contains("current"), "{refusal}");
@@ -423,7 +423,7 @@ fn a_door_plane_whose_section_is_absent_stays_unopened() {
 /// only. The key is core's, so the bag the plane is bound from never carries it.
 #[test]
 fn a_plane_instance_s_accept_is_its_own_section_s_insecure_transport() {
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
     let mut sections = std::collections::BTreeMap::new();
     sections.insert(
         "mcp",
@@ -505,8 +505,8 @@ fn the_boot_types_only_the_declared_registration_table() {
 fn a_plane_receives_only_its_own_resolved_credential_facts() {
     use busbar_contract::json::{json, Value};
     use busbar_kernel::auth_bindings::OperatorAuth;
-    use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_SCOPE};
-    use busbar_plugin_abi::plane::{tag::D_CALLER_UPSTREAMS_PATH, FB_UPSTREAM_BINDING_FACTS};
+    use busbar_plugin_sdk::auth::{STYLE_CALLER, STYLE_SCOPE};
+    use busbar_plugin_sdk::plane::{tag::D_CALLER_UPSTREAMS_PATH, FB_UPSTREAM_BINDING_FACTS};
 
     let operator = [
         OperatorAuth {
@@ -632,7 +632,7 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
 fn a_registration_naming_a_providers_entry_takes_its_connection_from_the_library() {
     use busbar_contract::json::JsonValueTrait as _;
     use busbar_kernel::upstreams::Upstreams as _;
-    use busbar_plugin_abi::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
+    use busbar_plugin_sdk::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
     let described = |items: &[(u16, &str)]| busbar_plugin_loader::instance::Described {
         kind: KindCode::Plane,
         methods: 0,
@@ -1021,7 +1021,7 @@ fn actual_plane_settlement_has_its_core_owned_block_and_described_lift_authority
         methods: 0,
         facts: 0,
         items: vec![(
-            busbar_plugin_abi::records::tag::D_SECRET_PATH,
+            busbar_plugin_sdk::records::tag::D_SECRET_PATH,
             b"/token".to_vec(),
         )],
         schema: None,
@@ -1059,15 +1059,15 @@ fn plugin_secret_paths_cannot_authorize_consumed_core_nonsecret_fields() {
         facts: 0,
         items: vec![
             (
-                busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH,
+                busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH,
                 b"/members/*".to_vec(),
             ),
             (
-                busbar_plugin_abi::records::tag::D_SECRET_PATH,
+                busbar_plugin_sdk::records::tag::D_SECRET_PATH,
                 b"/members/x/url".to_vec(),
             ),
             (
-                busbar_plugin_abi::records::tag::D_SECRET_PATH,
+                busbar_plugin_sdk::records::tag::D_SECRET_PATH,
                 b"/members/x/opaque".to_vec(),
             ),
         ],
@@ -1105,7 +1105,7 @@ fn an_auth_settlement_files_the_bindings_config_object() {
         methods: 0,
         facts: 0,
         items: vec![(
-            busbar_plugin_abi::records::tag::D_SECRET_PATH,
+            busbar_plugin_sdk::records::tag::D_SECRET_PATH,
             b"/credential".to_vec(),
         )],
         schema: None,
@@ -1660,7 +1660,7 @@ fn a_credential_filled_in_a_keyed_section_reaches_its_plane_as_a_handle_never_it
 /// The published id is process-wide and keep-once, so the arm runs in a fresh process of this binary.
 #[tokio::test(flavor = "multi_thread")]
 async fn step_2b_reads_none_and_2c_reads_the_stored_id() {
-    use busbar_plugin_abi::host_side::host_vt::vt;
+    use busbar_plugin_sdk::host_side::host_vt::vt;
     const CHILD: &str = "BUSBAR_C_DEPLOYMENT_ID_A_CHILD";
     let module = module_path!().split_once("::").unwrap().1;
     let test = format!("{module}::step_2b_reads_none_and_2c_reads_the_stored_id");
@@ -1766,16 +1766,16 @@ async fn work_generation(
 /// How many WORK_OPENs of one principal the `models` instance admits on `generation` before it answers
 /// `R_RATE_LIMITED` (at most `tries`): the `max_live` that generation applies.
 async fn admitted_opens(generation: &Shared, tries: usize) -> usize {
-    use busbar_plugin_abi::records::Writer as _;
+    use busbar_plugin_sdk::records::Writer as _;
     let who = Namespace {
         plugin: "plane-models".into(),
         name: "models".into(),
         instance: 1,
         slot: 0,
     };
-    let mut identity = busbar_plugin_abi::records::Reply::new();
+    let mut identity = busbar_plugin_sdk::records::Reply::new();
     identity
-        .put_text(busbar_plugin_abi::records::tag::ID_SUBJECT, "alice")
+        .put_text(busbar_plugin_sdk::records::tag::ID_SUBJECT, "alice")
         .expect("a subject fits");
     for opened in 0..tries {
         let target = format!("/jobs/{opened}");
@@ -1786,7 +1786,7 @@ async fn admitted_opens(generation: &Shared, tries: usize) -> usize {
         if let Err(code) = open {
             assert_eq!(
                 code,
-                busbar_plugin_abi::fail::refused::R_RATE_LIMITED,
+                busbar_plugin_sdk::fail::refused::R_RATE_LIMITED,
                 "only the instance's live bound refuses an open"
             );
             return opened;

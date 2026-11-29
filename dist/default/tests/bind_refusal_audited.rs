@@ -26,7 +26,7 @@ const PRIVATE_HOST: &str = "\x310.0.0.7";
 
 const REFUSED_URL: &str = concat!("https://", "\x310.0.0.7", ":9/sidecar");
 
-/// The variable `scripts/test-libs.sh` names the request-log-webhook export image by. 1.6.0 ships
+/// The variable `busbar-ci-checks test-libs` names the request-log-webhook export image by. 1.6.0 ships
 /// the former built-in sinks as installed plugins, so the sink under test is staged, not linked.
 const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
 
@@ -34,7 +34,7 @@ const WEBHOOK_IMAGE: &str = "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB";
 fn stage_webhook(dir: &Path) {
     busbar_plugin_loader::test_host::needs_dropped_in_plugins(WEBHOOK_IMAGE);
     let library = PathBuf::from(std::env::var_os(WEBHOOK_IMAGE).unwrap_or_else(|| {
-        panic!("{WEBHOOK_IMAGE} is unset: it names the export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        panic!("{WEBHOOK_IMAGE} is unset: it names the export image under test (busbar-ci-checks test-libs); this test never skips")
     }));
     assert!(
         library.is_absolute() && library.is_file(),

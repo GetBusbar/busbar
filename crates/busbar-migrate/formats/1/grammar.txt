@@ -148,6 +148,9 @@ groups.*.limits[]: any
 groups.*.child_default: struct, closed
 groups.*.child_default.limits: list
 groups.*.child_default.limits[]: any
+pricing: map
+pricing.*: map
+pricing.*.*: opaque
 store: any
 secrets: map
 secrets.*: any

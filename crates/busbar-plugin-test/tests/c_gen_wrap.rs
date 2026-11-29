@@ -10,7 +10,7 @@
 //! (GetBusbar/busbar#265; WBS rule 10: the owner's crate):
 //!
 //! - TEST-VALUE `a_wrapped_generation_keeps_chain_ids_distinct`:
-//!   `busbar_ffi::slots::tests::a_wrapped_generation_keeps_chain_ids_distinct` (crates/busbar-ffi/src/slots.rs).
+//!   `busbar_plugin_sdk::ffi::slots::tests::a_wrapped_generation_keeps_chain_ids_distinct` (crates/busbar-ffi/src/slots.rs).
 //!   The slot's generation is forced to 2^31-2; the free list hands the same slot back as the generation runs
 //!   2^31-2, 2^31-1 and wraps to 1 (never 0), so the slot's first chain token comes round again, while every
 //!   older generation stays stale and every ChainId differs. Bytes stashed by the first chain are refused under

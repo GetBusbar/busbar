@@ -15,7 +15,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -284,7 +284,7 @@ impl Provider {
         assert!(!script.is_empty(), "a provider needs a behaviour");
         let seen = Arc::new(Mutex::new(Seen::default()));
         let requests = Arc::clone(&seen);
-        let served = Mutex::new(0_usize);
+        let served = AtomicUsize::new(0);
         let (addr, fixture) = Fixture::start(Arc::clone(&seen), move |stream, _| {
             let seen = &requests;
             let mut far = Far::new(stream);
@@ -296,11 +296,7 @@ impl Provider {
                     return;
                 };
                 seen.lock().expect("seen").requests.push(request);
-                let turn = {
-                    let mut served = served.lock().expect("served");
-                    *served += 1;
-                    (*served - 1).min(script.len() - 1)
-                };
+                let turn = served.fetch_add(1, Ordering::Relaxed).min(script.len() - 1);
                 match &script[turn] {
                     Behaviour::Answer {
                         status,

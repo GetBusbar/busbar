@@ -219,6 +219,13 @@ impl FinalFlush {
                 }
                 FlushPass::Fenced(reason) => break Ended::Fenced { passes, reason },
                 FlushPass::Unavailable(reason) => {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "the final flush (shutdown, once per process): one clock read per unavailable pass, paced by retry"
+                        )
+                    )]
                     let now = Instant::now();
                     if now >= until {
                         break Ended::Unavailable { passes, reason };
@@ -238,6 +245,6 @@ impl FinalFlush {
 pub mod commit;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/final_flush_tests.rs"]
 mod tests;

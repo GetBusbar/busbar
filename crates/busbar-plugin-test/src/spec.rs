@@ -1111,7 +1111,7 @@ pub fn proto(name: &str, bytes: &[u8], pointer: &str) -> Result<ProtoShape, Spec
         reader.at += 1;
         match token {
             "package" => {
-                package = reader.take()?.to_owned();
+                reader.take()?.clone_into(&mut package);
                 reader.want(";")?;
             }
             "message" | "enum" => reader.definition(&package, token == "enum")?,
@@ -1245,7 +1245,9 @@ fn proto_timestamp(text: &str) -> bool {
     };
     let days = match month {
         4 | 6 | 9 | 11 => 30,
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
         2 => 28,
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         _ => return false,
@@ -1505,7 +1507,8 @@ impl ProtoShape {
                 let padding = text.len() - bare.len();
                 if padding > 2
                     || bare.len() % 4 == 1
-                    || (padding != 0 && (text.len() % 4 != 0 || bare.len() % 4 == 0))
+                    || (padding != 0
+                        && (!text.len().is_multiple_of(4) || bare.len().is_multiple_of(4)))
                     || !bare
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b))
@@ -3017,13 +3020,16 @@ pub struct Table {
 }
 
 /// The plane repository holding `dir`: the nearest directory above it whose `Cargo.toml` is a
-/// workspace's.
+/// workspace's, or that is an engine-owned copy of a plane's corpus (it holds the `SOURCE.md` naming the
+/// repository and revision it was taken from, as `dist/default/tests/fixtures/xdialect/<plane>/` does). A
+/// copy keeps the documents its cases name at the paths the repository had them.
 #[must_use]
 pub fn plane_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| {
-            std::fs::read_to_string(d.join("Cargo.toml"))
-                .is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"))
+            d.join("SOURCE.md").is_file()
+                || std::fs::read_to_string(d.join("Cargo.toml"))
+                    .is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"))
         })
         .map(Path::to_path_buf)
 }
@@ -3946,9 +3952,7 @@ mod table_regressions {
         fixture.case("c1", r#", "before":[{"case":"c2"}]"#);
         fixture.case("c2", r#", "before":[{"case":"c3"}]"#);
         fixture.case("c3", "");
-        let error = Table::load(&fixture.table())
-            .err()
-            .expect("nested preloaded case refused");
+        let error = Table::load(&fixture.table()).expect_err("nested preloaded case refused");
         assert!(error.why().contains("prerequisites cannot nest"), "{error}");
     }
     #[test]
@@ -3959,9 +3963,7 @@ mod table_regressions {
             .expect("outside fixture doc");
         let case = r#"{"id":"c1","op":"generate","caller":{"a":{"whole":{}}},"upstream":{"b":{"whole":{}}},"facts":[{"id":"x","on":"request","at":{"a":"/body/x"}}],"dropped":[{"fact":"x","caller":"a","upstream":"b","doc":"../outside.md","says":"the stated limitation","audit":"fixture.dropped"}],"units":{}}"#;
         std::fs::write(fixture.table().join("cases/c1.json"), case).expect("case");
-        let error = Table::load(&fixture.table())
-            .err()
-            .expect("outside documentation refused");
+        let error = Table::load(&fixture.table()).expect_err("outside documentation refused");
         assert!(
             error.why().contains("outside the plane repository"),
             "{error}"

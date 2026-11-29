@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 use std::io::Write as _;
 use std::path::PathBuf;
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
@@ -60,28 +60,28 @@ pub(crate) fn loader_reason(text: &str) -> String {
 }
 
 /// Why admit step 8 opened no image.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) enum Unopened {
     /// The verified bytes could not be staged unchanged, or the native load guard refused them.
     Stage(String),
     /// busbar-ffi refused the image: dlopen failed, or a step-9 header check failed (the library, if one was
     /// loaded, has already been dropped on the permanent worker).
-    Image(busbar_ffi::image::ImageError),
+    Image(busbar_plugin_sdk::ffi::image::ImageError),
     /// The image's initializer or `busbar_plugin()` panicked on the worker.
     Panicked,
 }
 
-/// Admit steps 8-9 (IF §11.1): `busbar_ffi::image::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
+/// Admit steps 8-9 (IF §11.1): `busbar_ffi::loader::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
 /// check of the header, the stamp, the kind table and `former_names`) on the permanent ffi worker, the only
 /// thread that runs an image's code before admission.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn open_on_worker(
     path: &std::ffi::OsStr,
     bytes: &[u8],
-) -> Result<busbar_ffi::image::Opened, Unopened> {
+) -> Result<busbar_ffi::loader::Opened, Unopened> {
     match crate::ffi_thread::on_plugin_thread(|| {
         crate::ffi_thread::debug_assert_permanent("dlopen");
-        busbar_ffi::image::Opened::open(path, bytes)
+        busbar_ffi::loader::Opened::open(path, bytes)
     }) {
         Ok(opened) => opened.map_err(Unopened::Image),
         Err(_) => Err(Unopened::Panicked),
@@ -89,8 +89,8 @@ fn open_on_worker(
 }
 
 /// Exit b (IF §11.1, I13): a refused image's library is dropped on the permanent ffi worker.
-#[cfg(unix)]
-pub(crate) fn close_on_worker(opened: busbar_ffi::image::Opened) {
+#[cfg(any(unix, windows))]
+pub(crate) fn close_on_worker(opened: busbar_ffi::loader::Opened) {
     #[cfg(test)]
     crate::UNLOADS_ON_WORKER.with(|n| n.set(n.get() + 1));
     // The thread `dlclose` (and with it the image's finalizers) ran on, when that thread is a permanent worker.
@@ -108,11 +108,11 @@ pub(crate) fn close_on_worker(opened: busbar_ffi::image::Opened) {
 /// Admit step 8 (IF §11.1): stage the verified bytes under the native load guard (a sealed memfd on Linux, else
 /// the pinned private temp file, re-verified at its name around the open) and open them through busbar-ffi on
 /// the permanent worker. The returned `Staged` is held with the image for the life of the process (I13).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn open_image(
     bytes: &[u8],
     display: &str,
-) -> Result<(busbar_ffi::image::Opened, Staged), Unopened> {
+) -> Result<(busbar_ffi::loader::Opened, Staged), Unopened> {
     if let Some(guard) = NATIVE_LOAD_GUARD.get() {
         guard(bytes, display).map_err(Unopened::Stage)?;
     }
@@ -126,11 +126,11 @@ pub(crate) fn open_image(
                 let staged = Staged::Memfd { fd: Some(fd) };
                 match open_on_worker(std::ffi::OsStr::new(&path), bytes) {
                     Ok(opened) => return Ok((opened, staged)),
-                    Err(Unopened::Image(busbar_ffi::image::ImageError::Load(e))) => {
+                    Err(Unopened::Image(busbar_plugin_sdk::ffi::image::ImageError::Load(e))) => {
                         eprintln!(
                             "[warn] memfd load failed for plugin '{display}' ({}); falling back to \
                              private temp staging",
-                            loader_error(&e)
+                            loader_error(&*e)
                         );
                     }
                     Err(refused) => return Err(refused),
@@ -151,11 +151,11 @@ pub(crate) fn open_image(
 /// their name before the open and again after it, and unload the image if the file changed while it loaded.
 /// `before_verify` runs between staging and the first check (open_image passes nothing; the staging tests tamper
 /// with the file there).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn open_staged_file(
     bytes: &[u8],
     before_verify: &mut dyn FnMut(&std::path::Path),
-) -> Result<(busbar_ffi::image::Opened, Staged), Unopened> {
+) -> Result<(busbar_ffi::loader::Opened, Staged), Unopened> {
     let (path, pin) = stage_temp_file(bytes).map_err(Unopened::Stage)?;
     let abandon = |pin: std::fs::File, path: &PathBuf| {
         drop(pin);
@@ -243,12 +243,12 @@ fn private_dir_builder() -> std::fs::DirBuilder {
 }
 
 /// Windows has no mode bits; the directory inherits its parent's ACL.
-#[cfg(all(not(unix), test))]
+#[cfg(windows)]
 fn private_dir_builder() -> std::fs::DirBuilder {
     std::fs::DirBuilder::new()
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 fn ensure_staging_parent(temp_base: &std::path::Path) -> Result<PathBuf, String> {
     let parent = staging_parent_in(temp_base);
     match private_dir_builder().create(&parent) {
@@ -279,7 +279,7 @@ fn ensure_staging_parent(temp_base: &std::path::Path) -> Result<PathBuf, String>
     Ok(parent)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) enum Staged {
     #[cfg(target_os = "linux")]
     Memfd { fd: Option<std::os::fd::OwnedFd> },
@@ -290,20 +290,23 @@ pub(crate) enum Staged {
     },
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(unix, windows))]
 impl Staged {
-    /// Whether the dynamic loader still maps the image staged here, probed by its staged name with RTLD_NOLOAD on a
-    /// permanent worker (DES-443 r3 §4): asked after `close_on_worker`, true means the image pinned itself.
+    /// Whether the dynamic loader still maps the image staged here, probed by its staged name on a permanent worker
+    /// (RTLD_NOLOAD on unix, the loaded-module lookup on Windows; DES-443 r3 §4): asked after `close_on_worker`,
+    /// true means the image pinned itself.
     pub(crate) fn still_loaded(&self) -> bool {
         match self {
+            #[cfg(target_os = "linux")]
             Staged::Memfd { fd: Some(fd) } => name_still_loaded(&memfd_name(fd)),
+            #[cfg(target_os = "linux")]
             Staged::Memfd { fd: None } => false,
             Staged::TempFile { path, .. } => path.to_str().is_none_or(name_still_loaded),
         }
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for Staged {
     fn drop(&mut self) {
         match self {
@@ -322,7 +325,7 @@ impl Drop for Staged {
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 fn random_hex(n: usize) -> Result<String, String> {
     let mut buf = vec![0u8; n];
 
@@ -331,19 +334,19 @@ fn random_hex(n: usize) -> Result<String, String> {
     Ok(hex::encode(buf))
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 struct StagingState {
     dir: Option<PathBuf>,
     live: usize,
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 fn staging_state() -> &'static Mutex<StagingState> {
     static STATE: OnceLock<Mutex<StagingState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(StagingState { dir: None, live: 0 }))
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 fn ensure_staging_dir(state: &mut StagingState) -> Result<PathBuf, String> {
     if let Some(dir) = &state.dir {
         if dir.is_dir() {
@@ -363,7 +366,7 @@ fn ensure_staging_dir(state: &mut StagingState) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn release_temp_file(path: &PathBuf) {
     let mut state = staging_state().lock().unwrap_or_else(|p| p.into_inner());
     let _ = std::fs::remove_file(path);
@@ -375,14 +378,14 @@ fn release_temp_file(path: &PathBuf) {
     }
 }
 
-#[cfg(any(unix, test, feature = "test-support"))]
+#[cfg(any(unix, windows, feature = "test-support"))]
 pub(crate) fn next_seq() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     SEQ.fetch_add(1, Ordering::Relaxed)
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 fn dylib_suffix() -> &'static str {
     if cfg!(target_os = "windows") {
         ".dll"
@@ -393,7 +396,7 @@ fn dylib_suffix() -> &'static str {
     }
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 fn stage_temp_file(bytes: &[u8]) -> Result<(PathBuf, std::fs::File), String> {
     let mut state = staging_state().lock().unwrap_or_else(|p| p.into_inner());
     let dir = ensure_staging_dir(&mut state)?;
@@ -434,13 +437,16 @@ fn create_staged(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 const FILE_SHARE_READ: u32 = 0x0000_0001;
 
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-#[cfg(all(windows, test))]
+/// Windows: created new (an existing name, a reparse point included, is refused), opened exclusively while the
+/// verified bytes are written; `pin_staged` then holds it read-only with read sharing alone, so while the pin is
+/// held nothing can open it to write, rename or delete it, and the loader maps the bytes verified at the name.
+#[cfg(windows)]
 fn create_staged(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     std::fs::OpenOptions::new()
@@ -450,7 +456,7 @@ fn create_staged(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 fn pin_staged(
     mut f: std::fs::File,
     path: &std::path::Path,
@@ -481,7 +487,7 @@ fn pin_staged(
     Ok(pin)
 }
 
-#[cfg(any(unix, test))]
+#[cfg(any(unix, windows))]
 fn holds_exactly(mut f: &std::fs::File, bytes: &[u8]) -> std::io::Result<bool> {
     use std::io::{Read as _, Seek as _};
     f.seek(std::io::SeekFrom::Start(0))?;
@@ -535,7 +541,9 @@ fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> R
     Ok(())
 }
 
-#[cfg(all(windows, test))]
+/// Windows has no owner, mode or link count to check: the pinned handle and the file reopened at its name (not
+/// following a reparse point) are both regular files holding exactly the verified bytes.
+#[cfg(windows)]
 fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::windows::fs::OpenOptionsExt as _;
     let regular_with_bytes = |f: &std::fs::File, what: &str| -> Result<(), String> {
@@ -634,15 +642,13 @@ fn retire_memfd(fd: std::os::fd::OwnedFd) {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Whether the dynamic loader maps a library at `name`, asked on a permanent worker without loading anything:
+/// RTLD_NOLOAD on unix, the already-loaded module lookup (GetModuleHandleExW) on Windows. A found handle is
+/// released at once, which only drops the reference the probe took. A panicked probe reads as still loaded.
+#[cfg(any(unix, windows))]
 fn name_still_loaded(name: &str) -> bool {
-    let probe = crate::ffi_thread::on_plugin_thread(|| {
-        // SAFETY: RTLD_NOLOAD loads nothing and runs no initialiser; see the doc comment.
-        let found = unsafe {
-            libloading::os::unix::Library::open(Some(name), libc::RTLD_NOLOAD | libc::RTLD_LAZY)
-        };
-        found.is_ok()
-    });
+    // The probe itself is busbar-ffi's (the one unsafe crate): RTLD_NOLOAD is an unsafe call by libloading's rule.
+    let probe = crate::ffi_thread::on_plugin_thread(|| busbar_ffi::loader::name_still_loaded(name));
     probe.unwrap_or(true)
 }
 

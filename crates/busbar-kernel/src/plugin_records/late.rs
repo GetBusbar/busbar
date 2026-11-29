@@ -10,7 +10,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use busbar_plugin_abi::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::Caller;
 
 use super::{ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope};
 

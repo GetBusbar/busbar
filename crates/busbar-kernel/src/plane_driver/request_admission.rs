@@ -128,6 +128,13 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
     if lanes.iter().enumerate().all(|(at, lane)| keep(at, lane)) {
         return Arc::clone(lanes);
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "only for a walk the key's grant narrows, bounded by the walk's configured members"
+        )
+    )]
     lanes
         .iter()
         .enumerate()
@@ -141,6 +148,13 @@ fn granted(lanes: &Arc<[Text]>, keep: impl Fn(usize, &Text) -> bool) -> Arc<[Tex
 /// the seat's routes are built.
 fn caller_grant_kinds(catalog: &CatalogPlan, seat: Option<&Arc<str>>) -> Vec<Option<Arc<str>>> {
     let caller: Arc<str> = Arc::from(crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND);
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: once when the seat's routes are built, bounded by the catalog's configured walks"
+        )
+    )]
     catalog
         .member_sets()
         .keys()
@@ -375,6 +389,13 @@ impl RequestRoutes {
     /// Sorted, each name once, read off the names made with the lanes: the listing builds no
     /// buffer of its own.
     pub fn listed_for<'r>(&'r self, key: &'r VirtualKey) -> impl Iterator<Item = String> + 'r {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "operator view: one String per listed name a member listing shows, bounded by the seat's configured names"
+            )
+        )]
         self.listed
             .iter()
             .filter(move |listed| {
@@ -598,6 +619,13 @@ impl RequestRoutes {
                 RequestDomain::Named(catalog_name(&set.kind).into()),
                 walk.clone(),
             )),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "sized by the configured registration walk name; the domain and walk key are the admission's owned answer"
+                )
+            )]
             (true, _, Some(registered)) => Ok((
                 RequestDomain::Named(registered.to_owned()),
                 registered.to_owned(),
@@ -769,6 +797,20 @@ impl RequestAllocation {
             },
             None => (domain, None, None, grants),
         };
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "once per admitted member-set receipt, sized by the configured instance name and the configured name the walk resolved on"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per admitted member-set receipt, sized by the configured instance name and the configured name the walk resolved on"
+            )
+        )]
         let member_set = format!("{}{PLANE_LANE_SEP}{}", routes.instance, domain.name());
         self.context.admission_phase().change(RESOLVING, READY)?;
         self.armed = false;
@@ -788,6 +830,7 @@ impl RequestAllocation {
             charges: self.charges,
             fee_units: self.fee_units,
             estimates: super::usage::UnitEstimates::default(),
+            hold: super::port_upstream::RoutedHold::Unrouted,
             _fleet_admission: self.fleet_admission.take(),
             armed: true,
         })
@@ -881,9 +924,12 @@ pub struct RequestMemberSetReceipt {
     charges: bool,
     /// The fee units the unit's route charges ([`RequestAllocation::charging`]).
     fee_units: busbar_kernel_ledger::cost::FeeUnits,
-    /// The unit of work's estimates, known when its money is asked (design d): its admission
-    /// reserves them on every budget of a unit they reach. Empty until the session states them.
+    /// The unit of work's estimates, known when its money is asked: its admission holds them on
+    /// every budget of a unit they reach. Empty until the session states them.
     estimates: super::usage::UnitEstimates,
+    /// The member the walk chose before the money is asked: the admission holds the estimates at
+    /// its price on every spend budget. Unrouted until the session chooses.
+    hold: super::port_upstream::RoutedHold,
     // Released with CommittingRequest after synchronous admission, before provider work.
     _fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
@@ -910,10 +956,15 @@ impl RequestMemberSetReceipt {
     pub fn downgraded(&self) -> Option<&str> {
         self.asked.as_ref().map(|_| self.domain.name())
     }
-    /// The unit of work's estimates, stated before its money is asked (design d). Only the
-    /// request's own admission step sets them, from what its plane stated.
+    /// The unit of work's estimates, known before its money is asked. Only the request's own
+    /// admission step sets them.
     pub(in crate::plane_driver) fn estimate(&mut self, estimates: super::usage::UnitEstimates) {
         self.estimates = estimates;
+    }
+    /// The member the walk chose before the money is asked. Only the request's own admission step
+    /// sets it.
+    pub(in crate::plane_driver) fn hold(&mut self, hold: super::port_upstream::RoutedHold) {
+        self.hold = hold;
     }
     pub fn begin(mut self) -> Result<CommittingRequest, AdmissionError> {
         if !self.context.is_live() {
@@ -970,6 +1021,11 @@ impl CommittingRequest {
     pub fn estimates(&self) -> &super::usage::UnitEstimates {
         &self.route.estimates
     }
+    /// The member the walk chose before the money: the price its admission holds the estimates at
+    /// on every spend budget.
+    pub fn hold(&self) -> &super::port_upstream::RoutedHold {
+        &self.route.hold
+    }
     pub fn unit(&self) -> UnitKey {
         UnitKey::new(self.route.context.unit())
     }
@@ -994,14 +1050,14 @@ impl CommittingRequest {
         }
         if !Arc::ptr_eq(&money.key, self.key())
             || !Arc::ptr_eq(&money.cost, self.cost())
-            || money.member_set != self.member_set()
+            || money.member_set.as_ref() != self.member_set()
             || money.arrived != self.arrived()
             || money.charge != *grant.charge()
             || money.charge.chain().is_none()
         {
             return Err(AdmissionError::Money);
         }
-        self.finish(money, grant, governance, book, open)
+        self.finish(money, grant, governance, book, open, true)
     }
 
     /// The money owner calls this only while its existing live-parent/child transaction is held.
@@ -1024,9 +1080,11 @@ impl CommittingRequest {
         {
             return Err(AdmissionError::Money);
         }
-        self.finish(money, grant, governance, book, open)
+        self.finish(money, grant, governance, book, open, false)
     }
 
+    /// `own_hold`: the admission owns its grant (a child shares its parent's and never re-holds
+    /// it).
     fn finish(
         mut self,
         money: Arc<UnitMoney>,
@@ -1034,6 +1092,7 @@ impl CommittingRequest {
         governance: Arc<GovState>,
         book: Arc<()>,
         open: Arc<()>,
+        own_hold: bool,
     ) -> Result<AdmittedRequest, AdmissionError> {
         if !self.accepts_governance(&governance) {
             return Err(AdmissionError::Principal);
@@ -1052,6 +1111,8 @@ impl CommittingRequest {
             command: self.route.command.clone(),
             selection: self.route.selection.clone(),
             charges: self.route.charges,
+            estimates: self.route.estimates.clone(),
+            own_hold,
             money,
             grant,
             governance,
@@ -1081,6 +1142,11 @@ pub struct AdmittedRequest {
     selection: Option<Arc<SelectedResources>>,
     /// The unit's route charges a money unit ([`RequestAllocation::counted`]).
     charges: bool,
+    /// The unit of work's estimates, as its admission held them: each member its walk takes
+    /// re-holds them at that member's price ([`Self::rehold`]).
+    estimates: super::usage::UnitEstimates,
+    /// The admission owns its grant's hold; a child sharing its parent's never re-holds it.
+    own_hold: bool,
     money: Arc<UnitMoney>,
     grant: Arc<AdmitGrant>,
     governance: Arc<GovState>,
@@ -1088,6 +1154,32 @@ pub struct AdmittedRequest {
     open: Arc<()>,
 }
 impl AdmittedRequest {
+    /// The walk took the member priced on `lane`: the admission's hold is re-held at its price (a
+    /// top-up or a release), refused as its spend budget refuses. A unit that charges no money, a
+    /// child, and an admission held at no member keep what they hold.
+    #[expect(
+        clippy::result_large_err,
+        reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
+    )]
+    pub(in crate::plane_driver) fn rehold(
+        &self,
+        lane: &str,
+    ) -> Result<(), crate::governance::LimitBlocked> {
+        if !self.own_hold || !self.charges || !self.grant.follows_member() {
+            return Ok(());
+        }
+        let mut estimates = smallvec::SmallVec::<[(&str, busbar_contract::count::Count); 8]>::new();
+        estimates.extend(self.estimates.each());
+        self.governance.rehold(
+            &self.money.cost,
+            &self.money.key,
+            &self.grant,
+            &self.money.member_set,
+            self.money.arrived,
+            &estimates,
+            crate::governance::HoldAt::Member(lane),
+        )
+    }
     /// Same original monetary and invocation ownership, including after effects retire.
     /// This comparison grants no new admission and cannot be satisfied by a reused unit number.
     pub fn same_admission(&self, other: &Self) -> bool {
@@ -1129,6 +1221,10 @@ impl AdmittedRequest {
     pub fn member_set(&self) -> &str {
         &self.money.member_set
     }
+    /// Share the admitted walk with retained audit inputs without copying its bytes.
+    pub fn member_set_text(&self) -> Text {
+        Text::Shared(self.money.member_set.clone())
+    }
     pub fn arrived(&self) -> u64 {
         self.money.arrived
     }
@@ -1159,6 +1255,13 @@ impl AdmittedRequest {
         let key = &money.key;
         let chain = money.cost.admitted_chain(key, money.charge.chain()?)?;
         let (set_plane, set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per run created, bounded by the key's configured budget chain"
+            )
+        )]
         let (buckets, periods): (Vec<String>, Vec<String>) = chain
             .iter()
             .filter(|bucket| bucket.applies_to(set_plane, set))
@@ -1235,12 +1338,12 @@ impl AdmittedRequest {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/request_admission_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/request_credential_tests.rs"]
 mod credential_tests;
 #[cfg(test)]

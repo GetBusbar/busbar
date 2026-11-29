@@ -4,7 +4,7 @@
 //! One funded native HTTP map, moved through the actual Admin consumers.
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/http_projection.rs"]
 mod tests;
 

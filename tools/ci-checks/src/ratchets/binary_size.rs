@@ -305,6 +305,9 @@ pub(crate) struct Elf<'a> {
     sections: HashMap<String, Section>,
 }
 
+/// What `Elf::locations` returns: the distinct `(file, line)` pairs, and each record's address -> its pair.
+type PanicLocations = (Vec<(String, u32)>, HashMap<u64, usize>);
+
 impl<'a> Elf<'a> {
     pub(crate) fn parse(data: &'a [u8]) -> Result<Self, String> {
         let arch = elf_arch(data)?;
@@ -408,7 +411,7 @@ impl<'a> Elf<'a> {
     }
 
     /// Every panic Location: the distinct `(file, line)` pairs, and each record's address -> its pair.
-    pub(crate) fn locations(&self) -> Result<(Vec<(String, u32)>, HashMap<u64, usize>), String> {
+    pub(crate) fn locations(&self) -> Result<PanicLocations, String> {
         let (ro, dr, rela) = (
             self.section(".rodata")?,
             self.section(".data.rel.ro")?,

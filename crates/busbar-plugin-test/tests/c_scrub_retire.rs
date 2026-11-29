@@ -3,7 +3,7 @@
 
 //! C-SCRUB-RETIRE (ABI-MIN3-INTERFACE §14 round 17): readers never take the lock or free a snapshot while a
 //! writer rebuilds. The `Drop for Snap` thread record and the reader-side free count are W1-H0's crate test
-//! (counting build, `busbar-plugin-abi` host_side::scrub tests); this is its public shape: 16 readers of
+//! (counting build, `busbar-plugin-sdk` host_side::scrub tests); this is its public shape: 16 readers of
 //! `fail_text` see a stable secret masked on every read while a 17th thread re-registers a changing value.
 //!
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
 
 const STABLE: &str = "stable-secret-XYZ123";
 const LINE: &str = "token stable-secret-XYZ123 rejected";

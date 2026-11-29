@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 /// Field-for-field today's busbar-contract `IssuedShape`; it lives in plugin-loader (IF §12.8).
 pub use busbar_ports::auth::IssuedShape;
@@ -217,5 +217,5 @@ impl KeyCarriers {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;

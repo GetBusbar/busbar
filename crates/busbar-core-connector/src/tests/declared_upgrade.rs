@@ -43,7 +43,7 @@ impl TransportPort for Declared {
         &[]
     }
     fn facts(&self) -> u64 {
-        busbar_plugin_abi::transport::FB_CLIENT
+        busbar_plugin_sdk::transport::FB_CLIENT
     }
     fn begin(
         &self,

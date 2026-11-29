@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::records::{Reply, Writer};
+use busbar_plugin_sdk::records::{tag, Reply, Writer};
 
 fn request_budget(bytes: u32) -> (Arc<ProcessAdmission>, RequestLease) {
     let budget = ProcessAdmission::with_limits(2, bytes, 0);
@@ -45,6 +45,59 @@ fn native_head_rejects_duplicate_identity_before_retaining_any_fields() {
     assert_eq!(budget.used(), (0, 0));
 }
 
+/// HEAD-CAPS (2A ENGINE-LINT-X2 A1/A2/A5): every transport's head reaches core through
+/// `decode_head`, so its caps bound every ingress: at most 256 field lines, at most 64 KiB of
+/// encoded head records, a request target (path and query, as received) of at most 16 KiB. A head
+/// past any of them is refused before anything is charged or copied; a head at each decodes.
+#[test]
+fn native_head_over_its_caps_is_refused_before_any_charge() {
+    fn head(target: &str, fields: usize, value: usize) -> Reply {
+        let mut wire = Reply::new();
+        wire.put_text(tag::H_METHOD, "GET").unwrap();
+        wire.put_text(tag::H_PATH, target).unwrap();
+        wire.put_text(tag::H_AUTHORITY, "a.test").unwrap();
+        let value = vec![b'v'; value];
+        for _ in 0..fields {
+            wire.put_pair(tag::PAIR, "x-f", &value).unwrap();
+        }
+        wire
+    }
+    fn decodes(wire: &Reply) -> bool {
+        let (budget, request) = request_budget(8 << 20);
+        let decoded = decode_head(wire.as_bytes(), &request);
+        let ok = decoded.is_ok();
+        drop(decoded);
+        assert_eq!(budget.used(), (0, 0), "nothing stays charged");
+        ok
+    }
+    let at_cap_target = format!("/{}", "t".repeat(16 * 1024 - 1));
+    let over_target = format!("/{}", "t".repeat(16 * 1024));
+    assert!(decodes(&head("/", 256, 1)), "256 field lines decode");
+    assert!(!decodes(&head("/", 257, 1)), "257 field lines are refused");
+    assert!(decodes(&head("/", 1, 32 * 1024)), "a 32 KiB head decodes");
+    assert!(
+        !decodes(&head("/", 1, 64 * 1024)),
+        "a head over 64 KiB of records is refused"
+    );
+    assert!(
+        !decodes(&head("/", 128, 1024)),
+        "128 KiB of field lines under the line cap are refused"
+    );
+    assert!(
+        decodes(&head(&at_cap_target, 0, 0)),
+        "a 16 KiB target decodes"
+    );
+    assert!(
+        !decodes(&head(&over_target, 0, 0)),
+        "a target over 16 KiB is refused"
+    );
+    let over_query = format!("/p?{}", "q".repeat(16 * 1024));
+    assert!(
+        !decodes(&head(&over_query, 0, 0)),
+        "the target cap counts the query"
+    );
+}
+
 #[test]
 fn native_input_window_is_not_a_total_body_limit_and_replacement_overlaps() {
     let (budget, request) = request_budget(2 * 1024 * 1024);
@@ -53,7 +106,7 @@ fn native_input_window_is_not_a_total_body_limit_and_replacement_overlaps() {
     body.append(&request, &chunk, 1024 * 1024).unwrap();
     body.append(&request, &chunk, 1024 * 1024).unwrap();
     assert_eq!(body.bytes.len(), 2 * PLAINTEXT_WINDOW);
-    assert_eq!(budget.used().0 as usize, 2 * PLAINTEXT_WINDOW);
+    assert_eq!(budget.used().0, 2 * PLAINTEXT_WINDOW);
     assert!(body.credit.request().same_request(&request));
     drop(body);
     assert_eq!(budget.used(), (0, 0));
@@ -268,15 +321,15 @@ impl TransportPort for ObservedBegin {
         self.inner.protocols()
     }
     fn facts(&self) -> u64 {
-        busbar_plugin_abi::transport::FB_SERVER
+        busbar_plugin_sdk::transport::FB_SERVER
     }
     fn begin(
         &self,
         input: &ConnIn<'_>,
         sink: &mut dyn FnMut(busbar_ports::transport::TransportOut<'_>),
     ) -> Result<busbar_ports::transport::TransportSession, busbar_ports::PortError> {
-        assert_eq!(input.role, busbar_plugin_abi::transport::ROLE_SERVER);
-        assert_eq!(input.flags, busbar_plugin_abi::transport::CONN_ACCEPT);
+        assert_eq!(input.role, busbar_plugin_sdk::transport::ROLE_SERVER);
+        assert_eq!(input.flags, busbar_plugin_sdk::transport::CONN_ACCEPT);
         assert!(input.alpn.is_empty() && input.sni.is_empty() && input.tls_peer_cert.is_empty());
         assert!(
             input.head.is_empty()
@@ -338,7 +391,7 @@ impl TransportPort for ObservedBegin {
 async fn actual_tcp_accept_passes_real_socket_facts_and_host_clock_to_native_begin() {
     // The host clock's zero point is this process's first reading of it, taken here, before any
     // other clock in the process starts: a begin stated on another zero point is then 50 ms off.
-    let _ = busbar_plugin_abi::host_side::host_vt::vt::mono();
+    let _ = busbar_plugin_sdk::host_side::host_vt::vt::mono();
     std::thread::sleep(Duration::from_millis(50));
     busbar_core_admin::install();
     let app = crate::root::min3_auth::tests::physical_app().await;
@@ -356,14 +409,14 @@ async fn actual_tcp_accept_passes_real_socket_facts_and_host_clock_to_native_beg
     let client_address = client.local_addr().unwrap();
     let (stream, _) = listener.accept().await.unwrap();
     // ConnInfo.mono_ns is on the clock the plugin's Host::mono_ns and its WAKE_AT are on.
-    let before = busbar_plugin_abi::host_side::host_vt::vt::mono();
+    let before = busbar_plugin_sdk::host_side::host_vt::vt::mono();
     assert!(matches!(
         native
             .accepted(stream, None, std::time::Instant::now())
             .await,
         Err(InputError::Transport(_))
     ));
-    let after = busbar_plugin_abi::host_side::host_vt::vt::mono();
+    let after = busbar_plugin_sdk::host_side::host_vt::vt::mono();
     let seen = port.seen.lock().unwrap().take().unwrap();
     assert_eq!(seen.0, client_address.to_string());
     assert_eq!(seen.1, server_address.to_string());

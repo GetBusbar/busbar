@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! Boot the real binary against a mock OpenAI Chat upstream, send one chat request through a minted
 //! key and read the spend the admin usage view derives for it. Plain blocking sockets, so a caller
 //! inside a tokio test can use it too.

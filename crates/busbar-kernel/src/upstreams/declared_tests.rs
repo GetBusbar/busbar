@@ -66,7 +66,7 @@ fn binding_resolution_updates_only_the_instances_own_caller_list() {
             &operator,
             &|_, style| {
                 if style == "caller-connection" {
-                    busbar_plugin_abi::auth::STYLE_CALLER
+                    busbar_plugin_sdk::auth::STYLE_CALLER
                 } else {
                     0
                 }
@@ -101,7 +101,7 @@ fn binding_resolution_updates_only_the_instances_own_caller_list() {
 fn exchange_facts_require_the_selected_token_exchange_style_scope_and_own_mode() {
     use crate::auth_bindings::OperatorAuth;
     use busbar_contract::config::outbound_styles::TOKEN_EXCHANGE;
-    use busbar_plugin_abi::auth::STYLE_SCOPE;
+    use busbar_plugin_sdk::auth::STYLE_SCOPE;
 
     let authored = json!({"servers": {
         "inline": {"url":"https://up.test", "auth":{"token_exchange":{

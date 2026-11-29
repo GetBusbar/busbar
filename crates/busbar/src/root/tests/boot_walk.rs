@@ -5,8 +5,8 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_loader::instance::{BootPhase, BootPlan, OpenError};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 use crate::root::boot::walk::{deployment_bytes, walk, BootRefused, BootSteps};
 

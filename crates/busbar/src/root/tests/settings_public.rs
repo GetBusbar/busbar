@@ -27,14 +27,14 @@ fn a_plugins_public_settings_are_found_under_its_words_alone() {
 
 /// A native MIN-3 plane for the public-settings table: its describe's D_SCHEMA marks `listen` public.
 mod native_plane {
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plane::{PlaneReq, Target};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::Out;
-    use busbar_plugin_abi::types::Bytes;
-    use busbar_plugin_abi::Plane;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plane::{PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::Out;
+    use busbar_plugin_sdk::types::Bytes;
+    use busbar_plugin_sdk::Plane;
 
     pub const SCHEMA: &str = r#"{"type":"object","properties":{"listen":{"type":"string","x-busbar-public":true},"token":{"type":"string"}}}"#;
 
@@ -98,7 +98,7 @@ mod native_plane {
         }
     }
 
-    busbar_plugin_abi::plugin!(Plane, Fx, former_names: "public-plane", name: "native-public-plane");
+    busbar_plugin_sdk::plugin!(Plane, Fx, former_names: "public-plane", name: "native-public-plane");
 }
 
 /// A native plane's `x-busbar-public` setting is public (its describe's D_SCHEMA, not a door Statement), under
@@ -108,7 +108,7 @@ fn a_native_planes_x_busbar_public_setting_is_public() {
     use busbar_plugin_loader::instance::{Ceilings, ImagesBuilder};
     let process = crate::root::min3_boot::fixture::resources().expect("test process resources");
     let mut builder = ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &busbar_plugin_loader::host_fns::HOST,
         std::sync::Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );

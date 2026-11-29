@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::failed::{F_BUSY, F_UNAVAILABLE};
-use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND};
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::fail::failed::{F_BUSY, F_UNAVAILABLE};
+use busbar_plugin_sdk::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::auth::OutboundAnswer;
 use busbar_ports::PortError;
 

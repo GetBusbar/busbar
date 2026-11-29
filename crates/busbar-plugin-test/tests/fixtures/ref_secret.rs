@@ -14,13 +14,13 @@
 
 use std::collections::HashMap;
 
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID, R_NOT_FOUND};
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
-use busbar_plugin_abi::{secret, Secret};
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID, R_NOT_FOUND};
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::{secret, Secret};
 
 /// The reserved config name that states the lease.
 const LEASE_NAME: &str = "lease_s";
@@ -108,4 +108,4 @@ impl Secret for RefSecret {
     }
 }
 
-busbar_plugin_abi::plugin!(Secret, RefSecret, name: "reference-secret");
+busbar_plugin_sdk::plugin!(Secret, RefSecret, name: "reference-secret");

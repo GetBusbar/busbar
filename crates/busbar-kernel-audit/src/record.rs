@@ -84,9 +84,9 @@ pub struct What {
     /// What kind of operation, as the caller names it.
     pub op_class: OpClassId,
     /// Where it went, once the trust unit had judged the destination. Absent when the unit never
-    /// left the node. A live record borrows the lane's declared name (`LaneId` words are static);
-    /// a record read back from the journal owns its text.
-    pub destination: Option<std::borrow::Cow<'static, str>>,
+    /// left the node. Static lane names are borrowed; dialled and admitted names share the
+    /// original unit's text. A record read back from the journal owns shared text.
+    pub destination: Option<busbar_contract::kept::Text>,
     /// The unit that caused this one, if any.
     pub parent: Option<UnitKey>,
     /// The digest of the hook chain as it stood before the unit ran.
@@ -338,9 +338,22 @@ pub struct UnitFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MintedVia {
     /// The issuing provider's name (the reserved name for core's own issuer).
-    pub issuer: String,
+    pub issuer: busbar_contract::kept::Text,
     /// The client reference the credential was issued to.
-    pub client: String,
+    pub client: busbar_contract::kept::Text,
+}
+
+#[cfg(test)]
+#[test]
+fn cloned_minted_via_shares_identity_bytes() {
+    let minted = MintedVia {
+        issuer: busbar_contract::kept::Text::Shared(std::sync::Arc::from("issuer")),
+        client: busbar_contract::kept::Text::Shared(std::sync::Arc::from("client-1")),
+    };
+    let frozen = minted.clone();
+    assert_eq!(frozen, minted);
+    assert_eq!(frozen.issuer.as_ptr(), minted.issuer.as_ptr());
+    assert_eq!(frozen.client.as_ptr(), minted.client.as_ptr());
 }
 
 /// The text a journal body frames before the minted-via tail, so it stands apart from a delivery

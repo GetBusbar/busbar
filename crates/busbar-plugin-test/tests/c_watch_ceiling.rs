@@ -13,11 +13,11 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use busbar_plugin_abi::host::{enter, init, leave, scan};
-use busbar_plugin_abi::host_side::scrub::Scrub;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::{ErrorBook, SlotRecord, SlotTable};
 use busbar_plugin_loader::watchdog::Holder;
+use busbar_plugin_sdk::host::{enter, init, leave, scan};
+use busbar_plugin_sdk::host_side::scrub::Scrub;
+use busbar_plugin_sdk::types::KindCode;
 
 /// A slot number no other case's entries use.
 const SLOT: u32 = 0x00AB_CDEF;
@@ -90,7 +90,10 @@ fn a_declared_long_ceiling_is_not_reported_and_the_default_is_reported_once_at_5
     let (tick, busy_ms) = reported.expect("the default ceiling is reported");
     // A Registry's own watchdog thread may share the global tick, so ticks can only come faster than this
     // case's scans: reported by the 51st scan at the latest (5 s + 100 ms), at a busy time of at least 5 s.
-    assert!(busy_ms >= 5_000 && busy_ms % 100 == 0, "busy {busy_ms} ms");
+    assert!(
+        busy_ms >= 5_000 && busy_ms.is_multiple_of(100),
+        "busy {busy_ms} ms"
+    );
     assert!(
         tick <= 51,
         "reported at scan {tick}: 5 s + 100 ms at the latest"
@@ -127,7 +130,7 @@ fn a_report_for_a_released_epoch_quarantines_the_slots_next_owner_not() {
 #[test]
 fn the_watchdog_module_names_no_instance() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../busbar-plugin-abi/src/host_side/watch.rs");
+        .join("../busbar-plugin-sdk/src/host_side/watch.rs");
     let text = std::fs::read_to_string(&path).expect("watch.rs");
     for (n, line) in text.lines().enumerate() {
         let code = line.trim_start();

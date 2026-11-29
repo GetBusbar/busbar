@@ -7,7 +7,7 @@
 
 use busbar_contract::config::outbound_styles::{self as styles, Settings, UpstreamForm};
 use busbar_contract::config::{outbound_owner, UpstreamCreds};
-use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
+use busbar_plugin_sdk::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
 
 use super::{check_style, squat_text, CredentialFrom, ImplicitInstance, OperatorAuth};
 use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm};

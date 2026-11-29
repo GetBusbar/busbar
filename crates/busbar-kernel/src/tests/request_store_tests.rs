@@ -47,6 +47,7 @@ pub(crate) fn missing_nonce_capacity_and_invalid_samples() {
     assert_eq!(snapshot.dropped[2], 1);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn full_length_declared_phase_round_trips_through_cell_and_scrape() {
     use busbar_contract::plane::metric_labels::{pair_ok, MAX_WORD, PRODUCER_DRIVE};
@@ -83,6 +84,7 @@ fn full_length_declared_phase_round_trips_through_cell_and_scrape() {
         .any(|(key, value)| key == "phase" && value == drive));
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn malformed_native_producer_words_count_as_unregistered_labels() {
     use crate::plane_driver::registry::{described_plane, publish_planes, DescribedPlane};
@@ -141,6 +143,7 @@ fn malformed_native_producer_words_count_as_unregistered_labels() {
     assert_eq!(snapshot.identities[0].count, 1);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn permutations_reuse_cells_and_refused_keys_reuse_targets() {
     let store = RequestStore::new(false);
@@ -166,6 +169,7 @@ fn permutations_reuse_cells_and_refused_keys_reuse_targets() {
     assert_eq!(snapshot.omitted_identities, 0);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn retained_output_does_not_alias_the_reused_workspace() {
     let store = RequestStore::new(false);
@@ -180,6 +184,7 @@ fn retained_output_does_not_alias_the_reused_workspace() {
     assert_eq!(second.identities[0].sum_us, 6000);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn capture_contention_refuses_once_without_losing_observations() {
     let store = RequestStore::new(false);
@@ -211,6 +216,7 @@ fn capture_contention_refuses_once_without_losing_observations() {
     assert_eq!(counts.iter().sum::<u64>(), 2);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn inactive_handles_preserve_cells_and_every_loss_counter() {
     let store = RequestStore::new(false);
@@ -231,6 +237,7 @@ fn inactive_handles_preserve_cells_and_every_loss_counter() {
     assert_eq!(store.snapshot(32).unwrap().identities[0].count, 1);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn invalid_outcomes_mark_only_the_admitted_cohort_and_loss_saturates() {
     let store = RequestStore::new(false);
@@ -247,6 +254,7 @@ fn invalid_outcomes_mark_only_the_admitted_cohort_and_loss_saturates() {
     assert_eq!(store.snapshot(32).unwrap().dropped[0], u64::MAX);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn supported_layout_and_fixed_target_count_fit_the_adopted_compartments() {
     let store = RequestStore::new(false);
@@ -281,6 +289,7 @@ fn supported_layout_and_fixed_target_count_fit_the_adopted_compartments() {
     }
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn capture_unwind_releases_the_only_workspace() {
     let store = RequestStore::new(false);
@@ -292,6 +301,7 @@ fn capture_unwind_releases_the_only_workspace() {
     assert_eq!(store.snapshot(32).unwrap().identities[0].count, 1);
 }
 
+#[cfg(busbar_unit_tests = "d")]
 #[test]
 fn failed_reservation_terminates_without_publishing_an_arena() {
     const CHILD: &str = "BUSBAR_TEST_PHASE_FATAL_RESERVATION";

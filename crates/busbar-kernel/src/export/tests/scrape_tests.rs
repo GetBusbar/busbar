@@ -17,7 +17,7 @@ fn a_busy_request_capture_refuses_the_whole_granted_scrape_and_recovers() {
     });
     assert_eq!(captured.map(|_| ()), Err(ScrapeRefusal::NotReady));
     let recovered = futures::executor::block_on(app_families(&app));
-    assert!(matches!(recovered, Ok(_)));
+    assert!(recovered.is_ok());
 }
 
 #[test]
@@ -138,8 +138,8 @@ fn recorder_admission_needs_a_declaration_and_rejects_competing_or_invalid_reque
 #[test]
 fn hook_families_serve_what_the_generations_native_hooks_reported() {
     use busbar_contract::export_calls::codes::{SCRAPE_KIND_COUNTER, SCRAPE_KIND_GAUGE};
-    use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
+    use busbar_plugin_sdk::types::KindCode;
     use busbar_ports::metric::MetricDecl;
     let decls = [
         MetricDecl {

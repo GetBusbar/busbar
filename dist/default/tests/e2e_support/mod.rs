@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code, unused_imports)]
+
 //! Support for the end-to-end listener tests (`tests/e2e_*.rs`): the real binary booted on a
 //! written deployment, scripted far ends on loopback sockets, and what a caller and an operator
 //! can read back. Nothing here reaches into the engine: every fact a test asserts crossed a socket.
@@ -50,7 +53,7 @@ pub const UNVERIFIED_BODY: &[u8] =
 /// The statuses admission answers. A request that was admitted is answered none of them.
 pub const ADMISSION_STATUSES: [u16; 5] = [401, 403, 404, 405, 413];
 
-/// The variables a runner names the dropped-in images by (`scripts/test-libs.sh` rows). A
+/// The variables a runner names the dropped-in images by (`busbar-ci-checks test-libs` rows). A
 /// distribution that links the image needs none; one that does not is given the image here.
 pub const WS_TRANSPORT_IMAGE: &str = "BUSBAR_TEST_TRANSPORT_WS_CDYLIB";
 pub const WEBHOOK_SIGNATURE_IMAGE: &str = "BUSBAR_TEST_AUTH_WEBHOOK_SIGNATURE_CDYLIB";
@@ -74,6 +77,7 @@ pub fn chat_answer(prompt_tokens: u64, completion_tokens: u64) -> Value {
 pub struct Scripted {
     pub port: u16,
     answer: Arc<Mutex<(u16, String)>>,
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     received: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
 }
 
@@ -271,6 +275,156 @@ pub fn dechunk(mut wire: &[u8]) -> Result<Vec<u8>, &'static str> {
 /// `Authorization: Bearer <token>`'s value.
 pub fn bearer(token: &str) -> String {
     format!("Bearer {token}")
+}
+
+/// Whether the wire holds an entire self-delimited HTTP answer. An unframed answer
+/// still needs EOF; a framed answer does not borrow the peer's connection lifetime.
+pub fn http_answer_complete(raw: &[u8]) -> bool {
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let Ok(head) = std::str::from_utf8(&raw[..split]) else {
+        return false;
+    };
+    let field = |name: &str| {
+        head.lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim())
+    };
+    let mut body = &raw[split + 4..];
+    if field("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
+        loop {
+            let Some(end) = body.windows(2).position(|w| w == b"\r\n") else {
+                return false;
+            };
+            let size = body[..end].split(|b| *b == b';').next().unwrap_or(&[]);
+            let Some(size) = std::str::from_utf8(size)
+                .ok()
+                .and_then(|s| usize::from_str_radix(s.trim(), 16).ok())
+            else {
+                return false;
+            };
+            body = &body[end + 2..];
+            if size == 0 {
+                // The empty trailer section or all trailers and their final blank line.
+                return body.starts_with(b"\r\n") || body.windows(4).any(|w| w == b"\r\n\r\n");
+            }
+            let Some(rest) = body.get(size..).and_then(|r| r.strip_prefix(b"\r\n")) else {
+                return false;
+            };
+            body = rest;
+        }
+    }
+    field("content-length")
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_some_and(|length| body.len() >= length)
+}
+
+/// Kept-alive connections to the nodes this process drives, by port ([`Node::kept_alive`] and the
+/// XDIALECT harness's [`xdialect::http_call`]). A fresh `Connection: close` socket per request left
+/// one TIME_WAIT pair per request on the host; a table of hundreds of rows, several runs each, beside
+/// its siblings ran a macOS host's loopback out of them and connects to the nodes timed out at once
+/// (pipeline 52811 macos-root 217255, "connect to the node: Operation timed out").
+static KEPT: Mutex<std::collections::BTreeMap<u16, Vec<TcpStream>>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Close and forget the kept connections to `port` (its node is gone).
+fn forget_kept(port: u16) {
+    KEPT.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&port);
+}
+
+/// Whether `raw` (an answer to `method`) is whole on a connection that stays open: framed by its
+/// length or its chunks, or an answer that carries no body (`HEAD`, 1xx, 204, 304). An unframed
+/// answer is whole only at the connection's end.
+fn kept_answer_whole(method: &str, raw: &[u8]) -> bool {
+    if http_answer_complete(raw) {
+        return true;
+    }
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let status = std::str::from_utf8(&raw[..split])
+        .ok()
+        .and_then(|head| head.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok());
+    method == "HEAD" || status.is_some_and(|s| (100..200).contains(&s) || s == 204 || s == 304)
+}
+
+/// Whether the answer's head says the node closes the connection after it.
+fn answer_closes(raw: &[u8]) -> bool {
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return true;
+    };
+    String::from_utf8_lossy(&raw[..split])
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .any(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("connection")
+                && value.trim().eq_ignore_ascii_case("close")
+        })
+}
+
+/// One HTTP/1.1 request (`head`, its blank line included, and `body`) to `port` on a kept-alive
+/// connection: the answer's bytes, read to the end of the answer, or to EOF or `wait` (a cut answer is
+/// returned as it stands). A connection whose answer was whole and that the node keeps goes back to the
+/// pool. A pooled connection the node closed meanwhile (nothing written, or no byte read) is replaced
+/// once by a fresh one; a fresh connection's failure is the answer.
+pub fn kept_exchange(
+    port: u16,
+    method: &str,
+    head: &str,
+    body: &[u8],
+    wait: Duration,
+) -> std::io::Result<Vec<u8>> {
+    let mut pooled = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_mut(&port)
+        .and_then(Vec::pop);
+    loop {
+        let reused = pooled.is_some();
+        let mut stream = match pooled.take() {
+            Some(stream) => stream,
+            None => TcpStream::connect(("127.0.0.1", port))?,
+        };
+        let _ = stream.set_read_timeout(Some(wait));
+        if let Err(error) = stream.write_all(head.as_bytes()) {
+            if reused {
+                continue;
+            }
+            return Err(error);
+        }
+        // A node that answers on the head may close before the body is taken: that is its answer.
+        let _ = stream.write_all(body);
+        let _ = stream.flush();
+        let mut raw = Vec::new();
+        let mut chunk = [0; 8192];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            }
+            if kept_answer_whole(method, &raw) {
+                break;
+            }
+        }
+        if raw.is_empty() && reused {
+            continue;
+        }
+        if kept_answer_whole(method, &raw) && !answer_closes(&raw) {
+            KEPT.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(port)
+                .or_default()
+                .push(stream);
+        }
+        return Ok(raw);
+    }
 }
 
 /// One HTTP/1.1 request on its own connection, read to the end of the answer.
@@ -578,6 +732,7 @@ impl Deployment {
             admin: self.admin,
             log,
             command,
+            kept: false,
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -789,10 +944,14 @@ pub struct Node {
     log: PathBuf,
     /// How the process was started: [`Node::reboot`] starts it again the same way.
     command: Command,
+    /// The operator's requests ride kept-alive connections ([`Node::kept_alive`], [`kept_exchange`]).
+    kept: bool,
 }
 
 impl Drop for Node {
     fn drop(&mut self) {
+        forget_kept(self.data);
+        forget_kept(self.admin);
         let _ = self.child.kill();
         let _ = self.child.wait();
         if std::thread::panicking() {
@@ -803,6 +962,14 @@ impl Drop for Node {
 }
 
 impl Node {
+    /// This node's operator requests ride kept-alive connections ([`kept_exchange`]), as the XDIALECT
+    /// harness drives a node through thousands of them.
+    #[must_use]
+    pub fn kept_alive(mut self) -> Node {
+        self.kept = true;
+        self
+    }
+
     /// The node's process id (its `/proc/<pid>` readings: resident memory).
     pub fn pid(&self) -> u32 {
         self.child.id()
@@ -878,16 +1045,33 @@ impl Node {
     ) -> Reply {
         let body = body.map(Value::to_string).unwrap_or_default();
         let authorization = bearer(token);
-        send(
+        let headers = [
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        if !self.kept {
+            return send(self.admin, method, path, &headers, body.as_bytes());
+        }
+        let mut head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n",
+            self.admin
+        );
+        for (name, value) in headers {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+        if method != "GET" || !body.is_empty() {
+            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        head.push_str("\r\n");
+        let raw = kept_exchange(
             self.admin,
             method,
-            path,
-            &[
-                ("Authorization", authorization.as_str()),
-                ("Content-Type", "application/json"),
-            ],
+            &head,
             body.as_bytes(),
+            Duration::from_secs(30),
         )
+        .expect("connect to the node");
+        Reply::parse(&raw)
     }
 
     /// Mint a key from this request body (`name`, and any of `group`, `audience`, grants).

@@ -194,7 +194,7 @@ pub(crate) async fn provision_fresh_application_store_with_backend(
         std::sync::Arc::new(crate::root::door_steps::Rules::default()),
     )
     .await?;
-    let opened = core_over(decorate(backend)).await;
+    let opened = crate::root::real_store::core_over(decorate(backend)).await;
     let seal = busbar_kernel::seal::acquire();
     let store_sha256 = busbar_kernel::governance::principal_transition::store_fingerprint(
         &cfg.store.as_ref().map(|store| store.authoring(&seal)),
@@ -218,42 +218,6 @@ pub(crate) async fn bootstrap_fresh_application_store(
     directory: &Path,
 ) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
     bootstrap_fresh_unmarked(cfg, plugins, directory).await
-}
-
-/// Provision and initialize a genuinely new store fixture for a deployment that admits a marked
-/// auth image (its admitted schema states `x-busbar-principal-format`, e.g. an auth plugin's
-/// live schema): the creation witness and the fresh-namespace continuity receipt, through
-/// `initialize_principal_format`. An unmarked deployment uses `bootstrap_fresh_application_store`.
-pub(crate) async fn bootstrap_fresh_marked(
-    cfg: &busbar_kernel::config::RootCfg,
-    plugins: &busbar_kernel::config::PluginsCfg,
-    directory: &Path,
-) -> Result<crate::root::min3_boot::fixture::Admitted, String> {
-    provision_fresh_application_store(cfg, plugins, directory)
-        .await?
-        .initialize_principal_format(cfg, plugins)
-        .await
-}
-
-/// `bootstrap_fresh_marked`, also returning serving over the same admitted Store and open owners,
-/// for a fixture that opens its configured (marked) auth instances as serving opens them.
-pub(crate) async fn bootstrap_fresh_marked_serving(
-    cfg: &busbar_kernel::config::RootCfg,
-    plugins: &busbar_kernel::config::PluginsCfg,
-    directory: &Path,
-) -> Result<
-    (
-        crate::root::min3_boot::fixture::Admitted,
-        crate::root::min3_boot::fixture::ServingFixture,
-    ),
-    String,
-> {
-    let fresh = provision_fresh_application_store(cfg, plugins, directory).await?;
-    let serving = fresh.serving();
-    Ok((
-        fresh.initialize_principal_format(cfg, plugins).await?,
-        serving,
-    ))
 }
 
 /// DESIGN-REFINE R17 (option b): the new namespace of a deployment whose admitted auth images
@@ -314,7 +278,7 @@ pub fn linked_store_module() -> &'static str {
             .iter()
             .find_map(|row| {
                 let admitted = (row.admit)().ok()?;
-                (admitted.kind() == busbar_plugin_abi::types::KindCode::Store)
+                (admitted.kind() == busbar_plugin_sdk::types::KindCode::Store)
                     .then(|| admitted.identity().to_owned())
             })
             .expect("the build links a store image")
@@ -502,84 +466,84 @@ pub fn bind_operator_with_plugins(plugins: &busbar_kernel::config::PluginsCfg) -
 /// makes each image its own type, so two of them link as two images.
 struct PoolKindPlane<const IMAGE: u8>;
 
-impl<const IMAGE: u8> busbar_plugin_abi::plugin::Open for PoolKindPlane<IMAGE> {
+impl<const IMAGE: u8> busbar_plugin_sdk::plugin::Open for PoolKindPlane<IMAGE> {
     async fn open(
-        _: &'static busbar_plugin_abi::host::Host,
-        _: busbar_plugin_abi::need::ChainBytes,
-    ) -> Result<Self, busbar_plugin_abi::fail::Fail> {
-        Err(busbar_plugin_abi::fail::Fail::unsupported())
+        _: &'static busbar_plugin_sdk::host::Host,
+        _: busbar_plugin_sdk::need::ChainBytes,
+    ) -> Result<Self, busbar_plugin_sdk::fail::Fail> {
+        Err(busbar_plugin_sdk::fail::Fail::unsupported())
     }
 
     fn check(
-        _: &busbar_plugin_abi::host::Host,
+        _: &busbar_plugin_sdk::host::Host,
         _: &[u8],
-        _: &mut busbar_plugin_abi::plugin::Endpoints<'_>,
-    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
+        _: &mut busbar_plugin_sdk::plugin::Endpoints<'_>,
+    ) -> Result<(), busbar_plugin_sdk::fail::Fail> {
         Ok(())
     }
 
-    fn describe(d: &mut busbar_plugin_abi::plugin::Describe<'_>) {
+    fn describe(d: &mut busbar_plugin_sdk::plugin::Describe<'_>) {
         d.schema(r#"{"type":"object"}"#)
-            .item_text(busbar_plugin_abi::plane::tag::D_CHECKED_KIND, "pool");
+            .item_text(busbar_plugin_sdk::plane::tag::D_CHECKED_KIND, "pool");
     }
 }
 
-impl<const IMAGE: u8> busbar_plugin_abi::Plane for PoolKindPlane<IMAGE> {
+impl<const IMAGE: u8> busbar_plugin_sdk::Plane for PoolKindPlane<IMAGE> {
     type Session = ();
     fn request(
         &self,
-        _: &busbar_plugin_abi::host::Host,
-        _: &busbar_plugin_abi::plane::PlaneReq<'_>,
-        _: busbar_plugin_abi::types::Bytes<'_>,
-        _: &mut busbar_plugin_abi::records::Out<'_>,
-    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
-        Err(busbar_plugin_abi::fail::Fail::unsupported())
+        _: &busbar_plugin_sdk::host::Host,
+        _: &busbar_plugin_sdk::plane::PlaneReq<'_>,
+        _: busbar_plugin_sdk::types::Bytes<'_>,
+        _: &mut busbar_plugin_sdk::records::Out<'_>,
+    ) -> Result<(), busbar_plugin_sdk::fail::Fail> {
+        Err(busbar_plugin_sdk::fail::Fail::unsupported())
     }
     fn upstream(
         &self,
-        _: &busbar_plugin_abi::host::Host,
+        _: &busbar_plugin_sdk::host::Host,
         _: &mut (),
-        _: &busbar_plugin_abi::plane::Target<'_>,
-        _: &mut busbar_plugin_abi::records::Out<'_>,
-    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
-        Err(busbar_plugin_abi::fail::Fail::unsupported())
+        _: &busbar_plugin_sdk::plane::Target<'_>,
+        _: &mut busbar_plugin_sdk::records::Out<'_>,
+    ) -> Result<(), busbar_plugin_sdk::fail::Fail> {
+        Err(busbar_plugin_sdk::fail::Fail::unsupported())
     }
     fn piece(
         &self,
-        _: &busbar_plugin_abi::host::Host,
+        _: &busbar_plugin_sdk::host::Host,
         _: &mut (),
         _: u32,
         _: u32,
         _: u32,
-        _: busbar_plugin_abi::types::Bytes<'_>,
-        _: &mut busbar_plugin_abi::records::Out<'_>,
-    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
-        Err(busbar_plugin_abi::fail::Fail::unsupported())
+        _: busbar_plugin_sdk::types::Bytes<'_>,
+        _: &mut busbar_plugin_sdk::records::Out<'_>,
+    ) -> Result<(), busbar_plugin_sdk::fail::Fail> {
+        Err(busbar_plugin_sdk::fail::Fail::unsupported())
     }
     fn end(
         &self,
-        _: &busbar_plugin_abi::host::Host,
+        _: &busbar_plugin_sdk::host::Host,
         _: (),
-        _: &mut busbar_plugin_abi::records::Out<'_>,
-    ) -> Result<(), busbar_plugin_abi::fail::Fail> {
-        Err(busbar_plugin_abi::fail::Fail::unsupported())
+        _: &mut busbar_plugin_sdk::records::Out<'_>,
+    ) -> Result<(), busbar_plugin_sdk::fail::Fail> {
+        Err(busbar_plugin_sdk::fail::Fail::unsupported())
     }
 }
 
 mod pool_kind_plane_a {
     type PoolKindPlane = super::PoolKindPlane<1>;
-    busbar_plugin_abi::plugin!(Plane, PoolKindPlane, name: "fixture-pool-kind-plane-a");
+    busbar_plugin_sdk::plugin!(Plane, PoolKindPlane, name: "fixture-pool-kind-plane-a");
 }
 
 mod pool_kind_plane_b {
     type PoolKindPlane = super::PoolKindPlane<2>;
-    busbar_plugin_abi::plugin!(Plane, PoolKindPlane, name: "fixture-pool-kind-plane-b");
+    busbar_plugin_sdk::plugin!(Plane, PoolKindPlane, name: "fixture-pool-kind-plane-b");
 }
 
 /// The start stage's prepared images, holding exactly `images` (each admitted once) under `aliases`
 /// (`(identity, alias)`, as the start stage pairs an admitted image with its alias).
 fn pool_kind_images(
-    images: &[&'static busbar_plugin_abi::plugin::__rt::LinkedPlugin],
+    images: &[&'static busbar_plugin_sdk::plugin::__rt::LinkedPlugin],
     aliases: &[(&str, &str)],
 ) -> crate::root::boot::images::FileImages {
     use busbar_plugin_loader::instance::{Ceilings, ImagesBuilder};
@@ -595,7 +559,7 @@ fn pool_kind_images(
     .map_err(|refusal| refusal.0)
     .expect("the linked images prepare as the start stage prepares them");
     let mut builder = ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &busbar_plugin_loader::host_fns::HOST,
         std::sync::Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );

@@ -361,7 +361,7 @@ fn segments_mirror_today_s_usage_segments_one_to_one() {
         assert_eq!(Segment::from(&today), segment);
     }
     // The same order as today's segment map.
-    let mut today = vec![
+    let mut today = [
         UsageSegment::from(&widgets(dated(era))),
         UsageSegment::from(&Segment::Fee { era: None }),
         UsageSegment::Requests,

@@ -44,7 +44,7 @@ fn producerless_stream_is_a_loud_config_error() {
         .collect();
     assert_eq!(
         producerless.len(),
-        6,
+        4,
         "this release produces {} of the {} frozen streams; the producerless set is {producerless:?}",
         PRODUCED_FLOWS.len(),
         ExportStream::ALL.len()
@@ -97,7 +97,7 @@ fn unknown_stream_names_the_vocabulary() {
         "x:\n  module: fixture-export\n  streams: [buckets]\n  settings: {}\n",
         &[ExportStream::Logs],
     );
-    assert_error_mentions(&errors, &["unknown stream", "buckets", "response_content"]);
+    assert_error_mentions(&errors, &["unknown stream", "buckets", "content"]);
 }
 
 #[test]

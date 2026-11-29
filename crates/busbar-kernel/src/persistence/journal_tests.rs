@@ -215,7 +215,7 @@ impl PersistenceBackend for Backend {
         let limit = self.commit_byte_limit.load(Ordering::SeqCst);
         if limit != 0 {
             let mut out =
-                busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(limit);
+                busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(limit);
             if busbar_ports::codec::store::encode_candidate(
                 &mut out,
                 &prepared,
@@ -231,7 +231,7 @@ impl PersistenceBackend for Backend {
         let accepted = self.accepted_byte_limit.load(Ordering::SeqCst);
         if accepted != 0 {
             let mut out =
-                busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(accepted);
+                busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(accepted);
             if busbar_ports::codec::store::encode_candidate(
                 &mut out,
                 &prepared,
@@ -1818,7 +1818,7 @@ async fn groups_are_cut_to_the_store_declared_commit_bound_and_none_is_refused_o
     );
     assert_eq!(sent.iter().map(record_puts).sum::<usize>(), 6);
     for candidate in &sent {
-        let mut out = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(bound);
+        let mut out = busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(bound);
         let key = busbar_contract::persistence::CommitKey::slotted(
             1,
             1,
@@ -2196,7 +2196,7 @@ fn a_refused_journal_group_is_coded_with_the_declared_bound_its_encoded_size_and
     );
     let encoded = logged_number(&text, "encoded").expect("the encoded request size");
     assert!(
-        encoded > 100 * 1024 && encoded > 64 * 1024 && encoded <= declared,
+        encoded > 100 * 1024 && encoded <= declared,
         "the encoded request of one 100 KiB run: {encoded}"
     );
     assert!(!text.contains("larger than"), "size is not blamed: {text}");
@@ -2219,7 +2219,7 @@ fn a_refused_journal_group_is_coded_with_the_declared_bound_its_encoded_size_and
     assert_eq!(logged_number(&text, "declared"), Some(128 * 1024), "{text}");
     let encoded = logged_number(&text, "encoded").expect("the encoded request size");
     assert!(
-        encoded > 128 * 1024 && encoded > 3 * 60 * 1024,
+        encoded > 3 * 60 * 1024,
         "the encoded request of the three-run group: {encoded}"
     );
     assert!(text.contains("larger than"), "size is blamed: {text}");

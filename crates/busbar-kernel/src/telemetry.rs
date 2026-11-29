@@ -13,6 +13,10 @@ use crate::state::App;
 pub(crate) struct RequestFamily {
     pub(crate) requests: [CounterSlot; OUTCOMES.len()],
     pub(crate) duration: HistogramSlot,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "TODO(lint-debt): read only by cfg(test) helpers")
+    )]
     pub(crate) producer_duration: [HistogramSlot; OUTCOMES.len()],
 }
 
@@ -30,7 +34,21 @@ pub(crate) struct MountedFamily {
 /// attempts, per-disposition failures, and breaker trips.
 #[derive(Clone, Copy)]
 pub(crate) struct LaneFamily {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(lint-debt): read only by cfg(test) slot helpers"
+        )
+    )]
     pub(crate) attempts: CounterSlot,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "TODO(lint-debt): read only by cfg(test) slot helpers"
+        )
+    )]
     pub(crate) failures: [CounterSlot; DISPOSITIONS.len()],
     pub(crate) trips: CounterSlot,
 }
@@ -502,6 +520,13 @@ impl MetricWords {
 pub(crate) fn stated_pairs<'a, const N: usize>(
     pairs: [(Option<&'static str>, &'a str); N],
 ) -> Vec<(&'static str, &'a str)> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "at most N (the call site's compile-time label count) pairs per series, built where a series slot is registered, not per recorded value"
+        )
+    )]
     pairs
         .into_iter()
         .filter_map(|(name, value)| Some((name?, value)))
@@ -512,6 +537,13 @@ pub(crate) fn stated_pairs<'a, const N: usize>(
 pub(crate) fn stated_labels<const N: usize>(
     pairs: [(Option<&'static str>, &str); N],
 ) -> Vec<metrics::Label> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "at most N (the call site's compile-time label count) owned recorder labels per series, built where a series is registered: slot construction, the cold refusal module and the snapshot scrape"
+        )
+    )]
     pairs
         .into_iter()
         .filter_map(|(name, value)| Some(metrics::Label::new(name?, value.to_owned())))
@@ -572,12 +604,12 @@ pub(crate) fn declared_wire_formats(plane: &str) -> &'static [&'static str] {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/telemetry_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/telemetry_exited_banks_tests.rs"]
 mod exited_banks_tests;
 

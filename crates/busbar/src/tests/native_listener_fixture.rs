@@ -474,6 +474,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             boot_store: Arc::clone(&core),
             secret_resolver: serving.resolver(),
             narrator: Some(&serving.narration()),
+            ledger: None,
         })
         .await
         .expect("build the boot App over the application Store");
@@ -521,6 +522,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
         root::connector::dest_judge(&cfg) as Arc<dyn busbar_kernel::host_services::DestJudge>,
         &app,
         Arc::clone(&core),
+        None,
     );
     let observers = root::export_observer::ExportObservers::new();
     let reservation = observers
@@ -892,7 +894,7 @@ pub(crate) const SERVING_POOL: &str = "served";
 pub(crate) const SECOND_SERVING_POOL: &str = "served-apart";
 
 /// A test's card entry `units` (class -> rate) completed with every other open class the linked
-/// llm plane image declares (`D_USAGE_CLASS`), each at an explicit 0. A present card prices every
+/// llm plane image declares (`D_LEDGER`), each at an explicit 0. A present card prices every
 /// class its plane declares or is refused at boot (fail closed, #42), so a test that bills only
 /// its own classes states the rest free through this call. The classes are read from the image,
 /// never listed here (the one shared list, `native_admin::declared_lane_classes`, which the admin
@@ -900,7 +902,7 @@ pub(crate) const SECOND_SERVING_POOL: &str = "served-apart";
 pub(crate) fn the_rest_free(
     mut units: busbar_contract::json::Value,
 ) -> busbar_contract::json::Value {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _};
+    use busbar_contract::json::JsonValueMutTrait as _;
     let entry = units
         .as_object_mut()
         .expect("a card entry's units are a mapping");
@@ -1311,7 +1313,7 @@ fn sealed(fixture: &NativeFixture) -> Vec<busbar_contract::caps::Outcome> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .audit_records()
         .iter()
-        .map(|record| record.outcome.unit_end.clone())
+        .map(|record| record.outcome.unit_end)
         .collect()
 }
 

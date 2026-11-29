@@ -28,7 +28,7 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::auth::FB_NEEDS_BODY;
+use busbar_plugin_sdk::auth::FB_NEEDS_BODY;
 use busbar_ports::CallCx;
 
 use super::admission_table::{Admission, BodyRead, Facts, Verified, VerifyBy};
@@ -392,6 +392,6 @@ impl ChainSignature {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_signed_tests.rs"]
 mod tests;

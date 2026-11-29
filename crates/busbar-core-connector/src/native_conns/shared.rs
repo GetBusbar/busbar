@@ -115,6 +115,13 @@ impl Shared {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A woken reader's entry leaves the map and its waker is moved, never cloned.
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "one shared connection's own reader map (one entry per stream it carries), swept once per wake: the woken readers leave the map with their wakers moved, not a table-wide scan"
+                )
+            )]
             woken.extend(
                 readers
                     .extract_if(|stream, _| *stream != driver && (over || conn.has_piece(*stream)))
@@ -523,7 +530,9 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
         keyed.entry.dial_began();
         keyed.entry.dial_opened(&Session {
             flags: crate::outbound::records::S_MULTIPLEX,
-            ..Session::default()
+            stream_window: 0,
+            conn_window: 0,
+            _r: 0,
         });
         keyed.conns.push(conn.clone());
     }

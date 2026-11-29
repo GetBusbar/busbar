@@ -89,26 +89,13 @@
 //! `pthread_key` count around it and, for a plugin that consumed one, route that plugin's calls too
 //! — paying the handoff only for plugins that actually use thread-locals.
 
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Mutex, OnceLock};
 
-pub(crate) struct Job {
-    /// # Safety
-    /// Must be called exactly once with the `data` pointer from the same [`Job`].
-    run: unsafe fn(*mut ()),
-    data: *mut (),
-    done: SyncSender<()>,
-}
-
-// SAFETY: `data` points at a `Slot` living on the CALLER's stack, and `run` is a monomorphized
-// trampoline in the caller's crate. Neither is `Send` in general — the closure captures raw plugin
-// handles and `&str`s. This is sound only because of the rendezvous in `on_plugin_thread`: the
-// caller sends the job and then BLOCKS on `done` until the worker has finished touching both
-// pointers, so the pointed-to state cannot be dropped, moved, or observed concurrently for the whole
-// window in which the worker holds it. That is the same argument `std::thread::scope` makes, with
-// the join replaced by the `done` rendezvous. The plugin handle itself is additionally required to
-// be `Send + Sync` by the ABI's own contract (see `unsafe impl Send for RawPlugin`).
-unsafe impl Send for Job {}
+/// One borrowing closure handed to a worker: busbar-ffi's (the one unsafe crate), whose `run_on` blocks the caller
+/// until the worker has run it, so the closure may borrow the caller's stack (the same argument
+/// `std::thread::scope` makes, with the join replaced by that rendezvous).
+pub(crate) use busbar_ffi::os::worker::Job;
 
 pub(crate) struct Workers {
     pub(crate) all: Vec<SyncSender<Job>>,
@@ -150,10 +137,7 @@ pub(crate) fn debug_assert_permanent(what: &str) {
 pub(crate) fn worker(rx: &Receiver<Job>) {
     PERMANENT.with(|p| p.set(true));
     while let Ok(job) = rx.recv() {
-        // SAFETY: `run`/`data` come from the same `Job`, and the caller is blocked on `done`.
-        unsafe { (job.run)(job.data) };
-
-        let _ = job.done.send(());
+        job.run();
     }
 }
 
@@ -197,44 +181,18 @@ fn on_plugin_thread_in<F: FnOnce() -> R, R>(
     workers: &'static Mutex<Workers>,
     f: F,
 ) -> std::thread::Result<R> {
-    struct Slot<F, R> {
-        f: Option<F>,
-        r: Option<std::thread::Result<R>>,
-    }
-
-    /// # Safety
-    /// `p` must point at a live `Slot<F, R>` whose `f` has not yet been taken.
-    unsafe fn trampoline<F: FnOnce() -> R, R>(p: *mut ()) {
-        let slot = unsafe { &mut *(p as *mut Slot<F, R>) };
-        let f = slot
-            .f
-            .take()
-            .expect("the trampoline runs exactly once per job");
-        slot.r = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
-    }
-
-    let mut slot = Slot {
-        f: Some(f),
-        r: None,
-    };
-
-    let (done_tx, done_rx) = sync_channel::<()>(1);
     let lease = acquire(workers);
-    let job = Job {
-        run: trampoline::<F, R>,
-        data: (&raw mut slot) as *mut (),
-        done: done_tx,
-    };
-    lease
-        .tx
-        .send(job)
-        .expect("a plugin FFI worker never exits, so its receiver is always live");
-
-    done_rx
-        .recv()
-        .expect("the worker always reports completion, panic or not");
+    let answer = busbar_ffi::os::worker::run_on(
+        |job| {
+            lease
+                .tx
+                .send(job)
+                .expect("a plugin FFI worker never exits, so its receiver is always live");
+        },
+        f,
+    );
     drop(lease);
-    slot.r.take().expect("the trampoline always fills the slot")
+    answer
 }
 
 #[cfg(test)]

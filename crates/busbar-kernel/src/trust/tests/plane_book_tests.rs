@@ -11,13 +11,13 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
 use busbar_contract::json::{json, JsonValueMutTrait as _, Value};
-use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::plane::{
     DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_QUARANTINED, DISTRUST_UNKNOWN,
     DISTRUST_UNSIGHTED, SIGNED_ALGORITHM, SIGNED_MALFORMED_ROOT, SIGNED_NONE, SIGNED_NOT_BY_ROOT,
     SIGNED_VERIFIED,
 };
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::*;
 use crate::trust::book::TrustBook as Judge;

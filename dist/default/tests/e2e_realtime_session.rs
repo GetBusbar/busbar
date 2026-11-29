@@ -139,6 +139,7 @@ impl Provider {
 
 async fn serve(stream: TcpStream, steps: Vec<Step>, seen: mpsc::UnboundedSender<Seen>) {
     let dialled = seen.clone();
+    #[allow(clippy::result_large_err)] // the handshake callback's Err type is fixed by tungstenite
     let callback = move |request: &Request, response: Response| {
         let _ = dialled.send(Seen::Dialled {
             target: request.uri().to_string(),

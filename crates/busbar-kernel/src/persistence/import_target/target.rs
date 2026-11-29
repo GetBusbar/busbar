@@ -47,6 +47,6 @@ pub fn writer_address(writer: [u8; 16]) -> Address {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "target_tests.rs"]
 mod tests;

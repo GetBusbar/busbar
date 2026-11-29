@@ -24,14 +24,14 @@
 
 use std::collections::HashMap;
 
-use busbar_plugin_abi::auth::{self, AuthReq};
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{Digest, Hash, Host, HostExt};
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as record, Out, Records, Reply, Writer};
-use busbar_plugin_abi::Auth;
+use busbar_plugin_sdk::auth::{self, AuthReq};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::{Digest, Hash, Host, HostExt};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as record, Out, Records, Reply, Writer};
+use busbar_plugin_sdk::Auth;
 
 /// The header that carries the signed id.
 pub const ID_HEADER: &str = "x-ref-id";
@@ -217,4 +217,4 @@ impl Auth for RefAuth {
 /// Lowercase hex digits, for the seed header.
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-busbar_plugin_abi::plugin!(Auth, RefAuth, former_names: "ref-auth", name: "reference-auth");
+busbar_plugin_sdk::plugin!(Auth, RefAuth, former_names: "ref-auth", name: "reference-auth");

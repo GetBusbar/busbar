@@ -265,6 +265,7 @@ fn idents(tokens: TokenStream, lines: &mut Vec<usize>) {
 }
 
 /// Source lines of Cargo dependencies on the restricted package, including aliases.
+#[cfg(test)] // the tests read the line numbers alone; the check uses manifest_rows
 pub(crate) fn manifest_uses(text: &str) -> Result<Vec<usize>, toml_edit::TomlError> {
     let mut lines: Vec<usize> = manifest_rows(text)?
         .into_iter()
@@ -274,7 +275,7 @@ pub(crate) fn manifest_uses(text: &str) -> Result<Vec<usize>, toml_edit::TomlErr
     Ok(lines)
 }
 
-/// [`manifest_uses`] with each line told apart: `true` for a `dev-dependencies` row (built for tests
+/// `manifest_uses` with each line told apart: `true` for a `dev-dependencies` row (built for tests
 /// only), `false` for a normal or build dependency (built into a production target).
 pub(crate) fn manifest_rows(text: &str) -> Result<Vec<(usize, bool)>, toml_edit::TomlError> {
     let doc = toml_edit::ImDocument::parse(text)?;

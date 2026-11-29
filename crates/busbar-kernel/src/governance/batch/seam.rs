@@ -99,8 +99,12 @@ thread_local! {
     static BUILT: RefCell<Option<Vec<Built>>> = const { RefCell::new(None) };
     /// TEST ONLY: what a kernel test runs on this thread as each tail is finished ([`on_finish`]).
     #[cfg(test)]
-    static ON_FINISH: RefCell<Option<Box<dyn FnMut(&Built)>>> = const { RefCell::new(None) };
+    static ON_FINISH: RefCell<Option<FinishHook>> = const { RefCell::new(None) };
 }
+
+/// TEST ONLY: the hook [`on_finish`] installs.
+#[cfg(test)]
+type FinishHook = Box<dyn FnMut(&Built)>;
 
 /// Where a finished tail goes: the node's tail book (root `durability::money_tails::TailBook::hand`),
 /// whose money writer commits it on the next tick.

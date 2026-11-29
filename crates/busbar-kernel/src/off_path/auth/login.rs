@@ -185,7 +185,7 @@ pub(crate) fn bind<'a>(
     opened: impl Iterator<Item = (&'a str, &'a crate::auth::native_chain::OpenedAuth)>,
     offer_credential: bool,
 ) -> Result<BoundLogins, String> {
-    use busbar_plugin_abi::auth::M_LOGIN;
+    use busbar_plugin_sdk::auth::M_LOGIN;
 
     let opened: BTreeMap<&str, &crate::auth::native_chain::OpenedAuth> = opened.collect();
     let mut doors = Vec::with_capacity(methods.methods.len());
@@ -298,7 +298,7 @@ pub(crate) fn unserved_at_validate(
     auth: Option<&AuthCfg>,
     described: &dyn Fn(&str) -> Option<(u64, u64)>,
 ) -> Vec<String> {
-    use busbar_plugin_abi::auth::M_LOGIN;
+    use busbar_plugin_sdk::auth::M_LOGIN;
 
     let Some(auth) = auth else {
         return Vec::new();

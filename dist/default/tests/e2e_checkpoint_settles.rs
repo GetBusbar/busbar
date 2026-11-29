@@ -33,6 +33,8 @@ mod e2e_support;
 
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::JsonValueTrait as _;
+
 use e2e_support::{
     bearer, chat_answer, closed_port, post_json, send, Deployment, Key, Node, Scripted,
     ADMIN_TOKEN, WAIT,
@@ -318,7 +320,7 @@ fn e2e_checkpoint_settles_every_request_class_and_the_budget_holds_exactly_what_
     // A JSON array indexed past its end reads `null`.
     let budget = (0usize..)
         .map(|at| &usage["buckets"][at])
-        .take_while(|bucket| bucket.to_string() != "null")
+        .take_while(|bucket| !bucket.is_null())
         .find(|bucket| exact(&bucket["budget_cap"]) == Some(BUDGET_CENTS))
         .unwrap_or_else(|| panic!("the group's budget bucket: {usage}"));
     assert_eq!(

@@ -23,7 +23,7 @@ name = "host_native_pack_fixture"
 path = "tests/fixtures/host_native_pack_fixture.rs"
 crate-type = ["cdylib"]
 
-# The reference plane image (DESIGN-REFINE §18) as a dropped-in cdylib: `scripts/test-libs.sh` builds it and signs it
+# The reference plane image (DESIGN-REFINE §18) as a dropped-in cdylib: `busbar-ci-checks test-libs` builds it and signs it
 # with the test key for a transport's conformance. Never a row of dist/default; never in a release build.
 [[example]]
 name = "ref_plane"
@@ -31,7 +31,7 @@ path = "tests/fixtures/ref_plane.rs"
 crate-type = ["cdylib"]
 
 # The recording plane image (OWED-095 F:154) as a dropped-in cdylib: it writes down the settings core hands each
-# open. `scripts/test-libs.sh` builds it for dist/default's tests (BUSBAR_TEST_PLANE_RECORDING_CDYLIB). Never a row
+# open. `busbar-ci-checks test-libs` builds it for dist/default's tests (BUSBAR_TEST_PLANE_RECORDING_CDYLIB). Never a row
 # of dist/default; never in a release build.
 [[example]]
 name = "recording_plane"
@@ -44,7 +44,7 @@ path = "tests/fixtures/open_body_plane.rs"
 crate-type = ["cdylib"]
 
 # The witness plane (GENERIC-MEMBERS section 5) as a dropped-in cdylib: a non-LLM plane that states its own member,
-# member-set, scope and capacity words. `scripts/test-libs.sh` builds it for dist/default's witness_member_sets
+# member-set, scope and capacity words. `busbar-ci-checks test-libs` builds it for dist/default's witness_member_sets
 # test (BUSBAR_TEST_WITNESS_PLANE_CDYLIB). Never a row of dist/default; never in a release build.
 [[example]]
 name = "witness_plane"
@@ -57,14 +57,14 @@ path = "tests/fixtures/ref_auth_image.rs"
 crate-type = ["cdylib"]
 
 # The fixture verifier image: a neutral token-verifying `kind: auth` stand-in for the engine's admin, custody and mint
-# tests (BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB, built by `scripts/test-libs.sh`). Never a row of dist/default; never in a
+# tests (BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB, built by `busbar-ci-checks test-libs`). Never a row of dist/default; never in a
 # release build.
 [[example]]
 name = "fixture_verifier_image"
 path = "tests/fixtures/fixture_verifier_image.rs"
 crate-type = ["cdylib"]
 
-# The reference export as a dropped-in cdylib (BUSBAR_TEST_REF_EXPORT_CDYLIB, built by `scripts/test-libs.sh`): the
+# The reference export as a dropped-in cdylib (BUSBAR_TEST_REF_EXPORT_CDYLIB, built by `busbar-ci-checks test-libs`): the
 # neutral export module the engine's admin tests define an export instance with. Never a row of dist/default; never in
 # a release build.
 [[example]]
@@ -73,7 +73,7 @@ path = "tests/fixtures/ref_export_image.rs"
 crate-type = ["cdylib"]
 
 # The issuer-squat plane image (ISSUER-PATH-RESERVE, OAUTH-CORE S12) as a dropped-in cdylib: its one route claims the
-# issuer's `POST /token`. `scripts/test-libs.sh` builds it for dist/default's tests
+# issuer's `POST /token`. `busbar-ci-checks test-libs` builds it for dist/default's tests
 # (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB). Never a row of dist/default; never in a release build.
 [[example]]
 name = "issuer_squat_plane"
@@ -81,14 +81,14 @@ path = "tests/fixtures/issuer_squat_plane.rs"
 crate-type = ["cdylib"]
 
 # The replacement hook image (P095-25) as a dropped-in cdylib: a second hook, distinct from every product hook, so
-# dist/default's admin hook replacement test swaps a live hook's module. `scripts/test-libs.sh` builds it
+# dist/default's admin hook replacement test swaps a live hook's module. `busbar-ci-checks test-libs` builds it
 # (BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB). Never a row of dist/default; never in a release build.
 [[example]]
 name = "replacement_hook"
 path = "tests/fixtures/replacement_hook.rs"
 crate-type = ["cdylib"]
 
-# The delegate-squat plane (A2-HTTP): one route on core's POST /auth/delegate, built by scripts/test-libs.sh for
+# The delegate-squat plane (A2-HTTP): one route on core's POST /auth/delegate, built by busbar-ci-checks test-libs for
 # dist/default's issuer_path_reserved test (BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB). Never a row of dist/default;
 # never in a release build.
 [[example]]
@@ -103,7 +103,7 @@ crate-type = ["cdylib"]
 
 # The fixture store (tests/fixtures/fixture_store.rs) under two distinct identities: the neutral durable `kind: store`
 # images the engine's durability, admin and boot tests configure (BUSBAR_TEST_FIXTURE_STORE_CDYLIB,
-# BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB, built by `scripts/test-libs.sh`). Never a row of dist/default; never in a
+# BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB, built by `busbar-ci-checks test-libs`). Never a row of dist/default; never in a
 # release build.
 [[example]]
 name = "fixture_store_image"
@@ -116,7 +116,7 @@ path = "tests/fixtures/fixture_store_second_image.rs"
 crate-type = ["cdylib"]
 
 # The widgets plane (GENERIC-UNITS f) as a dropped-in cdylib: two made-up count classes and one money walk route charging
-# both, so a distribution test proves a unit core never names is priced, limited and budgeted. `scripts/test-libs.sh`
+# both, so a distribution test proves a unit core never names is priced, limited and budgeted. `busbar-ci-checks test-libs`
 # builds it (BUSBAR_TEST_PLANE_WIDGETS_CDYLIB). Never a row of dist/default; never in a release build.
 [[example]]
 name = "widgets_plane"
@@ -213,9 +213,9 @@ busbar-core-connector = { path = "../busbar-core-connector", optional = true }
 busbar-contract = { path = "../busbar-contract", features = ["test-support", "schema"] }
 busbar-plugin-loader = { path = "../plugin-loader", features = ["test-support"] }
 # The MIN-3 interface the conformance harness drives (IF §14): `FakeNeeds` implements its host-side `Needs`.
-busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host"] }
-# The allocation watch (`Watch`, `Freed`, `Block`) a plugin's tests install as their global allocator; never `host`.
-busbar-ffi = { path = "../busbar-ffi", features = ["test-support"] }
+# The allocation watch (`ffi::test_watch`: `Watch`, `Freed`, `Block`) a plugin's tests install as their global
+# allocator comes with `test-support`.
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "test-support"] }
 tokio = { workspace = true, features = ["rt", "time", "sync"] }
 tracing = { workspace = true }
 
@@ -229,16 +229,13 @@ hex = { workspace = true }
 url = { workspace = true }
 # C-ALLOC counts every heap call of a crossing.
 stats_alloc = { workspace = true }
-# The bridge fixture image (W1-A3, `tests/bridge_fixture.rs`) is wired by hand over busbar-ffi's safe adapter and host
-# API, as `plugin!` wires an image; never `host` here (the loader side reaches it through busbar-plugin-abi).
-busbar-ffi = { path = "../busbar-ffi" }
 busbar-contract = { path = "../busbar-contract", features = ["test-seal"] }
 # W1-K2: the custody arms of C-SCRUB and C-SCRUB-HIT drive the kernel's custody, with its `conformance` miss-path
 # probe (IF §14 round 19). A dev edge only: a plugin repository resolving this facade never sees it.
 busbar-kernel = { path = "../busbar-kernel", features = ["conformance"] }
-# W1-H1: C-DEPLOYMENT-ID (c) arms host_vt's panic injection inside a real entry (busbar-plugin-abi's dev-only
+# W1-H1: C-DEPLOYMENT-ID (c) arms host_vt's panic injection inside a real entry (busbar-plugin-sdk's dev-only
 # `conformance`). A dev edge only, like the kernel's above.
-busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host", "conformance"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "conformance"] }
 # W2-K8P: C-PROVISION drives the provisioning mount and the guard admin (busbar-core-admin `provision`) over
 # axum requests. Dev edges only.
 busbar-core-admin = { path = "../busbar-core-admin" }
@@ -275,7 +272,7 @@ crate-type = ["cdylib"]
 
 # The reference login images (tests/fixtures/ref_login.rs) as two dropped-in cdylibs: an M_LOGIN + FB_LOGIN_REDIRECT
 # image (BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB) and an M_LOGIN + FB_LOGIN_CREDENTIAL image
-# (BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB), built by `scripts/test-libs.sh` for the engine's hosted-login end-to-end
+# (BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB), built by `busbar-ci-checks test-libs` for the engine's hosted-login end-to-end
 # tests. Never a row of dist/default; never in a release build.
 [[example]]
 name = "ref_login_redirect_image"

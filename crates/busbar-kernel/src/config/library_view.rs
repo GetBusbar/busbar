@@ -156,7 +156,7 @@ impl LibraryView {
             entry.plane = join
                 .planes
                 .iter()
-                .find(|(_, protocols)| protocols.iter().any(|word| *word == entry.protocol))
+                .find(|(_, protocols)| protocols.contains(&entry.protocol))
                 .map(|(block, _)| block.clone());
         }
         for (path, name) in &join.references {
@@ -175,6 +175,6 @@ fn host_of(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/library_view_tests.rs"]
 mod tests;

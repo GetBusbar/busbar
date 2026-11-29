@@ -409,10 +409,18 @@ impl RevocationSync {
         claims: &super::delegate_token::DelegateClaims,
         cut: &Arc<RevocationCut>,
     ) -> RevocationWatch {
-        watch.chained = std::iter::once(claims.j.as_str())
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "at most 1 + MAX_DELEGATE_CHAIN guards (refused above it at verify), made once when a delegated connection opens its watch"
+            )
+        )]
+        let chained = std::iter::once(claims.j.as_str())
             .chain(claims.ch.iter().map(|link| link.j.as_str()))
             .map(|id| self.watch(id, None, None, cut))
             .collect();
+        watch.chained = chained;
         watch
     }
 
@@ -609,6 +617,6 @@ impl crate::refresh::Refreshable for RevocationSync {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/revocation_tests.rs"]
 mod tests;

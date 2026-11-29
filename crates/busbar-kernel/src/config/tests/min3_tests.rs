@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::host_side::caller::Accept;
+use busbar_plugin_sdk::host_side::caller::Accept;
 
 #[test]
 fn outbound_credential_policy_uses_adopted_defaults_and_retains_overrides() {

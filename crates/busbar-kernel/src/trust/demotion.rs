@@ -473,6 +473,6 @@ pub(crate) async fn settle(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/demotion_tests.rs"]
 mod demotion_tests;

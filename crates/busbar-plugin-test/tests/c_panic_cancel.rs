@@ -13,8 +13,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host_side::caller::CallStack;
 use busbar_plugin_loader::instance::Registry;
+use busbar_plugin_sdk::host_side::caller::CallStack;
 use busbar_ports::export::{Delivered, ExportPort};
 use busbar_ports::CallCx;
 
@@ -34,14 +34,14 @@ mod fixture {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Mutex, PoisonError};
 
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::need::{self, Fetch};
-    use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
-    use busbar_plugin_abi::Export;
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::need::{self, Fetch};
+    use busbar_plugin_sdk::need::{egress, ChainBytes, TrustHandle};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag as record, Records, Reply, Writer};
+    use busbar_plugin_sdk::Export;
 
     /// Fuses dropped armed (each panicked).
     pub(super) static FUSES_BLOWN: AtomicU32 = AtomicU32::new(0);
@@ -83,7 +83,7 @@ mod fixture {
     impl Drop for Fuse {
         fn drop(&mut self) {
             if self.armed {
-                use busbar_plugin_abi::host_side::watch;
+                use busbar_plugin_sdk::host_side::watch;
                 let watched = std::cell::Cell::new(false);
                 watch::scan(
                     |slot, entry| {
@@ -141,7 +141,7 @@ mod fixture {
             if cancel_open {
                 let mut fuse = Fuse {
                     armed: true,
-                    slot: busbar_plugin_abi::host_side::watch::current_slot(),
+                    slot: busbar_plugin_sdk::host_side::watch::current_slot(),
                     panics: true,
                 };
                 let req = Fetch {
@@ -166,10 +166,10 @@ mod fixture {
 
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
-            d.methods(busbar_plugin_abi::export::M_DELIVER);
+            d.methods(busbar_plugin_sdk::export::M_DELIVER);
             d.item(
-                busbar_plugin_abi::export::tag::D_STREAMS,
-                &[busbar_plugin_abi::export::STREAM_LOGS as u8],
+                busbar_plugin_sdk::export::tag::D_STREAMS,
+                &[busbar_plugin_sdk::export::STREAM_LOGS as u8],
             );
         }
     }
@@ -186,7 +186,7 @@ mod fixture {
         ) -> Result<Reply, Fail> {
             let mut fuse = Fuse {
                 armed: true,
-                slot: busbar_plugin_abi::host_side::watch::current_slot(),
+                slot: busbar_plugin_sdk::host_side::watch::current_slot(),
                 panics: attempt != 2,
             };
             let req = Fetch {
@@ -209,15 +209,15 @@ mod fixture {
             let mut reply = Reply::new();
             reply
                 .put_pod(
-                    busbar_plugin_abi::export::tag::ACK,
-                    &busbar_plugin_abi::export::Ack { accepted },
+                    busbar_plugin_sdk::export::tag::ACK,
+                    &busbar_plugin_sdk::export::Ack { accepted },
                 )
                 .map_err(Fail::from)?;
             Ok(reply)
         }
     }
 
-    busbar_plugin_abi::plugin!(Export, Fused, name: "fixture-panic-cancel");
+    busbar_plugin_sdk::plugin!(Export, Fused, name: "fixture-panic-cancel");
 }
 
 /// The fixture's counters are process-wide.
@@ -229,6 +229,7 @@ fn cx() -> CallCx {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -269,7 +270,7 @@ fn a_panicking_drop_in_cancel_or_close_does_not_abort() {
     // Cancel: the deliver chain parks on its FETCH; dropping the port future cancels it, and the plugin future's
     // Drop panics inside the plugin's `cancel` entry. The process goes on.
     let port = open(&registry, &needs, &identity, "fuse", b"{}");
-    let mut fut = port.deliver(cx(), busbar_plugin_abi::export::STREAM_LOGS, 1, 1, &lines);
+    let mut fut = port.deliver(cx(), busbar_plugin_sdk::export::STREAM_LOGS, 1, 1, &lines);
     assert!(
         poll_once(&mut fut, &waker).is_pending(),
         "the deliver chain must park on its FETCH"
@@ -304,7 +305,7 @@ fn a_panicking_drop_in_cancel_or_close_does_not_abort() {
 
     // No abort: the same image opens a fresh instance and serves a whole deliver chain.
     let fresh = open(&registry, &needs, &identity, "fresh", b"{}");
-    let mut fut = fresh.deliver(cx(), busbar_plugin_abi::export::STREAM_LOGS, 2, 1, &lines);
+    let mut fut = fresh.deliver(cx(), busbar_plugin_sdk::export::STREAM_LOGS, 2, 1, &lines);
     assert!(
         poll_once(&mut fut, &waker).is_pending(),
         "the fresh chain parks on its FETCH"
@@ -350,7 +351,7 @@ fn assert_guarded_cancel_before_release() {
     }
     assert_eq!(events[1], fixture::Event::Release);
     assert_eq!(
-        busbar_plugin_abi::host_side::watch::current_slot(),
+        busbar_plugin_sdk::host_side::watch::current_slot(),
         None,
         "entry owner restored after cancel"
     );
@@ -405,7 +406,7 @@ pub(crate) fn assert_open_cancel_fault() {
     assert_one_cancel_fault(&capture, "cancel-open-fault", true);
 
     let lines: [&[u8]; 1] = [b"healthy"];
-    let mut served = healthy.deliver(cx(), busbar_plugin_abi::export::STREAM_LOGS, 1, 1, &lines);
+    let mut served = healthy.deliver(cx(), busbar_plugin_sdk::export::STREAM_LOGS, 1, 1, &lines);
     assert!(poll_once(&mut served, &waker).is_pending());
     assert!(
         matches!(
@@ -426,14 +427,14 @@ fn a_panicking_chain_cancel_is_watched_and_fails_only_its_call() {
     fixture::take_events();
     let (waker, _) = counting_waker();
     let lines: [&[u8]; 1] = [b"one line"];
-    let mut future = port.deliver(cx(), busbar_plugin_abi::export::STREAM_LOGS, 1, 1, &lines);
+    let mut future = port.deliver(cx(), busbar_plugin_sdk::export::STREAM_LOGS, 1, 1, &lines);
     assert!(poll_once(&mut future, &waker).is_pending());
     drop(future);
     assert_guarded_cancel_before_release();
     assert_one_cancel_fault(&capture, "cancel-instance-fault", false);
     // PLUGIN-FAULT-POLICY v3: the panic fails only the cancelled call. The instance's breaker counts it (one of
     // the three in a row that would open it) and the instance keeps serving: its next call enters the plugin.
-    let mut next = port.deliver(cx(), busbar_plugin_abi::export::STREAM_LOGS, 2, 1, &lines);
+    let mut next = port.deliver(cx(), busbar_plugin_sdk::export::STREAM_LOGS, 2, 1, &lines);
     assert!(
         poll_once(&mut next, &waker).is_pending(),
         "one faulted cancel leaves the instance serving: its next call enters the plugin and parks on its FETCH"
@@ -462,8 +463,8 @@ fn nested_output_entries(depth: usize, call: impl FnOnce()) {
         call();
         return;
     }
-    let mut output = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(4096);
-    busbar_plugin_abi::host_side::entry::guard(0x00FF_FFFE, 7, &mut output, |_| {
+    let mut output = busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(4096);
+    busbar_plugin_sdk::host_side::entry::guard(0x00FF_FFFE, 7, &mut output, |_| {
         nested_output_entries(depth - 1, call);
     })
     .expect("the declared ACTIVE depth fits");
@@ -471,7 +472,7 @@ fn nested_output_entries(depth: usize, call: impl FnOnce()) {
 
 #[test]
 fn cancel_at_full_output_depth_restores_the_enclosing_watch_on_success_and_fault() {
-    use busbar_plugin_abi::host_side::watch;
+    use busbar_plugin_sdk::host_side::watch;
     let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let (registry, needs, identity) = rig(fixture::PLUGIN.plugin(), fixture::released);
     let (waker, _) = counting_waker();
@@ -481,13 +482,13 @@ fn cancel_at_full_output_depth_restores_the_enclosing_watch_on_success_and_fault
         fixture::take_events();
         let mut future = port.deliver(
             cx(),
-            busbar_plugin_abi::export::STREAM_LOGS,
+            busbar_plugin_sdk::export::STREAM_LOGS,
             1,
             attempt,
             &lines,
         );
         assert!(poll_once(&mut future, &waker).is_pending());
-        nested_output_entries(busbar_ffi::host::DEPTH, || {
+        nested_output_entries(busbar_plugin_sdk::ffi::host::DEPTH, || {
             drop(future);
             assert_eq!(
                 watch::current_slot(),
@@ -519,15 +520,15 @@ fn cancel_at_full_output_depth_restores_the_enclosing_watch_on_success_and_fault
 mod session_fixture {
     use std::sync::{Mutex, PoisonError};
 
-    use busbar_plugin_abi::fail::{failed, refused, Fail};
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::host_side::watch;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{Out, Writer};
-    use busbar_plugin_abi::transport::{self as tp, tag, ConnInfo};
-    use busbar_plugin_abi::types::{Bytes, Slice};
-    use busbar_plugin_abi::Transport;
+    use busbar_plugin_sdk::fail::{failed, refused, Fail};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::host_side::watch;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Writer};
+    use busbar_plugin_sdk::transport::{self as tp, tag, ConnInfo};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+    use busbar_plugin_sdk::Transport;
     use busbar_ports::transport::ConnIn;
 
     /// (the slot `begin` ran as, the slot the cancel ran as, whether ENTRY_CANCEL was watched for it).
@@ -613,8 +614,8 @@ mod session_fixture {
             // Row 18: the fixture consumes every byte it is given.
             let taken = u32::try_from(bytes.get().len()).unwrap_or(u32::MAX);
             out.put_pod(
-                busbar_plugin_abi::transport::tag::TAKEN,
-                &busbar_plugin_abi::records::U32Rec {
+                busbar_plugin_sdk::transport::tag::TAKEN,
+                &busbar_plugin_sdk::records::U32Rec {
                     value: taken,
                     _r: 0,
                 },
@@ -647,7 +648,7 @@ mod session_fixture {
         }
     }
 
-    busbar_plugin_abi::plugin!(Transport, Dial, name: "fixture-panic-session-cancel");
+    busbar_plugin_sdk::plugin!(Transport, Dial, name: "fixture-panic-session-cancel");
 
     /// A client connection to dial.
     pub(super) fn conn() -> ConnIn<'static> {
@@ -674,7 +675,7 @@ mod session_fixture {
 /// afterwards.
 #[test]
 fn a_panicking_session_cancel_is_watched_and_fails_only_its_call() {
-    use busbar_plugin_abi::host_side::watch;
+    use busbar_plugin_sdk::host_side::watch;
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_plugin_test::FakeNeeds;
     use busbar_ports::transport::TransportOut;

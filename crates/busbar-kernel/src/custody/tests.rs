@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::fail::refused::R_DENIED;
-use busbar_plugin_abi::host_side::caller::InstanceLimits;
-use busbar_plugin_abi::host_side::scrub::{fail_text, needles};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::fail::refused::R_DENIED;
+use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+use busbar_plugin_sdk::host_side::scrub::{fail_text, needles};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::secret::SecretAnswer;
 use futures::FutureExt;
 
@@ -484,6 +484,7 @@ fn resolve_ref_answers_kernel_callers_and_registers_in_no_instance() {
         request_id: 0,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let value = fx
         .custody
@@ -571,6 +572,7 @@ fn kernel_cx() -> CallCx {
         request_id: 0,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -1111,7 +1113,7 @@ fn an_open_secret_instance_fails_the_resolution() {
     fx.bind(1, 1, source("vault", "db"));
     vault.set("db", "sk-live-0004-db");
     *vault.fail.lock().expect("fail") = Some(PortError::Call(
-        busbar_plugin_abi::fail::CallError::Quarantined,
+        busbar_plugin_sdk::fail::CallError::Quarantined,
     ));
     assert_eq!(
         fx.resolve(&caller(1), 1).err(),

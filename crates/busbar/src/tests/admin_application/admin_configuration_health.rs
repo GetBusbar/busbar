@@ -246,7 +246,7 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     let deploy = prepared.deploy();
     busbar_kernel::config::readback::ConfiguredView::capture_documents(
         &mut app,
-        &deploy,
+        deploy,
         &definitions,
     );
     assert!(
@@ -432,7 +432,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     let deploy = prepared.deploy();
     busbar_kernel::config::readback::ConfiguredView::capture_documents(
         &mut app,
-        &deploy,
+        deploy,
         &definitions,
     );
     // The listen address boot applied, read before the deployment is served.
@@ -661,7 +661,7 @@ async fn config_digest_is_stable_across_same_config_reload_and_moves_on_a_sectio
     let deploy = prepared.deploy();
     busbar_kernel::config::readback::ConfiguredView::capture_documents(
         &mut app,
-        &deploy,
+        deploy,
         &definitions,
     );
     let served = prepared.serve(app).await;

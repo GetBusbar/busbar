@@ -5,8 +5,8 @@
 
 use super::*;
 
-use busbar_plugin_abi::plane::{tag as t, RouteRec, ROUTE_LINE};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane::{tag as t, RouteRec, ROUTE_LINE};
+use busbar_plugin_sdk::types::KindCode;
 
 const CORE: [&str; 4] = ["auth", "store", "export", "issuer"];
 
@@ -143,7 +143,7 @@ fn a_plane_named_like_a_core_section_is_refused_naming_the_compared_field() {
 }
 
 fn plane(routes: &[u32]) -> Described {
-    use busbar_plugin_abi::records::{Records, Reply, Writer as _};
+    use busbar_plugin_sdk::records::{Records, Reply, Writer as _};
     let mut reply = Reply::new();
     for (i, flags) in routes.iter().enumerate() {
         let rec = RouteRec {
@@ -203,7 +203,7 @@ fn stdio_binds_exactly_one_line_plane() {
 /// the admin router). ROUTE_CATALOG and ROUTE_UPGRADE (an HTTP GET head, §12.27) are HTTP.
 #[test]
 fn an_http_route_is_any_data_listener_route() {
-    use busbar_plugin_abi::plane::{ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_RECOVERY, ROUTE_UPGRADE};
+    use busbar_plugin_sdk::plane::{ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_RECOVERY, ROUTE_UPGRADE};
     for flags in [0, ROUTE_CATALOG, ROUTE_UPGRADE] {
         assert!(declares_http_route(&plane(&[flags])), "flags {flags}");
     }

@@ -32,7 +32,7 @@ pub const CALLER_CREDENTIAL_KIND: &str = "caller_credential";
 
 /// The most caller carriers a plane states for one protocol word (D_PROTOCOL_CALLER_CARRIER).
 pub const CALLER_CARRIERS_PER_PROTOCOL: usize =
-    busbar_plugin_abi::plane::CALLER_CARRIERS_PER_PROTOCOL;
+    busbar_plugin_sdk::plane::CALLER_CARRIERS_PER_PROTOCOL;
 
 /// The one carrier a Caller-source member reads the caller's upstream credential from, fixed at
 /// assembly ([`choose_carrier`]).
@@ -373,12 +373,12 @@ pub fn is_caller_member(target: &crate::plane_driver::provider_catalog::Resolved
     )
 }
 
-/// Rule 9's work counter (test builds only): how many times this thread ran the request-path work of a caller
-/// credential, a capture of the admitted head's carrier lines ([`AdmittedHead::new`]) or a reading of a carrier
-/// ([`presented`]). A seat with no Caller-source member, and a non-Caller attempt, add nothing to it.
+// Rule 9's work counter (test builds only): how many times this thread ran the request-path work of a caller
+// credential, a capture of the admitted head's carrier lines ([`AdmittedHead::new`]) or a reading of a carrier
+// ([`presented`]). A seat with no Caller-source member, and a non-Caller attempt, add nothing to it.
 #[cfg(test)]
 thread_local! {
-    static CALLER_WORK: std::cell::Cell<u64> = std::cell::Cell::new(0);
+    static CALLER_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The work counter's reading on this thread ([`CALLER_WORK`]).
@@ -1007,16 +1007,16 @@ pub fn audit_unit(unit: u64, set: &str, value: &[u8], principal: &str) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "caller_source_tests.rs"]
 mod caller_source_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "caller_source_audit_tests.rs"]
 mod caller_source_audit_tests;
 
-/// The caller-credential audit rows this thread wrote (test builds only): (resource, principal), in order.
+// The caller-credential audit rows this thread wrote (test builds only): (resource, principal), in order.
 #[cfg(test)]
 thread_local! {
     static CALLER_AUDIT_ROWS: std::cell::RefCell<Vec<(String, String)>> =

@@ -199,7 +199,7 @@ fn every_write_the_router_layer_replays_declares_the_idempotency_key() {
     );
     let undeclared: Vec<String> = replayed
         .iter()
-        .filter(|row| !declares_the_key(**row))
+        .filter(|row| !declares_the_key(row))
         .map(|row| format!("{} {} ({})", row.method, row.path, row.name))
         .collect();
     assert!(

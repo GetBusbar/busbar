@@ -28,7 +28,7 @@ fn the_real_native_image_supplies_signed_metadata_and_closes_on_the_worker() {
     );
     assert_eq!(manifest.former_names, ["old-native", "native"]);
     assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(manifest.abi_version, busbar_plugin_abi::versions::SECRET);
+    assert_eq!(manifest.abi_version, busbar_plugin_sdk::versions::SECRET);
     let stated = manifest
         .stated()
         .unwrap()
@@ -132,12 +132,12 @@ fn native_identity_assertions_refuse_before_loading_and_alias_errors_close() {
 
 #[test]
 fn incompatible_native_stamps_never_reach_staging_or_an_initializer() {
-    use busbar_plugin_abi::stamp::{emit, Spec};
+    use busbar_plugin_sdk::stamp::{emit, Spec};
     let good = emit(&Spec {
-        kind: busbar_plugin_abi::types::KindCode::Secret,
-        kind_abi: busbar_plugin_abi::versions::SECRET,
-        kind_minor: busbar_plugin_abi::versions::SECRET_MINOR,
-        layout: busbar_plugin_abi::secret::FP,
+        kind: busbar_plugin_sdk::types::KindCode::Secret,
+        kind_abi: busbar_plugin_sdk::versions::SECRET,
+        kind_minor: busbar_plugin_sdk::versions::SECRET_MINOR,
+        layout: busbar_plugin_sdk::secret::FP,
         out_of_process: false,
         engine_min: None,
         engine_max: None,

@@ -5,4 +5,4 @@
 
 mod ref_export;
 use ref_export::PLUGIN;
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::export!(PLUGIN);

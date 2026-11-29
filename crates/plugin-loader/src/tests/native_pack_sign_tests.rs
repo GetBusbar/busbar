@@ -2,15 +2,15 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::stamp::{emit, Spec};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::stamp::{emit, Spec};
+use busbar_plugin_sdk::types::KindCode;
 
 fn artifact() -> Vec<u8> {
     emit(&Spec {
         kind: KindCode::Plane,
-        kind_abi: busbar_plugin_abi::versions::PLANE,
-        kind_minor: busbar_plugin_abi::versions::PLANE_MINOR,
-        layout: busbar_plugin_abi::plane::FP,
+        kind_abi: busbar_plugin_sdk::versions::PLANE,
+        kind_minor: busbar_plugin_sdk::versions::PLANE_MINOR,
+        layout: busbar_plugin_sdk::plane::FP,
         out_of_process: false,
         engine_min: None,
         engine_max: None,
@@ -32,7 +32,7 @@ fn manifest(bytes: &[u8]) -> Manifest {
             kind: "plane".into(),
             version: "1.6.0".into(),
             publisher: "example".into(),
-            abi_version: busbar_plugin_abi::versions::PLANE,
+            abi_version: busbar_plugin_sdk::versions::PLANE,
             former_names: vec!["old-native".into(), "native".into()],
             ..Manifest::default()
         },

@@ -294,6 +294,13 @@ impl LoginGuard {
     pub fn kept() -> Arc<Self> {
         let guard = Arc::new(Self::default());
         let kept = Arc::downgrade(&guard) as std::sync::Weak<dyn crate::refresh::Refreshable>;
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "construction: one clock read when the node's login guard is built and handed to the refresher"
+            )
+        )]
         if let Err(why) = crate::refresh::keep(kept, std::time::Instant::now() + AUDIT_SWEEP) {
             tracing::error!(
                 reason = why,
@@ -625,6 +632,13 @@ impl LoginGuard {
                 "credential sign-in throttled: the source spent its budget");
         }
         crate::cold::auth::login::throttled_metric(method, "source");
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "throttle refusal, not the admitted path: the metric label is the configured login method name, bounded by configuration"
+            )
+        )]
         metrics::counter!(
             LOGIN_ATTEMPTS_TOTAL,
             "method" => method.to_owned(),
@@ -795,15 +809,19 @@ impl std::fmt::Debug for CredentialAttempt {
         f.debug_struct("CredentialAttempt")
             .field("method", &self.method)
             .field("state", &"<redacted>")
-            .field(
-                "fields",
-                &self
-                    .form
-                    .iter()
-                    .map(|(k, _)| k.as_str())
-                    .collect::<Vec<_>>(),
-            )
+            .field("fields", &FieldNames(&self.form))
             .field("source", &self.source)
+            .finish()
+    }
+}
+
+/// The posted field NAMES of a form, printed as a list (the values never): no collected copy.
+struct FieldNames<'a>(&'a [(String, String)]);
+
+impl std::fmt::Debug for FieldNames<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(k, _)| k.as_str()))
             .finish()
     }
 }
@@ -890,6 +908,13 @@ pub fn canonicalise(
         }
     }
     // Each declared name is posted at most once (checked above), so the first match is the one.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the forwarded list is collected once per credential submission and holds at most one entry per declared field of the configured login form (a duplicate is refused first), so its length is bounded by configuration"
+        )
+    )]
     let forwarded = form
         .fields
         .iter()
@@ -1329,6 +1354,6 @@ impl LoginGuard {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "../tests/login_limits_tests.rs"]
 mod tests;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! One lane of the llm plane's card (`pools.rate_card.<model>`), complete: every class the linked
 //! plane declares priced at the exact figure a 1.5.5 card billed it at. A present card silent on a
 //! declared class refuses boot (BUSBAR-3118), so a test that prices a model writes its lane here.

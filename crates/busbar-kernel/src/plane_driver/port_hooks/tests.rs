@@ -3,7 +3,7 @@
 
 use super::*;
 use busbar_contract::kept::Text;
-use busbar_plugin_abi::kinds::hook::hook as abi;
+use busbar_plugin_sdk::kinds::hook::hook as abi;
 use busbar_ports::hook::{HookAnswer, HookCall, HookView};
 use busbar_ports::CallCx;
 use std::sync::Mutex;
@@ -178,7 +178,7 @@ impl HookPort for Spy {
             end_user: view
                 .signals
                 .iter()
-                .any(|(key, _)| *key == busbar_plugin_abi::fail::fact::PJ_END_USER),
+                .any(|(key, _)| *key == busbar_plugin_sdk::fail::fact::PJ_END_USER),
             costs: view
                 .candidates
                 .iter()
@@ -234,21 +234,20 @@ pub(crate) fn configured(
 fn projection() -> Projection {
     Projection {
         facts: vec![(
-            busbar_plugin_abi::fail::fact::PJ_END_USER,
+            busbar_plugin_sdk::fail::fact::PJ_END_USER,
             FactVal::Text("private-user".into()),
         )],
         fields: Vec::new(),
         conversation: Some(Arc::new(b"generic-conversation".to_vec().into())),
         content_type: None,
-        expects: Vec::new(),
     }
 }
 
 /// Hook 3.0, what one call is lent. The conversation: the operator's `prompt` grant AND the
-/// image's `FB_WANTS_PROMPT`. The caller (here the end user the plane projected): the
+/// image's `FB_WANTS_CONTENT`. The caller (here the end user the plane projected): the
 /// operator's `user` grant alone, as v1.5.5 gave it; an image has no bit to ask for it (bit 4,
 /// the retired `FB_WANTS_IDENTITY`, changes nothing set or clear), which is what lets
-/// `hook-webrequest`, which declares `FB_WANTS_PROMPT` only, forward the caller a `user: ro`
+/// `hook-webrequest`, which declares `FB_WANTS_CONTENT` only, forward the caller a `user: ro`
 /// grant gives it. The raw body and the verified identity records: never, whatever is granted
 /// or declared.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -261,9 +260,9 @@ async fn a_call_is_lent_the_prompt_by_grant_and_demand_and_the_caller_by_the_ope
         for user in [UserAccess::No, UserAccess::Ro] {
             for demand in [
                 0,
-                abi::FB_WANTS_PROMPT,
+                abi::FB_WANTS_CONTENT,
                 RETIRED,
-                abi::FB_WANTS_PROMPT | RETIRED,
+                abi::FB_WANTS_CONTENT | RETIRED,
             ] {
                 let fixture = Fixture::new();
                 let spy = Arc::new(Spy {
@@ -276,7 +275,7 @@ async fn a_call_is_lent_the_prompt_by_grant_and_demand_and_the_caller_by_the_ope
                 assert_eq!(seen.len(), 1);
                 assert_eq!(
                     seen[0].prompt,
-                    prompt.sends_prompt() && demand & abi::FB_WANTS_PROMPT != 0
+                    prompt.sends_prompt() && demand & abi::FB_WANTS_CONTENT != 0
                 );
                 assert_eq!(
                     seen[0].end_user,
@@ -306,7 +305,7 @@ async fn a_hook_access_is_recorded_as_exactly_what_the_call_was_handed() {
             for user in [UserAccess::No, UserAccess::Ro] {
                 let (fixture, journal) = Fixture::recording().await;
                 let spy = Arc::new(Spy {
-                    facts: abi::FB_WANTS_PROMPT,
+                    facts: abi::FB_WANTS_CONTENT,
                     seen: Mutex::default(),
                 });
                 let call = configured(spy.clone(), prompt, user);
@@ -462,7 +461,7 @@ async fn an_unconfirmed_content_read_cannot_escape_through_weighted_fallback() {
     let mut fixture = Fixture::new();
     fixture.selected.reads = Arc::new(|_, _, _, _| Box::pin(std::future::pending()));
     let spy = Arc::new(Spy {
-        facts: abi::FB_WANTS_PROMPT,
+        facts: abi::FB_WANTS_CONTENT,
         seen: Mutex::default(),
     });
     let mut call = configured(spy.clone(), PromptAccess::Ro, UserAccess::No);
@@ -480,11 +479,10 @@ async fn an_unconfirmed_content_read_cannot_escape_through_weighted_fallback() {
 
 #[test]
 fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
-    use busbar_plugin_abi::fail::fact::*;
+    use busbar_plugin_sdk::fail::fact::*;
     let mut projected = projection();
     projected.facts.extend([
         (PJ_TOTAL_CHARS, FactVal::U(900)),
-        (PJ_MESSAGE_COUNT, FactVal::U(7)),
         (PJ_TEXT_COMPLETE, FactVal::U(1)),
         (PJ_MEMBER, FactVal::Text("m".into())),
     ]);
@@ -499,7 +497,7 @@ fn rewrites_drop_stale_shape_and_overlay_only_actual_plane_facts() {
     assert!(!projected
         .facts
         .iter()
-        .any(|(key, _)| matches!(*key, PJ_MESSAGE_COUNT | PJ_TEXT_COMPLETE)));
+        .any(|(key, _)| *key == PJ_TEXT_COMPLETE));
     assert!(projected
         .facts
         .contains(&(PJ_MEMBER, FactVal::Text("m".into()))));
@@ -548,50 +546,31 @@ fn a_plane_stated_projection_is_kept_by_name_and_type_and_shaped_off_with_the_en
 }
 
 #[test]
-fn deferred_answers_keep_latest_expect_and_declared_defaults_without_fabricating_zero() {
+fn quantities_are_the_operators_expectations_without_fabricating_zero() {
     let classes = vec![
         UsageClass {
             class: "explicit".into(),
-            unit: 1,
             expected_units: Some(99.0),
         },
         UsageClass {
             class: "default".into(),
-            unit: 1,
             expected_units: Some(4.0),
         },
         UsageClass {
             class: "missing".into(),
-            unit: 1,
             expected_units: None,
         },
+        UsageClass {
+            class: "bad".into(),
+            expected_units: Some(f64::NAN),
+        },
     ];
-    let mut projection = Projection::default();
-    for (amount, scale) in [(100, 0), (125, 2)] {
-        let mut answer = Answer::default();
-        answer.expects.push(ExpectItem {
-            class: "explicit".into(),
-            amount,
-            scale,
-        });
-        projection.absorb(&mut answer);
-    }
     let mut out = Vec::new();
-    quantities(&classes, &projection.expects, &mut out).unwrap();
+    quantities(&classes, &mut out);
     assert_eq!(
         out,
-        vec![("explicit".into(), 1.25), ("default".into(), 4.0)]
+        vec![("explicit".into(), 99.0), ("default".into(), 4.0)]
     );
-    assert!(quantities(
-        &classes,
-        &[ExpectItem {
-            class: "undeclared".into(),
-            amount: 1,
-            scale: 0
-        }],
-        &mut out,
-    )
-    .is_err());
 }
 
 /// The stage narrows its candidate list in place while it is the list's only holder, copies the
@@ -748,7 +727,7 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
             1 << abi::POINT_ROUTE
         }
         fn facts(&self) -> u64 {
-            abi::FB_WANTS_PROMPT
+            abi::FB_WANTS_CONTENT
         }
         fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
             assert!(view.conversation.is_none());
@@ -757,11 +736,11 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
                 !view
                     .signals
                     .iter()
-                    .any(|(key, _)| *key == busbar_plugin_abi::fail::fact::PJ_END_USER),
+                    .any(|(key, _)| *key == busbar_plugin_sdk::fail::fact::PJ_END_USER),
                 "a call granted no `user` is shown no caller, whatever its fallback is granted"
             );
             HookCall::Done(Err(busbar_ports::PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
                 text: "unavailable".into(),
                 error: None,
             }))
@@ -780,7 +759,7 @@ async fn fallbacks_reapply_their_own_grants_and_report_their_configured_names() 
         })
     };
     let spy = Arc::new(Spy {
-        facts: abi::FB_WANTS_PROMPT,
+        facts: abi::FB_WANTS_CONTENT,
         seen: Mutex::default(),
     });
     let mut fallback = configured(spy.clone(), PromptAccess::Ro, UserAccess::Ro);
@@ -915,6 +894,73 @@ async fn recs_of(
     recs
 }
 
+/// A hook that keeps each candidate's capacities as its view lent them.
+struct CapacitySpy(Mutex<Vec<Vec<(String, u64)>>>);
+impl HookPort for CapacitySpy {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
+        self.0
+            .lock()
+            .unwrap()
+            .extend(view.candidates.iter().map(|candidate| {
+                candidate
+                    .capacity
+                    .iter()
+                    .map(|(name, amount)| ((*name).to_owned(), *amount))
+                    .collect()
+            }));
+        HookCall::Done(Ok(abstain()))
+    }
+}
+
+/// PT2b F5 (red before): a hook is shown each member's capacities as the member states them
+/// (generic named amounts, core reads none of their names), in name order, and nothing for a
+/// member that states none. Core holds no context window or price of its own to show.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_is_shown_each_members_stated_capacities() {
+    let fixture = Fixture::new();
+    let spy = Arc::new(CapacitySpy(Mutex::default()));
+    let call = configured(spy.clone(), PromptAccess::No, UserAccess::No);
+    let stated = Arc::new(std::collections::BTreeMap::from([
+        (Box::<str>::from("window"), 4000),
+        (Box::<str>::from("depth"), 1),
+    ]));
+    let candidates = vec![
+        CandidateView {
+            facts: CandidateFacts {
+                idx: 0,
+                capacity: Arc::clone(&stated),
+                ..Default::default()
+            },
+            lane: Text::fixed("plane/lane-a"),
+        },
+        CandidateView {
+            facts: CandidateFacts {
+                idx: 1,
+                ..Default::default()
+            },
+            lane: Text::fixed("plane/lane-b"),
+        },
+    ];
+    let projection = Projection::default();
+    let lent = Lent::of(&fixture, candidates, Vec::new());
+    let input = lent.input(&projection, &fixture);
+    assert!(call::one(&call, abi::POINT_ROUTE, &input).await.is_ok());
+    let seen = spy.0.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            vec![("depth".to_owned(), 1), ("window".to_owned(), 4000)],
+            Vec::new()
+        ]
+    );
+}
+
 /// RED before §E (#459): a hook that did not request `candidate_error_rate` was shown it anyway
 /// (the error_rate leak); nor is it shown the breaker or the p95.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1016,37 +1062,40 @@ async fn latency_p95_saturates_at_u32_max() {
     }
 }
 
-/// §E is additive: `_r` became `latency_p95_ms` in place, so the record's size and every offset
-/// are unchanged and an image built before reads the same bytes.
+/// PT2b F5: the record holds only generic member facts. The context window and the per-token
+/// price are gone from it (a member's capacities travel as named attributes, its price as its cost
+/// terms), so the record is 48 bytes; their presence bits 8 and 16 are retired, never reused.
 #[test]
-fn candidate_rec_layout_unchanged() {
+fn candidate_rec_layout_holds_no_window_or_price() {
     use std::mem::{offset_of, size_of};
     type R = abi::CandidateRec;
-    assert_eq!(size_of::<R>(), 64);
+    assert_eq!(size_of::<R>(), 48);
     assert_eq!(offset_of!(R, index), 0);
     assert_eq!(offset_of!(R, flags), 4);
-    assert_eq!(offset_of!(R, context_max), 8);
-    assert_eq!(offset_of!(R, cost_per_mtok_micros), 16);
-    assert_eq!(offset_of!(R, latency_ms), 24);
-    assert_eq!(offset_of!(R, budget_remaining_micros), 32);
-    assert_eq!(offset_of!(R, error_rate_ppm), 40);
-    assert_eq!(offset_of!(R, breaker), 44);
-    assert_eq!(offset_of!(R, rate_headroom_ppm), 48);
-    assert_eq!(offset_of!(R, latency_p95_ms), 52);
-    assert_eq!(offset_of!(R, weight), 56);
-    assert_eq!(offset_of!(R, available_concurrency), 60);
-    // The presence bits are distinct.
+    assert_eq!(offset_of!(R, latency_ms), 8);
+    assert_eq!(offset_of!(R, budget_remaining_micros), 16);
+    assert_eq!(offset_of!(R, error_rate_ppm), 24);
+    assert_eq!(offset_of!(R, breaker), 28);
+    assert_eq!(offset_of!(R, rate_headroom_ppm), 32);
+    assert_eq!(offset_of!(R, latency_p95_ms), 36);
+    assert_eq!(offset_of!(R, weight), 40);
+    assert_eq!(offset_of!(R, available_concurrency), 44);
+    // The presence bits are distinct and none is a retired one.
     let bits = [
         abi::C_HAS_LATENCY,
         abi::C_HAS_BUDGET,
         abi::C_HAS_RATE_HEADROOM,
-        abi::C_HAS_CONTEXT_MAX,
-        abi::C_HAS_COST,
         abi::C_HAS_ERROR_RATE,
         abi::C_HAS_BREAKER,
         abi::C_HAS_LATENCY_P95,
     ];
-    assert_eq!(bits.iter().fold(0, |all, bit| all | bit).count_ones(), 8);
+    let all = bits.iter().fold(0, |all, bit| all | bit);
+    assert_eq!(all.count_ones(), 6);
+    assert!(abi::RETIRED_VALUES.contains(&("C_HAS_CONTEXT_MAX", 8)));
+    assert!(abi::RETIRED_VALUES.contains(&("C_HAS_COST", 16)));
+    assert_eq!(all & (8 | 16), 0);
+    // The content statement keeps its number: a rename moves no number.
+    assert_eq!(abi::FB_WANTS_CONTENT, 1);
 }
 
 /// RED before UD-07 (the owner: "restore core hook signal candidate_error_rate (plane-neutral)";
@@ -1234,7 +1283,7 @@ impl HookPort for Failing {
     }
     fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
         HookCall::Done(Err(busbar_ports::PortError::Failed {
-            code: busbar_plugin_abi::fail::failed::F_LIMIT,
+            code: busbar_plugin_sdk::fail::failed::F_LIMIT,
             text: "no".into(),
             retry_after_s: None,
             backend_status: None,
@@ -1335,7 +1384,7 @@ fn each_units_least_remaining_budget_is_lent_by_name_and_no_plane_can_state_it()
 /// copies nowhere; the plane states the cap under its own `PROJECT_FIELD` name.
 #[test]
 fn a_retired_projection_key_is_not_absorbed() {
-    use busbar_plugin_abi::fail::fact::*;
+    use busbar_plugin_sdk::fail::fact::*;
     let (_, retired) = RETIRED_VALUES[0];
     let mut projected = projection();
     let mut answer = Answer::default();
@@ -1392,7 +1441,7 @@ impl HookPort for OpenHook {
     }
     fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
         HookCall::Done(Err(busbar_ports::PortError::Call(
-            busbar_plugin_abi::fail::CallError::Quarantined,
+            busbar_plugin_sdk::fail::CallError::Quarantined,
         )))
     }
 }
@@ -1437,5 +1486,53 @@ async fn an_open_hook_instance_applies_its_on_error_policy() {
         ran.iter().map(|r| r.failed).collect::<Vec<_>>(),
         vec![true],
         "and the pass is counted as the hook's failure"
+    );
+}
+
+/// F4: 0x12 (the wire turn count), 0x13 (the declared-definition count) and 0x14 (the system text's
+/// chars) were chat-request shape, not kind vocabulary: retired, never reused. A plane that still
+/// states one states a fact core copies nowhere (so no hook is shown it); a plane that has such a
+/// count states it under its own `PROJECT_FIELD` name.
+#[test]
+fn the_chat_shape_projection_keys_are_retired_and_not_absorbed() {
+    use busbar_plugin_sdk::fail::fact::*;
+    for retired in [0x12_u32, 0x13, 0x14] {
+        assert!(
+            RETIRED_VALUES.iter().any(|(_, value)| *value == retired),
+            "{retired:#x} is on the retired list"
+        );
+        let mut projected = projection();
+        let mut answer = Answer::default();
+        answer.facts = vec![(retired, FactVal::U(7)), (PJ_TOTAL_CHARS, FactVal::U(3))];
+        projected.absorb(&mut answer);
+        assert!(projected.facts.contains(&(PJ_TOTAL_CHARS, FactVal::U(3))));
+        assert!(
+            !projected.facts.iter().any(|(key, _)| *key == retired),
+            "{retired:#x} is not absorbed"
+        );
+    }
+}
+
+/// F4 (lead ruling): a rewrite replaces the content, and core cannot tell which of the plane's own
+/// fields (PROJECT_FIELD) were derived from it, so it drops every one of them: no stale count
+/// survives a rewrite. A field the plane restates in its rewrite answer stands.
+#[test]
+fn a_rewrite_drops_every_plane_field_the_plane_does_not_restate() {
+    let mut projected = projection();
+    projected.fields = vec![
+        ("message_count".into(), "7".into()),
+        ("system_chars".into(), "4".into()),
+        ("max_tokens".into(), "64".into()),
+    ];
+    let mut answer = Answer::default();
+    answer.fields = vec![("max_tokens".into(), "32".into())];
+    projected.rewritten(b"new".to_vec().into(), &mut answer);
+    assert_eq!(
+        projected
+            .fields
+            .iter()
+            .map(|(name, value)| (&**name, &**value))
+            .collect::<Vec<_>>(),
+        [("max_tokens", "32")]
     );
 }

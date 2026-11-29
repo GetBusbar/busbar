@@ -227,7 +227,7 @@ impl PortBilling {
             arrived,
         } = admit;
         // The seat's instance lane is the unit's member set and its first lane: the lane shares it.
-        let member_set = String::from(lane.as_str());
+        let member_set: Arc<str> = Arc::from(lane.as_str());
         let grant = admit_declared(&self.gov, &cost, &key, &member_set, arrived, fee_units)?;
         let unit = self.keys.mint();
         let charge = grant.charge().clone();
@@ -370,11 +370,11 @@ pub fn end_of(caller_status: u32, ran: bool) -> UnitEnd {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_billing_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_retirement_money.rs"]
 mod retirement_money;
