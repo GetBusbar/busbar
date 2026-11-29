@@ -98,6 +98,15 @@ indexmap = { version = "2", features = ["serde"], optional = true }
 [dev-dependencies]
 futures = "0.3"
 
+# Core-side tests (they read host_side, feature `host`): skipped by a consumer build without it.
+[[test]]
+name = "slot_cell"
+required-features = ["host"]
+
+[[test]]
+name = "kind_auto_traits"
+required-features = ["host"]
+
 # The JSON facade's own tests (they came with it from busbar-json).
 [[test]]
 name = "json_body"

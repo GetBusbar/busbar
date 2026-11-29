@@ -22,6 +22,12 @@ fn the_ledger_is_generic_and_numbered() {
     assert_eq!(core::mem::size_of::<LedgerRec>(), 8);
     assert_eq!(ledger::MICROS, 1_000_000);
     assert_eq!((ledger::LU_UNREADABLE, ledger::LU_TRUNCATED), (1, 2));
+}
+
+/// Core reads both ledger answers at the top level of an answer (core's side: feature `host`).
+#[cfg(feature = "host")]
+#[test]
+fn both_ledger_answers_are_top_level_records() {
     for answer in [tag::LEDGER, tag::LEDGER_UNREAD] {
         assert_eq!(crate::host_side::answer::top_level(answer), Ok(()));
     }
