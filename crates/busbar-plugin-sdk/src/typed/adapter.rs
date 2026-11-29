@@ -159,6 +159,13 @@ pub fn describe_head<T: Plugin>(d: &mut Describe<'_>) {
 /// one would. A kind arm passes its open and describe functions to `@open`, then its own adapter macro.
 #[macro_export]
 macro_rules! typed_plugin {
+    (Plane, $T:ty $(, $($arm:tt)*)?) => {
+        $crate::typed_plugin! { @open $T
+            [$crate::typed::adapter::open::<$T>]
+            [$crate::typed::plane_adapter::describe::<$T>] }
+        $crate::__typed_plane! { $T }
+        $crate::plugin! { Plane, $T $(, $($arm)*)? }
+    };
     (Secret, $T:ty $(, $($arm:tt)*)?) => {
         $crate::typed_plugin! { @open $T
             [$crate::typed::adapter::open::<$T>]
