@@ -184,6 +184,11 @@ impl Staged {
     pub fn len(&self) -> usize {
         self.0.len()
     }
+    /// The staged records as encoded, for a test that reads them back.
+    #[doc(hidden)]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
 }
 
 /// The plane vocabulary: one typed method per record a plane writes, on every sink.
@@ -315,7 +320,7 @@ sink! {
 impl<'o> Sink for Out<'_, 'o> {
     type W = records::Out<'o>;
     fn w(&mut self) -> &mut Self::W {
-        self.w
+        &mut *self.w
     }
 }
 
@@ -337,7 +342,7 @@ pub enum Answer<'a> {
     Refusal {
         status: u32,
         code: u32,
-        text: &'a str,
+        text: &'a [u8],
     },
     CatMember(&'a str),
     LookupHit {
@@ -431,7 +436,6 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
         rtag::TEXT => Answer::Text(rec.text()?),
         tag::REFUSAL => {
             let (r, text) = rec.pod_tail::<wire::RefusalRec>()?;
-            let text = core::str::from_utf8(text).map_err(|_| records::RecErr::Utf8)?;
             Answer::Refusal {
                 status: r.status,
                 code: r.code,
@@ -565,7 +569,7 @@ pub trait Items {
     fn registration_default_protocol(&mut self, word: &str) -> &mut Self;
     /// D_FORMATS: the settings and data formats written and the oldest converted, and whether `check` settles and
     /// the plugin narrates. One item.
-    fn formats(
+    fn stated_formats(
         &mut self,
         settings: [u32; 2],
         data: [u32; 2],
@@ -743,7 +747,7 @@ impl Items for Describe<'_> {
     fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self {
         wire::DescribeExt::route_auth_path(self, pointer)
     }
-    fn formats(
+    fn stated_formats(
         &mut self,
         settings: [u32; 2],
         data: [u32; 2],
