@@ -280,3 +280,22 @@ fn the_list_may_only_shrink() {
         "{got:?}"
     );
 }
+
+/// nextest's own store layout, with no copy step in CI: one profile per partition (`ci-<job>-<i>-<n>`,
+/// `.config/nextest.toml`), so each partition's report is `<store>/ci-<job>-<i>-<n>/junit.xml`, and the
+/// partitions of a pipeline sit side by side under the store directory as GitLab extracts them.
+#[test]
+fn a_partition_profile_in_the_nextest_store_is_its_report() {
+    let root = scratch("store");
+    let store = root.join("ci-reports/junit");
+    for (profile, rows) in [
+        ("ci-test-1-2", vec![("core", "a", Status::Pass)]),
+        ("ci-test-2-2", vec![("core", "b", Status::Pass)]),
+        ("ci-root-tests-1-1", vec![("dist", "c", Status::Pass)]),
+    ] {
+        std::fs::create_dir_all(store.join(profile)).expect("profile dir");
+        report(&root, &format!("{profile}/junit.xml"), &rows);
+    }
+    let got = red(&root, Mode::Strict);
+    assert!(got.is_empty(), "{got:?}");
+}
