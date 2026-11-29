@@ -10,7 +10,8 @@
 //!
 //! A plane's table (`<plane>-plugin/tests/vendor_spec/xdialect/`, read by
 //! `busbar_plugin_test::spec`) is taken from the plane checkout the engine is pinned to
-//! (`common::pinned_planes::resolve`), except A2A's explicitly pinned engine-owned test corpus:
+//! (`common::pinned_planes::resolve`), except the A2A and llm engine-owned test corpora
+//! (`tests/fixtures/xdialect/<plane>/`, each with its source revision):
 //! the binary is judged against the table of the recorded revision
 //! it links. ONE node is booted from the table's `deploy.yaml` with one far end per upstream
 //! dialect (a stream row's failing run, and a whole row whose far end answers a transient status,
@@ -4179,17 +4180,17 @@ pub fn standard_webhooks_signature(
     )
 }
 
-/// The plane's test corpus. A2A's product pin does not publish its XD-5 test artifacts;
-/// the engine owns a complete copy with its independent source revision recorded alongside it.
+/// The plane's test corpus. The A2A, llm and mcp product pins do not publish their XD test artifacts
+/// (the plugin repositories archived them); the engine owns a complete copy of each, its source revision
+/// recorded alongside it (`tests/fixtures/xdialect/<plane>/SOURCE.md`).
 fn table_dir(plane: &str) -> PathBuf {
-    if plane == "a2a" {
-        return Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdialect/a2a/xdialect");
+    if plane == "a2a" || plane == "llm" {
+        return Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/fixtures/xdialect/{plane}/xdialect"));
     }
-    // The llm plane's twin is named for its noun since PLANE-RENAME-NOUNS (busbar-plane-models).
-    let noun = if plane == "llm" { "models" } else { plane };
     common::pinned_planes::resolve(
         Path::new(env!("CARGO_MANIFEST_DIR")),
-        &format!("crates/busbar-plane-{noun}-plugin/tests/vendor_spec/xdialect"),
+        &format!("crates/busbar-plane-{plane}-plugin/tests/vendor_spec/xdialect"),
     )
 }
 
