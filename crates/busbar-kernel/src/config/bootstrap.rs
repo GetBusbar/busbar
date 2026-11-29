@@ -28,6 +28,8 @@ pub(crate) fn resolve_store_bootstrap_with_security(
     bootstrap.store.clone_from(&deploy.store);
     bootstrap.secrets.clone_from(&deploy.secrets);
     bootstrap.security.clone_from(security);
+    // The crypto backend judges its own section (a licence, say) here as on the complete load.
+    Clone::clone_from(&mut bootstrap.backend_section, &deploy.backend_section);
     bootstrap.limits.clone_from(&deploy.limits);
     bootstrap.advanced.clone_from(&deploy.advanced);
     bootstrap.health.clone_from(&deploy.health);
@@ -43,8 +45,7 @@ pub(crate) fn resolve_store_bootstrap_with_security(
         auth
     });
     let cfg = super::resolve(&bootstrap, &Default::default())?;
-    crate::config_validate::validate_bootstrap_security(&cfg)?;
-    Ok(cfg)
+    crate::config_validate::validate_bootstrap_security(&cfg).map(|()| cfg)
 }
 
 #[cfg(test)]
