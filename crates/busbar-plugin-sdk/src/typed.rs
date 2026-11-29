@@ -12,6 +12,9 @@
 #[doc(hidden)]
 pub mod adapter;
 pub mod conn;
+pub mod plane;
+#[doc(hidden)]
+pub mod plane_adapter;
 pub mod secret;
 #[doc(hidden)]
 pub mod secret_adapter;
