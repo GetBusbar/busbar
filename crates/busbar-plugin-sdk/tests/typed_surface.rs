@@ -5,13 +5,14 @@
 //! no ABI type (only the adapters do), and their top-level public items are the list below. A change to what a
 //! plugin implements is a deliberate edit here, never a side effect of an ABI change.
 
-const TRAIT_FILES: [&str; 6] = [
+const TRAIT_FILES: [&str; 7] = [
     "src/typed.rs",
     "src/typed/auth.rs",
     "src/typed/conn.rs",
     "src/typed/export.rs",
     "src/typed/hook.rs",
     "src/typed/secret.rs",
+    "src/typed/store.rs",
 ];
 
 /// What only an adapter may name: the rc.2 wire's records, tags, call and out shapes, status and host table.
@@ -89,6 +90,8 @@ fn the_public_surface_is_exactly_this() {
         "src/typed.rs: mod hook_adapter",
         "src/typed.rs: mod secret",
         "src/typed.rs: mod secret_adapter",
+        "src/typed.rs: mod store",
+        "src/typed.rs: mod store_adapter",
         "src/typed.rs: struct Child",
         "src/typed.rs: struct FetchHead",
         "src/typed.rs: trait Need",
@@ -121,6 +124,10 @@ fn the_public_surface_is_exactly_this() {
         "src/typed/secret.rs: struct Sugar",
         "src/typed/secret.rs: trait Secret",
         "src/typed/secret.rs: use super::secret_adapter::{Value, ref_schema}",
+        "src/typed/store.rs: trait Store",
+        "src/typed/store.rs: use crate::kinds::store::plumbing",
+        "src/typed/store.rs: use crate::store::{",
+        "src/typed/store.rs: use super::store_adapter::{",
     ];
     assert_eq!(items, expected);
 }
