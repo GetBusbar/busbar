@@ -460,6 +460,16 @@ pub enum Answer<'a> {
     },
     /// The verified subject of an identity.
     IdSubject(&'a str),
+    /// The connect address a R_CONNECT_REQUIRED refusal carries (RF_CONNECT_URL).
+    ConnectUrl(&'a [u8]),
+    /// A channel attachment (CH_ATTACH): its generation, slot, greet word, reserved word and tail.
+    ChAttach {
+        generation: u64,
+        slot: u64,
+        greet: u32,
+        reserved: u32,
+        tail: &'a [u8],
+    },
     /// A stream head's kind (SK_*), its line and its word.
     StreamKind {
         kind: u32,
@@ -611,6 +621,17 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
             }
         }
         rtag::ID_SUBJECT => Answer::IdSubject(rec.text()?),
+        tag::RF_CONNECT_URL => Answer::ConnectUrl(rec.body),
+        tag::CH_ATTACH => {
+            let (a, tail) = rec.pod_tail::<wire::ChanAttach>()?;
+            Answer::ChAttach {
+                generation: a.generation,
+                slot: a.slot,
+                greet: a.greet,
+                reserved: a._r,
+                tail,
+            }
+        }
         tag::STREAM_KIND => {
             let (k, word) = rec.pod_tail::<wire::StreamKindRec>()?;
             Answer::StreamKind {
@@ -725,6 +746,8 @@ pub trait Items {
     fn route_caller(&mut self, route: u32, class: u32) -> &mut Self;
     /// D_ROUTE_ISSUES: `route` issues credentials for its resources.
     fn route_issues(&mut self, route: u32) -> &mut Self;
+    /// D_ROUTE_EMPTY_WALK: `route` serves with no configured member.
+    fn route_empty_walk(&mut self, route: u32) -> &mut Self;
     /// D_ROUTE_MEDIA: `route` opens media sessions (`accepts` RV_ACCEPTs at most, MS_* flags).
     fn route_media(&mut self, route: u32, accepts: u32, flags: u32) -> &mut Self;
 }
@@ -896,6 +919,16 @@ impl Items for Describe<'_> {
             auth: 0,
         };
         self.item_parts(tag::D_ROUTE, &[rec.as_bytes(), path.as_bytes()])
+    }
+    fn route_empty_walk(&mut self, route: u32) -> &mut Self {
+        self.item(
+            tag::D_ROUTE_EMPTY_WALK,
+            records::U32Rec {
+                value: route,
+                _r: 0,
+            }
+            .as_bytes(),
+        )
     }
     fn route_issues(&mut self, route: u32) -> &mut Self {
         wire::route_issues(self, route);
