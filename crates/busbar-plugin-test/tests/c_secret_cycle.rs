@@ -22,10 +22,10 @@ use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::{
     Custody, CustodyDenied, CustodyEvent, CustodyHost, CustodyKey, SecretCustody, SecretSource,
 };
-use busbar_plugin_abi::fail::refused::R_DENIED;
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::scrub::Scrub;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::fail::refused::R_DENIED;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::scrub::Scrub;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::secret::{SecretAnswer, SecretPort};
 use busbar_ports::{CallCx, PortError};
 

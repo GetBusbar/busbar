@@ -7,7 +7,7 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_plugin_abi::slots::{unpack, Slots};
+use busbar_plugin_sdk::slots::{unpack, Slots};
 
 use crate::bridge_fixture::{self as fx, Status};
 

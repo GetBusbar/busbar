@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::{CallCx, PortError};
 
 use super::native_chain::NativeChain;
@@ -74,7 +74,7 @@ impl NativeAdmin {
                 return Ok(PreparedAnswer::NotMine);
             }
             let chain = self.chains.get(name).ok_or(PortError::Call(
-                busbar_plugin_abi::fail::CallError::NotDeclared,
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
             ))?;
             chain.prepare(cx, request).await
         })
@@ -260,7 +260,7 @@ impl Pending {
                     None => Ok(()),
                     Some(core) => match core.standing_in(app, now) {
                         Ok(key) if key.admin.is_some() => Ok(()),
-                        _ => Err(busbar_plugin_abi::fail::refused::R_POLICY),
+                        _ => Err(busbar_plugin_sdk::fail::refused::R_POLICY),
                     },
                 }
             })

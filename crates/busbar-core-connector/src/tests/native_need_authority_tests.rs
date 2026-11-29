@@ -15,11 +15,11 @@ use busbar_kernel::plugin_config::{Binder, ConfigBinder};
 use busbar_kernel::plugin_records::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry,
 };
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_ports::binder::RefSource;
 use busbar_ports::CallCx;
 
@@ -29,13 +29,13 @@ use crate::need::{Admission, Dial, Dialled, FetchReq, HostNeeds, NeedIo, NeedLim
 
 mod fixture {
     use busbar_contract::json::{JsonValueTrait as _, Value};
-    use busbar_plugin_abi::fail::refused::R_INVALID;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::{need, ChainBytes, SecretHandle, TrustHandle};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::Reply;
-    use busbar_plugin_abi::Secret;
+    use busbar_plugin_sdk::fail::refused::R_INVALID;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::{need, ChainBytes, SecretHandle, TrustHandle};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::Reply;
+    use busbar_plugin_sdk::Secret;
 
     pub struct Probe;
 
@@ -151,11 +151,11 @@ mod fixture {
             d.schema(r#"{"type":"object"}"#);
             // INTERFACE-MOVE row 17: the operator's `check_dest` names the private-reach endpoint `check` states.
             d.endpoint_path(
-                busbar_plugin_abi::records::endpoint_purpose::FETCH,
+                busbar_plugin_sdk::records::endpoint_purpose::FETCH,
                 "/check_dest",
             );
             d.item_text(
-                busbar_plugin_abi::secret::tag::D_REF_SCHEMA,
+                busbar_plugin_sdk::secret::tag::D_REF_SCHEMA,
                 r#"{"type":"object"}"#,
             );
         }
@@ -167,7 +167,7 @@ mod fixture {
         }
     }
 
-    busbar_plugin_abi::plugin!(Secret, Probe, name: "fixture-network-authority");
+    busbar_plugin_sdk::plugin!(Secret, Probe, name: "fixture-network-authority");
 }
 
 #[derive(Default)]
@@ -418,7 +418,7 @@ impl Harness {
         let process = busbar_plugin_loader::process::ProcessResources::new().unwrap();
         let binder: Arc<dyn ConfigBinder> = Arc::new(Binder::new(Arc::default(), Vec::new()));
         let mut images = ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::HOST,
+            &busbar_plugin_loader::host_fns::HOST,
             Arc::clone(process.slots()),
             Ceilings::DEFAULT,
         );
@@ -477,6 +477,7 @@ impl Harness {
             caller_upstreams: &[],
             token_exchange_upstreams: &[],
             route_auth: None,
+            expected_units: None,
             store_migration: None,
         };
         self.registry

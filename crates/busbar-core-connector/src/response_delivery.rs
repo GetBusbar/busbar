@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use busbar_contract::response_delivery::{
     CarrierProgress, DeliverySnapshot, DeliveryTerminal, ResponseKey, ResponseStop,
 };
-use busbar_plugin_abi::transport as abi;
+use busbar_plugin_sdk::transport as abi;
 use futures::task::AtomicWaker;
 
 use crate::outbound::delivery::{Delivery as Verdict, Reason, Role, State as Sent};

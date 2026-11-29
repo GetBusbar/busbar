@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::{HookCfg, PolicyOnError, PromptAccess, RootCfg, UserAccess};
-use busbar_plugin_abi::kinds::hook::hook::{FB_WANTS_PROMPT, POINT_REWRITE, POINT_ROUTE};
+use busbar_plugin_sdk::kinds::hook::hook::{FB_WANTS_CONTENT, POINT_REWRITE, POINT_ROUTE};
 use busbar_ports::hook::{HookCall, HookView};
 use busbar_ports::CallCx;
 
@@ -40,7 +40,7 @@ fn named_binding_preserves_the_opened_port_grants_and_error_policy() {
     let hooks = [("guard".into(), definition())].into_iter().collect();
     let ports = [(
         "guard".into(),
-        opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[]),
+        opened(1 << POINT_ROUTE, FB_WANTS_CONTENT, &[]),
     )]
     .into_iter()
     .collect();
@@ -142,7 +142,7 @@ fn missing_port_and_missing_point_refuse_by_configured_name() {
     );
     ports.insert(
         "guard".into(),
-        opened(1 << POINT_REWRITE, FB_WANTS_PROMPT, &[]),
+        opened(1 << POINT_REWRITE, FB_WANTS_CONTENT, &[]),
     );
     let failure = Calls {
         hooks: &hooks,
@@ -171,7 +171,7 @@ fn fallbacks_preserve_every_deadline_grant_and_the_final_terminal() {
         .collect();
     let ports = ["guard", "fallback"]
         .into_iter()
-        .map(|name| (name.into(), opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[])))
+        .map(|name| (name.into(), opened(1 << POINT_ROUTE, FB_WANTS_CONTENT, &[])))
         .collect();
     let words = BTreeMap::new();
     let call = Calls {
@@ -361,7 +361,7 @@ fn scope_priority_and_group_selection_are_frozen_without_candidate_scope_guessin
 
 #[test]
 fn rewrites_keep_scope_order_and_taps_keep_declared_phases() {
-    use busbar_plugin_abi::kinds::hook::hook::POINT_NOTIFY;
+    use busbar_plugin_sdk::kinds::hook::hook::POINT_NOTIFY;
     let mut global = definition();
     global.prompt = PromptAccess::Rw;
     global.priority = 40;
@@ -385,7 +385,7 @@ fn rewrites_keep_scope_order_and_taps_keep_declared_phases() {
                 name.clone(),
                 opened(
                     (1 << POINT_REWRITE) | (1 << POINT_NOTIFY),
-                    FB_WANTS_PROMPT,
+                    FB_WANTS_CONTENT,
                     &[],
                 ),
             )
@@ -455,13 +455,13 @@ fn rewrite_without_declared_prompt_and_missing_fallback_point_refuse() {
     .is_err());
     ports.insert(
         "guard".into(),
-        opened(1 << POINT_REWRITE, FB_WANTS_PROMPT, &[]),
+        opened(1 << POINT_REWRITE, FB_WANTS_CONTENT, &[]),
     );
     hooks.get_mut("guard").unwrap().on_error = Some("fallback".into());
     hooks.insert("fallback".into(), definition());
     ports.insert(
         "fallback".into(),
-        opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[]),
+        opened(1 << POINT_ROUTE, FB_WANTS_CONTENT, &[]),
     );
     assert!(Calls {
         hooks: &hooks,
@@ -1116,7 +1116,7 @@ fn a_prompt_rw_hook_without_on_error_fails_closed() {
         ))
         .unwrap();
         let hooks = [("guard".into(), hook)].into_iter().collect();
-        let ports = [("guard".into(), opened(1 << point, FB_WANTS_PROMPT, &[]))]
+        let ports = [("guard".into(), opened(1 << point, FB_WANTS_CONTENT, &[]))]
             .into_iter()
             .collect();
         let call = Calls {
@@ -1144,7 +1144,12 @@ fn an_output_gate_attached_where_no_plane_states_output_is_refused() {
         .collect::<HookRegistry>();
     let ports = hooks
         .keys()
-        .map(|name| (name.clone(), opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[])))
+        .map(|name| {
+            (
+                name.clone(),
+                opened(1 << POINT_ROUTE, FB_WANTS_CONTENT, &[]),
+            )
+        })
         .collect();
     let words = BTreeMap::new();
     let calls = Calls {
@@ -1185,7 +1190,12 @@ fn an_output_gate_binds_where_the_plane_states_output_and_costs_nothing_elsewher
         .collect::<HookRegistry>();
     let ports = hooks
         .keys()
-        .map(|name| (name.clone(), opened(1 << POINT_ROUTE, FB_WANTS_PROMPT, &[])))
+        .map(|name| {
+            (
+                name.clone(),
+                opened(1 << POINT_ROUTE, FB_WANTS_CONTENT, &[]),
+            )
+        })
         .collect::<BTreeMap<_, _>>();
     let words = BTreeMap::new();
     let pool = crate::config::member_sets::MemberSetCfg {

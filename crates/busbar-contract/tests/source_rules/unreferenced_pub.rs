@@ -22,14 +22,14 @@ const ROOTS: &[&str] = &["crates"];
 /// The contract files whose dead items are gone (or tracked in `ALLOW`).
 const CHECKED: &[&str] = &[
     "plane.rs",
-    "jsonrpc.rs",
+    "crates/busbar-plugin-sdk/src/jsonrpc.rs",
     "export_calls.rs",
     "operation.rs",
-    "media.rs",
+    "crates/busbar-plugin-sdk/src/media.rs",
     "grammar.rs",
-    "net.rs",
+    "crates/busbar-plugin-sdk/src/net.rs",
     "services.rs",
-    "section.rs",
+    "crates/busbar-plugin-sdk/src/section.rs",
     "header.rs",
     "export_stream.rs",
     "kept/off_path.rs",
@@ -48,21 +48,53 @@ const CHECKED: &[&str] = &[
 /// yet. SHRINK-ONLY: a row whose item is gone or now has a caller fails the rule until it is removed.
 const ALLOW: &[(&str, &str, &str)] = &[
     // The plugin interface: named by plugin repositories, not by core.
-    ("jsonrpc.rs", "PARSE_ERROR", "plugin interface"),
-    ("jsonrpc.rs", "error_body", "plugin interface"),
-    ("jsonrpc.rs", "origin_admitted", "plugin interface"),
-    ("jsonrpc.rs", "result_bytes", "plugin interface"),
-    ("jsonrpc.rs", "error_bytes", "plugin interface"),
-    ("jsonrpc.rs", "request_bytes", "plugin interface"),
     (
-        "jsonrpc.rs",
+        "crates/busbar-plugin-sdk/src/jsonrpc.rs",
+        "PARSE_ERROR",
+        "plugin interface",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/jsonrpc.rs",
+        "error_body",
+        "plugin interface",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/jsonrpc.rs",
+        "origin_admitted",
+        "plugin interface",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/jsonrpc.rs",
+        "result_bytes",
+        "plugin interface",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/jsonrpc.rs",
+        "error_bytes",
+        "plugin interface",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/jsonrpc.rs",
+        "request_bytes",
+        "plugin interface",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/jsonrpc.rs",
         "read_response",
         "plugin interface: busbar-plane-mcp plane-tools/src/line.rs:222",
     ),
-    ("net.rs", "dns_name_is_internal", "plugin interface"),
-    ("section.rs", "split_section", "plugin interface"),
     (
-        "section.rs",
+        "crates/busbar-plugin-sdk/src/net.rs",
+        "dns_name_is_internal",
+        "plugin interface",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
+        "split_section",
+        "plugin interface",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
         "MEMBER_PROGRAM",
         "named by a doc link in conn.rs, which another task holds",
     ),
@@ -134,7 +166,13 @@ fn unreferenced() -> BTreeSet<(String, String)> {
     }
     let mut found = BTreeSet::new();
     for file in CHECKED {
-        let rel = format!("{SRC}/{file}");
+        // A file the contract re-exports from busbar-plugin-sdk (shared helpers live once, there) is named by its
+        // repository path; the rest by their path under the contract's `src`.
+        let rel = if file.starts_with("crates/") {
+            file.to_string()
+        } else {
+            format!("{SRC}/{file}")
+        };
         let source = sources
             .iter()
             .find(|s| s.rel == rel)

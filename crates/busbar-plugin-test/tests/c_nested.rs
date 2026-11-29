@@ -8,9 +8,9 @@
 
 use std::cell::RefCell;
 
-use busbar_plugin_abi::host_side::entry;
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME};
+use busbar_plugin_sdk::host_side::entry;
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME};
 
 use crate::arena_rig as rig;
 
@@ -63,7 +63,11 @@ fn nested_arm() {
     entry::guard(OUTER, ENTRY_RESUME, &mut outer_out, |outer| {
         assert_eq!(watch::current_slot(), Some(OUTER));
         let room = rig::entries_that_fit(INNER, ENTRY_CANCEL);
-        assert_eq!(room, busbar_ffi::host::DEPTH - 1, "one entry is ACTIVE");
+        assert_eq!(
+            room,
+            busbar_plugin_sdk::ffi::host::DEPTH - 1,
+            "one entry is ACTIVE"
+        );
 
         // The scanner first sees the outer word; the nested entry runs between two ticks.
         let (seen, reports) = tick();

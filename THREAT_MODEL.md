@@ -91,7 +91,7 @@ traffic there. **Mitigation, two layers:**
   `crates/busbar-kernel-egress/src/trust/net.rs`), after normalizing the authority the way a
   connecting client would: backslash to slash, userinfo stripped, percent-decoding, trailing dot,
   whitespace and control characters, IDNA, and alternate IPv4 spellings (decimal, hex, octal,
-  IPv4-mapped IPv6) (`crates/busbar-contract/src/net.rs`). `path` and `path_base` must begin with
+  IPv4-mapped IPv6) (`crates/busbar-plugin-sdk/src/net.rs`). `path` and `path_base` must begin with
   `/` and the composed URL is re-checked; `token_url` gets the same guard and must be https for
   public hosts (`crates/busbar-kernel/src/config_validate/mod.rs`).
 - **At connect**, the destination guard in the connector judges every dial whatever dialled it

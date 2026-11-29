@@ -11,7 +11,7 @@ fn engine() -> String {
 }
 
 fn target() -> String {
-    let t = busbar_plugin_abi::stamp::target_now();
+    let t = busbar_plugin_sdk::stamp::target_now();
     let end = t.iter().position(|&b| b == 0).unwrap_or(t.len());
     String::from_utf8(t[..end].to_vec()).expect("an ASCII target")
 }

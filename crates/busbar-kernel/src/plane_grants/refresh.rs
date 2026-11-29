@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::auth::AuthPort;
 use busbar_ports::{CallCx, PortError};
 use tokio::sync::OnceCell;

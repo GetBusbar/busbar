@@ -68,7 +68,7 @@ admin API. A listener bound to anything but loopback needs `tls:` or an explicit
 
 Features that keep durable records, such as minted keys and group spend limits, require an explicit Store. Other configurations can omit it. `memory` is compiled in and ephemeral, so
 keys, usage counters, ledgers, the audit trail and rate-card history reset on restart, and one
-warning at boot says so. For durable state, name a durable Store plugin (Linux only in 1.6.0-rc.1: macOS and Windows have the bundled `memory` Store alone until rc.2); see
+warning at boot says so. For durable state, name a durable Store plugin; see
 [configuration](configuration.md) and [plugins](plugins.md).
 
 ## Check a configuration before you boot
@@ -84,12 +84,6 @@ readiness and `GET /livez` liveness; see [operations](operations.md#health--read
 Linux (x86_64 and 64-bit ARM), macOS (Apple silicon and x86_64; final releases only), Windows (x86_64 only) and
 container images. On ARM Linux there are two builds; the table in
 [operations](operations.md) says which instruction-set level each needs.
-
-**Plugins by platform in 1.6.0-rc.1.** Linux loads plugins dropped into `plugins.dir`. macOS and
-Windows run the plugins bundled in the binary only, and a plugin tarball in the plugins directory
-there refuses the boot, naming the plugin and the platform. The durable Stores, hosted sign-in,
-exporters such as Prometheus and the gRPC and WebSocket transports are dropped-in plugins, so they
-need Linux until 1.6.0-rc.2. [Plugins](plugins.md#plugins) lists the bundled set.
 
 On Windows, install with Scoop:
 

@@ -206,17 +206,28 @@ fn the_retired_signal_loads_with_a_warning_and_is_gone() {
     assert!(only_retired.signals.is_empty());
 }
 
-/// `response_units_out` is the only retired entry (a plane's usage, not core vocabulary;
+/// F35: the retired entries are `request_message_count` and `request_system_chars` (a chat request's
+/// turn count and system text, which a plane states as its own projection fields) and
+/// `response_units_out` (a plane's usage, not core vocabulary;
 /// `candidate_error_rate` is core's own breaker fact and was restored by the owner's UD-07), and
 /// retiring or restoring one moves no signal's bit: the catalog stays append-only.
 #[test]
-fn only_response_units_out_is_retired_and_candidate_error_rate_is_live() {
+fn only_the_plane_shaped_signals_are_retired_and_candidate_error_rate_is_live() {
     let retired: Vec<Signal> = Signal::ALL
         .iter()
         .copied()
         .filter(|signal| signal.retired())
         .collect();
-    assert_eq!(retired, [Signal::ResponseUnitsOut]);
+    assert_eq!(
+        retired,
+        [
+            Signal::RequestMessageCount,
+            Signal::RequestSystemChars,
+            Signal::ResponseUnitsOut
+        ]
+    );
+    assert_eq!(Signal::RequestMessageCount.bit(), 2);
+    assert_eq!(Signal::RequestSystemChars.bit(), 3);
     assert!(!Signal::CandidateErrorRate.retired());
     assert_eq!(Signal::CandidateErrorRate.bit(), 5);
     assert_eq!(Signal::ResponseUnitsOut.bit(), 8);
@@ -267,4 +278,15 @@ fn interleaved_repeated_signals_keep_their_values_in_order() {
         tree[Signal::RequestMessageCount.name()],
         crate::json::json!((100..164u64).collect::<Vec<_>>())
     );
+}
+
+/// F35: a 1.5.5 config that names the chat-shaped request signals still loads; they are dropped
+/// with a warning, and the kind-level size signal beside them is kept.
+#[test]
+fn the_chat_shaped_request_signals_load_and_are_dropped() {
+    let stated: Stated = crate::json::parse_str(
+        r#"{"signals": ["request_message_count", "request_total_chars", "request_system_chars"]}"#,
+    )
+    .expect("an old config that names them still loads");
+    assert_eq!(stated.signals, [Signal::RequestTotalChars]);
 }

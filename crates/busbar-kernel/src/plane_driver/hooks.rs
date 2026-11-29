@@ -73,12 +73,11 @@ pub struct CandidateFacts {
     pub provider: Text,
     /// The member's weight.
     pub weight: u32,
-    /// The member's context ceiling.
-    pub context_max: Option<usize>,
     /// The member's tier: the operator's shared text.
     pub tier: Option<Text>,
-    /// The member's cost per million tokens.
-    pub cost_per_mtok: Option<f64>,
+    /// The capacities the member states, each under its opaque name (a want key its plane declares,
+    /// or the operator's `capacity.<name>` tag), shared with the walk. Core holds no window or price.
+    pub capacity: Arc<std::collections::BTreeMap<Box<str>, u64>>,
     /// The host's plane-declared cost terms, already priced for this lane and generation.
     pub route_cost: SignalBag,
     /// The member's tags: the operator's list, shared.

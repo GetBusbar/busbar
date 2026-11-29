@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use busbar_json::{JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
 
 /// The flags that pass through to `cargo metadata` when present, in this order.
 const SELECTORS: [&str; 3] = ["--manifest-path", "--features", "--target"];
@@ -108,8 +108,8 @@ fn no_duplicate_keys(value: &Value) -> Result<(), String> {
 }
 
 fn workspace_lock(metadata: &[u8]) -> Result<PathBuf, String> {
-    let document: Value =
-        busbar_json::parse(metadata).map_err(|error| format!("metadata JSON: {error}"))?;
+    let document: Value = busbar_plugin_sdk::json::parse(metadata)
+        .map_err(|error| format!("metadata JSON: {error}"))?;
     no_duplicate_keys(&document)?;
     let root = document
         .get("workspace_root")

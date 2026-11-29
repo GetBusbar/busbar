@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_STDIO};
+use busbar_plugin_sdk::plane::{CARRIER_DATAGRAM, CARRIER_STDIO};
 use busbar_ports::plane::core_carrier::{
     FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, FRAMED_MESSAGES as CARRIER_FRAMED_MESSAGES,
     HTTP as CARRIER_HTTP,

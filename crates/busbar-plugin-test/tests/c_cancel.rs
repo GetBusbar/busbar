@@ -12,12 +12,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host::{
+use busbar_plugin_sdk::host::{
     BufQueues, CallStack, Caller, ConnId, DirNeed, Driver, FetchNeed, First, InstanceLimits,
     NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
 };
-use busbar_plugin_abi::records::tag;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::records::tag;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_test::FakeNeeds;
 
 use crate::bridge_fixture as fx;

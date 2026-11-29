@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::{LazyLock, RwLock};
 
-use busbar_contract::yaml::{MappingExt, Value};
+// MAX_DEPTH: the deepest a config section is walked, the YAML reader's own nesting bound.
+use busbar_contract::yaml::{MappingExt, Value, MAX_DEPTH};
 
 /// One step of a document path: a mapping key, or a sequence index.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -39,8 +40,6 @@ static LEDGER: LazyLock<RwLock<Ledger>> = LazyLock::new(|| {
         at: HashMap::new(),
     })
 });
-
-const MAX_DEPTH: usize = 128;
 
 fn scalar_text(v: &serde_json::Value) -> Option<String> {
     match v {

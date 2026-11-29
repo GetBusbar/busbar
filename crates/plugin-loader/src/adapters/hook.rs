@@ -11,19 +11,18 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
-use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::{decode_metrics, Answer};
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::host_side::driver::Driver;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_abi::kinds::hook::hook::{
-    tag, Verdict as VerdictRec, M_ON_IO, VERB_REJECT, VERB_REWRITE,
-};
-use busbar_plugin_abi::records::{tag as gtag, RecErr, Records};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
+use busbar_plugin_sdk::fail::{failed, CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::{decode_metrics, Answer};
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::codec::hook::decode_verdict;
+use busbar_plugin_sdk::host_side::driver::Driver;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::{sync_bufs, BufQueues};
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::kinds::hook::hook::M_ON_IO;
+use busbar_plugin_sdk::records::{tag as gtag, RecErr, Records};
+use busbar_plugin_sdk::types::Status;
 
 use crate::call::kinds::hook::Proxy;
 use crate::instance::ErrorBook;
@@ -48,6 +47,8 @@ pub struct HookAdapter<N: Needs> {
     /// Where the METRIC records of an OK answer go (core's recorder, by the instance's configured name); `None`
     /// when core made no recorder.
     metrics: Option<Arc<InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
 }
 
 impl<N: Needs> HookAdapter<N> {
@@ -63,6 +64,7 @@ impl<N: Needs> HookAdapter<N> {
             latch: AtomicBool::new(false),
             io,
             metrics: None,
+            ledger: None,
         }
     }
 
@@ -70,6 +72,14 @@ impl<N: Needs> HookAdapter<N> {
     #[must_use]
     pub fn recording(mut self, metrics: Option<Arc<InstanceMetrics>>) -> Self {
         self.metrics = metrics;
+        self
+    }
+
+    pub(crate) fn ledgering(
+        mut self,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
+    ) -> Self {
+        self.ledger = ledger;
         self
     }
 
@@ -96,12 +106,20 @@ impl<N: Needs> HookAdapter<N> {
     }
 
     /// An answer as the port's value. REFUSED and FAILED are `PortError`s; any other status is a contract break.
-    fn finish(&self, answer: &Answer<'_>) -> Result<HookAnswer, PortError> {
+    fn finish(
+        &self,
+        answer: &Answer<'_>,
+        key: busbar_ports::ledger::LedgerKey,
+    ) -> Result<HookAnswer, PortError> {
         let inst = self.proxy.instance();
         let status = answer.status;
         if status == Status::OK {
-            return decode_ok(answer, &inst.scrub, self.metrics.as_deref())
-                .map_err(|e| PortError::Call(CallError::Fault(e)));
+            let out = decode_ok(answer, &inst.scrub, self.metrics.as_deref())
+                .map_err(|e| PortError::Call(CallError::Fault(e)))?;
+            // SDK rc.2: the hook's LEDGER rows, kept on the request the call was made for.
+            super::record_ledger(answer, self.ledger.as_deref(), key)
+                .map_err(|e| PortError::Call(CallError::Fault(e)))?;
+            return Ok(out);
         }
         let refused = status == Status::REFUSED;
         if !refused && status != Status::FAILED {
@@ -157,7 +175,7 @@ impl<N: Needs> HookPort for HookAdapter<N> {
                     .proxy
                     .on(out, crate::call::at(&cx), point, args.bytes())
                     .map_err(PortError::Call)?;
-                self.finish(&answer)
+                self.finish(&answer, cx.ledger)
             });
             return HookCall::Done(r);
         }
@@ -172,7 +190,7 @@ impl<N: Needs> HookPort for HookAdapter<N> {
                 .on_io(&mut drv, crate::call::at(&cx), req, point)
                 .await
                 .map_err(PortError::Call)?;
-            self.finish(&owned.answer())
+            self.finish(&owned.answer(), cx.ledger)
         }))
     }
 }
@@ -226,7 +244,7 @@ pub fn decode_answer(recs: Records<'_>, scrub: &Scrub) -> Result<HookAnswer, Rec
         for rec in recs {
             let rec = rec?;
             if rec.tag == gtag::METRIC {
-                busbar_plugin_abi::host_side::answer::decode_metric(rec.body)?;
+                busbar_plugin_sdk::host_side::answer::decode_metric(rec.body)?;
             }
         }
     }
@@ -234,66 +252,16 @@ pub fn decode_answer(recs: Records<'_>, scrub: &Scrub) -> Result<HookAnswer, Rec
 }
 
 fn decode_fields(recs: Records<'_>, scrub: &Scrub) -> Result<(HookAnswer, bool), RecErr> {
-    let mut has_metrics = false;
-    let mut recs = recs;
-    let first = recs.next().ok_or(RecErr::Truncated)??;
-    if first.tag != tag::VERDICT {
-        return Err(RecErr::Unknown(first.tag));
-    }
-    let v: VerdictRec = first.pod()?;
-    if v.verb > VERB_REWRITE {
-        return Err(RecErr::Size);
-    }
-    let mut out = HookAnswer {
-        verb: v.verb,
-        // Core clamps to 400..=499 (else 403); 0 or an out-of-range number states no status.
-        reject_status: (v.verb == VERB_REJECT)
-            .then(|| u16::try_from(v.reject_status).ok().filter(|s| *s != 0))
-            .flatten(),
-        order: Vec::new(),
-        restrict: Vec::new(),
-        message: None,
-        rewrite: None,
+    let (read, has_metrics) = decode_verdict(recs)?;
+    let out = HookAnswer {
+        verb: read.verb,
+        reject_status: read.reject_status,
+        order: read.order,
+        restrict: read.restrict,
+        // Operator text from the plugin: scrub first, cut after (I14).
+        message: read.message.map(|m| fail_text(scrub, m).as_ref().into()),
+        rewrite: read.rewrite,
     };
-    let (mut order, mut message, mut rewrite) = (false, false, false);
-    for rec in recs {
-        let rec = rec?;
-        match rec.tag {
-            tag::ORDER => {
-                if core::mem::replace(&mut order, true) || !rec.body.len().is_multiple_of(4) {
-                    return Err(RecErr::Size);
-                }
-                out.order = rec
-                    .body
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|c| u32::from_le_bytes(*c))
-                    .collect();
-            }
-            tag::RESTRICT => out.restrict.push(rec.text()?.into()),
-            tag::MESSAGE => {
-                if core::mem::replace(&mut message, true) {
-                    return Err(RecErr::Size);
-                }
-                // Operator text from the plugin: scrub first, cut after (I14).
-                out.message = Some(fail_text(scrub, rec.text()?).as_ref().into());
-            }
-            tag::REWRITE => {
-                if core::mem::replace(&mut rewrite, true) {
-                    return Err(RecErr::Size);
-                }
-                out.rewrite = Some(rec.body.to_vec());
-            }
-            gtag::METRIC => has_metrics = true,
-            t => return Err(RecErr::Unknown(t)),
-        }
-    }
-    // A REWRITE verdict states a rewrite: without its body the answer is malformed (a FAULT, so the
-    // hook's fallbacks and then its `on_error` decide), never "nothing to rewrite" (Aikido 1074606968).
-    if out.verb == VERB_REWRITE && !rewrite {
-        return Err(RecErr::Truncated);
-    }
     Ok((out, has_metrics))
 }
 
@@ -325,12 +293,13 @@ pub fn port_error(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::fail::failed;
-    use busbar_plugin_abi::fail::refused::R_POLICY;
-    use busbar_plugin_abi::kinds::hook::hook::{
-        tag, VERB_ABSTAIN, VERB_PREFER, VERB_REJECT, VERB_RESTRICT,
+    use busbar_plugin_sdk::fail::failed;
+    use busbar_plugin_sdk::fail::refused::R_POLICY;
+    use busbar_plugin_sdk::kinds::hook::hook::{
+        tag, Verdict as VerdictRec, VERB_ABSTAIN, VERB_PREFER, VERB_REJECT, VERB_RESTRICT,
+        VERB_REWRITE,
     };
-    use busbar_plugin_abi::records::{Reply, Writer};
+    use busbar_plugin_sdk::records::{Reply, Writer};
 
     fn scrub_with(secret: &[u8]) -> Scrub {
         Scrub::from_needles([secret])
@@ -351,8 +320,8 @@ mod tests {
     /// order; a malformed METRIC records nothing and is a FAULT.
     #[test]
     fn an_answers_metric_records_reach_the_sink() {
-        use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
-        use busbar_plugin_abi::types::KindCode;
+        use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
+        use busbar_plugin_sdk::types::KindCode;
         use busbar_ports::metric::{Family, MetricDecl, Recorder, Sample, Scope, Value};
         /// Every observation here fits its declaration: an audited refusal is a failure.
         fn no_refusal(kind: &'static str, instance: &str, reason: &str) {

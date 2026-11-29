@@ -78,10 +78,11 @@ fn a_made_up_unit_cap_is_refused_at_the_fleet_cap_under_its_own_name() {
         caps,
         Caps {
             requests: None,
-            tokens_micros: Some(cap_micros),
             spend: None,
         }
     );
+    let named = units_of(&bucket);
+    assert_eq!(&named[..], &[(FIXTURE_SUM, cap_micros)]);
     let fleet = enabled();
     let mut cell = BudgetCell::fresh(WINDOW);
 
@@ -95,10 +96,10 @@ fn a_made_up_unit_cap_is_refused_at_the_fleet_cap_under_its_own_name() {
     );
 
     // The fleet granted this node the whole cap and has no more to give.
-    let base = figures(&caps, FIXTURE_SUM, Some(&cell), WINDOW, &cost).unwrap();
-    let mut lease = Lease::open(WINDOW, caps, FIXTURE_SUM, base);
+    let base = figures_with(&caps, &named, Some(&cell), WINDOW, &cost).unwrap();
+    let mut lease = Lease::open(WINDOW, caps, named, base);
     lease.granted = Figures {
-        tokens_micros: cap_micros,
+        units: [cap_micros].into_iter().collect(),
         ..Figures::default()
     };
     lease.exhausted = true;
@@ -140,9 +141,9 @@ fn a_bucket_with_no_named_count_cap_judges_no_count() {
     assert_eq!(caps_of(&bucket(&unit_caps)), None);
     let named = [("s4_other_points", 7)];
     let named = bucket(&named);
-    assert_eq!(unit_of(&named), "s4_other_points");
+    assert_eq!(&units_of(&named)[..], &[("s4_other_points", cap_micros(7))]);
     assert_eq!(
-        first_metric(&caps_of(&named).unwrap(), unit_of(&named)),
+        first_metric(&caps_of(&named).unwrap(), &units_of(&named)),
         "s4_other_points"
     );
 }

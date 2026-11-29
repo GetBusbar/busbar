@@ -32,6 +32,10 @@ struct UnitEntry {
     invocation_owner: Option<busbar_contract::services::Incarnation>,
     child_ancestry: Vec<Arc<str>>,
     record: Option<Arc<UnitRecord>>,
+    /// SDK rc.2: the unit's generic ledger (`busbar_ports::ledger`): open from its registration, so a LEDGER row
+    /// a non-plane call states for it (its auth admission, its hooks, its custody) is kept on it; held until the
+    /// unit ends.
+    ledger: Option<Arc<busbar_ports::ledger::OpenLedger>>,
     /// What admitted the unit, for `ticket.take`: `Some(Some(record))` the record of the ticket
     /// the gate spent admitting it, `Some(None)` a key; `None` never stated, or taken. The unit's
     /// end drops what was never taken.
@@ -76,13 +80,14 @@ impl UnitEntry {
 
 pub struct UnitRecords {
     shards: Vec<Mutex<HashMap<u64, UnitEntry>>>,
+    /// SDK rc.2: core's ledger channel, the one every unit's ledger hands its unposted rows down
+    /// (`None`: no core ledger, as in a kernel test).
+    ledger: Option<busbar_ports::ledger::LedgerTx>,
 }
 
 impl Default for UnitRecords {
     fn default() -> Self {
-        Self {
-            shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
-        }
+        Self::with_ledger(None)
     }
 }
 
@@ -93,6 +98,25 @@ impl std::fmt::Debug for UnitRecords {
 }
 
 impl UnitRecords {
+    /// Records whose units' ledgers hand what no one posts down `ledger`.
+    #[must_use]
+    pub fn with_ledger(ledger: Option<busbar_ports::ledger::LedgerTx>) -> Self {
+        Self {
+            shards: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
+            ledger,
+        }
+    }
+
+    /// Core's ledger channel: what a request's preparing ledger and the plane's own rows are sent down.
+    #[must_use]
+    pub fn ledger(&self) -> Option<&busbar_ports::ledger::LedgerTx> {
+        self.ledger.as_ref()
+    }
+
+    fn open_ledger(&self, unit: u64) -> Option<Arc<busbar_ports::ledger::OpenLedger>> {
+        busbar_ports::ledger::open(unit, self.ledger.clone())
+    }
+
     fn lock(&self, unit: u64) -> MutexGuard<'_, HashMap<u64, UnitEntry>> {
         self.shards[(unit as usize) & (SHARDS - 1)]
             .lock()
@@ -102,6 +126,9 @@ impl UnitRecords {
     pub fn admitted(&self, unit: u64, record: UnitRecord) {
         let mut units = self.lock(unit);
         let entry = units.entry(unit).or_default();
+        if entry.ledger.is_none() {
+            entry.ledger = self.open_ledger(unit);
+        }
         entry.signed_authority = None;
         entry.data_gate = None;
         entry.invocation_owner = None;
@@ -120,6 +147,9 @@ impl UnitRecords {
     ) {
         let mut units = self.lock(unit);
         let entry = units.entry(unit).or_default();
+        if entry.ledger.is_none() {
+            entry.ledger = self.open_ledger(unit);
+        }
         entry.signed_authority = None;
         entry.data_gate = None;
         entry.invocation_owner = Some(caller.incarnation().clone());
@@ -145,6 +175,7 @@ impl UnitRecords {
             return false;
         };
         slot.insert(UnitEntry {
+            ledger: self.open_ledger(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::pending(),
@@ -172,6 +203,7 @@ impl UnitRecords {
         };
         let record = Arc::new(record);
         slot.insert(UnitEntry {
+            ledger: self.open_ledger(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::pending(),
@@ -205,6 +237,7 @@ impl UnitRecords {
         };
         let record = Arc::new(record);
         slot.insert(UnitEntry {
+            ledger: self.open_ledger(unit),
             invocation_owner: Some(caller.incarnation().clone()),
             admission_phase: Some(Arc::new(
                 crate::plane_driver::request_admission::AdmissionPhase::unbilled(),
@@ -252,6 +285,7 @@ impl UnitRecords {
             return false;
         };
         slot.insert(UnitEntry {
+            ledger: self.open_ledger(unit),
             record: Some(Arc::new(UnitRecord {
                 principal: Some(authority.original_key().clone()),
                 depth,

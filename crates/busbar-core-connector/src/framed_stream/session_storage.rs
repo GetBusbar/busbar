@@ -22,14 +22,14 @@ impl Payload {
         source: &StorageSource,
         extent: usize,
         encode: impl FnOnce(
-            &mut busbar_plugin_abi::records::Fixed<'_>,
-        ) -> Result<(), busbar_plugin_abi::records::Full>,
+            &mut busbar_plugin_sdk::records::Fixed<'_>,
+        ) -> Result<(), busbar_plugin_sdk::records::Full>,
     ) -> Result<Self, StorageDenied> {
         let credit = source.try_reserve(extent)?;
         let mut bytes = SecureVec::with_capacity(extent).map_err(|_| StorageDenied)?;
         bytes
             .read_into(extent, busbar_contract::secure::Tail::Wipe, |loan| {
-                let mut writer = busbar_plugin_abi::records::Fixed::new(loan);
+                let mut writer = busbar_plugin_sdk::records::Fixed::new(loan);
                 encode(&mut writer)
                     .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
                 Ok(writer.len())

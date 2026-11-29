@@ -2125,7 +2125,7 @@
           },
           "signals": {
             "default": [],
-            "description": "Signals the hook asks for. Retired (hook 2.0 sends them to no hook): `response_units_out`; a config that still names one loads with a warning and the name is dropped.",
+            "description": "Signals the hook asks for. Retired (hook 2.0 sends them to no hook): `request_message_count`, `request_system_chars`, `response_units_out`; a config that still names one loads with a warning and the name is dropped.",
             "items": {
               "enum": [
                 "requested_member",
@@ -13450,6 +13450,13 @@
         "noun": "plugin"
       },
       "plugin.credential.rotate": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plugin"
+      },
+      "plugin.declined": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -51227,7 +51234,6 @@
                   "ingress",
                   "op",
                   "lane",
-                  "provider",
                   "member"
                 ],
                 "fields_override": false,
@@ -51418,7 +51424,7 @@
             },
             "signals": {
               "default": [],
-              "description": "Signals the hook asks for. Retired (hook 2.0 sends them to no hook): `response_units_out`; a config that still names one loads with a warning and the name is dropped.",
+              "description": "Signals the hook asks for. Retired (hook 2.0 sends them to no hook): `request_message_count`, `request_system_chars`, `response_units_out`; a config that still names one loads with a warning and the name is dropped.",
               "items": {
                 "enum": [
                   "requested_member",

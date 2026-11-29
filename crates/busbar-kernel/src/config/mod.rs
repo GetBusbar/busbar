@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 pub mod measurement_rates;
+pub mod pricing;
 pub mod rate_card;
 pub use measurement_rates::PluginRateCards;
 pub mod overlay;
@@ -446,6 +447,9 @@ pub struct RootCfg {
     pub rate_card: Option<std::collections::BTreeMap<String, RateEntryCfg>>,
     /// Every other plane's own fees, by plane registry key. See `DeployCfg::plane_fees`.
     pub plane_fees: PlaneFeesMap,
+    /// Every plane's `expected_units` ([`PlaneExpectedUnits`]), by instance name. See
+    /// `DeployCfg::plane_expected_units`.
+    pub plane_expected_units: PlaneExpectedUnits,
     /// The `store:` block as configured; `None` = the block was ABSENT: no store (UD-09, config is
     /// literal), and every feature that keeps records is refused by name at `--validate` and boot.
     pub store: Option<StoreCfg>,
@@ -803,6 +807,12 @@ pub type PlaneRateCards =
 
 pub type PlaneFeesMap = std::collections::BTreeMap<String, busbar_kernel_ledger::cost::PlaneFees>;
 
+/// SDK rc.2 (money ruling): each plane section's `expected_units` (the operator's expectation per request of each
+/// ledger thing the plane declares), by instance name: lifted off the section like its fees and handed to the
+/// plane's port at open (`InstanceSpec::expected_units`). The plane states no expectation.
+pub type PlaneExpectedUnits =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>;
+
 /// Each plane section's `insecure_transport` as written, by instance name: lifted off the section by
 /// the pre-pass and judged by [`min3::parse_min3`] with every other kind's.
 pub type PlaneInsecureTransport = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
@@ -966,6 +976,11 @@ pub struct DeployCfg {
     /// The top-level `groups:` block - THE one limit tree. Optional; absent = no groups.
     #[serde(default)]
     pub groups: std::collections::BTreeMap<String, GroupCfg>,
+    /// THE ONE PRICING TABLE (owner pricing scheme): `<kind>/<instance>[/<lane>]: {<thing>: <rate>}`, trailing
+    /// wildcards, the most specific entry wins whole ([`pricing`]). Absent = no entry: a plane's own
+    /// `rate_card:` (its permanent alias) prices it alone.
+    #[serde(default)]
+    pub pricing: pricing::PricingCfg,
     /// Every plane's own rate card (#47), keyed by instance name: the reserved `rate_card:` sub-key of
     /// that plane's section, stripped off it before the plane parses the rest (#43). A lifted
     /// CARRIER, like the plane sections below; [`resolve`] composes them into [`RootCfg::rate_card`].
@@ -975,6 +990,10 @@ pub struct DeployCfg {
     /// like its rate card.
     #[serde(skip)]
     pub plane_fees: PlaneFeesMap,
+    /// Every plane's `expected_units` (SDK rc.2): the reserved `expected_units:` sub-key of that plane's
+    /// section, lifted like its fees.
+    #[serde(skip)]
+    pub plane_expected_units: PlaneExpectedUnits,
     /// Every plane section's `insecure_transport` (TRANSPORT-SECURITY-POLICY §4): core's key, lifted off
     /// that section like its rate card, so the plane never sees it. [`min3::parse_min3`] judges it into
     /// [`RootCfg::min3`] keyed (instance name, instance name).
@@ -2561,6 +2580,19 @@ fn resolve_advised(
         }
     }
 
+    // THE ONE PRICING TABLE, lowered onto the rate card's lanes beside the planes' own cards (their alias).
+    let (priced_planes, priced_measured) =
+        match pricing::lower(&deploy.pricing, &deploy.plane_rate_cards) {
+            Ok(lowered) => lowered,
+            Err(refused) => {
+                errors.extend(refused);
+                Default::default()
+            }
+        };
+    if let Err(why) = measurement_rates::validate(&priced_measured) {
+        errors.push(format!("pricing: {why}"));
+    }
+
     if errors.is_empty() {
         let security = deploy.security.clone().unwrap_or_default();
         let retained_catalogs = std::sync::Arc::new(catalogs.clone());
@@ -2591,13 +2623,18 @@ fn resolve_advised(
                 groups: deploy.groups.clone(),
                 // INTERFACE-MOVE row 10, once at config apply: each price-optional class a named lane
                 // leaves unpriced is stated at 0 (free); a price-required one is validation's refusal.
-                rate_card: rate_card::with_optional_zeros(
-                    compose_plane_rate_cards(None, &deploy.plane_rate_cards),
-                    &(crate::plane_driver::registry::plane_decls().iter())
-                        .map(|d| &d.declaration)
-                        .collect::<Vec<_>>(),
+                rate_card: measurement_rates::compose(
+                    rate_card::with_optional_zeros(
+                        compose_plane_rate_cards(None, &priced_planes),
+                        &(crate::plane_driver::registry::plane_decls().iter())
+                            .map(|d| &d.declaration)
+                            .collect::<Vec<_>>(),
+                    )
+                    .as_ref(),
+                    &priced_measured,
                 ),
                 plane_fees: deploy.plane_fees.clone(),
+                plane_expected_units: deploy.plane_expected_units.clone(),
                 store: deploy.store.clone(),
                 secrets: deploy.secrets.clone(),
                 // Core's every-walk attach comes only from the admin overlay (`overlay`), applied
@@ -3028,6 +3065,11 @@ mod provider_debug_redaction_tests;
 #[cfg(busbar_unit_tests = "c")]
 #[path = "tests/one_root_term.rs"]
 mod one_root_term;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
+#[path = "tests/pricing_tests.rs"]
+mod pricing_tests;
 
 pub mod auth;
 pub mod hooks;

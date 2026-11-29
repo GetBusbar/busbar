@@ -417,7 +417,7 @@ impl PluginHttpDispatch for Served {
         // Plugin HTTP dispatch runs on the blocking lane. Collect under the request's
         // exact App generation before making the one synchronous render call.
         let families = match scope {
-            busbar_plugin_abi::kinds::export::export::SCOPE_METRICS => {
+            busbar_plugin_sdk::kinds::export::export::SCOPE_METRICS => {
                 let Ok(runtime) = tokio::runtime::Handle::try_current() else {
                     return EndpointResponse {
                         status: 503,
@@ -436,7 +436,7 @@ impl PluginHttpDispatch for Served {
                     }
                 }
             }
-            busbar_plugin_abi::kinds::export::export::SCOPE_HOOKS => {
+            busbar_plugin_sdk::kinds::export::export::SCOPE_HOOKS => {
                 super::scrape::hook_families(app)
             }
             _ => {

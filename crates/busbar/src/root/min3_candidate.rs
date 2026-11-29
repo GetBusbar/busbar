@@ -368,7 +368,7 @@ impl Factory {
     pub(crate) fn prepare<'a>(
         self: &'a Arc<Self>,
         cfg: &'a busbar_kernel::config::RootCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
     > {
@@ -417,7 +417,7 @@ impl Candidate {
     fn finish<'a>(
         self,
         app: &'a mut busbar_kernel::state::App,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<(), String>> {
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, Result<(), String>> {
         Box::pin(async move {
             let Self { owner, ready, dest } = self;
             // Root sockets and their TLS policy belong to the process, not this generation.

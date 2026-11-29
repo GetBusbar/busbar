@@ -2082,7 +2082,7 @@ impl AdminWalk {
 }
 
 pub(crate) type AdminDoorFuture =
-    busbar_plugin_abi::host_side::caller::BoxFut<'static, busbar_kernel::auth::AdminVerdict>;
+    busbar_plugin_sdk::host_side::caller::BoxFut<'static, busbar_kernel::auth::AdminVerdict>;
 pub(crate) type AdminDoorFn = Arc<dyn Fn(&AdminRequest) -> AdminDoorFuture + Send + Sync>;
 
 /// A test door that identifies every request as the operator, holding `Full`: the door of a test

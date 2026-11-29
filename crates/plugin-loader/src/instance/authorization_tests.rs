@@ -9,11 +9,11 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::auth::{self as abi, tag as t};
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::InstanceLimits;
-use busbar_plugin_abi::records::{tag, FactRec, Records, Reply, Writer};
+use busbar_plugin_sdk::auth::{self as abi, tag as t};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+use busbar_plugin_sdk::records::{tag, FactRec, Records, Reply, Writer};
 use busbar_ports::binder::{ConfigBinder, RefSource};
 
 use super::authorization::{
@@ -55,13 +55,13 @@ fn stated(config: &[u8]) -> Vec<String> {
 }
 
 mod stating {
-    use busbar_plugin_abi::auth;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{endpoint_purpose, settled, Full, Out, Writer};
-    use busbar_plugin_abi::Auth;
+    use busbar_plugin_sdk::auth;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{endpoint_purpose, settled, Full, Out, Writer};
+    use busbar_plugin_sdk::Auth;
 
     pub struct Stating(Vec<String>, Option<String>);
 
@@ -94,7 +94,7 @@ mod stating {
 
     impl Auth for Stating {}
 
-    busbar_plugin_abi::plugin!(Auth, Stating, name: "row26-stating");
+    busbar_plugin_sdk::plugin!(Auth, Stating, name: "row26-stating");
 }
 
 const IDENTITY: &str = "row26-stating";
@@ -102,7 +102,7 @@ const IDENTITY: &str = "row26-stating";
 fn registry() -> Registry {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let mut images = ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &crate::host_fns::HOST,
         Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );
@@ -128,6 +128,7 @@ fn spec<'a>(name: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     }
 }
 
@@ -411,7 +412,7 @@ fn a_stated_origin_that_changes_between_generations_is_reported_once() {
 #[test]
 fn a_statement_in_any_other_auth_answer_is_refused() {
     use crate::adapters::auth::{decode_login, decode_outbound, decode_refresh};
-    use busbar_plugin_abi::records::RecErr;
+    use busbar_plugin_sdk::records::RecErr;
     const URL: &str = "https://idp.example.com/authorize";
     let unknown = Some(RecErr::Unknown(t::AUTHORIZATION_ENDPOINT));
 

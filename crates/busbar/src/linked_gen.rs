@@ -91,7 +91,7 @@ pub const CARRIER_KEYS: &[(&str, &str)] = &[
     ("http", "::busbar_ports::plane::core_carrier::HTTP"),
     ("framed-messages", "::busbar_ports::plane::core_carrier::FRAMED_MESSAGES"),
     ("framed-duplex", "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX"),
-    ("rtc", "::busbar_plugin_abi::plane::CARRIER_DATAGRAM"),
+    ("rtc", "::busbar_plugin_sdk::plane::CARRIER_DATAGRAM"),
 ];
 
 /// The carrier constant [`CARRIER_KEYS`] names for `key` of `table`. Refused: a key that is no carrier (the
@@ -706,8 +706,8 @@ pub fn linked_source(
     }
     out.push_str("];\n");
 
-    // THE RETIRED TABLE: in every build (a deployment may name a retired plugin whatever this build links); every
-    // platform's boot reads it through `root::retired_carriers` to ignore a retired carrier's dropped-in image.
+    // THE RETIRED TABLE: in every build, since every release platform loads plugin images (a deployment may name a
+    // retired plugin whatever this build links); `root::retired_carriers` is its only reader.
     out.push_str(
         "/// The plugins this distribution retired (`[package.metadata.busbar.retired-plugins]`): each one's\n\
          /// identity, its other spellings and what serves instead. Read only by `root::retired_carriers`.\n\

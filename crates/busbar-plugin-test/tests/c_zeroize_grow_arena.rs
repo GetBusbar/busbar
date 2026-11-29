@@ -7,11 +7,11 @@
 //! (tests/c_zeroize_grow.rs). Rule 15: no `unsafe`.
 #![forbid(unsafe_code)]
 
-use busbar_plugin_abi::host::{alg, crypto_status as status, key_form, CryptoReq, CryptoRet, Ctx};
-use busbar_plugin_abi::host_side::entry;
-use busbar_plugin_abi::host_side::host_vt::HOST;
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::types::Bytes;
+use busbar_plugin_loader::host_fns::HOST;
+use busbar_plugin_sdk::host::{alg, crypto_status as status, key_form, CryptoReq, CryptoRet, Ctx};
+use busbar_plugin_sdk::host_side::entry;
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::types::Bytes;
 use busbar_plugin_test::{Block, Watch};
 
 #[global_allocator]

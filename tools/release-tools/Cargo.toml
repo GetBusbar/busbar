@@ -18,7 +18,7 @@ path = "src/main.rs"
 bench = false
 
 [dependencies]
-busbar-json = { path = "../../crates/busbar-json" }
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["json"] }
 
 [lints]
 workspace = true

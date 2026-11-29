@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use busbar_contract::hook_wire::words::WordCatalog;
 use busbar_kernel::preflight::HookImageFacts;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::Images;
+use busbar_plugin_sdk::types::KindCode;
 
 /// The process's native hook facts, installed as `RootInstall.hook_facts`.
 pub(crate) static NATIVE: HookImageFacts = HookImageFacts::new();

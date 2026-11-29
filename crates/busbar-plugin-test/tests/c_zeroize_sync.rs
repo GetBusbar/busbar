@@ -10,10 +10,10 @@
 //! W1-H1: the sync-buffer half is the pool's (`sync_bufs`); the arena half runs through the entry guard's
 //! outermost-exit reset around real sync entries (`entry::guard`).
 
-use busbar_plugin_abi::fail::refused;
-use busbar_plugin_abi::host::sync_bufs;
-use busbar_plugin_abi::records::{tag, FailRec, Writer};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::fail::refused;
+use busbar_plugin_sdk::host::sync_bufs;
+use busbar_plugin_sdk::records::{tag, FailRec, Writer};
+use busbar_plugin_sdk::types::Status;
 
 const SECRET: &[u8] = b"hmac-key-0123456789abcdef";
 
@@ -54,8 +54,8 @@ fn sync_buffers_read_back_zero_after_full_a_refusal_and_an_ok() {
 #[test]
 fn the_arena_reads_back_zero_after_each_sync_entry() {
     use crate::arena_rig::{self as rig, JEFE_DATA, JEFE_KEY};
-    use busbar_plugin_abi::host::{alg, crypto_status as status};
-    use busbar_plugin_abi::host_side::host_vt::HOST;
+    use busbar_plugin_loader::host_fns::HOST;
+    use busbar_plugin_sdk::host::{alg, crypto_status as status};
 
     const SLOT: u32 = 0x00D0_0001;
     let key = [7u8; 32];

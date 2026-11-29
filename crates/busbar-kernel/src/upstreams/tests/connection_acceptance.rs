@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
-use busbar_plugin_abi::host_side::caller::{transport_verdict, Accept, Verdict};
-use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_sdk::host_side::caller::{transport_verdict, Accept, Verdict};
+use busbar_plugin_sdk::need::need_flag::{TLS_NONE, TLS_REQUIRED};
 
 use crate::config::providers::{judge_catalog_file, Library, LibraryPlane, Referrer};
 use crate::plane_driver::port_egress::SeatMemberSet;

@@ -16,14 +16,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_contract::persistence::Decision;
-use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_loader::instance::OpenError;
+use busbar_plugin_sdk::fail::{CallError, FaultReason};
 use busbar_plugin_test::fake_needs::FakeNeeds;
 
 use crate::min3_store::{booted, counts, initialization, inline, lane, read_one};
 
 #[test]
-#[ignore = "owner: W1-L3 (blocked: the rest of the arm needs what no harness reaches: the lane thread's watchdog word (busbar-plugin-abi host_side::watch exposes no read of another thread's word, only `scan`), the kernel readback that resolves a dropped commit (busbar-kernel persistence over a `StoreHandle`, not wired to a harness), and the 30 s `migrate` under CEIL_MIGRATE; the commit/no-worker-blocked/NEED/drop/clamp/inline halves run as the sibling tests)"]
+#[ignore = "owner: W1-L3 (blocked: the rest of the arm needs what no harness reaches: the lane thread's watchdog word (busbar-plugin-sdk host_side::watch exposes no read of another thread's word, only `scan`), the kernel readback that resolves a dropped commit (busbar-kernel persistence over a `StoreHandle`, not wired to a harness), and the 30 s `migrate` under CEIL_MIGRATE; the commit/no-worker-blocked/NEED/drop/clamp/inline halves run as the sibling tests)"]
 fn a_blocking_store_runs_on_the_lane() {
     todo!("owner: W1-L3 (C-STORE-LANE)")
 }
@@ -167,8 +167,8 @@ fn a_need_from_a_lane_store_is_fault_need_not_allowed() {
 /// ceiling becomes the lane column's 120 s.
 #[test]
 fn a_ceiling_above_the_lane_range_is_clamped_and_logged() {
-    use busbar_plugin_abi::host_side::HOST;
     use busbar_plugin_loader::admit::admit_header;
+    use busbar_plugin_loader::host_fns::HOST;
 
     use busbar_plugin_loader::instance::{Ceilings, ImagesBuilder};
 
@@ -182,7 +182,7 @@ fn a_ceiling_above_the_lane_range_is_clamped_and_logged() {
     images.admit(admitted).expect("the lane image is described");
     let clamps = capture.with_message("plugin ceiling clamped into its range");
     assert_eq!(clamps.len(), 1, "one clamp, logged once");
-    let scan_bit = busbar_plugin_abi::kinds::store::store::M_SCAN
+    let scan_bit = busbar_plugin_sdk::kinds::store::store::M_SCAN
         .trailing_zeros()
         .to_string();
     assert_eq!(clamps[0].field("entry"), Some(scan_bit.as_str()));

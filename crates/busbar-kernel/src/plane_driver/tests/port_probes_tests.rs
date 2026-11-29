@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_plugin_abi::plane::{ATT_DECLINE, F_PROBE_OK, P_END, P_HEAD};
+use busbar_plugin_sdk::plane::{ATT_DECLINE, F_PROBE_OK, P_END, P_HEAD};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -55,7 +55,7 @@ impl Calls for Plane {
         _: &[u8],
         _: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        assert_eq!(from, busbar_plugin_abi::plane::FROM_UPSTREAM);
+        assert_eq!(from, busbar_plugin_sdk::plane::FROM_UPSTREAM);
         assert!(flags == P_HEAD || flags == P_END);
         Ok(())
     }
@@ -326,7 +326,7 @@ async fn a_probe_writes_no_dispatch_record() {
             Arc::clone(&rig.egress),
             Arc::new(crate::teller::Kernel::new()),
             "p".into(),
-            busbar_plugin_abi::host_side::caller::Accept::default(),
+            busbar_plugin_sdk::host_side::caller::Accept::default(),
             targets,
             crate::plane_driver::verify_step::SeatVerify::new(None, "p"),
         );

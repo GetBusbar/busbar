@@ -365,7 +365,7 @@ async fn hydrated_standing_refusals_preserve_each_source_branch() {
 fn current_credential_codes_use_the_existing_auth_refusal_map() {
     use super::current_credential::CurrentCredentialRefusal as Refusal;
     use crate::refusal::{CoreRefusals, RefusalMap};
-    use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_EXPIRED};
+    use busbar_plugin_sdk::fail::refused::{R_BAD_CREDENTIAL, R_EXPIRED};
     let map = CoreRefusals::new();
     for reason in [Refusal::Expired, Refusal::KeyExpired] {
         let reply = map.for_auth(1, reason.auth_code().expect("auth code"));

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 // The test binary runs on the shipped allocator, so the wipe proofs (busbar_contract::canary_scan) read what
 // production would leave behind in freed memory.

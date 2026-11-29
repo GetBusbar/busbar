@@ -18,21 +18,21 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 
-use busbar_ffi::host::{OpenAnswer, OutLease};
-use busbar_ffi::image::Admitted;
-use busbar_plugin_abi::fail::{CallError, Fail, FaultReason};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::driver::{Driver, Image, Instance, InstanceParts};
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::host_side::scrub::Scrub;
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plane::{self, PlaneReq, Target};
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Out, Records, Reply, TokenRec, Writer};
-use busbar_plugin_abi::types::{Bytes, KindCode, Slice, Status, Str};
-use busbar_plugin_abi::Plane;
+use crate::host_fns::HOST;
+use busbar_plugin_sdk::fail::{CallError, Fail, FaultReason};
+use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+use busbar_plugin_sdk::ffi::image::Admitted;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::driver::{Driver, Image, Instance, InstanceParts};
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::host_side::scrub::Scrub;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plane::{self, PlaneReq, Target};
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::records::{tag, Out, Records, Reply, TokenRec, Writer};
+use busbar_plugin_sdk::types::{Bytes, KindCode, Slice, Status, Str};
+use busbar_plugin_sdk::Plane;
 
 use crate::call::kinds::plane::{self as session_calls, Proxy};
 use crate::call::Mono;
@@ -43,7 +43,7 @@ const MAX_OUT: usize = 1 << 16;
 /// The variant (`Target::attempt`, `render`'s `what`) that makes the image forge.
 const FORGE: u32 = 1;
 /// The context the image forges: a session token (bit 63) of a slot and generation the host never handed it.
-const FORGED: u64 = busbar_ffi::TOKEN_SESSION | (1 << 32) | 7;
+const FORGED: u64 = busbar_plugin_sdk::ffi::TOKEN_SESSION | (1 << 32) | 7;
 
 /// The plane image: `request` opens a session; `upstream`, `render` and the async `admin` answer OK, and on
 /// [`FORGE`] lead that answer with the forged session TOKEN.
@@ -123,7 +123,7 @@ mod forger {
         }
     }
 
-    busbar_plugin_abi::plugin!(Plane, Forger);
+    busbar_plugin_sdk::plugin!(Plane, Forger);
 }
 
 /// The forging image, admitted and opened, as the registry builds the instance from an OK + INSTANCE answer,

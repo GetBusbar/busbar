@@ -11,12 +11,12 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::{
+use busbar_plugin_sdk::fail::{refused, Fail};
+use busbar_plugin_sdk::host::{
     alg, crypto_status, CryptoErr, CryptoReq, CryptoRet, Ctx, Digest, Hash, Host, HostExt, HostFns,
     Key,
 };
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::types::Status;
 
 /// The CRYPTO-SEAM deny list the stub states (`supports` false for MD5 and RSA_OAEP_SHA1): those two algs answer
 /// UNAVAILABLE; any other request is outside this case and answers INVALID.
@@ -92,8 +92,9 @@ fn unsupported_algs_through_host_vt_on_the_stub_backend() {
 /// busbar#262: the real `HOST` (host_vt) over the CRYPTO-SEAM stub backend, shared by C-RANDOM, C-UNAVAILABLE
 /// and C-CRYPTO-SELFTEST (a)-(c). host_vt only runs over the stub in a scratch build: the root `[patch]` on the
 /// backend's git URL cannot resolve offline, so (the tests/fips_gate.rs pattern) the scratch workspace builds
-/// busbar-plugin-abi's and the facade's own sources as packages of their names, with busbar-ffi[host] by path
-/// and the stub (`crates/busbar-crypto/fixtures/fips_gate/backend.rs`) named as the facade's
+/// busbar-plugin-sdk[host] by path (it builds alone), the facade's own sources as a package of its name under the
+/// name core gives it (`busbar_contract::crypto`), core's crypto bodies (busbar-plugin-loader `host_fns.rs`, a
+/// module of the probe) and the stub (`crates/busbar-crypto/fixtures/fips_gate/backend.rs`) named as the facade's
 /// `busbar-crypto-backend` by path, offline, on the workspace's lock. The probe
 /// (`tests/fixtures/host_vt_probe.rs`) makes every call inside one `entry::guard` entry and prints one line per
 /// answer.
@@ -113,7 +114,7 @@ pub(crate) mod stub_host_vt {
         static DIR: OnceLock<PathBuf> = OnceLock::new();
         DIR.get_or_init(|| {
             let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("host-vt-stub");
-            for sub in ["abi", "facade", "backend"] {
+            for sub in ["contract", "facade", "backend"] {
                 std::fs::create_dir_all(dir.join(sub)).unwrap();
             }
             let crates = here().join("..");
@@ -133,18 +134,21 @@ name = "probe"
 path = '{probe}'
 
 [dependencies]
-busbar-plugin-abi = {{ path = "abi" }}
+busbar-plugin-sdk = {{ path = '{sdk}', features = ["host"] }}
 busbar-crypto = {{ path = "facade" }}
+busbar-contract = {{ path = "contract" }}
 
 [workspace]
 "#,
                 probe = here().join("tests/fixtures/host_vt_probe.rs").display(),
+                sdk = crates.join("busbar-plugin-sdk").display(),
             );
-            let abi = format!(
-                r#"[package]
-name = "busbar-plugin-abi"
+            // Core's crypto bodies (busbar-plugin-loader `host_fns`, which the probe compiles as its own module)
+            // name the facade as `busbar_contract::crypto`, as core does; this package gives them that one name.
+            let contract = r#"[package]
+name = "busbar-contract"
 version = "1.6.0"
-edition = "2024"
+edition = "2021"
 publish = false
 autobins = false
 autoexamples = false
@@ -152,29 +156,11 @@ autotests = false
 autobenches = false
 
 [lib]
-name = "busbar_plugin_abi"
-path = '{lib}'
+path = "lib.rs"
 
 [dependencies]
-zerocopy = {{ version = "0.8", features = ["derive"] }}
-busbar-ffi = {{ path = '{ffi}', features = ["host"] }}
-busbar-secure = {{ path = '{secure}' }}
-busbar-crypto = {{ path = "../facade" }}
-arc-swap = "1"
-base64 = "0.22"
-percent-encoding = "2.3.2"
-hex = "0.4.3"
-crossbeam-queue = {{ version = "0.3", default-features = false, features = ["std"] }}
-zeroize = "1"
-
-[features]
-default = ["host"]
-host = []
-"#,
-                lib = crates.join("busbar-plugin-abi/src/lib.rs").display(),
-                ffi = crates.join("busbar-ffi").display(),
-                secure = crates.join("busbar-secure").display(),
-            );
+busbar-crypto = { path = "../facade" }
+"#;
             let facade = format!(
                 r#"[package]
 name = "busbar-crypto"
@@ -217,6 +203,7 @@ path = '{lib}'
 api1 = []
 api2 = []
 api3 = []
+api4 = []
 silent = []
 missing = []
 "#,
@@ -225,7 +212,12 @@ missing = []
                     .display(),
             );
             std::fs::write(dir.join("Cargo.toml"), probe).unwrap();
-            std::fs::write(dir.join("abi/Cargo.toml"), abi).unwrap();
+            std::fs::write(dir.join("contract/Cargo.toml"), contract).unwrap();
+            std::fs::write(
+                dir.join("contract/lib.rs"),
+                "//! The facade under core's name for it (`busbar_contract::crypto`).\n#![forbid(unsafe_code)]\npub use busbar_crypto as crypto;\n",
+            )
+            .unwrap();
             std::fs::write(dir.join("facade/Cargo.toml"), facade).unwrap();
             std::fs::write(dir.join("backend/Cargo.toml"), stub).unwrap();
             std::fs::copy(here().join("../../Cargo.lock"), dir.join("Cargo.lock")).unwrap();

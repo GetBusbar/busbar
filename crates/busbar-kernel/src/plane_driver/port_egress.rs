@@ -5,7 +5,7 @@
 //! old `far_end.rs` walk ([`EgressFarEnd`], async and token-bound) ported onto the port driver's seams.
 //!
 //! [`WalkMembers`] is [`Members`] and [`WalkSend`] is [`UpSend`] over any [`FarEnd`]: `next` is the walk's own
-//! pick (breaker, permit, member set terminals, W_UPSTREAM through `allowed_member`, W_AFFINITY and the stream want
+//! pick (breaker, permit, member set terminals, W_UPSTREAM through `allowed_member`, W_STICKY and the stream want
 //! through the route), `open` is the far end's own `send` and `next` (the durable dispatch record, the member's
 //! auth fields, the connector's open) with the reply read piece by piece, and the plane's verdicts are the
 //! breaker's inputs (`failed` and `served` are `judged_stating`). Every step is awaited on the session's own task:
@@ -37,9 +37,9 @@ use busbar_contract::transport::codes::{
 use busbar_kernel_egress::ports::{
     Breaker, DestinationId, Outcome, ProbeDispatch, ReportedHardDown,
 };
-use busbar_plugin_abi::host_side::caller::Accept;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::Accept;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{
     ATT_HARD, CARRIER_DEFAULT, FC_AUTH, FC_BILLING, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
 };
@@ -50,8 +50,8 @@ use super::port_probes::ProbeFar;
 use super::port_serve::{Ran, SessionRun};
 use super::port_session::{Owned, SessionError, UpExchange};
 use super::port_upstream::{
-    target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, SendFailed, TargetIdentity,
-    UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
+    target_flags, Candidate, Chunk, Failure, Members, ProbeOutcome, RoutedHold, SendFailed,
+    TargetIdentity, UpChunks, UpOpen, UpReply, UpSend, Wants, Whole,
 };
 use super::request_admission::{AdmittedRequest, RequestMemberSetReceipt, RequestWalk};
 pub(crate) use super::route::operator_name;
@@ -401,6 +401,12 @@ struct Shared<'a, F: FarEnd> {
     sight: Owned<bool>,
     /// Picks made so far (the walk's attempt number).
     picks: Owned<u32>,
+    /// The member picked before the request's money ([`Members::choose`]): the next pick hands it
+    /// out first, now its money is held at its price.
+    chosen: Owned<Option<Candidate>>,
+    /// The walk is choosing before the money: no admission exists yet to judge a lane unpriced by;
+    /// the admission itself refuses unpriced usage for a principal with a spend budget.
+    choosing: Owned<bool>,
     /// Whether the member in hand has already carried an exchange. Later exchanges must
     /// finish its prior admission and open a fresh one through `FarEnd::followup`.
     member_sent: Owned<bool>,
@@ -554,6 +560,8 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 sighting: false,
                 sight: Owned::new(false),
                 picks: Owned::new(0),
+                chosen: Owned::new(None),
+                choosing: Owned::new(false),
                 member_sent: Owned::new(false),
                 names: Owned::new((Text::EMPTY, Text::EMPTY)),
                 exhausted_wait: Owned::new(None),
@@ -740,8 +748,35 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         true
     }
 
+    async fn choose(&mut self, wants: &Wants) -> RoutedHold {
+        // The pick the walk would make first, made now: verified as every pick is, in hand, never
+        // dialled until the money is held. No member: the walk's candidates are held at their dearest.
+        self.0.choosing.set(true);
+        let picked = self.next(wants).await;
+        self.0.choosing.set(false);
+        match picked {
+            Some(candidate) => {
+                let lane = Arc::from(money_lane(&candidate));
+                self.0.chosen.set(Some(candidate));
+                RoutedHold::Member(lane)
+            }
+            None => self.dearest(wants),
+        }
+    }
+
     async fn next(&mut self, wants: &Wants) -> Option<Candidate> {
         let s = self.0;
+        // The member chosen before the money goes first, its pick already in hand; one whose lane the
+        // admitted rate card cannot price is passed over, as any such pick is.
+        if let Some(chosen) = s.chosen.take() {
+            if !s
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.lane_unpriced(money_lane(&chosen)))
+            {
+                return Some(chosen);
+            }
+        }
         s.selected.set(None);
         if wants.sight {
             // A sighting fetch is the operator's own act (W_SIGHT): a caller's request or a bound
@@ -818,9 +853,10 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     s.verified.set(true);
                     // A member whose lane the request's rate card cannot price is never dialled:
                     // the call is refused before it is served, never served as free (#42).
-                    if s.pending
-                        .as_ref()
-                        .is_some_and(|pending| pending.lane_unpriced(money_lane(&candidate)))
+                    if !s.choosing.get()
+                        && s.pending
+                            .as_ref()
+                            .is_some_and(|pending| pending.lane_unpriced(money_lane(&candidate)))
                     {
                         tracing::warn!(
                             member = %candidate.upstream,
@@ -961,21 +997,21 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         // No member of the walk is served by the provider the request names (W_PROVIDER): not found, alike on
         // every plane, which renders it in its own words.
         if s.unserved.get() {
-            return Some(busbar_plugin_abi::fail::refused::R_NOT_FOUND);
+            return Some(busbar_plugin_sdk::fail::refused::R_NOT_FOUND);
         }
         // No verified member remained: the unit is refused as not trusted, alike on every plane.
         if s.untrusted.get() && !s.verified.get() {
-            return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
+            return Some(busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED);
         }
         // A member's far end was refused at its handshake as not the destination configured (its key moved
         // from its pin, its certificate does not name the host, or it chains to no root the destination trusts): a possible interception is refused as not
         // trusted, never answered as an outage (OWNER RULING 6).
         if s.far.get().is_some_and(|far| far.untrusted(s.token)) {
-            return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
+            return Some(busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED);
         }
         // The last member wanted the caller's own connection, which the caller does not hold.
         self.connect_required()
-            .map(|_| busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED)
+            .map(|_| busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED)
             // The last member was a Caller source refused for the caller's own key (CALLER-KEY rule 7): 401, its
             // cause as the far end stated it: the key on the carrier refused, or no key on it.
             .or_else(|| {
@@ -984,9 +1020,9 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                         .get()
                         .is_some_and(|far| far.caller_key_refused(s.token))
                     {
-                        busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL
+                        busbar_plugin_sdk::fail::refused::R_BAD_CREDENTIAL
                     } else {
-                        busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED
+                        busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED
                     }
                 })
             })
@@ -1526,7 +1562,7 @@ pub(crate) fn route_of(
             not(test),
             expect(
                 clippy::disallowed_methods,
-                reason = "once per walk built: one copy of the FORWARD's W_UPSTREAM name, a record of a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room); the route owns it for the walk"
+                reason = "once per walk built: one copy of the FORWARD's W_UPSTREAM name, a record of a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room); the route owns it for the walk"
             )
         )]
         allowed_member: wants.upstream.as_deref().map(str::to_owned),

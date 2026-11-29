@@ -15,7 +15,7 @@ use busbar_core_connector::datagram::secure::DtlsHostCert;
 use busbar_core_connector::datagram::DatagramAudit;
 use busbar_core_connector::guard::Guard;
 use busbar_kernel::audit::auditlog::{AuditRowInput, AUDIT_ACTIONS};
-use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM};
+use busbar_plugin_sdk::transport::{FB_CLIENT, FB_DATAGRAM};
 
 use super::MediaBoot;
 use crate::root::min3_boot::transports::tests::with_facts;

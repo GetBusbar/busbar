@@ -112,12 +112,11 @@ pub fn create_dir_all(path: &Path) -> io::Result<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
-    // One observation decides: separate `is_dir` and `exists` checks let a racing creator make the directory
-    // between them, and the loser then reported the new directory as "not a directory".
+    // One look at the path: `is_dir` then `exists` were two, and a racer creating the
+    // directory between them read as "exists and is not a directory".
     match std::fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => return Ok(()),
+        Ok(found) if found.is_dir() => return Ok(()),
         Ok(_) => return Err(crate::cold::durable::not_a_directory(path)),
-        // Missing (or unreadable): `create_dir` below creates it or reports the real failure.
         Err(_) => {}
     }
     // Only a missing ancestor is created; an existing one that is not a directory is left to

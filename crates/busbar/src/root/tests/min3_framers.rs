@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT, CARRIER_STDIO};
-use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT, CARRIER_STDIO};
+use busbar_plugin_sdk::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::plane::core_carrier;
 
 use super::{CarrierRefused, Carriers, NativeFramers};
@@ -325,10 +325,10 @@ fn the_installed_table_names_each_transport_by_the_words_it_declares() {
         "no scheme stated: nothing is installed"
     );
 
-    let protocol = busbar_plugin_abi::transport::tag::D_PROTOCOL;
+    let protocol = busbar_plugin_sdk::transport::tag::D_PROTOCOL;
     let items: [(u16, &[u8]); 3] = [
         (protocol, b"x-proto"),
-        (busbar_plugin_abi::transport::tag::D_MESSAGES, b""),
+        (busbar_plugin_sdk::transport::tag::D_MESSAGES, b""),
         (protocol, b"x-other"),
     ];
     assert_eq!(

@@ -3,7 +3,7 @@
 
 use super::*;
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
-use busbar_plugin_abi::records::{Records, U32Rec};
+use busbar_plugin_sdk::records::{Records, U32Rec};
 
 #[tokio::test]
 async fn native_http_response_uses_funded_records_and_a_streaming_body_window() {
@@ -20,7 +20,7 @@ async fn native_http_response_uses_funded_records_and_a_streaming_body_window() 
         .append("x-order", "two".parse().unwrap());
     let mut pieces = ResponsePieces::new(response, source).unwrap();
     let head = pieces.next().await.unwrap().unwrap();
-    assert_eq!(head.piece, busbar_plugin_abi::transport::E_HEAD);
+    assert_eq!(head.piece, busbar_plugin_sdk::transport::E_HEAD);
     let mut records = Records::new(head.bytes.as_slice());
     assert_eq!(
         records
@@ -91,7 +91,7 @@ fn funded_fixed_encoding_abandons_partial_records_on_error_or_unwind() {
     let request = budget.try_enter(AdmissionClass::Data).unwrap();
     assert!(Payload::encode(&request.storage(), 32, |writer| {
         writer.put_text(tag::TEXT, "secret")?;
-        Err(busbar_plugin_abi::records::Full)
+        Err(busbar_plugin_sdk::records::Full)
     })
     .is_err());
     assert_eq!(budget.used(), (0, 0));

@@ -10,7 +10,7 @@ use crate::admit::Signer;
 fn plane(legacy: bool) -> Described {
     let mut items = Vec::new();
     if legacy {
-        items.push((busbar_plugin_abi::plane::tag::D_LEGACY_CLASS, Vec::new()));
+        items.push((busbar_plugin_sdk::plane::tag::D_LEGACY_CLASS, Vec::new()));
     }
     Described {
         kind: KindCode::Plane,
@@ -25,7 +25,7 @@ fn plane(legacy: bool) -> Described {
 
 fn builder() -> ImagesBuilder {
     ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &crate::host_fns::HOST,
         Arc::new(SlotTable::new()),
         Ceilings::DEFAULT,
     )

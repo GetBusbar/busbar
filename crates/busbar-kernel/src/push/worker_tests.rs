@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::refused::R_DENIED;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::tag as plane;
-use busbar_plugin_abi::records::{tag, Reply, Writer};
+use busbar_plugin_sdk::fail::refused::R_DENIED;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::tag as plane;
+use busbar_plugin_sdk::records::{tag, Reply, Writer};
 use tokio::sync::mpsc;
 
 use super::{worker, ConnectorPushSink, StorePushQueue};
@@ -316,6 +316,6 @@ async fn a_failed_scheduling_scan_preserves_a_completed_delivery() {
     })
     .await;
     assert!(scheduled.is_err());
-    assert_eq!(observed, [busbar_plugin_abi::plane::PUSH_DELIVERED]);
+    assert_eq!(observed, [busbar_plugin_sdk::plane::PUSH_DELIVERED]);
     assert_eq!(queue.queued(&who.caller()).await.unwrap(), 0);
 }

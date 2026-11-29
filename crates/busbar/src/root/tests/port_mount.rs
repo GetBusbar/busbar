@@ -357,7 +357,7 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
 #[test]
 fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     use busbar_kernel::governance::LimitBlocked;
-    use busbar_plugin_abi::fail::refused::{R_BUDGET, R_POLICY, R_RATE_LIMITED};
+    use busbar_plugin_sdk::fail::refused::{R_BUDGET, R_POLICY, R_RATE_LIMITED};
     let limit = |metric: &'static str, retry_after| LimitBlocked::Limit {
         group: busbar_contract::kept::Text::fixed("g"),
         metric,
@@ -459,8 +459,8 @@ mod upgrade {
     use busbar_kernel::inbound::native::RouteBinding;
     use busbar_kernel::plane_driver::port_routes::Mounted;
     use busbar_kernel::plane_driver::port_session::ToClient;
-    use busbar_plugin_abi::fail::refused::{R_INVALID, R_UNSUPPORTED};
-    use busbar_plugin_abi::plane::ROUTE_UPGRADE;
+    use busbar_plugin_sdk::fail::refused::{R_INVALID, R_UNSUPPORTED};
+    use busbar_plugin_sdk::plane::ROUTE_UPGRADE;
     use busbar_ports::plane::route_who::PRINCIPAL;
 
     use super::super::*;
@@ -629,10 +629,10 @@ mod native_route_plan {
     use busbar_kernel::plane_driver::route_tables::ConfigTables;
     use busbar_kernel::plane_routes::KernelRefusal;
     use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
-    use busbar_plugin_abi::fail::FaultReason;
-    use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::{RENDER_REFUSAL, ROUTE_ADMIN};
-    use busbar_plugin_abi::records::Reply;
+    use busbar_plugin_sdk::fail::FaultReason;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
+    use busbar_plugin_sdk::plane::{RENDER_REFUSAL, ROUTE_ADMIN};
+    use busbar_plugin_sdk::records::Reply;
     use busbar_ports::plane::route_who::{OPERATOR, PRINCIPAL};
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
@@ -711,7 +711,7 @@ mod native_route_plan {
 
     impl PlanePort for Plane {
         fn route_admission(&self, route: u32) -> Option<(u32, u32, u32, &str)> {
-            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            use busbar_plugin_sdk::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             self.routes.iter().any(|r| r.route == route).then_some((
                 SCOPE_NONE,
                 MONEY_NONE,
@@ -728,7 +728,7 @@ mod native_route_plan {
         fn usage_classes(&self) -> &[UsageClass] {
             &[]
         }
-        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+        fn usage_shared(&self) -> Arc<[UsageClass]> {
             Default::default()
         }
         fn facts(&self) -> u64 {

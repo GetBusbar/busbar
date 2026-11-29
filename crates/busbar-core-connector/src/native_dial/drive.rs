@@ -11,12 +11,12 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::records::tag::{H_SEALED_PAIR, H_SEALED_QUERY};
-use busbar_plugin_abi::records::{record_size, Fixed, Writer};
+use busbar_plugin_sdk::records::tag::{H_SEALED_PAIR, H_SEALED_QUERY};
+use busbar_plugin_sdk::records::{record_size, Fixed, Writer};
 // The head vocabulary's sealed record (contract: `vocab::head1`): the name's length and the value's
 // length, then the name. No value bytes, ever.
-use busbar_plugin_abi::transport as wire;
-use busbar_plugin_abi::vocab::head1::SealedPairRec;
+use busbar_plugin_sdk::transport as wire;
+use busbar_plugin_sdk::vocab::head1::SealedPairRec;
 
 use super::{stage, timer_at, NativeConnection, NativeFailure, NativeHead, Phase};
 use crate::outbound::connect::{Lane, Step as RaceStep};
@@ -555,7 +555,7 @@ impl NativeConnection {
     /// The encoded length of the engine's own trailing records of `head` (`H_BUDGET_NS`,
     /// `H_BODY_LEN`), as `head_records` writes them.
     fn own_records_len(&self, head: &NativeHead) -> Result<usize, NativeFailure> {
-        let pod = record_size(std::mem::size_of::<busbar_plugin_abi::records::U64Rec>())
+        let pod = record_size(std::mem::size_of::<busbar_plugin_sdk::records::U64Rec>())
             .ok_or_else(|| NativeFailure::outbound("the request head is too large to encode"))?;
         Ok(pod * (usize::from(head.body_len.is_some()) + usize::from(head.budget.is_some())))
     }
