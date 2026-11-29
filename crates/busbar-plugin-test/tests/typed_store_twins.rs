@@ -47,7 +47,7 @@ fn refuse_slot() -> busbar_plugin_sdk::fail::Fail {
 /// The committed answer: applied when the fingerprint's first byte is even, else a conflict.
 fn committed(fp: [u8; 32], mutations: usize) -> wire::Committed {
     wire::Committed {
-        code: if fp[0] % 2 == 0 && mutations > 0 {
+        code: if fp[0].is_multiple_of(2) && mutations > 0 {
             wire::COMMIT_APPLIED
         } else {
             wire::COMMIT_CONDITION_CONFLICT
