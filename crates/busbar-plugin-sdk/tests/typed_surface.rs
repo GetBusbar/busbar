@@ -5,12 +5,13 @@
 //! no ABI type (only the adapters do), and their top-level public items are the list below. A change to what a
 //! plugin implements is a deliberate edit here, never a side effect of an ABI change.
 
-const TRAIT_FILES: [&str; 8] = [
+const TRAIT_FILES: [&str; 9] = [
     "src/typed.rs",
     "src/typed/auth.rs",
     "src/typed/conn.rs",
     "src/typed/export.rs",
     "src/typed/hook.rs",
+    "src/typed/plane.rs",
     "src/typed/secret.rs",
     "src/typed/store.rs",
     "src/typed/transport.rs",
@@ -89,6 +90,8 @@ fn the_public_surface_is_exactly_this() {
         "src/typed.rs: mod export_adapter",
         "src/typed.rs: mod hook",
         "src/typed.rs: mod hook_adapter",
+        "src/typed.rs: mod plane",
+        "src/typed.rs: mod plane_adapter",
         "src/typed.rs: mod secret",
         "src/typed.rs: mod secret_adapter",
         "src/typed.rs: mod store",
@@ -123,6 +126,8 @@ fn the_public_surface_is_exactly_this() {
         "src/typed/export.rs: use super::export_adapter::{",
         "src/typed/hook.rs: trait Hook",
         "src/typed/hook.rs: use super::hook_adapter::{",
+        "src/typed/plane.rs: trait Plane",
+        "src/typed/plane.rs: use super::plane_adapter::types::*",
         "src/typed/secret.rs: enum Role",
         "src/typed/secret.rs: struct Sugar",
         "src/typed/secret.rs: trait Secret",
