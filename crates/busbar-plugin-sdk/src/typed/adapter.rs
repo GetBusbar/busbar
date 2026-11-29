@@ -42,6 +42,13 @@ impl<'h> Ctx<'h> {
         self.host
     }
 
+    /// The host table, opaque, for an SDK-tier library that takes it (the licence gate: `busbar_plugin_license::verify(
+    /// cx.host(), ..)`). A plugin only passes it through and never names its type, so an ABI swap rebuilds the
+    /// library and changes no plugin line.
+    pub fn host(&self) -> &'h Host {
+        self.host
+    }
+
     /// Ask the host for I/O and wait for the answer: the plugin never opens a socket or reads a file itself.
     pub fn need<'a, N: Need<'a>>(
         &self,
@@ -112,6 +119,15 @@ pub fn open<T: Plugin>(
     }
 }
 
+/// `Open::check_settled`.
+pub fn check_settled<T: Plugin>(
+    h: &'static Host,
+    settings: &[u8],
+    out: &mut Out<'_>,
+) -> Result<(), Full> {
+    T::check_settled(Ctx::new(h), settings, &mut Settled { out })
+}
+
 /// `Open::settled`.
 pub fn settled<T: Plugin>(p: &T, out: &mut Out<'_>) -> Result<(), Full> {
     p.settled(&mut Settled { out })
@@ -155,6 +171,21 @@ macro_rules! typed_plugin {
                 ends: &mut $crate::__wire::plugin::Endpoints<'_>,
             ) -> ::core::result::Result<(), $crate::__wire::fail::Fail> {
                 <$T as $crate::typed::Plugin>::check($crate::typed::Ctx::new(h), config, ends)
+            }
+            fn check_settled(
+                h: &'static $crate::__wire::host::Host,
+                config: &[u8],
+                w: &mut $crate::__wire::records::Out<'_>,
+            ) -> ::core::result::Result<(), $crate::__wire::records::Full> {
+                $crate::typed::adapter::check_settled::<$T>(h, config, w)
+            }
+            fn narrate(
+                h: &$crate::__wire::host::Host,
+                config: &[u8],
+                lanes: $crate::__wire::plugin::Lanes<'_>,
+                lines: &mut $crate::__wire::plugin::BootLines<'_>,
+            ) -> ::core::result::Result<(), $crate::__wire::records::Full> {
+                <$T as $crate::typed::Plugin>::narrate($crate::typed::Ctx::new(h), config, lanes, lines)
             }
             fn describe(d: &mut $crate::__wire::plugin::Describe<'_>) {
                 $($describe)*(d);

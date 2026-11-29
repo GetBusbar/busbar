@@ -19,7 +19,7 @@ pub mod secret_adapter;
 pub use crate::fail::{Fail, fact, failed, refused};
 pub use crate::need::api::{Fetch, Fetched, NeedErr};
 pub use crate::need::{SecretHandle, TrustHandle, egress};
-pub use crate::plugin::{Describe, Endpoints, Health};
+pub use crate::plugin::{BootLines, Describe, Endpoints, Health, Lane, Lanes};
 pub use crate::records::{Full, endpoint_purpose};
 pub use crate::secure::SecureVec;
 /// The context of one call (host services and host I/O) and the sink for what `open` converted.
@@ -46,6 +46,27 @@ pub trait Plugin: Sized + Send + Sync + 'static {
     fn check(cx: Ctx<'static>, settings: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let _ = ends;
         Self::open(cx, settings).map(drop)
+    }
+
+    /// At `--validate`: what `open` would convert, written after `check`'s endpoints. Default: nothing.
+    fn check_settled(
+        cx: Ctx<'static>,
+        settings: &[u8],
+        out: &mut Settled<'_, '_>,
+    ) -> Result<(), Full> {
+        let _ = (cx, settings, out);
+        Ok(())
+    }
+
+    /// Before the sessionless boot: lines for the operator about `settings` and the upstream `lanes`. Default: none.
+    fn narrate(
+        cx: Ctx<'_>,
+        settings: &[u8],
+        lanes: Lanes<'_>,
+        lines: &mut BootLines<'_>,
+    ) -> Result<(), Full> {
+        let _ = (cx, settings, lanes, lines);
+        Ok(())
     }
 
     /// What `open` converted from an older settings shape (written after the instance opens). Default: nothing.
