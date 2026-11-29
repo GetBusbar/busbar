@@ -12,8 +12,9 @@
 //!   (Chat) 1.5.5 billed a cache write inside the input, so the write and its TTL units take the
 //!   lane's `input_utok` and a stated `cache_write_utok` is not applied (docs/migration-1.6.md,
 //!   "Usage and rate cards").
-//! - A present card silent on a class that plane declares is refused at boot, naming the class
-//!   and the card entry (fail closed, #42): a session whose usage cannot be priced is never served.
+//! - A present card silent on a class that plane declares boots and bills that class nothing (SDK
+//!   rc.2, owner M2 of d90ca20481: every declared thing may stay unpriced, recorded, not billed,
+//!   never refusing a configuration; it replaces the #42 fail-closed refusal).
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -201,7 +202,7 @@ fn e2e_native_units_priced_a_1_5_5_card_boots_migrated_and_bills_the_ttl_write_a
 }
 
 #[test]
-fn e2e_native_units_priced_a_present_card_silent_on_a_declared_class_is_refused_at_boot() {
+fn e2e_native_units_priced_a_present_card_silent_on_a_declared_class_boots_and_bills_it_nothing() {
     let dir = workdir("silent-class");
     // A current document whose card names the model's lane but prices none of the plane's open
     // classes: the TTL write units the plane declares are among them.
@@ -212,15 +213,20 @@ fn e2e_native_units_priced_a_present_card_silent_on_a_declared_class_is_refused_
         operator = operator_current()
     );
     let mut gateway = boot(&dir, &config);
-    let log = gateway
+    let log = gateway.log.clone();
+    let _dump = common::boot::DumpOnPanic(&log);
+    gateway
         .ready()
-        .expect_err("a card silent on a declared class refuses boot");
-    assert!(
-        log.contains("rate_card['test-model']")
-            && log.contains("cache_write_30m")
-            && log.contains("cache_write_12h")
-            && log.contains("AUTHORITATIVE and COMPLETE"),
-        "the refusal names the card entry and the unpriced declared classes; log:\n{log}"
+        .unwrap_or_else(|log| panic!("a card silent on a declared class boots; log:\n{log}"));
+    // The TTL write units the card leaves out are recorded and bill nothing (the applied card
+    // states them at 0); the cache read is priced 0 as written; input and output at their rates.
+    let want = (PROMPT - CACHED - WRITTEN) * INPUT_UTOK + COMPLETION * OUTPUT_UTOK;
+    assert_eq!(want, 285, "the fixture's own arithmetic");
+    assert_eq!(
+        gateway.one_chat_spend_micros(),
+        want,
+        "the unpriced TTL write units bill nothing; log:\n{}",
+        gateway.log()
     );
     drop(gateway);
     let _ = std::fs::remove_dir_all(&dir);
