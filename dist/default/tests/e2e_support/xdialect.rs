@@ -3766,8 +3766,30 @@ fn whole_count(count: &Value) -> Option<u64> {
 /// sub-millisecond session states no LEDGER row under SDK rc.2), which a host that never measures
 /// the class also passes. With one record not sealed, [`bill_holds`] reports the count instead.
 pub fn measured_held(records: &[Value], billing: &PlaneBilling, held: Duration) -> Vec<Fault> {
-    let _ = (records, billing, held);
-    Vec::new()
+    let ([record], true) = (records, held >= Duration::from_millis(1)) else {
+        return Vec::new();
+    };
+    let got = classes(record);
+    billing
+        .measured
+        .iter()
+        .filter_map(|class| {
+            let count = got.get(class);
+            match count.map(|text| text.parse::<u64>()) {
+                Some(Ok(n)) if n > 0 => None,
+                // Not whole milliseconds: bill_holds reports it.
+                Some(Err(_)) => None,
+                _ => Some(Fault::product(
+                    6,
+                    format!(
+                        "the unit billed `{class}` {}; the far end held the session {} ms after it accepted, so the host measures it above 0",
+                        count.map_or("absent", String::as_str),
+                        held.as_millis()
+                    ),
+                )),
+            }
+        })
+        .collect()
 }
 
 /// How the payer's bill stands against a run's one bill ([`run_bill_holds`]).
