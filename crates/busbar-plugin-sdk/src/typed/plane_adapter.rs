@@ -276,6 +276,40 @@ sink! {
     fn metric(id: u32, op: u32, value: f64, labels: &[&str]) |w| w.put_metric(id, op, value, labels);
     /// Every record of `staged`, in one step (nothing on Full).
     fn staged(staged: &Staged) |w| w.put_records(&staged.0);
+    /// One generic TEXT record (a staged tail's word).
+    fn text(s: &str) |w| w.put_text(rtag::TEXT, s);
+    fn rec_del(flags: u32, key: &[u8]) |w| w.put_pod_tail(rtag::REC_DEL, &records::RecDelRec { flags, _r: 0 }, key);
+    /// DELETE (LK_* scope flags) of one record `key`.
+    fn delete(flags: u32, key: &[u8]) |w| w.put_pod_tail(tag::DELETE, &records::U32Rec { value: flags, _r: 0 }, key);
+    /// ENTITLE: does the caller hold `grant`? `check` is echoed in the answer.
+    fn entitle(check: u32, grant: &str) |w| w.put_pod_tail(tag::ENTITLE, &wire::EntitleRec { check, _r: 0 }, grant.as_bytes());
+    /// JUDGE one destination under `class` and `flags`.
+    fn judge(check: u32, class: u32, flags: u32, dest: &str) |w| w.put_pod_tail(tag::JUDGE, &wire::JudgeRec { check, class, flags, _r: 0 }, dest.as_bytes());
+    /// TRUST (TRUST_* op) with its staged `tr_party` / `tr_item` tail.
+    fn trust(check: u32, op: u32, tail: &Staged) |w| w.put_pod_tail(tag::TRUST, &wire::TrustRec { check, op }, tail.0.as_bytes());
+    /// SIGHT with its staged `tr_party` / `tr_catalog` / `tr_item` tail.
+    fn sight(flags: u32, tail: &Staged) |w| w.put_pod_tail(tag::SIGHT, &wire::SightRec { flags, _r: 0 }, tail.0.as_bytes());
+    fn tr_party(party: &str) |w| w.put_text(tag::TR_PARTY, party);
+    fn tr_item(name: &str, value: &[u8]) |w| w.put_pair(tag::TR_ITEM, name, value);
+    fn tr_catalog(digest: &[u8]) |w| w.put(tag::TR_CATALOG, digest);
+    /// HANDLE: the session id this request acts on.
+    fn handle(id: &str) |w| w.put_text(tag::HANDLE, id);
+    /// DETACH: outlive the client response for `ttl_s`, registered under `key`.
+    fn detach(ttl_s: u64, flags: u32, key: &[u8]) |w| w.put_pod_tail(tag::DETACH, &wire::DetachRec { ttl_s, flags, _r: 0 }, key);
+    /// SIGNAL (LK_* scope flags) the sessions registered under `key`.
+    fn signal(flags: u32, key: &[u8]) |w| w.put_pod_tail(tag::SIGNAL, &wire::SignalRec { flags, _r: 0 }, key);
+    /// EMIT: one line on line carrier `carrier`, outside any response.
+    fn emit(carrier: u64, bytes: &[u8]) |w| w.put_pod_tail(tag::EMIT, &wire::EmitRec { carrier }, bytes);
+    fn up_scope(scope: &str) |w| w.put_text(tag::UP_SCOPE, scope);
+    fn up_origin_path() |w| w.put(tag::UP_ORIGIN_PATH, &[]);
+    fn output_unread() |w| w.put(tag::OUTPUT_UNREAD, &[]);
+    /// CHANNEL (CARRIER_*, CH_* flags and framing) with its staged tail.
+    fn channel(exchange: u32, carrier: u32, flags: u32, framing: u32, tail: &Staged) |w| w.put_pod_tail(tag::CHANNEL, &wire::ChanRec { exchange, carrier, flags, framing }, tail.0.as_bytes());
+    /// CH_READY: `value` and its tail.
+    fn ch_ready(value: u32, tail: &[u8]) |w| w.put_pod_tail(tag::CH_READY, &records::U32Rec { value, _r: 0 }, tail);
+    /// DEMUX to `slot` (DX_* flags), and the key form.
+    fn demux(slot: u64, flags: u32) |w| w.put_pod(tag::DEMUX, &wire::DemuxRec { slot, flags, _r: 0 });
+    fn demux_key(slot: u64, flags: u32, key: &[u8]) |w| w.put_pod_tail(tag::DEMUX, &wire::DemuxRec { slot, flags, _r: 0 }, key);
 }
 
 impl<'o> Sink for Out<'_, 'o> {
