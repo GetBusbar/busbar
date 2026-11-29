@@ -372,6 +372,15 @@ sink! {
     fn t_protocol(word: &str) |w| w.put_text(tag::T_PROTOCOL, word);
     fn tr_payload(bytes: &[u8]) |w| w.put(tag::TR_PAYLOAD, bytes);
     fn tr_signatures(bytes: &[u8]) |w| w.put(tag::TR_SIGNATURES, bytes);
+    /// One upstream message (MSG_* flags).
+    fn up_msg(flags: u32, bytes: &[u8]) |w| w.put_pod_tail(tag::UP_MSG, &wire::MsgRec { flags, _r: 0 }, bytes);
+    /// RENDEZVOUS (RV_* flags) on `exchange` with its description.
+    fn rendezvous(exchange: u32, flags: u32, description: &[u8]) |w| w.put_pod_tail(tag::RENDEZVOUS, &wire::RendezvousRec { exchange, flags }, description);
+    /// I_ISSUE_FOR_RESOURCE (ISSUE_* flags): a credential for `resource`, carrying `record` back once.
+    fn issue_for_resource(check: u32, flags: u32, ttl_s: u64, resource: &str, record: &[u8]) |w| w.put_pod_nested(tag::I_ISSUE_FOR_RESOURCE, &wire::IssueRec { check, flags, ttl_s }, |n| {
+        n.put_text(tag::IR_RESOURCE, resource)?;
+        n.put(tag::IR_RECORD, record)
+    });
 }
 
 impl<'o> Sink for Out<'_, 'o> {
@@ -448,6 +457,21 @@ pub enum Answer<'a> {
         check: u32,
         verdict: u32,
         tail: &'a [u8],
+    },
+    /// The verified subject of an identity.
+    IdSubject(&'a str),
+    /// A stream head's kind (SK_*), its line and its word.
+    StreamKind {
+        kind: u32,
+        line: u32,
+        word: &'a [u8],
+    },
+    /// The answer to I_ISSUE_FOR_RESOURCE: the credential and its expiry.
+    Issued {
+        check: u32,
+        status: u32,
+        expires_at_s: u64,
+        credential: &'a [u8],
     },
     /// One item's state inside a TRUST answer's nested tail.
     TrustItem {
@@ -586,6 +610,24 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
                 tail,
             }
         }
+        rtag::ID_SUBJECT => Answer::IdSubject(rec.text()?),
+        tag::STREAM_KIND => {
+            let (k, word) = rec.pod_tail::<wire::StreamKindRec>()?;
+            Answer::StreamKind {
+                kind: k.kind,
+                line: k.line,
+                word,
+            }
+        }
+        tag::I_ISSUED => {
+            let (i, credential) = rec.pod_tail::<wire::IssuedRec>()?;
+            Answer::Issued {
+                check: i.check,
+                status: i.status,
+                expires_at_s: i.expires_at_s,
+                credential,
+            }
+        }
         tag::TR_ITEM_STATE => {
             let (s, tail) = rec.pod_tail::<wire::TrustItemState>()?;
             let at = usize::try_from(s.name_len).map_err(|_| records::RecErr::Truncated)?;
@@ -681,6 +723,10 @@ pub trait Items {
     fn route_decl(&mut self, route: u32, methods: u32, flags: u32, path: &str) -> &mut Self;
     /// D_ROUTE_CALLER alone.
     fn route_caller(&mut self, route: u32, class: u32) -> &mut Self;
+    /// D_ROUTE_ISSUES: `route` issues credentials for its resources.
+    fn route_issues(&mut self, route: u32) -> &mut Self;
+    /// D_ROUTE_MEDIA: `route` opens media sessions (`accepts` RV_ACCEPTs at most, MS_* flags).
+    fn route_media(&mut self, route: u32, accepts: u32, flags: u32) -> &mut Self;
 }
 
 impl Items for Describe<'_> {
@@ -851,6 +897,19 @@ impl Items for Describe<'_> {
         };
         self.item_parts(tag::D_ROUTE, &[rec.as_bytes(), path.as_bytes()])
     }
+    fn route_issues(&mut self, route: u32) -> &mut Self {
+        wire::route_issues(self, route);
+        self
+    }
+    fn route_media(&mut self, route: u32, accepts: u32, flags: u32) -> &mut Self {
+        let rec = wire::RouteMediaRec {
+            route,
+            accepts,
+            flags,
+            _r: 0,
+        };
+        self.item_pod_nested(tag::D_ROUTE_MEDIA, &rec, |_| Ok(()))
+    }
     fn route_caller(&mut self, route: u32, class: u32) -> &mut Self {
         self.item(
             tag::D_ROUTE_CALLER,
@@ -964,17 +1023,15 @@ pub mod entry {
     ) -> Result<(), Fail> {
         p.render(Ctx::new(h), &Req { r: req }, what, arg.get(), &mut out(w))
     }
-    pub fn admin<'a, T: Plane>(
-        p: &'a T,
+    pub async fn admin<T: Plane>(
+        p: &T,
         h: &'static Host,
         op: u32,
         arg: ChainBytes,
-    ) -> impl Future<Output = Result<Reply, Fail>> + Send + 'a {
-        async move {
-            let mut staged = Staged::new();
-            p.admin(Ctx::new(h), op, Arg(arg), &mut staged).await?;
-            Ok(staged.0)
-        }
+    ) -> Result<Reply, Fail> {
+        let mut staged = Staged::new();
+        p.admin(Ctx::new(h), op, Arg(arg), &mut staged).await?;
+        Ok(staged.0)
     }
     pub fn probe<T: Plane>(
         p: &T,
