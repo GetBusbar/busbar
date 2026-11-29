@@ -33,6 +33,12 @@ use crate::Outcome;
 
 pub(crate) const PINS: &str = "scripts/ci-product-pins.json";
 const OUT: &str = "target/test-libs";
+/// The one cargo target directory every row builds in. One directory per row compiled the same
+/// dependencies once per row (job 208239: 1145 crate compiles, 840 of them a crate another row had
+/// built), proc-macros and build scripts among them, which sccache never caches. Each image keeps its
+/// own file name in it, so no row's image replaces another's; it is not the workspace's `target/debug`,
+/// where the later `--workspace --examples` build would replace the examples with other features.
+pub(crate) const BUILD: &str = "target/test-libs/build";
 pub(crate) const ENV: &str = "target/test-libs/env";
 pub(crate) const FIXTURE_PUBLISHER: &str = "distribution-fixture";
 pub(crate) const NATIVE_LISTENER_VARIABLE: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE";
@@ -487,7 +493,7 @@ fn build_product(
         std::fs::read_to_string(&lock).map_err(|error| format!("{}: {error}", lock.display()))?;
     let patches =
         contract_patches(members, &lock_text).map_err(|error| format!("{}: {error}", row.repo))?;
-    let target = root.join(OUT).join(row.name);
+    let target = root.join(BUILD);
     let built = Command::new("cargo")
         .arg("build")
         .arg("--manifest-path")
@@ -517,7 +523,7 @@ fn build_product(
             row.repo
         ));
     }
-    let image = target.join("debug").join(host_image(&pin.image));
+    let image = product_image(root, &pin);
     if !image.is_file() {
         return Err(format!("{} built no {}", pin.package, pin.image));
     }
@@ -555,7 +561,7 @@ fn build_native_listener(root: &Path, pins: &json::Value, store: &Path) -> Resul
                 "busbar-plugin-pack",
                 "--target-dir",
             ])
-            .arg(&out),
+            .arg(root.join(BUILD)),
         "build busbar-plugin-pack",
     )?;
     let dir = out.join("fixture");
@@ -565,7 +571,7 @@ fn build_native_listener(root: &Path, pins: &json::Value, store: &Path) -> Resul
     let archive = dir.join("plugins").join(format!("{repo}.tar.gz"));
     let seed: String = FIXTURE_SEED.iter().map(|b| format!("{b:02x}")).collect();
     run(
-        Command::new(out.join("debug/busbar-plugin-pack"))
+        Command::new(pack_tool(root))
             .env("BUSBAR_SIGN_KEY", seed)
             .arg("pack")
             .arg("--lib")
@@ -601,7 +607,7 @@ fn build_native_listener(root: &Path, pins: &json::Value, store: &Path) -> Resul
 
 /// The in-tree example images (one cargo invocation) and the loader's examples.
 fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    let target = root.join(OUT).join("recording-plane");
+    let target = root.join(BUILD);
     let mut command = Command::new("cargo");
     command
         .args(["build", "--locked", "--manifest-path"])
@@ -623,11 +629,7 @@ fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     )?;
     let mut images = Vec::new();
     for set in &EXAMPLES {
-        let image = target.join(format!(
-            "debug/examples/lib{}{}",
-            set.example,
-            std::env::consts::DLL_SUFFIX
-        ));
+        let image = example_image(root, set.example);
         if !image.is_file() {
             return Err(format!("busbar-plugin-test built no {}", image.display()));
         }
@@ -724,6 +726,24 @@ fn host_image(image: &str) -> String {
         Some(stem) => format!("{stem}{}", std::env::consts::DLL_SUFFIX),
         None => image.to_owned(),
     }
+}
+
+/// A product row's image in the build directory.
+pub(crate) fn product_image(root: &Path, pin: &Pin) -> PathBuf {
+    root.join(BUILD).join("debug").join(host_image(&pin.image))
+}
+
+/// A `busbar-plugin-test` example's image in the build directory.
+pub(crate) fn example_image(root: &Path, example: &str) -> PathBuf {
+    root.join(BUILD).join(format!(
+        "debug/examples/lib{example}{}",
+        std::env::consts::DLL_SUFFIX
+    ))
+}
+
+/// The packer the native-listener fixture is packed with, in the build directory.
+pub(crate) fn pack_tool(root: &Path) -> PathBuf {
+    root.join(BUILD).join("debug/busbar-plugin-pack")
 }
 
 #[cfg(test)]
