@@ -220,6 +220,8 @@ sink! {
     fn up_carrier(carrier: u32, outbound: u32) |w| w.put_pod(tag::UP_CARRIER, &wire::UpCarrier { carrier, outbound });
     fn method(verb: &str) |w| w.put_text(rtag::H_METHOD, verb);
     fn path(target: &str) |w| w.put_text(rtag::H_PATH, target);
+    /// H_PATH written as the one record of its `parts` (a base and a target).
+    fn path_parts(parts: &[&[u8]]) |w| w.put_parts(rtag::H_PATH, parts);
     fn up_body(bytes: &[u8]) |w| w.put(tag::UP_BODY, bytes);
     fn up_end() |w| w.put(tag::UP_END, &[]);
     fn up_cut() |w| w.put(tag::UP_CUT, &[]);
@@ -534,6 +536,16 @@ pub trait Items {
         check_settles: bool,
         narrates: bool,
     ) -> &mut Self;
+    /// D_PROTOCOL_AUTH: the default outbound binding (`style`, `settings_json`) of a keyed member speaking `word`.
+    fn protocol_auth(&mut self, word: &str, style: &str, settings_json: &str) -> &mut Self;
+    /// D_UPSTREAM_PATH: where the plane's members sit in its block (an RFC 6901 pointer ending in `*`).
+    fn upstream_path(&mut self, pointer: &'static str) -> &mut Self;
+    /// D_PUBLIC_URL_PATH.
+    fn public_url_path(&mut self, pointer: &'static str) -> &mut Self;
+    /// D_CALLER_UPSTREAMS_PATH.
+    fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self;
+    /// D_ROUTE_AUTH_PATH.
+    fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self;
 }
 
 impl Items for Describe<'_> {
@@ -679,6 +691,21 @@ impl Items for Describe<'_> {
     }
     fn registration_default_protocol(&mut self, word: &str) -> &mut Self {
         self.item_text(tag::D_REGISTRATION_DEFAULT_PROTOCOL, word)
+    }
+    fn protocol_auth(&mut self, word: &str, style: &str, settings_json: &str) -> &mut Self {
+        wire::DescribeExt::protocol_auth(self, word, style, settings_json)
+    }
+    fn upstream_path(&mut self, pointer: &'static str) -> &mut Self {
+        wire::DescribeExt::upstream_path(self, pointer)
+    }
+    fn public_url_path(&mut self, pointer: &'static str) -> &mut Self {
+        wire::DescribeExt::public_url_path(self, pointer)
+    }
+    fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self {
+        wire::DescribeExt::caller_upstreams_path(self, pointer)
+    }
+    fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self {
+        wire::DescribeExt::route_auth_path(self, pointer)
     }
     fn formats(
         &mut self,
@@ -840,6 +867,9 @@ pub mod entry {
 /// `Open::describe` of a plane: the schema, then the plugin's own items (`Items` on `Describe`), as the legacy planes
 /// wrote them.
 pub fn describe<T: Plane>(d: &mut Describe<'_>) {
+    if T::METHODS != 0 {
+        d.methods(T::METHODS);
+    }
     super::adapter::describe_head::<T>(d);
 }
 
@@ -850,6 +880,8 @@ pub mod types {
         PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
     };
     pub use crate::fail::Fail;
+    /// The ledger words: millionths per unit, and why a count is unread (`Sink::ledger_unread`).
+    pub use crate::records::ledger::{LU_TRUNCATED, LU_UNREADABLE, MICROS};
     /// A plane method's result.
     pub type Res<T = ()> = Result<T, Fail>;
     /// The answer of a cold method a plane does not implement.

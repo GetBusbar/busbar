@@ -13,6 +13,8 @@ pub use super::plane_adapter::types::*;
 pub trait Plane: super::Plugin {
     /// One request's protocol state, from `request` (or `probe`) to `end`.
     type Session: Send + 'static;
+    /// The D_METHODS mask (M_* bits) stated before the schema, as most planes state it; 0: stated in `describe`, or not.
+    const METHODS: u64 = 0;
     /// Start one request: answer locally, FORWARD with wants, or state intents.
     fn request(&self, cx: Ctx, r: &Req, body: Body, o: &mut Out) -> Res<Self::Session>;
     /// Encode upstream exchange 0 for one attempt (core retries and reroutes).
