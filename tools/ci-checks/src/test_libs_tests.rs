@@ -4,7 +4,7 @@
 //! `test-libs`: the pure halves (the contract patches, the env file, the carrier, the fixture key and
 //! configuration) over planted inputs, and the table over the real tree.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::*;
 
@@ -238,13 +238,7 @@ fn every_variable_a_test_reads_is_provisioned_by_a_row() {
 #[test]
 fn every_image_build_shares_one_cargo_target_dir() {
     let root = Path::new("/tree");
-    let builds = PRODUCTS
-        .iter()
-        .map(|row| row.name)
-        .chain(["native-listener-fixture", "recording-plane"]);
-    let mut dirs: Vec<PathBuf> = builds.map(|build| build_dir(root, build)).collect();
-    dirs.dedup();
-    assert_eq!(dirs, vec![root.join("target/test-libs/build")]);
+    assert_eq!(build_dir(root), root.join("target/test-libs/build"));
     let pins = std::fs::read(crate::repo_root().join(PINS)).expect("read the product vector");
     let pins = json::parse_value(&pins).expect("the product vector is JSON");
     let mut images: Vec<String> = PRODUCTS
