@@ -311,8 +311,9 @@ fn a_layout_change_moves_the_kind_and_an_unknown_type_is_refused() {
 /// section states, so no layout can change behind equal text (an alias from outside the block included).
 #[test]
 fn rust_layouts_match_the_text() {
+    type Layouts = (u64, &'static [u64], &'static [&'static [u64]]);
     let sources = sources_in(&repo()).expect("the sdk source reads");
-    let rust: [(u64, &[u64], &[&[u64]]); 7] = [
+    let rust: [Layouts; 7] = [
         (1, abi::store::POD_LAYOUT, abi::store::VIEW_LAYOUT),
         (2, abi::secret::POD_LAYOUT, abi::secret::VIEW_LAYOUT),
         (3, abi::auth::POD_LAYOUT, abi::auth::VIEW_LAYOUT),

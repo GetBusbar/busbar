@@ -498,7 +498,7 @@ fn sdk_row(version: &str, source: &str) -> String {
 }
 
 fn sdk_source(tag_version: &str, sha: char) -> String {
-    let sha: String = std::iter::repeat(sha).take(40).collect();
+    let sha: String = sha.to_string().repeat(40);
     format!("git+https://git.getbusbar.dev/GetBusbar/busbar.git?tag=sdk-v{tag_version}#{sha}")
 }
 
@@ -528,7 +528,7 @@ fn core_scan_s9_finds_mixed_engine_revs() {
 
 #[test]
 fn core_scan_s9_takes_the_engine_only_as_the_sdk_by_its_tag() {
-    let a: String = std::iter::repeat('a').take(40).collect();
+    let a = "a".repeat(40);
     for (name, version, source, needle) in [
         // GitHub is mirror-only: never a source of an engine crate.
         (
@@ -824,7 +824,9 @@ fn core_scan_s5_passes_only_the_listed_core_kind_items() {
             "ticket_record",
             "D_PROTOCOL_AUTH",
             "D_ROUTE_AUTH_PATH",
-            "FC_AUTH"
+            "FC_AUTH",
+            "protocol_auth",
+            "route_auth_path"
         ]
     );
     let vocab = Vocab::new(&yaml, "");
@@ -1342,7 +1344,7 @@ fn core_scan_s9_github_is_refused_whatever_its_case() {
         let lock = format!("{PLANE_X}{}", sdk_row("1.6.0-rc.2", &source));
         let found = lock_findings(&lock, "busbar-plane-x");
         assert!(
-            found.iter().any(|f| f.contains("mirror-only")),
+            found.iter().any(|f| f.contains("is never a source")),
             "{source}: {found:#?}"
         );
     }
@@ -1352,5 +1354,5 @@ fn core_scan_s9_github_is_refused_whatever_its_case() {
     );
     assert!(lock_findings(&other, "busbar-plane-x")
         .iter()
-        .any(|f| f.contains("mirror-only")));
+        .any(|f| f.contains("is never a source")));
 }

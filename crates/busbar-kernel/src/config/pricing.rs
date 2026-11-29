@@ -104,8 +104,8 @@ fn subject(text: &str) -> Result<Subject<'_>, String> {
             lane: WILDCARD,
         }),
         ("plane", [_, term, lane]) if *term != WILDCARD => Ok(Subject::Plane {
-            term: *term,
-            lane: *lane,
+            term,
+            lane,
         }),
         ("plane", [_, _]) => Err(refused(
             "a plane subject names its lane (`plane/<term>/<lane>` or `plane/<term>/*`); a plane's fees are \
@@ -117,7 +117,7 @@ fn subject(text: &str) -> Result<Subject<'_>, String> {
         )),
         (_, [_, instance]) => Ok(Subject::Kind {
             kind,
-            instance: *instance,
+            instance,
         }),
         _ => Err(refused(
             "a non-plane subject is `<kind>/<instance>` or `<kind>/*`: only planes have lanes",

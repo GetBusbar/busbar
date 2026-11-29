@@ -1828,7 +1828,9 @@ mod fixtures {
             "crates/busbar-plugin-sdk/Cargo.toml".to_string(),
             ok.to_string(),
         );
-        let failures = judge(&good, &register(4, 2, ""), &base());
+        // The sdk is pinned as busbar-ffi's one dependent here, with the role its manifest gives (no features).
+        let pinned = "  dependents:\n    crates/busbar-plugin-sdk/Cargo.toml: no host\n";
+        let failures = judge(&good, &register(4, 2, pinned), &base());
         assert!(failures.is_empty(), "{failures:?}");
         for bad in [
             "[dependencies]\nbusbar-ffi = { git = \"x\" }\n",

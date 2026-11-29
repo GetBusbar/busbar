@@ -48,7 +48,7 @@ pub fn table() -> &'static [Method] {
                     rows.push(Method {
                         kind,
                         slot: u8::try_from(slot).expect("a kind has fewer than 256 methods"),
-                        name: *name,
+                        name,
                         role: shape.role,
                         head: shape.head,
                         texts: shape.texts,

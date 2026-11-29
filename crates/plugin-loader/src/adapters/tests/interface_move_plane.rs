@@ -62,11 +62,6 @@ fn ledger(r: &mut Reply) {
     r.put_ledger("tokens", 3).unwrap();
 }
 
-fn forward(r: &mut Reply) {
-    r.put_pod(t::FORWARD, &p::Forward { flags: 0, _r: 0 })
-        .unwrap();
-}
-
 #[test]
 fn a_sign_intent_is_refused_as_retired() {
     let mut r = Reply::new();
