@@ -1311,52 +1311,8 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
     })
 }
 
-/// Whether the wire holds an entire self-delimited HTTP answer. An unframed answer
-/// still needs EOF; a framed answer does not borrow the peer's connection lifetime.
-fn http_answer_complete(raw: &[u8]) -> bool {
-    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return false;
-    };
-    let Ok(head) = std::str::from_utf8(&raw[..split]) else {
-        return false;
-    };
-    let field = |name: &str| {
-        head.lines()
-            .skip(1)
-            .filter_map(|line| line.split_once(':'))
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.trim())
-    };
-    let mut body = &raw[split + 4..];
-    if field("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-        loop {
-            let Some(end) = body.windows(2).position(|w| w == b"\r\n") else {
-                return false;
-            };
-            let size = body[..end].split(|b| *b == b';').next().unwrap_or(&[]);
-            let Some(size) = std::str::from_utf8(size)
-                .ok()
-                .and_then(|s| usize::from_str_radix(s.trim(), 16).ok())
-            else {
-                return false;
-            };
-            body = &body[end + 2..];
-            if size == 0 {
-                // The empty trailer section or all trailers and their final blank line.
-                return body.starts_with(b"\r\n") || body.windows(4).any(|w| w == b"\r\n\r\n");
-            }
-            let Some(rest) = body.get(size..).and_then(|r| r.strip_prefix(b"\r\n")) else {
-                return false;
-            };
-            body = rest;
-        }
-    }
-    field("content-length")
-        .and_then(|s| s.parse::<usize>().ok())
-        .is_some_and(|length| body.len() >= length)
-}
-
-/// One HTTP/1.1 request on its own connection, read to the end of the answer.
+/// One HTTP/1.1 request on a kept-alive connection to `port` ([`super::kept_exchange`]), read to the end
+/// of the answer: partial bytes on EOF or timeout are kept, so a cut answer is judged as it stands.
 pub fn http_call(
     port: u16,
     method: &str,
@@ -1364,11 +1320,7 @@ pub fn http_call(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Result<Answered, String> {
-    let mut stream =
-        TcpStream::connect(("127.0.0.1", port)).map_err(|error| format!("connect: {error}"))?;
-    let _ = stream.set_read_timeout(Some(WAIT));
-    let mut head =
-        format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n");
+    let mut head = format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -1376,24 +1328,8 @@ pub fn http_call(
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     head.push_str("\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .map_err(|error| format!("send the head: {error}"))?;
-    // A node that answers on the head may close before the body is taken: that is its answer.
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
-    let mut raw = Vec::new();
-    let mut chunk = [0; 8192];
-    // Keep partial bytes on EOF or timeout so a cut answer is still judged as it stands.
-    loop {
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => raw.extend_from_slice(&chunk[..n]),
-        }
-        if http_answer_complete(&raw) {
-            break;
-        }
-    }
+    let raw = super::kept_exchange(port, method, &head, body, WAIT)
+        .map_err(|error| format!("connect: {error}"))?;
     parse_answer(&raw)
 }
 
@@ -5017,7 +4953,7 @@ impl<'t> Matrix<'t> {
                 .chain("[keys, aws]");
         }
         let public_url = deployment.public_url();
-        let node = deployment.section(&config).boot();
+        let node = deployment.section(&config).boot().kept_alive();
         for agent in &plan.approve {
             let path = format!("/api/v1/admin/agents/{agent}");
             let report = node.operator("POST", &format!("{path}/connect"), None);
