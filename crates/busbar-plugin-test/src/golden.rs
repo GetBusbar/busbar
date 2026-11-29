@@ -8,13 +8,13 @@
 //! an open that asks NEEDs (a licence, a credential proof, a dial) as `open.N` and `check.N`.
 use std::fmt::Write as _;
 
+use busbar_plugin_sdk::ffi::LinkedPlugin;
 use busbar_plugin_sdk::ffi::header::OPEN_DRY_RUN;
 use busbar_plugin_sdk::ffi::host::{ChainBufs, OpenAnswer, OutLease, Resumed, Started};
 use busbar_plugin_sdk::ffi::image::Admitted;
-use busbar_plugin_sdk::ffi::LinkedPlugin;
 use busbar_plugin_sdk::host::Host;
-use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
-use busbar_plugin_sdk::records::{tag, Reply, Writer};
+use busbar_plugin_sdk::host_side::host_vt::{CryptoOut, HostCrypto, Req, StreamDigest, host};
+use busbar_plugin_sdk::records::{Reply, Writer, tag};
 use busbar_plugin_sdk::secret as wire;
 use busbar_plugin_sdk::types::{Call, Status};
 
@@ -178,4 +178,162 @@ pub fn need_res(op: u32, status: u32, a: u64, data0: &[u8], pairs1: &[(&str, &[u
     out.extend_from_slice(&data1);
     out.resize(out.len().next_multiple_of(8), 0);
     out
+}
+
+/// One crossing of an auth transcript.
+pub enum AuthCall<'a> {
+    /// The sync `verify` over an `AuthReq` view: method, path, authority, headers, body, issued, flags, now_s.
+    Verify {
+        method: &'a str,
+        path: &'a str,
+        authority: &'a str,
+        headers: &'a [(&'a str, &'a [u8])],
+        body: &'a [u8],
+        issued: &'a [u8],
+        flags: u32,
+        now_s: u64,
+    },
+    /// An async method over its request records, as core encodes them.
+    VerifyIo(Vec<u8>),
+    Login(u32, Vec<u8>),
+    Outbound(Vec<u8>),
+    Frame(Vec<u8>),
+    Serve(Vec<u8>),
+    Refresh,
+}
+
+/// An auth image's transcript: describe; check, then open, with `settings`; then each of `calls`, answering each
+/// NEED step of an async one (and of an open that asks NEEDs) with `answer(need records)`.
+pub fn auth(
+    plugin: &'static LinkedPlugin,
+    settings: &[u8],
+    calls: &[AuthCall<'_>],
+    mut answer: impl FnMut(&[u8]) -> Vec<u8>,
+) -> String {
+    use busbar_plugin_sdk::auth as aw;
+    use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Str};
+    let mut log = String::new();
+    let image = Admitted::linked(plugin).expect("a linked image");
+    cross(&mut log, "describe", |lease| image.describe(&HOST, lease));
+    let open = |label: &str, flags, log: &mut String, answer: &mut dyn FnMut(&[u8]) -> Vec<u8>| {
+        let (mut inst, mut chain) = (None, None);
+        let mut need = cross(log, label, |lease| {
+            match image.open::<aw::Marker>(&HOST, settings.to_vec(), flags, lease) {
+                OpenAnswer::Done(status, opened) => {
+                    inst = opened;
+                    status
+                }
+                OpenAnswer::Chain(c) => {
+                    chain = Some(c);
+                    Status::NEED
+                }
+            }
+        });
+        for step in 1..=16 {
+            let Some(c) = chain.as_mut() else { break };
+            let results = answer(&need);
+            let mut done = false;
+            need = cross(log, &format!("{label}.{step}"), |lease| {
+                match c.resume(results, lease) {
+                    Resumed::Need => Status::NEED,
+                    Resumed::Done(status, opened) => {
+                        done = true;
+                        inst = opened;
+                        status
+                    }
+                }
+            });
+            if done {
+                chain = None;
+            }
+        }
+        inst
+    };
+    open("check", OPEN_DRY_RUN, &mut log, &mut answer);
+    let inst = open("open", 0, &mut log, &mut answer);
+    let Some(inst) = inst else { return log };
+    for (n, call) in calls.iter().enumerate() {
+        let (label, slot, request, step) = match call {
+            AuthCall::Verify {
+                method,
+                path,
+                authority,
+                headers,
+                body,
+                issued,
+                flags,
+                now_s,
+            } => {
+                let pairs: Vec<Pair<'_>> = headers
+                    .iter()
+                    .map(|(name, value)| Pair {
+                        name: Str::new(name),
+                        value: Bytes::new(value),
+                    })
+                    .collect();
+                let req = aw::AuthReq {
+                    flags: *flags,
+                    _r: 0,
+                    method: Str::new(method),
+                    path: Str::new(path),
+                    query: Str::new(""),
+                    authority: Str::new(authority),
+                    headers: Slice::new(&pairs),
+                    peer: Str::new("192.0.2.7"),
+                    tls_peer_cert: Bytes::new(b""),
+                    body: Bytes::new(body),
+                    issued: Bytes::new(issued),
+                    now_s: *now_s,
+                };
+                cross(&mut log, &format!("verify.{n}"), |lease| {
+                    aw::pack::verify(0, &req, |c| inst.call(aw::slot::verify, c, lease))
+                });
+                continue;
+            }
+            AuthCall::VerifyIo(r) => ("verify_io", aw::slot::verify_io, r.clone(), 0),
+            AuthCall::Login(step, r) => ("login", aw::slot::login, r.clone(), *step),
+            AuthCall::Outbound(r) => ("outbound", aw::slot::outbound, r.clone(), 0),
+            AuthCall::Frame(r) => ("frame", aw::slot::frame, r.clone(), 0),
+            AuthCall::Serve(r) => ("serve", aw::slot::serve, r.clone(), 0),
+            AuthCall::Refresh => ("refresh", aw::slot::refresh, Vec::new(), 0),
+        };
+        let mut bufs = ChainBufs::new();
+        let at = bufs.push(request);
+        let mut chain = None;
+        let mut need = cross(&mut log, &format!("{label}.{n}"), |lease| {
+            let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| match call {
+                AuthCall::Login(..) => aw::pack::login(0, step, b.get(at), |c| f(c)),
+                AuthCall::Outbound(_) => aw::pack::outbound(0, b.get(at), |c| f(c)),
+                AuthCall::Frame(_) => aw::pack::frame(0, b.get(at), |c| f(c)),
+                AuthCall::Serve(_) => aw::pack::serve(0, b.get(at), |c| f(c)),
+                AuthCall::VerifyIo(_) => aw::pack::verify_io(0, b.get(at), |c| f(c)),
+                _ => aw::pack::refresh(0, |c| f(c)),
+            };
+            match inst.start(slot, bufs, pack, lease) {
+                Started::Done(status) => status,
+                Started::Need(c) => {
+                    chain = Some(c);
+                    Status::NEED
+                }
+            }
+        });
+        for i in 1..=16 {
+            let Some(c) = chain.as_mut() else { break };
+            let results = answer(&need);
+            let mut done = false;
+            need = cross(&mut log, &format!("{label}.{n}.{i}"), |lease| {
+                match c.resume(results, lease) {
+                    Resumed::Need => Status::NEED,
+                    Resumed::Done(status, _) => {
+                        done = true;
+                        status
+                    }
+                }
+            });
+            if done {
+                chain = None;
+            }
+        }
+    }
+    log
 }
