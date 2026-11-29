@@ -89,9 +89,9 @@ pub trait Auth: Plugin {
 }
 
 pub use super::auth_adapter::{
-    Answer, Deny, DescribeAuth, Facts, FrameIn, Framed, Header, Identity, Input, Later, Login,
-    LoginIn, Methods, Now, Outbound, OutboundIn, Refreshed, Request, Responder, ServeIn, Served,
-    Sink, Step, Style, Verdict,
+    Answer, Deny, DescribeAuth, Facts, FrameIn, FrameRecord, Framed, Header, Identity, Input,
+    Later, Login, LoginIn, LoginRecord, Methods, Now, Outbound, OutboundIn, Refreshed, Request,
+    Responder, ServeIn, Served, Sink, Step, Style, Verdict,
 };
 /// The DIRECTORY host I/O (`cx.need(Dir::..)`) of a provisioning image.
 pub use crate::need::api::{Dir, DirOut};
