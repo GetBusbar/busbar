@@ -1,8 +1,4 @@
-// SPDX-License-Identifie            .filter(|plane| {
-                !items
-                    .iter()
-                    .any(|r| r["instance"].as_str() == Some(*plane) && sealed(plane, r))
-            }): Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE ONE PATH (BOUNDARY-AUDIT rule 8, R-ONE-PATH; ONE-PATH.md): every governed action takes the
