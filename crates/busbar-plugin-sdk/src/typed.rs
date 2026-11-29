@@ -11,6 +11,9 @@
 
 #[doc(hidden)]
 pub mod adapter;
+pub mod auth;
+#[doc(hidden)]
+pub mod auth_adapter;
 pub mod conn;
 pub mod secret;
 #[doc(hidden)]
