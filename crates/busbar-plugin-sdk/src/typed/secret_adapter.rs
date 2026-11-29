@@ -72,8 +72,10 @@ fn settings(request: &[u8]) -> &[u8] {
         .map_or(&b""[..], |rec| rec.body)
 }
 
-/// `Open::describe`, secret part, after the schema and the plugin's own items.
+/// `Open::describe` for a secret source, the whole of it in the rc.2 order: the schema and the plugin's own items,
+/// then the ceiling, D_REF_SCHEMA, D_RESOLVES_OFFLINE and D_SUGAR.
 pub fn describe<T: Secret>(d: &mut Describe<'_>) {
+    super::adapter::describe_head::<T>(d);
     if T::CEILING_US != 0 {
         d.ceiling_us(wire::M_RESOLVE, T::CEILING_US);
     }

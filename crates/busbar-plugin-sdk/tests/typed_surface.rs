@@ -5,7 +5,7 @@
 //! no ABI type (only the adapters do), and their top-level public items are the list below. A change to what a
 //! plugin implements is a deliberate edit here, never a side effect of an ABI change.
 
-const TRAIT_FILES: [&str; 2] = ["src/typed.rs", "src/typed/secret.rs"];
+const TRAIT_FILES: [&str; 3] = ["src/typed.rs", "src/typed/conn.rs", "src/typed/secret.rs"];
 
 /// What only an adapter may name: the rc.2 wire's records, tags, call and out shapes, status and host table.
 const WIRE: [&str; 12] = [
@@ -73,6 +73,7 @@ fn the_public_surface_is_exactly_this() {
     let expected = [
         "src/typed.rs: enum CoreSection",
         "src/typed.rs: mod adapter",
+        "src/typed.rs: mod conn",
         "src/typed.rs: mod secret",
         "src/typed.rs: mod secret_adapter",
         "src/typed.rs: trait Need",
@@ -84,6 +85,14 @@ fn the_public_surface_is_exactly_this() {
         "src/typed.rs: use crate::plugin::{Describe, Endpoints, Health}",
         "src/typed.rs: use crate::records::{Full, endpoint_purpose}",
         "src/typed.rs: use crate::secure::SecureVec",
+        "src/typed/conn.rs: struct Close",
+        "src/typed/conn.rs: struct Open",
+        "src/typed/conn.rs: struct OpenParts",
+        "src/typed/conn.rs: struct Read",
+        "src/typed/conn.rs: struct ReadInto",
+        "src/typed/conn.rs: struct StartTls",
+        "src/typed/conn.rs: struct Write",
+        "src/typed/conn.rs: use crate::need::api::{Conn, Opened, Tls}",
         "src/typed/secret.rs: enum Role",
         "src/typed/secret.rs: struct Sugar",
         "src/typed/secret.rs: trait Secret",
