@@ -7,8 +7,8 @@
 //! also holds fail-closed: an empty subject is refused, never admitted.
 
 use busbar_plugin_sdk::auth::{self as aw, tag as atag};
-use busbar_plugin_sdk::records::{tag, Reply, Writer};
-use busbar_plugin_test::golden::{auth as transcript, AuthCall};
+use busbar_plugin_sdk::records::{Reply, Writer, tag};
+use busbar_plugin_test::golden::{AuthCall, auth as transcript};
 
 const SCHEMA: &str = r#"{"type":"object"}"#;
 const ENDPOINT: &str = "https://idp.example/authorize";
@@ -43,13 +43,13 @@ fn seen(line: Option<&[u8]>, issued: &[u8]) -> Seen {
 }
 
 mod legacy_verify {
-    use busbar_plugin_sdk::auth::{self, tag as atag, AuthReq};
+    use busbar_plugin_sdk::Auth;
+    use busbar_plugin_sdk::auth::{self, AuthReq, tag as atag};
     use busbar_plugin_sdk::fail::Fail;
     use busbar_plugin_sdk::host::Host;
     use busbar_plugin_sdk::need::ChainBytes;
     use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_sdk::records::{tag, Out, Writer};
-    use busbar_plugin_sdk::Auth;
+    use busbar_plugin_sdk::records::{Out, Writer, tag};
 
     pub struct Src;
     impl Open for Src {
@@ -218,13 +218,13 @@ mod typed_verify {
 }
 
 mod legacy_async {
+    use busbar_plugin_sdk::Auth;
     use busbar_plugin_sdk::auth::{self, tag as atag};
     use busbar_plugin_sdk::fail::Fail;
     use busbar_plugin_sdk::host::Host;
     use busbar_plugin_sdk::need::ChainBytes;
     use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_sdk::records::{settled, tag, Full, Out, Records, Reply, U32Rec, Writer};
-    use busbar_plugin_sdk::Auth;
+    use busbar_plugin_sdk::records::{Full, Out, Records, Reply, U32Rec, Writer, settled, tag};
 
     fn find(bytes: &[u8], want: u16) -> Option<&[u8]> {
         Records::new(bytes)
@@ -431,7 +431,7 @@ mod typed_async {
                     id.group("staff")?;
                     Ok(id.done())
                 }
-                Step::Credential => {
+                Step::Credential | Step::Other(_) => {
                     if input.read(|i| i.connect().is_none()) {
                         return Err(Deny::SecurityCheck.into());
                     }
@@ -484,13 +484,13 @@ mod typed_async {
 
 /// A responder (a CORS-style image): fields and a status, never a subject.
 mod legacy_responder {
-    use busbar_plugin_sdk::auth::{self, tag as atag, AuthReq};
+    use busbar_plugin_sdk::Auth;
+    use busbar_plugin_sdk::auth::{self, AuthReq, tag as atag};
     use busbar_plugin_sdk::fail::Fail;
     use busbar_plugin_sdk::host::Host;
     use busbar_plugin_sdk::need::ChainBytes;
     use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
     use busbar_plugin_sdk::records::{Out, U32Rec, Writer};
-    use busbar_plugin_sdk::Auth;
 
     pub struct Src;
     impl Open for Src {
