@@ -52,7 +52,12 @@ pub(crate) mod os {
 
     /// Monotonic nanoseconds since [`origin`]: the clock every deadline is stated in.
     pub(crate) fn mono() -> u64 {
-        u64::try_from(origin().elapsed().as_nanos()).unwrap_or(u64::MAX)
+        since(origin(), Instant::now())
+    }
+
+    /// The reading `now` is on the clock whose origin is `origin`.
+    pub(crate) fn since(origin: Instant, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(origin).as_nanos()).unwrap_or(u64::MAX)
     }
 
     /// UTC nanoseconds since the Unix epoch (`0` before it).
