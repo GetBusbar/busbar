@@ -229,3 +229,31 @@ fn every_variable_a_test_reads_is_provisioned_by_a_row() {
         "a variable is provisioned twice"
     );
 }
+
+#[test]
+fn every_image_is_built_in_the_one_build_directory_under_its_own_name() {
+    let root = crate::repo_root();
+    let pins = std::fs::read(root.join(PINS)).expect("read the product vector");
+    let pins = json::parse_value(&pins).expect("the product vector is JSON");
+    let build = root.join(BUILD);
+    let mut seen = std::collections::BTreeSet::new();
+    let products = PRODUCTS.iter().map(|row| {
+        let pin = product_pin(&pins, row.repo).expect(row.repo);
+        (row.repo, product_image(&root, &pin))
+    });
+    let examples = EXAMPLES
+        .iter()
+        .map(|set| (set.example, example_image(&root, set.example)));
+    for (name, path) in products
+        .chain(examples)
+        .chain([("busbar-plugin-pack", pack_tool(&root))])
+    {
+        assert!(path.starts_with(&build), "{name}: {}", path.display());
+        assert!(
+            seen.insert(path.clone()),
+            "{name}: {} is another row's image",
+            path.display()
+        );
+    }
+    assert_eq!(seen.len(), PRODUCTS.len() + EXAMPLES.len() + 1);
+}
