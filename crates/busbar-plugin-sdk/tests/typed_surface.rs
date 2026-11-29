@@ -5,7 +5,12 @@
 //! no ABI type (only the adapters do), and their top-level public items are the list below. A change to what a
 //! plugin implements is a deliberate edit here, never a side effect of an ABI change.
 
-const TRAIT_FILES: [&str; 3] = ["src/typed.rs", "src/typed/conn.rs", "src/typed/secret.rs"];
+const TRAIT_FILES: [&str; 4] = [
+    "src/typed.rs",
+    "src/typed/auth.rs",
+    "src/typed/conn.rs",
+    "src/typed/secret.rs",
+];
 
 /// What only an adapter may name: the rc.2 wire's records, tags, call and out shapes, status and host table.
 const WIRE: [&str; 12] = [
@@ -73,6 +78,8 @@ fn the_public_surface_is_exactly_this() {
     let expected = [
         "src/typed.rs: enum CoreSection",
         "src/typed.rs: mod adapter",
+        "src/typed.rs: mod auth",
+        "src/typed.rs: mod auth_adapter",
         "src/typed.rs: mod conn",
         "src/typed.rs: mod secret",
         "src/typed.rs: mod secret_adapter",
@@ -87,6 +94,9 @@ fn the_public_surface_is_exactly_this() {
         "src/typed.rs: use crate::plugin::{BootLines, Describe, Endpoints, Health, Lane, Lanes}",
         "src/typed.rs: use crate::records::{Full, endpoint_purpose}",
         "src/typed.rs: use crate::secure::SecureVec",
+        "src/typed/auth.rs: trait Auth",
+        "src/typed/auth.rs: use crate::need::api::{Dir, DirOut}",
+        "src/typed/auth.rs: use super::auth_adapter::{",
         "src/typed/conn.rs: struct Close",
         "src/typed/conn.rs: struct Open",
         "src/typed/conn.rs: struct OpenParts",
