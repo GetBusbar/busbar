@@ -938,6 +938,7 @@ impl AuthRig {
             token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
+            expected_units: None,
         }
     }
 

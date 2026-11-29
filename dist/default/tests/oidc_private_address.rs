@@ -533,6 +533,7 @@ impl OidcRig {
             token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
+            expected_units: None,
         };
         let opened = self.runtime.block_on(async {
             tokio::time::timeout(
@@ -561,6 +562,7 @@ impl OidcRig {
             token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
+            expected_units: None,
         };
         self.runtime
             .block_on(self.registry.check_endpoints(&spec))
