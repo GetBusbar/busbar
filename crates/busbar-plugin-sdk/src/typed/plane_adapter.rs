@@ -874,9 +874,11 @@ impl Items for Describe<'_> {
             if let Some(span) = span {
                 w.put_text(tag::HS_SPAN, span)?;
             }
-            routes.try_for_each(|(route, own)| {
-                w.put_pod(tag::HS_ROUTE, &wire::HeadRouteRec { route, own })
-            })
+            // A loop, not `try_for_each`: that method needs `Self: Sized`, and `routes` is a trait object.
+            for (route, own) in &mut *routes {
+                w.put_pod(tag::HS_ROUTE, &wire::HeadRouteRec { route, own })?;
+            }
+            Ok(())
         })
     }
     fn provider_protocol(&mut self, word: &str) -> &mut Self {
