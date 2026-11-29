@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-Lic    let mut command = Command::new(this_binary()?);nse-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE PLUGIN CONFORMANCE RUNNER (SDK-CRATE-DESIGN §5): the engine's kind suites, built from the same sha and the
@@ -340,10 +340,22 @@ fn every_case(args: &Args, cases: &cases::Cases) -> Vec<verdict::Outcome> {
     outcomes
 }
 
+/// This binary, to re-run as a case child. On Linux `/proc/self/exe` is the running image itself, so whatever
+/// sits at the installed path by the time a case starts is never what runs; elsewhere, the path the OS reports.
+#[cfg(target_os = "linux")]
+fn this_binary() -> Result<PathBuf, String> {
+    Ok(PathBuf::from("/proc/self/exe"))
+}
+
+/// This binary, to re-run as a case child: the path the OS reports (no `/proc/self/exe` here).
+#[cfg(not(target_os = "linux"))]
+fn this_binary() -> Result<PathBuf, String> {
+    std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))
+}
+
 /// Run case `id` in a child of this binary within `budget`: whether it passed, and the tail of its output.
 fn child(args: &Args, id: &str, budget: Duration) -> Result<(bool, String), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("cannot find this binary: {e}"))?;
-    let mut command = Command::new(exe);
+    let mut command = Command::new(this_binary()?);
     command
         .arg("--image")
         .arg(&args.image)
