@@ -80,6 +80,11 @@ busbar_plugin_sdk::kind! {
     }
 }
 
+/// The parts a `ConnInfo` puts in a call: its fields', in order (`kind!` lists them as `FIELD_PARTS`).
+impl busbar_plugin_sdk::call::Parts for ConnInfo<'_> {
+    const PARTS: &'static [busbar_plugin_sdk::call::Part] = Self::FIELD_PARTS;
+}
+
 std::thread_local! {
     static BEGUN: Cell<usize> = const { Cell::new(0) };
     static DROPPED: Cell<usize> = const { Cell::new(0) };
