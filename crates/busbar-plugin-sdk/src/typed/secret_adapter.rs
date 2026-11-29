@@ -41,11 +41,11 @@ impl Value<'_> {
 
 /// The legacy `Secret::resolve` of a typed source: the reference is read in place in the chain's first poll; a
 /// source that answers at once never awaits.
-pub fn resolve<T: Secret>(
-    p: &T,
+pub fn resolve<'p, T: Secret>(
+    p: &'p T,
     h: &'static Host,
     reference: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + '_ {
+) -> impl Future<Output = Result<Reply, Fail>> + Send + 'p {
     async move {
         let (cx, mut out) = (
             Ctx::new(h),
