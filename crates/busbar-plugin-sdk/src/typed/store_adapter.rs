@@ -434,43 +434,31 @@ pub fn describe<T: Store>(d: &mut Describe<'_>) {
     super::adapter::describe_head::<T>(d);
 }
 
-pub fn read<'a, T: Store>(
-    p: &'a T,
-    h: &'static Host,
-    req: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'a {
-    async move {
-        p.admit(req.len())?;
-        let mut out = Values {
-            reply: Reply::new(),
-        };
-        let q = ReadReq {
-            bytes: req,
-            refuse: T::refuse,
-        };
-        p.read(Ctx::new(h), q, &mut out).await?;
-        Ok(out.reply)
-    }
+pub async fn read<T: Store>(p: &T, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+    p.admit(req.len())?;
+    let mut out = Values {
+        reply: Reply::new(),
+    };
+    let q = ReadReq {
+        bytes: req,
+        refuse: T::refuse,
+    };
+    p.read(Ctx::new(h), q, &mut out).await?;
+    Ok(out.reply)
 }
 
-pub fn scan<'a, T: Store>(
-    p: &'a T,
-    h: &'static Host,
-    req: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'a {
-    async move {
-        p.admit(req.len())?;
-        let mut out = Rows {
-            reply: Reply::new(),
-            scratch: SecureVec::new(),
-        };
-        let q = ScanReq {
-            bytes: req,
-            refuse: T::refuse,
-        };
-        p.scan(Ctx::new(h), q, &mut out).await?;
-        Ok(out.reply)
-    }
+pub async fn scan<T: Store>(p: &T, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+    p.admit(req.len())?;
+    let mut out = Rows {
+        reply: Reply::new(),
+        scratch: SecureVec::new(),
+    };
+    let q = ScanReq {
+        bytes: req,
+        refuse: T::refuse,
+    };
+    p.scan(Ctx::new(h), q, &mut out).await?;
+    Ok(out.reply)
 }
 
 /// One record of exactly its size.
@@ -481,34 +469,22 @@ fn answer<P: crate::records::Pod>(tag: u16, record: &P) -> Result<Reply, Fail> {
     Ok(reply)
 }
 
-pub fn commit<'a, T: Store>(
-    p: &'a T,
-    h: &'static Host,
-    cand: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'a {
-    async move {
-        p.admit(cand.len())?;
-        let c = CommitReq {
-            bytes: cand,
-            host: h,
-            refuse: T::refuse,
-        };
-        answer(wire::tag::COMMITTED, &p.commit(Ctx::new(h), c).await?)
-    }
+pub async fn commit<T: Store>(p: &T, h: &'static Host, cand: ChainBytes) -> Result<Reply, Fail> {
+    p.admit(cand.len())?;
+    let c = CommitReq {
+        bytes: cand,
+        host: h,
+        refuse: T::refuse,
+    };
+    answer(wire::tag::COMMITTED, &p.commit(Ctx::new(h), c).await?)
 }
 
-pub fn clock<'a, T: Store>(
-    p: &'a T,
-    h: &'static Host,
-    dataset: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'a {
-    async move {
-        p.admit(dataset.len())?;
-        let dataset = dataset
-            .with(|bytes| <[u8; 16]>::try_from(bytes))
-            .map_err(|_| T::refuse(Bad::Dataset))?;
-        answer(wire::tag::CLOCK, &p.clock(Ctx::new(h), dataset).await?)
-    }
+pub async fn clock<T: Store>(p: &T, h: &'static Host, dataset: ChainBytes) -> Result<Reply, Fail> {
+    p.admit(dataset.len())?;
+    let dataset = dataset
+        .with(|bytes| <[u8; 16]>::try_from(bytes))
+        .map_err(|_| T::refuse(Bad::Dataset))?;
+    answer(wire::tag::CLOCK, &p.clock(Ctx::new(h), dataset).await?)
 }
 
 pub fn info<T: Store>(p: &T, out: &mut Out<'_>) -> Result<(), Fail> {
