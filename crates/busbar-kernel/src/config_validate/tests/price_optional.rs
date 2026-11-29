@@ -259,3 +259,75 @@ fn a_lane_the_card_leaves_out_is_refused_by_one_3118_line_carrying_the_stub() {
         "the coded line carries the paste-ready stub: {refusal}"
     );
 }
+
+/// A fee plane of this file: `calls` price-required, its fee unit `per_request` a ledger thing too.
+/// SDK rc.2 (owner: an unpriced thing is recorded, never billed, and never refuses a configuration)
+/// reads every ledger thing as price-optional, the fee unit included, as the plugin loader does.
+const FEE_PLANE: &str = "row10-fees";
+
+static FEES: PlaneDeclaration = PlaneDeclaration {
+    key: FEE_PLANE,
+    config_section: "fees_plane",
+    price_optional: &["per_request"],
+    billable_classes: &[
+        BillableClass {
+            class: "calls",
+            family: "count",
+        },
+        BillableClass {
+            class: "per_request",
+            family: "count",
+        },
+    ],
+    fee_units: &["per_request"],
+    fallback: false,
+    scope_kinds: &[],
+    subject_noun: "fee meter",
+    admin_noun: "fee meter",
+    audit_kind: "fee meter",
+    signing_domain: None,
+    signing_kid_prefix: None,
+    owned_config_sections: &[],
+    class_parents: &[],
+    metric_families: &[],
+    record_kinds: &[],
+    required_config_sections: &[],
+    trust_keys: &[],
+    served_op_classes: &[],
+    record_attributes: &[],
+    caller_credential_refusal: None,
+    metric_labels: &[],
+    member_paths: &[],
+    member_set_paths: &[],
+    words: busbar_contract::member_set::MemberSetWords::CORE,
+    want_keys: &[],
+};
+
+/// Pipeline 52716 macos-root (about 110 boot tests, BUSBAR-3118 "rate_card configures unit(s)
+/// per_request not declared by this plane"): a fee unit is priced by the plane's `fees:`, never by a
+/// rate card lane, so applying a present card states no fee unit at 0 on a lane, and the applied card
+/// is not refused by the plane's own validator.
+#[test]
+fn applying_a_card_states_no_fee_unit_on_a_lane_and_the_applied_card_is_not_refused() {
+    let lane = format!("{FEE_PLANE}{PLANE_LANE_SEP}a");
+    let written: BTreeMap<String, RateEntryCfg> = [(
+        lane.clone(),
+        busbar_contract::yaml::from_str("units: { calls: 1 }").expect("an entry parses"),
+    )]
+    .into_iter()
+    .collect();
+    let applied = with_optional_zeros(Some(written), &[&FEES]).expect("a present card stays");
+    let rates = applied[&lane].class_rates_on(&lane);
+    assert_eq!(
+        rates.get("per_request"),
+        None,
+        "a fee unit is the plane's `fees:`, never a rate card unit: {rates:?}"
+    );
+    let mut errors = Vec::new();
+    let gaps = judge_plane_rate_card(&FEES, &applied, false, &[lane], &mut errors);
+    assert!(
+        errors.is_empty(),
+        "the applied card is the plane's own, never refused: {errors:?}"
+    );
+    assert!(gaps.is_empty(), "a present card raises no advisory");
+}
