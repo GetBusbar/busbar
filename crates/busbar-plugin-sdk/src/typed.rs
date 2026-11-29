@@ -15,6 +15,12 @@ pub mod auth;
 #[doc(hidden)]
 pub mod auth_adapter;
 pub mod conn;
+pub mod export;
+#[doc(hidden)]
+pub mod export_adapter;
+pub mod hook;
+#[doc(hidden)]
+pub mod hook_adapter;
 pub mod secret;
 #[doc(hidden)]
 pub mod secret_adapter;

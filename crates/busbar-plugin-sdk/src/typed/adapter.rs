@@ -174,6 +174,20 @@ macro_rules! typed_plugin {
         $crate::__typed_auth! { $T }
         $crate::plugin! { Auth, $T $(, $($arm)*)? }
     };
+    (Hook, $T:ty $(, $($arm:tt)*)?) => {
+        $crate::typed_plugin! { @open $T
+            [$crate::typed::adapter::open::<$T>]
+            [$crate::typed::hook_adapter::describe::<$T>] }
+        $crate::__typed_hook! { $T }
+        $crate::plugin! { Hook, $T $(, $($arm)*)? }
+    };
+    (Export, $T:ty $(, $($arm:tt)*)?) => {
+        $crate::typed_plugin! { @open $T
+            [$crate::typed::adapter::open::<$T>]
+            [$crate::typed::export_adapter::describe::<$T>] }
+        $crate::__typed_export! { $T }
+        $crate::plugin! { Export, $T $(, $($arm)*)? }
+    };
     (@open $T:ty [$($open:tt)*] [$($describe:tt)*]) => {
         $crate::typed_plugin! { @open $T [$($open)*] [$($describe)*] [$crate::typed::adapter::settled] }
     };
