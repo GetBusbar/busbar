@@ -29,7 +29,10 @@ const PASSWORD: &str = "s3cret-P4ss";
 fn basic() -> String {
     use base64::Engine as _;
     let pair = format!("{USER}:{PASSWORD}");
-    format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(pair))
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(pair)
+    )
 }
 
 fn workdir() -> PathBuf {
