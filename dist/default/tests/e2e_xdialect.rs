@@ -467,29 +467,25 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         6,
         &["fee", "per_session"],
     );
+    // A session under one whole millisecond counts 0, and SDK rc.2 states no LEDGER row for a zero
+    // count: absent and 0 both hold; a count that is not whole milliseconds is reported.
+    for sub_ms in [r#""input":"2""#, r#""input":"2","session_ms":"0""#] {
+        assert!(
+            bill_holds(&cell, &fee_case, &[session(sub_ms, 1)], &billing, AMPLE).is_empty(),
+            "a sub-millisecond session holds: {sub_ms}"
+        );
+    }
     reported(
         &cell,
         &bill_holds(
             &cell,
             &fee_case,
-            &[session(r#""input":"2""#, 1)],
+            &[session(r#""input":"2","session_ms":"4.5""#, 1)],
             &billing,
             AMPLE,
         ),
         6,
-        &["session_ms", "above 0"],
-    );
-    reported(
-        &cell,
-        &bill_holds(
-            &cell,
-            &fee_case,
-            &[session(r#""input":"2","session_ms":"0""#, 1)],
-            &billing,
-            AMPLE,
-        ),
-        6,
-        &["session_ms", "above 0"],
+        &["session_ms", "whole milliseconds"],
     );
     reported(
         &cell,

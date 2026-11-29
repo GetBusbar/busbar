@@ -2376,10 +2376,16 @@ pub fn degraded_rows(node: &Node, expect_rows: bool, unit: Option<&str>) -> Vec<
     }
 }
 
+/// The degraded row a plane's unreadable usage leaves (BUSBAR-5046).
+const PLANE_USAGE_UNREAD: &str = "plane-usage-unread";
+
 /// CHECK 4, exactness. The AUDIT_DEGRADED rows of a served unit are exactly the actions its case
 /// declares dropped for the pair: a declared drop with no row is reported by the fact check; here a
 /// row the case never declared (an undeclared drop, or a degraded row for a case that drops
-/// nothing) is a fault. The action spelling is the case's own (`dropped[].audit`).
+/// nothing) is a fault. The action spelling is the case's own (`dropped[].audit`). One row is no
+/// drop: `plane-usage-unread` (BUSBAR-5046) is the plane's statement that the far end's usage could
+/// not be read (SDK rc.2 LEDGER_UNREAD), expected of a case that bills no unit on this upstream (its
+/// far end states no readable usage); a case that bills units and carries it is still a fault.
 fn degraded_equal(
     case: &Case,
     caller: &str,
@@ -2387,12 +2393,15 @@ fn degraded_equal(
     audit: &[Value],
     unit: Option<&str>,
 ) -> Vec<Fault> {
-    let declared: BTreeSet<&str> = case
+    let mut declared: BTreeSet<&str> = case
         .dropped
         .iter()
         .filter(|d| d.caller == caller && d.upstream == upstream)
         .map(|d| d.audit.as_str())
         .collect();
+    if case.units_for(upstream).is_empty() {
+        declared.insert(PLANE_USAGE_UNREAD);
+    }
     // Each action seen, with its rows (printed with the fault: the row says what was dropped).
     let mut seen: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for row in audit {
@@ -3685,10 +3694,10 @@ impl PlaneBilling {
 
 /// CHECK 6. One unit sealed, billing exactly the case's units for this upstream: each stated class
 /// at its count, `usage.fee_count` the sum of the stated fee units (0 when the case states none:
-/// a case whose unit carries a fee states it), and every measured class of the plane above 0 and
-/// at most `observed`, the wall time the harness measured around the call it opened and closed
-/// (a [`MEASURED`] class is whole milliseconds of that call). A case stating a measured class is a
-/// bad case: no case can know its count.
+/// a case whose unit carries a fee states it), and every measured class of the plane at most
+/// `observed`, the wall time the harness measured around the call it opened and closed (a
+/// [`MEASURED`] class is whole milliseconds of that call; absent or 0 for a session under one).
+/// A case stating a measured class is a bad case: no case can know its count.
 /// The units of a run the answer shows finished are never the record's: they are the run's one
 /// bill, judged on its payer's ([`Matrix::run_bill`]).
 pub fn bill_holds(
@@ -3726,18 +3735,20 @@ pub fn bill_holds(
     let observed_ms = u64::try_from(observed.as_micros().div_ceil(1000)).unwrap_or(u64::MAX);
     for class in &billing.measured {
         match got.remove(class).map(|count| (count.parse::<u64>(), count)) {
-            Some((Ok(n), _)) if n > 0 && n <= observed_ms => {}
-            Some((Ok(n), _)) if n > 0 => faults.push(Fault::product(
+            // A session under one whole millisecond (a scripted loopback far end) counts 0, and SDK rc.2
+            // states no LEDGER row for a zero count: absent is that 0, never a fault.
+            None => {}
+            Some((Ok(n), _)) if n <= observed_ms => {}
+            Some((Ok(n), _)) => faults.push(Fault::product(
                 6,
                 format!(
                     "the unit billed `{class}` {n}; the harness observed the call for {observed_ms} ms, so a measured class bills at most that"
                 ),
             )),
-            count => faults.push(Fault::product(
+            Some((Err(_), text)) => faults.push(Fault::product(
                 6,
                 format!(
-                    "the unit billed `{class}` {:?}; the plane measures it, so a served unit bills it above 0",
-                    count.map(|(_, text)| text)
+                    "the unit billed `{class}` {text:?}; a measured class bills whole milliseconds"
                 ),
             )),
         }
