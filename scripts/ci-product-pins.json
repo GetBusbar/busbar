@@ -272,13 +272,13 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a",
-      "commit": "998b0f475c827253d1b61195f9486d35b0db466c",
+      "commit": "3c1cb82c75c0005ea18ae7f88773f6c60e068d78",
       "package": "busbar-plane-agents-plugin",
       "kind": "plane",
       "alias": "a2a",
       "image": "libbusbar_plane_agents_plugin.so",
-      "lock_sha256": "85bdeda687b527c45f2e748847b14a3bc4bafcebeec8402356a0bea00cf5fd0d",
-      "sdk": "e94a9cf2e6e09ac2c9c295547648ac9016c7d908"
+      "lock_sha256": "b050ea5b115f6ba0bc695a21930c92a576db9e5d6a160aa5e6611c554930bbcf",
+      "sdk": "4f84456fcaac7a6583edad70b5ac2a84757f90b5"
     },
     {
       "repo": "busbar-plane-decisions",
