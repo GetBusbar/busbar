@@ -38,10 +38,18 @@ setup = 'canary-jemalloc'
 [test-groups]
 "git-fetch" = { max-threads = 1 }
 "serial-admin-mcp" = { max-threads = 1 }
+"whole-tree-parse" = { max-threads = 2 }
 
 [[profile.default.overrides]]
 filter = 'binary_id(=busbar-crypto::backend_pin) | binary_id(=busbar-crypto::contract_pin) | (binary_id(=busbar-kernel::architecture) & test(/^arch::escapes::/))'
 test-group = "git-fetch"
+
+# busbar-contract source_rules: each of its whole-tree rules parses every production file under crates/ into one
+# syn tree set in its own process; run side by side they took the Linux test VM past its memory and the kernel
+# killed one (SIGKILL at 7.4 s, pipeline 52710 job 216921, credential_typecheck_rejects_violations). Two at a time.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-contract::source_rules)'
+test-group = "whole-tree-parse"
 
 # CI (busbar-release pipeline/check/test.yml runs every partition with `--profile ci`). It replaces the
 # tooling repo's old ci/nextest.toml. A test still running after 120 s (30 s x 4) is killed and fails,
