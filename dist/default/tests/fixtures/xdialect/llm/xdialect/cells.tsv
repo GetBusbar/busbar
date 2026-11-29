@@ -1,0 +1,570 @@
+# Every cell of the llm plane's cross-dialect matrix (DESIGN-REFINE 24.1.1, 24.3; card XD-2). OUR OWN TEST,
+# never called conformance. A pair is (caller dialect -> upstream dialect); a cell is (pair, operation,
+# whole or stream, case). No wildcards: every pair is written out. A caller dialect has a row for every
+# declared dialect on every operation it has a route for: served where the upstream dialect speaks the
+# operation, else refused 404 in the caller's own error envelope with the documented words
+# (`exchange/attempt.rs` DETAIL_MODEL_UNSUPPORTED_OPERATION) and the rejected audit row
+# `egress.unrepresentable` (`plane.rs` EGRESS_UNREPRESENTABLE). Cohere's error body carries no kind (its
+# status is the kind): `-`. A case and its `_stream` twin are one semantic request; the guard
+# (tests/xdialect_table.rs) holds the table complete and the twins billed alike.
+caller	upstream	op	mode	case	expect	refusal	audit
+anthropic	anthropic	chat	whole	chat_text	served	-	-
+anthropic	openai	chat	whole	chat_text	served	-	-
+anthropic	responses	chat	whole	chat_text	served	-	-
+anthropic	gemini	chat	whole	chat_text	served	-	-
+anthropic	bedrock	chat	whole	chat_text	served	-	-
+anthropic	cohere	chat	whole	chat_text	served	-	-
+openai	anthropic	chat	whole	chat_text	served	-	-
+openai	openai	chat	whole	chat_text	served	-	-
+openai	responses	chat	whole	chat_text	served	-	-
+openai	gemini	chat	whole	chat_text	served	-	-
+openai	bedrock	chat	whole	chat_text	served	-	-
+openai	cohere	chat	whole	chat_text	served	-	-
+responses	anthropic	chat	whole	chat_text	served	-	-
+responses	openai	chat	whole	chat_text	served	-	-
+responses	responses	chat	whole	chat_text	served	-	-
+responses	gemini	chat	whole	chat_text	served	-	-
+responses	bedrock	chat	whole	chat_text	served	-	-
+responses	cohere	chat	whole	chat_text	served	-	-
+gemini	anthropic	chat	whole	chat_text	served	-	-
+gemini	openai	chat	whole	chat_text	served	-	-
+gemini	responses	chat	whole	chat_text	served	-	-
+gemini	gemini	chat	whole	chat_text	served	-	-
+gemini	bedrock	chat	whole	chat_text	served	-	-
+gemini	cohere	chat	whole	chat_text	served	-	-
+bedrock	anthropic	chat	whole	chat_text	served	-	-
+bedrock	openai	chat	whole	chat_text	served	-	-
+bedrock	responses	chat	whole	chat_text	served	-	-
+bedrock	gemini	chat	whole	chat_text	served	-	-
+bedrock	bedrock	chat	whole	chat_text	served	-	-
+bedrock	cohere	chat	whole	chat_text	served	-	-
+cohere	anthropic	chat	whole	chat_text	served	-	-
+cohere	openai	chat	whole	chat_text	served	-	-
+cohere	responses	chat	whole	chat_text	served	-	-
+cohere	gemini	chat	whole	chat_text	served	-	-
+cohere	bedrock	chat	whole	chat_text	served	-	-
+cohere	cohere	chat	whole	chat_text	served	-	-
+anthropic	anthropic	chat	stream	chat_text_stream	served	-	-
+anthropic	openai	chat	stream	chat_text_stream	served	-	-
+anthropic	responses	chat	stream	chat_text_stream	served	-	-
+anthropic	gemini	chat	stream	chat_text_stream	served	-	-
+anthropic	bedrock	chat	stream	chat_text_stream	served	-	-
+anthropic	cohere	chat	stream	chat_text_stream	served	-	-
+openai	anthropic	chat	stream	chat_text_stream	served	-	-
+openai	openai	chat	stream	chat_text_stream	served	-	-
+openai	responses	chat	stream	chat_text_stream	served	-	-
+openai	gemini	chat	stream	chat_text_stream	served	-	-
+openai	bedrock	chat	stream	chat_text_stream	served	-	-
+openai	cohere	chat	stream	chat_text_stream	served	-	-
+responses	anthropic	chat	stream	chat_text_stream	served	-	-
+responses	openai	chat	stream	chat_text_stream	served	-	-
+responses	responses	chat	stream	chat_text_stream	served	-	-
+responses	gemini	chat	stream	chat_text_stream	served	-	-
+responses	bedrock	chat	stream	chat_text_stream	served	-	-
+responses	cohere	chat	stream	chat_text_stream	served	-	-
+gemini	anthropic	chat	stream	chat_text_stream	served	-	-
+gemini	openai	chat	stream	chat_text_stream	served	-	-
+gemini	responses	chat	stream	chat_text_stream	served	-	-
+gemini	gemini	chat	stream	chat_text_stream	served	-	-
+gemini	bedrock	chat	stream	chat_text_stream	served	-	-
+gemini	cohere	chat	stream	chat_text_stream	served	-	-
+bedrock	anthropic	chat	stream	chat_text_stream	served	-	-
+bedrock	openai	chat	stream	chat_text_stream	served	-	-
+bedrock	responses	chat	stream	chat_text_stream	served	-	-
+bedrock	gemini	chat	stream	chat_text_stream	served	-	-
+bedrock	bedrock	chat	stream	chat_text_stream	served	-	-
+bedrock	cohere	chat	stream	chat_text_stream	served	-	-
+cohere	anthropic	chat	stream	chat_text_stream	served	-	-
+cohere	openai	chat	stream	chat_text_stream	served	-	-
+cohere	responses	chat	stream	chat_text_stream	served	-	-
+cohere	gemini	chat	stream	chat_text_stream	served	-	-
+cohere	bedrock	chat	stream	chat_text_stream	served	-	-
+cohere	cohere	chat	stream	chat_text_stream	served	-	-
+gemini	anthropic	chat	stream	chat_text_array	served	-	-
+gemini	openai	chat	stream	chat_text_array	served	-	-
+gemini	responses	chat	stream	chat_text_array	served	-	-
+gemini	gemini	chat	stream	chat_text_array	served	-	-
+gemini	bedrock	chat	stream	chat_text_array	served	-	-
+gemini	cohere	chat	stream	chat_text_array	served	-	-
+openai	anthropic	embeddings	whole	embeddings_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	openai	embeddings	whole	embeddings_text	served	-	-
+openai	responses	embeddings	whole	embeddings_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	gemini	embeddings	whole	embeddings_text	served	-	-
+openai	bedrock	embeddings	whole	embeddings_text	served	-	-
+openai	cohere	embeddings	whole	embeddings_text	served	-	-
+gemini	anthropic	embeddings	whole	embeddings_text	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	openai	embeddings	whole	embeddings_text	served	-	-
+gemini	responses	embeddings	whole	embeddings_text	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	gemini	embeddings	whole	embeddings_text	served	-	-
+gemini	bedrock	embeddings	whole	embeddings_text	served	-	-
+gemini	cohere	embeddings	whole	embeddings_text	served	-	-
+bedrock	anthropic	embeddings	whole	embeddings_text	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+bedrock	openai	embeddings	whole	embeddings_text	served	-	-
+bedrock	responses	embeddings	whole	embeddings_text	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+bedrock	gemini	embeddings	whole	embeddings_text	served	-	-
+bedrock	bedrock	embeddings	whole	embeddings_text	served	-	-
+bedrock	cohere	embeddings	whole	embeddings_text	served	-	-
+cohere	anthropic	embeddings	whole	embeddings_text	refused	404 - This model does not support that operation.	egress.unrepresentable
+cohere	openai	embeddings	whole	embeddings_text	served	-	-
+cohere	responses	embeddings	whole	embeddings_text	refused	404 - This model does not support that operation.	egress.unrepresentable
+cohere	gemini	embeddings	whole	embeddings_text	served	-	-
+cohere	bedrock	embeddings	whole	embeddings_text	served	-	-
+cohere	cohere	embeddings	whole	embeddings_text	served	-	-
+openai	cohere	embeddings	whole	embeddings_base64	served	-	-
+cohere	openai	embeddings	whole	embeddings_base64	served	-	-
+openai	anthropic	image	whole	image_generate	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	openai	image	whole	image_generate	served	-	-
+openai	responses	image	whole	image_generate	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	gemini	image	whole	image_generate	served	-	-
+openai	bedrock	image	whole	image_generate	served	-	-
+openai	cohere	image	whole	image_generate	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+gemini	anthropic	image	whole	image_generate	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	openai	image	whole	image_generate	served	-	-
+gemini	responses	image	whole	image_generate	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	gemini	image	whole	image_generate	served	-	-
+gemini	bedrock	image	whole	image_generate	served	-	-
+gemini	cohere	image	whole	image_generate	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+bedrock	anthropic	image	whole	image_generate	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+bedrock	openai	image	whole	image_generate	served	-	-
+bedrock	responses	image	whole	image_generate	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+bedrock	gemini	image	whole	image_generate	served	-	-
+bedrock	bedrock	image	whole	image_generate	served	-	-
+bedrock	cohere	image	whole	image_generate	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+openai	anthropic	transcription	whole	transcription_audio	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	openai	transcription	whole	transcription_audio	served	-	-
+openai	responses	transcription	whole	transcription_audio	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	gemini	transcription	whole	transcription_audio	served	-	-
+openai	bedrock	transcription	whole	transcription_audio	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	cohere	transcription	whole	transcription_audio	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+gemini	anthropic	transcription	whole	transcription_audio	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	openai	transcription	whole	transcription_audio	served	-	-
+gemini	responses	transcription	whole	transcription_audio	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	gemini	transcription	whole	transcription_audio	served	-	-
+gemini	bedrock	transcription	whole	transcription_audio	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	cohere	transcription	whole	transcription_audio	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+openai	anthropic	speech	whole	speech_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	openai	speech	whole	speech_text	served	-	-
+openai	responses	speech	whole	speech_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	gemini	speech	whole	speech_text	served	-	-
+openai	bedrock	speech	whole	speech_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	cohere	speech	whole	speech_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+gemini	anthropic	speech	whole	speech_text	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	openai	speech	whole	speech_text	served	-	-
+gemini	responses	speech	whole	speech_text	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	gemini	speech	whole	speech_text	served	-	-
+gemini	bedrock	speech	whole	speech_text	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+gemini	cohere	speech	whole	speech_text	refused	404 NOT_FOUND This model does not support that operation.	egress.unrepresentable
+bedrock	anthropic	rerank	whole	rerank_documents	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+bedrock	openai	rerank	whole	rerank_documents	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+bedrock	responses	rerank	whole	rerank_documents	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+bedrock	gemini	rerank	whole	rerank_documents	refused	404 ResourceNotFoundException This model does not support that operation.	egress.unrepresentable
+bedrock	bedrock	rerank	whole	rerank_documents	served	-	-
+bedrock	cohere	rerank	whole	rerank_documents	served	-	-
+cohere	anthropic	rerank	whole	rerank_documents	refused	404 - This model does not support that operation.	egress.unrepresentable
+cohere	openai	rerank	whole	rerank_documents	refused	404 - This model does not support that operation.	egress.unrepresentable
+cohere	responses	rerank	whole	rerank_documents	refused	404 - This model does not support that operation.	egress.unrepresentable
+cohere	gemini	rerank	whole	rerank_documents	refused	404 - This model does not support that operation.	egress.unrepresentable
+cohere	bedrock	rerank	whole	rerank_documents	served	-	-
+cohere	cohere	rerank	whole	rerank_documents	served	-	-
+openai	anthropic	moderation	whole	moderation_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	openai	moderation	whole	moderation_text	served	-	-
+openai	responses	moderation	whole	moderation_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	gemini	moderation	whole	moderation_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	bedrock	moderation	whole	moderation_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+openai	cohere	moderation	whole	moderation_text	refused	404 not_found_error This model does not support that operation.	egress.unrepresentable
+anthropic	anthropic	count_tokens	whole	count_tokens_text	served	-	-
+anthropic	openai	count_tokens	whole	count_tokens_text	refused	400 invalid_request_error This model's pool has no member that counts tokens.	egress.unrepresentable
+anthropic	responses	count_tokens	whole	count_tokens_text	refused	400 invalid_request_error This model's pool has no member that counts tokens.	egress.unrepresentable
+anthropic	gemini	count_tokens	whole	count_tokens_text	refused	400 invalid_request_error This model's pool has no member that counts tokens.	egress.unrepresentable
+anthropic	bedrock	count_tokens	whole	count_tokens_text	refused	400 invalid_request_error This model's pool has no member that counts tokens.	egress.unrepresentable
+anthropic	cohere	count_tokens	whole	count_tokens_text	refused	400 invalid_request_error This model's pool has no member that counts tokens.	egress.unrepresentable
+openai	anthropic	chat	whole	cx_logprobs	served	-	-
+openai	openai	chat	whole	cx_logprobs	served	-	-
+openai	responses	chat	whole	cx_logprobs	served	-	-
+openai	gemini	chat	whole	cx_logprobs	served	-	-
+openai	bedrock	chat	whole	cx_logprobs	served	-	-
+openai	cohere	chat	whole	cx_logprobs	served	-	-
+openai	anthropic	chat	whole	cx_logit_bias	served	-	-
+openai	openai	chat	whole	cx_logit_bias	served	-	-
+openai	responses	chat	whole	cx_logit_bias	served	-	-
+openai	gemini	chat	whole	cx_logit_bias	served	-	-
+openai	bedrock	chat	whole	cx_logit_bias	served	-	-
+openai	cohere	chat	whole	cx_logit_bias	served	-	-
+openai	anthropic	chat	whole	cx_store_metadata_tier	served	-	-
+openai	openai	chat	whole	cx_store_metadata_tier	served	-	-
+openai	responses	chat	whole	cx_store_metadata_tier	served	-	-
+openai	gemini	chat	whole	cx_store_metadata_tier	served	-	-
+openai	bedrock	chat	whole	cx_store_metadata_tier	served	-	-
+openai	cohere	chat	whole	cx_store_metadata_tier	served	-	-
+openai	anthropic	chat	stream	cx_stream_options	served	-	-
+openai	openai	chat	stream	cx_stream_options	served	-	-
+openai	responses	chat	stream	cx_stream_options	served	-	-
+openai	gemini	chat	stream	cx_stream_options	served	-	-
+openai	bedrock	chat	stream	cx_stream_options	served	-	-
+openai	cohere	chat	stream	cx_stream_options	served	-	-
+openai	anthropic	chat	whole	cx_sampling	served	-	-
+openai	openai	chat	whole	cx_sampling	served	-	-
+openai	responses	chat	whole	cx_sampling	served	-	-
+openai	gemini	chat	whole	cx_sampling	served	-	-
+openai	bedrock	chat	whole	cx_sampling	served	-	-
+openai	cohere	chat	whole	cx_sampling	served	-	-
+anthropic	anthropic	chat	whole	cx_top_k	served	-	-
+anthropic	openai	chat	whole	cx_top_k	served	-	-
+anthropic	responses	chat	whole	cx_top_k	served	-	-
+anthropic	gemini	chat	whole	cx_top_k	served	-	-
+anthropic	bedrock	chat	whole	cx_top_k	served	-	-
+anthropic	cohere	chat	whole	cx_top_k	served	-	-
+anthropic	anthropic	chat	whole	cx_thinking_budget	served	-	-
+anthropic	openai	chat	whole	cx_thinking_budget	served	-	-
+anthropic	responses	chat	whole	cx_thinking_budget	served	-	-
+anthropic	gemini	chat	whole	cx_thinking_budget	served	-	-
+anthropic	bedrock	chat	whole	cx_thinking_budget	served	-	-
+anthropic	cohere	chat	whole	cx_thinking_budget	served	-	-
+anthropic	anthropic	chat	whole	cx_anthropic_metadata	served	-	-
+anthropic	openai	chat	whole	cx_anthropic_metadata	served	-	-
+anthropic	responses	chat	whole	cx_anthropic_metadata	served	-	-
+anthropic	gemini	chat	whole	cx_anthropic_metadata	served	-	-
+anthropic	bedrock	chat	whole	cx_anthropic_metadata	served	-	-
+anthropic	cohere	chat	whole	cx_anthropic_metadata	served	-	-
+gemini	anthropic	chat	whole	cx_safety_settings	served	-	-
+gemini	openai	chat	whole	cx_safety_settings	served	-	-
+gemini	responses	chat	whole	cx_safety_settings	served	-	-
+gemini	gemini	chat	whole	cx_safety_settings	served	-	-
+gemini	bedrock	chat	whole	cx_safety_settings	served	-	-
+gemini	cohere	chat	whole	cx_safety_settings	served	-	-
+gemini	anthropic	chat	whole	cx_cached_content	served	-	-
+gemini	openai	chat	whole	cx_cached_content	served	-	-
+gemini	responses	chat	whole	cx_cached_content	served	-	-
+gemini	gemini	chat	whole	cx_cached_content	served	-	-
+gemini	bedrock	chat	whole	cx_cached_content	served	-	-
+gemini	cohere	chat	whole	cx_cached_content	served	-	-
+gemini	anthropic	chat	whole	cx_thinking_budget_gemini	served	-	-
+gemini	openai	chat	whole	cx_thinking_budget_gemini	served	-	-
+gemini	responses	chat	whole	cx_thinking_budget_gemini	served	-	-
+gemini	gemini	chat	whole	cx_thinking_budget_gemini	served	-	-
+gemini	bedrock	chat	whole	cx_thinking_budget_gemini	served	-	-
+gemini	cohere	chat	whole	cx_thinking_budget_gemini	served	-	-
+gemini	anthropic	chat	whole	cx_generation_config_other	served	-	-
+gemini	openai	chat	whole	cx_generation_config_other	served	-	-
+gemini	responses	chat	whole	cx_generation_config_other	served	-	-
+gemini	gemini	chat	whole	cx_generation_config_other	served	-	-
+gemini	bedrock	chat	whole	cx_generation_config_other	served	-	-
+gemini	cohere	chat	whole	cx_generation_config_other	served	-	-
+gemini	anthropic	chat	whole	cx_labels	served	-	-
+gemini	openai	chat	whole	cx_labels	served	-	-
+gemini	responses	chat	whole	cx_labels	served	-	-
+gemini	gemini	chat	whole	cx_labels	served	-	-
+gemini	bedrock	chat	whole	cx_labels	served	-	-
+gemini	cohere	chat	whole	cx_labels	served	-	-
+cohere	anthropic	chat	whole	cx_documents	served	-	-
+cohere	openai	chat	whole	cx_documents	served	-	-
+cohere	responses	chat	whole	cx_documents	served	-	-
+cohere	gemini	chat	whole	cx_documents	served	-	-
+cohere	bedrock	chat	whole	cx_documents	served	-	-
+cohere	cohere	chat	whole	cx_documents	served	-	-
+cohere	anthropic	chat	whole	cx_citation_options	served	-	-
+cohere	openai	chat	whole	cx_citation_options	served	-	-
+cohere	responses	chat	whole	cx_citation_options	served	-	-
+cohere	gemini	chat	whole	cx_citation_options	served	-	-
+cohere	bedrock	chat	whole	cx_citation_options	served	-	-
+cohere	cohere	chat	whole	cx_citation_options	served	-	-
+bedrock	anthropic	chat	whole	cx_guardrail	served	-	-
+bedrock	openai	chat	whole	cx_guardrail	served	-	-
+bedrock	responses	chat	whole	cx_guardrail	served	-	-
+bedrock	gemini	chat	whole	cx_guardrail	served	-	-
+bedrock	bedrock	chat	whole	cx_guardrail	served	-	-
+bedrock	cohere	chat	whole	cx_guardrail	served	-	-
+bedrock	anthropic	chat	whole	cx_model_fields	served	-	-
+bedrock	openai	chat	whole	cx_model_fields	served	-	-
+bedrock	responses	chat	whole	cx_model_fields	served	-	-
+bedrock	gemini	chat	whole	cx_model_fields	served	-	-
+bedrock	bedrock	chat	whole	cx_model_fields	served	-	-
+bedrock	cohere	chat	whole	cx_model_fields	served	-	-
+responses	anthropic	chat	whole	cx_previous_response	served	-	-
+responses	openai	chat	whole	cx_previous_response	served	-	-
+responses	responses	chat	whole	cx_previous_response	served	-	-
+responses	gemini	chat	whole	cx_previous_response	served	-	-
+responses	bedrock	chat	whole	cx_previous_response	served	-	-
+responses	cohere	chat	whole	cx_previous_response	served	-	-
+openai	anthropic	chat	whole	cx_prompt_cache	served	-	-
+openai	openai	chat	whole	cx_prompt_cache	served	-	-
+openai	responses	chat	whole	cx_prompt_cache	served	-	-
+openai	gemini	chat	whole	cx_prompt_cache	served	-	-
+openai	bedrock	chat	whole	cx_prompt_cache	served	-	-
+openai	cohere	chat	whole	cx_prompt_cache	served	-	-
+responses	anthropic	chat	whole	cx_prompt_cache	served	-	-
+responses	openai	chat	whole	cx_prompt_cache	served	-	-
+responses	responses	chat	whole	cx_prompt_cache	served	-	-
+responses	gemini	chat	whole	cx_prompt_cache	served	-	-
+responses	bedrock	chat	whole	cx_prompt_cache	served	-	-
+responses	cohere	chat	whole	cx_prompt_cache	served	-	-
+anthropic	anthropic	chat	whole	chat_cache	served	-	-
+anthropic	bedrock	chat	whole	chat_cache	served	-	-
+openai	anthropic	chat	whole	chat_cache	served	-	-
+openai	bedrock	chat	whole	chat_cache	served	-	-
+responses	anthropic	chat	whole	chat_cache	served	-	-
+responses	bedrock	chat	whole	chat_cache	served	-	-
+gemini	anthropic	chat	whole	chat_cache	served	-	-
+gemini	bedrock	chat	whole	chat_cache	served	-	-
+bedrock	anthropic	chat	whole	chat_cache	served	-	-
+bedrock	bedrock	chat	whole	chat_cache	served	-	-
+cohere	anthropic	chat	whole	chat_cache	served	-	-
+cohere	bedrock	chat	whole	chat_cache	served	-	-
+anthropic	anthropic	chat	stream	chat_cache_stream	served	-	-
+anthropic	bedrock	chat	stream	chat_cache_stream	served	-	-
+openai	anthropic	chat	stream	chat_cache_stream	served	-	-
+openai	bedrock	chat	stream	chat_cache_stream	served	-	-
+responses	anthropic	chat	stream	chat_cache_stream	served	-	-
+responses	bedrock	chat	stream	chat_cache_stream	served	-	-
+gemini	anthropic	chat	stream	chat_cache_stream	served	-	-
+gemini	bedrock	chat	stream	chat_cache_stream	served	-	-
+bedrock	anthropic	chat	stream	chat_cache_stream	served	-	-
+bedrock	bedrock	chat	stream	chat_cache_stream	served	-	-
+cohere	anthropic	chat	stream	chat_cache_stream	served	-	-
+cohere	bedrock	chat	stream	chat_cache_stream	served	-	-
+anthropic	cohere	chat	whole	chat_cohere_billed	served	-	-
+openai	cohere	chat	whole	chat_cohere_billed	served	-	-
+responses	cohere	chat	whole	chat_cohere_billed	served	-	-
+gemini	cohere	chat	whole	chat_cohere_billed	served	-	-
+bedrock	cohere	chat	whole	chat_cohere_billed	served	-	-
+cohere	cohere	chat	whole	chat_cohere_billed	served	-	-
+anthropic	cohere	chat	stream	chat_cohere_billed_stream	served	-	-
+openai	cohere	chat	stream	chat_cohere_billed_stream	served	-	-
+responses	cohere	chat	stream	chat_cohere_billed_stream	served	-	-
+gemini	cohere	chat	stream	chat_cohere_billed_stream	served	-	-
+bedrock	cohere	chat	stream	chat_cohere_billed_stream	served	-	-
+cohere	cohere	chat	stream	chat_cohere_billed_stream	served	-	-
+anthropic	gemini	chat	whole	chat_gemini_tool_prompt	served	-	-
+openai	gemini	chat	whole	chat_gemini_tool_prompt	served	-	-
+responses	gemini	chat	whole	chat_gemini_tool_prompt	served	-	-
+gemini	gemini	chat	whole	chat_gemini_tool_prompt	served	-	-
+bedrock	gemini	chat	whole	chat_gemini_tool_prompt	served	-	-
+cohere	gemini	chat	whole	chat_gemini_tool_prompt	served	-	-
+anthropic	gemini	chat	stream	chat_gemini_tool_prompt_stream	served	-	-
+openai	gemini	chat	stream	chat_gemini_tool_prompt_stream	served	-	-
+responses	gemini	chat	stream	chat_gemini_tool_prompt_stream	served	-	-
+gemini	gemini	chat	stream	chat_gemini_tool_prompt_stream	served	-	-
+bedrock	gemini	chat	stream	chat_gemini_tool_prompt_stream	served	-	-
+cohere	gemini	chat	stream	chat_gemini_tool_prompt_stream	served	-	-
+anthropic	anthropic	chat	whole	chat_controls	served	-	-
+anthropic	openai	chat	whole	chat_controls	served	-	-
+anthropic	responses	chat	whole	chat_controls	served	-	-
+anthropic	gemini	chat	whole	chat_controls	served	-	-
+anthropic	bedrock	chat	whole	chat_controls	served	-	-
+anthropic	cohere	chat	whole	chat_controls	served	-	-
+openai	anthropic	chat	whole	chat_controls	served	-	-
+openai	openai	chat	whole	chat_controls	served	-	-
+openai	responses	chat	whole	chat_controls	served	-	-
+openai	gemini	chat	whole	chat_controls	served	-	-
+openai	bedrock	chat	whole	chat_controls	served	-	-
+openai	cohere	chat	whole	chat_controls	served	-	-
+responses	anthropic	chat	whole	chat_controls	served	-	-
+responses	openai	chat	whole	chat_controls	served	-	-
+responses	responses	chat	whole	chat_controls	served	-	-
+responses	gemini	chat	whole	chat_controls	served	-	-
+responses	bedrock	chat	whole	chat_controls	served	-	-
+responses	cohere	chat	whole	chat_controls	served	-	-
+gemini	anthropic	chat	whole	chat_controls	served	-	-
+gemini	openai	chat	whole	chat_controls	served	-	-
+gemini	responses	chat	whole	chat_controls	served	-	-
+gemini	gemini	chat	whole	chat_controls	served	-	-
+gemini	bedrock	chat	whole	chat_controls	served	-	-
+gemini	cohere	chat	whole	chat_controls	served	-	-
+bedrock	anthropic	chat	whole	chat_controls	served	-	-
+bedrock	openai	chat	whole	chat_controls	served	-	-
+bedrock	responses	chat	whole	chat_controls	served	-	-
+bedrock	gemini	chat	whole	chat_controls	served	-	-
+bedrock	bedrock	chat	whole	chat_controls	served	-	-
+bedrock	cohere	chat	whole	chat_controls	served	-	-
+cohere	anthropic	chat	whole	chat_controls	served	-	-
+cohere	openai	chat	whole	chat_controls	served	-	-
+cohere	responses	chat	whole	chat_controls	served	-	-
+cohere	gemini	chat	whole	chat_controls	served	-	-
+cohere	bedrock	chat	whole	chat_controls	served	-	-
+cohere	cohere	chat	whole	chat_controls	served	-	-
+anthropic	anthropic	chat	whole	chat_tools	served	-	-
+anthropic	openai	chat	whole	chat_tools	served	-	-
+anthropic	responses	chat	whole	chat_tools	served	-	-
+anthropic	gemini	chat	whole	chat_tools	served	-	-
+anthropic	bedrock	chat	whole	chat_tools	served	-	-
+anthropic	cohere	chat	whole	chat_tools	served	-	-
+openai	anthropic	chat	whole	chat_tools	served	-	-
+openai	openai	chat	whole	chat_tools	served	-	-
+openai	responses	chat	whole	chat_tools	served	-	-
+openai	gemini	chat	whole	chat_tools	served	-	-
+openai	bedrock	chat	whole	chat_tools	served	-	-
+openai	cohere	chat	whole	chat_tools	served	-	-
+responses	anthropic	chat	whole	chat_tools	served	-	-
+responses	openai	chat	whole	chat_tools	served	-	-
+responses	responses	chat	whole	chat_tools	served	-	-
+responses	gemini	chat	whole	chat_tools	served	-	-
+responses	bedrock	chat	whole	chat_tools	served	-	-
+responses	cohere	chat	whole	chat_tools	served	-	-
+gemini	anthropic	chat	whole	chat_tools	served	-	-
+gemini	openai	chat	whole	chat_tools	served	-	-
+gemini	responses	chat	whole	chat_tools	served	-	-
+gemini	gemini	chat	whole	chat_tools	served	-	-
+gemini	bedrock	chat	whole	chat_tools	served	-	-
+gemini	cohere	chat	whole	chat_tools	served	-	-
+bedrock	anthropic	chat	whole	chat_tools	served	-	-
+bedrock	openai	chat	whole	chat_tools	served	-	-
+bedrock	responses	chat	whole	chat_tools	served	-	-
+bedrock	gemini	chat	whole	chat_tools	served	-	-
+bedrock	bedrock	chat	whole	chat_tools	served	-	-
+bedrock	cohere	chat	whole	chat_tools	served	-	-
+cohere	anthropic	chat	whole	chat_tools	served	-	-
+cohere	openai	chat	whole	chat_tools	served	-	-
+cohere	responses	chat	whole	chat_tools	served	-	-
+cohere	gemini	chat	whole	chat_tools	served	-	-
+cohere	bedrock	chat	whole	chat_tools	served	-	-
+cohere	cohere	chat	whole	chat_tools	served	-	-
+anthropic	anthropic	chat	whole	chat_image	served	-	-
+anthropic	openai	chat	whole	chat_image	served	-	-
+anthropic	responses	chat	whole	chat_image	served	-	-
+anthropic	gemini	chat	whole	chat_image	served	-	-
+anthropic	bedrock	chat	whole	chat_image	served	-	-
+anthropic	cohere	chat	whole	chat_image	served	-	-
+openai	anthropic	chat	whole	chat_image	served	-	-
+openai	openai	chat	whole	chat_image	served	-	-
+openai	responses	chat	whole	chat_image	served	-	-
+openai	gemini	chat	whole	chat_image	served	-	-
+openai	bedrock	chat	whole	chat_image	served	-	-
+openai	cohere	chat	whole	chat_image	served	-	-
+responses	anthropic	chat	whole	chat_image	served	-	-
+responses	openai	chat	whole	chat_image	served	-	-
+responses	responses	chat	whole	chat_image	served	-	-
+responses	gemini	chat	whole	chat_image	served	-	-
+responses	bedrock	chat	whole	chat_image	served	-	-
+responses	cohere	chat	whole	chat_image	served	-	-
+gemini	anthropic	chat	whole	chat_image	served	-	-
+gemini	openai	chat	whole	chat_image	served	-	-
+gemini	responses	chat	whole	chat_image	served	-	-
+gemini	gemini	chat	whole	chat_image	served	-	-
+gemini	bedrock	chat	whole	chat_image	served	-	-
+gemini	cohere	chat	whole	chat_image	served	-	-
+bedrock	anthropic	chat	whole	chat_image	served	-	-
+bedrock	openai	chat	whole	chat_image	served	-	-
+bedrock	responses	chat	whole	chat_image	served	-	-
+bedrock	gemini	chat	whole	chat_image	served	-	-
+bedrock	bedrock	chat	whole	chat_image	served	-	-
+bedrock	cohere	chat	whole	chat_image	served	-	-
+cohere	anthropic	chat	whole	chat_image	served	-	-
+cohere	openai	chat	whole	chat_image	served	-	-
+cohere	responses	chat	whole	chat_image	served	-	-
+cohere	gemini	chat	whole	chat_image	served	-	-
+cohere	bedrock	chat	whole	chat_image	served	-	-
+cohere	cohere	chat	whole	chat_image	served	-	-
+# A far end answering a transient status (429, 503) is core's, never the plane's: core records it and fails
+# over before the plane reads it (docs/failover.md:37), and with no other member the walk is exhausted:
+# 503 + Retry-After (failover.md:105) with core's words "no upstream is available for this request"
+# (busbar-kernel refusal.rs R_NO_ROUTE), in the caller's error shape. 1.5.5 alike: walk.rs:100 on_exhausted
+# reject -> handle_status_503 (walk.rs:339), 503 + Retry-After. RULED 2A-sec XD-LLM-OPEN-3 (1) 22:06.
+anthropic	anthropic	chat	whole	chat_upstream_429	served	-	-
+anthropic	openai	chat	whole	chat_upstream_429	served	-	-
+anthropic	responses	chat	whole	chat_upstream_429	served	-	-
+anthropic	gemini	chat	whole	chat_upstream_429	served	-	-
+anthropic	bedrock	chat	whole	chat_upstream_429	served	-	-
+anthropic	cohere	chat	whole	chat_upstream_429	served	-	-
+openai	anthropic	chat	whole	chat_upstream_429	served	-	-
+openai	openai	chat	whole	chat_upstream_429	served	-	-
+openai	responses	chat	whole	chat_upstream_429	served	-	-
+openai	gemini	chat	whole	chat_upstream_429	served	-	-
+openai	bedrock	chat	whole	chat_upstream_429	served	-	-
+openai	cohere	chat	whole	chat_upstream_429	served	-	-
+responses	anthropic	chat	whole	chat_upstream_429	served	-	-
+responses	openai	chat	whole	chat_upstream_429	served	-	-
+responses	responses	chat	whole	chat_upstream_429	served	-	-
+responses	gemini	chat	whole	chat_upstream_429	served	-	-
+responses	bedrock	chat	whole	chat_upstream_429	served	-	-
+responses	cohere	chat	whole	chat_upstream_429	served	-	-
+gemini	anthropic	chat	whole	chat_upstream_429	served	-	-
+gemini	openai	chat	whole	chat_upstream_429	served	-	-
+gemini	responses	chat	whole	chat_upstream_429	served	-	-
+gemini	gemini	chat	whole	chat_upstream_429	served	-	-
+gemini	bedrock	chat	whole	chat_upstream_429	served	-	-
+gemini	cohere	chat	whole	chat_upstream_429	served	-	-
+bedrock	anthropic	chat	whole	chat_upstream_429	served	-	-
+bedrock	openai	chat	whole	chat_upstream_429	served	-	-
+bedrock	responses	chat	whole	chat_upstream_429	served	-	-
+bedrock	gemini	chat	whole	chat_upstream_429	served	-	-
+bedrock	bedrock	chat	whole	chat_upstream_429	served	-	-
+bedrock	cohere	chat	whole	chat_upstream_429	served	-	-
+cohere	anthropic	chat	whole	chat_upstream_429	served	-	-
+cohere	openai	chat	whole	chat_upstream_429	served	-	-
+cohere	responses	chat	whole	chat_upstream_429	served	-	-
+cohere	gemini	chat	whole	chat_upstream_429	served	-	-
+cohere	bedrock	chat	whole	chat_upstream_429	served	-	-
+cohere	cohere	chat	whole	chat_upstream_429	served	-	-
+anthropic	anthropic	chat	whole	chat_upstream_503	served	-	-
+anthropic	openai	chat	whole	chat_upstream_503	served	-	-
+anthropic	responses	chat	whole	chat_upstream_503	served	-	-
+anthropic	gemini	chat	whole	chat_upstream_503	served	-	-
+anthropic	bedrock	chat	whole	chat_upstream_503	served	-	-
+anthropic	cohere	chat	whole	chat_upstream_503	served	-	-
+openai	anthropic	chat	whole	chat_upstream_503	served	-	-
+openai	openai	chat	whole	chat_upstream_503	served	-	-
+openai	responses	chat	whole	chat_upstream_503	served	-	-
+openai	gemini	chat	whole	chat_upstream_503	served	-	-
+openai	bedrock	chat	whole	chat_upstream_503	served	-	-
+openai	cohere	chat	whole	chat_upstream_503	served	-	-
+responses	anthropic	chat	whole	chat_upstream_503	served	-	-
+responses	openai	chat	whole	chat_upstream_503	served	-	-
+responses	responses	chat	whole	chat_upstream_503	served	-	-
+responses	gemini	chat	whole	chat_upstream_503	served	-	-
+responses	bedrock	chat	whole	chat_upstream_503	served	-	-
+responses	cohere	chat	whole	chat_upstream_503	served	-	-
+gemini	anthropic	chat	whole	chat_upstream_503	served	-	-
+gemini	openai	chat	whole	chat_upstream_503	served	-	-
+gemini	responses	chat	whole	chat_upstream_503	served	-	-
+gemini	gemini	chat	whole	chat_upstream_503	served	-	-
+gemini	bedrock	chat	whole	chat_upstream_503	served	-	-
+gemini	cohere	chat	whole	chat_upstream_503	served	-	-
+bedrock	anthropic	chat	whole	chat_upstream_503	served	-	-
+bedrock	openai	chat	whole	chat_upstream_503	served	-	-
+bedrock	responses	chat	whole	chat_upstream_503	served	-	-
+bedrock	gemini	chat	whole	chat_upstream_503	served	-	-
+bedrock	bedrock	chat	whole	chat_upstream_503	served	-	-
+bedrock	cohere	chat	whole	chat_upstream_503	served	-	-
+cohere	anthropic	chat	whole	chat_upstream_503	served	-	-
+cohere	openai	chat	whole	chat_upstream_503	served	-	-
+cohere	responses	chat	whole	chat_upstream_503	served	-	-
+cohere	gemini	chat	whole	chat_upstream_503	served	-	-
+cohere	bedrock	chat	whole	chat_upstream_503	served	-	-
+cohere	cohere	chat	whole	chat_upstream_503	served	-	-
+# Native surfaces. Only the owning dialect serves these operations. Foreign create rows present
+# the caller's chat envelope at the Interactions route; native callers also exercise each foreign
+# member. Stored operations look up the caller-owned ID; another principal's lookup misses.
+# The webhook's destination is the local Responses receiver. Only a verified signed delivery
+# is admitted; the other callers present the same delivery with ordinary principal admission.
+gemini	gemini	interactions	whole	interaction_create	served	-	-
+anthropic	gemini	interactions	whole	interaction_create	refused	400 INVALID_ARGUMENT unsupported native tool, modality or request field	-
+gemini	anthropic	interactions	whole	interaction_create_on_anthropic	refused	400 INVALID_ARGUMENT native interactions require an unmodified Gemini lane	-
+openai	gemini	interactions	whole	interaction_create	refused	400 INVALID_ARGUMENT unsupported native tool, modality or request field	-
+gemini	openai	interactions	whole	interaction_create_on_openai	refused	400 INVALID_ARGUMENT native interactions require an unmodified Gemini lane	-
+responses	gemini	interactions	whole	interaction_create	refused	400 INVALID_ARGUMENT unsupported native tool, modality or request field	-
+gemini	responses	interactions	whole	interaction_create_on_responses	refused	400 INVALID_ARGUMENT native interactions require an unmodified Gemini lane	-
+bedrock	gemini	interactions	whole	interaction_create	refused	400 INVALID_ARGUMENT create requires a model	-
+gemini	bedrock	interactions	whole	interaction_create_on_bedrock	refused	400 INVALID_ARGUMENT native interactions require an unmodified Gemini lane	-
+cohere	gemini	interactions	whole	interaction_create	refused	400 INVALID_ARGUMENT unsupported native tool, modality or request field	-
+gemini	cohere	interactions	whole	interaction_create_on_cohere	refused	400 INVALID_ARGUMENT native interactions require an unmodified Gemini lane	-
+gemini	gemini	interactions	stream	interaction_create_stream	served	-	-
+gemini	gemini	interaction	whole	interaction_get	served	-	-
+anthropic	gemini	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+gemini	anthropic	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+openai	gemini	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+gemini	openai	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+responses	gemini	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+gemini	responses	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+bedrock	gemini	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+gemini	bedrock	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+cohere	gemini	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+gemini	cohere	interaction	whole	interaction_get	refused	404 NOT_FOUND interaction is not attributable to this caller	-
+gemini	gemini	interaction	stream	interaction_get_stream	served	-	-
+gemini	gemini	interaction	whole	interaction_cancel	served	-	-
+gemini	gemini	interaction	whole	interaction_delete	served	-	-
+anthropic	responses	webhook	whole	webhook_delivery	refused	401 authentication_error the OpenAI webhook receiver accepts only a delivery whose signature was verified	-
+openai	responses	webhook	whole	webhook_delivery	refused	401 authentication_error the OpenAI webhook receiver accepts only a delivery whose signature was verified	-
+responses	responses	webhook	whole	webhook_delivery	served	-	-
+gemini	responses	webhook	whole	webhook_delivery	refused	401 authentication_error the OpenAI webhook receiver accepts only a delivery whose signature was verified	-
+bedrock	responses	webhook	whole	webhook_delivery	refused	401 authentication_error the OpenAI webhook receiver accepts only a delivery whose signature was verified	-
+cohere	responses	webhook	whole	webhook_delivery	refused	401 authentication_error the OpenAI webhook receiver accepts only a delivery whose signature was verified	-

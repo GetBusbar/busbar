@@ -3020,13 +3020,16 @@ pub struct Table {
 }
 
 /// The plane repository holding `dir`: the nearest directory above it whose `Cargo.toml` is a
-/// workspace's.
+/// workspace's, or that is an engine-owned copy of a plane's corpus (it holds the `SOURCE.md` naming the
+/// repository and revision it was taken from, as `dist/default/tests/fixtures/xdialect/<plane>/` does). A
+/// copy keeps the documents its cases name at the paths the repository had them.
 #[must_use]
 pub fn plane_root(dir: &Path) -> Option<PathBuf> {
     dir.ancestors()
         .find(|d| {
-            std::fs::read_to_string(d.join("Cargo.toml"))
-                .is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"))
+            d.join("SOURCE.md").is_file()
+                || std::fs::read_to_string(d.join("Cargo.toml"))
+                    .is_ok_and(|t| t.lines().any(|l| l.trim() == "[workspace]"))
         })
         .map(Path::to_path_buf)
 }

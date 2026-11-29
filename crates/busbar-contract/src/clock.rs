@@ -52,7 +52,17 @@ pub(crate) mod os {
 
     /// Monotonic nanoseconds since [`origin`]: the clock every deadline is stated in.
     pub(crate) fn mono() -> u64 {
-        u64::try_from(origin().elapsed().as_nanos()).unwrap_or(u64::MAX)
+        since(origin(), Instant::now())
+    }
+
+    /// The reading `now` is on the clock whose origin is `origin`. Never 0: a 0 never stands for a
+    /// time (`Caller::reading`), and the process's first reading, taken in the tick that fixes the
+    /// origin, is 0 nanoseconds on a host whose clock is coarser than one (macOS arm64). A reading
+    /// at the origin is the clock's smallest time, 1; every later reading is unchanged.
+    pub(crate) fn since(origin: Instant, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(origin).as_nanos())
+            .unwrap_or(u64::MAX)
+            .max(1)
     }
 
     /// UTC nanoseconds since the Unix epoch (`0` before it).

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! MONEY, INTERFACE-MOVE row 10 (RULING, standing reviewer lane 1A money, 24 Nov 20:5x,
-//! ROW10-PRICE-OPTIONAL-UNREAD, item 2): a present rate card that names a lane and leaves a
-//! price-REQUIRED class of the linked llm plane unpriced (every class it declares is required) is
-//! refused by name and code (BUSBAR-3118) at `--validate`, at boot (nothing binds) and at reload (the
-//! running generation keeps serving at its own prices). The control: the same card, complete,
-//! boots and prices.
+//! MONEY, SDK rc.2 (owner, M2 of d90ca20481: "every declared thing may stay unpriced (recorded,
+//! not billed, never refuses a configuration)"; it replaces INTERFACE-MOVE row 10's price-required
+//! refusal, RULING lane 1A money 24 Nov 20:5x): a present rate card that names a lane and leaves a
+//! class of the linked llm plane unpriced is NOT refused, at `--validate`, at boot or at reload; the
+//! class left out bills nothing (the applied card states it at 0) and the classes it prices bill
+//! exactly. The control: the same card, complete, validates, boots and prices alike.
 //!
 //! Every fact here crossed a socket or a process boundary: the real binary on a written deployment
 //! and a scripted provider on loopback.
@@ -31,7 +31,7 @@ const OUTPUT_UTOK: u128 = 8000;
 /// What the stand-in upstream reports for every call.
 const PROMPT_TOKENS: u64 = 7;
 const COMPLETION_TOKENS: u64 = 3;
-/// The class the incomplete card leaves unpriced: one the linked llm plane declares (required).
+/// The class the incomplete card leaves unpriced: one the linked llm plane declares.
 const LEFT_OUT: &str = "images";
 
 /// The lane's `units`, complete (`common::llm_card`).
@@ -66,35 +66,23 @@ fn deployment(tag: &str, upstream: &Scripted, units: &str) -> Deployment {
         .section(&pools(units))
 }
 
-/// The refusal names the lane, the class and the code, with the fix.
-fn assert_names_the_unpriced_class(out: &str, phase: &str) {
-    assert!(out.contains("BUSBAR-3118"), "{phase}: by code: {out}");
-    assert!(
-        out.contains(&format!(
-            "pools.rate_card['{MODEL}'] leaves price-required class(es) {LEFT_OUT} unpriced"
-        )),
-        "{phase}: by name, the lane and the class: {out}"
-    );
-    assert!(
-        out.contains("0 explicitly makes it free"),
-        "{phase}: the fix: {out}"
-    );
-}
-
 #[test]
-fn a_required_class_left_unpriced_is_refused_at_validate_and_at_boot() {
+fn a_class_left_unpriced_validates_and_boots_and_bills_nothing() {
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
 
     let (passed, out) = deployment("row10-validate-ok", &upstream, &complete_units()).validate();
     assert!(passed, "the control: the complete card validates: {out}");
 
     let (passed, out) = deployment("row10-validate", &upstream, &incomplete_units()).validate();
-    assert!(!passed, "--validate refuses the card: {out}");
-    assert_names_the_unpriced_class(&out, "--validate");
+    assert!(
+        passed,
+        "--validate accepts the card leaving {LEFT_OUT} unpriced: {out}"
+    );
 
-    let (status, out) = deployment("row10-boot", &upstream, &incomplete_units()).refused();
-    assert!(!status.success(), "boot refuses the card: {out}");
-    assert_names_the_unpriced_class(&out, "boot");
+    let node = deployment("row10-boot", &upstream, &incomplete_units()).boot();
+    let key = node.mint(&json::json!({ "name": "row10-boot", "allowed_pools": ["*"] }));
+    served_call(&node, &key.token, "boot");
+    assert_spend(&node, 1, "boot");
 }
 
 /// One served chat call through the pool: it must answer 200.
@@ -137,14 +125,14 @@ fn assert_spend(node: &Node, calls: u128, phase: &str) {
 }
 
 #[test]
-fn a_reload_to_a_card_leaving_a_required_class_unpriced_is_refused_and_the_running_card_serves() {
+fn a_reload_to_a_card_leaving_a_class_unpriced_applies_and_prices_alike() {
     let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
     let node = deployment("row10-reload", &upstream, &complete_units()).boot();
     let key = node.mint(&json::json!({ "name": "row10-reload", "allowed_pools": ["*"] }));
     served_call(&node, &key.token, "boot");
     assert_spend(&node, 1, "boot");
 
-    // The operator's file now leaves the required class unpriced.
+    // The operator's file now leaves the class unpriced.
     let config = node.config_path();
     let written = std::fs::read_to_string(&config).expect("the node's config.yaml reads");
     let complete = complete_units();
@@ -157,17 +145,17 @@ fn a_reload_to_a_card_leaving_a_required_class_unpriced_is_refused_and_the_runni
 
     let reply = node.operator("POST", "/api/v1/admin/config/reload", None);
     assert!(
-        reply.status >= 400,
-        "the reload is refused: {} {}",
+        reply.status < 400,
+        "the reload applies: {} {}\n{}",
         reply.status,
-        reply.text()
+        reply.text(),
+        node.log()
     );
-    // The refusal reaches the operator: in the answer, else in the node's log.
-    assert_names_the_unpriced_class(&format!("{}\n{}", reply.text(), node.log()), "reload");
 
-    // The old generation keeps serving, at its own prices.
-    served_call(&node, &key.token, "after the refused reload");
-    assert_spend(&node, 2, "after the refused reload");
+    // The new generation serves, pricing the classes it names exactly and the one it leaves out at
+    // nothing.
+    served_call(&node, &key.token, "after the reload");
+    assert_spend(&node, 2, "after the reload");
     let health = send(node.data, "GET", "/healthz", &[], b"");
     assert_eq!(health.status, 200, "healthy: {}", health.text());
 }
