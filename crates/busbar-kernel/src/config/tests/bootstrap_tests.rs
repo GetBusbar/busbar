@@ -87,3 +87,39 @@ fn store_bootstrap_checks_security_before_opening_without_requiring_overlay_tls(
         }
     }
 }
+/// The crypto backend judges its own root section when the Store bootstrap resolves, exactly as on
+/// the complete load: the projection carries the section as written. The linked software backend
+/// owns no section and refuses any block, so its refusal shows the block reached it.
+#[test]
+fn store_bootstrap_hands_the_backend_section_to_the_linked_backend() {
+    let mut deploy: DeployCfg =
+        busbar_contract::yaml::from_str("store: { module: memory }\n").unwrap();
+    assert!(resolve_store_bootstrap(&deploy).is_ok());
+    deploy.backend_section = Some(busbar_contract::yaml::from_str("file: /x").unwrap());
+    let errors = resolve_store_bootstrap(&deploy)
+        .expect_err("the backend's refusal refuses the Store bootstrap");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("the software backend owns no config section")),
+        "{errors:?}"
+    );
+}
+/// The Store bootstrap dials out under the operator's `outbound` section: its trust store, proxy
+/// resolution, private-address guard and upstream HTTP versions are the ones the operator wrote.
+#[test]
+fn store_bootstrap_dials_out_under_the_outbound_section() {
+    let deploy: DeployCfg = busbar_contract::yaml::from_str(
+        "store: { module: memory }\noutbound:\n  block_private_addresses: false\n  \
+         proxy_resolution: proxy\n  http1_only: true\n  tls:\n    roots: system\n",
+    )
+    .unwrap();
+    let cfg = resolve_store_bootstrap(&deploy).unwrap();
+    assert!(!cfg.guard.block_private_addresses);
+    assert_eq!(cfg.outbound_tls.roots, super::super::tls::TlsRoots::System);
+    assert_eq!(
+        cfg.proxy_resolution,
+        super::super::tls::ProxyResolution::Proxy
+    );
+    assert!(cfg.limits.upstream_http1_only);
+}

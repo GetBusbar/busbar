@@ -24,6 +24,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -412,7 +414,7 @@ type OidcNeeds = HostNeeds<NoCustody, NoRecords, NoDirectory>;
 /// The OIDC image's bytes, as `busbar-ci-checks test-libs` built them at the product pin. A missing library is the job's
 /// set-up failure, never a skipped test.
 fn oidc_image() -> Vec<u8> {
-    busbar_plugin_loader::test_host::needs_dropped_in_plugins(OIDC_IMAGE);
+    crate::common::needs_dropped_in_plugins(OIDC_IMAGE);
     let path = std::env::var_os(OIDC_IMAGE).unwrap_or_else(|| {
         panic!("{OIDC_IMAGE} names no library: provision it with busbar-ci-checks test-libs (row `oidc`)")
     });
