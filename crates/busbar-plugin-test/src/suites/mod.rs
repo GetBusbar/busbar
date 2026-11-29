@@ -40,7 +40,7 @@ use crate::fake_needs::FakeNeeds;
 #[derive(Clone)]
 pub enum Source {
     Header(&'static Plugin),
-    Admitted(busbar_plugin_loader::admit::Admitted),
+    Admitted(Box<busbar_plugin_loader::admit::Admitted>),
 }
 
 impl Source {
@@ -53,8 +53,8 @@ impl Source {
         needs: FakeNeeds,
     ) -> Result<harness::Harness, busbar_plugin_loader::refusal::Refusal> {
         match self {
-            Source::Header(plugin) => harness::Harness::admit(*plugin, needs),
-            Source::Admitted(image) => harness::Harness::admit_admitted(image.clone(), needs),
+            Source::Header(plugin) => harness::Harness::admit(plugin, needs),
+            Source::Admitted(image) => harness::Harness::admit_admitted((**image).clone(), needs),
         }
     }
 
@@ -68,9 +68,9 @@ impl Source {
         needs: FakeNeeds,
     ) -> Result<crate::store::StoreHarness, busbar_plugin_loader::refusal::Refusal> {
         match self {
-            Source::Header(plugin) => crate::store::StoreHarness::admit(*plugin, needs),
+            Source::Header(plugin) => crate::store::StoreHarness::admit(plugin, needs),
             Source::Admitted(image) => {
-                crate::store::StoreHarness::admit_admitted(image.clone(), needs)
+                crate::store::StoreHarness::admit_admitted((**image).clone(), needs)
             }
         }
     }
