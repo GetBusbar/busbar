@@ -979,6 +979,7 @@ impl AuthRig {
                 request_id: 70,
                 stack: CallStack::default(),
                 mono_ns: 0,
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             };
             tokio::time::timeout(Duration::from_secs(30), port.outbound(cx, &ask))
                 .await
