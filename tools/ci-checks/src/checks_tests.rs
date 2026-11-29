@@ -821,10 +821,44 @@ fn engine_suite_scripts_do_not_require_the_drivers_output_directory() {
     for script in &scripts {
         let source = std::fs::read_to_string(root.join(script)).expect("the suite script");
         for pattern in required {
-            if source.contains(pattern) {
+            if reads_pattern(&source, pattern) {
                 found.push(format!("{script}: requires CONFORMANCE_OUT (`{pattern}`)"));
             }
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// Whether `source` reads `pattern`: an occurrence followed by a plain `=` assigns the variable
+/// (the script's own derived directory, exported for its children), which requires nothing.
+fn reads_pattern(source: &str, pattern: &str) -> bool {
+    source.match_indices(pattern).any(|(at, _)| {
+        let rest = source[at + pattern.len()..].trim_start_matches([' ', '\t']);
+        !(rest.starts_with('=') && !rest.starts_with("=="))
+    })
+}
+
+#[test]
+fn a_suite_script_assigning_conformance_out_is_not_a_reader() {
+    let index = "environ[\"CONFORMANCE_OUT\"]";
+    assert!(!reads_pattern(
+        "os.environ[\"CONFORMANCE_OUT\"] = out\n",
+        index
+    ));
+    assert!(reads_pattern(
+        "out = os.environ[\"CONFORMANCE_OUT\"]\n",
+        index
+    ));
+    assert!(reads_pattern(
+        "if os.environ[\"CONFORMANCE_OUT\"] == x:\n",
+        index
+    ));
+    assert!(reads_pattern(
+        "os.environ[\"CONFORMANCE_OUT\"] = d\nopen(os.environ[\"CONFORMANCE_OUT\"])\n",
+        index
+    ));
+    assert!(reads_pattern(
+        "${CONFORMANCE_OUT:?unset}",
+        "${CONFORMANCE_OUT:?"
+    ));
 }
