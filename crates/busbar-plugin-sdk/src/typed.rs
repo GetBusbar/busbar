@@ -15,6 +15,9 @@ pub mod conn;
 pub mod secret;
 #[doc(hidden)]
 pub mod secret_adapter;
+pub mod store;
+#[doc(hidden)]
+pub mod store_adapter;
 
 pub use crate::fail::{Fail, fact, failed, refused};
 pub use crate::need::api::{ChildAnswer, Fetch, Fetched, NeedErr};

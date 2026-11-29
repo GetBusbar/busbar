@@ -226,6 +226,13 @@ pub mod det {
         }
     }
 
+    /// The `n`th 16-byte draw of a transcript (1 is the first), as `random` answers it.
+    pub fn draw(n: u64) -> [u8; 16] {
+        let mut out = [0; 16];
+        mix(0, &n.to_le_bytes(), b"random", &mut out);
+        out
+    }
+
     pub struct Det;
 
     impl HostCrypto for Det {
