@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::verdict::{
-    cases, history, ids, judge, partition, perf_ids, Mode, Status, FAILING, KNOWN, PERF,
+    cases, history, ids, judge, judge_in, partition, perf_ids, Mode, Status, FAILING, KNOWN, PERF,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -298,4 +298,45 @@ fn a_partition_profile_in_the_nextest_store_is_its_report() {
     }
     let got = red(&root, Mode::Strict);
     assert!(got.is_empty(), "{got:?}");
+}
+
+/// dist/default is its own workspace, so its partition's report is in its own store
+/// (`dist/default/target/nextest`): the verdict reads several stores at once, and a partition found in
+/// none of them is still missing.
+#[test]
+fn the_reports_of_several_stores_are_judged_together() {
+    let root = scratch("stores");
+    let core = root.join("target/nextest");
+    let dist = root.join("dist/default/target/nextest");
+    for (store, profile, row) in [
+        (&core, "ci-test-1-1", ("core", "a")),
+        (&dist, "ci-root-tests-1-1", ("dist", "c")),
+    ] {
+        std::fs::create_dir_all(store.join(profile)).expect("profile dir");
+        let xml = format!(
+            "<testsuites><testsuite><testcase name=\"{}\" classname=\"{}\"/></testsuite></testsuites>",
+            row.1, row.0
+        );
+        std::fs::write(store.join(profile).join("junit.xml"), xml).expect("report");
+    }
+    let both = judge_in(
+        &root,
+        &[core.as_path(), dist.as_path()],
+        &jobs(&["test", "root-tests"]),
+        Mode::Strict,
+    )
+    .expect("judges");
+    assert!(both.is_empty(), "{both:?}");
+    let one = judge_in(
+        &root,
+        &[core.as_path()],
+        &jobs(&["test", "root-tests"]),
+        Mode::Strict,
+    )
+    .expect("judges");
+    assert!(
+        one.iter()
+            .any(|r| r.starts_with("root-tests: no partition")),
+        "{one:?}"
+    );
 }

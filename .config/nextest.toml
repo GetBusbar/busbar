@@ -84,3 +84,38 @@ test(=e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled)
 | test(=e2e_keepalive_latency_tls_kept_alive_requests_are_not_stalled)
 '''
 threads-required = "num-test-threads"
+
+# One profile per CI partition, named as busbar-ci-checks verdict reads it (`ci-<job>-<i>-<n>`): the
+# partition's report is nextest's own target/nextest/ci-<job>-<i>-<n>/junit.xml, which GitLab's
+# artifacts:reports:junit and the verdict read in place, so CI copies no report. Each is `ci` exactly.
+# dist/default's root-tests partition is in dist/default/.config/nextest.toml (its own workspace and store).
+# macos-kernel is `parallel: 4`: one profile per shard.
+[profile.ci-test-1-1]
+inherits = "ci"
+[profile.ci-test-1-1.junit]
+path = "junit.xml"
+
+[profile.ci-loom-1-1]
+inherits = "ci"
+[profile.ci-loom-1-1.junit]
+path = "junit.xml"
+
+[profile.ci-kernel-1-4]
+inherits = "ci"
+[profile.ci-kernel-1-4.junit]
+path = "junit.xml"
+
+[profile.ci-kernel-2-4]
+inherits = "ci"
+[profile.ci-kernel-2-4.junit]
+path = "junit.xml"
+
+[profile.ci-kernel-3-4]
+inherits = "ci"
+[profile.ci-kernel-3-4.junit]
+path = "junit.xml"
+
+[profile.ci-kernel-4-4]
+inherits = "ci"
+[profile.ci-kernel-4-4.junit]
+path = "junit.xml"
