@@ -40,8 +40,9 @@ pub use crate::need::{SecretHandle, TrustHandle, egress};
 pub use crate::plugin::{BootLines, Describe, Endpoints, Health, Lane, Lanes};
 pub use crate::records::{Full, endpoint_purpose};
 pub use crate::secure::SecureVec;
-/// The context of one call (host services and host I/O) and the sink for what `open` converted.
-pub use adapter::{Ctx, Settled};
+/// The context of one call (host services and host I/O), the sink for what `open` converted, and the metric kinds
+/// (`Describe::metric`) and TLS modes (`Endpoints::open`) a describe and a check name.
+pub use adapter::{Ctx, Settled, metric_kind, tls_mode};
 
 /// The lifecycle every plugin has, whatever its kind: open an instance from its settings, judge settings without
 /// opening, state what `open` converted, describe itself, report health, drain.

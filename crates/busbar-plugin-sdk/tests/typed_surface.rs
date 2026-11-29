@@ -102,7 +102,7 @@ fn the_public_surface_is_exactly_this() {
         "src/typed.rs: struct FetchHead",
         "src/typed.rs: trait Need",
         "src/typed.rs: trait Plugin",
-        "src/typed.rs: use adapter::{Ctx, Settled}",
+        "src/typed.rs: use adapter::{Ctx, Settled, metric_kind, tls_mode}",
         "src/typed.rs: use crate::fail::{Fail, fact, failed, refused}",
         "src/typed.rs: use crate::need::api::{ChildAnswer, Fetch, Fetched, NeedErr, Record, RecordOut}",
         "src/typed.rs: use crate::need::{SecretHandle, TrustHandle, egress}",
