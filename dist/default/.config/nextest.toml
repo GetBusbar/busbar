@@ -115,3 +115,10 @@ test(=e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled)
 | test(=e2e_keepalive_latency_tls_kept_alive_requests_are_not_stalled)
 '''
 threads-required = "num-test-threads"
+
+# The root-tests CI partition's own profile (see the root .config/nextest.toml): its report is
+# dist/default/target/nextest/ci-root-tests-1-1/junit.xml (this workspace's store), read in place.
+[profile.ci-root-tests-1-1]
+inherits = "ci"
+[profile.ci-root-tests-1-1.junit]
+path = "junit.xml"
