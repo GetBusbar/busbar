@@ -7,6 +7,13 @@ Install Busbar, point it at one provider and send the first request. This page f
 
 One binary and one YAML file. No interpreter, no database, no sidecar.
 
+> **1.6.0-rc.1 is an rc build with its own download host.** Its Linux (x86_64, 64-bit ARM)
+> and Windows (x86_64) archives are at `https://getbusbar.qa/download/busbar/v1.6.0-rc.1/`, with
+> `SHA256SUMS`, `SHA256SUMS.sigstore.json` and the QA public key `busbar-v1.6.0-rc.1.pub`; verify them
+> as in [verify](verify.md#an-rc-build). There is no macOS archive for an rc build.
+> The installer on `getbusbar.com`, Docker Hub, Helm, Homebrew and Scoop carry final releases only, so
+> they do not deliver rc.1 and the commands below install the last final release until 1.6.0 ships.
+
 ```bash
 curl -fsSL https://getbusbar.com/install.sh | sh      # busbar + providers.yaml into ./
 
@@ -74,7 +81,7 @@ readiness and `GET /livez` liveness; see [operations](operations.md#health--read
 
 ## Platforms
 
-Linux (x86_64 and 64-bit ARM), macOS (Apple silicon and x86_64), Windows (x86_64 only) and
+Linux (x86_64 and 64-bit ARM), macOS (Apple silicon and x86_64; final releases only), Windows (x86_64 only) and
 container images. On ARM Linux there are two builds; the table in
 [operations](operations.md) says which instruction-set level each needs.
 

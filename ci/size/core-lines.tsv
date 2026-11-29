@@ -1,3 +1,9 @@
+# PT1 englic (RC1LEAD): the Store bootstrap carries the backend and outbound sections (Store-open connections honour the
+# operator trust store, proxy and block_private_addresses; security fix, unblocks FIPS G7): PM named scope ACK (2026-11-28).
+# Exact count 422890 -> 422894 (+4); no added headroom.
+# PT1 rc.1 drop-in refusal + ENGWIN: PM named scope ACK (2026-11-28), owner ruling rc.1 bundled-only on macOS/Windows
+# (loader admit_dropped refuses off Linux, core one admission path) and Windows pack inspection gates.
+# Exact count 422857 -> 422890 (+33, !3350 pipeline 48080 job 201085); no added headroom.
 # SDKCRATE (mr/sdk-int b95f47f72a, the one-unsafe-crate ruling SDK-CRATE-DESIGN §10): busbar-ffi is a new core crate
 # row (5097), the designed single crate that holds `unsafe`, split back out of busbar-plugin-sdk's src/ffi, so its
 # lines were already in the sdk row and move between rows (the split itself is +3). Total 423483 -> 426974 (+3491):

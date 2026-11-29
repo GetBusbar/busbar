@@ -139,6 +139,48 @@ fn start_scan_failure_is_reported_not_swallowed() {
     }
 }
 
+/// One refused plugins directory is one condition: the boot and `--validate` print the same coded
+/// error line (code and message), so the operator is sent to one remedy. Judged for a 1.5.5
+/// (unstamped) config, which the migration reads under the start grammar, and for a stamped one.
+#[test]
+fn a_refused_plugins_directory_carries_one_code_and_message_at_boot_and_validate() {
+    child();
+    for (tag, body) in [
+        ("start-scan-one-code-155", ""),
+        ("start-scan-one-code-stamped", "config_version: 1\n"),
+    ] {
+        let (config, plugins) = deployment(tag, body);
+        std::fs::write(plugins.join("broken.tar.gz"), b"not a plugin archive").unwrap();
+        let coded_line = |validate: bool| -> String {
+            let (ok, logs) = start(
+                "a_refused_plugins_directory_carries_one_code_and_message_at_boot_and_validate",
+                &config,
+                validate,
+            );
+            assert!(
+                !ok,
+                "an invalid archive must refuse ({tag}, validate: {validate}): {logs}"
+            );
+            logs.lines()
+                .find(|line| line.starts_with("[error] BUSBAR-"))
+                .unwrap_or_else(|| {
+                    panic!("no coded error line ({tag}, validate: {validate}): {logs}")
+                })
+                .to_owned()
+        };
+        let boot = coded_line(false);
+        let validate = coded_line(true);
+        assert_eq!(
+            boot, validate,
+            "boot and --validate report one refusal with one code and message ({tag})"
+        );
+        assert!(
+            boot.starts_with("[error] BUSBAR-9007"),
+            "a refused plugins directory is a boot refusal ({tag}): {boot}"
+        );
+    }
+}
+
 /// RA2 (P1, F8): a plane section whose module the scan skipped is refused naming the file and the
 /// fixed reason class, not only as an unknown field.
 #[test]
