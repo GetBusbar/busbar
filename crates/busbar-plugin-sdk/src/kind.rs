@@ -1382,6 +1382,20 @@ pub mod tests {
         }
     }
 
+    // The parts each view puts in a call: its fields', in order (`kind!` lists them as `FIELD_PARTS`).
+    impl crate::call::Parts for auth::AuthReq<'_> {
+        const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+    }
+    impl crate::call::Parts for plane::PlaneReq<'_> {
+        const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+    }
+    impl crate::call::Parts for plane::Target<'_> {
+        const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+    }
+    impl crate::call::Parts for transport::ConnInfo<'_> {
+        const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+    }
+
     std::thread_local! {
         /// The lifecycle events the fixtures saw on this thread, in order ("drain", "close").
         pub static EVENTS: ::core::cell::RefCell<Vec<&'static str>> = const { ::core::cell::RefCell::new(Vec::new()) };
