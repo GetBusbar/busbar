@@ -79,7 +79,9 @@ pub fn describe<T: Secret>(d: &mut Describe<'_>) {
     if T::CEILING_US != 0 {
         d.ceiling_us(wire::M_RESOLVE, T::CEILING_US);
     }
-    d.item_text(wire::tag::D_REF_SCHEMA, T::REF_SCHEMA);
+    if !T::REF_SCHEMA.is_empty() {
+        ref_schema(d, T::REF_SCHEMA);
+    }
     if T::OFFLINE {
         d.item(wire::tag::D_RESOLVES_OFFLINE, &[]);
     }
@@ -95,6 +97,11 @@ pub fn describe<T: Secret>(d: &mut Describe<'_>) {
             texts.into_iter().try_for_each(|t| n.put_text(tag::TEXT, t))
         });
     }
+}
+
+/// D_REF_SCHEMA at a position of the plugin's choosing, from its `Plugin::describe` (then `REF_SCHEMA` is empty).
+pub fn ref_schema(d: &mut Describe<'_>, schema: &str) {
+    d.item_text(wire::tag::D_REF_SCHEMA, schema);
 }
 
 /// `typed_plugin!(Secret, T, ..)`'s kind arm: the legacy secret trait over the typed one.
