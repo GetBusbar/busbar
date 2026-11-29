@@ -1023,17 +1023,15 @@ pub mod entry {
     ) -> Result<(), Fail> {
         p.render(Ctx::new(h), &Req { r: req }, what, arg.get(), &mut out(w))
     }
-    pub fn admin<'a, T: Plane>(
-        p: &'a T,
+    pub async fn admin<T: Plane>(
+        p: &T,
         h: &'static Host,
         op: u32,
         arg: ChainBytes,
-    ) -> impl Future<Output = Result<Reply, Fail>> + Send + 'a {
-        async move {
-            let mut staged = Staged::new();
-            p.admin(Ctx::new(h), op, Arg(arg), &mut staged).await?;
-            Ok(staged.0)
-        }
+    ) -> Result<Reply, Fail> {
+        let mut staged = Staged::new();
+        p.admin(Ctx::new(h), op, Arg(arg), &mut staged).await?;
+        Ok(staged.0)
     }
     pub fn probe<T: Plane>(
         p: &T,
