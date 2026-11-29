@@ -460,6 +460,8 @@ pub enum Answer<'a> {
     },
     /// The verified subject of an identity.
     IdSubject(&'a str),
+    /// A BODY record beside a render argument (the refused request's body core lends).
+    Body(&'a [u8]),
     /// The connect address a R_CONNECT_REQUIRED refusal carries (RF_CONNECT_URL).
     ConnectUrl(&'a [u8]),
     /// A channel attachment (CH_ATTACH): its generation, slot, greet word, reserved word and tail.
@@ -507,6 +509,10 @@ pub struct Answers<'a>(&'a [u8]);
 impl<'a> Answers<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
         Answers(bytes)
+    }
+    /// The records not yet read, as core wrote them (a nested tail a plane reports as text).
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.0
     }
 }
 
@@ -621,6 +627,7 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
             }
         }
         rtag::ID_SUBJECT => Answer::IdSubject(rec.text()?),
+        tag::BODY => Answer::Body(rec.body),
         tag::RF_CONNECT_URL => Answer::ConnectUrl(rec.body),
         tag::CH_ATTACH => {
             let (a, tail) = rec.pod_tail::<wire::ChanAttach>()?;
