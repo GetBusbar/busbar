@@ -34,6 +34,24 @@ fn store_bootstrap_does_not_refuse_overlay_owned_identity_definitions() {
     // The projection never changes the actual source or its final resolution obligations.
     assert!(super::super::resolve(&deploy, &Default::default()).is_err());
 }
+/// The projection carries the crypto backend's own section as written, so the backend judges it at
+/// the Store bootstrap (boot and `--validate`) as on the complete load: a backend that reads its
+/// licence there is not refused for a missing one. The linked software backend owns no section and
+/// refuses any block, so its refusal on the projection shows the block reached it.
+#[test]
+fn store_bootstrap_keeps_the_backend_section_for_the_linked_backend() {
+    let mut deploy: DeployCfg =
+        busbar_contract::yaml::from_str("store: { module: memory }\n").unwrap();
+    assert!(resolve_store_bootstrap(&deploy).is_ok());
+    deploy.backend_section = Some(busbar_contract::yaml::from_str("license_key: x").unwrap());
+    let errors = resolve_store_bootstrap(&deploy).expect_err("the projection dropped the section");
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.contains("the software backend owns no config section")),
+        "{errors:?}"
+    );
+}
 #[test]
 fn complete_resolution_sees_recovered_named_definitions_and_hook_controls() {
     // The overlay's named definitions are read under the deployment read's grammar, so the
