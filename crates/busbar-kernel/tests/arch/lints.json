@@ -103,10 +103,5 @@
       "crates/busbar-kernel/src/trust/validate.rs": "trust::validate::Grant is one scope or egress grant a visibility check needs (Copy by design), not the capability token"
     }
   },
-  "admitted": {
-    "crates/busbar-plugin-sdk/src/host_side/host_vt.rs HostCrypto": "owner approval 28 Nov 2026: the crate boundary sdk -> busbar-crypto forces it. The sdk's host vtable calls the host's crypto through this trait; its one production impl is plugin-loader's host_fns, which holds busbar-crypto. The sdk may not depend on busbar-crypto (plugins link the sdk), so the concrete type cannot be named here.",
-    "crates/busbar-plugin-sdk/src/host_side/host_vt.rs StreamDigest": "owner approval 28 Nov 2026: the crate boundary sdk -> busbar-crypto forces it. An incremental digest the host keeps per stream is reached from the sdk's host vtable; its one production impl is plugin-loader's host_fns over busbar-crypto, a crate the sdk may not depend on.",
-    "crates/busbar-plugin-sdk/src/host_side/lend.rs Lendable": "owner approval 28 Nov 2026: the crate boundary sdk -> busbar-kernel forces it. The sdk lends a stable byte region to a plugin call through Arc<dyn Lendable>; its one production impl is the kernel's ChargedRequestSnapshot, and the sdk may not depend on the kernel.",
-    "crates/busbar-ports/src/ledger.rs LedgerSink": "owner approval 28 Nov 2026: the crate boundary busbar-ports -> busbar-kernel forces it. Ledger rows a plugin states arrive in ports and are kept by the kernel's ledger_post; ports sits below the kernel and may not name its type."
-  }
+  "admitted": {}
 }
