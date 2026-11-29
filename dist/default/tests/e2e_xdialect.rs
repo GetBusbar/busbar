@@ -325,6 +325,49 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         &["egress.undeclared_unrepresentable", "does not declare"],
     );
 
+    // A far end that states an unreadable usage count (here a negative one), on a case that bills
+    // no unit on that upstream, must leave the plane's `plane-usage-unread` row (BUSBAR-5046): the
+    // unit billed nothing because the count could not be read, never silently. Without the row it
+    // is a fault; with it, or with no unreadable count stated, it holds.
+    let unbilled = xdialect::case_of(
+        "unbilled",
+        &DOCUMENTED.replace(r#""units":{"input":2,"output":1}"#, r#""units":{}"#),
+    );
+    let unreadable_env = tree(r#"{"body":{"output":"ok","usage":{"input_tokens":-1,"total_tokens":-1}}}"#);
+    let unread_row = tree(&format!(
+        r#"{{"action":"plane-usage-unread","request_id":"{UNIT}"}}"#
+    ));
+    let judged = |scripted: &Value, audit: &[Value]| -> Vec<Fault> {
+        semantics(
+            &cell,
+            &unbilled,
+            &Exchange {
+                caller_env: &caller_env,
+                upstream_env: Some(&carried),
+                scripted_env: scripted,
+                answer_env: Some(&answer_env),
+                audit,
+                unit: Some(UNIT),
+            },
+        )
+    };
+    reported(
+        &cell,
+        &judged(&unreadable_env, &audit),
+        4,
+        &["plane-usage-unread", "unreadable"],
+    );
+    let mut marked = audit.clone();
+    marked.push(unread_row);
+    assert!(
+        judged(&unreadable_env, &marked).is_empty(),
+        "an unreadable count the plane states unread holds"
+    );
+    assert!(
+        judged(&scripted_env, &audit).is_empty(),
+        "a case billing nothing on an answer stating no unreadable count needs no unread row"
+    );
+
     // 2. An invented member: beta was sent a `seed` nothing in the caller's request or the
     //    configuration explains.
     let invented = exchange(
