@@ -175,6 +175,11 @@ path = "tests/cases.rs"
 name = "typed_secret_twins"
 path = "tests/typed_secret_twins.rs"
 
+# The typed transport adapter against a hand-written legacy twin, by golden transcript (its own binary: fresh slabs).
+[[test]]
+name = "typed_transport_twins"
+path = "tests/typed_transport_twins.rs"
+
 # C-ALLOC counts heap calls with its own global allocator, so it is its own binary (the cases keep theirs).
 [[test]]
 name = "c_alloc"
