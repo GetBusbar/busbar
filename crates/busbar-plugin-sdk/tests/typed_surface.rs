@@ -82,7 +82,7 @@ fn the_public_surface_is_exactly_this() {
         "src/typed.rs: use crate::fail::{Fail, fact, failed, refused}",
         "src/typed.rs: use crate::need::api::{Fetch, Fetched, NeedErr}",
         "src/typed.rs: use crate::need::{SecretHandle, TrustHandle, egress}",
-        "src/typed.rs: use crate::plugin::{Describe, Endpoints, Health}",
+        "src/typed.rs: use crate::plugin::{BootLines, Describe, Endpoints, Health, Lane, Lanes}",
         "src/typed.rs: use crate::records::{Full, endpoint_purpose}",
         "src/typed.rs: use crate::secure::SecureVec",
         "src/typed/conn.rs: struct Close",
