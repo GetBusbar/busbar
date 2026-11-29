@@ -1,0 +1,171 @@
+{
+  "id": "transcription_audio",
+  "op": "transcription",
+  "caller": {
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/audio/transcriptions",
+        "form": {
+          "model": "xd-{upstream}",
+          "file": {
+            "filename": "colour.wav",
+            "content_type": "audio/wav",
+            "base64": "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="
+          }
+        },
+        "content_type": "application/json"
+      }
+    },
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/models/xd-{upstream}:generateContent",
+        "route": "/v1beta/models/{model}:generateContent",
+        "body": {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "Transcribe the following audio verbatim."
+                },
+                {
+                  "inlineData": {
+                    "mimeType": "audio/wav",
+                    "data": "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA="
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "application/json"
+      }
+    }
+  },
+  "upstream": {
+    "openai": {
+      "whole": {
+        "route": "POST /v1/audio/transcriptions",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "text": "Teal.",
+            "usage": {
+              "type": "duration",
+              "seconds": 1
+            }
+          }
+        }
+      }
+    },
+    "gemini": {
+      "whole": {
+        "route": "POST /v1beta/models/{model}%3AgenerateContent",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Teal."
+                    }
+                  ]
+                },
+                "finishReason": "STOP",
+                "index": 0
+              }
+            ],
+            "usageMetadata": {
+              "promptTokenCount": 11,
+              "candidatesTokenCount": 7,
+              "totalTokenCount": 18
+            },
+            "modelVersion": "xd-gemini"
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "openai": "/form/model",
+        "gemini": "/route/model"
+      }
+    },
+    {
+      "id": "audio",
+      "on": "request",
+      "at": {
+        "openai": "/form/file/base64",
+        "gemini": "/body/contents/0/parts/1/inlineData/data"
+      }
+    },
+    {
+      "id": "audio_type",
+      "on": "request",
+      "at": {
+        "openai": "/form/file/content_type",
+        "gemini": "/body/contents/0/parts/1/inlineData/mimeType"
+      }
+    },
+    {
+      "id": "operation",
+      "on": "request",
+      "at": {
+        "openai": "@route",
+        "gemini": "/body/contents/0/parts/0/text"
+      },
+      "value": {
+        "openai": "transcribe",
+        "gemini": "Transcribe the following audio verbatim."
+      }
+    },
+    {
+      "id": "role",
+      "on": "request",
+      "at": {
+        "openai": "@route",
+        "gemini": "/body/contents/0/role"
+      },
+      "value": {
+        "openai": "user"
+      }
+    },
+    {
+      "id": "text",
+      "on": "answer",
+      "at": {
+        "openai": "/body/text",
+        "gemini": "/body/candidates/0/content/parts/0/text"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1
+  },
+  "units_by_upstream": {
+    "openai": {
+      "audio_ms": 1000
+    },
+    "gemini": {
+      "input": 11,
+      "output": 7
+    }
+  }
+}

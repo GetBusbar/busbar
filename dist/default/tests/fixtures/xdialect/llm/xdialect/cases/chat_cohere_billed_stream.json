@@ -1,0 +1,432 @@
+{
+  "id": "chat_cohere_billed_stream",
+  "op": "chat",
+  "caller": {
+    "anthropic": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "stream": {
+        "path": "/v1/messages",
+        "headers": {
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "end": {
+          "name": "message_stop"
+        },
+        "failed": {
+          "name": "error"
+        },
+        "content": "/delta/text"
+      }
+    },
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "stream": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "end": {
+          "data": "[DONE]"
+        },
+        "failed": {
+          "cut": true
+        },
+        "content": "/choices/0/delta/content"
+      }
+    },
+    "responses": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "stream": {
+        "path": "/v1/responses",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_output_tokens": 64,
+          "stream": true,
+          "input": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "input_text",
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "end": {
+          "name": "response.completed"
+        },
+        "failed": {
+          "name": "response.failed"
+        },
+        "content": "/delta"
+      }
+    },
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "stream": {
+        "path": "/v1beta/models/xd-{upstream}:streamGenerateContent?alt=sse",
+        "route": "/v1beta/models/{model}:streamGenerateContent",
+        "body": {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ],
+          "generationConfig": {
+            "maxOutputTokens": 64
+          }
+        },
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "end": {
+          "close": true
+        },
+        "failed": {
+          "cut": true
+        },
+        "content": "/candidates/0/content/parts/0/text"
+      }
+    },
+    "bedrock": {
+      "transport": "sigv4",
+      "sigv4": {
+        "region": "us-east-1",
+        "service": "bedrock"
+      },
+      "error": {
+        "kind": "/__type",
+        "words": "/message"
+      },
+      "stream": {
+        "path": "/model/xd-{upstream}/converse-stream",
+        "route": "/model/{model}/converse-stream",
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ],
+          "inferenceConfig": {
+            "maxTokens": 64
+          }
+        },
+        "content_type": "application/vnd.amazon.eventstream",
+        "framing": "aws-event-stream",
+        "end": {
+          "name": "metadata"
+        },
+        "failed": {
+          "cut": true
+        },
+        "content": "/delta/text"
+      }
+    },
+    "cohere": {
+      "error": {
+        "words": "/message"
+      },
+      "stream": {
+        "path": "/v2/chat",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "Name a colour."
+            }
+          ]
+        },
+        "content_type": "text/event-stream",
+        "framing": "sse",
+        "end": {
+          "pointer": "/type",
+          "value": "message-end"
+        },
+        "failed": {
+          "cut": true
+        },
+        "content": "/delta/message/content/text"
+      }
+    }
+  },
+  "upstream": {
+    "cohere": {
+      "stream": {
+        "route": "POST /v2/chat",
+        "answer": {
+          "status": 200,
+          "content_type": "text/event-stream",
+          "framing": "sse",
+          "events": [
+            {
+              "data": {
+                "type": "message-start",
+                "id": "xd",
+                "delta": {
+                  "message": {
+                    "role": "assistant"
+                  }
+                }
+              }
+            },
+            {
+              "data": {
+                "type": "content-start",
+                "index": 0,
+                "delta": {
+                  "message": {
+                    "content": {
+                      "type": "text",
+                      "text": ""
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "data": {
+                "type": "content-delta",
+                "index": 0,
+                "delta": {
+                  "message": {
+                    "content": {
+                      "text": "Te"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "data": {
+                "type": "content-delta",
+                "index": 0,
+                "delta": {
+                  "message": {
+                    "content": {
+                      "text": "al."
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "data": {
+                "type": "content-end",
+                "index": 0
+              }
+            },
+            {
+              "data": {
+                "type": "message-end",
+                "delta": {
+                  "finish_reason": "COMPLETE",
+                  "usage": {
+                    "billed_units": {
+                      "input_tokens": 9,
+                      "output_tokens": 7
+                    },
+                    "tokens": {
+                      "input_tokens": 11,
+                      "output_tokens": 7
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "content": "/delta/message/content/text"
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/model",
+        "openai": "/body/model",
+        "responses": "/body/model",
+        "gemini": "/route/model",
+        "bedrock": "/route/model",
+        "cohere": "/body/model"
+      }
+    },
+    {
+      "id": "stream",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/stream",
+        "openai": "/body/stream",
+        "responses": "/body/stream",
+        "gemini": "@route",
+        "bedrock": "@route",
+        "cohere": "/body/stream"
+      },
+      "value": {
+        "gemini": true,
+        "bedrock": true
+      }
+    },
+    {
+      "id": "role",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/0/role",
+        "openai": "/body/messages/0/role",
+        "responses": "/body/input/0/role",
+        "gemini": "/body/contents/0/role",
+        "bedrock": "/body/messages/0/role",
+        "cohere": "/body/messages/0/role"
+      }
+    },
+    {
+      "id": "prompt",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/0/content/0",
+        "openai": "/body/messages/0/content/0",
+        "responses": "/body/input/0/content/0",
+        "gemini": "/body/contents/0/parts/0",
+        "bedrock": "/body/messages/0/content/0",
+        "cohere": "/body/messages/0/content"
+      },
+      "value": {
+        "anthropic": {
+          "type": "text",
+          "text": "Name a colour."
+        },
+        "openai": {
+          "type": "text",
+          "text": "Name a colour."
+        },
+        "responses": {
+          "type": "input_text",
+          "text": "Name a colour."
+        },
+        "gemini": {
+          "text": "Name a colour."
+        },
+        "bedrock": {
+          "text": "Name a colour."
+        },
+        "cohere": "Name a colour."
+      }
+    },
+    {
+      "id": "output_cap",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/max_tokens",
+        "openai": "/body/max_tokens",
+        "responses": "/body/max_output_tokens",
+        "gemini": "/body/generationConfig/maxOutputTokens",
+        "bedrock": "/body/inferenceConfig/maxTokens",
+        "cohere": "/body/max_tokens"
+      }
+    },
+    {
+      "id": "sse",
+      "on": "request",
+      "at": {
+        "gemini": "/query/alt",
+        "anthropic": "@route",
+        "openai": "@route",
+        "responses": "@route",
+        "bedrock": "@route",
+        "cohere": "@route"
+      },
+      "value": {
+        "anthropic": "sse",
+        "openai": "sse",
+        "responses": "sse",
+        "bedrock": "sse",
+        "cohere": "sse"
+      }
+    }
+  ],
+  "set": {
+    "openai": [
+      {
+        "at": "/body/stream_options",
+        "why": "the plane asks an openai far end for usage in the stream, the one place a streamed answer states it"
+      }
+    ],
+    "gemini": [
+      {
+        "at": "/body/model",
+        "why": "the Gemini writer names the routed model in the body as well as the path"
+      },
+      {
+        "at": "/query/alt",
+        "why": "a Gemini stream may be asked for as server-sent events"
+      }
+    ]
+  },
+  "units": {
+    "per_request": 1,
+    "input": 9,
+    "output": 7
+  }
+}
