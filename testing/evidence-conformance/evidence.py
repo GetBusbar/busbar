@@ -232,7 +232,7 @@ class Busbar:
         if principal_fixture:
             if cfg.get("store", {}).get("module") != "memory":
                 raise Refused("the fresh OIDC conformance fixture must use its dedicated ephemeral Memory store")
-            out = os.environ["CONFORMANCE_OUT"]
+            out = output_dir()
             creation = os.path.join(out, name + "-fixture-created.json")
             with open(creation, "x") as stream:
                 json.dump({"newly_created_namespace": True, "sender_quiesced": True,
@@ -905,7 +905,7 @@ def judge_data_admin_isolation(data, admin, full, vkey, key_id):
         why.append(f"subject: data/admin isolation could not be established: {e}")
     finally:
         observed["findings"] = why
-        with open(os.path.join(os.environ["CONFORMANCE_OUT"], "data-admin-isolation.json"), "w") as f:
+        with open(os.path.join(output_dir(), "data-admin-isolation.json"), "w") as f:
             json.dump(observed, f, indent=2)
             f.write("\n")
     return why
@@ -923,7 +923,7 @@ def suite_rbac(work, log):
     try:
         bins = build_subject(log, oidc=True)
         zap = _load("external_rbac", os.path.join(HERE, "external-rbac", "zap.py"))
-        external = zap.ExternalRBAC(work, os.environ["CONFORMANCE_OUT"]).__enter__()
+        external = zap.ExternalRBAC(work, output_dir()).__enter__()
         # control and negative: the reference admin surface, correct and broken
         ref_verbs = {"get_keys", "delete_groups_by_name"}
         for leg, broken in (("control", False), ("negative", True)):
@@ -1210,7 +1210,7 @@ def suite_tls(work, log, output=None):
     rogue = pki.Cert("evidence client", issuer=rogue_ca, client=True).write(pkidir, "rogue-client")
     external = _load("tlsfuzzer", os.path.join(REPO, "testing", "tls-conformance", "tlsfuzzer.py"))
     bins = build_subject(log)
-    official = external.Profile(work, output or os.environ["CONFORMANCE_OUT"], REPO, bins["busbar"])
+    official = external.Profile(work, output or output_dir(), REPO, bins["busbar"])
 
     say("=== leg 1: control (OpenSSL server, client certificates required)")
     s = OpenSslServer(leaf, ca_file, required=True)
@@ -1257,14 +1257,26 @@ def suite_tls(work, log, output=None):
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
 
+def output_dir():
+    """The run's output directory: the driver's CONFORMANCE_OUT, else one this run derives and keeps.
+
+    The release engine job runs a suite with BUSBAR_BIN and CONFORMANCE_SUITE only; the ModernCI
+    driver adds CONFORMANCE_OUT. Every reader asks here, so none indexes the environment for it.
+    """
+    out = os.environ.get("CONFORMANCE_OUT")
+    if not out:
+        out = tempfile.mkdtemp(prefix="evidence-out.")
+        os.environ["CONFORMANCE_OUT"] = out
+    return out
+
+
 def main():
     which = sys.argv[1] if len(sys.argv) > 1 else ""
     if which not in SUITES:
         print(f"usage: evidence.py {'|'.join(SUITES)}", file=sys.stderr)
         return 2
     suite, standard, plan = SUITES[which]
-    out = os.environ.get("CONFORMANCE_OUT") or tempfile.mkdtemp(prefix="evidence-out.")
-    os.environ["CONFORMANCE_OUT"] = out
+    out = output_dir()
     os.makedirs(out, exist_ok=True)
     work = tempfile.mkdtemp(prefix=f"evidence-{which}.")
     log = os.path.join(out, "build.log")
