@@ -114,7 +114,7 @@ pub trait Open: Sized + Send + Sync + 'static {
     /// Round 31: accepts every settings shape `open` accepts (current and older).
     /// Round 32 (TRANSPORT-SECURITY-POLICY §2): states every endpoint this config will OPEN or FETCH, exactly as
     /// the Need will state it; the shim writes them as ENDPOINT records. A fact, not a permission (core judges).
-    fn check(h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail>;
+    fn check(h: &'static Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail>;
     /// D295, provided: the sessionless pre-open `narrate` call (`OPEN_DRY_RUN | OPEN_NARRATE`, no I/O, no
     /// instance): the boot lines this bag means, in the order core shows them, over `config` (the bag as `check`
     /// sees it) and `lanes` (each lane's name and the base URL core holds for it, userinfo stripped). The default
@@ -581,7 +581,7 @@ pub fn open<T: Open>(
     )
 }
 
-fn check<T: Open>(h: &Host, config: &[u8], out: &mut crate::ffi::Out<'_>) -> Status {
+fn check<T: Open>(h: &'static Host, config: &[u8], out: &mut crate::ffi::Out<'_>) -> Status {
     let (checked, bad) = {
         let mut ends = Endpoints {
             out: Out::from(out.reborrow()),

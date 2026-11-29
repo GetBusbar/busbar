@@ -6,10 +6,16 @@
 //! records and the NEED futures. `typed_plugin!` emits the legacy `Open` impl over these functions and then the
 //! kind's own adapter and `plugin!` (header, table, entries, catch_unwind). Swapping the generic ABI means
 //! rewriting this file; no plugin source changes.
+//!
+//! A kind adapter supplies two functions to the `@open` arm: its open (normally [`open`]: the sync `open` over the
+//! borrowed settings, then the async `opened`) and its describe, which owns the WHOLE describe order (schema,
+//! plugin items, kind items in the kind's legacy order; [`describe_head`] is the common prefix).
 
+use super::conn::{Close, Open, OpenParts, Opened, Read, ReadInto, StartTls, Write};
 use super::{CoreSection, Fail, Fetch, Fetched, Need, NeedErr, Plugin, SecretHandle};
 use crate::host::Host;
 use crate::need::ChainBytes;
+use crate::need::api as io;
 use crate::plugin::Describe;
 use crate::records::{Full, Out, core_cfg, settled as answer};
 use crate::secure::SecureVec;
@@ -45,18 +51,29 @@ impl<'h> Ctx<'h> {
     }
 }
 
-impl<'a> Need<'a> for &'a Fetch<'a> {
-    type Answer = Fetched;
-    fn ask(self) -> impl Future<Output = Result<Fetched, NeedErr>> + Send + 'a {
-        crate::need::api::fetch(self)
-    }
+/// One `Need` impl per request type: each is the one `need::api` future for it.
+macro_rules! need {
+    ($($Req:ty => $Answer:ty, |$r:ident| $ask:expr;)*) => {$(
+        impl<'a> Need<'a> for $Req {
+            type Answer = $Answer;
+            fn ask(self) -> impl Future<Output = Result<$Answer, NeedErr>> + Send + 'a {
+                let $r = self;
+                $ask
+            }
+        }
+    )*};
 }
 
-impl Need<'static> for SecretHandle {
-    type Answer = SecureVec;
-    fn ask(self) -> impl Future<Output = Result<SecureVec, NeedErr>> + Send + 'static {
-        crate::need::api::secret(self)
-    }
+need! {
+    &'a Fetch<'a> => Fetched, |r| io::fetch(r);
+    SecretHandle => SecureVec, |r| io::secret(r);
+    Open<'a> => Opened, |r| io::open(r.dest, r.tls, r.egress);
+    OpenParts<'a> => Opened, |r| io::open_parts(r.dest, r.tls, r.egress);
+    StartTls<'a> => (), |r| io::starttls(r.conn, r.tls);
+    Write<'a> => (), |r| io::write(r.conn, r.bytes);
+    Read<'a> => SecureVec, |r| io::read(r.conn, r.max);
+    ReadInto<'a> => bool, |r| io::read_into(r.conn, r.max, r.buf);
+    Close => (), |r| io::close(r.conn, r.reusable);
 }
 
 impl Settled<'_, '_> {
@@ -83,12 +100,16 @@ impl Settled<'_, '_> {
     }
 }
 
-/// `Open::open`: the settings are read in place, inside the open chain's one poll.
+/// `Open::open`, generic: the settings read in place (sync `open`), then the host-I/O half (`opened`), in the one
+/// open chain.
 pub fn open<T: Plugin>(
     h: &'static Host,
     config: ChainBytes,
 ) -> impl Future<Output = Result<T, Fail>> + Send {
-    async move { config.with(|settings| T::open(Ctx::new(h), settings)) }
+    async move {
+        let opened = config.with(|settings| T::open(Ctx::new(h), settings))?;
+        opened.opened(Ctx::new(h)).await
+    }
 }
 
 /// `Open::settled`.
@@ -96,29 +117,31 @@ pub fn settled<T: Plugin>(p: &T, out: &mut Out<'_>) -> Result<(), Full> {
     p.settled(&mut Settled { out })
 }
 
-/// `Open::describe`, generic part: the schema, then the plugin's own items; the kind's items follow.
-pub fn describe<T: Plugin>(d: &mut Describe<'_>) {
+/// The common head of a kind's describe: the schema, then the plugin's own items.
+pub fn describe_head<T: Plugin>(d: &mut Describe<'_>) {
     d.schema(T::SCHEMA);
     T::describe(d);
 }
 
 /// The one macro a typed plugin names: `typed_plugin!(Secret, MyType, former_names: "...")`. It takes the same
 /// arms as `plugin!` and builds the same header, so the image a typed plugin exports is the image a hand-written
-/// one would.
+/// one would. A kind arm passes its open and describe functions to `@open`, then its own adapter macro.
 #[macro_export]
 macro_rules! typed_plugin {
     (Secret, $T:ty $(, $($arm:tt)*)?) => {
-        $crate::typed_plugin! { @open $T [$crate::typed::secret_adapter::describe::<$T>] }
+        $crate::typed_plugin! { @open $T
+            [$crate::typed::adapter::open::<$T>]
+            [$crate::typed::secret_adapter::describe::<$T>] }
         $crate::__typed_secret! { $T }
         $crate::plugin! { Secret, $T $(, $($arm)*)? }
     };
-    (@open $T:ty [$($kind_describe:tt)*]) => {
+    (@open $T:ty [$($open:tt)*] [$($describe:tt)*]) => {
         impl $crate::__wire::plugin::Open for $T {
             fn open(
                 h: &'static $crate::__wire::host::Host,
                 config: $crate::__wire::need::ChainBytes,
             ) -> impl ::core::future::Future<Output = ::core::result::Result<Self, $crate::__wire::fail::Fail>> + Send {
-                $crate::typed::adapter::open::<$T>(h, config)
+                $($open)*(h, config)
             }
             fn settled(
                 &self,
@@ -127,15 +150,14 @@ macro_rules! typed_plugin {
                 $crate::typed::adapter::settled(self, w)
             }
             fn check(
-                h: &$crate::__wire::host::Host,
+                h: &'static $crate::__wire::host::Host,
                 config: &[u8],
                 ends: &mut $crate::__wire::plugin::Endpoints<'_>,
             ) -> ::core::result::Result<(), $crate::__wire::fail::Fail> {
                 <$T as $crate::typed::Plugin>::check($crate::typed::Ctx::new(h), config, ends)
             }
             fn describe(d: &mut $crate::__wire::plugin::Describe<'_>) {
-                $crate::typed::adapter::describe::<$T>(d);
-                $($kind_describe)*(d);
+                $($describe)*(d);
             }
             fn health(&self, h: &$crate::__wire::host::Host) -> $crate::__wire::plugin::Health {
                 <$T as $crate::typed::Plugin>::health(self, $crate::typed::Ctx::new(h))

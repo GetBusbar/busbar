@@ -11,6 +11,7 @@
 
 #[doc(hidden)]
 pub mod adapter;
+pub mod conn;
 pub mod secret;
 #[doc(hidden)]
 pub mod secret_adapter;
@@ -32,10 +33,17 @@ pub trait Plugin: Sized + Send + Sync + 'static {
 
     /// Open an instance. `settings` is the settings JSON object as core bound it (possibly empty), borrowed for
     /// this call only.
-    fn open(cx: Ctx<'_>, settings: &[u8]) -> Result<Self, Fail>;
+    fn open(cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail>;
+
+    /// The host-I/O half of opening, run right after `open` in the same open (`cx.need(..)`: a licence, a credential
+    /// proof, a dial or a migration; a store calls it its connect). Default: none.
+    fn opened(self, cx: Ctx<'static>) -> impl Future<Output = Result<Self, Fail>> + Send {
+        let _ = cx;
+        async { Ok(self) }
+    }
 
     /// Judge `settings` at `--validate` and state every endpoint they will reach. Default: `open` them.
-    fn check(cx: Ctx<'_>, settings: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+    fn check(cx: Ctx<'static>, settings: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         let _ = ends;
         Self::open(cx, settings).map(drop)
     }
