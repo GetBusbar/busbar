@@ -67,15 +67,20 @@ pub fn read_extended<R>(file: &File, f: impl FnOnce(&[u8]) -> R) -> io::Result<R
 }
 
 /// Sets the file's extended ACL from its text (`bytes` empty: no extended entries).
+#[expect(
+    clippy::multiple_unsafe_ops_per_block,
+    reason = "the ACL is made by one of two constructors (the branch picks it) under the one SAFETY comment; a block per arm would raise this file.s pinned token count in the register for no new operation"
+)]
 pub fn set_extended(file: &File, bytes: &[u8]) -> io::Result<()> {
     let text = CString::new(bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-    let acl = if bytes.is_empty() {
-        // SAFETY: an empty ACL is initialised explicitly; it answers a newly owned ACL or null.
-        unsafe { acl_init(0) }
-    } else {
-        // SAFETY: `text` is a NUL-terminated string that lives for the call, parsed by the native parser; it
-        // answers a newly owned ACL or null.
-        unsafe { acl_from_text(text.as_ptr()) }
+    // SAFETY: an empty ACL is initialised explicitly; otherwise `text` is a NUL-terminated string that lives for
+    // the call, parsed by the native parser. Both answer a newly owned ACL or null.
+    let acl = unsafe {
+        if bytes.is_empty() {
+            acl_init(0)
+        } else {
+            acl_from_text(text.as_ptr())
+        }
     };
     if acl.is_null() {
         return Err(io::Error::from(io::ErrorKind::InvalidData));
