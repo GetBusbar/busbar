@@ -87,6 +87,7 @@ need! {
     Close => (), |r| io::close(r.conn, r.reusable);
     Child<'a> => ChildAnswer, |r| io::child(r.0);
     FetchHead<'a> => Fetched, |r| io::fetch_status(r.0);
+    io::Record<'a> => io::RecordOut, |r| io::record(r);
     io::Dir<'a> => io::DirOut, |r| io::directory(r);
 }
 
@@ -124,14 +125,9 @@ impl Settled<'_, '_> {
 
 /// `Open::open`, generic: the settings read in place (sync `open`), then the host-I/O half (`opened`), in the one
 /// open chain.
-pub fn open<T: Plugin>(
-    h: &'static Host,
-    config: ChainBytes,
-) -> impl Future<Output = Result<T, Fail>> + Send {
-    async move {
-        let opened = config.with(|settings| T::open(Ctx::new(h), settings))?;
-        opened.opened(Ctx::new(h)).await
-    }
+pub async fn open<T: Plugin>(h: &'static Host, config: ChainBytes) -> Result<T, Fail> {
+    let opened = config.with(|settings| T::open(Ctx::new(h), settings))?;
+    opened.opened(Ctx::new(h)).await
 }
 
 /// `Open::check_settled`.

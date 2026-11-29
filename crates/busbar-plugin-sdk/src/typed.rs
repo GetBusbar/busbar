@@ -35,7 +35,7 @@ pub mod transport;
 pub mod transport_adapter;
 
 pub use crate::fail::{Fail, fact, failed, refused};
-pub use crate::need::api::{ChildAnswer, Fetch, Fetched, NeedErr};
+pub use crate::need::api::{ChildAnswer, Fetch, Fetched, NeedErr, Record, RecordOut};
 pub use crate::need::{SecretHandle, TrustHandle, egress};
 pub use crate::plugin::{BootLines, Describe, Endpoints, Health, Lane, Lanes};
 pub use crate::records::{Full, endpoint_purpose};
