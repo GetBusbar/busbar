@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
 use busbar_ports::binder::{
     BindError, ConfigBinder, DestDef, NetworkEndpoint, RefSource, TrustAnchor,
 };
@@ -31,13 +31,13 @@ const SCHEMA: &str =
 
 mod settles {
     use super::*;
-    use busbar_plugin_abi::auth;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{settled, FormatsRec, Full, Out, FMT_CHECK_SETTLES};
-    use busbar_plugin_abi::Auth;
+    use busbar_plugin_sdk::auth;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{settled, FormatsRec, Full, Out, FMT_CHECK_SETTLES};
+    use busbar_plugin_sdk::Auth;
 
     pub struct Settles;
 
@@ -73,7 +73,7 @@ mod settles {
 
     impl Auth for Settles {}
 
-    busbar_plugin_abi::plugin!(Auth, Settles, name: "check-grow-auth");
+    busbar_plugin_sdk::plugin!(Auth, Settles, name: "check-grow-auth");
 }
 
 /// Binds the bag as it is: no secret, trust, destination or reference position. The CHECK declares no network
@@ -143,7 +143,7 @@ impl ConfigBinder for Binder {
 fn registry() -> Registry {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let mut images = ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &crate::host_fns::HOST,
         Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );
@@ -169,6 +169,7 @@ fn spec(config: &[u8]) -> InstanceSpec<'_> {
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     }
 }
 

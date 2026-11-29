@@ -10,11 +10,11 @@
 
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, U64Rec, Writer};
 use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, U64Rec, Writer};
 use busbar_ports::plane::{
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
@@ -83,7 +83,7 @@ impl PlanePort for Stated {
     fn usage_classes(&self) -> &[UsageClass] {
         &[]
     }
-    fn usage_shared(&self) -> (std::sync::Arc<[UsageClass]>, std::sync::Arc<[Box<str>]>) {
+    fn usage_shared(&self) -> std::sync::Arc<[UsageClass]> {
         Default::default()
     }
     fn facts(&self) -> u64 {

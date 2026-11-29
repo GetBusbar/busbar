@@ -21,7 +21,7 @@ use crate::refusal::ClientRefusal;
 pub(crate) fn scope_refusal() -> ClientRefusal {
     ClientRefusal {
         status: 403,
-        code: busbar_plugin_abi::fail::refused::R_DENIED,
+        code: busbar_plugin_sdk::fail::refused::R_DENIED,
         text: "Your API key does not have permission to access this resource.".into(),
     }
 }
@@ -44,7 +44,21 @@ pub(crate) fn challenge_scope_refusal(
         return;
     };
     if let Some(super::port_session::ToClient::Head { fields, .. }) = items.first_mut() {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold refusal: once per insufficient-scope refusal; the sweep runs over the refusal head the plane wrote, and the pushed field is a fixed 16-byte name"
+            )
+        )]
         fields.retain(|(name, _)| !name.eq_ignore_ascii_case(b"www-authenticate"));
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold refusal: once per insufficient-scope refusal; the sweep runs over the refusal head the plane wrote, and the pushed field is a fixed 16-byte name"
+            )
+        )]
         fields.push((b"www-authenticate".to_vec(), value));
     }
 }
@@ -57,7 +71,7 @@ pub(crate) fn challenge_scope_refusal(
 pub(crate) fn no_destination_refusal() -> ClientRefusal {
     ClientRefusal {
         status: 404,
-        code: busbar_plugin_abi::fail::refused::R_NOT_FOUND,
+        code: busbar_plugin_sdk::fail::refused::R_NOT_FOUND,
         text: crate::auth::admission_table::TEXT_NO_ROUTE.into(),
     }
 }
@@ -116,11 +130,21 @@ pub(crate) struct ResolvedWalk {
 }
 
 impl ResolvedWalk {
-    /// The unit of work's estimates, as its plane stated them before its money is asked (design
-    /// d): the money reserves them on every budget of a unit they reach.
+    /// The unit of work's estimates, known before its money is asked: the money holds them on
+    /// every budget of a unit they reach and, priced at [`Self::held_at`], on every spend budget.
     pub(crate) fn estimated(mut self, estimates: super::usage::UnitEstimates) -> Self {
         self.receipt.estimate(estimates);
         self
+    }
+    /// The member the walk chose before the money is asked: the admission holds at its price.
+    pub(crate) fn held_at(mut self, hold: super::port_upstream::RoutedHold) -> Self {
+        self.receipt.hold(hold);
+        self
+    }
+    /// Whether a member walk was selected (a FORWARD's or an accept's walk): only such a walk has a
+    /// member to choose.
+    pub(crate) fn walks(&self) -> bool {
+        self.receipt.walk_key().is_some()
     }
 }
 
@@ -134,6 +158,8 @@ pub struct Pending {
     journal: Option<Arc<dyn super::HookJournal>>,
     channel_budget: Option<crate::channels::budget::UnitBudget>,
     route: Option<super::route_identity::OriginalPlaneRoute>,
+    /// A member the walk took could not be re-held at its price: the walk ended on the budget.
+    rehold_refused: std::sync::atomic::AtomicBool,
 }
 
 impl Pending {
@@ -154,6 +180,7 @@ impl Pending {
             journal,
             channel_budget: None,
             route: None,
+            rehold_refused: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -189,6 +216,33 @@ impl Pending {
         self.admitted.get().is_none_or(|admitted| {
             admitted.request.charges_money() && admitted.request.cost().lane_unpriced(lane)
         })
+    }
+    /// The walk took the member priced on `lane`: the admission's money hold follows it (a top-up or
+    /// a release, [`AdmittedRequest::rehold`]). `false`: the hold does not fit its spend budget (or
+    /// the member cannot be priced for a principal with one), so the member is not dialled and the
+    /// walk ends on the budget ([`Self::rehold_refused`]). No admission, or one held at no member,
+    /// keeps what it holds.
+    pub(crate) fn rehold(&self, lane: &str) -> bool {
+        let Some(admitted) = self.admitted.get() else {
+            return true;
+        };
+        match admitted.request.rehold(lane) {
+            Ok(()) => true,
+            Err(blocked) => {
+                tracing::warn!(
+                    ?blocked,
+                    "the request's money hold does not fit the member the walk took; it is not dialled"
+                );
+                self.rehold_refused
+                    .store(true, std::sync::atomic::Ordering::Release);
+                false
+            }
+        }
+    }
+    /// Whether the walk ended because a member's re-held price did not fit ([`Self::rehold`]).
+    pub(crate) fn rehold_refused(&self) -> bool {
+        self.rehold_refused
+            .load(std::sync::atomic::Ordering::Acquire)
     }
     /// The member that served an ordinary unit: its counts are priced, ledgered and metered under
     /// `lane` with `provider`.

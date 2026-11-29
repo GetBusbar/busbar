@@ -399,7 +399,8 @@ fn busbar_leg_freezes_the_pinned_ratelimit_headers() {
 
 #[test]
 fn final_tag_grammar_table() {
-    let rows: [(&str, Option<(u64, u64, u64)>); 16] = [
+    type Row = (&'static str, Option<(u64, u64, u64)>);
+    let rows: [Row; 16] = [
         ("v1.6.0", Some((1, 6, 0))),
         ("v0.1.0", Some((0, 1, 0))),
         ("v1.10.0", Some((1, 10, 0))),

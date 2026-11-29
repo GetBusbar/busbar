@@ -358,7 +358,7 @@ fn request_clock_is_exactly_the_sixteen_dataset_bytes() {
 
 #[test]
 fn failed_store_info_retains_its_declared_diagnostic() {
-    use busbar_plugin_abi::records::{tag, FailRec, Reply, U32Rec, Writer};
+    use busbar_plugin_sdk::records::{tag, FailRec, Reply, U32Rec, Writer};
     let mut reply = Reply::new();
     reply
         .put_pod_tail(

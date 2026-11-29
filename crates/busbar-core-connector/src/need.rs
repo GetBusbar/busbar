@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE NEED HANDLERS (IF 13): `HostNeeds` implements `busbar_plugin_abi::host_side::needs::Needs`
+//! THE NEED HANDLERS (IF 13): `HostNeeds` implements `busbar_plugin_sdk::host_side::needs::Needs`
 //! over the connector's guard, the transport-security gate, the reuse set and the conn table.
 //!
 //! Every OPEN, STARTTLS and FETCH runs, in this order: the unix rules (1) to (3) when the dest is a
@@ -29,13 +29,13 @@ use busbar_kernel::directory::PluginDirectory;
 use busbar_kernel::hook_child;
 use busbar_kernel::plugin_config::{ConfigBinder, TrustAnchor};
 use busbar_kernel::plugin_records::{CommitOutcome, PluginRecords, RecordsDenied, Scope};
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::host_side::needs::{
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
 };
-use busbar_plugin_abi::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_NONE, TLS_REQUIRED};
-use busbar_plugin_abi::need::open_flag;
-use busbar_plugin_abi::records::commit as commit_code;
+use busbar_plugin_sdk::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_sdk::need::open_flag;
+use busbar_plugin_sdk::records::commit as commit_code;
 
 use crate::guard::Resolve;
 use busbar_ports::binder::{NetworkEndpoint, NetworkPermit};
@@ -122,7 +122,7 @@ fn dial_policy(class: u32) -> DialPolicy {
     DialPolicy {
         connect_timeout: Duration::from_secs(10),
         io_timeout: Duration::from_secs(30),
-        extra_roots_allowed: class != busbar_plugin_abi::need::egress::OPEN_WEB,
+        extra_roots_allowed: class != busbar_plugin_sdk::need::egress::OPEN_WEB,
     }
 }
 
@@ -276,7 +276,7 @@ impl<R: Resolve> Admission for Dialer<'_, R> {
                 format!("{host}:{port}")
             };
             let actual = NetworkEndpoint::from_intent(
-                busbar_plugin_abi::need::op::FETCH,
+                busbar_plugin_sdk::need::op::FETCH,
                 self.checked.endpoint.flags,
                 &format!("{}://{authority}", if secured { "https" } else { "http" }),
             )
@@ -467,7 +467,7 @@ where
         class: u32,
         dest: &str,
     ) -> Result<NetworkPermit, NeedErr> {
-        if class > busbar_plugin_abi::need::egress::LOOPBACK_ALLOWED {
+        if class > busbar_plugin_sdk::need::egress::LOOPBACK_ALLOWED {
             return Err(NeedErr::Denied);
         }
         let endpoint =
@@ -866,7 +866,7 @@ where
         };
         let checked = self.network(
             cx,
-            busbar_plugin_abi::need::op::OPEN,
+            busbar_plugin_sdk::need::op::OPEN,
             p.bits,
             n.egress,
             n.dest,
@@ -1189,7 +1189,7 @@ where
             }
             TLS_NONE
         };
-        let checked = self.network(cx, busbar_plugin_abi::need::op::FETCH, tls, n.egress, n.url)?;
+        let checked = self.network(cx, busbar_plugin_sdk::need::op::FETCH, tls, n.egress, n.url)?;
         let class = checked.class();
         // The class's scheme rule, as for an OPEN: an `http://` FETCH never reaches the open web.
         if !crate::conns::scheme_admits(class, tls != TLS_NONE) {
@@ -1279,7 +1279,7 @@ pub(crate) async fn child_answer(
     cx: &Caller<'_>,
     payload: &[u8],
 ) -> Result<hook_child::ChildReply, NeedErr> {
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::types::KindCode;
     use futures::future::{select, Either};
     use hook_child::Turn;
 
@@ -1292,7 +1292,7 @@ pub(crate) async fn child_answer(
         return Err(NeedErr::Denied);
     }
     let principal = parent.principal.clone().ok_or(NeedErr::Denied)?;
-    if parent.ancestry.iter().any(|hook| *hook == parent.hook) {
+    if parent.ancestry.contains(&parent.hook) {
         return Err(NeedErr::Denied);
     }
     if payload.len() > grant.max_input_bytes {

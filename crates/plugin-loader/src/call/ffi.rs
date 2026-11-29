@@ -2,67 +2,43 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE BOLT: the only file of the loader that names the boundary crate's call shape and its host entry
-//! points. Everything else in `call` (the frame builder, the crossing place, the seven kind faces, the
-//! recorder) is written against the items here, so a signature that differs in `busbar-ffi` or in the
+//! points. Everything else in `call` (the crossing place, the seven kind faces, the recorder) is written
+//! against the items here, so a signature that differs in `busbar-ffi` or in the
 //! host half is fitted in this file and nowhere else.
 //!
 //! What it bolts onto (each line is one row of the design's `ASSUMED.tsv`):
-//! - `busbar_ffi::vt::Call::new(mono_ns, head, texts, blobs)` and its readers `session()`, `mono_ns()`,
+//! - `busbar_plugin_sdk::ffi::vt::Call::new(mono_ns, head, texts, blobs)` and its readers `session()`, `mono_ns()`,
 //!   `head()`, `texts()`, `blobs()` (as on `house/iface-solo`; the session of a call is set by the host
 //!   handles, never here).
-//! - `busbar_ffi::Bytes::of_pairs`: a pair list lent as one blob, nothing rebuilt (as on `house/iface-solo`),
+//! - `busbar_plugin_sdk::ffi::Bytes::of_pairs`: a pair list lent as one blob, nothing rebuilt (as on `house/iface-solo`),
 //!   and `Call::pairs_at(at, list)`: that blob marked a pair list in the call (move row 14).
-//! - `busbar_ffi::host::Instance<K>`: `call(slot, &Call, lease)`, `open_session(slot, &Call, lease)`,
+//! - `busbar_plugin_sdk::ffi::host::Instance<K>`: `call(slot, &Call, lease)`, `open_session(slot, &Call, lease)`,
 //!   `start(slot, bufs, pack, lease)` where `pack` builds the call from the kept buffers; a slot past the image's `entries`
 //!   answers `Status::FAULT` without a call.
-//! - `busbar_ffi::host::Session<K>`: `call(slot, &Call, lease)`, `end(self, slot, &Call, lease)`, `token()`;
+//! - `busbar_plugin_sdk::ffi::host::Session<K>`: `call(slot, &Call, lease)`, `end(self, slot, &Call, lease)`, `token()`;
 //!   `Drop` cancels.
-//! - `busbar_ffi::host::{ChainBufs, OutLease, Started<K>}` as today.
-//! - the host half (`busbar_plugin_abi::host_side`): `entry::guard`, `entry::guard_fixed`,
+//! - `busbar_plugin_sdk::ffi::host::{ChainBufs, OutLease, Started<K>}` as today.
+//! - the host half (`busbar_plugin_sdk::host_side`): `entry::guard`, `entry::guard_fixed`,
 //!   `driver::Instance::live::<K>` (public), `driver::Instance::charge`, `driver::Driver::run`,
 //!   `driver::First`, `proxy::staged` (public), `out_bufs::HostOut`, `answer::{Answer, OwnedAnswer}`.
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::answer::OwnedAnswer;
-use busbar_plugin_abi::host_side::driver::{Driver, First, Instance};
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use busbar_plugin_abi::types::{Bytes, Pair, Status, Str};
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::answer::OwnedAnswer;
+use busbar_plugin_sdk::host_side::driver::{Driver, First, Instance};
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::HostOut;
+use busbar_plugin_sdk::types::Status;
 
-pub use busbar_ffi::host::{ChainBufs, OutLease};
-pub use busbar_ffi::vt::Call;
-pub use busbar_ffi::Kind;
+pub use busbar_plugin_sdk::ffi::host::{ChainBufs, OutLease};
+pub use busbar_plugin_sdk::ffi::vt::Call;
+pub use busbar_plugin_sdk::ffi::Kind;
 
 /// The boundary crate's live instance: the image's table and its instance address.
-pub type Live<K> = busbar_ffi::host::Instance<K>;
+pub type Live<K> = busbar_plugin_sdk::ffi::host::Instance<K>;
 /// The boundary crate's live session: one token, one caller at a time, cancelled on drop.
-pub type LiveSession<K> = busbar_ffi::host::Session<K>;
-
-/// Build the one call record. The only place a `Call` is made in the engine.
-#[inline(always)]
-pub(crate) fn call<'a>(
-    mono_ns: u64,
-    head: &'a [u8],
-    texts: &'a [Str<'a>],
-    blobs: &'a [Bytes<'a>],
-) -> Call<'a> {
-    Call::new(mono_ns, head, texts, blobs)
-}
-
-/// A pair list as one blob position.
-#[inline(always)]
-pub(crate) fn lend_pairs<'a>(list: &'a [Pair<'a>]) -> Bytes<'a> {
-    Bytes::of_pairs(list)
-}
-
-/// The call with blob `at` marked the pair list `list` (the boundary crate marks it only when that blob
-/// is `list` itself); the plugin reads no unmarked blob as pairs (FFI-ARGS-PAIRS-UNSOUND).
-#[inline(always)]
-pub(crate) fn mark_pairs<'a>(call: &Call<'a>, at: usize, list: &'a [Pair<'a>]) -> Call<'a> {
-    call.pairs_at(at, list)
-}
+pub type LiveSession<K> = busbar_plugin_sdk::ffi::host::Session<K>;
 
 /// The live instance of kind `K` behind a host instance record; None when the record is another kind's.
 pub(crate) fn live<K: Kind>(inst: &Instance) -> Option<Arc<Live<K>>> {
@@ -121,37 +97,22 @@ pub(crate) fn token<K: Kind>(session: &LiveSession<K>) -> u64 {
     session.token()
 }
 
-/// Shim 5 of 5: start an async chain on table entry `method`. `head` is read during the call only;
-/// `bufs` is kept by the chain until it retires, and `blob_at` names the one buffer of `bufs` lent as
-/// `blobs[0]` (None: the method takes no bytes).
+/// Shim 5 of 5: start an async chain on table entry `method`. `bufs` is kept by the chain until it retires;
+/// `pack` builds the one call from them (the sdk's packer of the method) and hands it to the crossing.
 pub(crate) fn starts<'i, K: Kind>(
     live: &'i Live<K>,
     method: u8,
-    mono_ns: u64,
-    head: &[u8],
     bufs: ChainBufs,
-    blob_at: Option<usize>,
+    pack: impl FnOnce(&ChainBufs, &mut dyn FnMut(&Call<'_>) -> Status) -> Status,
     lease: &mut OutLease<'_>,
 ) -> First<'i, K> {
-    live.start(
-        usize::from(method),
-        bufs,
-        |bufs, cross| match blob_at {
-            Some(at) => {
-                let blobs = [bufs.get(at)];
-                cross(&Call::new(mono_ns, head, &[], &blobs))
-            }
-            None => cross(&Call::new(mono_ns, head, &[], &[])),
-        },
-        lease,
-    )
-    .into()
+    live.start(usize::from(method), bufs, pack, lease).into()
 }
 
 /// The chain's request block lent as buffer 0 (no copy, given back when the token retires).
 #[inline(always)]
 pub(crate) fn staged(req: &mut HostOut) -> (ChainBufs, usize) {
-    busbar_plugin_abi::host_side::proxy::staged(req)
+    busbar_plugin_sdk::host_side::proxy::staged(req)
 }
 
 /// The step loop over a started chain, to its validated terminal answer.
@@ -181,7 +142,7 @@ pub(crate) fn guard<R>(
     out: &mut HostOut,
     call: impl FnOnce(&mut OutLease) -> R,
 ) -> Option<R> {
-    busbar_plugin_abi::host_side::entry::guard(slot, entry, out, call)
+    busbar_plugin_sdk::host_side::entry::guard(slot, entry, out, call)
 }
 
 /// The entry guard on caller-owned fixed storage.
@@ -192,5 +153,5 @@ pub(crate) fn guard_fixed<R>(
     out: &mut [u8],
     call: impl for<'loan> FnOnce(&mut OutLease<'loan>) -> R,
 ) -> Option<R> {
-    busbar_plugin_abi::host_side::entry::guard_fixed(slot, entry, out, call)
+    busbar_plugin_sdk::host_side::entry::guard_fixed(slot, entry, out, call)
 }

@@ -187,30 +187,6 @@ impl AdminServing {
         self
     }
 
-    /// The serving App configures the plane section `section` (a fixture plane's).
-    #[must_use]
-    pub(crate) fn probe_plane(self, section: &'static str) -> Self {
-        self.edit(move |app| {
-            app.plane_sections
-                .get_or_insert_with(Default::default)
-                .insert(section);
-        })
-    }
-
-    /// The files the App was started from, in `directory`, are edited on disk into a document
-    /// that cannot be read: what a reload reads is that, not the serving generation.
-    #[must_use]
-    pub(crate) fn broken_disk(self, directory: &std::path::Path) -> Self {
-        let config_path = directory.join("config.yaml");
-        let providers_path = directory.join("providers.yaml");
-        std::fs::write(&config_path, "this: [is not: valid: yaml\n").expect("write config");
-        std::fs::write(&providers_path, "providers: {}\n").expect("write providers");
-        self.edit(move |app| {
-            app.config_path = Some(config_path);
-            app.providers_path = Some(providers_path);
-        })
-    }
-
     /// Apply `edit` to the built boot App before it is served.
     #[must_use]
     pub(crate) fn edit(
@@ -329,8 +305,6 @@ pub(crate) struct Kept {
     book: Option<crate::root::durability::NodeBook>,
     node: Arc<crate::root::plane_node::Node>,
     workers: Arc<crate::root::min3_candidate::Workers>,
-    /// The boot the deployment serves: the owner of the retained upstream breakers.
-    booted: Arc<crate::root::min3_boot::Booted>,
     /// The key replay cache the admin surface answers mints and rotations from.
     replays: Arc<busbar_core_admin::keys::KeyReplayCache>,
     _owners: Vec<Box<dyn std::any::Any>>,
@@ -402,12 +376,6 @@ impl Kept {
     /// The published App handle (an admin apply publishes its next generation here).
     pub(crate) fn handle(&self) -> &Arc<busbar_kernel::state::AppHandle> {
         &self.app
-    }
-
-    /// Take every upstream lane the deployment serves down at Unix second `now`, through the
-    /// retained breakers `/readyz` and `/info` read (an upstream that refuses every call).
-    pub(crate) fn hard_down_every_lane(&self, now: u64) {
-        self.booted.hard_down_every_lane(now);
     }
 
     /// The key replay cache the served admin surface answers mints and rotations from.
@@ -534,13 +502,6 @@ impl Kept {
             })
             .await;
         published
-    }
-
-    /// The money book the application Store bound before activation.
-    pub(crate) fn book(&self) -> &crate::root::durability::NodeBook {
-        self.book
-            .as_ref()
-            .expect("the served deployment bound its money book")
     }
 
     /// The node the listeners post every unit to.
@@ -839,7 +800,7 @@ pub(crate) fn bind_operator(plugins: &busbar_kernel::config::PluginsCfg) -> &'st
 }
 
 /// Every class an unqualified rate card lane prices under `units:`: the classes the linked plane
-/// image owning the unqualified (1.5.5) lanes declares at describe (`D_USAGE_CLASS`, less core's
+/// image owning the unqualified (1.5.5) lanes declares at describe (`D_LEDGER`, less core's
 /// fee units), read from the image once, never listed here.
 pub(crate) fn declared_lane_classes() -> &'static [String] {
     static CLASSES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -1127,6 +1088,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
             boot_store: Arc::clone(&core),
             secret_resolver: ready.resolver(),
             narrator: Some(&ready.narration()),
+            ledger: None,
         })
         .await
         .expect("build the boot App over the application Store");
@@ -1182,6 +1144,7 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
 /// The native candidate factory a deployment's rules prepare every next generation through
 /// (`Rules::with_native_candidate`), built once here for every fixture that serves a native
 /// deployment.
+#[allow(clippy::too_many_arguments)] // test fixture builder; each argument is a distinct boot input
 pub(crate) fn native_candidate_factory(
     shared: Arc<busbar_plugin_loader::process::ProcessResources>,
     sources: Arc<crate::root::min3_boot::BootstrapSources>,
@@ -1312,6 +1275,7 @@ impl Prepared {
                 as Arc<dyn busbar_kernel::host_services::DestJudge>,
             &app,
             Arc::clone(&core),
+            None,
         );
         let observers = crate::root::export_observer::ExportObservers::new();
         let reservation = observers
@@ -1576,7 +1540,6 @@ impl Prepared {
                 node,
                 workers,
                 replays,
-                booted: Arc::clone(&native),
                 _owners: vec![
                     Box::new(exports),
                     Box::new(native),
@@ -1782,7 +1745,7 @@ mod run_work_attach_tests {
 #[cfg(test)]
 pub(crate) mod graceful_stop_tests {
     use super::*;
-    use busbar_contract::json::{self, JsonValueTrait as _};
+    use busbar_contract::json;
 
     /// Which phase a child process runs (`serve` or `restart`).
     const PHASE: &str = "BUSBAR_FIXTURE_GRACEFUL_PHASE";
@@ -2014,6 +1977,8 @@ pub(crate) mod graceful_stop_tests {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
         // No teardown: the deployment's process-wide rows belong to this one boot.
+        #[allow(clippy::disallowed_methods)]
+        // a test child process exits without the first-start handover
         std::process::exit(0);
     }
 }

@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
 
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::refusal::RefusalCode;
 use busbar_plugin_loader::sign::{
     sha256_hex, sign, Manifest, PublisherKey, PublisherTrust, RejectKind, SigningKey, TrustPolicy,
 };
+use busbar_plugin_sdk::types::KindCode;
 
 const PUBLISHER: &str = "constructor-publisher";
 
@@ -137,18 +137,18 @@ const STORE: Fixture = Fixture {
     kind: KindCode::Store,
     word: "store",
     name: "constructor-store-bootstrap",
-    kind_abi: busbar_plugin_abi::versions::STORE,
-    kind_minor: busbar_plugin_abi::versions::STORE_MINOR,
-    layout: busbar_plugin_abi::kinds::store::store::FP,
+    kind_abi: busbar_plugin_sdk::versions::STORE,
+    kind_minor: busbar_plugin_sdk::versions::STORE_MINOR,
+    layout: busbar_plugin_sdk::kinds::store::store::FP,
 };
 
 const PLANE: Fixture = Fixture {
     kind: KindCode::Plane,
     word: "plane",
     name: "constructor-plane-bootstrap",
-    kind_abi: busbar_plugin_abi::versions::PLANE,
-    kind_minor: busbar_plugin_abi::versions::PLANE_MINOR,
-    layout: busbar_plugin_abi::plane::FP,
+    kind_abi: busbar_plugin_sdk::versions::PLANE,
+    kind_minor: busbar_plugin_sdk::versions::PLANE_MINOR,
+    layout: busbar_plugin_sdk::plane::FP,
 };
 
 /// One signed archive of the fixture at `version`.
@@ -159,7 +159,7 @@ struct Archive {
 
 impl Fixture {
     fn stamp(&self, version: &str) -> [u8; 272] {
-        busbar_plugin_abi::stamp::emit(&busbar_plugin_abi::stamp::Spec {
+        busbar_plugin_sdk::stamp::emit(&busbar_plugin_sdk::stamp::Spec {
             kind: self.kind,
             kind_abi: self.kind_abi,
             kind_minor: self.kind_minor,

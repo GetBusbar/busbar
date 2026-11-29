@@ -8,12 +8,12 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use busbar_kernel::refusal::{ClientRefusal, CoreRefusals, RefusalMap};
-use busbar_plugin_abi::fail::failed::{F_INTERNAL, F_TIMEOUT};
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::failed::{F_INTERNAL, F_TIMEOUT};
+use busbar_plugin_sdk::fail::refused::{
     R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_POLICY, R_RATE_LIMITED,
 };
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::kinds::auth::auth::{BAD_CREDENTIAL, NOT_MINE};
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::kinds::auth::auth::{BAD_CREDENTIAL, NOT_MINE};
 use busbar_ports::PluginCode;
 use busbar_ports::PortError;
 

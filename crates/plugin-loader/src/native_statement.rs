@@ -19,7 +19,7 @@
 //! The rendering itself is [`crate::sign::native_statement`]: pack signs it, manifest validation
 //! and admission rebuild it and compare byte for byte.
 
-use busbar_plugin_abi::stamp::Stamp;
+use busbar_plugin_sdk::stamp::Stamp;
 
 use crate::instance::Described;
 

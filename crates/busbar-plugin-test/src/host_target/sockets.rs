@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 
 use busbar_contract::crypto::tls;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::Caller;
-pub use busbar_plugin_abi::host_side::caller::InstanceLimits;
-pub use busbar_plugin_abi::host_side::needs::{NeedErr, OpenNeed, TlsMode};
-use busbar_plugin_abi::need::open_flag;
-pub use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::Caller;
+pub use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+pub use busbar_plugin_sdk::host_side::needs::{NeedErr, OpenNeed, TlsMode};
+use busbar_plugin_sdk::need::open_flag;
+pub use busbar_plugin_sdk::types::KindCode;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

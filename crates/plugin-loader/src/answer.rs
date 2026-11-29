@@ -9,20 +9,20 @@ use busbar_ports::PortError;
 /// `ErrorBook` (`latch` is the per-instance undeclared-number WARN latch). An answer that is neither OK nor
 /// carries no FAIL is the adapter's contract break, not this builder's: None.
 pub fn port_error(
-    scrub: &busbar_plugin_abi::host_side::scrub::Scrub,
+    scrub: &busbar_plugin_sdk::host_side::scrub::Scrub,
     errors: &crate::instance::ErrorBook,
     latch: &core::sync::atomic::AtomicBool,
-    answer: &busbar_plugin_abi::host_side::answer::Answer<'_>,
+    answer: &busbar_plugin_sdk::host_side::answer::Answer<'_>,
 ) -> Option<PortError> {
-    use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
+    use busbar_plugin_sdk::types::Status;
 
     let refused = answer.status == Status::REFUSED;
     if !refused && answer.status != Status::FAILED {
         return None;
     }
     let (code, text) = answer.fail()?;
-    let text: Box<str> = busbar_plugin_abi::host_side::scrub::fail_text(scrub, text)
+    let text: Box<str> = busbar_plugin_sdk::host_side::scrub::fail_text(scrub, text)
         .as_ref()
         .into();
     let error = errors.resolve(answer.fail_error(), latch);
@@ -66,11 +66,11 @@ mod tests {
     use super::*;
     use core::sync::atomic::{AtomicBool, Ordering};
 
-    use busbar_plugin_abi::fail::{failed, refused};
-    use busbar_plugin_abi::host_side::answer::Answer;
-    use busbar_plugin_abi::host_side::scrub::Scrub;
-    use busbar_plugin_abi::records::{tag, FailRec, Reply, U32Rec, Writer};
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::fail::{failed, refused};
+    use busbar_plugin_sdk::host_side::answer::Answer;
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::records::{tag, FailRec, Reply, U32Rec, Writer};
+    use busbar_plugin_sdk::types::Status;
 
     use crate::instance::{ErrorBook, OpenError};
 
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_failed_answer_carries_both_facts_and_an_undeclared_number_is_none_and_latches() {
-        use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
+        use busbar_plugin_sdk::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
         let r = fail(
             Status::FAILED,
             failed::F_UPSTREAM,
@@ -186,10 +186,10 @@ mod tests {
             error: None,
         };
         assert!(matches!(open_error(failed), OpenError::Failed { .. }));
-        let call = PortError::Call(busbar_plugin_abi::fail::CallError::Quarantined);
+        let call = PortError::Call(busbar_plugin_sdk::fail::CallError::Quarantined);
         assert!(matches!(
             open_error(call),
-            OpenError::Call(busbar_plugin_abi::fail::CallError::Quarantined)
+            OpenError::Call(busbar_plugin_sdk::fail::CallError::Quarantined)
         ));
     }
 }

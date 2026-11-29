@@ -126,6 +126,7 @@ impl CoreRouteTable {
             .and_then(|r| r.ticket_prefix.as_deref())
     }
 
+    #[cfg(test)]
     pub(crate) fn signed_ingress(&self, path: &str) -> bool {
         use busbar_contract::plane::codes::raw_affix_matches;
         self.door_refusals
@@ -261,6 +262,6 @@ fn route_matches(route: &str, path: &str) -> bool {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/core_routes_door_refusal.rs"]
 mod door_refusal_tests;

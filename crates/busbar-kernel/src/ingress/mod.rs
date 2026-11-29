@@ -120,6 +120,16 @@ impl std::fmt::Display for RefusalText<'_> {
             ),
             LimitBlocked::Limit {
                 group,
+                metric: "unpriced_class",
+                ..
+            } => write!(
+                f,
+                "usage cannot be priced (unpriced_class): the rate card in force names no price for this \
+                     request's route (group '{group}' has a spend budget). Please contact your \
+                     administrator."
+            ),
+            LimitBlocked::Limit {
+                group,
                 metric,
                 window,
                 scope: limit_scope,
@@ -160,6 +170,16 @@ pub fn limit_refusal(
             .unwrap_or(StatusCode::TOO_MANY_REQUESTS)
     };
     let (status, kind, retry_after) = match blocked {
+        // Unpriced usage for a principal with a spend budget: a configuration conflict no retry
+        // clears.
+        LimitBlocked::Limit {
+            metric: "unpriced_class",
+            ..
+        } => (
+            StatusCode::CONFLICT,
+            busbar_contract::protocol::KIND_INVALID_REQUEST,
+            None,
+        ),
         LimitBlocked::Limit {
             metric: "concurrent",
             ..
@@ -361,7 +381,7 @@ pub mod protocols;
 pub mod replay;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/terminal_tests.rs"]
 mod terminal_tests;
 

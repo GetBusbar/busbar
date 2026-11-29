@@ -4,7 +4,7 @@
 //! [`StoreReplay`]: replay claims, one atomic put-if-absent in the core sub-namespace
 //! (who.plugin, who.name, "replay"), visible to every replica (IF §12.11).
 
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 
 use crate::plane_grants::{core_caller, core_name, ReplayGuard};
 use crate::plugin_records::{PluginRecords, RecordsDenied, Scope};

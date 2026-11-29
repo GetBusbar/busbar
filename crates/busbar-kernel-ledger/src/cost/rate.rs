@@ -166,6 +166,10 @@ static NO_MEASUREMENT_RATE_CARD: RateCard = RateCard {
 /// Host-reserved lane prefix. Configured legacy identifiers must not contain control characters.
 pub const MEASUREMENT_LANE_PREFIX: &str = "\u{1e}measurement:";
 
+/// OWNER pricing scheme: the trailing wildcard of a pricing subject (`kind/*`, `plane/<term>/*`), the lane or
+/// namespace an entry prices every instance or lane its exact entries leave out on.
+pub const WILDCARD: &str = "*";
+
 pub use crate::off_path::rate::measurement_lane;
 
 /// Decode a common measurement lane without treating its owner as a plane or provider.
@@ -378,7 +382,14 @@ impl RateCard {
         }
         match split_plane_lane(lane) {
             ("", _) => (self, lane),
-            (plane, lane) => (self.planes.get(plane).unwrap_or(&NO_RATE_CARD), lane),
+            // OWNER pricing scheme: an exact plane entry, else the `plane/*` wildcard (trailing wildcards only).
+            (plane, lane) => (
+                self.planes
+                    .get(plane)
+                    .or_else(|| self.planes.get(WILDCARD))
+                    .unwrap_or(&NO_RATE_CARD),
+                lane,
+            ),
         }
     }
 
@@ -448,7 +459,9 @@ impl RateCard {
     /// Whether a request on this lane must be refused because a rate card is present and has no entry
     pub fn lane_unpriced(&self, lane: &str) -> bool {
         let (rate_card, lane) = self.plane_lane(lane);
-        rate_card.present && !rate_card.prices.contains_key(lane)
+        rate_card.present
+            && !rate_card.prices.contains_key(lane)
+            && !rate_card.prices.contains_key(WILDCARD)
     }
 
     /// The rates for one lane. Three outcomes, and they are the whole of the pricing posture:
@@ -461,9 +474,13 @@ impl RateCard {
         if !self.present {
             return Some(LaneRates { classes: None });
         }
-        self.prices.get(lane).map(|classes| LaneRates {
-            classes: Some(classes),
-        })
+        // OWNER pricing scheme: the exact entry wins WHOLE; else the wildcard entry (`kind/*`, `plane/<term>/*`).
+        self.prices
+            .get(lane)
+            .or_else(|| self.prices.get(WILDCARD))
+            .map(|classes| LaneRates {
+                classes: Some(classes),
+            })
     }
 
     /// **HOW A LANE PRICES ON THIS RATE CARD — THE ONE RESOLUTION** (#42, #44, #47). Both the settlement

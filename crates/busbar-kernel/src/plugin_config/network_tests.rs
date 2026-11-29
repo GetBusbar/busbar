@@ -9,7 +9,7 @@ fn binder(_: &str) -> Binder {
         Vec::new(),
     )
 }
-use busbar_plugin_abi::need::{egress, need_flag, op};
+use busbar_plugin_sdk::need::{egress, need_flag, op};
 use busbar_ports::binder::NetworkEndpoint;
 
 fn endpoint(op: u32, tls: u32, class: u32, dest: &str) -> NetworkEndpoint {

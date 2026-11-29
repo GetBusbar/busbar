@@ -6,7 +6,7 @@
 
 use core::future::Future;
 
-use busbar_plugin_abi::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::Caller;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordsDenied {
@@ -179,7 +179,7 @@ pub const MAX_CHAIN_ENTRY: usize = 64 * 1024;
 mod chain;
 mod late;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod late_tests;
 mod retain;
 pub(crate) mod store;
@@ -290,5 +290,5 @@ impl<R: PluginRecords> PluginRecords for std::sync::Arc<R> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;

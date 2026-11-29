@@ -11,14 +11,8 @@
 //! open and `Some` in the re-check, always before any 2c instance opens. A refusal anywhere refuses the boot. The
 //! walk reads only plan indices and phases: no kind, plugin name or per-kind branch (§15.8, 257b).
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-#[cfg(test)]
-use busbar_plugin_abi::host_side::needs::Needs;
-#[cfg(test)]
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::{BootPhase, BootPlan, OpenError};
-#[cfg(test)]
-use busbar_plugin_loader::instance::{InstanceSpec, OpenedPort, Registry};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 /// What the walk asks of the registry. `index` is the configured instance index the plan names.
 pub trait BootSteps: Sync {
@@ -44,7 +38,7 @@ pub trait BootSteps: Sync {
     }
     /// Publish the id to every plugin's `Host::deployment` (§10.7). Called once per boot.
     fn publish(&self, id: [u8; 16]) {
-        busbar_plugin_abi::host_side::host_vt::set_deployment(id);
+        busbar_plugin_sdk::host_side::host_vt::set_deployment(id);
     }
 }
 
@@ -337,106 +331,3 @@ pub fn deployment_bytes(text: &str) -> Result<[u8; 16], String> {
 pub type DeploymentRead = dyn Fn(&busbar_ports::store::StoreHandle) -> BoxFut<'static, Result<[u8; 16], String>>
     + Send
     + Sync;
-
-/// The fixture registry as the walk's steps: `instances[i]` is configured instance `i` with its kind, exactly the
-/// slice `Registry::boot_plan` was given. The kind picks the registry's typed `open_<kind>`; this table is the
-/// fixture's kind dispatch.
-#[cfg(test)]
-pub struct RegistryBoot<'r, N: Needs> {
-    pub registry: &'r Registry,
-    pub needs: &'r std::sync::Arc<N>,
-    pub refs: &'r std::sync::Arc<dyn busbar_ports::binder::RefSource>,
-    pub store_seal: busbar_plugin_loader::instance::StoreSeal,
-    pub instances: &'r [(KindCode, InstanceSpec<'r>)],
-    /// Reads or writes the deployment row through the opened store (the root's `BootIdentity` over that store,
-    /// then `deployment_bytes`).
-    pub deployment: &'r DeploymentRead,
-}
-
-#[cfg(test)]
-fn wrap_open<'a, T: 'a>(
-    fut: BoxFut<'a, Result<T, OpenError>>,
-    wrap: fn(T) -> OpenedPort,
-) -> BoxFut<'a, Result<OpenedPort, OpenError>> {
-    Box::pin(async move { fut.await.map(wrap) })
-}
-
-#[cfg(test)]
-impl<N: Needs> RegistryBoot<'_, N> {
-    fn spec(&self, index: u32) -> Option<&(KindCode, InstanceSpec<'_>)> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|at| self.instances.get(at))
-    }
-}
-
-/// The refusal of a plan step that names an instance the boot was not given.
-#[cfg(test)]
-fn unconfigured(index: u32) -> OpenError {
-    OpenError::Unknown(format!(
-        "the boot plan names instance {index}, which is not configured"
-    ))
-}
-
-#[cfg(test)]
-impl<N: Needs> BootSteps for RegistryBoot<'_, N> {
-    type Opened = OpenedPort;
-
-    fn open(&self, index: u32) -> BoxFut<'_, Result<OpenedPort, OpenError>> {
-        let Some((kind, spec)) = self.spec(index) else {
-            return Box::pin(core::future::ready(Err(unconfigured(index))));
-        };
-        let registry = self.registry;
-        match kind {
-            KindCode::Store => wrap_open(
-                registry.open_store(
-                    spec,
-                    self.needs,
-                    self.refs,
-                    std::sync::Arc::clone(&self.store_seal),
-                ),
-                OpenedPort::Store,
-            ),
-            KindCode::Secret => wrap_open(
-                registry.open_secret(spec, self.needs, self.refs),
-                OpenedPort::Secret,
-            ),
-            KindCode::Auth => wrap_open(
-                registry.open_auth(spec, self.needs, self.refs),
-                OpenedPort::Auth,
-            ),
-            KindCode::Hook => wrap_open(
-                registry.open_hook(spec, self.needs, self.refs),
-                OpenedPort::Hook,
-            ),
-            KindCode::Export => wrap_open(
-                registry.open_export(spec, self.needs, self.refs),
-                OpenedPort::Export,
-            ),
-            KindCode::Plane => wrap_open(
-                registry.open_plane(spec, self.needs, self.refs),
-                OpenedPort::Plane,
-            ),
-            KindCode::Transport => wrap_open(
-                registry.open_transport(spec, self.needs, self.refs),
-                OpenedPort::Transport,
-            ),
-        }
-    }
-
-    fn check(&self, index: u32) -> BoxFut<'_, Result<(), OpenError>> {
-        match self.spec(index) {
-            Some((_, spec)) => self.registry.check(spec),
-            None => Box::pin(core::future::ready(Err(unconfigured(index)))),
-        }
-    }
-
-    fn deployment<'a>(&'a self, store: &'a OpenedPort) -> BoxFut<'a, Result<[u8; 16], String>> {
-        match store {
-            OpenedPort::Store(handle) => (self.deployment)(handle),
-            _ => Box::pin(core::future::ready(Err(
-                "the step-2b instance did not open as a store".to_owned(),
-            ))),
-        }
-    }
-}

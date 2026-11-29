@@ -19,7 +19,6 @@ fn ask(need: u64, want: u64) -> Ask {
 
 const CAPS: Caps = Caps {
     requests: Some(10),
-    tokens_micros: None,
     spend: None,
 };
 
@@ -96,7 +95,6 @@ const UNIT: &str = "bfleet_widget_points";
 const UNITS: [(&str, u128); 1] = [(UNIT, 10)];
 const NO_CAPS: Caps = Caps {
     requests: None,
-    tokens_micros: None,
     spend: None,
 };
 
@@ -273,22 +271,15 @@ async fn a_claim_writes_a_version_one_record_in_a_namespace_no_pre_release_build
 #[tokio::test]
 async fn a_stored_pre_release_record_refuses_its_bucket_for_the_window() {
     let store = FleetCapStore::new(crate::real_store::core().await);
-    let first = Caps {
-        requests: None,
-        tokens_micros: Some(100),
-        spend: None,
+    // Two named units, the one listed first holding what the pre-release slot held.
+    let named: [(&str, u128); 2] = [("bfleet_first_points", 100), (UNIT, 10)];
+    let figures = Figures {
+        units: [10, 1].into_iter().collect(),
+        ..Figures::default()
     };
     let ask = Ask {
-        need: Figures {
-            tokens_micros: 10,
-            units: UnitFigures::from_elem(1, 1),
-            ..Figures::default()
-        },
-        want: Figures {
-            tokens_micros: 10,
-            units: UnitFigures::from_elem(1, 1),
-            ..Figures::default()
-        },
+        need: figures.clone(),
+        want: figures,
     };
     let formats: [(&str, &[u8]); 2] = [
         (
@@ -312,7 +303,7 @@ async fn a_stored_pre_release_record_refuses_its_bucket_for_the_window() {
         assert!(
             matches!(
                 store
-                    .claim_units(bucket, 1, first, &UNITS, &ask, &Figures::default())
+                    .claim_units(bucket, 1, NO_CAPS, &named, &ask, &Figures::default())
                     .await,
                 Err(Error::PreRelease)
             ),
@@ -330,7 +321,7 @@ async fn a_stored_pre_release_record_refuses_its_bucket_for_the_window() {
             "the pre-release record is left as it was"
         );
         let (claimed, _) = store
-            .claim_units(bucket, 2, first, &UNITS, &ask, &Figures::default())
+            .claim_units(bucket, 2, NO_CAPS, &named, &ask, &Figures::default())
             .await
             .unwrap();
         assert_eq!(
@@ -386,14 +377,7 @@ async fn a_floored_return_never_lowers_an_entry_below_its_floor() {
         Claimed::Granted(requests(7))
     );
     store
-        .release_named(
-            "group:g@day",
-            3,
-            UNNAMED_COUNT,
-            &[],
-            &requests(3),
-            &requests(9),
-        )
+        .release_named("group:g@day", 3, &[], &requests(3), &requests(9))
         .await
         .unwrap();
     assert_eq!(
@@ -402,14 +386,7 @@ async fn a_floored_return_never_lowers_an_entry_below_its_floor() {
         "a return never takes the entry below its floor"
     );
     store
-        .release_named(
-            "group:g@day",
-            3,
-            UNNAMED_COUNT,
-            &[],
-            &requests(4),
-            &requests(2),
-        )
+        .release_named("group:g@day", 3, &[], &requests(4), &requests(2))
         .await
         .unwrap();
     assert_eq!(

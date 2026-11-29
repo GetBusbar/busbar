@@ -7,8 +7,8 @@
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
-use busbar_plugin_abi::host::{BufQueues, HostOut};
-use busbar_plugin_abi::records::{tag, Records, Writer};
+use busbar_plugin_sdk::host::{BufQueues, HostOut};
+use busbar_plugin_sdk::records::{tag, Records, Writer};
 
 /// A host-side buffer grows 4 KiB → 64 KiB → 1 MiB → 16 MiB through its Writer: every record survives every
 /// copy, the block past the written bytes is zero at every size (each class block it took was zero), and every

@@ -1,0 +1,51 @@
+# The engine's reference auth image (busbar-plugin-test tests/fixtures/ref_auth.rs, built as the ref_auth_image cdylib):
+# an HMAC-over-parts verifier. The cases are c_boundary_fleet's E.4 cases, as data. Must pass.
+format = "busbar.conformance.cases/1"
+kind = "auth"
+
+[image]
+former_names = ["ref-auth"]
+
+[describe]
+name = "reference-auth"
+
+[[open]]
+name = "the reference key and subject open"
+settings = { key = "Jefe", subject = "reference-caller" }
+expect = "ok"
+
+[[auth]]
+name = "hmac over parts"
+settings = { key = "Jefe", subject = "reference-caller" }
+
+[[auth.cases]]
+method = "POST"
+path = "/hook"
+authority = "example"
+headers = [["x-ref-id", "what do ya want "], ["x-ref-signature", "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"]]
+body = "for nothing?"
+expect = { subject = "reference-caller" }
+
+[[auth.cases]]
+method = "POST"
+path = "/hook"
+authority = "example"
+headers = [["x-ref-id", "what do ya want"], ["x-ref-signature", "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"]]
+body = " for nothing?"
+expect = { subject = "reference-caller" }
+
+[[auth.cases]]
+method = "POST"
+path = "/hook"
+authority = "example"
+headers = [["x-ref-id", "what do ya want "], ["x-ref-signature", "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"]]
+body = "for nothing!"
+expect = { rejected = "BAD_CREDENTIAL" }
+
+[[auth.cases]]
+method = "POST"
+path = "/hook"
+authority = "example"
+headers = [["x-ref-id", "what do ya want "]]
+body = "for nothing?"
+expect = "not-mine"

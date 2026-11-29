@@ -23,7 +23,7 @@ fn described() -> Described {
 
 fn builder() -> ImagesBuilder {
     ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &crate::host_fns::HOST,
         Arc::new(SlotTable::new()),
         Ceilings::DEFAULT,
     )
@@ -90,7 +90,7 @@ fn secret_stating_resolves_offline() -> Described {
     Described {
         kind: KindCode::Secret,
         items: vec![(
-            busbar_plugin_abi::secret::tag::D_RESOLVES_OFFLINE,
+            busbar_plugin_sdk::secret::tag::D_RESOLVES_OFFLINE,
             Vec::new(),
         )],
         ..described()

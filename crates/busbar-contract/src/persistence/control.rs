@@ -791,7 +791,7 @@ mod tests {
                 namespace: NAMESPACE.0,
                 key: writer_key([7; 16]).to_vec(),
             };
-            c.predicates[3].address = address.clone();
+            c.predicates[3].address.clone_from(&address);
             c.mutations[3] = Mutation::Put {
                 address,
                 value: Secret::new(
@@ -810,7 +810,7 @@ mod tests {
                 namespace: GENERATION_NAMESPACE.0,
                 key: vec![8; 16],
             };
-            c.predicates[3].address = address.clone();
+            c.predicates[3].address.clone_from(&address);
             c.mutations[3] = Mutation::Put {
                 address,
                 value: Secret::new(1u64.to_le_bytes().to_vec()),

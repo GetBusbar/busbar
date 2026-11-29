@@ -132,6 +132,7 @@ pub(crate) async fn open_reader(
         Guard::from_config(&cfg.destinations())?,
         cfg,
         images.images.clone(),
+        None,
     )?;
     let configured = configured(cfg, &[])?;
     // No plane opens here with route auth facts written.
@@ -443,6 +444,7 @@ async fn admitted_initial_store_build_retains_its_resolver_and_runtime_requires_
             boot_store: Arc::clone(&admitted.core),
             secret_resolver: Arc::clone(&resolver),
             narrator: None,
+            ledger: None,
         })
         .await
         .expect("owned initial build does not attempt runtime OPEN before NodeBook");

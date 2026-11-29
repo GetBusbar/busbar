@@ -191,17 +191,18 @@ fn validate_ledger(row: &UsageLedger) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn metering_identity(
-    row: &MeteringRow,
-) -> (
-    &str,
-    &str,
-    &str,
-    &str,
-    &str,
+/// Borrowed sort key of a metering row: every identity field, in canonical order.
+type MeteringIdentity<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
     u64,
-    Option<(u8, Option<&str>)>,
-) {
+    Option<(u8, Option<&'a str>)>,
+);
+
+fn metering_identity(row: &MeteringRow) -> MeteringIdentity<'_> {
     (
         &row.key_id,
         &row.lane,

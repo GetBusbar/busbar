@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! What core judges of a verifying auth instance's answer, beyond WHO it identified: the verdict
-//! facts of a `verify` answer (`busbar_plugin_abi::auth::fact::VF_AUDIENCE`, `VF_BOUND`,
+//! facts of a `verify` answer (`busbar_plugin_sdk::auth::fact::VF_AUDIENCE`, `VF_BOUND`,
 //! `VF_LIVE_UNTIL`). Core reads no credential to learn them: it never decodes a token, never
 //! reads a confirmation claim and never asks one plugin a side question. The instance that verified
 //! the credential states them, and core compares them with what the operator configured.
@@ -70,6 +70,6 @@ pub fn judge(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/verdict_facts_tests.rs"]
 mod tests;

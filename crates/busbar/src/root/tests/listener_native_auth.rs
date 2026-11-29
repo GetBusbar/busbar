@@ -36,8 +36,8 @@ use busbar_kernel::plane_driver::port_intents::{IntentHost, Looked, Namespace};
 use busbar_kernel::plane_grants::{SealedTickets, TicketMint, Tickets};
 use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope, StoreRecords};
 use busbar_kernel::state::{App, AppHandle};
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
 use busbar_ports::plane::{
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
@@ -73,7 +73,7 @@ const UNROUTED: &str = "/no/such/route";
 const SIGNING: [u8; 32] = [7u8; 32];
 
 fn refused() -> PortError {
-    PortError::Call(busbar_plugin_abi::fail::CallError::NotDeclared)
+    PortError::Call(busbar_plugin_sdk::fail::CallError::NotDeclared)
 }
 
 /// A plane that states routes and serves nothing: what is under test is core's admission.
@@ -84,7 +84,7 @@ struct StatedPlane {
 
 impl PlanePort for StatedPlane {
     fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
-        use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_UNIT, SCOPE_NONE};
+        use busbar_plugin_sdk::plane::{CALLERS_SHARED, MONEY_UNIT, SCOPE_NONE};
         Some((SCOPE_NONE, MONEY_UNIT, CALLERS_SHARED, ""))
     }
     fn route_challenge(&self, _: u32) -> Option<&str> {
@@ -99,7 +99,7 @@ impl PlanePort for StatedPlane {
     fn usage_classes(&self) -> &[UsageClass] {
         &[]
     }
-    fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+    fn usage_shared(&self) -> Arc<[UsageClass]> {
         Default::default()
     }
     fn facts(&self) -> u64 {
@@ -740,6 +740,7 @@ async fn verify(
         request_id: binding.invocation().request_id().get(),
         stack: Default::default(),
         mono_ns: binding.mono_ns().expect("the arrival reading"),
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     match route.prepare(preparation, cx).await {
         Ok(pending) => pending.complete().await,
@@ -979,6 +980,7 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
                 request_id: binding.invocation().request_id().get(),
                 stack: Default::default(),
                 mono_ns: binding.mono_ns().expect("reading"),
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
         .await
@@ -1131,6 +1133,7 @@ async fn actual_inbound_generation_keeps_only_original_request_authority() {
                 request_id: pending_binding.invocation().request_id().get(),
                 stack: Default::default(),
                 mono_ns: pending_binding.mono_ns().expect("reading"),
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
         .await
@@ -1202,6 +1205,7 @@ async fn actual_inbound_foreign_binding_and_session_custody() {
                 request_id: binding.invocation().request_id().get(),
                 stack: Default::default(),
                 mono_ns: binding.mono_ns().expect("reading"),
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
         .await
@@ -1446,7 +1450,7 @@ async fn core_serves_the_protected_resource_metadata_of_an_audience_bound_plane(
 async fn refused_anonymous_is_counted_once_by_the_listener_on_its_core() {
     use busbar_contract::caps::{ReasonCode, StepName};
     use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
-    use busbar_plugin_abi::transport::{E_END, E_HEAD};
+    use busbar_plugin_sdk::transport::{E_END, E_HEAD};
 
     let rig = Rig::new().await;
     let (mut request, owner) = rig.arrive(1, KEYED, Vec::new());
@@ -1553,7 +1557,7 @@ async fn refused_anonymous_is_counted_once_by_the_listener_on_its_core() {
 #[tokio::test]
 async fn a_small_answer_ready_whole_is_fed_with_every_piece_queued() {
     use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
-    use busbar_plugin_abi::transport::{E_BODY, E_END, E_HEAD};
+    use busbar_plugin_sdk::transport::{E_BODY, E_END, E_HEAD};
 
     let rig = Rig::new().await;
     let (mut request, owner) = rig.arrive(1, KEYED, Vec::new());
@@ -1735,6 +1739,7 @@ impl Rig {
                     request_id: binding.invocation().request_id().get(),
                     stack: Default::default(),
                     mono_ns: binding.mono_ns().expect("reading"),
+                    ledger: busbar_ports::ledger::LedgerKey::NONE,
                 },
             )
             .await
@@ -1770,8 +1775,8 @@ async fn delivered_head(
     owner: StreamOwner,
 ) -> (u32, Vec<(String, Vec<u8>)>) {
     use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
-    use busbar_plugin_abi::records::{tag, Records, U32Rec};
-    use busbar_plugin_abi::transport::E_HEAD;
+    use busbar_plugin_sdk::records::{tag, Records, U32Rec};
+    use busbar_plugin_sdk::transport::E_HEAD;
 
     let (_store, service, mut ledger, cores) =
         crate::root::durability::response_intent_tests::rig().await;
@@ -2035,7 +2040,7 @@ async fn the_stamp_replaces_cors_fields_merges_vary_and_skips_a_protocol_switch(
         for (name, value) in fields {
             response
                 .headers_mut()
-                .append(*name, HeaderValue::from_static(*value));
+                .append(*name, HeaderValue::from_static(value));
         }
         response
     };
@@ -2119,7 +2124,7 @@ async fn delivered_counts(
     usize,
 ) {
     use busbar_core_connector::framed_stream::session::{Feed, RegisterResponse};
-    use busbar_plugin_abi::transport::{E_END, E_HEAD};
+    use busbar_plugin_sdk::transport::{E_END, E_HEAD};
 
     let (_store, service, mut ledger, cores) =
         crate::root::durability::response_intent_tests::rig().await;
@@ -2993,8 +2998,8 @@ async fn failed_attachment_through_supervisor(
 ) -> busbar_contract::response_delivery::DeliverySnapshot {
     use busbar_core_connector::framed_stream::session::Act;
     use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
-    use busbar_plugin_abi::records::{Reply, U32Rec, Writer};
-    use busbar_plugin_abi::transport::E_HEAD;
+    use busbar_plugin_sdk::records::{tag, Reply, U32Rec, Writer};
+    use busbar_plugin_sdk::transport::E_HEAD;
     use std::task::{Context, Poll, Waker};
 
     crate::root::exit::needs_dropped_in_plugins("BUSBAR_NATIVE_LISTENER_FIXTURE");
@@ -3262,7 +3267,7 @@ async fn a_failed_session_attachment_records_its_fault_and_cleans_up_once() {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .audit_records()
             .iter()
-            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .map(|record| (record.outcome.unit_end, record.unit.status))
             .collect::<Vec<_>>()
     };
     assert!(records().is_empty(), "no record yet");
@@ -3646,7 +3651,7 @@ async fn settled_once_answered(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .audit_records()
             .iter()
-            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .map(|record| (record.outcome.unit_end, record.unit.status))
             .collect::<Vec<_>>()
     };
     let retired = tokio::time::timeout(Duration::from_secs(30), async {
@@ -3668,7 +3673,7 @@ async fn settled_once_answered(
     assert_eq!(
         sealed
             .iter()
-            .map(|(end, sealed_status)| (end.clone(), status.map(|_| *sealed_status)))
+            .map(|(end, sealed_status)| (*end, status.map(|_| *sealed_status)))
             .collect::<Vec<_>>(),
         vec![(cut, status)],
         "exactly one line, sealing the cut: its session never ran"
@@ -3824,7 +3829,7 @@ async fn an_end_that_cannot_be_written_after_the_mark_records_the_delivery_failu
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .audit_records()
             .iter()
-            .map(|record| (record.outcome.unit_end.clone(), record.unit.status))
+            .map(|record| (record.outcome.unit_end, record.unit.status))
             .collect::<Vec<_>>()
     };
     let retired = tokio::time::timeout(Duration::from_secs(30), async {
@@ -4706,7 +4711,7 @@ async fn an_install_refused_at_enter_gives_its_place_back_and_leaves_no_entry() 
 // THE NATIVE AUTH IMAGES (OWED-095 P095-14 G:178 and G:180; TESTLIBS-SIGV4-MINT)
 //
 // Two separately built MIN-3 auth products are dropped in exactly as production admits them (the
-// image through the loader's `admit`, from the libraries `scripts/test-libs.sh` builds at the
+// image through the loader's `admit`, from the libraries `busbar-ci-checks test-libs` builds at the
 // product pins: the `sigv4` row, `BUSBAR_TEST_AUTH_SIGV4_CDYLIB`, and the `oauth` row,
 // `BUSBAR_TEST_AUTH_OAUTH_CDYLIB`) and opened through the real registry. Core's judgement is what
 // is under test: the kernel's own chain, the Store's own credential custody and the deployment's
@@ -4723,19 +4728,19 @@ mod native_images {
     };
     use busbar_kernel::host_services::DestJudge;
     use busbar_kernel::plane_grants::KeyRefresh;
-    use busbar_plugin_abi::host_side::caller::{Caller as NeedCaller, InstanceLimits};
-    use busbar_plugin_abi::host_side::needs::{
-        ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
-    };
-    use busbar_plugin_abi::types::{Bytes, Pair, Str};
     use busbar_plugin_loader::instance::{
         Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
     };
-    use busbar_ports::auth::{AuthIn, AuthPort};
+    use busbar_plugin_sdk::host_side::caller::{Caller as NeedCaller, InstanceLimits};
+    use busbar_plugin_sdk::host_side::needs::{
+        ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
+    };
+    use busbar_plugin_sdk::types::{Bytes, Pair, Str};
+    use busbar_ports::auth::AuthIn;
 
     use super::*;
 
-    /// The variables `scripts/test-libs.sh` exports for the two dropped-in images.
+    /// The variables `busbar-ci-checks test-libs` exports for the two dropped-in images.
     const SIGV4_IMAGE: &str = "BUSBAR_TEST_AUTH_SIGV4_CDYLIB";
     const OAUTH_IMAGE: &str = "BUSBAR_TEST_AUTH_OAUTH_CDYLIB";
     /// The identities the images' stamps state: the plugin scope the test trust admits them under.
@@ -4838,7 +4843,7 @@ mod native_images {
     fn admitted(variable: &str, identity: &str, former_names: &[&str]) -> Registry {
         crate::root::exit::needs_dropped_in_plugins(variable);
         let path = std::env::var_os(variable).unwrap_or_else(|| {
-            panic!("{variable} names no library: provision it with scripts/test-libs.sh")
+            panic!("{variable} names no library: provision it with busbar-ci-checks test-libs")
         });
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("read the image {}: {e}", path.to_string_lossy()));
@@ -4850,7 +4855,7 @@ mod native_images {
             .expect("the dropped-in image admits");
         assert_eq!(image.identity(), identity, "the image is the named product");
         let mut images = ImagesBuilder::new(
-            &busbar_plugin_abi::host_side::HOST,
+            &busbar_plugin_loader::host_fns::HOST,
             Arc::clone(process.slots()),
             Ceilings::DEFAULT,
         );
@@ -4874,6 +4879,7 @@ mod native_images {
             caller_upstreams: &[],
             token_exchange_upstreams: &[],
             route_auth: None,
+            expected_units: None,
             store_migration: None,
         }
     }
@@ -4993,6 +4999,7 @@ mod native_images {
             request_id: 1,
             stack: Default::default(),
             mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         match chain.prepare_snapshot(cx, request).await {
             Ok(NativePreparedAnswer::Identity(prepared)) => {
@@ -5205,7 +5212,7 @@ mod native_images {
                 .expect("the declared destination names a host");
             assert_eq!(
                 need.op,
-                busbar_plugin_abi::need::op::FETCH,
+                busbar_plugin_sdk::need::op::FETCH,
                 "need {n} ({host}) is a token-endpoint fetch"
             );
             assert_eq!(
@@ -5299,7 +5306,7 @@ mod admitted_units {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .audit_records()
             .iter()
-            .map(|record| record.outcome.unit_end.clone())
+            .map(|record| record.outcome.unit_end)
             .collect()
     }
 
@@ -5851,14 +5858,14 @@ async fn a_call_media_owned_after_its_connections_revocation_is_ended_too() {
     media.revoked(&ingress, grace);
     assert_eq!(
         told_end(&first),
-        Some(busbar_plugin_abi::plane::END_REVOKED),
+        Some(busbar_plugin_sdk::plane::END_REVOKED),
         "the call media-owned at the revocation is told it is revoked"
     );
     second.binding().media_owns();
     super::serving::stop_slots(&ingress);
     media.pass(&ingress, false, grace);
     assert!(
-        told_end(&second) == Some(busbar_plugin_abi::plane::END_REVOKED) || cancelled_call(&second),
+        told_end(&second) == Some(busbar_plugin_sdk::plane::END_REVOKED) || cancelled_call(&second),
         "a call media-owned after the revocation was neither told nor cancelled: it outlives its \
          revoked key (told {:?})",
         told_end(&second)
@@ -5880,14 +5887,14 @@ async fn a_call_media_owned_during_a_drain_is_ended_too_and_a_revocation_still_e
     media.pass(&ingress, true, grace);
     assert_eq!(
         told_end(&first),
-        Some(busbar_plugin_abi::plane::END_DRAINING),
+        Some(busbar_plugin_sdk::plane::END_DRAINING),
         "the drain tells the held call"
     );
     second.binding().media_owns();
     let watched = media.pass(&ingress, true, grace);
     assert_eq!(
         told_end(&second),
-        Some(busbar_plugin_abi::plane::END_DRAINING),
+        Some(busbar_plugin_sdk::plane::END_DRAINING),
         "a call media-owned during the drain is ended as draining too"
     );
     assert!(
@@ -6019,7 +6026,7 @@ async fn a_media_owned_call_ended_by_a_revocation_gives_its_place_back_once() {
     let told = *ending.borrow();
     assert_eq!(
         told.map(|ending| ending.reason),
-        Some(busbar_plugin_abi::plane::END_REVOKED),
+        Some(busbar_plugin_sdk::plane::END_REVOKED),
         "the revocation tells the call it is revoked"
     );
     held_by_its_carrier(&rig, &installer, places).await;
@@ -6050,7 +6057,7 @@ async fn a_drained_call_whose_key_is_revoked_is_told_revoked_with_no_time_left()
     media.pass(&ingress, true, grace);
     assert_eq!(
         told_end(&first),
-        Some(busbar_plugin_abi::plane::END_DRAINING),
+        Some(busbar_plugin_sdk::plane::END_DRAINING),
         "the drain tells the held call"
     );
     media.revoked(&ingress, grace);
@@ -6058,7 +6065,7 @@ async fn a_drained_call_whose_key_is_revoked_is_told_revoked_with_no_time_left()
     let told = *ending.borrow();
     assert_eq!(
         told.map(|ending| (ending.reason, ending.remaining)),
-        Some((busbar_plugin_abi::plane::END_REVOKED, Duration::ZERO)),
+        Some((busbar_plugin_sdk::plane::END_REVOKED, Duration::ZERO)),
         "a drained call whose key is revoked is told revoked, with no grace left"
     );
     // Its held session read the drain's end and is driving its last answer within that grace, so
@@ -6072,7 +6079,7 @@ async fn a_drained_call_whose_key_is_revoked_is_told_revoked_with_no_time_left()
     media.pass(&ingress, true, grace);
     assert_eq!(
         told_end(&first),
-        Some(busbar_plugin_abi::plane::END_REVOKED),
+        Some(busbar_plugin_sdk::plane::END_REVOKED),
         "a revoked call is never told draining after"
     );
     drop((ingress, first, second));

@@ -38,22 +38,22 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 
 use busbar_contract::json::{self as facade, JsonValueTrait};
-use busbar_plugin_abi::fail::failed::F_UPSTREAM;
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{level, CryptoErr, Digest, Hash, Host, HostExt};
-use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::{
+use busbar_plugin_loader::admit::admit_header;
+use busbar_plugin_loader::host_fns::HOST;
+use busbar_plugin_loader::instance::{Ceilings, InstanceSpec, Registry};
+use busbar_plugin_sdk::fail::failed::F_UPSTREAM;
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID};
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::{level, CryptoErr, Digest, Hash, Host, HostExt};
+use busbar_plugin_sdk::host_side::caller::{Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
 };
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::need::need;
-use busbar_plugin_abi::need::{ChainBytes, SecretHandle};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Plugin};
-use busbar_plugin_abi::records::{settled, tag, Full, Out, Records, Reply, Writer};
-use busbar_plugin_abi::types::Str;
-use busbar_plugin_loader::admit::admit_header;
-use busbar_plugin_loader::instance::{Ceilings, InstanceSpec, Registry};
+use busbar_plugin_sdk::need::need;
+use busbar_plugin_sdk::need::{ChainBytes, SecretHandle};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Plugin};
+use busbar_plugin_sdk::records::{settled, tag, Full, Out, Records, Reply, Writer};
+use busbar_plugin_sdk::types::Str;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::{Harness, MemBinder};
 use busbar_ports::binder::ConfigBinder;
@@ -374,7 +374,7 @@ fn crypto_step(h: &'static Host, tag: &str, base: &'static str, nonce: &'static 
         })
     });
     match first {
-        Some((busbar_plugin_abi::host::crypto_status::OK, at)) => {
+        Some((busbar_plugin_sdk::host::crypto_status::OK, at)) => {
             note(tag, base, &(at as u64).to_le_bytes());
         }
         other => note(
@@ -543,7 +543,7 @@ impl Probe {
         }
         let mut reply = Reply::new();
         reply
-            .put(busbar_plugin_abi::secret::tag::VALUE, name.as_bytes())
+            .put(busbar_plugin_sdk::secret::tag::VALUE, name.as_bytes())
             .map_err(Fail::from)?;
         Ok(reply)
     }
@@ -553,7 +553,7 @@ impl Probe {
 fn describe_common(d: &mut Describe<'_>) {
     d.schema(SCHEMA);
     d.secret_path("/password");
-    d.item_text(busbar_plugin_abi::secret::tag::D_REF_SCHEMA, REF_SCHEMA);
+    d.item_text(busbar_plugin_sdk::secret::tag::D_REF_SCHEMA, REF_SCHEMA);
 }
 
 /// One image over the probe: `$T` wraps it, `$describe` is its describe body.
@@ -561,7 +561,7 @@ macro_rules! probe_image {
     ($T:ident, |$d:ident| $describe:block) => {
         pub struct $T(super::Probe);
 
-        impl busbar_plugin_abi::plugin::Open for $T {
+        impl busbar_plugin_sdk::plugin::Open for $T {
             async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
                 super::Probe::open(h, config).await.map($T)
             }
@@ -577,7 +577,7 @@ macro_rules! probe_image {
             fn describe($d: &mut Describe<'_>) $describe
         }
 
-        impl busbar_plugin_abi::Secret for $T {
+        impl busbar_plugin_sdk::Secret for $T {
             async fn resolve(
                 &self,
                 h: &'static Host,
@@ -599,7 +599,7 @@ pub mod probe {
         d.errors(ERRORS);
     });
 
-    busbar_plugin_abi::plugin!(Secret, Image, former_names: "second-old", name: "fixture-second-b");
+    busbar_plugin_sdk::plugin!(Secret, Image, former_names: "second-old", name: "fixture-second-b");
 }
 
 /// The loud image's D_SCHEMA: a permissive object schema whose `description` alone is [`BIG`] bytes.
@@ -620,10 +620,10 @@ pub mod loud {
         HOST.log(level::WARN, DESCRIBE_LINE);
         d.schema(big_schema());
         d.secret_path("/password");
-        d.item_text(busbar_plugin_abi::secret::tag::D_REF_SCHEMA, REF_SCHEMA);
+        d.item_text(busbar_plugin_sdk::secret::tag::D_REF_SCHEMA, REF_SCHEMA);
     });
 
-    busbar_plugin_abi::plugin!(Secret, Image, name: "fixture-entry-guard");
+    busbar_plugin_sdk::plugin!(Secret, Image, name: "fixture-entry-guard");
 }
 
 /// C-ALIAS: an identity with two `former_names` words.
@@ -634,7 +634,7 @@ pub mod alias {
         describe_common(d);
     });
 
-    busbar_plugin_abi::plugin!(Secret, Image, former_names: "alias-old,alias-older", name: "fixture-alias-a");
+    busbar_plugin_sdk::plugin!(Secret, Image, former_names: "alias-old,alias-older", name: "fixture-alias-a");
 }
 
 /// C-ALIAS: a `former_names` word equal to the alias image's identity.
@@ -645,7 +645,7 @@ pub mod alias_identity_word {
         describe_common(d);
     });
 
-    busbar_plugin_abi::plugin!(Secret, Image, former_names: "fixture-alias-a", name: "fixture-alias-b");
+    busbar_plugin_sdk::plugin!(Secret, Image, former_names: "fixture-alias-a", name: "fixture-alias-b");
 }
 
 /// C-ALIAS: a `former_names` word equal to one of the alias image's words.
@@ -656,7 +656,7 @@ pub mod alias_shared_word {
         describe_common(d);
     });
 
-    busbar_plugin_abi::plugin!(Secret, Image, former_names: "alias-old", name: "fixture-alias-c");
+    busbar_plugin_sdk::plugin!(Secret, Image, former_names: "alias-old", name: "fixture-alias-c");
 }
 
 /// C-ALIAS: an identity equal to one of the alias image's words.
@@ -667,7 +667,7 @@ pub mod alias_named_word {
         describe_common(d);
     });
 
-    busbar_plugin_abi::plugin!(Secret, Image, name: "alias-old");
+    busbar_plugin_sdk::plugin!(Secret, Image, name: "alias-old");
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -852,6 +852,7 @@ pub fn spec<'a>(module: &'a str, name: &'a str, config: &'a [u8]) -> InstanceSpe
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     }
 }
 

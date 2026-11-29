@@ -81,6 +81,20 @@ pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&GovSpend<
                 id: RiderId(id),
                 seen,
             } => (*id, Rode::Conflicted(seen.clone())),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_macros,
+                    reason = "after the tick: one owned refusal text per refused rider, at most MAX_RUNS_PER_CANDIDATE per tick"
+                )
+            )]
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "after the tick: one owned refusal text per refused rider, at most MAX_RUNS_PER_CANDIDATE per tick"
+                )
+            )]
             RiderEnd::Refused {
                 id: RiderId(id),
                 refusal,
@@ -267,6 +281,13 @@ impl RunWorkLane {
         // queued and the lane is woken again, so one step's store calls are bounded.
         let receipted: Vec<RunId> = {
             let mut queued = self.queued();
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "the run rider lane's step, off the request path: at most SETTLES_PER_STEP receipts per step"
+                )
+            )]
             let taken: Vec<RunId> = queued
                 .receipted
                 .iter()
@@ -400,13 +421,41 @@ fn raise_copy(
             else {
                 return false;
             };
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "after the tick (a committed run final told to the admission view): one owned unit name per raised count, one unit per call"
+                )
+            )]
             row.cur.insert(unit.to_owned(), Count::from_micros(cur));
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "after the tick (a committed run final told to the admission view): one owned unit name per raised count, one unit per call"
+                )
+            )]
             row.flushed
                 .insert(unit.to_owned(), Count::from_micros(flushed));
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "after the tick (a committed run final told to the admission view): one owned unit name per raised count, one unit per call"
+                )
+            )]
             row.flushed_era
                 .insert(unit.to_owned(), Count::from_micros(flushed_era));
         }
         None => {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "after the tick (a committed run final told to the admission view): one owned unit name per raised count, one unit per call"
+                )
+            )]
             let counts = BTreeMap::from([(unit.to_owned(), Count::from_micros(delta))]);
             let Some(row) = crate::governance::LaneCell::in_cohort(
                 Arc::from(lane),
@@ -424,6 +473,6 @@ fn raise_copy(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/run_riders_tests.rs"]
 mod tests;

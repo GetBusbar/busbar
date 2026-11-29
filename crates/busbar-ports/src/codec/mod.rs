@@ -10,14 +10,12 @@ pub mod export;
 pub mod fallback_usage;
 /// The selected-session words the plane interface retired (INTERFACE-MOVE row 1-I): core's own, until
 /// DEL-SELECTED deletes them.
-pub mod fallback_wire;
 pub mod hook;
 pub mod plane;
 pub mod secret;
 /// Every kind (`encode/settled.rs`, owner A5; round 31, was `encode/migrate.rs`): the optional CONFIG +
 /// CORE_CFG* after INSTANCE in an `open` answer. Fragments borrow the answer. `None` = no CONFIG. Round 33: it
-/// stops before a last `export::tag::CUSTODY` record of an export `open` (the export decoder reads it) and, INTERFACE-MOVE
-/// row 26, before an auth `open`'s `auth::tag::AUTHORIZATION_ENDPOINT` statement (`auth::decode_authorization_statement`
+/// stops before the opening kind's first START_FACT (`busbar_plugin_sdk::generic::start_facts`: the kind's own decoder
 /// reads it); any other kind-range record there is RecErr (FAULT UnknownTag), as before.
 pub mod settled;
 pub mod store;

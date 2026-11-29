@@ -178,16 +178,16 @@ pub(crate) fn try_export_families<E>(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod tests {
     use super::*;
 
     use std::sync::Arc;
 
-    use busbar_plugin_abi::records::metric::{
+    use busbar_plugin_sdk::records::metric::{
         MX_ADD, MX_COUNTER, MX_GAUGE, MX_OBSERVE, MX_SET, MX_SUMMARY,
     };
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::types::KindCode;
     use busbar_ports::metric::LABEL_VALUE_MAX;
 
     const HITS: MetricDecl<'static> = MetricDecl {

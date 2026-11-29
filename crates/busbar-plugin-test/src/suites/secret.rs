@@ -25,13 +25,13 @@
 
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID, R_NOT_FOUND};
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_abi::types::KindCode;
+use super::Source;
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID, R_NOT_FOUND};
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::{CallCx, PortError};
 
-use super::harness::{core_refusal, plugin_code, status_code, Harness};
+use super::harness::{core_refusal, plugin_code, status_code};
 use crate::fake_needs::FakeNeeds;
 
 fn cx(id: u64) -> CallCx {
@@ -40,6 +40,7 @@ fn cx(id: u64) -> CallCx {
         request_id: id,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -78,7 +79,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 pub(super) fn run(
-    plugin: &'static Plugin,
+    source: &Source,
     config: &[u8],
     needs: FakeNeeds,
     known: &[(&[u8], &[u8])],
@@ -89,7 +90,7 @@ pub(super) fn run(
         "secret suite: supply at least one absent reference (well-formed for this plugin, naming nothing) so \
          the R_NOT_FOUND case runs"
     );
-    let harness = match Harness::admit(plugin, needs) {
+    let harness = match source.admit(needs) {
         Ok(harness) => harness,
         Err(refusal) => panic!("secret suite: the image was refused at admission: {refusal:?}"),
     };

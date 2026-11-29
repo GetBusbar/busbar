@@ -30,7 +30,7 @@ fn message_answer() -> Value {
 }
 
 /// The variable a runner names the dropped-in prometheus export image by (the
-/// `export-prometheus` row of `scripts/test-libs.sh`).
+/// `export-prometheus` row of `busbar-ci-checks test-libs`).
 const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
 
 /// The prometheus sink as an operator configures it. The deployment names no `data_dir`.

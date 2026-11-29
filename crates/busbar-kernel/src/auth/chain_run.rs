@@ -12,10 +12,10 @@ use crate::issued::IssuedCredentials;
 use crate::plane_grants::{KeyRefresh, ReplayGuard};
 use busbar_contract::crypto::Sha256;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::BAD_CREDENTIAL;
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::types::Pair;
-use busbar_plugin_abi::types::{Bytes, Str};
+use busbar_plugin_sdk::auth::BAD_CREDENTIAL;
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::types::Pair;
+use busbar_plugin_sdk::types::{Bytes, Str};
 use busbar_ports::auth::{AuthIn, AuthPort, Identity, Verify, VerifyAnswer};
 use busbar_ports::{CallCx, PortError};
 
@@ -387,10 +387,10 @@ async fn finish(
     if let Some((key, ttl_s)) = id.replay() {
         match services.replay.claim(instance.caller, key, ttl_s).await {
             Ok(true) => {}
-            Ok(false) => return Ok(rejected(busbar_plugin_abi::fail::refused::R_REPLAYED)),
+            Ok(false) => return Ok(rejected(busbar_plugin_sdk::fail::refused::R_REPLAYED)),
             Err(_) => {
                 return Err(PortError::Failed {
-                    code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+                    code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
                     text: "replay guard unavailable".into(),
                     retry_after_s: None,
                     backend_status: None,
@@ -437,6 +437,13 @@ impl Request {
             path: req.path.into(),
             query: req.query.into(),
             authority: req.authority.into(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "x2 (2A A2): one owned entry per header line, so the Vec is bounded by the header COUNT cap and its copies by the header BYTES cap: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses more than MAX_HEAD_FIELDS (256) field lines and more than MAX_HEAD_BYTES (64 KiB) of head records before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB), and a restated proof head (native_sender::as_bearer) keeps at most those lines; the stdio line session (busbar/src/root/off_path/serve_lines.rs -> auth/admit.rs) presents one operator-set credential line, once per process"
+                )
+            )]
             headers: req
                 .headers
                 .iter()
@@ -449,6 +456,13 @@ impl Request {
         }
     }
     pub fn view<R>(&self, f: impl FnOnce(&AuthIn<'_>) -> R) -> R {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A2): one borrowed Pair per held header line (no byte is copied), so the Vec is bounded by the header COUNT cap, the lines it borrows by the header BYTES cap: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses more than MAX_HEAD_FIELDS (256) field lines and more than MAX_HEAD_BYTES (64 KiB) of head records before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB), and a restated proof head (native_sender::as_bearer) keeps at most those lines; the stdio line session (busbar/src/root/off_path/serve_lines.rs -> auth/admit.rs) presents one operator-set credential line, once per process"
+            )
+        )]
         let headers: Vec<Pair<'_>> = self
             .headers
             .iter()
@@ -472,6 +486,6 @@ impl Request {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/chain_policy_tests.rs"]
 mod policy_tests;

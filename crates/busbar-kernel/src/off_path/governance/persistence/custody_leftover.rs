@@ -381,6 +381,6 @@ fn failure(failure: Failure) -> StoreError {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "custody_leftover_tests.rs"]
 mod tests;

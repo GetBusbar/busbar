@@ -13,7 +13,7 @@ use crate::export::plugin::{
     axis, Admission, Exports, PluginSink, Served, Unopened, MAX_INFLIGHT_PLUGIN_DELIVERIES,
 };
 use crate::export::projection::{
-    produced_fields, stream_produced, Member, Projection, FIELDS, PRODUCED_FLOWS,
+    produced_fields, stream_produced, Member, Projection, FIELDS, MEMBERS, PRODUCED_FLOWS,
 };
 use crate::limits::admission::AdmissionGate;
 use crate::plugin_routes::{PluginHttpDispatch, RouteDecl, RouteKind};
@@ -98,10 +98,12 @@ pub fn validate_configuration_projection(
 
 /// Every member, ordered by name (as a JSON object map orders its keys), with each member's rank in
 /// that order: built once, for `projection::MEMBER_ORDER`.
-pub(crate) fn member_order() -> ([Member; FIELDS + 1], [u8; FIELDS + 1]) {
-    let mut order = [Member::Span; FIELDS + 1];
-    for (bit, (slot, field)) in order.iter_mut().zip(ExportField::ALL).enumerate() {
-        *slot = Member::Field(*field, bit as u32);
+pub(crate) fn member_order() -> ([Member; MEMBERS], [u8; FIELDS + 1]) {
+    // One slot per field, the span member in the last; a field is named by its bit, which a retired
+    // bit never is, so its rank slot stays unread.
+    let mut order = [Member::Span; MEMBERS];
+    for (slot, field) in order.iter_mut().zip(ExportField::ALL) {
+        *slot = Member::Field(*field, field.bit());
     }
     order.sort_by_key(|member| member.name());
     let mut rank = [0u8; FIELDS + 1];
@@ -618,7 +620,7 @@ pub(crate) fn sink_settings_with_resolver(
 pub(crate) fn declared_flows(bytes: &[u8]) -> Vec<ExportStream> {
     bytes
         .iter()
-        .filter_map(|&b| ExportStream::ALL.get(usize::from(b)).copied())
+        .filter_map(|&b| ExportStream::from_id(u32::from(b)))
         .collect()
 }
 

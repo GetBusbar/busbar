@@ -7,8 +7,8 @@
 //! lost between the describe and the binding refuses every such provider at boot ("states no outbound binding").
 //! No linked plane image states a retired D_DIALECT_AUTH row any more (the loader refuses one).
 
-use busbar_plugin_abi::plane::tag::D_PROTOCOL_AUTH;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane::tag::D_PROTOCOL_AUTH;
+use busbar_plugin_sdk::types::KindCode;
 
 #[test]
 fn every_stated_protocol_binding_reaches_the_provider_binding() {

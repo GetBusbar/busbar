@@ -11,7 +11,7 @@
 //! dispositions and billing rule, its claim flags, its record-chain framing and retention rule,
 //! the classes of its refusal codes, and the neutral unit counts. The wire refusal codes themselves
 //! are host-side and live in [`crate::caps::RefusalCode`]. The plane protocol
-//! itself is defined in `busbar-plugin-abi`.
+//! itself is defined in `busbar-plugin-sdk`.
 //!
 //! CANCEL BILLING — the four 1.5.5 rules, pinned . The lifecycle `cancel`
 //! answers a disposition ([`CANCEL_OK_PARTIAL`], [`CANCEL_FAILED`], [`CANCEL_ABORTED`]) and the
@@ -38,30 +38,11 @@ pub use collections::{CollectionMode, RecordCollection};
 
 use crate::caps::{ReasonCode, RefusalCode};
 
-/// `CancelOut::disposition`: the unit was cut after the far end
-pub const CANCEL_OK_PARTIAL: u32 = 1;
-/// The unit failed; nothing is billed.
-pub const CANCEL_FAILED: u32 = 2;
-/// The plane aborted the unit before the far end answered (a translate-abort); nothing is billed.
-pub const CANCEL_ABORTED: u32 = 3;
-
 /// THE CANCEL BILLING RULE (the four 1.5.5 rules, this module's doc): whether the kernel bills the
 #[must_use]
 pub const fn cancel_bills_reported_units(disposition: u32, streamed: bool) -> bool {
     disposition == CANCEL_OK_PARTIAL && streamed
 }
-
-/// `Claim::flags`: the target matches exactly. Without it (and without [`CLAIM_PATTERN`]), the
-pub const CLAIM_EXACT: u32 = 1 << 1;
-/// `Claim::flags`: the target is a path pattern. Each `/`-separated segment is a literal, or a
-pub const CLAIM_PATTERN: u32 = 1 << 2;
-
-/// [`RecordChain::framing`]: each field of the record's digest is length-prefixed.
-pub const CHAIN_LENGTH_PREFIXED: u32 = 1;
-/// [`RecordChain::framing`]: the fields of the record's digest are joined by `|`.
-pub const CHAIN_PIPE_SEPARATED: u32 = 2;
-/// [`RecordChain::flags`]: the record's scope enters its digest.
-pub const CHAIN_DIGESTS_SCOPE: u32 = 1;
 
 /// A kernel refusal reason's wire code, as the code.
 #[must_use]
@@ -219,3 +200,9 @@ pub struct RecordRetention {
     /// [`RETENTION_TERMINAL_ONLY`](crate::host_records::RETENTION_TERMINAL_ONLY).
     pub rule: u32,
 }
+
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::plane::{
+    CANCEL_ABORTED, CANCEL_FAILED, CANCEL_OK_PARTIAL, CHAIN_DIGESTS_SCOPE, CHAIN_LENGTH_PREFIXED,
+    CHAIN_PIPE_SEPARATED, CLAIM_EXACT, CLAIM_PATTERN,
+};

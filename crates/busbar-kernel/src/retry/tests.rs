@@ -4,7 +4,7 @@
 //! W1-K3: the `RetryPolicy` schedules (IF §12.3; C-FAIL-FACTS retry arm, C-EXPORT-DELIVERY (e), C-CRED-CACHE (c)).
 
 use super::*;
-use busbar_plugin_abi::fail::failed::{F_BUSY, F_LIMIT, F_UNAVAILABLE};
+use busbar_plugin_sdk::fail::failed::{F_BUSY, F_LIMIT, F_UNAVAILABLE};
 
 fn failed_with(code: u32, retry_after_s: Option<u64>) -> PortError {
     PortError::Failed {

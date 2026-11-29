@@ -26,8 +26,8 @@
 //!
 //! Nothing here names a kind: the tables are data handed in, so a kind change never edits this file.
 
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{Additions, Build, Contract, Disagree, Version};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{Additions, Build, Contract, Disagree, Version};
 
 use crate::refusal::{Refusal, RefusalCode};
 
@@ -177,9 +177,9 @@ pub fn revised(
     floor: u32,
     engine: u32,
     base: &'static [u16],
-    added: &'static [busbar_plugin_abi::versions::Added],
+    added: &'static [busbar_plugin_sdk::versions::Added],
 ) -> Result<Additions, Refused> {
-    busbar_plugin_abi::versions::admit_revision(image, floor, engine).map_err(|why| Refused {
+    busbar_plugin_sdk::versions::admit_revision(image, floor, engine).map_err(|why| Refused {
         contract,
         is_core: false,
         have,
@@ -201,7 +201,7 @@ pub const fn build() -> Build {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::versions::Line;
+    use busbar_plugin_sdk::versions::Line;
 
     const fn v(first: u32, second: u32) -> Version {
         Version { first, second }

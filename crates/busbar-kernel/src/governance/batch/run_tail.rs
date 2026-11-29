@@ -394,6 +394,13 @@ impl RunBinding {
             ));
         }
         let stated_s = stated_ms / 1000;
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "run book on the batch writer's side (beside the money tick, never per request) (derived at the tick, never on the request): one window per bucket of the binding's chain, at most MAX_RUN_CHAIN"
+            )
+        )]
         let windows = self
             .chain
             .iter()
@@ -874,11 +881,12 @@ impl RunEntry {
     }
 }
 
+/// The sealed Puts of a run book's rows, each at its address.
+pub type RunPuts = Vec<(Address, Secret<Vec<u8>>)>;
+
 /// The `Absent` predicates and the Puts of `entries`, in order: what the money candidate adds.
 /// Refused when two entries name one row (the book never holds two; this is the last guard).
-pub fn run_rows(
-    entries: &[RunEntry],
-) -> Result<(Vec<Predicate>, Vec<(Address, Secret<Vec<u8>>)>), RunError> {
+pub fn run_rows(entries: &[RunEntry]) -> Result<(Vec<Predicate>, RunPuts), RunError> {
     let mut predicates = Vec::with_capacity(entries.len());
     let mut puts = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -919,6 +927,13 @@ pub async fn read_bindings(
         addresses.push(binding_address(run)?);
     }
     let read = read_rows(store, addresses).await?;
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "run book on the batch writer's side (beside the money tick, never per request): one answer per unknown binding, at most MAX_BOOK_RUNS"
+        )
+    )]
     Ok(runs.iter().cloned().zip(read).collect())
 }
 
@@ -928,6 +943,20 @@ async fn read_rows(
     addresses: Vec<Address>,
 ) -> Result<Vec<Option<Vec<u8>>>, RunError> {
     let asked = addresses.len();
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "run book on the batch writer's side (beside the money tick, never per request): one value per asked binding or receipt row (at most MAX_BOOK_RUNS) and one owned error text"
+        )
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "run book on the batch writer's side (beside the money tick, never per request): one value per asked binding or receipt row (at most MAX_BOOK_RUNS) and one owned error text"
+        )
+    )]
     let observed = store
         .backend()
         .read(Arc::new(Read {
@@ -946,6 +975,13 @@ async fn read_rows(
         return Err(RunError::Corrupt);
     }
     let seal = crate::seal::lend();
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "run book on the batch writer's side (beside the money tick, never per request): one value per asked binding or receipt row (at most MAX_BOOK_RUNS) and one owned error text"
+        )
+    )]
     Ok(values
         .into_iter()
         .map(|value| value.map(|bytes| bytes.into_exposed(&seal)))
@@ -1273,6 +1309,13 @@ impl RunBook {
     /// no scan); a run with a row is closed by whichever comes first, the receipt decides. Returns
     /// the closes held.
     pub fn expire_bound(&mut self, now_ms: u64, node: u64) -> usize {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "run book on the batch writer's side (beside the money tick, never per request): the committed bindings due to close, at most MAX_BOOK_RUNS per tick"
+            )
+        )]
         let due: Vec<RunId> = self
             .bound
             .iter()
@@ -1318,12 +1361,26 @@ impl RunBook {
     /// The runs of the stated finals whose binding is not known committed here: what a binding
     /// read must ask ([`read_bindings`]). In memory only.
     pub fn unknown_bindings(&self) -> Vec<RunId> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "run book on the batch writer's side (beside the money tick, never per request): the stated finals' unknown runs, at most MAX_BOOK_RUNS, ordered once per binding read"
+            )
+        )]
         let mut unknown: Vec<RunId> = self
             .stated
             .iter()
             .filter(|(usage, _)| !self.bound.contains_key(&usage.run))
             .map(|(usage, _)| usage.run.clone())
             .collect();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "run book on the batch writer's side (beside the money tick, never per request): the stated finals' unknown runs, at most MAX_BOOK_RUNS, ordered once per binding read"
+            )
+        )]
         unknown.sort();
         unknown.dedup();
         unknown
@@ -1407,6 +1464,13 @@ impl RunBook {
     /// The runs whose binding is known COMMITTED, as one owned set: the tick's `bound` answer for
     /// `StoreWork::flush_runs` without a borrow of the book across that await (IX-C REVIEW 15:30).
     pub fn bound_runs(&self) -> std::collections::BTreeSet<RunId> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "run book on the batch writer's side (beside the money tick, never per request): one owned set per tick of the committed bindings, at most MAX_BOOK_RUNS"
+            )
+        )]
         self.bound.keys().cloned().collect()
     }
 
@@ -1481,6 +1545,13 @@ impl RunBook {
     /// Take the entries for one candidate: at most [`MAX_RUNS_PER_CANDIDATE`], oldest first.
     fn take(&mut self) -> Vec<RunEntry> {
         let n = self.held.len().min(MAX_RUNS_PER_CANDIDATE);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "run book on the batch writer's side (beside the money tick, never per request): one candidate's entries, at most MAX_RUNS_PER_CANDIDATE"
+            )
+        )]
         self.held.drain(..n).collect()
     }
 
@@ -1592,6 +1663,6 @@ fn refused_report(run: &RunId, detail: std::fmt::Arguments<'_>) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/run_tail_tests.rs"]
 mod tests;

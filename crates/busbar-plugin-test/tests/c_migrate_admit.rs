@@ -18,9 +18,9 @@
 fn migrate_admit_without_an_at_rest_key_is_refused() {
     use std::sync::Arc;
 
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
-    use busbar_plugin_abi::host_side::entry::StoreMigrationAdmission;
     use busbar_plugin_loader::instance::OpenError;
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
 
     let h = crate::min3_store::booted(
         crate::min3_store::inline::PLUGIN.plugin(),

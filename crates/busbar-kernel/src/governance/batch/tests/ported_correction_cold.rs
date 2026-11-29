@@ -275,8 +275,7 @@ async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by
         )
         .await
         .expect("the historical dated cover");
-    let mut node = 201;
-    for (at, n) in [(yesterday, 11), (now, 3)] {
+    for (node, (at, n)) in (201..).zip([(yesterday, 11), (now, 3)]) {
         served(
             &g,
             &store,
@@ -288,7 +287,6 @@ async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by
             node,
         )
         .await;
-        node += 1;
     }
     metered(
         &store,

@@ -23,11 +23,11 @@
 
 use std::collections::HashMap;
 
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_NONE, TLS_REQUIRED};
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints};
 
 /// The config: `open` and `fetch` lists of endpoint entries (module doc).
 type Config = HashMap<String, Vec<String>>;
@@ -89,7 +89,7 @@ fn opened(config: &ChainBytes) -> Result<(), Fail> {
 fn describe_object(d: &mut Describe<'_>) {
     // INTERFACE-MOVE row 17: the `hosts` list is where these fixtures' configs name the hosts they declare.
     d.schema(r#"{"type":"object"}"#).endpoint_path(
-        busbar_plugin_abi::records::endpoint_purpose::FETCH,
+        busbar_plugin_sdk::records::endpoint_purpose::FETCH,
         "/hosts/*",
     );
 }
@@ -98,13 +98,13 @@ fn describe_object(d: &mut Describe<'_>) {
 /// store it checks or opens (ruling 3, BUSBAR-3180). The other kinds keep `describe_object` and declare nothing new.
 fn describe_store(d: &mut Describe<'_>) {
     describe_object(d);
-    d.facts(busbar_plugin_abi::kinds::store::store::FB_ATOMIC_COMMIT);
+    d.facts(busbar_plugin_sdk::kinds::store::store::FB_ATOMIC_COMMIT);
 }
 
 /// `Open` for one endpoint-declaring fixture type, with the describe items its kind needs.
 macro_rules! declaring {
     ($T:ident, $describe:path) => {
-        impl busbar_plugin_abi::plugin::Open for $T {
+        impl busbar_plugin_sdk::plugin::Open for $T {
             async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
                 opened(&config)?;
                 Ok($T)
@@ -123,15 +123,15 @@ macro_rules! declaring {
 
 pub mod store {
     use super::*;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::records::{Out, Reply};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::records::{Out, Reply};
 
     /// A store that declares the endpoints its config names.
     pub struct EndpointStore;
 
     declaring!(EndpointStore, describe_store);
 
-    impl busbar_plugin_abi::Store for EndpointStore {
+    impl busbar_plugin_sdk::Store for EndpointStore {
         async fn read(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
             Err(Fail::unsupported())
         }
@@ -153,27 +153,27 @@ pub mod store {
         }
     }
 
-    busbar_plugin_abi::plugin!(Store, EndpointStore, name: "fixture-endpoint-store");
+    busbar_plugin_sdk::plugin!(Store, EndpointStore, name: "fixture-endpoint-store");
 }
 
 pub mod auth {
     use super::*;
-    use busbar_plugin_abi::host::Host;
+    use busbar_plugin_sdk::host::Host;
 
     /// An auth that declares the endpoints its config names.
     pub struct EndpointAuth;
 
     declaring!(EndpointAuth, describe_object);
 
-    impl busbar_plugin_abi::Auth for EndpointAuth {}
+    impl busbar_plugin_sdk::Auth for EndpointAuth {}
 
-    busbar_plugin_abi::plugin!(Auth, EndpointAuth, name: "fixture-endpoint-auth");
+    busbar_plugin_sdk::plugin!(Auth, EndpointAuth, name: "fixture-endpoint-auth");
 }
 
 pub mod secret {
     use super::*;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::records::Reply;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::records::Reply;
 
     /// A secret source that declares the endpoints its config names.
     pub struct EndpointSecret;
@@ -181,74 +181,74 @@ pub mod secret {
     fn describe_secret(d: &mut Describe<'_>) {
         describe_object(d);
         d.item_text(
-            busbar_plugin_abi::secret::tag::D_REF_SCHEMA,
+            busbar_plugin_sdk::secret::tag::D_REF_SCHEMA,
             r#"{"type":"object"}"#,
         );
     }
 
     declaring!(EndpointSecret, describe_secret);
 
-    impl busbar_plugin_abi::Secret for EndpointSecret {
+    impl busbar_plugin_sdk::Secret for EndpointSecret {
         async fn resolve(&self, _h: &'static Host, _reference: ChainBytes) -> Result<Reply, Fail> {
             Err(Fail::unsupported())
         }
     }
 
-    busbar_plugin_abi::plugin!(Secret, EndpointSecret, name: "fixture-endpoint-secret");
+    busbar_plugin_sdk::plugin!(Secret, EndpointSecret, name: "fixture-endpoint-secret");
 }
 
 pub mod export {
     use super::*;
-    use busbar_plugin_abi::host::Host;
+    use busbar_plugin_sdk::host::Host;
 
     /// An export sink that declares the endpoints its config names.
     pub struct EndpointExport;
 
     declaring!(EndpointExport, describe_object);
 
-    impl busbar_plugin_abi::Export for EndpointExport {}
+    impl busbar_plugin_sdk::Export for EndpointExport {}
 
-    busbar_plugin_abi::plugin!(Export, EndpointExport, name: "fixture-endpoint-export");
+    busbar_plugin_sdk::plugin!(Export, EndpointExport, name: "fixture-endpoint-export");
 }
 
 pub mod hook {
     use super::*;
-    use busbar_plugin_abi::host::Host;
+    use busbar_plugin_sdk::host::Host;
 
     /// A hook that declares the endpoints its config names.
     pub struct EndpointHook;
 
     declaring!(EndpointHook, describe_object);
 
-    impl busbar_plugin_abi::Hook for EndpointHook {}
+    impl busbar_plugin_sdk::Hook for EndpointHook {}
 
-    busbar_plugin_abi::plugin!(Hook, EndpointHook, name: "fixture-endpoint-hook");
+    busbar_plugin_sdk::plugin!(Hook, EndpointHook, name: "fixture-endpoint-hook");
 }
 
 pub mod transport {
     use super::*;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::records::Out;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::records::Out;
 
     /// A transport that declares the endpoints its config names.
     pub struct EndpointTransport;
 
     declaring!(EndpointTransport, describe_object);
 
-    impl busbar_plugin_abi::Transport for EndpointTransport {
+    impl busbar_plugin_sdk::Transport for EndpointTransport {
         type Session = ();
 
         fn begin(
             &self,
             _h: &Host,
-            _conn: &busbar_plugin_abi::transport::ConnInfo<'_>,
+            _conn: &busbar_plugin_sdk::transport::ConnInfo<'_>,
             _out: &mut Out<'_>,
         ) -> Result<Self::Session, Fail> {
             Err(Fail::unsupported())
         }
     }
 
-    busbar_plugin_abi::plugin!(Transport, EndpointTransport, name: "fixture-endpoint-transport");
+    busbar_plugin_sdk::plugin!(Transport, EndpointTransport, name: "fixture-endpoint-transport");
 }
 
 /// The hand-written CHECK answers (module doc). A secret-kind image: its `check` (the `open` entry under
@@ -257,17 +257,19 @@ pub mod transport {
 /// `long-dest` (2,049 bytes), `bad-op` (op SECRET), `egress-five` (egress class 5) and `bit-200` (TLS_REQUIRED with
 /// the retired 0x200). Any other config answers no record.
 pub mod raw {
-    use busbar_ffi::shim::{ChainFut, Image, Opening, Step};
-    use busbar_ffi::slots::{ChainBox, ChainRef, Slots};
-    use busbar_ffi::vt::kind;
-    use busbar_ffi::{plugin, Bytes, ChainBytes, LinkedPlugin, Out, Status, Str, Token};
-    use busbar_ffi::{ChainArgs, Table};
-    use busbar_plugin_abi::bridge::{self, Inbox};
-    use busbar_plugin_abi::fail::{refused, Fail};
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::{egress, need_flag, op};
-    use busbar_plugin_abi::plugin::OPEN_DRY_RUN;
-    use busbar_plugin_abi::records::{tag, EndpointRec, MaskRec, Reply, Writer};
+    use busbar_plugin_sdk::bridge::{self, Inbox};
+    use busbar_plugin_sdk::fail::{refused, Fail};
+    use busbar_plugin_sdk::ffi::shim::{ChainFut, Image, Opening, Step};
+    use busbar_plugin_sdk::ffi::slots::{ChainBox, ChainRef, Slots};
+    use busbar_plugin_sdk::ffi::vt::kind;
+    use busbar_plugin_sdk::ffi::{
+        plugin, Bytes, ChainBytes, LinkedPlugin, Out, Status, Str, Token,
+    };
+    use busbar_plugin_sdk::ffi::{ChainArgs, Table};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::{egress, need_flag, op};
+    use busbar_plugin_sdk::plugin::OPEN_DRY_RUN;
+    use busbar_plugin_sdk::records::{tag, EndpointRec, MaskRec, Reply, Writer};
 
     /// A valid record's flags: verified TLS to operator infrastructure.
     const VALID: u32 =
@@ -332,7 +334,7 @@ pub mod raw {
                 .put_pod(
                     tag::D_METHODS,
                     &MaskRec {
-                        mask: busbar_plugin_abi::secret::REQUIRED,
+                        mask: busbar_plugin_sdk::secret::REQUIRED,
                     },
                 )
                 .and_then(|()| items.put_text(tag::D_SCHEMA, r#"{"type":"object"}"#))
@@ -340,8 +342,8 @@ pub mod raw {
                 .and_then(|()| {
                     items.put_pod_tail(
                         tag::D_ENDPOINT_PATH,
-                        &busbar_plugin_abi::records::EndpointPathRec {
-                            purpose: busbar_plugin_abi::records::endpoint_purpose::FETCH,
+                        &busbar_plugin_sdk::records::EndpointPathRec {
+                            purpose: busbar_plugin_sdk::records::endpoint_purpose::FETCH,
                             _r: 0,
                         },
                         b"/hosts/*",
@@ -349,7 +351,7 @@ pub mod raw {
                 })
                 .and_then(|()| {
                     items.put_text(
-                        busbar_plugin_abi::secret::tag::D_REF_SCHEMA,
+                        busbar_plugin_sdk::secret::tag::D_REF_SCHEMA,
                         r#"{"type":"object"}"#,
                     )
                 });
@@ -411,13 +413,14 @@ pub mod raw {
         }
     }
 
-    static VT: Table<RawImage, 1> = Table::new([busbar_ffi::shim::starts::<RawImage, 0>()]);
-    static STAMP: busbar_ffi::StampBytes =
-        busbar_plugin_abi::stamp::emit(&busbar_plugin_abi::stamp::Spec {
-            kind: busbar_plugin_abi::secret::KIND,
-            kind_abi: busbar_plugin_abi::secret::ABI,
-            kind_minor: busbar_plugin_abi::secret::MINOR,
-            layout: busbar_plugin_abi::secret::FP,
+    static VT: Table<RawImage, 1> =
+        Table::new([busbar_plugin_sdk::ffi::shim::starts::<RawImage, 0>()]);
+    static STAMP: busbar_plugin_sdk::ffi::StampBytes =
+        busbar_plugin_sdk::stamp::emit(&busbar_plugin_sdk::stamp::Spec {
+            kind: busbar_plugin_sdk::secret::KIND,
+            kind_abi: busbar_plugin_sdk::secret::ABI,
+            kind_minor: busbar_plugin_sdk::secret::MINOR,
+            layout: busbar_plugin_sdk::secret::FP,
             out_of_process: false,
             engine_min: None,
             engine_max: None,

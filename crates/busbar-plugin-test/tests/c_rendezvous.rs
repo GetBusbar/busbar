@@ -18,9 +18,9 @@
 mod ref_plane;
 
 use busbar_contract::route::METHOD_POST;
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::plane as p;
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::plane as p;
+use busbar_plugin_sdk::records::Reply;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::codec::plane::encode_refusal;

@@ -27,7 +27,7 @@ pub(crate) use invocation::HookGrant;
 pub use invocation::{InvocationContext, NativeInvocationAdmission, ServingGeneration};
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/invocation_context_tests.rs"]
 mod invocation_context_tests;
 
@@ -918,6 +918,8 @@ pub struct CoreServicesInputs {
     pub tickets: Option<Arc<dyn TicketPress>>,
     pub standing: Standing,
     pub judge: Arc<dyn DestJudge>,
+    /// SDK rc.2: core's ledger channel, the one this generation's units' ledgers send down.
+    pub ledger: Option<busbar_ports::ledger::LedgerTx>,
 }
 
 pub use crate::channels::line_carriers::CarrierSink;
@@ -1101,7 +1103,7 @@ impl KernelServices {
             persistence: Some(inputs.persistence),
             workers: Some(inputs.workers),
             pending: Arc::default(),
-            units: Arc::default(),
+            units: Arc::new(crate::host_units::UnitRecords::with_ledger(inputs.ledger)),
             batcher: Arc::default(),
             chains: Arc::default(),
             trust: Arc::default(),
@@ -1956,6 +1958,9 @@ impl KernelServices {
         value: RecordBytes,
         acked: Acked,
     ) -> Result<(), &'static str> {
+        if key.len() > MAX_GUEST_KEY {
+            return Err(KEY_TOO_LARGE);
+        }
         let native = self.persistence.as_ref();
         let native_facts = if native.is_some() {
             Some(self.facts(caller).ok_or(NOT_ADMITTED)?)
@@ -2064,6 +2069,9 @@ impl KernelServices {
         scope: &[u8],
         done: crate::host_records::ChainLifeAcked,
     ) -> Result<(), &'static str> {
+        if scope.len() > MAX_GUEST_KEY {
+            return Err(KEY_TOO_LARGE);
+        }
         let facts = self.facts(caller).ok_or(NOT_A_KIND)?;
         if !facts.conditional_record_kinds.contains(&kind) {
             return Err("this record kind did not negotiate conditional publication");
@@ -2078,6 +2086,13 @@ impl KernelServices {
         }
         let scope =
             crate::host_chains::scope_of(scope).ok_or(crate::host_chains::CHAIN_SCOPE_UNFIT)?;
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the chain scope moves into the worker task that observes its life: one copy per observe call, at most MAX_GUEST_KEY (host_services.rs, = plugin_records::MAX_KEY 1024) bytes: a longer guest scope is refused at this fn's entry, before the copy"
+            )
+        )]
         let scope = scope.to_string();
         if self.persistence.as_ref().is_some() {
             let rows = self
@@ -2119,6 +2134,7 @@ impl KernelServices {
         acked: crate::host_records::ConditionalAcked,
     ) -> Result<(), &'static str> {
         let candidate = crate::host_chains::CandidateCustody(candidate);
+        transaction_fits(&candidate)?;
         use crate::host_records::{
             ChainMutation, ConditionalOwed, ConditionalWrite, RecordMutation,
         };
@@ -2250,6 +2266,13 @@ impl KernelServices {
             chains.reserve(1);
             chains.push(crate::host_chains::ConditionalChain {
                 schema,
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "each distinct chain scope is held owned by its ConditionalChain for the write task: one copy per distinct (schema, scope), at most MAX_TRANSACTION_CHAINS (host_services.rs, = commit::MAX_OPS 64) of them, each at most MAX_GUEST_KEY (host_services.rs, = plugin_records::MAX_KEY 1024) bytes: transaction_fits refuses a transaction over either cap at this fn's entry, before any copy"
+                    )
+                )]
                 scope: scope.to_string(),
                 framing,
                 life: life.clone(),
@@ -2568,6 +2591,60 @@ pub const NOT_A_KIND: &str = "not a record kind the instance declared";
 
 pub const NO_STORE: &str = "no store is bound";
 
+/// The largest record key, list prefix or chain scope a host service takes from a guest, in
+/// bytes: the records interface's own key cap ([`crate::plugin_records::MAX_KEY`]). A larger one
+/// is refused ([`KEY_TOO_LARGE`]) at the service's entry, before any copy of it is made.
+pub const MAX_GUEST_KEY: usize = crate::plugin_records::MAX_KEY;
+
+pub const KEY_TOO_LARGE: &str = "the record key, list prefix or chain scope is over the key cap";
+
+/// The most chain operations one record transaction names: the commit cap of the records
+/// interface (`busbar_plugin_sdk::records::commit::MAX_OPS`). More is refused
+/// ([`TOO_MANY_CHAINS`]) before any chain scope is copied.
+pub const MAX_TRANSACTION_CHAINS: usize = busbar_plugin_sdk::records::commit::MAX_OPS as usize;
+
+pub const TOO_MANY_CHAINS: &str = "the record transaction names more chains than the chain cap";
+
+/// The most carrier sessions one inspection names: as many as one result carries items
+/// ([`MAX_SPANS`]). Each answer is one fixed-size `SessionObservation`
+/// (`busbar_contract::services::codes`), so an answer is at most this many of them. More is
+/// refused (`InspectionError::Invalid`) before any answer is built.
+pub const MAX_INSPECT_SESSIONS: usize = MAX_SPANS as usize;
+
+/// The largest ticket record `ticket.mint` takes: the IR_RECORD bound (IF §12.11,
+/// `MAX_ISSUED_RECORD`) a plane's ticket desk applies (`plane_grants/tickets.rs` `MAX_RECORD`). A
+/// larger one is refused, as the press refuses a record it does not keep
+/// ([`crate::governance::TicketRefusal::NotKept`]), before it is copied.
+pub const MAX_TICKET_RECORD: usize = 65_536;
+
+/// Whether every guest key a record transaction names fits [`MAX_GUEST_KEY`] and its chains fit
+/// [`MAX_TRANSACTION_CHAINS`]: checked before anything of it is copied.
+fn transaction_fits(
+    candidate: &crate::host_records::ConditionalCandidate,
+) -> Result<(), &'static str> {
+    use crate::host_records::{ChainMutation, RecordMutation};
+    if candidate.chains.len() > MAX_TRANSACTION_CHAINS {
+        return Err(TOO_MANY_CHAINS);
+    }
+    let predicates = candidate.predicates.iter().map(|p| p.key.len());
+    let mutations = candidate.mutations.iter().map(|m| match m {
+        RecordMutation::Put { key, .. } | RecordMutation::Delete { key, .. } => key.len(),
+    });
+    let scopes = candidate.chains.iter().map(|c| match c {
+        ChainMutation::Append { scope, .. }
+        | ChainMutation::Drop { scope, .. }
+        | ChainMutation::Check { scope, .. } => scope.len(),
+    });
+    if predicates
+        .chain(mutations)
+        .chain(scopes)
+        .any(|len| len > MAX_GUEST_KEY)
+    {
+        return Err(KEY_TOO_LARGE);
+    }
+    Ok(())
+}
+
 pub const NOT_A_COUNTERPARTY: &str = "not a counterparty the instance declares";
 
 /// A sighting of an item whose name is over the name cap, or a new item past the per-counterparty
@@ -2737,6 +2814,16 @@ impl KernelServices {
                 }))
             }
             InspectionQuery::CarrierSessions { sessions } => {
+                if sessions.len() > MAX_INSPECT_SESSIONS {
+                    return Err(InspectionError::Invalid);
+                }
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one fixed-size SessionObservation per session the query names: the owned answer, at most MAX_INSPECT_SESSIONS (host_services.rs, = MAX_SPANS 1024) of them: a query naming more is refused (InspectionError::Invalid) before the answer is built"
+                    )
+                )]
                 let observations = sessions
                     .iter()
                     .map(|session| SessionObservation {
@@ -2751,6 +2838,9 @@ impl KernelServices {
 
     /// `records.get`: `caller`'s record of `kind` under `key`, its own queued writes first.
     pub fn records_get(&self, caller: &Caller, kind: &str, key: &[u8], later: Later) -> Ran {
+        if key.len() > MAX_GUEST_KEY {
+            return Ran::Now(Stored::refused(KEY_TOO_LARGE));
+        }
         match self.native_records(caller, kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
@@ -2782,6 +2872,9 @@ impl KernelServices {
 
     /// `records.list`: `caller`'s records of `kind` under `prefix`, after `after`, in key order.
     pub fn records_list(&self, caller: &Caller, list: RecordsList, later: Later) -> Ran {
+        if list.prefix.len() > MAX_GUEST_KEY {
+            return Ran::Now(Stored::refused(KEY_TOO_LARGE));
+        }
         match self.native_records(caller, &list.kind) {
             Err(refused) => return Ran::Now(refused),
             Ok(Some(records)) => {
@@ -2966,7 +3059,20 @@ impl KernelServices {
         let Some(workers) = self.workers() else {
             return Ran::Now(Stored::refused(NO_WORKERS));
         };
+        if record.len() > MAX_TICKET_RECORD {
+            let refusal = crate::governance::TicketRefusal::NotKept;
+            let mut stored = Stored::refused(refusal.reason());
+            stored.value = svc::ticket_refused(refusal.code(), refusal.retry_after_secs());
+            return Ran::Now(stored);
+        }
         let caller = caller.clone();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the ticket record moves into the mint task under custody (Secret): one copy per ticket.mint call, copied only after the press ceiling (MAX_TICKET_RECORD 65536, host_services.rs) admitted it: a longer record is refused as the press refuses a record it does not keep, before the copy"
+            )
+        )]
         let record = busbar_contract::Secret::new(record.to_vec());
         let now = (self.wall_ms)() / 1000;
         submit_async(workers, later, async move {
@@ -3129,6 +3235,13 @@ impl KernelServices {
                 let wall_ms = Arc::clone(&self.wall_ms);
                 // The kind by its declared schema's own fixed name: named, never copied.
                 let kind = busbar_contract::kept::Text::fixed(schema.as_str());
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "the opened record moves into the worker task that writes it; capped at svc::MAX_WORK_RECORD before the copy"
+                    )
+                )]
                 let record = record.to_vec();
                 let owed = Owed(Some(later));
                 let workers = Arc::clone(&writer.workers);
@@ -3313,6 +3426,13 @@ impl KernelServices {
                 }
                 let owner = self.owner_of_unit(caller, unit);
                 let in_flight = |unit| self.units.get(unit).is_some();
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "the settled record moves into the work book as its owned row; capped at svc::MAX_WORK_RECORD before the copy"
+                    )
+                )]
                 let record = record.to_vec();
                 let settled = match self.work.settle(
                     caller.namespace(),
@@ -3440,32 +3560,32 @@ const fn absent_span() -> Span {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")]
 #[path = "tests/host_services_tests.rs"]
 pub(crate) mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/trust_verify_tests.rs"]
 mod trust_verify_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/trust_rule_tests.rs"]
 mod trust_rule_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/trust_admin_custody_tests.rs"]
 mod trust_admin_custody_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/trust_resolution_tests.rs"]
 mod trust_resolution_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/host_nest_tests.rs"]
 mod host_nest_tests;
 
@@ -3480,7 +3600,7 @@ pub(crate) fn sight_code(sight: Sight) -> u64 {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/host_chains_tests.rs"]
 mod chain_tests;
 

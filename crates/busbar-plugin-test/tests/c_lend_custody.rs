@@ -10,9 +10,9 @@
 //! on one thread, with two plugins, three sessions and an answer larger than the first block, this checks byte for
 //! byte the block the next entry is lent, its size, and that a later empty answer brings back no earlier record.
 
-use busbar_plugin_abi::host_side::out_bufs::sync_bufs;
-use busbar_plugin_abi::records::{tag as head_tag, Reply, Writer};
-use busbar_plugin_abi::transport as tp;
+use busbar_plugin_sdk::host_side::out_bufs::sync_bufs;
+use busbar_plugin_sdk::records::{tag as head_tag, Reply, Writer};
+use busbar_plugin_sdk::transport as tp;
 use busbar_ports::auth::{AuthIn, Verify};
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut};
 use busbar_ports::CallCx;
@@ -23,12 +23,12 @@ use busbar_plugin_test::FakeNeeds;
 
 /// An auth plugin whose sync `verify` answers a subject.
 mod subject_auth {
-    use busbar_plugin_abi::auth::{self, AuthReq};
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag, Out, Writer};
+    use busbar_plugin_sdk::auth::{self, AuthReq};
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag, Out, Writer};
 
     pub struct SubjectAuth;
     impl Open for SubjectAuth {
@@ -51,13 +51,13 @@ mod subject_auth {
                 );
         }
     }
-    impl busbar_plugin_abi::Auth for SubjectAuth {
+    impl busbar_plugin_sdk::Auth for SubjectAuth {
         fn verify(&self, _h: &Host, _req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
             out.put_text(tag::ID_SUBJECT, "subject-canary@example.test")?;
             Ok(())
         }
     }
-    busbar_plugin_abi::plugin!(Auth, SubjectAuth, name: "fixture-custody-auth");
+    busbar_plugin_sdk::plugin!(Auth, SubjectAuth, name: "fixture-custody-auth");
 }
 
 /// The first block's size (the pool's class 0): every entry is lent at least this (IF §3.2).
@@ -218,8 +218,9 @@ fn a_lent_buffer_holds_no_earlier_answer_and_core_reads_only_what_was_written() 
     let cx = CallCx {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
         request_id: 1,
-        stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
+        stack: busbar_plugin_sdk::host_side::caller::CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     match verifier.verify(cx, &req, None) {
         Verify::Done(Ok(_)) => {}

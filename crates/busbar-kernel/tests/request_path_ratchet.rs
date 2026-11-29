@@ -10,6 +10,7 @@
 //!   * parse: call `from_slice(`, `from_str(`, `from_value(` or `to_value(` as a whole identifier
 //!     (a JSON parse or DOM build; the body is parsed once). `extend_from_slice(`,
 //!     `copy_from_slice(` and `clone_from_slice(` append or copy bytes and are not parses.
+//!
 //! Each count has a CEILING equal to today's measured value (dev, 2026-11-24). A count above its
 //! ceiling fails. A count below is fine; lower the ceiling in the same change so it cannot climb
 //! back. The 1.5.5 target (XRAY-155 section 5) is written next to each ceiling: the ceilings only

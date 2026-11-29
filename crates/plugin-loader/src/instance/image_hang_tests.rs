@@ -8,7 +8,7 @@
 //! timing of a watchdog tick. Once the open hands the lease to its instance (`SlotLease::adopt`), a hang is the
 //! instance's again and its returning call closes it as before.
 
-use busbar_plugin_abi::host_side::watch::ENTRY_OPEN;
+use busbar_plugin_sdk::host_side::watch::ENTRY_OPEN;
 
 use super::breaker_tests::{far_lease, record, Entered};
 use super::*;

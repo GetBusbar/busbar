@@ -1,8 +1,8 @@
 # Hook signal wire/config names, one per line, in `Signal::ALL` order (line N, comments and
 # blank lines skipped, is the name of the signal whose `RequestedSignals` bit is N).
-# 1.6.0 names: append only, never reorder or respell a row. Each 1.5.5 name (crates/busbar-plugin-abi/
+# 1.6.0 names: append only, never reorder or respell a row. Each 1.5.5 name (crates/busbar-plugin-sdk/
 # tests/fixtures/abi-1.5.5.tsv `signal`) maps to one row here or is removed, per
-# crates/busbar-plugin-abi/tests/fixtures/abi-1.5.5-to-1.6.0.tsv (kind hook-signal).
+# crates/busbar-plugin-sdk/tests/fixtures/abi-1.5.5-to-1.6.0.tsv (kind hook-signal).
 requested_member
 request_total_chars
 request_message_count

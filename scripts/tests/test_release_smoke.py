@@ -74,34 +74,6 @@ class ImageSmoke(unittest.TestCase):
         self.assertNotIn("--rm", calls[0])
 
 
-class ValkeyErrors(unittest.TestCase):
-    def client(self):
-        # Load only the imports, argument binding, and raw() definition from the actual heredoc.
-        shell = (SCRIPTS / "store-migration-fixture.sh").read_text()
-        start = shell.index('import json, subprocess, sys', shell.index('    valkey)\n'))
-        text = shell[start:shell.index('\nPY', start)]
-        tree = ast.parse(text)
-        declarations = []
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "out" for t in node.targets):
-                break
-            declarations.append(node)
-        scope = {}
-        with patch.object(sys, "argv", ["fixture", "redis://fixture-user:fixture-password@invalid/0", "", "valkey-cli"]):
-            exec(compile(ast.Module(body=declarations, type_ignores=[]), "valkey-fixture", "exec"), scope)
-        return scope["raw"]
-
-    def test_nonzero_status_and_timeout_do_not_print_credentials(self):
-        raw = self.client()
-        for outcome in (subprocess.CompletedProcess([], 1, stdout="", stderr="fixture-password"),
-                        subprocess.TimeoutExpired(["-u", "redis://fixture-password@invalid"], 1)):
-            with self.subTest(outcome=type(outcome).__name__):
-                kwargs = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
-                with patch.object(subprocess, "run", **kwargs), self.assertRaises(SystemExit) as failed:
-                    raw("TYPE", "fixture-key")
-                self.assertNotIn("fixture-password", str(failed.exception))
-                self.assertNotIn("redis://", str(failed.exception))
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,13 +13,13 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{
     RefusalRec, CARRIER_DATAGRAM, CARRIER_DEFAULT, FROM_CORE, FROM_UPSTREAM, MS_MIRROR_ONLY,
     MS_REMOTE, P_END, P_RENDEZVOUS, P_RV_FAILED, RV_ACCEPT, RV_REMOTE,
 };
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::records::Records;
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
@@ -564,7 +564,7 @@ fn piece_on(plane: &Plane, from: u32, exchange: u32) -> (u32, Vec<u8>) {
 
 fn refusal(bytes: &[u8]) -> (u32, u32, String) {
     let rec = Records::new(bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::REFUSAL);
+    assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::REFUSAL);
     let (head, text) = rec.pod_tail::<RefusalRec>().unwrap();
     (
         head.status,

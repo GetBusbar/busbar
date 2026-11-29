@@ -5,7 +5,7 @@
 //! login kind, for the engine's hosted-login end-to-end tests (`crates/busbar/src/tests/oauth2_application/
 //! hosted_login_e2e_tests.rs`). Each is its own dropped-in cdylib (`ref_login_redirect_image.rs`,
 //! `BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB`; `ref_login_credential_image.rs`,
-//! `BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB`; both built by `scripts/test-libs.sh`). Never a row of dist/default;
+//! `BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB`; both built by `busbar-ci-checks test-libs`). Never a row of dist/default;
 //! never in a release build. They prove core's login custody, never a vendor's protocol.
 //!
 //! - [`RefLoginRedirect`] (M_LOGIN + FB_LOGIN_REDIRECT). BEGIN answers REDIRECT
@@ -27,15 +27,15 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use busbar_plugin_abi::auth::{self, tag as auth_tag};
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-use busbar_plugin_abi::fail::{failed, Fail};
-use busbar_plugin_abi::host::{ct_eq, Host};
-use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
-use busbar_plugin_abi::need::{egress, ChainBytes};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
-use busbar_plugin_abi::Auth;
+use busbar_plugin_sdk::auth::{self, tag as auth_tag};
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID};
+use busbar_plugin_sdk::fail::{failed, Fail};
+use busbar_plugin_sdk::host::{ct_eq, Host};
+use busbar_plugin_sdk::need::need_flag::{TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_sdk::need::{egress, ChainBytes};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as record, Records, Reply, Writer};
+use busbar_plugin_sdk::Auth;
 
 /// Where the redirect image sends the browser at BEGIN unless `authorize_url` says otherwise.
 pub const AUTHORIZE_URL: &str = "https://idp.test/authorize";
@@ -367,7 +367,7 @@ impl Open for RefLoginCredential {
             .schema(CREDENTIAL_SCHEMA)
             // INTERFACE-MOVE row 17: `url` is the operator's directory, the one setting whose value names the
             // operator-infrastructure endpoint `check` states (as busbar-auth-ldap declares FETCH /url).
-            .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/url");
+            .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/url");
     }
 }
 

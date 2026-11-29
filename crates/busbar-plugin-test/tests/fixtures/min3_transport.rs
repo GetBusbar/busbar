@@ -10,19 +10,19 @@
 // This file is compiled into crates of two editions (the test crate and the bench crate), whose
 // formatters order a capitalised name against a lower-case one differently. Each group below
 // holds names of one case only, so both agree on it.
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Out, Records, Writer};
-use busbar_plugin_abi::transport::{self as tp, ConnInfo, StreamFlow};
-use busbar_plugin_abi::types::Bytes;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Out, Records, Writer};
+use busbar_plugin_sdk::transport::{self as tp, ConnInfo, StreamFlow};
+use busbar_plugin_sdk::types::Bytes;
 
-use busbar_plugin_abi::Transport;
+use busbar_plugin_sdk::Transport;
 
-use busbar_plugin_abi::fail::{failed, refused};
-use busbar_plugin_abi::records::tag as head_tag;
-use busbar_plugin_abi::transport::tag;
+use busbar_plugin_sdk::fail::{failed, refused};
+use busbar_plugin_sdk::records::tag as head_tag;
+use busbar_plugin_sdk::transport::tag;
 
 /// The dial framer: no settings.
 pub struct Dial;
@@ -91,8 +91,8 @@ impl Transport for Dial {
         // Row 18: the fixture consumes every byte it is given.
         let taken = u32::try_from(bytes.get().len()).unwrap_or(u32::MAX);
         out.put_pod(
-            busbar_plugin_abi::transport::tag::TAKEN,
-            &busbar_plugin_abi::records::U32Rec {
+            busbar_plugin_sdk::transport::tag::TAKEN,
+            &busbar_plugin_sdk::records::U32Rec {
                 value: taken,
                 _r: 0,
             },
@@ -108,7 +108,7 @@ impl Transport for Dial {
         pieces: u32,
         _arg: u32,
         _credit: u64,
-        parts: busbar_plugin_abi::types::Slice<'_, Bytes<'_>>,
+        parts: busbar_plugin_sdk::types::Slice<'_, Bytes<'_>>,
         out: &mut Out<'_>,
     ) -> Result<(), Fail> {
         // Transport 2.0: `pieces` is a set; the head, when present, is the first entry of `parts`.
@@ -155,4 +155,4 @@ impl Transport for Dial {
     }
 }
 
-busbar_plugin_abi::plugin!(Transport, Dial, name: "fixture-transport-dial");
+busbar_plugin_sdk::plugin!(Transport, Dial, name: "fixture-transport-dial");

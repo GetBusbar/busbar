@@ -5,8 +5,8 @@
 //! suite signatures take, with no `LinkedPlugin` conversion (and so no `unsafe` cast in busbar-ffi). The header
 //! path runs the same null and stamp checks as `admit_linked` and lands on the same header.
 
-use busbar_ffi::image::Admitted;
 use busbar_plugin_loader::admit::{admit_header, admit_linked};
+use busbar_plugin_sdk::ffi::image::Admitted;
 
 use crate::bridge_fixture::{header, linked};
 

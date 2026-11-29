@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use stats_alloc::{Region, StatsAlloc};
 
-use busbar_plugin_abi::host_side::caller::CallStack;
+use busbar_plugin_sdk::host_side::caller::CallStack;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::FakeNeeds;
 use busbar_ports::CallCx;
@@ -61,12 +61,12 @@ mod min3_transport;
 
 /// An auth plugin whose `verify` answers a subject and a cache fact and does nothing else.
 mod nop_auth {
-    use busbar_plugin_abi::auth::{self, AuthReq};
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag, Out, Writer};
+    use busbar_plugin_sdk::auth::{self, AuthReq};
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag, Out, Writer};
 
     pub struct NopAuth;
     impl Open for NopAuth {
@@ -89,7 +89,7 @@ mod nop_auth {
                 );
         }
     }
-    impl busbar_plugin_abi::Auth for NopAuth {
+    impl busbar_plugin_sdk::Auth for NopAuth {
         fn verify(&self, _h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
             std::hint::black_box(req.flags);
             out.put_text(tag::ID_SUBJECT, "nop")?;
@@ -97,17 +97,17 @@ mod nop_auth {
             Ok(())
         }
     }
-    busbar_plugin_abi::plugin!(Auth, NopAuth, name: "fixture-nop-auth");
+    busbar_plugin_sdk::plugin!(Auth, NopAuth, name: "fixture-nop-auth");
 }
 
 /// A secret plugin whose `resolve` answers a 32-byte value at once (a never-NEED chain).
 mod nop_secret {
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{Reply, Writer};
-    use busbar_plugin_abi::Secret;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Reply, Writer};
+    use busbar_plugin_sdk::Secret;
 
     pub struct NopSecret;
     impl Open for NopSecret {
@@ -120,7 +120,7 @@ mod nop_secret {
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             d.item_text(
-                busbar_plugin_abi::secret::tag::D_REF_SCHEMA,
+                busbar_plugin_sdk::secret::tag::D_REF_SCHEMA,
                 r#"{"type":"object"}"#,
             );
         }
@@ -130,14 +130,14 @@ mod nop_secret {
             let mut reply = Reply::new();
             reply
                 .put(
-                    busbar_plugin_abi::secret::tag::VALUE,
+                    busbar_plugin_sdk::secret::tag::VALUE,
                     b"0123456789abcdef0123456789abcdef",
                 )
                 .map_err(Fail::from)?;
             Ok(reply)
         }
     }
-    busbar_plugin_abi::plugin!(Secret, NopSecret, name: "fixture-nop-secret");
+    busbar_plugin_sdk::plugin!(Secret, NopSecret, name: "fixture-nop-secret");
 }
 
 fn cx(deadline: Instant) -> CallCx {
@@ -146,6 +146,7 @@ fn cx(deadline: Instant) -> CallCx {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -158,7 +159,7 @@ fn sync_zero_and_async_steady_state_three() {
 
     // Sync: the transport's session methods and a session's open and close.
     {
-        use busbar_plugin_abi::transport as tp;
+        use busbar_plugin_sdk::transport as tp;
         use busbar_ports::transport::{ConnIn, EmitParts, TransportOut};
         let h = Harness::admit(min3_transport::PLUGIN.plugin(), FakeNeeds::default())
             .unwrap_or_else(|r| panic!("admit: {r:?}"));
@@ -305,7 +306,7 @@ mod ref_auth;
 /// nothing for the MAC.
 #[test]
 fn an_auth_verify_that_macs_its_body_over_parts_adds_no_heap_call() {
-    use busbar_plugin_abi::types::{Bytes, Pair, Str};
+    use busbar_plugin_sdk::types::{Bytes, Pair, Str};
     use busbar_ports::auth::{AuthIn, Verify, VerifyAnswer};
 
     fn request<'a>(headers: &'a [Pair<'a>], body: &'a [u8]) -> AuthIn<'a> {

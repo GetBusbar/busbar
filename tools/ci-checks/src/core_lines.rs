@@ -16,7 +16,12 @@ use std::path::Path;
 use super::{sorted_entries, Outcome};
 
 /// Crates under `crates/` that are not shipped.
-const NOT_SHIPPED: [&str; 2] = ["busbar-plugin-test", "busbar-plugin-bench"];
+/// busbar-plugin-conformance (RUNNER) ships as a test runner, never in the engine binary.
+const NOT_SHIPPED: [&str; 3] = [
+    "busbar-plugin-test",
+    "busbar-plugin-bench",
+    "busbar-plugin-conformance",
+];
 const BASELINE: &str = "ci/size/core-lines.tsv";
 const TOTAL: &str = "total";
 const HOW: &str =

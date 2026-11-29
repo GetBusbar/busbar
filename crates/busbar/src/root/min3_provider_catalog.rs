@@ -29,7 +29,7 @@ use busbar_kernel::plane_driver::provider_catalog::{CatalogPlan, ProviderAuthSel
 use busbar_kernel::plane_driver::{MemberRoute, ResponseKeep};
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamAuth, UpstreamDef};
 use busbar_kernel_egress::ports::MemberSlots;
-use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
+use busbar_plugin_sdk::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
 use serde::Serialize;
 use tokio::sync::Semaphore;
 

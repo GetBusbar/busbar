@@ -184,7 +184,7 @@ fn decode(
         destination: r
             .opt_text()
             .ok_or_else(|| bad("destination"))?
-            .map(std::borrow::Cow::Owned),
+            .map(|text| busbar_contract::kept::Text::Shared(text.into())),
         parent: r.opt_num().ok_or_else(|| bad("parent"))?.map(UnitKey::new),
         pre_hook_head: r.opt_text().ok_or_else(|| bad("pre_hook_head"))?,
         post_hook_head: r.opt_text().ok_or_else(|| bad("post_hook_head"))?,
@@ -422,7 +422,10 @@ fn read_unit_facts(r: &mut Reader<'_>, billing: bool) -> Option<UnitFacts> {
         } else {
             (r.text()?, r.text()?)
         };
-        unit.minted_via = Some(crate::record::MintedVia { issuer, client });
+        unit.minted_via = Some(crate::record::MintedVia {
+            issuer: busbar_contract::kept::Text::Shared(issuer.into()),
+            client: busbar_contract::kept::Text::Shared(client.into()),
+        });
         if r.done() {
             return Some(unit);
         }

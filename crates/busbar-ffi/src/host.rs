@@ -16,8 +16,6 @@
 //! `unsafe` here: the one `invoke` call block, the `describe`, `open`, `resume`, `cancel` and `close`
 //! calls, and `Arena::lend`'s append.
 
-#![allow(unsafe_code)]
-
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::marker::PhantomData;
@@ -28,7 +26,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout};
 use crate::header::Plugin;
 use crate::image::Admitted;
 use crate::raw::{Bytes, Ctx, Host, RawLent, RawOut, Status, TOKEN_SESSION, Token};
-use crate::vt::{Call, Kind};
+use crate::vt::{Call, Entry, Kind};
 
 // Bounded fixed output loans (bd913873ef). Inline: busbar-ffi holds only the files its register pins.
 #[cfg(all(test, not(loom)))]
@@ -489,7 +487,7 @@ impl OutLease<'static> {
     }
 
     /// Lease `buf` as it is, for a block whose every byte is already zero: one that was allocated zeroed and
-    /// wiped, after each entry it was lent to, over every byte that entry wrote (busbar-plugin-abi's pooled
+    /// wiped, after each entry it was lent to, over every byte that entry wrote (busbar-plugin-sdk's pooled
     /// blocks; IF §10.1 and decision 60, O(bytes written)). Zeroing it again here would be the second wipe of
     /// the same bytes on every crossing. None: the ACTIVE stack is `DEPTH` deep.
     ///
@@ -756,8 +754,8 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
     })
 }
 
-/// The buffer store's class sizes (busbar-plugin-abi `out_bufs::CLASSES`, IF §10.1: 4 KiB, 64 KiB, 1 MiB, 16 MiB),
-/// the sizes [`grow`] grows to. busbar-plugin-abi pins its own classes equal to these in a test.
+/// The buffer store's class sizes (busbar-plugin-sdk `out_bufs::CLASSES`, IF §10.1: 4 KiB, 64 KiB, 1 MiB, 16 MiB),
+/// the sizes [`grow`] grows to. busbar-plugin-sdk pins its own classes equal to these in a test.
 pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
 
 /// The block [`grow`] moves into: the recycler's block of the smallest class that holds `want` when the recycler is
@@ -792,7 +790,7 @@ fn grown_cap(want: usize, had: usize) -> usize {
 }
 
 /// Where [`grow`] takes the block it grows into and gives the one it outgrew: the host's buffer store
-/// (busbar-plugin-abi installs its queues once). `take(size)` answers an all-zero block of exactly `size` bytes, one
+/// (busbar-plugin-sdk installs its queues once). `take(size)` answers an all-zero block of exactly `size` bytes, one
 /// of [`CLASSES`] (None: grow allocates its own); `give` takes back a block `grow` has zeroed whole.
 #[derive(Clone, Copy)]
 pub struct BlockRecycler {
@@ -881,12 +879,19 @@ fn invoke<K: Kind>(inst: &Instance<K>, slot: usize, call: &Call<'_>, out: &mut R
     let Some(entry) = inst.image.entry(slot) else {
         return Status::FAULT;
     };
-    // SAFETY: `entry` comes from `inst`'s own image's table, so it is a shim of the image whose INSTANCE
-    // `inst` holds; that instance is alive (borrowed here, and `close` runs only in `Instance::drop`);
-    // `call` and `out` are borrowed for the call. A live session or chain token reaches a call only
-    // through `Session` or `Chain` (`Call::on` is private), each under its own `&mut` (I6); the callers
-    // of an async start keep every blob in the chain's `ChainBufs` (`Instance::start` checks it). A blob
-    // the call marks a pair list is that list itself: `Call::pairs_at` is the only marker and checks it.
+    cross(inst, entry, call, out)
+}
+
+/// The one crossing into an instance-taking entry of `inst`'s own image: a kind table entry ([`invoke`]) or one
+/// of the generic lifecycle header entries (`health`, `drain`; rc.2 HANDSHAKE), which are the image's plain shim.
+fn cross<K: Kind>(inst: &Instance<K>, entry: Entry, call: &Call<'_>, out: &mut RawOut) -> Status {
+    // SAFETY: `entry` comes from `inst`'s own image (its kind table, or its header's health or drain entry,
+    // which is the image's plain shim taking the instance the same way), so it is a shim of the image whose
+    // INSTANCE `inst` holds; that instance is alive (borrowed here, and `close` runs only in
+    // `Instance::drop`); `call` and `out` are borrowed for the call. A live session or chain token reaches a
+    // call only through `Session` or `Chain` (`Call::on` is private), each under its own `&mut` (I6); the
+    // callers of an async start keep every blob in the chain's `ChainBufs` (`Instance::start` checks it). A
+    // blob the call marks a pair list is that list itself: `Call::pairs_at` is the only marker and checks it.
     unsafe { entry(inst.ptr(), inst.host, call, out) }
 }
 
@@ -946,6 +951,26 @@ impl<K: Kind> Instance<K> {
     /// carries no token).
     pub fn call(&self, slot: usize, call: &Call<'_>, lease: &mut OutLease) -> Status {
         invoke(self, slot, call, lease.arm())
+    }
+
+    /// The generic lifecycle's health (rc.2 HANDSHAKE), the same entry for every kind: an empty call, whose
+    /// answer is exactly one HEALTH record (busbar-plugin-sdk's `generic::decode_health` reads it).
+    pub fn health(&self, lease: &mut OutLease) -> Status {
+        match self.image.header().lifecycle().0 {
+            Some(entry) => cross(self, entry, &Call::EMPTY, lease.arm()),
+            None => Status::FAULT,
+        }
+    }
+
+    /// The generic lifecycle's drain (rc.2 HANDSHAKE): head = the DrainHead, `deadline_ms` little-endian. The
+    /// plugin stops starting new work of its own and answers OK with no records; `close` (Drop) follows.
+    pub fn drain(&self, deadline_ms: u64, lease: &mut OutLease) -> Status {
+        let head = deadline_ms.to_le_bytes();
+        let call = Call::new(0, &head, &[], &[]);
+        match self.image.header().lifecycle().1 {
+            Some(entry) => cross(self, entry, &call, lease.arm()),
+            None => Status::FAULT,
+        }
     }
 
     /// A session opener: the session its answer names, if the call was OK with a leading session TOKEN
@@ -1330,22 +1355,15 @@ impl Admitted {
     }
 }
 
-/// The describe crossing over a header, admitted or still only opened (DES-443 r3 §3.2): one body for both.
-fn describe_header(header: &Plugin, host: &'static Host, lease: &mut OutLease) -> Status {
+/// The describe crossing over a checked header, admitted or still only opened by the loader (DES-443 r3 §3.2):
+/// one body for both.
+pub fn describe_header(header: &Plugin, host: &'static Host, lease: &mut OutLease) -> Status {
     match header.entries().0 {
         // SAFETY: `describe` is the image's own header entry (the image is mapped: the header is
         // borrowed from it); it takes no instance (null) and reads no field of the call; the call and the
         // answer block are borrowed for the call.
         Some(describe) => unsafe { describe(core::ptr::null(), host, &Call::EMPTY, lease.arm()) },
         None => Status::FAULT,
-    }
-}
-
-impl crate::image::Opened {
-    /// Cold: an opened image's describe items, borrowed from the opened image (no admission; DES-443 r3). The
-    /// caller runs it on a permanent plugin worker and closes the image afterwards.
-    pub fn describe(&self, host: &'static Host, lease: &mut OutLease) -> Status {
-        describe_header(self.header(), host, lease)
     }
 }
 
@@ -1597,6 +1615,21 @@ mod call_tests {
     }
     fn instance() -> Arc<Instance<kind::Plane>> {
         Arc::new(opened())
+    }
+
+    /// rc.2 HANDSHAKE: core drains every instance before it closes it. An image that states no drain of its own (this
+    /// fixture implements `Image` by hand, without `drain`) has nothing of its own to stop: its drain answers OK
+    /// with no records, never FAULT, so stopping it is never charged as a contract break. Its health stays FAULT: core
+    /// asks for health only from an image that states one.
+    #[test]
+    fn an_image_without_its_own_drain_drains_ok_and_has_no_health() {
+        let inst = opened();
+        let mut out = lease();
+        assert_eq!(inst.drain(0, &mut out), Status::OK);
+        assert_eq!(out.with_answer(<[u8]>::len), 0, "no records");
+        drop(out);
+        let mut out = lease();
+        assert_eq!(inst.health(&mut out), Status::FAULT);
     }
 
     #[test]

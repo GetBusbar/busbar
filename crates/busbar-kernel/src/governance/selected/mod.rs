@@ -32,6 +32,10 @@ pub struct UnitTarget {
 /// they always were, so the stored bytes do not change. The last checkpoint holding them
 /// releases them.
 #[derive(Clone, PartialEq, Eq)]
+#[expect(
+    clippy::rc_buffer,
+    reason = "the Vec is moved into the Arc so the captured bytes (up to partitions::MAX_AUDIT_BYTES) are never copied; Arc<[u8]> would copy every capture once more on From<Vec<u8>> and on deserialize"
+)]
 pub struct AuditFacts(Arc<Vec<u8>>);
 
 impl From<Vec<u8>> for AuditFacts {

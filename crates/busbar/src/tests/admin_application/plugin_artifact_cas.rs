@@ -4,7 +4,6 @@
 use crate::root::test_plugins as plugins;
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait};
-use std::sync::Arc;
 const TOKEN: &str = "admintok";
 
 struct Scratch(std::path::PathBuf);
@@ -345,10 +344,10 @@ async fn restart_if_match_is_checked_at_serialized_admission_without_stale_drain
                 .is_err()
         );
         release_tx.send(()).unwrap();
-        request
+        request.await
     };
     let (_published, request) = tokio::join!(publish, held);
-    let stale = body(request.await.unwrap().unwrap(), 409).await;
+    let stale = body(request.unwrap().unwrap(), 409).await;
     assert_eq!(stale["error"]["code"], "version_conflict");
     assert_eq!(*receiver.borrow(), ShutdownIntent::Serving);
     assert!(!receiver.has_changed().unwrap());

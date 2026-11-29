@@ -463,7 +463,6 @@ fn view_window(cursor: Option<String>) -> super::super::cursor::Window {
         query.insert("cursor".into(), cursor);
     }
     super::super::cursor::window(&query, "view.core.process.nodes", "filter", 200)
-        .ok()
         .expect("cursor is well formed and belongs to the view")
 }
 
@@ -506,8 +505,7 @@ async fn view_continuation_only_pages_the_same_ordered_projection() {
             op,
             "filter",
         )
-        .err()
-        .expect("changed views must not resume from the old position");
+        .expect_err("changed views must not resume from the old position");
         assert_eq!(expired.status(), StatusCode::GONE);
         let bytes = axum::body::to_bytes(expired.into_body(), 16 * 1024)
             .await
@@ -540,7 +538,6 @@ fn legacy_view_ordinal_requires_a_restart() {
         op,
         "filter",
     )
-    .err()
-    .expect("old position-only cursors cannot establish snapshot identity");
+    .expect_err("old position-only cursors cannot establish snapshot identity");
     assert_eq!(expired.status(), StatusCode::GONE);
 }

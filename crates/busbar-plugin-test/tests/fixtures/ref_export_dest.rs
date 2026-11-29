@@ -9,14 +9,14 @@
 
 use std::collections::HashMap;
 
-use busbar_plugin_abi::export::{self, Ack, AppendRec};
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Reply, Writer, DEST_SCHEMA};
-use busbar_plugin_abi::Export;
+use busbar_plugin_sdk::export::{self, Ack, AppendRec};
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID};
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Reply, Writer, DEST_SCHEMA};
+use busbar_plugin_sdk::Export;
 
 /// The reference destination sink: the destination handle core bound for the instance.
 pub struct RefDest {
@@ -45,6 +45,7 @@ impl Open for RefDest {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::export::DescribeExt as _;
         d.methods(export::M_DELIVER)
             .schema(DEST_SCHEMA)
             .dest_path("")
@@ -88,4 +89,4 @@ impl Export for RefDest {
     }
 }
 
-busbar_plugin_abi::plugin!(Export, RefDest, former_names: "ref-export-dest", name: "reference-export-dest");
+busbar_plugin_sdk::plugin!(Export, RefDest, former_names: "ref-export-dest", name: "reference-export-dest");

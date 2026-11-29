@@ -20,9 +20,9 @@
 use foldhash::HashMap;
 use std::sync::Arc;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{tag as t, EmitRec, PushRec, MSG_ASK};
-use busbar_plugin_abi::records::{RecErr, Records};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::MSG_ASK;
+use busbar_plugin_sdk::records::{RecErr, Records};
 use busbar_ports::plane::{PlaneOut, PlanePort};
 use busbar_ports::PortError;
 
@@ -334,51 +334,8 @@ pub fn demux(
     Ok(found)
 }
 
-/// What an `ADMIN_TICK` answer asks core to do, read off the answer itself (checked whole by [`read_tick`]): its
-/// PUSHes and its EMITs, each in answer order, borrowed, never copied.
-#[derive(Debug, Clone, Copy)]
-pub struct Tick<'a>(&'a [u8]);
-
-impl<'a> Tick<'a> {
-    /// (ttl_s, the nested push records) for the push queue.
-    pub fn pushes(self) -> impl Iterator<Item = (u64, &'a [u8])> {
-        Records::new(self.0)
-            .filter_map(Result::ok)
-            .filter(|rec| rec.tag == t::PUSH)
-            .filter_map(|rec| rec.pod_tail::<PushRec>().ok())
-            .map(|(push, nested)| (push.ttl_s, nested))
-    }
-
-    /// (carrier, bytes) for `LineCarriers::emit_from_plane`.
-    pub fn emits(self) -> impl Iterator<Item = (u64, &'a [u8])> {
-        Records::new(self.0)
-            .filter_map(Result::ok)
-            .filter(|rec| rec.tag == t::EMIT)
-            .filter_map(|rec| rec.pod_tail::<EmitRec>().ok())
-            .map(|(emit, bytes)| (emit.carrier, bytes))
-    }
-}
-
-/// Reads the answer of `admin(ADMIN_TICK)`: every record must frame, and every PUSH and EMIT read, before any is
-/// acted on. The adapter admits PUSH and EMIT only; anything else here is a core bug and is skipped.
-///
-/// # Errors
-/// The bytes do not frame as records.
-pub fn read_tick(answer: &[u8]) -> Result<Tick<'_>, RecErr> {
-    for rec in Records::new(answer) {
-        let rec = rec?;
-        match rec.tag {
-            t::PUSH => {
-                rec.pod_tail::<PushRec>()?;
-            }
-            t::EMIT => {
-                rec.pod_tail::<EmitRec>()?;
-            }
-            _ => {}
-        }
-    }
-    Ok(Tick(answer))
-}
+/// What an `ADMIN_TICK` answer asks core to do and its reader: the sdk's (one codec).
+pub use busbar_plugin_sdk::host_side::codec::plane::{read_tick, Tick};
 
 /// An `ADMIN_TICK` answer [`read_tick`] checked, kept whole: what it asks is read off it ([`TickAnswer::tick`]).
 #[derive(Debug)]
@@ -395,11 +352,11 @@ impl TickAnswer {
     /// What the answer asks, borrowed from it.
     #[must_use]
     pub fn tick(&self) -> Tick<'_> {
-        Tick(&self.0)
+        Tick::of_checked(&self.0)
     }
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_channels_tests.rs"]
 mod tests;

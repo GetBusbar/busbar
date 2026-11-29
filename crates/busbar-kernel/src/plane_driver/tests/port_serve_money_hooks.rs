@@ -23,7 +23,7 @@ use crate::plane_driver::port_hooks::{Call, HookRecords, Invocation, Selected, T
 use crate::plane_driver::port_serve::Ran;
 use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
 use crate::refusal::ClientRefusal;
-use busbar_plugin_abi::kinds::hook::hook as abi;
+use busbar_plugin_sdk::kinds::hook::hook as abi;
 use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
 use busbar_ports::{CallCx, FactVal};
 use std::time::Duration;
@@ -51,7 +51,7 @@ struct Request {
 fn out_of_budget() -> ClientRefusal {
     ClientRefusal {
         status: 402,
-        code: busbar_plugin_abi::fail::refused::R_BUDGET,
+        code: busbar_plugin_sdk::fail::refused::R_BUDGET,
         text: "budget exhausted".into(),
     }
 }
@@ -199,7 +199,7 @@ impl HookPort for Hook {
         HookCall::Done(match &self.answer {
             Ok(answer) => Ok(answer.clone()),
             Err(()) => Err(PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
                 text: "the hook is down".into(),
                 error: None,
             }),
@@ -251,6 +251,7 @@ fn selecting(
 fn answering_locally() -> Plane {
     Plane {
         request: vec![It::Respond(200), It::End],
+        rewrite_keys: vec!["messages".into()],
         ..Plane::default()
     }
 }
@@ -424,7 +425,7 @@ async fn a_hook_that_rewrites_changes_the_planes_request_before_the_money() {
                 "rewrite",
                 &order,
                 Ok(HookAnswer {
-                    rewrite: Some(b"rewritten".to_vec()),
+                    rewrite: Some(REWRITTEN.to_vec()),
                     ..verdict(abi::VERB_REWRITE, None)
                 }),
             )),
@@ -445,7 +446,7 @@ async fn a_hook_that_rewrites_changes_the_planes_request_before_the_money() {
         assert_eq!(ordered(&order), ["rewrite", "money"]);
         let rewrites = plane.rewrites.lock().unwrap().clone();
         if applied {
-            assert_eq!(rewrites, [b"rewritten".to_vec()]);
+            assert_eq!(rewrites, [REWRITTEN.to_vec()]);
         } else {
             assert!(rewrites.is_empty(), "a hook granted `ro` rewrites nothing");
         }
@@ -676,7 +677,7 @@ fn unstated() -> ClientRefusal {
             busbar_contract::caps::ReasonCode::Unpriced,
         ))
         .expect("an HTTP status"),
-        code: busbar_plugin_abi::fail::refused::R_INVALID,
+        code: busbar_plugin_sdk::fail::refused::R_INVALID,
         text: "the unit's money is unstated".into(),
     }
 }
@@ -830,8 +831,8 @@ impl Calls for SettingPush {
         _: &[u8],
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<Live, PortError> {
-        use busbar_plugin_abi::plane::tag as plane;
-        use busbar_plugin_abi::records::{tag as g, Records, Reply, Writer as _};
+        use busbar_plugin_sdk::plane::tag as plane;
+        use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer as _};
         let mut recs = Reply::new();
         recs.put_text(g::H_METHOD, "POST").unwrap();
         recs.put_text(plane::PUSH_URL, "https://hook.example/cb")
@@ -845,7 +846,7 @@ impl Calls for SettingPush {
         });
         sink(PlaneOut::Trust {
             check: 8,
-            op: busbar_plugin_abi::plane::TRUST_SERVES,
+            op: busbar_plugin_sdk::plane::TRUST_SERVES,
             party: "agent",
             item: None,
         });
@@ -862,7 +863,7 @@ impl Calls for SettingPush {
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         self.pieces.lock().unwrap().push((flags, bytes.to_vec()));
-        if flags & busbar_plugin_abi::plane::P_TRUST != 0 {
+        if flags & busbar_plugin_sdk::plane::P_TRUST != 0 {
             play(&[It::Respond(200), It::End], sink);
         }
         Ok(())
@@ -944,7 +945,7 @@ impl IntentHost for TargetHost {
     }
     fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
     fn trust_serves(&self, _: &str, _: Option<(&str, Option<[u8; 32]>)>) -> u32 {
-        busbar_plugin_abi::plane::DISTRUST_NONE
+        busbar_plugin_sdk::plane::DISTRUST_NONE
     }
     fn push_target<'a>(
         &'a self,
@@ -1020,7 +1021,7 @@ async fn serve_setting_push(
 /// written. Before, the screen refused the request (`HookPrerequisite`, 502), the a2a push deadlock of loop 40752.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_refused_at_its_admission_leaves_no_push_target() {
-    use busbar_plugin_abi::plane::{P_PUSH, P_TRUST};
+    use busbar_plugin_sdk::plane::{P_PUSH, P_TRUST};
     // The money refuses.
     let order = Order::default();
     let paid = request(&order);
@@ -1465,6 +1466,11 @@ async fn a_route_that_opens_no_unit_and_has_no_hook_pays_nothing() {
     assert!(request.records.rows().is_empty());
 }
 
+/// A REWRITE of only the key the test planes declare rewritable (`messages`, D_REWRITE_KEY): core hands
+/// it to the plane (F13G).
+const REDACTED: &[u8] = br#"{"messages":["[REDACTED]"]}"#;
+const REWRITTEN: &[u8] = br#"{"messages":["rewritten"]}"#;
+
 /// A `prompt: rw` hook, configured as `rewrite` under the operator's `on_error`, that asks the
 /// plane to take `to` in place of the request's conversation.
 fn rewriter(order: &Order, to: &'static [u8], on_error: PolicyOnError) -> Arc<Call> {
@@ -1493,6 +1499,7 @@ fn projecting(conversation: &'static [u8], unfit: bool) -> Plane {
     Plane {
         request: vec![It::Conversation(conversation), It::Respond(200), It::End],
         rewrite_unfit: unfit,
+        rewrite_keys: vec!["messages".into()],
         ..Plane::default()
     }
 }
@@ -1561,7 +1568,7 @@ async fn a_rewrite_the_plane_cannot_apply_refuses_the_request_under_on_error_rej
     let (result, records) = Box::pin(serve_recorded(
         &plane,
         &request,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Reject)],
         Vec::new(),
     ))
     .await;
@@ -1602,7 +1609,7 @@ async fn a_rewrite_the_plane_cannot_apply_refuses_the_request_under_on_error_rej
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rewrite_the_plane_cannot_apply_is_answered_by_its_fallbacks_then_its_on_error() {
     let with_fallback = |order: &Order, on_error: PolicyOnError, answer: HookAnswer| {
-        let mut call = rewriter(order, b"[REDACTED]", on_error);
+        let mut call = rewriter(order, REDACTED, on_error);
         Arc::get_mut(&mut call)
             .unwrap()
             .fallbacks
@@ -1732,7 +1739,7 @@ async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it(
     let (result, records) = Box::pin(serve_recorded(
         &plane,
         &kept_original,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Weighted)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Weighted)],
         Vec::new(),
     ))
     .await;
@@ -1758,7 +1765,7 @@ async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it(
     let (result, records) = Box::pin(serve_recorded(
         &plane,
         &applied,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Weighted)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Weighted)],
         Vec::new(),
     ))
     .await;
@@ -1766,7 +1773,7 @@ async fn a_rewrite_is_recorded_as_a_modification_only_once_the_plane_applied_it(
         matches!(result, Err(SessionError::AdmissionRefused(_))),
         "{result:?}"
     );
-    assert_eq!(*plane.rewrites.lock().unwrap(), [b"[REDACTED]".to_vec()]);
+    assert_eq!(*plane.rewrites.lock().unwrap(), [REDACTED.to_vec()]);
     assert_eq!(
         kept(&records),
         [(
@@ -1786,7 +1793,7 @@ impl HookPort for Screen {
         1 << abi::POINT_ROUTE
     }
     fn facts(&self) -> u64 {
-        abi::FB_WANTS_PROMPT
+        abi::FB_WANTS_CONTENT
     }
     fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
         let seen = view.conversation.unwrap_or_default();
@@ -1815,7 +1822,7 @@ async fn gates_screen_the_rewritten_conversation() {
     let (result, _) = Box::pin(serve_recorded(
         &projecting(b"card 4111-1111", false),
         &redacted,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Reject)],
         vec![screen(b"4111")],
     ))
     .await;
@@ -1829,7 +1836,7 @@ async fn gates_screen_the_rewritten_conversation() {
     let (result, _) = Box::pin(serve_recorded(
         &projecting(b"card 4111-1111", false),
         &screened,
-        vec![rewriter(&order, b"[REDACTED]", PolicyOnError::Reject)],
+        vec![rewriter(&order, REDACTED, PolicyOnError::Reject)],
         vec![screen(b"REDACTED")],
     ))
     .await;
@@ -1872,10 +1879,9 @@ impl HookPort for ShowsFields {
 /// serves on it.
 const ESTIMATING: &str = "hfacts-estimating-seat";
 
-/// A hook is shown the unit of work's estimate of each unit by name, generically: the plane's
-/// EXPECT of a class (`expected.widgets`), a declared class's default where the plane stated
-/// none (`expected.gadgets`), the sum of its plane that adds them (`expected.widget_points`, the
-/// count `units::total_of` gives the admission), and nothing for a class with neither. Each value
+/// A hook is shown the unit of work's estimate of each unit by name, generically: the operator's
+/// expectation of a class (`expected.widgets`, `expected.gadgets`), the sum of its plane that adds them
+/// (`expected.widget_points`, the count `units::total_of` gives the admission), and nothing for a class with neither. Each value
 /// is the count's decimal text, and the hook hears it before the money is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hook_is_shown_the_unit_of_works_estimates_and_its_planes_sums_by_name() {
@@ -1888,17 +1894,16 @@ async fn a_hook_is_shown_the_unit_of_works_estimates_and_its_planes_sums_by_name
     .expect("the fixture sum installs");
     let declared = |class: &str, expected_units| busbar_ports::plane::UsageClass {
         class: class.into(),
-        unit: 0,
         expected_units,
     };
     let classes: Arc<[busbar_ports::plane::UsageClass]> = Arc::from(vec![
-        declared("widgets", None),
+        declared("widgets", Some(7.0)),
         declared("gadgets", Some(2.5)),
         declared("sprockets", None),
     ]);
     let plane = Plane {
         classes: &["widgets", "gadgets", "sprockets"],
-        request: vec![It::Expect("widgets", 7), It::Respond(200), It::End],
+        request: vec![It::Respond(200), It::End],
         ..Plane::default()
     };
     let order = Order::default();
@@ -1958,7 +1963,7 @@ async fn an_answer_first_walk_on_a_hooked_route_is_refused_before_any_hook_or_mo
     ));
     let accepting = Plane {
         request: vec![
-            It::Rendezvous(busbar_plugin_abi::plane::RV_ACCEPT),
+            It::Rendezvous(busbar_plugin_sdk::plane::RV_ACCEPT),
             It::Want(W_MEMBER, "m"),
         ],
         media: true,
@@ -1980,4 +1985,55 @@ async fn an_answer_first_walk_on_a_hooked_route_is_refused_before_any_hook_or_mo
         ordered(&order)
     );
     assert!(request.pending.admitted().is_none(), "no unit was opened");
+}
+
+/// F13G (SECURITY, Z2-35 old-key bypass; RED before: core handed a hook's REWRITE to the plane as
+/// opaque bytes, so a top-level key the plane never declared, an old key the plane no longer reads
+/// included, reached it and the plane applied what it understood of the rest). Core refuses, before
+/// the plane is called, a REWRITE that is not one JSON object or whose top-level keys are not all
+/// ones the plane declared rewritable (D_REWRITE_KEY): the rewriting hook's failure, so its
+/// `on_error: reject` refuses the request with the shared 503, the plane is never handed the body,
+/// nothing is charged, and the hook's record says it failed and modified nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rewrite_naming_a_key_the_plane_did_not_declare_is_refused_before_the_plane() {
+    for body in [
+        &br#"{"messages":["[REDACTED]"],"tools":[]}"#[..],
+        &br#"{"tools":[]}"#[..],
+        &br#"["[REDACTED]"]"#[..],
+        &br#"{"messages":["[REDACTED]"]} {"tools":[]}"#[..],
+    ] {
+        let order = Order::default();
+        let request = request(&order);
+        let plane = projecting(b"card 4111-1111", false);
+        let (result, records) = Box::pin(serve_recorded(
+            &plane,
+            &request,
+            vec![rewriter(&order, body, PolicyOnError::Reject)],
+            Vec::new(),
+        ))
+        .await;
+        let shown = String::from_utf8_lossy(body);
+        match result {
+            Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 503, "{shown}"),
+            other => panic!("{shown}: an undeclared key refuses the request: {other:?}"),
+        }
+        assert_eq!(ordered(&order), ["rewrite"], "{shown}: nothing was charged");
+        assert!(
+            request.pending.admitted().is_none(),
+            "{shown}: no unit was opened"
+        );
+        assert!(
+            plane.rewrites.lock().unwrap().is_empty(),
+            "{shown}: the plane was never handed the body"
+        );
+        assert_eq!(
+            kept(&records),
+            [(
+                "rewrite".to_owned(),
+                busbar_kernel_audit::HookHead::Pass,
+                true
+            )],
+            "{shown}: the refused rewrite is the hook's failure, never a modification"
+        );
+    }
 }

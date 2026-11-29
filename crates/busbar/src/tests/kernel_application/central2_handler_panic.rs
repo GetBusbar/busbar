@@ -3,7 +3,6 @@
 use crate::native_listener_fixture::with_native_fixture_keyed_mounting;
 use crate::root::test_plugins as plugins;
 use busbar_contract::json;
-use busbar_contract::json::JsonValueTrait as _;
 use busbar_contract::route::{RouteAuth, RouteMethod};
 
 /// A panicking handler on the real native data listener fails its own request with the kernel's

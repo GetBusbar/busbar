@@ -1,26 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Hook: `on` (plain) and `on_io` (async); head `point`, `blobs[0]` = the view.
+//! Hook: `on` (plain) and `on_io` (async); head `point`, `blobs[0]` = the view. Every call is the sdk's
+//! (`hook::pack`, `hook::slot`).
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
-use busbar_plugin_abi::host_side::driver::Driver;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use zerocopy::{Immutable, IntoBytes};
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::hook::{pack, slot};
+use busbar_plugin_sdk::host_side::answer::{Answer, OwnedAnswer};
+use busbar_plugin_sdk::host_side::driver::Driver;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::HostOut;
+use busbar_plugin_sdk::types::Bytes;
 
-use crate::call::{self, Frame, Mono};
+use crate::call::{self, Mono};
 
-pub const ON: u8 = 0;
-pub const ON_IO: u8 = 1;
-
-/// The head of `on` and `on_io`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct PointHead {
-    pub point: u32,
-}
+pub const ON: u8 = slot::on as u8;
+pub const ON_IO: u8 = slot::on_io as u8;
 
 super::proxy!(Hook);
 
@@ -32,14 +27,9 @@ impl Proxy {
         point: u32,
         view: &[u8],
     ) -> Result<Answer<'o>, CallError> {
-        call::plain(
-            &self.to,
-            ON,
-            at,
-            &Frame::new(PointHead { point }, [], [view]),
-            &[],
-            buf,
-        )
+        pack::on(at.0, point, Bytes::new(view), |call| {
+            call::plain(&self.to, ON, call, &[], buf)
+        })
     }
 
     /// `blobs[0]` = `view`.
@@ -50,6 +40,14 @@ impl Proxy {
         view: HostOut,
         point: u32,
     ) -> impl std::future::Future<Output = Result<OwnedAnswer, CallError>> + Send + 'a {
-        call::chain(&self.to, drv, ON_IO, at, PointHead { point }, view, true)
+        call::chain(
+            &self.to,
+            drv,
+            ON_IO,
+            at,
+            view,
+            true,
+            move |mono, view, cross| pack::on_io(mono, point, view, cross),
+        )
     }
 }

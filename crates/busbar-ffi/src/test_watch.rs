@@ -18,11 +18,10 @@
 //! assert_eq!(wiped.block, Some(Block { nonzero: false, canary: false }));
 //! ```
 //!
-//! Test code only (feature `test-support`, which no release build enables). Moved here unchanged from
-//! busbar-contract's old SDK test support (`abi/sdk/test_support/watch.rs`, which stays until the old
-//! interface is cut), except that `realloc`'s copy and free are two blocks, as this crate's lints require.
-#![allow(unsafe_code)]
-
+//! Test code only (feature `test-support`, which no release build enables). A freed block's bytes are copied out by
+//! the operating system (`test_alloc::os_copy`), never read as Rust values: bytes the program never wrote may be
+//! uninitialised, and reading those is undefined behaviour (the reason the earlier direct read went). Off Linux and
+//! macOS a freed block reads as holding neither a non-zero byte nor the canary.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Mutex;
@@ -65,8 +64,7 @@ pub struct Block {
 pub struct Watch {
     armed: AtomicBool,
     here_only: AtomicBool,
-    canary: AtomicPtr<u8>,
-    canary_len: AtomicUsize,
+    canary: Mutex<&'static [u8]>,
     count: AtomicUsize,
     bytes: AtomicUsize,
     canary_blocks: AtomicUsize,
@@ -102,8 +100,7 @@ impl Watch {
         Self {
             armed: AtomicBool::new(false),
             here_only: AtomicBool::new(false),
-            canary: AtomicPtr::new(std::ptr::null_mut()),
-            canary_len: AtomicUsize::new(0),
+            canary: Mutex::new(&[]),
             count: AtomicUsize::new(0),
             bytes: AtomicUsize::new(0),
             canary_blocks: AtomicUsize::new(0),
@@ -155,9 +152,12 @@ impl Watch {
             c.store(0, Ordering::SeqCst);
         }
         self.block_at.store(std::ptr::null_mut(), Ordering::SeqCst);
-        self.canary
-            .store(canary.as_ptr().cast_mut(), Ordering::SeqCst);
-        self.canary_len.store(canary.len(), Ordering::SeqCst);
+        *self
+            .canary
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = canary;
+        // The OS copy the scan reads freed blocks through is opened now, never inside an armed scope's free.
+        crate::test_alloc::prepare_os_copy();
         self.here_only.store(here, Ordering::SeqCst);
         struct Disarm<'a>(&'a Watch);
         impl Drop for Disarm<'_> {
@@ -206,45 +206,70 @@ impl Watch {
 
     /// The canary of the armed scope; empty for none.
     fn canary(&self) -> &'static [u8] {
-        let len = self.canary_len.load(Ordering::SeqCst);
-        let at = self.canary.load(Ordering::SeqCst);
-        if len == 0 || at.is_null() {
-            return &[];
-        }
-        // SAFETY: `canary`/`canary_len` were stored together from a `&'static [u8]` before the
-        // scope armed, and are only replaced by the next scope, which `SCOPE` serializes.
-        unsafe { std::slice::from_raw_parts(at.cast_const(), len) }
+        *self
+            .canary
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Counts and scans one block about to be freed. Atomics only; never panics or allocates.
-    fn scan(&self, block: &[u8]) {
+    fn scan(&self, address: usize, size: usize) {
         self.count.fetch_add(1, Ordering::SeqCst);
-        self.bytes.fetch_add(block.len(), Ordering::SeqCst);
-        if block.iter().any(|b| *b != 0) {
+        self.bytes.fetch_add(size, Ordering::SeqCst);
+        let (nonzero, canary) = sweep(address, size, self.canary());
+        if nonzero {
             self.nonzero_blocks.fetch_add(1, Ordering::SeqCst);
         }
-        if holds(block, self.canary()) {
+        if canary {
             self.canary_blocks.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     /// Reads the watched block's prefix as it is freed, once.
-    fn read_block(&self, prefix: &[u8]) {
+    fn read_block(&self, address: usize, len: usize) {
         let mut seen = 1;
-        if prefix.iter().any(|b| *b != 0) {
+        let (nonzero, canary) = sweep(address, len, self.canary());
+        if nonzero {
             seen |= 2;
         }
-        if holds(prefix, self.canary()) {
+        if canary {
             seen |= 4;
         }
         self.block_seen.store(seen, Ordering::SeqCst);
     }
 }
 
-fn holds(block: &[u8], canary: &[u8]) -> bool {
-    !canary.is_empty()
-        && canary.len() <= block.len()
-        && block.windows(canary.len()).any(|w| w == canary)
+/// The longest canary found across a copy boundary (a canary is a short test marker).
+const CARRY: usize = 255;
+
+/// Whether the `len` bytes at `address` hold a non-zero byte, and whether they hold `canary`, read through the
+/// operating system's copy (`test_alloc::os_copy`: never a Rust read of a block whose bytes may be uninitialised).
+/// Stack buffers only; a copy that fails (no OS copy on this platform) reads as neither.
+fn sweep(address: usize, len: usize, canary: &[u8]) -> (bool, bool) {
+    let mut buffer = [0u8; CARRY + 4096];
+    let mut carried = 0;
+    let (mut nonzero, mut found) = (false, false);
+    let mut at = 0;
+    while at < len {
+        let n = (buffer.len() - carried).min(len - at);
+        let Some(from) = address.checked_add(at) else {
+            break;
+        };
+        if crate::test_alloc::os_copy(from, &mut buffer[carried..carried + n]).is_err() {
+            break;
+        }
+        let window = &buffer[..carried + n];
+        nonzero |= window[carried..].iter().any(|b| *b != 0);
+        found |= !canary.is_empty()
+            && canary.len() <= window.len()
+            && window.windows(canary.len()).any(|w| w == canary);
+        at += n;
+        // Keep the tail, so a canary that straddles two copies is still seen.
+        let keep = canary.len().saturating_sub(1).min(CARRY).min(window.len());
+        buffer.copy_within(carried + n - keep..carried + n, 0);
+        carried = keep;
+    }
+    (nonzero, found)
 }
 
 // SAFETY: every call forwards to `System` with the caller's own arguments (a watched `realloc`
@@ -287,12 +312,9 @@ unsafe impl GlobalAlloc for Watch {
         if self.armed.load(Ordering::SeqCst) {
             let entered = SCANNING.try_with(|s| !s.replace(true)).unwrap_or(false);
             if entered {
-                // SAFETY: the caller's contract: `ptr` is a live block of `layout.size()` bytes
-                // this allocator handed out, not yet freed. Bytes the program never wrote are
-                // read as whatever the allocator left there, as every allocator probe does.
-                let whole = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
+                // The block is live until the forward below; its bytes are copied out by the OS (`sweep`).
                 if self.counting() {
-                    self.scan(whole);
+                    self.scan(ptr.addr(), layout.size());
                 }
                 if !ptr.is_null()
                     && self
@@ -305,8 +327,8 @@ unsafe impl GlobalAlloc for Watch {
                         )
                         .is_ok()
                 {
-                    let len = self.block_len.load(Ordering::SeqCst).min(whole.len());
-                    self.read_block(&whole[..len]);
+                    let len = self.block_len.load(Ordering::SeqCst).min(layout.size());
+                    self.read_block(ptr.addr(), len);
                 }
                 let _ = SCANNING.try_with(|s| s.set(false));
             }

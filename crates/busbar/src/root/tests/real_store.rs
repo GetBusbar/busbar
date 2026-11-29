@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) use crate::root::test_plugins::{core_over, started};
+#[path = "native_store_startup.rs"]
+mod native_fixture;
+pub(crate) use native_fixture::{core_over, started};
 
 #[path = "../../../../busbar-kernel/src/tests/memory_backend.rs"]
 mod memory_backend;
@@ -93,6 +95,7 @@ pub(crate) async fn hydrated(
 
 /// Build a test App through the actual native Store admission used at boot. Reloads
 /// reuse their carrier's admitted CoreStore, including its writer and pending custody.
+#[allow(clippy::too_many_arguments)] // test fixture builder; each argument is a distinct boot input
 pub(crate) async fn build_app(
     cfg: busbar_kernel::config::RootCfg,
     plugins: busbar_kernel::config::PluginsCfg,
@@ -211,6 +214,7 @@ pub(crate) async fn build_boot_generation(
         boot_store: opened.core,
         secret_resolver,
         narrator: None,
+        ledger: None,
     })
     .await
 }

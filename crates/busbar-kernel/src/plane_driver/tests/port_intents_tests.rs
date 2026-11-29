@@ -8,10 +8,10 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{
     CommittedRec, IssuedRec, LookupHit, RefusalRec, TrustAns, TrustItemState, WorkAns,
     DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_NOT_APPROVED,
     DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, LK_CALLER,
@@ -20,7 +20,7 @@ use busbar_plugin_abi::plane::{
     SIGNED_VERIFIED, TRUST_SERVES, TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE,
     WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
-use busbar_plugin_abi::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
@@ -129,7 +129,7 @@ enum It {
     },
     /// RUN_USAGE naming this run (WK_REF text), evidence digest [5; 32].
     RunUsage(&'static str),
-    /// USAGE of `class` (one of the script's declared classes), reported, scale 0.
+    /// LEDGER row of `class` (one of the script's declared classes).
     Usage {
         class: &'static str,
         amount: u64,
@@ -204,7 +204,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 let mut nested = Reply::new();
                 for (name, digest) in items {
                     nested
-                        .put_pair(busbar_plugin_abi::plane::tag::TR_ITEM, name, digest)
+                        .put_pair(busbar_plugin_sdk::plane::tag::TR_ITEM, name, digest)
                         .unwrap();
                 }
                 sink(PlaneOut::Sight {
@@ -242,7 +242,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             }),
             It::Leg { mirror } => {
                 sink(PlaneOut::UpCarrier {
-                    carrier: busbar_plugin_abi::plane::CARRIER_DATAGRAM,
+                    carrier: busbar_plugin_sdk::plane::CARRIER_DATAGRAM,
                     outbound: 0,
                 });
                 sink(PlaneOut::Header("mirror", mirror.as_bytes()));
@@ -251,11 +251,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 run,
                 evidence: [5; 32],
             })),
-            It::Usage { class, amount } => sink(PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: busbar_plugin_abi::plane::SRC_REPORTED,
+            It::Usage { class, amount } => sink(PlaneOut::Ledger {
+                thing: class,
+                total_micros: *amount * 1_000_000,
             }),
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,
@@ -328,7 +326,7 @@ impl Calls for Script {
     type Session = Live;
 
     fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
-        (0, Arc::clone(&self.classes), Arc::default())
+        (0, Arc::clone(&self.classes))
     }
 
     fn route_media(&self, _: u32) -> MediaRule {
@@ -800,10 +798,10 @@ impl Host {
     }
 
     fn run_usage_now(&self, statement: &RunStatement<'_>) -> RunStated {
-        let rows: Vec<(&str, u64, u32)> = statement
+        let rows: Vec<(&str, u64)> = statement
             .rows
             .iter()
-            .map(|row| (&*row.class, row.amount, row.scale))
+            .map(|row| (&*row.class, row.amount))
             .collect();
         self.note(format!(
             "run_usage run={} evidence={} rows={rows:?}",
@@ -866,7 +864,7 @@ fn hits_of(bytes: &[u8]) -> Vec<(u32, Vec<u8>, Vec<u8>)> {
     Records::new(bytes)
         .map(|rec| {
             let rec = rec.unwrap();
-            assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::LOOKUP_HIT);
+            assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::LOOKUP_HIT);
             let (head, tail) = rec.pod_tail::<LookupHit>().unwrap();
             let (key, value) = tail.split_at(head.key_len as usize);
             (head.lookup, key.to_vec(), value.to_vec())
@@ -1355,7 +1353,7 @@ fn work_without_a_recovery_runtime_is_refused_unsupported_and_with_one_it_is_ans
     let (live, tail) = work(Host {
         work: Some(WorkOutcome {
             status: 0,
-            state: busbar_plugin_abi::plane::WORK_LIVE,
+            state: busbar_plugin_sdk::plane::WORK_LIVE,
             reference: "ref1".into(),
             target: "".into(),
         }),
@@ -1363,10 +1361,10 @@ fn work_without_a_recovery_runtime_is_refused_unsupported_and_with_one_it_is_ans
     });
     assert_eq!(
         (live.status, live.state),
-        (0, busbar_plugin_abi::plane::WORK_LIVE)
+        (0, busbar_plugin_sdk::plane::WORK_LIVE)
     );
     let nested = Records::new(&tail).next().unwrap().unwrap();
-    assert_eq!(nested.tag, busbar_plugin_abi::plane::tag::WK_REF);
+    assert_eq!(nested.tag, busbar_plugin_sdk::plane::tag::WK_REF);
     assert_eq!(nested.text().unwrap(), "ref1");
 }
 
@@ -1402,7 +1400,7 @@ fn a_work_open_of_a_principal_admitted_on_a_delegated_token_is_denied_before_the
     let host = Host {
         work: Some(WorkOutcome {
             status: 0,
-            state: busbar_plugin_abi::plane::WORK_LIVE,
+            state: busbar_plugin_sdk::plane::WORK_LIVE,
             reference: "ref1".into(),
             target: "".into(),
         }),
@@ -1606,8 +1604,8 @@ fn entitle_answers(bytes: &[u8]) -> Vec<(u32, u32)> {
     Records::new(bytes)
         .map(|rec| {
             let rec = rec.unwrap();
-            assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::ENTITLE_ANS);
-            let ans = rec.pod::<busbar_plugin_abi::plane::EntitleAns>().unwrap();
+            assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::ENTITLE_ANS);
+            let ans = rec.pod::<busbar_plugin_sdk::plane::EntitleAns>().unwrap();
             (ans.check, ans.granted)
         })
         .collect()
@@ -1678,8 +1676,8 @@ fn judge_hands_the_destination_to_the_host_and_answers_the_verdict_as_p_judged()
     let got = script.got();
     assert_eq!((got[0].0, got[0].1), (FROM_CORE, P_JUDGED));
     let rec = Records::new(&got[0].2).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::JUDGE_ANS);
-    let ans = rec.pod::<busbar_plugin_abi::plane::JudgeAns>().unwrap();
+    assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::JUDGE_ANS);
+    let ans = rec.pod::<busbar_plugin_sdk::plane::JudgeAns>().unwrap();
     assert_eq!((ans.check, ans.verdict), (4, DEST_INTERNAL));
 }
 
@@ -1825,7 +1823,7 @@ fn issued(script: &Script) -> (u32, u32, u64, Vec<u8>) {
     let mut records = Records::new(&bytes);
     let rec = records.next().unwrap().unwrap();
     assert!(records.next().is_none(), "one I_ISSUED per intent");
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::I_ISSUED);
+    assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::I_ISSUED);
     let (ans, text) = rec.pod_tail::<IssuedRec>().unwrap();
     (ans.check, ans.status, ans.expires_at_s, text.to_vec())
 }
@@ -2087,7 +2085,7 @@ fn trust_answers(bytes: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
     Records::new(bytes)
         .map(|rec| {
             let rec = rec.unwrap();
-            assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::TRUST_ANS);
+            assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::TRUST_ANS);
             let (ans, tail) = rec.pod_tail::<TrustAns>().unwrap();
             (ans.check, ans.verdict, tail.to_vec())
         })
@@ -2194,7 +2192,7 @@ fn trust_serves_state_and_verify_answer_one_trust_ans_each_in_intent_order() {
     let states: Vec<(u32, u32, Vec<u8>)> = Records::new(&answers[1].2)
         .map(|rec| {
             let rec = rec.unwrap();
-            assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::TR_ITEM_STATE);
+            assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::TR_ITEM_STATE);
             let (st, tail) = rec.pod_tail::<TrustItemState>().unwrap();
             (st.verdict, st.flags, tail.to_vec())
         })
@@ -2289,7 +2287,7 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
 
 fn refusal_of_piece(bytes: &[u8]) -> (u32, u32, String) {
     let rec = Records::new(bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::REFUSAL);
+    assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::REFUSAL);
     let (head, text) = rec.pod_tail::<RefusalRec>().unwrap();
     (
         head.status,
@@ -2301,7 +2299,7 @@ fn refusal_of_piece(bytes: &[u8]) -> (u32, u32, String) {
 /// The call shape a media route declares (D_ROUTE_MEDIA): one accept, its mirrored remote leg.
 const CALL: busbar_ports::plane::RouteMedia = busbar_ports::plane::RouteMedia {
     accepts: 1,
-    flags: busbar_plugin_abi::plane::MS_REMOTE | busbar_plugin_abi::plane::MS_MIRROR_ONLY,
+    flags: busbar_plugin_sdk::plane::MS_REMOTE | busbar_plugin_sdk::plane::MS_MIRROR_ONLY,
 };
 
 /// A session whose route declares [`CALL`].
@@ -2530,7 +2528,7 @@ fn the_resolver_refuses_an_accept_on_an_undeclared_route_without_a_media_call() 
 #[test]
 fn the_dial_recheck_refuses_what_the_route_does_not_declare() {
     use crate::media::{DialOpening, Lines};
-    use busbar_plugin_abi::plane::MS_MIRROR_ONLY;
+    use busbar_plugin_sdk::plane::MS_MIRROR_ONLY;
     let lines = DialOpening::Lines(Lines {
         media: vec!["audio".into()],
         channels: Vec::new(),
@@ -2542,7 +2540,7 @@ fn the_dial_recheck_refuses_what_the_route_does_not_declare() {
     };
     let remote_by_lines = busbar_ports::plane::RouteMedia {
         accepts: 1,
-        flags: busbar_plugin_abi::plane::MS_REMOTE,
+        flags: busbar_plugin_sdk::plane::MS_REMOTE,
     };
     let refused = Err(RecordsDenied::Unavailable);
     assert_eq!(super::media_dial_permitted(None, &mirror), refused);
@@ -2893,7 +2891,7 @@ fn work_reaches_the_host_with_the_requests_identity() {
 
 /// PROOF-054 / PROOF-055 (LEDGER S-C4, S-C5, S-C6): can a native admin route relay a trust decision?
 /// No. A native plane reaches the trust book only through its intents, and the TRUST vocabulary is
-/// read-only (busbar-plugin-abi `kinds/plane.rs` TrustRec: TRUST_SERVES, TRUST_STATE, TRUST_VERIFY;
+/// read-only (busbar-plugin-sdk `kinds/plane.rs` TrustRec: TRUST_SERVES, TRUST_STATE, TRUST_VERIFY;
 /// `trust/plane_book.rs` `approve`: "core admin API only, never ABI, never a plane verb").
 /// [`IntentHost`] has no decide method; `port_admin::answer` serves an admin route through the same
 /// resolver, and core has no relayed decide path at all (operators decide only through
@@ -2901,7 +2899,7 @@ fn work_reaches_the_host_with_the_requests_identity() {
 /// custody, decides nothing. S-C4/S-C5/S-C6 therefore reduce to this one test.
 mod trust_relay {
     use busbar_contract::services::codes::service::op as service_op;
-    use busbar_plugin_abi::plane::{DISTRUST_UNKNOWN, TRUST_VERIFY};
+    use busbar_plugin_sdk::plane::{DISTRUST_UNKNOWN, TRUST_VERIFY};
 
     use super::*;
 
@@ -3022,7 +3020,7 @@ mod trust_relay {
 
 /// A caller-scoped redeem: the record must be present, and is deleted (CF8-MCP-HOOKPREREQ).
 fn redeem_ops() -> Vec<u8> {
-    use busbar_plugin_abi::records::RecDelRec;
+    use busbar_plugin_sdk::records::RecDelRec;
     let mut ops = Reply::new();
     ops.put_pod_tail(
         g::REC_PRED,
@@ -3159,7 +3157,7 @@ fn the_admission_screen_answers_reads_beside_a_held_write_they_cannot_see() {
 
 /// A PUSH_TARGET SET as plane-a2a states it for a task's push config: POST to the caller's webhook.
 fn push_target_set() -> It {
-    use busbar_plugin_abi::plane::tag as plane;
+    use busbar_plugin_sdk::plane::tag as plane;
     let mut recs = Reply::new();
     recs.put_text(g::H_METHOD, "POST").unwrap();
     recs.put_text(plane::PUSH_URL, "https://hook.example/cb")
@@ -3176,8 +3174,8 @@ fn push_answers(bytes: &[u8]) -> Vec<(u32, u32, String)> {
     Records::new(bytes)
         .map(|rec| {
             let rec = rec.unwrap();
-            assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::PUSH_TARGET);
-            let (ans, tail) = rec.pod_tail::<busbar_plugin_abi::plane::PushAns>().unwrap();
+            assert_eq!(rec.tag, busbar_plugin_sdk::plane::tag::PUSH_TARGET);
+            let (ans, tail) = rec.pod_tail::<busbar_plugin_sdk::plane::PushAns>().unwrap();
             (
                 ans.check,
                 ans.status,
@@ -3227,7 +3225,7 @@ fn a_push_target_beside_a_trust_check_is_answered_at_the_admission_screen_and_no
                 .map(|(from, flags, _)| (*from, *flags))
                 .collect::<Vec<_>>(),
             [
-                (FROM_CORE, busbar_plugin_abi::plane::P_PUSH),
+                (FROM_CORE, busbar_plugin_sdk::plane::P_PUSH),
                 (FROM_CORE, P_TRUST)
             ],
             "{refused:?}: the target is answered now, ahead of the trust word"
@@ -3307,7 +3305,7 @@ fn a_push_target_judged_at_the_screen_is_written_at_admission_with_the_other_hel
     let pushed = script
         .got()
         .iter()
-        .filter(|(_, flags, _)| *flags == busbar_plugin_abi::plane::P_PUSH)
+        .filter(|(_, flags, _)| *flags == busbar_plugin_sdk::plane::P_PUSH)
         .count();
     assert_eq!(
         pushed, 1,
@@ -3474,7 +3472,6 @@ fn r13_final_at_once() -> Script {
             .into_iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect(),
@@ -3493,9 +3490,7 @@ fn r13_a_run_usage_answer_keeps_its_fee_unit_row_on_the_unit_and_hands_the_run_o
         Task::begin_booked(&script, &req(), b"", &Quiet, &NoBooks, &resolver).expect("opens");
     let fee = crate::plane_driver::port_session::UsageItem {
         class: busbar_contract::plane::PER_REQUEST.into(),
-        amount: 1,
-        scale: 0,
-        source: busbar_plugin_abi::plane::SRC_REPORTED,
+        amount: 1_000_000,
     };
     assert_eq!(
         first.usage,
@@ -3509,13 +3504,13 @@ fn r13_a_run_usage_answer_keeps_its_fee_unit_row_on_the_unit_and_hands_the_run_o
         .iter()
         .map(|row| (&*row.class, row.amount))
         .collect();
-    assert_eq!(kept, [(busbar_contract::plane::PER_REQUEST, 1)]);
+    assert_eq!(kept, [(busbar_contract::plane::PER_REQUEST, 1_000_000)]);
     let mut answers = Vec::new();
     finish(task.resolve(first, &mut answers, &resolver, &Quiet)).expect("resolves");
     // The run's statement (what its receipt digest is taken over) carries no fee-unit row.
     assert_eq!(
         host.seen(),
-        [r#"run_usage run=wk-1 evidence=true rows=[("widgets", 18, 0)]"#]
+        [r#"run_usage run=wk-1 evidence=true rows=[("widgets", 18000000)]"#]
     );
 }
 

@@ -364,34 +364,94 @@ pub fn resolve_linked_string_at_config(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/secret_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/resolver_tests.rs"]
 mod resolver_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/settings_resolution_tests.rs"]
 mod settings_resolution_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/linked_secret_hardening_tests.rs"]
 mod linked_secret_hardening_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/loader_declared_settings.rs"]
 mod loader_declared_settings;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")] // shards c and d (config, config_validate, auth_bindings tests) install it
 pub(crate) fn install_normal_root_metadata() {
-    super::tests::install_normal_root_metadata();
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let source = include_str!("../../../../dist/default/Cargo.toml");
+        let table = |name: &str| -> Vec<(&'static str, &'static str)> {
+            let heading = format!("[package.metadata.busbar.{name}]");
+            let mut inside = false;
+            source
+                .lines()
+                .filter_map(|line| {
+                    let line = line.trim();
+                    if line.starts_with('[') {
+                        inside = line == heading;
+                        return None;
+                    }
+                    if !inside || line.is_empty() || line.starts_with('#') {
+                        return None;
+                    }
+                    let (key, value) = line.split_once('=').expect("normal metadata assignment");
+                    let key = key.trim().trim_matches('"').to_string();
+                    let value: String = serde_json::from_str(value.trim())
+                        .expect("normal metadata is a quoted string");
+                    Some((
+                        &*Box::leak(key.into_boxed_str()),
+                        &*Box::leak(value.into_boxed_str()),
+                    ))
+                })
+                .collect()
+        };
+        let operator = table("operator-auth");
+        let row = operator
+            .iter()
+            .find(|(key, _)| *key == "row")
+            .expect("normal root operator row")
+            .1;
+        let names = table("linked-name");
+        let provider = names
+            .iter()
+            .find(|(key, _)| *key == row)
+            .expect("normal root operator provider name")
+            .1;
+        // The normal root's operator row, as process start judges it from the admitted rows
+        // (OPERATOR-FROM-ADMITTED-AUTH §3.3): its key answers, and its principal stays the
+        // metadata's (none).
+        busbar_kernel_identity::operator::install_operator(
+            busbar_kernel_identity::operator::OperatorBinding::Bound(
+                busbar_kernel_identity::operator::Judged {
+                    words: Ok(Some(busbar_contract::auth_calls::OperatorClaim {
+                        provider: provider.to_owned(),
+                        canonical: provider.to_owned(),
+                        principal: busbar_kernel_identity::operator::words()
+                            .principal_id
+                            .to_owned(),
+                        first_party: true,
+                        version: String::new(),
+                        signer: String::new(),
+                    })),
+                    inert: Vec::new(),
+                },
+            ),
+        );
+    });
 }
 
 #[cfg(test)]

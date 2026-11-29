@@ -33,6 +33,13 @@ impl AsyncRecords {
         instance: &str,
         schemas: impl IntoIterator<Item = S>,
     ) -> Result<Self, host_records::Error> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one schema entry per record kind the instance declared at admission (plus the chain-life schema), held for the call's store access"
+            )
+        )]
         let result = Self {
             store,
             instance: instance.into(),

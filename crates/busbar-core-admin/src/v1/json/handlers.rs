@@ -738,7 +738,7 @@ async fn get_usage_series(
         ok_or_respond!(boxed day("to")),
         window,
     ) {
-        (None, None, Some(w)) if w % step == 0 => (w, w),
+        (None, None, Some(w)) if w.is_multiple_of(step) => (w, w),
         (None, None, Some(w)) => {
             return bad(format!(
                 "window must be a UTC-day bucket start (a multiple of {step}); got {w}"
@@ -2004,11 +2004,11 @@ async fn get_audit_as(
     let mint = |at: &AuditPosition| {
         at.mint(&scope)
             .map(|key| cursor::encode_key("audit", &filter, &key))
-            .ok_or_else(cursor::capacity)
+            .ok_or(())
     };
     let restart_at = |at: &AuditPosition| match mint(at) {
         Ok(restart) => cursor::expired(restart),
-        Err(refused) => refused,
+        Err(()) => cursor::capacity(),
     };
     let w = ok_or_respond!(boxed cursor::window_with(
         &q,
@@ -2151,7 +2151,7 @@ async fn get_audit_as(
     };
     let next_cursor = match minted {
         Ok(next_cursor) => next_cursor,
-        Err(refused) => return refused,
+        Err(()) => return cursor::capacity(),
     };
     let mut body = json!(page);
     body["next_cursor"] = json!(next_cursor);
@@ -2437,7 +2437,7 @@ pub(crate) async fn put_auth(
     let judged = handle.load();
     let survives = !req.admin_auth.is_empty() && {
         let mut candidate = busbar_kernel::state::App::clone(&judged);
-        candidate.admin_chain = req.admin_auth.clone();
+        candidate.admin_chain.clone_from(&req.admin_auth);
         busbar_kernel::auth::dry_run_admin_scope_for(
             &candidate,
             &headers,
@@ -3012,8 +3012,7 @@ pub(crate) async fn apply_config(
     }
 
     let ApplyConfigReq { config, providers } = req;
-    let parse: BodyParser =
-        |config, grammar| busbar_kernel::config::deploy_from_deserializer(config, grammar);
+    let parse: BodyParser = busbar_kernel::config::deploy_from_deserializer;
     let out = config_transaction(&handle, move |txn| {
         let current = txn.app();
         if let Some(e) = stale_if_match(expected, current.config_version) {
@@ -4326,8 +4325,7 @@ pub(crate) async fn validate_config(
         return err_json(&AdminError::Validation(refusal));
     }
 
-    let parse: BodyParser =
-        |config, grammar| busbar_kernel::config::deploy_from_deserializer(config, grammar);
+    let parse: BodyParser = busbar_kernel::config::deploy_from_deserializer;
     match service(&handle)
         .validate_config(req.config, req.providers, parse)
         .await

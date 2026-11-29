@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 
 use busbar_kernel::config::min3::ProvisioningCfg;
 use busbar_kernel::directory::{GuardView, KernelDirectory};
-use busbar_plugin_abi::host_side::needs::NeedErr;
+use busbar_plugin_sdk::host_side::needs::NeedErr;
 
 /// The mount prefix; the claimed pattern is `/provision/<instance>/{*rest}`.
 pub const MOUNT_PREFIX: &str = "/provision/";

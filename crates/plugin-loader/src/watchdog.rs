@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_plugin_abi::host_side::watch::{
-    ENTRY_CANCEL, ENTRY_CLOSE, ENTRY_DESCRIBE, ENTRY_OPEN, ENTRY_RESUME,
+use busbar_plugin_sdk::host_side::watch::{
+    ENTRY_CANCEL, ENTRY_CLOSE, ENTRY_DESCRIBE, ENTRY_DRAIN, ENTRY_HEALTH, ENTRY_OPEN, ENTRY_RESUME,
 };
-use busbar_plugin_abi::records::CEIL_OPEN;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::records::CEIL_OPEN;
+use busbar_plugin_sdk::types::KindCode;
 
 use crate::instance::SlotTable;
 
@@ -42,7 +42,7 @@ impl Holder<'static> {
 
 impl<'a> Holder<'a> {
     /// From the watch table's record of the claim.
-    pub fn of(held: &'a busbar_plugin_abi::host_side::watch::Held) -> Holder<'a> {
+    pub fn of(held: &'a busbar_plugin_sdk::host_side::watch::Held) -> Holder<'a> {
         Holder {
             name: held.thread_name.as_deref(),
             id: held.thread_id,
@@ -54,51 +54,25 @@ impl<'a> Holder<'a> {
 /// The name of a watchdog entry index: a kind's method by its table index (the same index the one
 /// crossing place calls), or one of the five header entries.
 pub fn entry_name(kind: KindCode, entry: u8) -> &'static str {
-    const STORE: [&str; 5] = ["read", "scan", "commit", "clock", "info"];
-    const SECRET: [&str; 1] = ["resolve"];
-    const AUTH: [&str; 7] = [
-        "verify",
-        "login",
-        "outbound",
-        "refresh",
-        "serve",
-        "frame",
-        "verify_io",
-    ];
-    const HOOK: [&str; 2] = ["on", "on_io"];
-    const EXPORT: [&str; 3] = ["deliver", "render", "confirm"];
-    const PLANE: [&str; 11] = [
-        "request",
-        "upstream",
-        "piece",
-        "end",
-        "rewrite",
-        "render",
-        "admin",
-        "probe",
-        "demux",
-        "select_resources",
-        "channel",
-    ];
-    const TRANSPORT: [&str; 7] = [
-        "begin", "ingest", "emit", "timer", "datagram", "event", "offer",
-    ];
     match entry {
         ENTRY_DESCRIBE => return "describe",
         ENTRY_OPEN => return "open",
         ENTRY_RESUME => return "resume",
         ENTRY_CANCEL => return "cancel",
         ENTRY_CLOSE => return "close",
+        ENTRY_HEALTH => return "health",
+        ENTRY_DRAIN => return "drain",
         _ => {}
     }
     let methods: &[&str] = match kind {
-        KindCode::Store => &STORE,
-        KindCode::Secret => &SECRET,
-        KindCode::Auth => &AUTH,
-        KindCode::Hook => &HOOK,
-        KindCode::Export => &EXPORT,
-        KindCode::Plane => &PLANE,
-        KindCode::Transport => &TRANSPORT,
+        // The kinds' own method tables (one alphabet): the same index the one crossing place calls.
+        KindCode::Store => &busbar_plugin_sdk::store::METHODS,
+        KindCode::Secret => &busbar_plugin_sdk::secret::METHODS,
+        KindCode::Auth => &busbar_plugin_sdk::auth::METHODS,
+        KindCode::Hook => &busbar_plugin_sdk::hook::METHODS,
+        KindCode::Export => &busbar_plugin_sdk::export::METHODS,
+        KindCode::Plane => &busbar_plugin_sdk::plane::METHODS,
+        KindCode::Transport => &busbar_plugin_sdk::transport::METHODS,
     };
     methods
         .get(usize::from(entry))
@@ -158,7 +132,7 @@ pub(crate) fn hard_limit_us(entry: u8, ceiling_us: u32) -> u32 {
 /// opened). The scan reports a method entry at its hard limit, not at its soft ceiling: a call that runs past
 /// the ceiling and returns changes no state.
 pub(crate) fn scan_once(table: &SlotTable) {
-    busbar_plugin_abi::host_side::watch::scan_held(
+    busbar_plugin_sdk::host_side::watch::scan_held(
         |slot, entry| {
             let (ceiling_us, epoch) = table.watch_view(slot, entry);
             (hard_limit_us(entry, ceiling_us), epoch)
@@ -352,7 +326,7 @@ mod holder_tests {
 
     #[test]
     fn a_report_carries_the_thread_the_watch_table_recorded() {
-        let held = busbar_plugin_abi::host_side::watch::Held {
+        let held = busbar_plugin_sdk::host_side::watch::Held {
             thread_name: Some("busbar-worker-3".into()),
             thread_id: 41,
             word: 7,
@@ -367,8 +341,8 @@ mod holder_tests {
 mod soft_ceiling_tests {
     use std::sync::atomic::AtomicBool;
 
-    use busbar_plugin_abi::host_side::scrub::Scrub;
-    use busbar_plugin_abi::host_side::watch::{enter, init, leave};
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::host_side::watch::{enter, init, leave};
 
     use super::*;
     use crate::call::kinds;

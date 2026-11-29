@@ -130,10 +130,12 @@ pub(crate) fn base_deploy() -> DeployCfg {
         groups: Default::default(),
         plane_rate_cards: Default::default(),
         plane_fees: Default::default(),
+        plane_expected_units: Default::default(),
         plane_insecure_transport: Default::default(),
         plane_routes: Default::default(),
         plane_reserved: Default::default(),
         plane_registration_hooks: Default::default(),
+        pricing: Default::default(),
         instance_sections: Default::default(),
         backend_section: None,
         store: None,
@@ -2963,6 +2965,7 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
     // (serde's backticked list). `config_version` is the 1.6.0 stamp (MIGRATE-ON-BOOT r42 §3, 257c).
     // `node` is the X6A-NODEID section (operator `node.id`), declared after `shutdown`.
     // Rule 3's sentence follows the unknown-field refusal (4a7485fe98, prepass.rs).
+    // `pricing` is the one pricing table (owner pricing scheme), declared after `groups`.
     assert_eq!(
         error.to_string(),
         "bogus_key: unknown field `bogus_key`, expected one of `config_version`, `listen`, \
@@ -2970,7 +2973,7 @@ fn core_sections_parse_directly_and_are_named_in_unknown_field_errors() {
          `admin_listen`, `config`, `providers_file`, `log`, `issuer`, `admin_tls`, \
          `admin_listen_insecure_transport`, \
          `admin_require_mtls`, `auth`, `identity-providers`, `providers`, \
-         `hooks`, `groups`, `store`, \
+         `hooks`, `groups`, `pricing`, `store`, \
          `secrets`, `advanced`, `shutdown`, `node`, `client_address`, `outbound`, `export`, \
          `plugins`, `security`, `limits`, `health`, `routing`, \
          `telemetry`, `records`, `audit`, `trust`. `bogus_key` is not a core section and no \
@@ -3389,69 +3392,7 @@ fn admit_ranking_words() {
     );
 }
 
-pub(crate) fn install_normal_root_metadata() {
-    static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| {
-        let source = include_str!("../../../../../dist/default/Cargo.toml");
-        let table = |name: &str| -> Vec<(&'static str, &'static str)> {
-            let heading = format!("[package.metadata.busbar.{name}]");
-            let mut inside = false;
-            source
-                .lines()
-                .filter_map(|line| {
-                    let line = line.trim();
-                    if line.starts_with('[') {
-                        inside = line == heading;
-                        return None;
-                    }
-                    if !inside || line.is_empty() || line.starts_with('#') {
-                        return None;
-                    }
-                    let (key, value) = line.split_once('=').expect("normal metadata assignment");
-                    let key = key.trim().trim_matches('"').to_string();
-                    let value: String = serde_json::from_str(value.trim())
-                        .expect("normal metadata is a quoted string");
-                    Some((
-                        &*Box::leak(key.into_boxed_str()),
-                        &*Box::leak(value.into_boxed_str()),
-                    ))
-                })
-                .collect()
-        };
-        let operator = table("operator-auth");
-        let row = operator
-            .iter()
-            .find(|(key, _)| *key == "row")
-            .expect("normal root operator row")
-            .1;
-        let names = table("linked-name");
-        let provider = names
-            .iter()
-            .find(|(key, _)| *key == row)
-            .expect("normal root operator provider name")
-            .1;
-        // The normal root's operator row, as process start judges it from the admitted rows
-        // (OPERATOR-FROM-ADMITTED-AUTH §3.3): its key answers, and its principal stays the
-        // metadata's (none).
-        busbar_kernel_identity::operator::install_operator(
-            busbar_kernel_identity::operator::OperatorBinding::Bound(
-                busbar_kernel_identity::operator::Judged {
-                    words: Ok(Some(busbar_contract::auth_calls::OperatorClaim {
-                        provider: provider.to_owned(),
-                        canonical: provider.to_owned(),
-                        principal: busbar_kernel_identity::operator::words()
-                            .principal_id
-                            .to_owned(),
-                        first_party: true,
-                        version: String::new(),
-                        signer: String::new(),
-                    })),
-                    inert: Vec::new(),
-                },
-            ),
-        );
-    });
-}
+pub(crate) use crate::config::secret::install_normal_root_metadata; // a fixture: auth_bindings (shard d) and config_validate use it too
 
 /// MIGRATE-ON-BOOT r42 §3: a stamped config.yaml (`config_version: 1`, its first key) passes the
 /// strict parse; the seam has already judged the value.

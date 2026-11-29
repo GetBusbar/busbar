@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The engine-side half of the fixture verifier: a neutral token-verifying `kind: auth` image
-//! (`crates/busbar-plugin-test/tests/fixtures/fixture_verifier_image.rs`, built by `scripts/test-libs.sh`,
+//! (`crates/busbar-plugin-test/tests/fixtures/fixture_verifier_image.rs`, built by `busbar-ci-checks test-libs`,
 //! `BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB`). Core's admin, custody and mint tests need an admitted identity provider
 //! that answers a verified subject, groups, an expiry and an audience; they prove core's behaviour, never a vendor's.
 //! This module stages that image and builds the credentials and settings it reads. Core names no plugin here.
@@ -81,7 +81,7 @@ pub fn cdylib_path() -> std::path::PathBuf {
     crate::root::exit::needs_dropped_in_plugins("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB");
     let path = std::path::PathBuf::from(
         std::env::var_os("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB").unwrap_or_else(|| {
-            panic!("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB is unset: it names the fixture verifier image (. scripts/test-libs.sh && test_libs); this test never skips")
+            panic!("BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB is unset: it names the fixture verifier image (busbar-ci-checks test-libs); this test never skips")
         }),
     );
     assert!(

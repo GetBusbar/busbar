@@ -63,9 +63,9 @@ use std::sync::Mutex;
 
 use busbar_contract::redacted::Secret;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, M_LOGIN, SECURITY_CHECK};
-use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, M_LOGIN, SECURITY_CHECK};
+use busbar_plugin_sdk::fail::{CallError, FaultReason};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::auth::{
     AuthIn, AuthPort, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
     UpstreamIn, Verify, VerifyAnswer,
@@ -803,7 +803,7 @@ async fn the_pin_and_the_location_check_are_one_origin_function() {
 /// A hosted sign-in's identity as a login plugin answers it: the provider's stable subject, its
 /// groups, and an `email` and a `name` claim.
 fn signed_in(subject: &str, groups: &[&str]) -> Identity {
-    use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+    use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
     use busbar_ports::auth::{decode_verify_ok, VerifyOk};
     let mut records = Reply::new();
     records.put_text(tag::ID_SUBJECT, subject).unwrap();

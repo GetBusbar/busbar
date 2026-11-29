@@ -109,11 +109,15 @@ pub fn remove(path: &Path) -> io::Result<()> {
 /// A path that already exists as anything other than a directory is refused (`AlreadyExists`, as
 /// `std::fs::create_dir_all` answers), never reported as the directory the caller asked for.
 pub fn create_dir_all(path: &Path) -> io::Result<()> {
-    if path.as_os_str().is_empty() || path.is_dir() {
+    if path.as_os_str().is_empty() {
         return Ok(());
     }
-    if path.exists() {
-        return Err(crate::cold::durable::not_a_directory(path));
+    // One look at the path: `is_dir` then `exists` were two, and a racer creating the
+    // directory between them read as "exists and is not a directory".
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_dir() => return Ok(()),
+        Ok(_) => return Err(crate::cold::durable::not_a_directory(path)),
+        Err(_) => {}
     }
     // Only a missing ancestor is created; an existing one that is not a directory is left to
     // `create_dir`, whose own error (`NotADirectory`) names the real failure.

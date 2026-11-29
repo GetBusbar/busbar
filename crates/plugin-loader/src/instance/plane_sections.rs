@@ -12,9 +12,9 @@
 
 use std::collections::BTreeMap;
 
-use busbar_plugin_abi::plane::{tag as t, RouteRec, ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY};
-use busbar_plugin_abi::records::Rec;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane::{tag as t, RouteRec, ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY};
+use busbar_plugin_sdk::records::Rec;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::{Described, Images};
 

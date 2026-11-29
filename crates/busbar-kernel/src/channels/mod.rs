@@ -3,8 +3,8 @@
 
 //! Shared upstream channels: one long-lived stdio child or held HTTP request shared by many plane sessions, and the session signal registry (IF §12.19). The attachment side is real; the stdio/HTTP carrier driver (spawn, framing, demux) builds a `Link` per generation and calls `Attachment::linked` (W1-K8A).
 
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::records::Records;
 
 use crate::plugin_records::RecordsDenied;
 use crate::upstreams::UpstreamDef;
@@ -16,33 +16,33 @@ pub mod ask_line;
 pub mod authority;
 pub mod budget;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod budget_tests;
 pub mod carrier;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod carrier_tests;
 pub mod frame;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod frame_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod guarded_link_tests;
 pub mod line_carriers;
 pub mod link;
 pub mod protected;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod protected_tests;
 pub mod respawn;
 pub mod signals;
 pub mod stdio;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod stdio_tests;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;
 
 /// One long-lived upstream connection shared by many plane sessions: a stdio child (CARRIER_STDIO) or a held
@@ -98,7 +98,7 @@ pub struct ChannelReq<'a> {
 }
 impl ChannelReq<'_> {
     pub(crate) fn check_command(&self, upstream: &UpstreamDef) -> Result<(), RecordsDenied> {
-        if self.carrier == busbar_plugin_abi::plane::CARRIER_STDIO {
+        if self.carrier == busbar_plugin_sdk::plane::CARRIER_STDIO {
             self.command
                 .ok_or(RecordsDenied::Invalid)?
                 .check(upstream)?;

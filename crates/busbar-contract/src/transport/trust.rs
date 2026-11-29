@@ -73,51 +73,14 @@ impl EgressTrust {
     }
 }
 
-/// THE TAG of a key pin's canonical spelling: `sha256/<standard base64>`, the spelling an operator
-pub const KEY_PIN_TAG: &str = crate::digest::SHA256_TAG;
+/// The key-pin tag (`sha256/`), the written-pin refusal and the one reader of a written key pin: the sdk's (`net`),
+/// so a plugin validating its own settings reads a pin exactly as core does.
+pub use busbar_plugin_sdk::net::{canonical_key_pin, BadKeyPin, KEY_PIN_TAG};
 
 /// THE ONE SPELLING OF A KEY PIN: the SHA-256 of a certificate's whole SubjectPublicKeyInfo (its
 #[must_use]
 pub fn key_pin(subject_public_key_info: &[u8]) -> String {
     crate::digest::sha256_tagged(subject_public_key_info)
-}
-
-/// A written key pin that names no SHA-256 digest: why, never the value itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BadKeyPin(pub &'static str);
-
-impl std::fmt::Display for BadKeyPin {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the key pin is not `sha256/<base64>` of a 32-byte SHA-256 SubjectPublicKeyInfo digest \
-             (nor its plain base64 alias): {}",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for BadKeyPin {}
-
-/// THE ONE READER OF A WRITTEN KEY PIN, to its canonical spelling ([`key_pin`]), surrounding
-pub fn canonical_key_pin(written: &str) -> Result<String, BadKeyPin> {
-    use base64::Engine as _;
-    let decode = |encoded: &str| -> Option<[u8; 32]> {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .ok()?;
-        bytes.try_into().ok()
-    };
-    let written = written.trim();
-    let digest = written
-        .strip_prefix(KEY_PIN_TAG)
-        .and_then(decode)
-        .or_else(|| decode(written))
-        .ok_or(BadKeyPin(
-            "it is neither `sha256/` and the standard, padded base64 of 32 bytes, nor that base64 \
-             alone",
-        ))?;
-    Ok(crate::digest::tagged(&digest))
 }
 
 /// THE TRUST ANCHORS OF ONE DESTINATION a need reaches: the

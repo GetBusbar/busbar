@@ -302,6 +302,13 @@ impl PlaneMoney {
             }
         }
         let lanes = || std::iter::once(&policy.serving_subject).chain(policy.rated_subjects.iter());
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per observation scope issued: subjects capped at 16 (rated_subjects.len() > 15 refused above) and budgets bounded by the key's configured budget chain"
+            )
+        )]
         let subjects = lanes()
             .enumerate()
             .map(
@@ -336,6 +343,13 @@ impl PlaneMoney {
         let ordinary = self
             .gov
             .ordinary_budget_state(&money.cost, &money.key, money.arrived);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per observation scope issued: subjects capped at 16 (rated_subjects.len() > 15 refused above) and budgets bounded by the key's configured budget chain"
+            )
+        )]
         let budgets = chain
             .iter()
             .filter(|b| b.applies_to(plane, set))
@@ -469,33 +483,6 @@ impl PlaneMoney {
         open.observation_binding = Some(Arc::new(binding.clone()));
         open.observation_created = None;
         open.observation = Some(Arc::new(bound));
-        Ok(())
-    }
-
-    /// Check original durable pricing without disclosing prices or accepting guest authority.
-    pub(crate) async fn require_observation_classes(
-        &self,
-        unit: UnitKey,
-        required: &[u32],
-    ) -> Result<(), ObservationRuntimeError> {
-        if required.is_empty() {
-            return Ok(());
-        }
-        let bound = self
-            .shard(unit)
-            .get(&unit)
-            .and_then(|open| open.observation.clone())
-            .ok_or(ObservationRuntimeError::Unauthorized)?;
-        let binding = self.observation_store()?.binding(&bound).await?;
-        if required.iter().any(|class| {
-            !binding.classes.contains_key(class)
-                || binding
-                    .subjects
-                    .iter()
-                    .any(|subject| !subject.rates_nanos.contains_key(class))
-        }) {
-            return Err(ObservationRuntimeError::Unpriced);
-        }
         Ok(())
     }
 

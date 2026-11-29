@@ -130,7 +130,7 @@ fn concurrent_cores_never_exceed_either_ceiling_even_releasing_on_another_core()
                     if held.len() > 64 {
                         // Half of the oldest credits drop here, half on worker 5.
                         for (n, credit) in held.drain(..32).enumerate() {
-                            if n % 2 == 0 {
+                            if n.is_multiple_of(2) {
                                 hand_off.send(credit).unwrap();
                             }
                         }

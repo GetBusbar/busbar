@@ -263,10 +263,11 @@ async fn far_end_keep_alive_over(
             let acceptor = acceptor.clone();
             tokio::spawn(async move {
                 match acceptor {
-                    Some(acceptor) => match acceptor.accept(conn).await {
-                        Ok(conn) => keep_alive_loop(conn, reply, seen).await,
-                        Err(_) => {}
-                    },
+                    Some(acceptor) => {
+                        if let Ok(conn) = acceptor.accept(conn).await {
+                            keep_alive_loop(conn, reply, seen).await
+                        }
+                    }
                     None => keep_alive_loop(conn, reply, seen).await,
                 }
             });
@@ -524,7 +525,7 @@ async fn measure(
     // The process-wide buffer queues are lock-free, but every pop and push is a CAS on a line all
     // cores share: each block taken from them or given back is one shared take. Their observer is
     // the queues' own instrument (production installs none); this process installs only this one.
-    busbar_plugin_abi::host_side::out_bufs::observe_bufs(|_| {
+    busbar_plugin_sdk::host_side::out_bufs::observe_bufs(|_| {
         busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
     });
     let key = fixture.mint("work-budget", &[SERVING_POOL]).await;
@@ -876,7 +877,7 @@ async fn a_buffered_openai_request_to_a_keep_alive_https_upstream_stays_within_i
 async fn plugin_records_operations_stay_within_their_clock_read_budget() {
     use busbar_kernel::persistence::test_backend::{attach, Backend};
     use busbar_kernel::plugin_records::{PluginRecords, Scope, StoreRecords};
-    use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
+    use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
     use std::sync::atomic::Ordering;
 
     const STORE_S: u64 = 1_000_000_000;
@@ -887,7 +888,7 @@ async fn plugin_records_operations_stay_within_their_clock_read_budget() {
     ));
     let who = Caller {
         plugin: "auth-webhook-signature",
-        kind: busbar_plugin_abi::types::KindCode::Plane,
+        kind: busbar_plugin_sdk::types::KindCode::Plane,
         name: "hooks",
         instance: 7,
         slot: 0,
@@ -968,8 +969,8 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
     use busbar_kernel::governance::batch::run_tail::{RunBinding, RunBook, RunId};
     use busbar_kernel::host_work::RecoveryBinding;
     use busbar_kernel::plane_driver::port_work::StoreWork;
-    use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-    use busbar_plugin_abi::records::{tag, Reply, Writer};
+    use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+    use busbar_plugin_sdk::records::{tag, Reply, Writer};
     use std::sync::Arc;
 
     const SECTION: &str = "run_create";
@@ -1002,7 +1003,7 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
         work.set_recovery_ready(true);
         let who = Caller {
             plugin: "plane-widgets",
-            kind: busbar_plugin_abi::types::KindCode::Plane,
+            kind: busbar_plugin_sdk::types::KindCode::Plane,
             name: "widgets",
             instance: 7,
             slot: 0,

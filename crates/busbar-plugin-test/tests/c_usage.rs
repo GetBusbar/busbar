@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-USAGE mapping arm: an undeclared USAGE class is dropped and named for the audit.
+//! C-USAGE mapping arm: an undeclared LEDGER thing is dropped and named for the audit.
 //! The actual event is asserted by kernel port_money_tests::
 //! a_dropped_class_is_audited_degraded_under_the_principal_once_per_checkpoint.
 //!
@@ -14,7 +14,6 @@ use busbar_kernel::plane_driver::usage::UsageInvalid;
 use busbar_kernel::plane_driver::usage::{
     bill, Bill, DeclaredClass, DeclaredClasses, Ending, SessionUsage,
 };
-use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED, UNIT_COUNT};
 use busbar_ports::plane::UsageClass;
 
 const TOKENS: MeterClassId = MeterClassId::new("tokens");
@@ -23,7 +22,7 @@ const TOKENS: MeterClassId = MeterClassId::new("tokens");
 fn an_undeclared_usage_class_is_dropped_and_named_for_the_audit() {
     let declared = DeclaredClasses::new(vec![DeclaredClass {
         class: TOKENS,
-        unit: UNIT_COUNT,
+        unit: 0,
         expected_units: f64::NAN,
     }]);
     // The session keeps the classes its plane described (NEEDS 142); the mapping is the second check:
@@ -32,37 +31,20 @@ fn an_undeclared_usage_class_is_dropped_and_named_for_the_audit() {
         .into_iter()
         .map(|class| UsageClass {
             class: class.into(),
-            unit: UNIT_COUNT,
             expected_units: None,
         })
         .collect();
     let mut session = SessionUsage::declared(described);
     assert_eq!(
-        session.answer(
-            "videos",
-            UsageRec {
-                amount: 3,
-                scale: 0,
-                source: SRC_REPORTED,
-            },
-        ),
+        session.ledger("videos", 3_000_000),
         Err(UsageInvalid::Class),
         "a class the plane never described is refused by the session and never kept"
     );
     for class in ["tokens", "images"] {
-        session
-            .answer(
-                class,
-                UsageRec {
-                    amount: 3,
-                    scale: 0,
-                    source: SRC_REPORTED,
-                },
-            )
-            .unwrap();
+        session.ledger(class, 3_000_000).unwrap();
     }
     let Bill::Usage(kept) = bill(Ending::End, &session) else {
-        panic!("an end with USAGE bills it");
+        panic!("an end with LEDGER rows bills them");
     };
     let mapped = declared.map(kept);
     assert_eq!(

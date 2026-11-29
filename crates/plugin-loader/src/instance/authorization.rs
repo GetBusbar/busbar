@@ -29,11 +29,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_contract::json::{self, JsonType, JsonValueTrait as _};
 use busbar_contract::net::{self, IpAddr, Ipv6Addr};
-use busbar_plugin_abi::auth::{AUTHORIZATION_ENDPOINT_MAX, FB_LOGIN_REDIRECT};
-use busbar_plugin_abi::fail::{refused, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::types::KindCode;
-use busbar_ports::codec::auth::decode_authorization_statement;
+use busbar_plugin_sdk::auth::{AUTHORIZATION_ENDPOINT_MAX, FB_LOGIN_REDIRECT};
+use busbar_plugin_sdk::fail::{refused, CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::codec::auth::decode_authorization_statement;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
 
 use super::operator_hosts::{at_browser_redirect_positions, every_browser_redirect_value};
@@ -175,7 +175,7 @@ pub(crate) fn settled_unwritten_origin(
             let moved = match node.as_str().map(pinned_origin) {
                 Some(Ok(origin)) => written_origins.contains(&origin),
                 // A string that pins nothing, or a reference object: only the same value he wrote there.
-                _ => written.iter().any(|w| *w == *node),
+                _ => written.contains(node),
             };
             !moved
         })
@@ -250,7 +250,7 @@ impl Registry {
         let stated = decode_authorization_statement(answer)
             .map_err(|e| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e))))?;
         let (module, _) = self.image_of(s.identity);
-        let held = held_values(s.config_json, &described.endpoint_paths())
+        let held = held_values(s.config_json, described.endpoint_paths())
             .map_err(|()| not_json(s.name, module))?;
         let Some(text) = stated else {
             return Ok(AuthorizationOrigins {
@@ -288,7 +288,7 @@ impl Registry {
             return;
         }
         // A bag that is not JSON: the open refuses it (R4); --validate notes nothing for it.
-        let held = held_values(s.config_json, &paths).unwrap_or_default();
+        let held = held_values(s.config_json, paths).unwrap_or_default();
         let note = |source| {
             keep(OriginNote {
                 instance: s.name.into(),
@@ -356,7 +356,12 @@ pub struct OriginChange {
     pub after: Option<Box<str>>,
 }
 
-static GENERATIONS: Mutex<Vec<(Box<str>, Option<Box<str>>)>> = Mutex::new(Vec::new());
+/// One remembered origin: the instance name and the origin it last served (`None`: none).
+type Remembered = (Box<str>, Option<Box<str>>);
+/// One staged origin change: the instance name, the new origin and the one it replaces.
+type Staged = (Box<str>, Box<str>, Option<Box<str>>);
+
+static GENERATIONS: Mutex<Vec<Remembered>> = Mutex::new(Vec::new());
 
 /// The most instances [`StagedOrigins`] remembers; past it the oldest are forgotten.
 pub const REMEMBERED: usize = 4096;
@@ -391,7 +396,7 @@ pub(crate) type OriginMemory = Mutex<Vec<(Box<str>, Option<Box<str>>)>>;
 /// moves the memory the next generation is compared with.
 pub struct StagedOrigins {
     memory: &'static OriginMemory,
-    staged: Mutex<Vec<(Box<str>, Box<str>, Option<Box<str>>)>>,
+    staged: Mutex<Vec<Staged>>,
 }
 
 impl Default for StagedOrigins {

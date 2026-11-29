@@ -179,7 +179,7 @@ impl Rig {
             UnitMoney {
                 key: self.key.clone(),
                 cost: self.cost.clone(),
-                member_set: String::new(),
+                member_set: Default::default(),
                 lane: lane(plane).into(),
                 classes: Arc::from(vec!["widgets".to_string(), "gadgets".to_string()]),
                 arrived: NOW,

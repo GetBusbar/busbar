@@ -1,3 +1,27 @@
+# SDKCRATE (mr/sdk-int b95f47f72a, the one-unsafe-crate ruling SDK-CRATE-DESIGN §10): busbar-ffi is a new core crate
+# row (5097), the designed single crate that holds `unsafe`, split back out of busbar-plugin-sdk's src/ffi, so its
+# lines were already in the sdk row and move between rows (the split itself is +3). Total 423483 -> 426974 (+3491):
+# the exact count by the core_lines.rs rules (count_tree) at this tip, every crate row re-taken there. The growth is
+# the SDK branch's commits that did not record their own delta here, per commit by the same rules: busbar-plugin-sdk
+# made one crate +785, its http1/date/codec helpers +907, secure::SecureString +136, the generic handshake +354,
+# host_side codec modules +9, lint and canon -2/+30; the one-codec moves (core names the sdk's numbers, records and
+# packers) +679 net; busbar-ffi takes all of core's unsafe +296; the generic LEDGER record and non-plane LEDGER rows
+# and the one pricing table +911; sr5c (a plane holds its lent request body) +231; REVIEW M9 (the retired plane
+# attempt path deleted) -847; one-codec MAX_DEPTH named from the sdk -1. No crate is counted twice (no source file
+# appears under two crates). Owner approval 28 Nov 2026: 2a = "fat and slow core accepted, size is 2b"; the growth is recorded, not reclaimed, in 2a, with the ledger channel (~+220, busbar-ports most of it) that replaces the process-wide sink slot.
+# PT2a named scope "host streaming digest" (PM ACK 2026-11-28, rc.2 HOSTDIGEST): busbar-plugin-sdk +205,
+# plugin-loader +31 (ACK +18; +13 the SHA-384/512 stream arms), busbar-crypto +65 and busbar-crypto-backend +52 (backend API 5, PM item 2); total +353, no headroom.
+# PT1 remaining operation scopes: PM named scope ACK (2026-11-27), two sites and redundant block.
+# Exact count 422845 -> 422857 (+12); no added headroom or lint waiver.
+# PT1 stable statement attributes: PM named scope ACK (2026-11-27), 16 required bindings.
+# Exact count 422829 -> 422845 (+16); no added headroom or lint waiver.
+# PT1 mandatory narrow lint scopes: PM named scope ACK (2026-11-27), 233 findings repaired.
+# Exact count 421826 -> 422829 (+1003); no added headroom or behavior waiver.
+# PT1 ownership/FIFO bounds and admitted-carrier fix: security/plugin_states named source ACK (2026-11-27).
+# Exact core_lines.rs count at f030821577 + scoped fix batch: 421776 -> 421826 (+50), no headroom.
+# PT1 lint follow-up (job 189672): 2A named scope ACK, exact 421780 -> 421776; no added headroom.
+# PT1 engine !3331: 2A named scope ACK (2026-11-26), existing security/cap/lint repairs only.
+# Exact core_lines.rs count rules at f0fb8b2b79: 420317 -> 421780 (+1463), no headroom; no behavior waiver.
 # core-lines ratchet baseline (DOWN-ONLY; see pm/designs/CORE-SIZE-PLAN.md).
 # Product code lines per shipped core crate under crates/<crate>/src, excluding busbar-plugin-test and
 # busbar-plugin-bench. The counter matches count2.sh (size-cmp/auth-growth): only *.rs; no tests/ (or
@@ -70,30 +94,39 @@
 # pt1/round-n50: total 420183 -> 420190, the exact count at the round tip, no headroom; +7 = approved fixes (1B standing term): N47-TLS-FIRST-BYTE ca31992d93 +3 (busbar root/listener_native.rs peek; 2A-move 17:39), WBAUDIT c2 c0229f0e25 +4 (kernel prices/runtime.rs maintain(); r1 + 2A-move 17:38, red shown 41124). E8 ALLOW row drop d060efa08a (n49, test file): 0.
 # pt1/round-n51: total 420190 -> 420202, the exact count at the round tip, no headroom; +12 = PLUG-A2A-OPEN-4K 99818c41ee (plugin-loader chains.rs +13, check_host.rs -1; 2A-move APPROVED 17:46; 1B standing term, approved fix). A33A-GEMINI 7a16059ec8 + 11a3caac4b (openapi.json, api_revision.rs digest, docs), A33A-S/R c304833897 + 681c8b6a62 + docs fixup (e2e cards, docs), plane-llm 5e47bd4c and plane-streaming 18bb5b6e72 repins (dist/default manifest + lock source lines): 0.
 # pt1/round-n54: total 420202 -> 420317, the exact count at the round tip, no headroom; +115 = READ-SECTION-KEYNAMES 083753fb23 + d93242372c +95 (busbar-contract section.rs +26, yaml.rs +69: key_naming from the structured serde arguments; PM Option A 22:01, 2A-move APPROVED 22:10; 1B asked), CONFORMANCE-REDS (b) e7128b10a6 +20 (busbar-migrate patch.rs flow-root re-emit; 2A-move APPROVED 22:45). RAM-RELEASE-THIN-LTO a40170aa41 (Cargo.toml profiles, provenance gate script) and red tests b45fa6e2c5 / 08f50f3b1c / 0c8d55ce34: 0.
+# pt2a (SAT-row fingerprint move, pt2b/join d46b4f7af6 + rc2 bundle c8fea279e0; rebased onto PT1 lander mr/pt1-engine a11c8894a0): total 422857 -> 422610, the delta measured at the pre-rebase pt2a tip (420317 -> 420070), no headroom; -247 = busbar-kernel -182, busbar-contract -74, plugin-loader -9, busbar-plugin-abi +8, busbar-ports +10 (rows F2, F3, F4, F5, F10, F12, F13, F13G, F22R as merged). Lowering needs nothing.
+# SDKHELP (mr/sdk-helpers2, owner rule "shared code in 1/x libs"): total +11 = the cost of moving the shared plugin-side
+# helpers busbar-contract -> busbar-plugin-sdk (upstream, protocol, duration, spans, jsonrpc, media, net, audit_vocab, plane_words,
+# bounded::SlabBytes, billing shapes): contract -2131, sdk +2144, kernel -2 by the core_lines.rs counter; the +11 is the sdk's
+# new `pub mod` + feature `cfg` lines beside contract's re-exports. No behaviour, no new code. Needs the CORE-SIZE-PLAN row (lead).
+# SDKHELP C3/C4 (lead rulings 27 Nov: plane-mcp parses its own settings with core's section reading, one source): total +13 = moving
+# yaml.rs, section.rs, the diagnostic shapes, config::UpstreamCreds and the key-pin reader busbar-contract -> busbar-plugin-sdk
+# (contract -3288, sdk +3301 by the core_lines.rs counter; the +13 is the sdk's mod/cfg lines and rustfmt's 2024 style). No behaviour.
+# Named scope "ledger pricing and holds" (LEDGER P4, mr/sdk-ledger3): total +496 = busbar-kernel +460 (governance money_hold.rs +166 new,
+# state.rs +150, plane_driver port_upstream +43, request_admission +32, port_admission +30, port_egress +27, port_serve +11, native_admission +1,
+# auth native_data +15, ingress +18, governance mod +2), busbar-ports +32 (ledger preparing/adopt), busbar +4 (port_mount unpriced reason); counted
+# by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # crate	lines
-busbar	54494
-busbar-artifact-metadata	701
-busbar-artifact-verifier	3769
-busbar-contract	24752
-busbar-core-admin	22086
-busbar-core-connector	25659
-busbar-core-oauth2	8718
-busbar-count	935
-busbar-crypto	2653
-busbar-crypto-backend	1354
-busbar-ffi	4193
-busbar-json	638
-busbar-kernel	198941
-busbar-kernel-audit	8568
-busbar-kernel-breaker	1633
-busbar-kernel-egress	2240
+busbar	55368
+busbar-artifact-metadata	751
+busbar-artifact-verifier	3772
+busbar-contract	19425
+busbar-core-admin	22174
+busbar-core-connector	25906
+busbar-core-oauth2	9301
+busbar-crypto	2718
+busbar-crypto-backend	1406
+busbar-ffi	5097
+busbar-kernel	197484
+busbar-kernel-audit	8433
+busbar-kernel-breaker	1732
+busbar-kernel-egress	2377
 busbar-kernel-identity	505
-busbar-kernel-ledger	2424
+busbar-kernel-ledger	2507
 busbar-kernel-wal	713
-busbar-migrate	10734
-busbar-plugin-abi	15881
-busbar-ports	4406
+busbar-migrate	11260
+busbar-plugin-sdk	32408
+busbar-ports	2417
 busbar-seal	41
-busbar-secure	347
-plugin-loader	21030
-total	420317
+plugin-loader	21179
+total	427400

@@ -623,7 +623,7 @@ impl busbar_kernel::appbuild::RootRules for RefusedPublication {
         &'a self,
         cfg: &'a busbar_kernel::config::RootCfg,
         plugins: &'a busbar_kernel::config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
     > {
@@ -639,7 +639,7 @@ impl busbar_kernel::appbuild::RootRules for RefusedPublication {
         &'a self,
         cfg: &'a busbar_kernel::config::RootCfg,
         plugins: &'a busbar_kernel::config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<std::sync::Arc<busbar_kernel::config::secret::SecretResolver>, String>,
     > {
@@ -696,7 +696,7 @@ async fn test_admin_v1_config_apply_refused_after_the_breaker_judge_leaves_the_b
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_3110C0DEFA11";
     const WITNESS: &str = "actual root case test_admin_v1_config_apply_refused_after_the_breaker_judge_leaves_the_breaker_settings completed";
     isolated!(CHILD, WITNESS);
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::types::KindCode;
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings, transport) =
         crate::distribution::rig::actual_store_with_dropped_in_transport(
@@ -817,7 +817,7 @@ async fn test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_appl
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_3110CE11B007";
     const WITNESS: &str = "actual root case test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_apply completed";
     isolated!(CHILD, WITNESS);
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::types::KindCode;
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings, transport) =
         crate::distribution::rig::actual_store_with_dropped_in_transport(
@@ -889,7 +889,7 @@ async fn test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_appl
         (KindCode::Transport, transport.as_str()),
     ];
     for ((kind, name), base) in instances.iter().zip([5, 6, 7]) {
-        let cells = running(*kind, *name);
+        let cells = running(*kind, name);
         assert!(
             cells.iter().all(|&secs| secs == base),
             "after boot, {kind:?} `{name}` runs its block ({base} s): {cells:?}"
@@ -916,7 +916,7 @@ async fn test_admin_v1_breaker_blocks_reach_the_leased_cells_after_boot_and_appl
     let body = applied.text().await.unwrap();
     assert_eq!(status, 200, "the changed blocks apply: {body}");
     for ((kind, name), base) in instances.iter().zip([8, 9, 10]) {
-        let cells = running(*kind, *name);
+        let cells = running(*kind, name);
         assert!(
             cells.iter().all(|&secs| secs == base),
             "after the apply, {kind:?} `{name}` runs its changed block ({base} s): {cells:?}"

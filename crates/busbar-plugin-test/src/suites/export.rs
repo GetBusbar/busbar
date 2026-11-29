@@ -9,22 +9,19 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::plugin::Plugin;
+use super::Source;
+use busbar_plugin_sdk::host_side::caller::CallStack;
 use busbar_ports::export::{Delivered, ExportPort, FamilyIn};
 use busbar_ports::{CallCx, PortError};
 
 use super::harness::Harness;
 use crate::fake_needs::FakeNeeds;
 
-/// STREAM_COUNT (§8.5, round 33): ids 0..=9.
-const STREAM_COUNT: u32 = 10;
-/// The metrics snapshot stream: pulled through `render`, never pushed through `deliver`.
-const STREAM_METRICS: u32 = 0;
-const STREAM_TRACES: u32 = 2;
+// STREAM_COUNT (§8.5, round 33: ids 0..=9), the metrics snapshot stream (pulled through `render`, never pushed
+// through `deliver`), the traces stream and the indexed custody level: the sdk's numbers.
+use busbar_plugin_sdk::export::{CUSTODY_INDEXED, STREAM_COUNT, STREAM_METRICS, STREAM_TRACES};
 /// Stream ids 7 and 8 are reserved: they have no producer and are never sent (C-EXPORT-STREAMS (d)).
 const RESERVED: [u32; 2] = [7, 8];
-const CUSTODY_INDEXED: u32 = 3;
 
 fn cx(delivery: u64) -> CallCx {
     CallCx {
@@ -32,6 +29,7 @@ fn cx(delivery: u64) -> CallCx {
         request_id: delivery,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -100,8 +98,8 @@ fn check_optional_delivery(
     }
 }
 
-pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-    let h = match Harness::admit(plugin, needs) {
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
+    let h = match source.admit(needs) {
         Ok(h) => h,
         Err(refusal) => panic!("export suite: admission refused: {refusal:?}"),
     };
@@ -277,7 +275,7 @@ mod tests {
         check_optional_delivery(
             "before resend",
             Err(PortError::Call(
-                busbar_plugin_abi::fail::CallError::Deadline,
+                busbar_plugin_sdk::fail::CallError::Deadline,
             )),
             &[b"line"],
             None,

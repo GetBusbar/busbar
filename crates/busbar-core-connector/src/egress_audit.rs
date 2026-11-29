@@ -83,10 +83,17 @@ impl Judge {
     pub(crate) fn render(&self, host: &str) -> (Vec<String>, Vec<String>) {
         let of = |s: &TrustStore| (s.matched(host), s.fingerprints_for(host));
         match self {
-            Self::Process => store().load_full().map(|s| of(&*s)).unwrap_or_default(),
+            Self::Process => store().load_full().map(|s| of(&s)).unwrap_or_default(),
             Self::Own(own) => own.as_deref().map(of).unwrap_or_default(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "cold: rendered only for a refusal record that is written; the owned names are the record's answer"
+                )
+            )]
             Self::Instance => (Vec::new(), vec!["instance".to_owned()]),
-            Self::Need(s, None) => of(&**s),
+            Self::Need(s, None) => of(s),
             Self::Need(s, Some(anchor)) => {
                 let mut fingerprint = String::with_capacity(7 + 64);
                 fingerprint.push_str("sha256:");
@@ -556,7 +563,7 @@ mod limiter_tests {
         let flood = REMEMBERED as u64 + 904;
         let mut written = 0;
         for n in 0..flood {
-            let action = if n % 2 == 0 {
+            let action = if n.is_multiple_of(2) {
                 Action::Tls
             } else {
                 Action::Dial

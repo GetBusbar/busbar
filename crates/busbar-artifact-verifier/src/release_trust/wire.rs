@@ -3,7 +3,7 @@
 
 use super::{Attest, KeysDoc, ReleaseKey, Role, Signed, Target, TargetsDoc};
 use crate::verification::Verifier;
-use busbar_json::{
+use busbar_plugin_sdk::json::{
     self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Map, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,7 +37,7 @@ fn write_canonical(v: &Value, out: &mut Vec<u8>) -> Result<(), String> {
         }
         out.push(b']');
     } else if let Some(map) = v.as_object() {
-        let sorted: BTreeMap<&str, &Value> = map.iter().map(|(k, v)| (k, v)).collect();
+        let sorted: BTreeMap<&str, &Value> = map.iter().collect();
         out.push(b'{');
         for (i, (k, v)) in sorted.into_iter().enumerate() {
             if i > 0 {

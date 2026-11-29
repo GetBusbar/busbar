@@ -504,7 +504,7 @@ fn a_damaged_line_after_the_anchor_is_a_break_at_it() {
     let anchor = stamp(&all[..4], StampKind::Live, HOST, T0 + 5);
 
     let mut relinked = all.clone();
-    relinked[5].prev_hash = all[3].hash.clone();
+    relinked[5].prev_hash.clone_from(&all[3].hash);
     let journal = Journal::new()
         .lines(&relinked[..4])
         .stamp(anchor.clone())

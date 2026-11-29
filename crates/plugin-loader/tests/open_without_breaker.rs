@@ -9,7 +9,7 @@
 //! A direct move is a test's tool only (`cfg(test)`, `conformance` or `test-support`, features
 //! that never ship).
 //!
-//! Rejected in busbar-plugin-abi `host_side/driver.rs` wherever it is compiled into a production
+//! Rejected in busbar-plugin-sdk `host_side/driver.rs` wherever it is compiled into a production
 //! build: (a) a fn named `quarantine`; (b) a `shift(_, <LIVE|FAULTED>, OPEN)` call in any fn.
 
 use std::path::Path;
@@ -151,7 +151,7 @@ impl<'ast> Visit<'ast> for Scan {
 #[test]
 fn no_production_path_opens_a_slot_without_its_breaker() {
     let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../busbar-plugin-abi/src/host_side/driver.rs");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../busbar-plugin-sdk/src/host_side/driver.rs");
     let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{file:?}: {e}"));
     let parsed = syn::parse_file(&text).unwrap_or_else(|e| panic!("{file:?}: {e}"));
     let mut scan = Scan {

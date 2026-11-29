@@ -56,6 +56,13 @@ pub fn record_key(instance: &str, key: &[u8]) -> Vec<u8> {
     let label = instance.as_bytes();
     let len = u16::try_from(label.len()).unwrap_or(u16::MAX);
     let prefix = len.to_be_bytes();
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the scoped key is the owned answer: the store call or future it is moved into outlives the borrow; 2 bytes plus the admitted instance label (KernelServices::admit refuses one over u16::MAX bytes, AdmitRefused::LabelUnfit, host_services.rs) plus the key: a guest key, list prefix or chain scope over host_services::MAX_GUEST_KEY (= plugin_records::MAX_KEY 1024) is refused at the entry of records_get, records_list, record_write, record_transaction and observe_chain_life before it reaches here; kernel-built keys add only fixed chain or life framing to such a scope, and keys read back from the instance's rows were written through those entries"
+        )
+    )]
     [&prefix[..], label, key].concat()
 }
 
@@ -136,6 +143,13 @@ impl PendingRecords {
 
     #[must_use]
     pub fn get(&self, instance: &str, kind: &str, key: &[u8]) -> Option<Vec<u8>> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one queued record value copied out from under the overlay lock as the owned answer; RecordBytes caps it at MAX_RECORD_BYTES (512)"
+            )
+        )]
         self.lock()
             .get(instance)?
             .get(kind)?
@@ -150,6 +164,13 @@ impl PendingRecords {
         let Some(keys) = map.get(instance).and_then(|kinds| kinds.get(kind)) else {
             return Vec::new();
         };
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the queued rows under a prefix copied out from under the overlay lock as the owned answer the records.list merge takes; at most QUEUE_CAP (4096) queued writes, each value at most MAX_RECORD_BYTES (512)"
+            )
+        )]
         keys.range::<[u8], _>((Bound::Included(prefix), Bound::Unbounded))
             .take_while(|(key, _)| key.starts_with(prefix))
             .map(|(key, (_, v))| (key.to_vec(), v.as_slice().to_vec()))
@@ -536,11 +557,11 @@ impl WriteBehind {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/host_records_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/host_conditional_records_tests.rs"]
 mod conditional_tests;

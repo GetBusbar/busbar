@@ -38,10 +38,18 @@ setup = 'canary-jemalloc'
 [test-groups]
 "git-fetch" = { max-threads = 1 }
 "serial-admin-mcp" = { max-threads = 1 }
+"whole-tree-parse" = { max-threads = 2 }
 
 [[profile.default.overrides]]
 filter = 'binary_id(=busbar-crypto::backend_pin) | binary_id(=busbar-crypto::contract_pin) | (binary_id(=busbar-kernel::architecture) & test(/^arch::escapes::/))'
 test-group = "git-fetch"
+
+# busbar-contract source_rules: each of its whole-tree rules parses every production file under crates/ into one
+# syn tree set in its own process; run side by side they took the Linux test VM past its memory and the kernel
+# killed one (SIGKILL at 7.4 s, pipeline 52710 job 216921, credential_typecheck_rejects_violations). Two at a time.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-contract::source_rules)'
+test-group = "whole-tree-parse"
 
 # CI (busbar-release pipeline/check/test.yml runs every partition with `--profile ci`). It replaces the
 # tooling repo's old ci/nextest.toml. A test still running after 120 s (30 s x 4) is killed and fails,
@@ -65,6 +73,15 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 [[profile.ci.overrides]]
 filter = 'test(=sigv4_is_verified_inbound_and_signed_outbound)'
 slow-timeout = { period = "60s", terminate-after = 20 }
+
+# The head cell's torn-read loom model checks every interleaving of two publishes against one read
+# (eight relaxed words each): 46.7 s on the Linux arm runner (job 171272). The macOS runner runs the
+# same models about 3.3x slower (loom_two_decisions_beside_a_publication_each_see_one_generation:
+# 0.31 s there, 1.02 s in job 211615), about 155 s, so the default 120 s cap killed it mid-model. It
+# keeps its whole state space and gets a six-minute cap instead.
+[[profile.ci.overrides]]
+filter = 'binary_id(=busbar-kernel) & test(=persistence::journal::head_cell_loom::head_cell_read_is_never_torn_loom)'
+slow-timeout = { period = "60s", terminate-after = 6 }
 
 # TEMPORARY (decision 315b, CDT-FLAKY-ADMIN-CUSTODY / CDT-FLAKY-MCP-STDIO): the admin_application
 # suite and mcp_stdio_serve share a resource across test processes; until the root cause is fixed

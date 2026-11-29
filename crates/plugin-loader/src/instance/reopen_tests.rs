@@ -9,7 +9,7 @@
 //! re-verifies and re-opens the instance. A restart opens every instance fresh, and the stop that caused it stays
 //! in the audit log: nothing rewrites or removes it.
 
-use busbar_plugin_abi::fail::FaultReason;
+use busbar_plugin_sdk::fail::FaultReason;
 
 use super::breaker_tests::record;
 use super::health_sink_tests::reports_for;

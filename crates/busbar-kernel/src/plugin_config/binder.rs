@@ -740,7 +740,7 @@ impl ConfigBinder for Binder {
     ) -> Result<(), BindError> {
         let bad = || BindError::BadNetwork;
         let entry = self.entry(instance).ok_or_else(bad)?;
-        if endpoints.len() > busbar_plugin_abi::plugin::ENDPOINTS_MAX {
+        if endpoints.len() > busbar_plugin_sdk::plugin::ENDPOINTS_MAX {
             return Err(BindError::TooMany);
         }
         let frozen = NetworkEndpoint::canonical_set(endpoints).ok_or_else(bad)?;
@@ -748,7 +748,7 @@ impl ConfigBinder for Binder {
     }
 
     fn admit_network(&self, instance: u64, endpoint: &NetworkEndpoint) -> Option<NetworkPermit> {
-        use busbar_plugin_abi::need::egress;
+        use busbar_plugin_sdk::need::egress;
         let entry = self.entry(instance)?;
         if !entry.network_lease.live() {
             return None;

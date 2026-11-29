@@ -26,8 +26,8 @@ use core::future::Future;
 use std::sync::Arc;
 
 use busbar_contract::Secret;
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::records::commit::MAX_OPS;
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::records::commit::MAX_OPS;
 
 use crate::persistence::facade::{CoreStore, DomainOwner, SETTLE_PER_TICK};
 use crate::persistence::scoped::{self, Expected, Mutation, Predicate, Request, ScopedStore};

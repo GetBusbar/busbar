@@ -17,8 +17,8 @@ use busbar_kernel::custody::{
     SecretCustody, SecretSource, SourceRefusal, CONFIRM_AFTER, ROTATION_POLL,
 };
 use busbar_kernel::plugin_config::{ConfigBinder, RefSource};
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::host_side::scrub::Scrub;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::scrub::Scrub;
 #[cfg(test)]
 use busbar_ports::secret::SecretPort;
 use busbar_ports::CallCx;
@@ -77,7 +77,7 @@ impl CustodyHost for Host {
         self.binder.secret(key.instance, key.handle)
     }
 
-    fn scrub(&self, who: &busbar_plugin_abi::host_side::caller::Caller<'_>) -> Option<Arc<Scrub>> {
+    fn scrub(&self, who: &busbar_plugin_sdk::host_side::caller::Caller<'_>) -> Option<Arc<Scrub>> {
         self.slots.scrub_of(who.slot)
     }
 
@@ -87,7 +87,7 @@ impl CustodyHost for Host {
 
     fn audit(
         &self,
-        who: &busbar_plugin_abi::host_side::caller::Caller<'_>,
+        who: &busbar_plugin_sdk::host_side::caller::Caller<'_>,
         handle: u32,
         event: CustodyEvent,
     ) {
@@ -333,6 +333,7 @@ impl BootSecrets {
             request_id: 0,
             stack: Default::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         self.custody
             .resolve_ref_reasoned(cx, reference)

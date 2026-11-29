@@ -7,9 +7,9 @@
 use crate::adapters::export::decode_describe;
 use crate::instance::Described;
 use busbar_contract::json::{self, JsonValueTrait as _};
-use busbar_plugin_abi::export::{tag, M_DELIVER, M_RENDER, STREAM_METRICS};
-use busbar_plugin_abi::records::{Records, Reply, Writer as _};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::export::{tag, M_DELIVER, M_RENDER, STREAM_METRICS};
+use busbar_plugin_sdk::records::{Records, Reply, Writer as _};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::export::PRODUCER_SCOPES;
 
 fn pull_describe(extra: impl FnOnce(&mut Reply)) -> Reply {

@@ -83,6 +83,7 @@ impl DiskFaults {
     /// Record what one `disk.append` reported. Every fault is counted; only a fault whose latch
     /// was clear is logged. A landed append clears the open and append latches; a rotation that
     /// was attempted clears the latch of each rotation step that did not fail.
+    #[cfg(test)]
     pub(crate) fn note(
         &self,
         instance: &str,
@@ -162,6 +163,13 @@ impl DiskFaults {
         if let Some(counter) = kept.get() {
             return counter.clone();
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the configured export instance name, owned once per fault kind as the counter's label: the handle is kept after the recorder is installed, so this runs once per (instance, fault kind)"
+            )
+        )]
         let counter = metrics::counter!(EXPORT_DISK_FAULTS_TOTAL, "instance" => instance.to_owned(), "fault" => fault.word());
         if crate::snapshot::recorder_installed() {
             let _ = kept.set(counter.clone());
@@ -175,6 +183,6 @@ impl DiskFaults {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/disk_faults_tests.rs"]
 mod tests;

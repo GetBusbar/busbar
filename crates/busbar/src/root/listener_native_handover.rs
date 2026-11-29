@@ -33,8 +33,8 @@ use busbar_kernel::plane_driver::port_duplex::{
 };
 use busbar_kernel::plane_driver::port_session::{ClientSink, ToClient};
 use busbar_kernel::plane_driver::HeadFields;
-use busbar_plugin_abi::records::{tag, U32Rec, Writer};
-use busbar_plugin_abi::transport::{CONN_UPGRADED, ROLE_SERVER};
+use busbar_plugin_sdk::records::{tag, U32Rec, Writer};
+use busbar_plugin_sdk::transport::{CONN_UPGRADED, ROLE_SERVER};
 use busbar_ports::transport::ConnIn;
 use tokio::sync::{mpsc, oneshot};
 
@@ -268,7 +268,7 @@ impl UpgradePipe {
             .clone()
             .ok_or(InputError::Invalid)?;
         let request = &hand.request;
-        let mut head = busbar_plugin_abi::records::Reply::new();
+        let mut head = busbar_plugin_sdk::records::Reply::new();
         let full = |_| InputError::Capacity;
         head.put_text(tag::H_METHOD, request.method())
             .map_err(full)?;
@@ -285,7 +285,7 @@ impl UpgradePipe {
         head.put_pod(
             tag::H_STATUS,
             &U32Rec {
-                value: u32::from(SWITCHING_PROTOCOLS),
+                value: SWITCHING_PROTOCOLS,
                 _r: 0,
             },
         )
@@ -362,7 +362,7 @@ impl ClientSink for UpgradePipe {
                 return Poll::Ready(false);
             }
             let offered = match items.take_front() {
-                ToClient::Head { status, fields } if status == SWITCHING_PROTOCOLS => {
+                ToClient::Head { status, fields } if u32::from(status) == SWITCHING_PROTOCOLS => {
                     if state.switched {
                         return Poll::Ready(false);
                     }
@@ -617,7 +617,7 @@ pub(crate) fn adopt<S>(
             head: &head,
             local_fingerprint: "",
             // The host clock the plugin's Host::mono_ns and WAKE_AT are stated on.
-            mono_ns: busbar_plugin_abi::host_side::host_vt::vt::mono(),
+            mono_ns: busbar_plugin_sdk::host_side::host_vt::vt::mono(),
         },
         limits.stall_ms,
         std::time::Instant::now(),

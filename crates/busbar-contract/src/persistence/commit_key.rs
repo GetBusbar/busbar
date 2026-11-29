@@ -13,9 +13,9 @@ use super::{control, Address, Candidate, ExpectedValue, Mutation, PreparedCandid
 
 /// Exclusive upper bound of a writer's queue slots (the store wire's `MAX_SLOTS`; busbar-ports
 /// `codec/store_tests.rs` holds the two equal).
-pub const MAX_SLOTS: u32 = 65_536;
+pub use busbar_plugin_sdk::store::MAX_SLOTS;
 /// Slot value of a self-fenced key; its sequence is always zero (the store wire's `SLOT_SELF_FENCED`).
-pub const SLOT_SELF_FENCED: u32 = u32::MAX;
+pub use busbar_plugin_sdk::store::SLOT_SELF_FENCED;
 
 /// The dedupe key a commit travels with. The loader reads it; only the facade
 /// (slotted) or a proven self-fenced candidate (self-fenced) can make one.

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::config::UpstreamCreds;
-use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_SCOPE};
+use busbar_plugin_sdk::auth::{STYLE_CALLER, STYLE_SCOPE};
 
 use super::*;
 use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm};
@@ -388,7 +388,7 @@ fn scoped_bindings_preserve_explicit_own_bindings_and_do_not_reserve_legacy_name
         },
     ];
     let mask = |module: &str, style: &str| {
-        flags(module, style) | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+        flags(module, style) | busbar_plugin_sdk::auth::STYLE_PER_REQUEST
     };
     let got = bind_upstreams_for("plane", &views, &styles(), &op, &mask).unwrap();
     assert!(got[0].implicit.is_some());
@@ -566,7 +566,7 @@ fn a_frame_style_binding_refuses_passthrough_at_boot() {
         stdio: false,
     }];
     let framed = |_: &str, _: &str| {
-        busbar_plugin_abi::auth::STYLE_FRAME | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+        busbar_plugin_sdk::auth::STYLE_FRAME | busbar_plugin_sdk::auth::STYLE_PER_REQUEST
     };
     let refused = bind_upstreams(&views, &styles(), &[], &framed)
         .err()
@@ -586,7 +586,7 @@ fn frame_auth_own_member_binding_is_admitted() {
         stdio: false,
     }];
     let framed = |_: &str, _: &str| {
-        busbar_plugin_abi::auth::STYLE_FRAME | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+        busbar_plugin_sdk::auth::STYLE_FRAME | busbar_plugin_sdk::auth::STYLE_PER_REQUEST
     };
     let bindings =
         bind_upstreams(&views, &styles(), &[], &framed).expect("frame styles bind held members");
@@ -606,8 +606,8 @@ fn frame_auth_caller_member_binding_is_refused() {
         stdio: false,
     }];
     let framed = |_: &str, _: &str| {
-        busbar_plugin_abi::auth::STYLE_FRAME
-            | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+        busbar_plugin_sdk::auth::STYLE_FRAME
+            | busbar_plugin_sdk::auth::STYLE_PER_REQUEST
             | STYLE_CALLER
     };
     let refused = bind_upstreams(&views, &styles(), &[], &framed)
@@ -689,7 +689,7 @@ fn a_stated_style_nobody_declares_refuses_and_a_keyless_provider_binds_nothing()
 /// an auth refusal of that key is the key refused; anything else is no fact about the caller's key.
 #[test]
 fn an_outbound_auth_refusal_of_the_callers_key_is_never_read_as_no_key() {
-    use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_POLICY};
+    use busbar_plugin_sdk::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_POLICY};
     use native::{caller_outbound_refusal, CredentialRefusal};
     let refused = |code| busbar_ports::PortError::Refused {
         code,

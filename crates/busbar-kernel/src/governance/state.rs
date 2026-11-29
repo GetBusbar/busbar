@@ -19,6 +19,10 @@ use crate::store::now_ms as wall_ms;
 #[path = "admitted_view.rs"]
 pub(super) mod admitted_view;
 
+#[path = "money_hold.rs"]
+pub(super) mod money_hold;
+use money_hold::{HeldMoney, HoldAt};
+
 use crate::diagnostics::{diag_debug, ACCRUAL_GROUP_MISSING};
 
 #[path = "native_runtime.rs"]
@@ -1419,12 +1423,26 @@ impl GovState {
                 Err(_) => (i64::MAX, bucket.budget_cap.map(|_| 0)),
             };
             let state = busbar_contract::hooks::BudgetBucketState {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one owned BudgetBucketState per configured bucket on the key's chain and per configured unit budget of it (the hook contract owns its strings), built when a hook is given the budget state"
+                    )
+                )]
                 bucket_id: bucket.bucket_id.to_string(),
                 budget_group: bucket.group_name.map(String::from),
                 member_set: bucket.scope.map(|s| s.value.clone()),
                 spend_micros_at_current_rate: spend_micros,
                 remaining_micros,
                 window_start: window,
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one owned BudgetBucketState per configured bucket on the key's chain and per configured unit budget of it (the hook contract owns its strings), built when a hook is given the budget state"
+                    )
+                )]
                 budget_period: bucket.window.to_string(),
                 unit: None,
                 used: None,
@@ -1530,7 +1548,17 @@ impl GovState {
         member_set: &str,
         now: u64,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, None, FeeUnits::EVERY, true, &[])
+        self.admit_checked(
+            cost,
+            key,
+            member_set,
+            now,
+            None,
+            FeeUnits::EVERY,
+            true,
+            &[],
+            HoldAt::Nowhere,
+        )
     }
 
     /// Admit a unit on the budget chain its admission already resolved (SINGLE-PATH SP-AD1): it is
@@ -1552,6 +1580,7 @@ impl GovState {
             FeeUnits::EVERY,
             true,
             &[],
+            HoldAt::Nowhere,
         )
     }
 
@@ -1582,6 +1611,7 @@ impl GovState {
             FeeUnits::EVERY,
             true,
             estimates,
+            HoldAt::Nowhere,
         )
     }
 
@@ -1602,7 +1632,71 @@ impl GovState {
         money: bool,
         estimates: &[(&str, Count)],
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, member_set, now, chain, units, money, estimates)
+        self.admit_checked(
+            cost,
+            key,
+            member_set,
+            now,
+            chain,
+            units,
+            money,
+            estimates,
+            HoldAt::Nowhere,
+        )
+    }
+
+    /// [`Self::try_admit_route`] for a unit whose member core chose before its money: a unit that
+    /// charges money holds its `estimates` priced at `hold` on every spend budget of its chain, all
+    /// or nothing, beside the holds of its budgets of a unit. A hold that does not fit is the
+    /// budget's own refusal; usage `hold` cannot price is refused for a chain with a spend budget
+    /// (`unpriced_class`).
+    pub(crate) fn try_admit_route_held(
+        &self,
+        cost: &crate::cost::CostBasis,
+        key: &VirtualKey,
+        member_set: &str,
+        now: u64,
+        chain: Option<&crate::cost::ChainPlan>,
+        units: FeeUnits,
+        money: bool,
+        estimates: &[(&str, Count)],
+        hold: HoldAt<'_>,
+    ) -> Result<AdmitGrant, LimitBlocked> {
+        self.admit_checked(
+            cost, key, member_set, now, chain, units, money, estimates, hold,
+        )
+    }
+
+    /// [`Self::try_admit_route_held`] for a unit charging every fee unit and money.
+    #[cfg(test)]
+    pub(crate) fn try_admit_held(
+        &self,
+        cost: &crate::cost::CostBasis,
+        key: &VirtualKey,
+        member_set: &str,
+        now: u64,
+        chain: Option<&crate::cost::ChainPlan>,
+        estimates: &[(&str, Count)],
+        hold: HoldAt<'_>,
+    ) -> Result<AdmitGrant, LimitBlocked> {
+        self.admit_checked(
+            cost,
+            key,
+            member_set,
+            now,
+            chain,
+            FeeUnits::EVERY,
+            true,
+            estimates,
+            hold,
+        )
+    }
+
+    /// The money live admissions hold on `bucket`'s spend budget in the window starting `window`,
+    /// in minor units.
+    #[cfg(test)]
+    pub(crate) fn money_reserved_minor(&self, bucket: &str, window: u64) -> i64 {
+        money_hold::reserved_minor(&self.unit_windows, bucket, window)
     }
 
     /// `money`: the unit's route charges a money unit, so its budget is judged; a counted unit's
@@ -1620,6 +1714,7 @@ impl GovState {
         units: FeeUnits,
         money: bool,
         estimates: &[(&str, Count)],
+        hold: HoldAt<'_>,
     ) -> Result<AdmitGrant, LimitBlocked> {
         // The estimates are judged on the qualified member set's plane: a sum is its plane's.
         let estimate_lane = member_set;
@@ -1671,6 +1766,12 @@ impl GovState {
         }
 
         let fee = cost.request_fee_on(plane, units);
+        // The money the unit's estimates hold at the member core chose; a counted unit holds none.
+        let held = if money {
+            money_hold::held_money(cost, hold, estimates)
+        } else {
+            HeldMoney::Nothing
+        };
         let n = buckets.len();
         let mut shard_idx: ChainScratch<usize> = ChainScratch::new();
         shard_idx.extend(
@@ -1726,7 +1827,14 @@ impl GovState {
                 continue;
             }
 
-            if let Some(block) = bucket_blocked(bucket, current, window, cost, fee, money) {
+            // The money other admissions hold counts as spent: a budget held whole is dry.
+            let reserved = if money {
+                money_hold::money_reserved(&self.unit_windows, bucket, current, window)
+            } else {
+                0
+            };
+            if let Some(block) = bucket_blocked(bucket, current, window, cost, fee, money, reserved)
+            {
                 drop(guards);
                 drop(grant);
                 return Err(bucket_refusal(
@@ -1736,6 +1844,13 @@ impl GovState {
                     block.downgrade(bucket),
                     super::window_end(bucket.window, now).map(|end| end.saturating_sub(now).max(1)),
                 ));
+            }
+            // Usage that cannot be priced is never held or billed at nothing: a chain with a spend
+            // budget refuses it.
+            if bucket.budget_cap.is_some() && held == HeldMoney::Unpriced {
+                drop(guards);
+                drop(grant);
+                return Err(money_hold::unpriced_refusal(bucket));
             }
             // FLEET-EXACT (BUDGET-FLEET-CAP): on a shared store this node also spends only the
             // credit the fleet granted it. A lease short of fleet credit waits out the window; a
@@ -1770,7 +1885,7 @@ impl GovState {
             let mut legs = LegScratch::new();
             let mut named = LegNames::new();
             for (bi, bucket) in buckets.iter().enumerate() {
-                if bucket.unit_budgets.is_empty() {
+                if bucket.unit_budgets.is_empty() && bucket.budget_cap.is_none() {
                     continue;
                 }
                 let gi = guard_for(&guard_shards, shard_idx[bi]);
@@ -1789,19 +1904,33 @@ impl GovState {
                     drop(grant);
                     return Err(unit_budget_refusal(bucket, unit, now));
                 }
+                if let HeldMoney::Minor(minor) = held {
+                    money_hold::money_leg(
+                        bucket,
+                        bi,
+                        map.get(bucket.bucket_id),
+                        budget_window(bucket.window, now),
+                        cost,
+                        fee,
+                        minor,
+                        &mut legs,
+                        &mut named,
+                    );
+                }
             }
             if !legs.is_empty() {
                 match self.unit_windows.reserve(&legs) {
-                    Ok(hold) => *grant.unit_hold() = Some(hold),
+                    Ok(unit_hold) => *grant.unit_hold() = Some(unit_hold),
                     Err(refused) => {
                         let (bi, unit) = named[refused.leg];
                         drop(guards);
                         drop(grant);
-                        return Err(unit_budget_refusal(buckets[bi], unit, now));
+                        return Err(leg_refusal(buckets[bi], unit, now));
                     }
                 }
             }
         }
+        grant.hold_at(hold);
 
         let era = BudgetEra::at(crate::rate_apply::era_at(wall_ms()), now);
 
@@ -1885,7 +2014,8 @@ impl GovState {
     /// the hold resized under the write guards of the shards of the buckets it reaches, taken in
     /// ascending order as admission takes them. Refused, the present hold stands unchanged and
     /// the retry is refused exactly as a dry budget of the unit that did not fit. A grant that
-    /// held nothing reserves afresh. Nothing is charged: the unit was admitted once.
+    /// held nothing reserves afresh. Nothing is charged: the unit was admitted once. A retry names
+    /// no member, so it holds no money ([`Self::rehold`] is the walk's).
     pub fn resize_unit_hold(
         &self,
         cost: &crate::cost::CostBasis,
@@ -1895,17 +2025,44 @@ impl GovState {
         now: u64,
         estimates: &[(&str, Count)],
     ) -> Result<(), LimitBlocked> {
+        self.rehold(
+            cost,
+            key,
+            grant,
+            member_set,
+            now,
+            estimates,
+            HoldAt::Nowhere,
+        )
+    }
+
+    /// The walk took another member: the admission's one hold becomes exactly what its `estimates`
+    /// reach priced at `hold` (its budgets of a unit and its spend budgets), judged as if the present
+    /// hold were already given back, all or nothing, under the shard guards of every bucket it can
+    /// hold: a top-up or a release. The admission's fee is in the cells already, so no leg adds it.
+    /// Refused, the present hold stands and the refusal is the budget's own (its `on_exhaust`);
+    /// usage `hold` cannot price is refused for a chain with a spend budget (`unpriced_class`). The
+    /// caller re-holds money only for a unit that charges it.
+    pub fn rehold(
+        &self,
+        cost: &crate::cost::CostBasis,
+        key: &VirtualKey,
+        grant: &AdmitGrant,
+        member_set: &str,
+        now: u64,
+        estimates: &[(&str, Count)],
+        hold: HoldAt<'_>,
+    ) -> Result<(), LimitBlocked> {
+        let money = money_hold::held_money(cost, hold, estimates);
         let estimate_lane = member_set;
         let (plane, set) = split_plane_lane(member_set);
         let chain = cost
             .chain_carried(key, grant.charge().chain())
             .map_err(crate::cold::governance::state::state_missing_group)?;
         let mut buckets: ChainScratch<&crate::cost::ChainBucket<'_>> = ChainScratch::new();
-        buckets.extend(
-            chain
-                .iter()
-                .filter(|b| b.applies_to(plane, set) && !b.unit_budgets.is_empty()),
-        );
+        buckets.extend(chain.iter().filter(|b| {
+            b.applies_to(plane, set) && (!b.unit_budgets.is_empty() || b.budget_cap.is_some())
+        }));
         // The distinct shards in ascending index order (admission's canonical lock order).
         let pending_shards = buckets.iter().fold(0u64, |mask, bucket| {
             mask | (1u64 << self.budget.shard_index(bucket.bucket_id))
@@ -1939,26 +2096,44 @@ impl GovState {
             ) {
                 return Err(unit_budget_refusal(bucket, unit, now));
             }
+            if bucket.budget_cap.is_some() && money == HeldMoney::Unpriced {
+                return Err(money_hold::unpriced_refusal(bucket));
+            }
+            if let HeldMoney::Minor(minor) = money {
+                money_hold::money_leg(
+                    bucket,
+                    bi,
+                    map.get(bucket.bucket_id),
+                    budget_window(bucket.window, now),
+                    cost,
+                    0,
+                    minor,
+                    &mut legs,
+                    &mut named,
+                );
+            }
         }
         let mut held = grant.unit_hold();
         // Taken out and put back under the grant's lock: no one sees the grant without its hold.
         let resized = match held.take() {
-            Some(mut hold) => {
-                let resized = hold.resize(&legs);
-                *held = Some(hold);
+            Some(mut unit_hold) => {
+                let resized = unit_hold.resize(&legs);
+                *held = Some(unit_hold);
                 resized
             }
             None if legs.is_empty() => Ok(()),
             None => self
                 .unit_windows
                 .reserve(&legs)
-                .map(|hold| *held = Some(hold)),
+                .map(|unit_hold| *held = Some(unit_hold)),
         };
         drop(held);
         resized.map_err(|refused| {
             let (bi, unit) = named[refused.leg];
-            unit_budget_refusal(buckets[bi], unit, now)
-        })
+            leg_refusal(buckets[bi], unit, now)
+        })?;
+        grant.hold_at(hold);
+        Ok(())
     }
 
     /// SETTLED (design d): the admission's every count is posted (the unit's and each child's
@@ -1994,7 +2169,9 @@ impl GovState {
         };
         let shards = chain
             .iter()
-            .filter(|b| b.applies_to(plane, set) && !b.unit_budgets.is_empty())
+            .filter(|b| {
+                b.applies_to(plane, set) && (!b.unit_budgets.is_empty() || b.budget_cap.is_some())
+            })
             .fold(0u64, |mask, bucket| {
                 mask | (1u64 << self.budget.shard_index(bucket.bucket_id))
             });
@@ -2045,9 +2222,10 @@ impl GovState {
             }
             let window = budget_window(bucket.window, now);
             let cells = self.budget.read(bucket.bucket_id);
-            if let Some(block) =
-                bucket_blocked(bucket, cells.get(bucket.bucket_id), window, cost, fee, true)
-            {
+            let cell = cells.get(bucket.bucket_id);
+            // The money live admissions hold counts as spent: a budget held whole re-routes.
+            let reserved = money_hold::money_reserved(&self.unit_windows, bucket, cell, window);
+            if let Some(block) = bucket_blocked(bucket, cell, window, cost, fee, true, reserved) {
                 return block.downgrade(bucket).cloned();
             }
             // FLEET-EXACT (BUDGET-FLEET-CAP): admission's own fleet check, read the way
@@ -2606,6 +2784,20 @@ fn shared_name(name: &Text) -> Arc<str> {
     }
 }
 
+/// The refusal of the hold leg that did not fit: the spend budget's for a money leg, else the
+/// budget of the unit the leg names.
+fn leg_refusal(
+    bucket: &crate::cost::ChainBucket<'_>,
+    unit: &'static str,
+    now: u64,
+) -> LimitBlocked {
+    if unit == money_hold::MONEY_LEG {
+        money_hold::money_refusal(bucket, now)
+    } else {
+        unit_budget_refusal(bucket, unit, now)
+    }
+}
+
 /// The refusal of a unit of work whose estimate of `unit` does not fit the bucket's budget of it:
 /// exactly the refusal of that budget dry on its settled count (metric `budget`, the unit named,
 /// the budget's downgrade, the wait to the window's end).
@@ -2634,7 +2826,8 @@ fn unit_budget_refusal(
 /// [`GovState::admit_checked`] and under a read guard by [`GovState::budget_downgrade`], so both
 /// judge a bucket alike. `money` false (a counted unit, whose route charges no money unit) judges
 /// no money budget: its spend is not derived and its cap refuses nothing. A budget of a unit is a
-/// count, not money, so it is judged either way.
+/// count, not money, so it is judged either way. `reserved`: the money live admissions hold on
+/// the bucket's spend budget, judged as spent.
 fn bucket_blocked(
     bucket: &crate::cost::ChainBucket<'_>,
     cell: Option<&BudgetCell>,
@@ -2642,6 +2835,7 @@ fn bucket_blocked(
     cost: &crate::cost::CostBasis,
     fee: i64,
     money: bool,
+    reserved: i64,
 ) -> Option<Block> {
     // The cell of the bucket's window, if any: an older window's cell counts nothing.
     let live = cell.filter(|cell| cell.window_start >= window);
@@ -2658,7 +2852,7 @@ fn bucket_blocked(
     };
 
     let (derived, refused) = match derived {
-        Ok(d) => (d, false),
+        Ok(d) => (d.saturating_add(reserved), false),
         Err(_) => (0, true),
     };
 
@@ -2912,7 +3106,7 @@ fn install_cursor_keys(keys: Option<&SigningKeys>) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 mod historical_fee_tests {
     use super::*;
 
@@ -2964,6 +3158,6 @@ fn release_without_cell(bucket: &str) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/fleet_reclaim_cases.rs"]
 mod fleet_reclaim_cases;

@@ -153,6 +153,7 @@ enum Seen {
 }
 
 /// The upgrade callback every far end here shares: it tells the test how it was dialled.
+#[allow(clippy::result_large_err)] // the handshake callback's Err type is fixed by tungstenite
 fn dial_callback(
     seen: mpsc::UnboundedSender<Seen>,
 ) -> impl FnOnce(&Request, Response) -> Result<Response, ErrorResponse> {

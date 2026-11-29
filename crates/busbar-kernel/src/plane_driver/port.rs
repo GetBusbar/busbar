@@ -14,9 +14,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use busbar_contract::services::{Caller, Incarnation};
-use busbar_plugin_abi::fail::failed::F_INTERNAL;
-use busbar_plugin_abi::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_OUTPUT, RQ_PROJECT};
-use busbar_plugin_abi::records::{tag as g, Reply, U64Rec, Writer};
+use busbar_plugin_sdk::fail::failed::F_INTERNAL;
+use busbar_plugin_sdk::plane::{ADMIN_CARRIER_END, ADMIN_TICK, RQ_OUTPUT, RQ_PROJECT};
+use busbar_plugin_sdk::records::{tag as g, Reply, U64Rec, Writer};
 use busbar_ports::plane::{PlaneIn, PlanePort};
 use busbar_ports::{CallCx, PortError};
 use tracing::Instrument as _;
@@ -42,7 +42,7 @@ use super::AuditSink;
 use crate::push::StorePushQueue;
 use crate::refusal::{ClientRefusal, RefusalMap};
 use crate::teller::UnitCtx;
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 
 /// How long the plane has to drop its per-carrier state at a carrier's end.
 const CARRIER_END_GRACE: Duration = Duration::from_secs(5);
@@ -426,10 +426,25 @@ impl PortSeat {
             return;
         };
         let period = Duration::from_secs(period);
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "off the request path: the plane's tick timer, one clock read per configured tick_s period"
+            )
+        )]
         let mut started = tokio::time::Instant::now();
         while let Some(deadline) = started.checked_add(period) {
             tokio::time::sleep_until(deadline).await;
-            started = tokio::time::Instant::now();
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "off the request path: the plane's tick timer, one clock read per configured tick_s period"
+                )
+            )]
+            let next_started = tokio::time::Instant::now();
+            started = next_started;
             // The node's monotonic clock, read once as this tick fires: the deadline is set from
             // it and the plane is handed it.
             let mono_ns = crate::store::monotonic_ns();
@@ -573,6 +588,13 @@ impl PortDriver {
         use crate::auth::route_record::Charges;
         match charges {
             Charges::Every => self.fee_units(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "bounded by the plane's declared fee unit classes; the Arc is the unit's owned charge set"
+                )
+            )]
             Charges::Only(names) => self
                 .fee_units()
                 .iter()
@@ -1020,6 +1042,13 @@ impl PortDriver {
     #[must_use]
     pub fn media_routes(&self) -> Box<[(u32, busbar_ports::plane::RouteMedia)]> {
         let port = self.port.as_ref();
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "construction: read once at boot, bounded by the plane image's declared route count"
+            )
+        )]
         port.routes()
             .iter()
             .filter_map(|route| {
@@ -1040,6 +1069,7 @@ impl PortDriver {
             request_id: 0,
             stack: Default::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         let answer = self.port.admin(cx, ADMIN_TICK, &[]).await?;
         let out = TickAnswer::read(answer).map_err(|_| PortError::Failed {
@@ -1091,6 +1121,7 @@ impl PortDriver {
             request_id: 0,
             stack: Default::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         if let Err(error) = self.port.admin(cx, ADMIN_CARRIER_END, arg.as_bytes()).await {
             tracing::warn!(?error, carrier = carrier.get(), "plane carrier end failed");
@@ -1249,7 +1280,7 @@ pub(crate) fn port_refused<K: super::port_session::Calls + ?Sized>(
     let mut items = super::port_auth::refuse_request(calls, req, body, &refusal, effects);
     if matches!(
         error,
-        PortError::Call(busbar_plugin_abi::fail::CallError::Quarantined)
+        PortError::Call(busbar_plugin_sdk::fail::CallError::Quarantined)
     ) {
         super::port_serve::stamp_retry_after(
             &mut items,
@@ -1346,7 +1377,7 @@ impl PortSeat {
             spans: &self.driver.spans,
             refusals: &*self.driver.refusals,
             audit: &*self.driver.audit,
-            stated: &*self.driver.stated,
+            stated: &self.driver.stated,
             services: &self.driver.services,
             owner: self.driver.caller.incarnation(),
             intents: &*self.intents,
@@ -1383,10 +1414,10 @@ impl PortSeat {
             &line.bytes,
             None,
             LineAuthority::Caller(from),
-            |bytes| answered(bytes.to_vec()),
+            |bytes| answered(Vec::from(bytes)),
         )
         .await
-        .map(|body| body.to_vec())
+        .map(Vec::from)
     }
 
     /// Serve a stdio line with the process byte credit of its admitted request.
@@ -1504,7 +1535,7 @@ impl PortSeat {
     ) -> Result<Vec<u8>, LineRefused> {
         self.refuse_line_inner(carrier, request_id, &line.bytes, None, from, refusal)
             .await
-            .map(|body| body.to_vec())
+            .map(Vec::from)
     }
 
     /// Refuse a stdio line using its admitted request's output storage.
@@ -2015,7 +2046,7 @@ impl HttpIn {
         unit: crate::auth_bindings::caller_source::CallerUnit,
     ) -> crate::auth_bindings::caller_source::AdmittedHead {
         crate::auth_bindings::caller_source::AdmittedHead::capture(fields, unit, |keep| {
-            self.each_field(|name, value| keep(name, value));
+            self.each_field(keep);
         })
     }
 
@@ -2550,7 +2581,7 @@ async fn drive_session(
     .with_route(route)
     // A recovery poll (core-built, RQ_RECOVERY) has no caller: a RUN_USAGE it states is checked by
     // instance alone, against the work reference core polled (INTERFACE-MOVE J1, ruling (d)).
-    .with_recovery((req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0).then_some(req.work))
+    .with_recovery((req.flags & busbar_plugin_sdk::plane::RQ_RECOVERY != 0).then_some(req.work))
     // R13-RUNBILL: the instance's declared fee units, the list its units' fee refunds are drawn from: a
     // RUN_USAGE answer keeps their rows as the request's fee report; a recovery poll states none.
     .with_fee_units(fee_units)
@@ -2643,7 +2674,7 @@ async fn drive_session(
         match upstream {
             Some(upstream) => {
                 let facts = SessionFacts {
-                    unit: unit_key.unwrap_or(busbar_contract::UnitKey::new(0)),
+                    unit: unit_key.unwrap_or(const { busbar_contract::UnitKey::new(0) }),
                     pending: effects.admission.clone(),
                     deadline: effects.request_deadline(),
                     log: summary.map(|summary| Arc::clone(summary.log())),
@@ -2908,57 +2939,57 @@ fn summarize(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/open_plane_tests.rs"]
 mod open_plane_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_input_custody.rs"]
 mod input_custody_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_thread_tests.rs"]
 mod thread_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/session_ceiling_tests.rs"]
 mod session_ceiling_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/serve_deadline_tests.rs"]
 mod serve_deadline_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/unkeyed_unit_and_nest_cap.rs"]
 mod unkeyed_unit_and_nest_cap;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/strip_declared_carriers.rs"]
 mod strip_declared_carriers;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/begin_lent_carriers.rs"]
 mod begin_lent_carriers;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/core_names_no_vendor_carrier.rs"]
 mod core_names_no_vendor_carrier;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")]
 #[path = "tests/distribution_credentials.rs"]
 pub(crate) mod distribution_credentials;
 
@@ -2966,16 +2997,16 @@ pub(crate) mod distribution_credentials;
 /// session the driver dispatches opens one, carrying its `request_id`, beneath the arrival's entry
 /// span where the route states one and as the root where it states none.
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 mod forward_span {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
     use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::services::Caller;
-    use busbar_plugin_abi::fail::FaultReason;
-    use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::CALLER_PUBLIC;
+    use busbar_plugin_sdk::fail::FaultReason;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
+    use busbar_plugin_sdk::plane::CALLER_PUBLIC;
     use busbar_ports::plane::{
         HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -3030,7 +3061,7 @@ mod forward_span {
 
     impl PlanePort for Stub {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
-            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            use busbar_plugin_sdk::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
         }
         fn route_caller(&self, route: u32) -> Option<u32> {
@@ -3054,7 +3085,7 @@ mod forward_span {
         fn usage_classes(&self) -> &[UsageClass] {
             &[]
         }
-        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+        fn usage_shared(&self) -> Arc<[UsageClass]> {
             Default::default()
         }
         fn facts(&self) -> u64 {
@@ -3073,9 +3104,9 @@ mod forward_span {
             _: &[u8],
             _: &mut dyn FnMut(PlaneOut<'_>),
         ) -> Result<PlaneSession, PortError> {
-            if req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0 {
+            if req.flags & busbar_plugin_sdk::plane::RQ_RECOVERY != 0 {
                 return Err(PortError::Failed {
-                    code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+                    code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
                     text: "unavailable".into(),
                     retry_after_s: None,
                     backend_status: None,
@@ -3249,7 +3280,7 @@ mod forward_span {
             spans: &driver.spans,
             refusals: &*driver.refusals,
             audit: &*driver.audit,
-            stated: &*driver.stated,
+            stated: &driver.stated,
             services: &driver.services,
             owner: driver.caller.incarnation(),
             intents: &NoIntents,
@@ -3264,7 +3295,7 @@ mod forward_span {
         };
         assert_eq!(
             (decision.status, decision.code),
-            (502, busbar_plugin_abi::fail::failed::F_UNAVAILABLE)
+            (502, busbar_plugin_sdk::fail::failed::F_UNAVAILABLE)
         );
     }
 
@@ -3282,7 +3313,7 @@ mod forward_span {
             spans: &driver.spans,
             refusals: &*driver.refusals,
             audit: &*driver.audit,
-            stated: &*driver.stated,
+            stated: &driver.stated,
             services: &driver.services,
             owner: driver.caller.incarnation(),
             intents: &NoIntents,
@@ -3584,7 +3615,7 @@ mod forward_span {
     /// plane declared (an unlabelled fact key is not one).
     #[test]
     fn an_arrival_opens_its_claims_span_with_the_units_forward_span_beneath_it() {
-        use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+        use busbar_plugin_sdk::plane::{FK_LABEL, FK_TEXT};
         let mut stub = Stub::on("/{pool}/v1/messages");
         stub.span = Some("named".into());
         stub.fact_keys = vec![
@@ -3628,7 +3659,7 @@ mod forward_span {
     /// or a label under a name of core's own fields, fills none.
     #[test]
     fn the_request_answers_label_facts_fill_forward() {
-        use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+        use busbar_plugin_sdk::plane::{FK_LABEL, FK_TEXT};
         use busbar_ports::FactVal;
         let mut stub = Stub::on("/forward");
         stub.fact_keys = vec![

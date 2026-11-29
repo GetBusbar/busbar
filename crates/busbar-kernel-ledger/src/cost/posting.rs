@@ -180,6 +180,13 @@ pub fn price_at_rate_card(
 ) -> Result<Priced, Unpriceable> {
     let pricing = rate_card.lane_pricing(&posting.lane);
     let fee_unit_price_nanos = pricing.rate_card.fee_unit_price_nanos();
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "Priced owns its lines (pub lines: Vec<PricedLine>): the one collect builds the answer"
+        )
+    )]
     let lines = posting
         .quantities
         .iter()

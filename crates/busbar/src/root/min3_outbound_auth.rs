@@ -155,7 +155,7 @@ pub(crate) fn prepare(
                     .get(name)
                     .ok_or("required native outbound instance is not open")?
                     .opened;
-                if opened.methods & busbar_plugin_abi::auth::M_OUTBOUND == 0 {
+                if opened.methods & busbar_plugin_sdk::auth::M_OUTBOUND == 0 {
                     return Err("native outbound instance does not declare outbound".into());
                 }
                 let style = styles

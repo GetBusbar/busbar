@@ -9,9 +9,9 @@
 //! interface.
 
 /// A need's `egress_class`: the connector's default class.
-pub const EGRESS_DEFAULT: u32 = 0;
+pub const EGRESS_DEFAULT: u32 = busbar_plugin_sdk::need::egress::DEFAULT;
 /// A need's `egress_class` `provider`: upstreams a plane reaches — the allow-list, and cloud
-pub const EGRESS_PROVIDER: u32 = 1;
+pub const EGRESS_PROVIDER: u32 = busbar_plugin_sdk::need::egress::PROVIDER;
 /// A need's `egress_class` `operator-infrastructure`: databases, secret services, directories —
 ///
 /// The class is a property of a CONFIG-DECLARED target, never a plugin's choice: a plane's JUDGE
@@ -19,22 +19,12 @@ pub const EGRESS_PROVIDER: u32 = 1;
 /// name its target from config (`target_from`) or it is refused at declaration (BUSBAR-6017). A
 /// CARRIER need (`tcp`, `unix`) in this class without `target_from` is DEPRECATED: honoured in
 /// 1.6.x, refused from 1.7.0.
-pub const EGRESS_OPERATOR_INFRASTRUCTURE: u32 = 2;
+pub const EGRESS_OPERATOR_INFRASTRUCTURE: u32 =
+    busbar_plugin_sdk::need::egress::OPERATOR_INFRASTRUCTURE;
 /// A need's `egress_class` `open-web`: public destinations over a secure connection only.
-pub const EGRESS_OPEN_WEB: u32 = 3;
+pub const EGRESS_OPEN_WEB: u32 = busbar_plugin_sdk::need::egress::OPEN_WEB;
 /// A need's `egress_class` `loopback-allowed`: a secure connection, or plaintext to loopback; the
-pub const EGRESS_LOOPBACK_ALLOWED: u32 = 4;
-
-/// A need's `direction`: the plugin is reached (it listens).
-pub const DIRECTION_INBOUND: u32 = 1;
-/// A need's `direction`: the plugin reaches out (it dials).
-pub const DIRECTION_OUTBOUND: u32 = 2;
-
-/// A need's `keep_mode`: only the fields its `keep_response_headers` names cross.
-pub const KEEP_NAMED: u32 = 0;
-
-/// A need's `keep_mode`: every response head field crosses but the kernel's [`ALWAYS_DENIED`] and
-pub const KEEP_ALL_EXCEPT_DENIED: u32 = 1;
+pub const EGRESS_LOOPBACK_ALLOWED: u32 = busbar_plugin_sdk::need::egress::LOOPBACK_ALLOWED;
 
 /// What [`KEEP_ALL_EXCEPT_DENIED`] always strips, the kernel's list: every hop-by-hop field
 pub const ALWAYS_DENIED: &[&str] = &["content-length", "content-encoding"];
@@ -191,3 +181,8 @@ pub const CAUSE_FRAMER: u64 = 5;
 /// own TLS, its answer to CONNECT). The proxy's, never a provider's: no breaker is charged for it.
 /// Core's own numbering, never lowered to the plugin interface.
 pub const CAUSE_PROXY: u64 = 9;
+
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::conn::{
+    DIRECTION_INBOUND, DIRECTION_OUTBOUND, KEEP_ALL_EXCEPT_DENIED, KEEP_NAMED,
+};

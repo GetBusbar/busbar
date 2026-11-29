@@ -60,13 +60,11 @@ pub fn changes_key(
     held: Option<&super::AtRestKeys>,
     candidate: Option<&crate::governance::SigningKeys>,
 ) -> bool {
-    let held: Vec<String> = held.map_or_else(Vec::new, |keys| {
-        std::iter::once(keys.kid())
-            .chain(keys.previous_kid())
-            .map(str::to_owned)
-            .collect()
-    });
-    held != config_kids(candidate)
+    let candidate = config_kids(candidate);
+    let held = held
+        .into_iter()
+        .flat_map(|keys| std::iter::once(keys.kid()).chain(keys.previous_kid()));
+    !held.eq(candidate.iter().map(String::as_str))
 }
 
 /// The one judgement: a config holding the at-rest ids `held` is admitted over a store whose
@@ -76,6 +74,13 @@ pub fn judge(marked: &[String], held: &[String]) -> Result<(), String> {
     if marked.iter().all(|kid| held.contains(kid)) {
         return Ok(());
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config apply and boot only (judged once per apply, never per request): one fixed refusal text"
+        )
+    )]
     Err(REFUSAL.to_owned())
 }
 
@@ -94,11 +99,25 @@ pub const ROTATION_COMPLETE: &str = "auth.signing_key rotation complete: every s
      now be removed from auth.signing_keys_verify_only";
 
 fn encode(kids: &[String]) -> Vec<u8> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config apply and boot only (never per request): the row names at most the signing key and the previous key ids per rotation"
+        )
+    )]
     kids.join(",").into_bytes()
 }
 
 fn decode(bytes: &[u8]) -> Result<Vec<String>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "the at-rest key marker is malformed")?;
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config apply and boot only (never per request): decodes the one marker row, which names the at-rest key ids of the configured rotations"
+        )
+    )]
     Ok(text
         .split(',')
         .filter(|kid| !kid.is_empty())
@@ -235,17 +254,38 @@ impl AtRestMarker {
     ) -> Result<bool, String> {
         #[cfg(any(test, feature = "test-support"))]
         if fault::REFUSE_WRITES.load(std::sync::atomic::Ordering::SeqCst) {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "config apply and boot only (never per request): one fixed key per marker write"
+                )
+            )]
             return Err("the at-rest key marker write was refused (test fault)".to_owned());
         }
         let expected = held.map_or(Expected::Absent, Expected::Exact);
         let mutation = match next {
             Some(next) => Mutation::Put {
                 schema: AT_REST_KID_SCHEMA.into(),
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "config apply and boot only (never per request): one fixed key per marker write"
+                    )
+                )]
                 key: KIDS_KEY.to_vec(),
                 value: Secret::new(encode(next)),
             },
             None => Mutation::Delete {
                 schema: AT_REST_KID_SCHEMA.into(),
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "config apply and boot only (never per request): one fixed key per marker write"
+                    )
+                )]
                 key: KIDS_KEY.to_vec(),
             },
         };
@@ -253,6 +293,13 @@ impl AtRestMarker {
             .decide(
                 vec![Predicate {
                     schema: AT_REST_KID_SCHEMA.into(),
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "config apply and boot only (never per request): one fixed key per marker write"
+                        )
+                    )]
                     key: KIDS_KEY.to_vec(),
                     expected,
                 }],
@@ -283,12 +330,26 @@ impl AtRestMarker {
         loop {
             let (held, marked) = self.read().await?;
             let next = if completed {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "config apply and boot only (never per request): the marker's id list plus at most the current and previous key ids"
+                    )
+                )]
                 let mut next: Vec<String> = marked
                     .iter()
                     .filter(|kid| Some(kid.as_str()) != previous)
                     .cloned()
                     .collect();
                 if !next.iter().any(|named| named == current) {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "config apply and boot only (never per request): the marker's id list plus at most the current and previous key ids"
+                        )
+                    )]
                     next.push(current.to_owned());
                 }
                 next
@@ -296,6 +357,13 @@ impl AtRestMarker {
                 let mut next = marked.clone();
                 for kid in std::iter::once(current).chain(previous) {
                     if !next.iter().any(|named| named == kid) {
+                        #[cfg_attr(
+                            not(test),
+                            expect(
+                                clippy::disallowed_methods,
+                                reason = "config apply and boot only (never per request): the marker's id list plus at most the current and previous key ids"
+                            )
+                        )]
                         next.push(kid.to_owned());
                     }
                 }
@@ -364,6 +432,6 @@ fn refused(sink: RefusalSink, removed: bool, principal: &str) {
 pub const REFUSED_ACTION: &str = "config.signing_key_refused";
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "marker_tests.rs"]
 mod tests;

@@ -138,7 +138,7 @@ async fn rig_with(budget_cents: Option<u64>, fee: i64, rule: FeeRefund) -> Rig {
     let unit = UnitMoney {
         key: key.clone(),
         cost: cost.clone(),
-        member_set: String::new(),
+        member_set: Default::default(),
         lane: "m".into(),
         classes: Arc::from(vec![
             "input".to_string(),
@@ -1245,13 +1245,8 @@ async fn a_floor_count_bills_like_a_reported_one() {
 #[tokio::test]
 async fn a_cancel_bill_carries_the_floor_counts_and_never_an_estimate() {
     let facts = crate::plane_driver::cancel::Facts {
-        headed: false,
-        status: 0,
         far_end_answered: true,
         streamed: true,
-        content: true,
-        cut: false,
-        relayed: false,
         plane_done: false,
         unread: None,
         units: vec![
@@ -1431,7 +1426,7 @@ async fn an_every_route_that_reports_per_request_alone_keeps_3_and_is_refunded_4
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: pool.clone(),
+            member_set: pool.clone().into(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),
@@ -1495,7 +1490,7 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
             UnitMoney {
                 key: key(),
                 cost: cost.clone(),
-                member_set: pool.clone(),
+                member_set: pool.clone().into(),
                 lane: "m".into(),
                 classes: Arc::from(vec![
                     "input".to_string(),
@@ -1577,7 +1572,7 @@ async fn a_session_whose_fee_dries_its_budget(
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: pool.clone(),
+            member_set: pool.clone().into(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),
@@ -1691,7 +1686,7 @@ async fn a_cut_sessions_kept_per_session_fee_is_metered_on_its_planes_fee_lane()
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: pool.clone(),
+            member_set: pool.clone().into(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),
@@ -1782,7 +1777,7 @@ async fn an_owner_and_a_child_both_keeping_per_session_meter_it_once() {
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: pool.clone(),
+            member_set: pool.clone().into(),
             lane: "m".into(),
             classes: classes.clone(),
             arrived: NOW,
@@ -1910,7 +1905,7 @@ async fn a_kept_per_request_on_an_end_that_meters_no_request_is_priced_once_on_u
             UnitMoney {
                 key: key.clone(),
                 cost: cost.clone(),
-                member_set: pool.clone(),
+                member_set: pool.clone().into(),
                 lane: "sp\u{1f}m".into(),
                 classes: Arc::from(vec![
                     "input".to_string(),
@@ -2014,7 +2009,7 @@ async fn usage_prices_a_plane_admission_at_the_fee_units_it_kept_not_per_metered
             UnitMoney {
                 key: key.clone(),
                 cost: cost.clone(),
-                member_set: pool.clone(),
+                member_set: pool.clone().into(),
                 lane: "sp\u{1f}m".into(),
                 classes: classes.clone(),
                 arrived: NOW,
@@ -4127,7 +4122,7 @@ async fn fleet_session(
         UnitMoney {
             key: key.clone(),
             cost: cost.clone(),
-            member_set: String::new(),
+            member_set: Default::default(),
             lane: "m".into(),
             classes: Arc::from(vec![
                 "input".to_string(),
@@ -4234,10 +4229,10 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
     use crate::plane_driver::port_money::PortMoney;
     use crate::plane_driver::usage::{SessionUsage, UsageInvalid};
     for (case, expect) in [
-        ("open", &["unit:1 lane:m reason:unpriced refused:scale"][..]),
+        ("open", &["unit:1 lane:m reason:unpriced refused:class"][..]),
         (
             "ledgered",
-            &["unit:1 lane:m reason:unpriced refused:scale"][..],
+            &["unit:1 lane:m reason:unpriced refused:class"][..],
         ),
         ("absent", &[][..]),
     ] {
@@ -4256,7 +4251,7 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
         for _ in 0..3 {
             port.refused(
                 &ctx(1),
-                UsageInvalid::Scale,
+                UsageInvalid::Class,
                 &SessionUsage::default(),
                 Some("k"),
             );
@@ -4267,19 +4262,19 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
 }
 
 /// X4U-UNREAD point 3 (reviewer 1 RULING X4 Q-A): `busbar_billing_truncated_total` (the 1.5.5 name)
-/// is fed where truncation is known: a unit whose plane stated USAGE_UNREAD UR_TRUNCATED, counted
+/// is fed where truncation is known: a unit whose plane stated LEDGER_UNREAD LU_TRUNCATED, counted
 /// once with its one `plane-usage-unread` row, however often its end is told. An unreadable (not
 /// truncated) statement, and a statement for a unit the seam no longer holds, move nothing.
 #[tokio::test]
 async fn a_plane_stated_truncation_is_counted_once_per_unit_in_the_1_5_5_family() {
     use crate::plane_driver::port_money::PortMoney;
     use crate::plane_driver::usage::{Ending, SessionUsage};
-    use busbar_plugin_abi::plane::{UR_TRUNCATED, UR_UNREADABLE};
+    use busbar_plugin_sdk::records::ledger::{LU_TRUNCATED, LU_UNREADABLE};
     const TRUNCATED: &str = "busbar_billing_truncated_total{}";
     for (case, reason, absent, expect) in [
-        ("truncated", UR_TRUNCATED, false, 1),
-        ("unreadable", UR_UNREADABLE, false, 0),
-        ("absent", UR_TRUNCATED, true, 0),
+        ("truncated", LU_TRUNCATED, false, 1),
+        ("unreadable", LU_UNREADABLE, false, 0),
+        ("absent", LU_TRUNCATED, true, 0),
     ] {
         let Rig { money, gov, .. } = rig(None, 0).await;
         if absent {

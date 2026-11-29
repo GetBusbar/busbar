@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! Explicit creation of a real durable namespace for subprocess protocol fixtures.
 //! A Memory Store cannot carry a cold CLI baseline into the later stdio process.
 
@@ -235,6 +238,7 @@ pub async fn admit_in_process(directory: &Path) -> Owner {
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     };
     let backend = stores
         .open(&spec, Arc::new(|| Box::new(busbar_kernel::seal::lend())))

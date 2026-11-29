@@ -5,7 +5,7 @@
 //! self-signed certificate. Like TLS, the provider is never installed as a process default; every
 //! association is built with [`dtls_provider`].
 //!
-//! DTLS grows beside the backend contract, not in it (`busbar_crypto_backend::API` stays 4): this
+//! DTLS grows beside the backend contract, not in it (`busbar_crypto_backend::API` is unchanged by it): this
 //! module is always here, and the facade's `dtls` feature alone decides whether it reaches the
 //! backend's DTLS items (checked by their own pinned contract block, src/contract_dtls.rs) or answers
 //! [`Error::ProviderUnavailable`] naming none of them, so a backend that has no DTLS still builds.

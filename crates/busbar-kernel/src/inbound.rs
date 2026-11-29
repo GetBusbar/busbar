@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_contract::auth_calls::{AuthCalls, Strip, VerifiedIdentity};
 use busbar_contract::kept::Text;
-use busbar_contract::redacted::Secret;
 use busbar_contract::services::codes::{REFUSE_CHECK_FAILED, REFUSE_STOPPED};
 
 use crate::guest::{GuestList, Line};
@@ -160,6 +159,13 @@ impl From<Vec<(String, Vec<u8>)>> for Fields {
 
 impl FromIterator<(String, Vec<u8>)> for Fields {
     fn from_iter<I: IntoIterator<Item = (String, Vec<u8>)>>(lines: I) -> Self {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "test and built-head constructor, never the listener's path (it fills Fields::with_room against its capped head): one descriptor per owned line the caller already allocated, sized once into the exact copy"
+            )
+        )]
         Self::from(lines.into_iter().collect::<Vec<_>>())
     }
 }
@@ -454,7 +460,6 @@ pub(crate) struct AdmittedRequest {
     line: u32,
     table: Arc<Table>,
     pub(crate) admitted: Option<Admitted>,
-    pub(crate) credential: Option<Secret<String>>,
 
     pub(crate) signed: bool,
     /// The unit's heads, shared with it rather than copied (SINGLE-PATH SP-A2).
@@ -462,7 +467,7 @@ pub(crate) struct AdmittedRequest {
     handed: Arc<Head>,
     /// What the unit derived from `original`, carried from its auth calls (SP-A1 / SP-AU1).
     derived: Arc<Derived>,
-    pub(crate) strips: Arc<Vec<Strip>>,
+    pub(crate) strips: Arc<[Strip]>,
     replay: Option<Arc<ReplayAdmission>>,
     deadline: Option<std::time::Instant>,
     alive: Arc<std::sync::atomic::AtomicBool>,
@@ -734,11 +739,11 @@ fn build_header_map(head: &Head) -> axum::http::HeaderMap {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/inbound_owner_policies.rs"]
 mod owner_policies;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/inbound_fields_custody.rs"]
 mod fields_custody;

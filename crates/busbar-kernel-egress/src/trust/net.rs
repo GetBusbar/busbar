@@ -70,12 +70,12 @@ pub fn split_url(url: &str) -> Result<(bool, String, u16, String), AddressRefusa
 /// everything an authority put before its last `@` replaced by the scrub mask. Borrowed when there
 /// is nothing to mask.
 pub fn redact_userinfo(url: &str) -> std::borrow::Cow<'_, str> {
-    busbar_plugin_abi::host_side::scrub::mask_url(url)
+    busbar_plugin_sdk::host_side::scrub::mask_url(url)
 }
 
 /// An upstream BASE URL with its authority's userinfo removed (`scheme://user:pass@host:port/path` ->
 /// `scheme://host:port/path`), through core's one redactor (IF §12.16).
-pub use busbar_plugin_abi::host_side::scrub::strip_userinfo;
+pub use busbar_plugin_sdk::host_side::scrub::strip_userinfo;
 
 /// The port a scheme implies when the authority names none.
 pub fn default_port(https: bool) -> u16 {

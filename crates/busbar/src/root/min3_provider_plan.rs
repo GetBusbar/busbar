@@ -17,7 +17,7 @@ use busbar_kernel::plane_driver::provider_catalog::{
     CatalogMemberSet, CatalogPlan, ProviderAuthSelection, ProviderCatalogs, ProviderPlane,
 };
 use busbar_kernel::upstreams::ConfiguredUpstreams;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::boot::images::FileImages;
 use super::min3_boot::Configured;
@@ -100,7 +100,7 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
             }
         }
         let Some(schema) = described
-            .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_SCHEMA)
+            .paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_SCHEMA)
             .next()
         else {
             continue;
@@ -121,13 +121,13 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
             instance: instance.clone(),
             image: identity.clone(),
             protocols: described
-                .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
+                .paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_PROTOCOL)
                 .map(str::to_owned)
                 .collect(),
             schema: schema.to_owned(),
             member_paths: described.member_paths().map(str::to_owned).collect(),
             group_paths: described
-                .paths(busbar_plugin_abi::plane::tag::D_GROUP_PATH)
+                .paths(busbar_plugin_sdk::plane::tag::D_GROUP_PATH)
                 .map(str::to_owned)
                 .collect(),
             // The words the start stage read off this plane's row (its `noun.*` slots).
@@ -187,7 +187,7 @@ fn withheld_from_callers(
 pub(crate) fn protocol_auth(
     files: &FileImages,
 ) -> Result<Vec<(String, Vec<auth_bindings::ProtocolAuth>)>, String> {
-    use busbar_plugin_abi::records::{tag as rtag, Records};
+    use busbar_plugin_sdk::records::{tag as rtag, Records};
     let mut out = Vec::new();
     for (identity, _) in &files.aliases {
         let Some(described) = files.images.described(identity) else {
@@ -198,7 +198,7 @@ pub(crate) fn protocol_auth(
         }
         let mut stated: Vec<auth_bindings::ProtocolAuth> = Vec::new();
         for (tag, body) in &described.items {
-            if *tag != busbar_plugin_abi::plane::tag::D_PROTOCOL_AUTH {
+            if *tag != busbar_plugin_sdk::plane::tag::D_PROTOCOL_AUTH {
                 continue;
             }
             let mut nested = Records::new(body);
@@ -510,9 +510,9 @@ fn identity_provider_acceptance_refusal(
 pub(crate) fn implicit_limits(
     cfg: &RootCfg,
     implicit: &busbar_kernel::auth_bindings::ImplicitInstance,
-) -> busbar_plugin_abi::host_side::caller::InstanceLimits {
+) -> busbar_plugin_sdk::host_side::caller::InstanceLimits {
     implicit.provider_acceptance.as_deref().map_or_else(
-        busbar_plugin_abi::host_side::caller::InstanceLimits::default,
+        busbar_plugin_sdk::host_side::caller::InstanceLimits::default,
         |provider| {
             busbar_kernel::appbuild::instance_limits(
                 cfg,
@@ -746,7 +746,7 @@ mod tests {
     /// assertion to the service-account JSON's `token_uri`), so the binding opens with verified TLS only.
     #[test]
     fn the_login_binding_opens_with_the_providers_acceptance_only_toward_a_loopback_token_url() {
-        use busbar_plugin_abi::host_side::caller::Accept;
+        use busbar_plugin_sdk::host_side::caller::Accept;
         let login_accept = |cfg: &RootCfg| {
             let entry = cfg.providers.get("p").expect("the entry resolves");
             let providers = [ProviderView {

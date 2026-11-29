@@ -329,7 +329,7 @@ pub fn keyset<T>(
     key: impl Fn(&T) -> String,
     descending: bool,
 ) -> Page<T> {
-    items.sort_by_cached_key(|item| key(item));
+    items.sort_by_cached_key(&key);
     if descending {
         items.reverse();
     }

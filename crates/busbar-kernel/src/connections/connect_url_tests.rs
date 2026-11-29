@@ -6,9 +6,9 @@
 
 use std::borrow::Cow;
 
-use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_POLICY};
-use busbar_plugin_abi::plane::{tag, RefusalRec};
-use busbar_plugin_abi::records::{Records, Reply};
+use busbar_plugin_sdk::fail::refused::{R_CONNECT_REQUIRED, R_POLICY};
+use busbar_plugin_sdk::plane::{tag, RefusalRec};
+use busbar_plugin_sdk::records::{Records, Reply};
 
 use super::*;
 use crate::auth::native_chain::ANONYMOUS;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! The test caller's media-stack crypto. The webrtc framer runs str0m with DTLS handed to the host; a far
 //! end has to run DTLS itself, so the caller runs str0m's own DTLS engine (dimpl) on a provider whose
 //! every primitive is the engine's crypto facade (`busbar_contract::crypto`, AWS-LC): P-256 ECDHE and

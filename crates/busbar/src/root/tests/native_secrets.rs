@@ -213,7 +213,7 @@ impl SecretPort for Echoing {
         Box<dyn core::future::Future<Output = Result<SecretAnswer, PortError>> + Send + 'a>,
     > {
         Box::pin(core::future::ready(Err(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_DENIED,
+            code: busbar_plugin_sdk::fail::refused::R_DENIED,
             text: Box::from("backend rejected hunter2-the-secret-value"),
             error: None,
         })))
@@ -228,8 +228,7 @@ fn a_refusal_text_that_echoes_the_value_never_reaches_the_native_axis_error() {
         .shared("vault")
         .expect("the native image answers")
         .resolve(br#"{"path":"kv/db"}"#)
-        .err()
-        .expect("the source refuses");
+        .expect_err("the source refuses");
     assert!(
         !refused.text.contains("hunter2-the-secret-value"),
         "{}",

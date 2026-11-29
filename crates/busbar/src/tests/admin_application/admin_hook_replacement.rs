@@ -50,7 +50,7 @@ async fn test_admin_v1_put_hook_replaces_live_with_guards() {
     std::fs::write(directory.join("hook.tar.gz"), archive)
         .expect("stage actual signed hook product");
     // The replacement is a second dropped-in hook of an image of its own (the SDK test kit's
-    // replacement hook, `scripts/test-libs.sh` `test_replacement_hook`): two archives of one image
+    // replacement hook, `busbar-ci-checks test-libs` `test_replacement_hook`): two archives of one image
     // are one plugin claimed twice, which the loader refuses, so a module swap needs a distinct image.
     let replacement_path = std::path::PathBuf::from(
         std::env::var_os("BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB")

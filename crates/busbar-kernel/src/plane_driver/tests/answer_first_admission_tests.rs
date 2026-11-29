@@ -21,8 +21,8 @@ use crate::plane_driver::port_session::Violation;
 use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes, RequestWalk};
 use crate::plane_grants::grant::ALL_ITEMS;
 use crate::refusal::RefusalMap as _;
-use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_RATE_LIMITED};
-use busbar_plugin_abi::plane::RV_ACCEPT;
+use busbar_plugin_sdk::fail::refused::{R_BAD_CREDENTIAL, R_RATE_LIMITED};
+use busbar_plugin_sdk::plane::RV_ACCEPT;
 
 struct NoChildren;
 impl NestRoute for NoChildren {
@@ -305,7 +305,7 @@ struct ReadsTwice(Plane);
 impl Calls for ReadsTwice {
     type Session = Live;
 
-    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
+    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>) {
         self.0.usage_metadata()
     }
 
@@ -476,9 +476,9 @@ fn an_accept_naming_a_member_the_key_is_not_granted_is_refused_at_its_walk() {
 #[test]
 fn an_accepts_walk_beside_an_attempt_is_a_plane_fault() {
     for verdict in [
-        busbar_plugin_abi::plane::ATT_OK,
-        busbar_plugin_abi::plane::ATT_RETRY,
-        busbar_plugin_abi::plane::ATT_HARD,
+        busbar_plugin_sdk::plane::ATT_OK,
+        busbar_plugin_sdk::plane::ATT_RETRY,
+        busbar_plugin_sdk::plane::ATT_HARD,
     ] {
         let beside = admit(
             vec![

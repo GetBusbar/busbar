@@ -31,7 +31,7 @@ use busbar_contract::plugin::Kind;
 use busbar_kernel::plane_driver::registry::PlaneDecl;
 use busbar_kernel::state::{App, AppHandle};
 use busbar_kernel::trust::TrustReadout;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::views::{self, Descriptor};
 use super::{err_json, err_json_cond};
@@ -871,7 +871,7 @@ fn declared_routes(
         METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT,
     };
     // Core-derived admission bits (the route class decides them; no plugin states a mask).
-    use busbar_plugin_abi::vocab::route1::{
+    use busbar_plugin_sdk::vocab::route1::{
         WHO_OPERATOR as AUTH_OPERATOR, WHO_OPTIONAL as AUTH_OPTIONAL,
         WHO_PRINCIPAL as AUTH_PRINCIPAL, WHO_PUBLIC as AUTH_PUBLIC,
         WHO_SIGNED_INGRESS as AUTH_SIGNED_INGRESS, WHO_TICKET as AUTH_TICKET,

@@ -60,7 +60,7 @@ async fn unit_open_is_refused_while_the_journal_cannot_record_money() {
     assert_eq!(refusal.status, 503);
     assert_eq!(
         refusal.code,
-        busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+        busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
         "durability_unavailable renders as the plane's unavailable failure"
     );
     assert_eq!(

@@ -7,9 +7,9 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT, CARRIER_STDIO};
-use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT, CARRIER_STDIO};
+use busbar_plugin_sdk::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::plane::core_carrier;
 
 use super::{CarrierRefused, Carriers, NativeFramers};
@@ -132,8 +132,7 @@ fn validation_reads_the_described_kind_and_role() {
 
     let missing = full
         .check(described(&good[1..]))
-        .err()
-        .expect("an assigned image that is not admitted");
+        .expect_err("an assigned image that is not admitted");
     assert!(
         missing.contains("`http`") && missing.contains("not admitted"),
         "{missing}"
@@ -150,8 +149,7 @@ fn validation_reads_the_described_kind_and_role() {
         rows[row].2 = facts;
         let refused = full
             .check(described(&rows))
-            .err()
-            .expect("the wrong kind or role");
+            .expect_err("the wrong kind or role");
         assert!(refused.contains(carrier), "{refused}");
     }
 }
@@ -327,10 +325,10 @@ fn the_installed_table_names_each_transport_by_the_words_it_declares() {
         "no scheme stated: nothing is installed"
     );
 
-    let protocol = busbar_plugin_abi::transport::tag::D_PROTOCOL;
+    let protocol = busbar_plugin_sdk::transport::tag::D_PROTOCOL;
     let items: [(u16, &[u8]); 3] = [
         (protocol, b"x-proto"),
-        (busbar_plugin_abi::transport::tag::D_MESSAGES, b""),
+        (busbar_plugin_sdk::transport::tag::D_MESSAGES, b""),
         (protocol, b"x-other"),
     ];
     assert_eq!(

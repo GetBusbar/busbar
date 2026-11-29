@@ -145,7 +145,7 @@ pub struct MemberRoute {
     /// The member's connection's own `insecure_transport.accept` (`UpstreamDef::insecure_transport`): what
     /// every dial to this member is judged by in place of the unit's ([`UnitRoute::accept`], its plane
     /// section's). `None` = the connection states none, and the unit's acceptance judges the dial.
-    pub accept: Option<busbar_plugin_abi::host_side::caller::Accept>,
+    pub accept: Option<busbar_plugin_sdk::host_side::caller::Accept>,
 }
 
 /// The need a far request opens on: its id, its keep rule and the base URL it dials.
@@ -196,7 +196,7 @@ impl MemberRoute {
         fn message_transport(url: &str) -> bool {
             crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
                 crate::config_validate::schemes::message_carrier().is_some_and(|message| {
-                    scheme.carrier(busbar_plugin_abi::plane::CARRIER_DEFAULT) == Ok(message)
+                    scheme.carrier(busbar_plugin_sdk::plane::CARRIER_DEFAULT) == Ok(message)
                 })
             })
         }
@@ -448,17 +448,38 @@ impl CallerRoutes {
                 .iter()
                 .any(|field| field.eq_ignore_ascii_case(carrier.field()))
             {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "construction: once per seat assembly, bounded by the configured passthrough members and their carrier fields"
+                    )
+                )]
                 fields.push(carrier.field().to_ascii_lowercase().into());
             }
         }
         (!sets.is_empty()).then(|| {
             Arc::new(Self {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "construction: once per seat assembly, bounded by the configured passthrough members and their carrier fields"
+                    )
+                )]
                 routes: sets
                     .into_iter()
                     .map(|(set, fields)| {
                         (
                             Box::<str>::from(set),
                             CallerRoute {
+                                #[cfg_attr(
+                                    not(test),
+                                    expect(
+                                        clippy::disallowed_methods,
+                                        reason = "construction: once per seat assembly, bounded by the configured passthrough members and their carrier fields"
+                                    )
+                                )]
                                 fields: fields.into_boxed_slice(),
                                 refusals: CallerRefusals::default(),
                             },
@@ -535,7 +556,7 @@ pub struct UnitRoute {
     /// holds PLAINTEXT, and an admitted plaintext dial carries that acceptance to the connector
     /// ([`OpenDesc::plaintext_accepted`]). A unit with no owning registration holds the empty set:
     /// verified TLS only. No loopback address or name is exempt.
-    pub accept: busbar_plugin_abi::host_side::caller::Accept,
+    pub accept: busbar_plugin_sdk::host_side::caller::Accept,
 }
 
 /// The binding of a host-bound child to one member of one member set ([`UnitRoute::bound`]), named by the
@@ -617,11 +638,11 @@ fn url_is_tls(url: &str) -> bool {
 /// is stricter than the acceptance allows, never looser.
 #[must_use]
 pub(super) fn dial_admitted(
-    accept: busbar_plugin_abi::host_side::caller::Accept,
+    accept: busbar_plugin_sdk::host_side::caller::Accept,
     url: &str,
 ) -> bool {
-    use busbar_plugin_abi::host_side::caller::{transport_verdict, Verdict};
-    use busbar_plugin_abi::need::need_flag::{TLS_NONE, TLS_REQUIRED};
+    use busbar_plugin_sdk::host_side::caller::{transport_verdict, Verdict};
+    use busbar_plugin_sdk::need::need_flag::{TLS_NONE, TLS_REQUIRED};
     let tls = if url_is_tls(url) {
         TLS_REQUIRED
     } else {
@@ -647,7 +668,7 @@ impl Default for UnitRoute {
             admitted: None,
             subject: None,
             once: false,
-            accept: busbar_plugin_abi::host_side::caller::Accept::default(),
+            accept: busbar_plugin_sdk::host_side::caller::Accept::default(),
         }
     }
 }
@@ -671,6 +692,20 @@ impl Egress {
                 continue;
             };
             if let Some(set) = rows.caller_sets().find(|&set| !routed(set)) {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_macros,
+                        reason = "config validation: once per seat assembly; the refusal text is sized by one configured member-set name"
+                    )
+                )]
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "config validation: once per seat assembly; the refusal text is sized by one configured member-set name"
+                    )
+                )]
                 return Err(format!(
                     "member set `{set}` holds a passthrough member but the seat assembled no caller route for it"
                 ));
@@ -1226,7 +1261,7 @@ pub struct EgressFarEnd<'e> {
     tiers: Mutex<Vec<(bool, u32)>>,
 }
 
-/// What the operator states of one member for the hooks: its tags, its tier and its cost.
+/// What the operator states of one member for the hooks: its tags and its tier.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MemberFacts {
     /// The member's wire name, as the hooks name it (empty = the member's name).
@@ -1235,8 +1270,6 @@ pub struct MemberFacts {
     pub tags: Arc<[String]>,
     /// The operator's tier.
     pub tier: Option<Text>,
-    /// The operator's cost per million tokens.
-    pub cost_per_mtok: Option<f64>,
 }
 
 impl EgressFarEnd<'_> {
@@ -1263,7 +1296,7 @@ impl EgressFarEnd<'_> {
 
     /// Judges every dial of this far end under the plane instance's core-held `accept` ([`UnitRoute::accept`]).
     #[must_use]
-    pub fn accepting(mut self, accept: busbar_plugin_abi::host_side::caller::Accept) -> Self {
+    pub fn accepting(mut self, accept: busbar_plugin_sdk::host_side::caller::Accept) -> Self {
         self.route.accept = accept;
         self
     }
@@ -1549,7 +1582,7 @@ fn join_into(out: &mut String, base: &str, target: &[u8]) {
 /// is not a web URL with an authority: nothing is sent, so the member's credential never leaves its origin.
 fn origin_join_into(out: &mut String, base: &str, target: &[u8]) -> bool {
     out.clear();
-    if !busbar_plugin_abi::plane::origin_path_ok(target) {
+    if !busbar_plugin_sdk::plane::origin_path_ok(target) {
         return false;
     }
     let Some((scheme, rest)) = base.split_once("://") else {
@@ -1720,15 +1753,73 @@ fn warn_credential_refused(provider: &str, base_url: &str, err: ConnError) {
     }
 }
 
+/// The far end's state lock, held: a plain `MutexGuard`. In tests it also marks this thread as holding a far end's
+/// state ([`state_held_here`]), so a test tells an effect ran outside the mutex without a pointer to it (no
+/// `unsafe`: owner ruling, SDK-CRATE-DESIGN §10).
+struct StateGuard<'a> {
+    guard: std::sync::MutexGuard<'a, State>,
+    #[cfg(test)]
+    _held: HeldMark,
+}
+
+impl std::ops::Deref for StateGuard<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.guard
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many far-end state guards this thread holds.
+    static STATE_HELD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One held state guard on this thread, counted while it lives (tests only).
+#[cfg(test)]
+struct HeldMark;
+
+#[cfg(test)]
+impl HeldMark {
+    fn new() -> Self {
+        STATE_HELD.with(|held| held.set(held.get() + 1));
+        HeldMark
+    }
+}
+
+#[cfg(test)]
+impl Drop for HeldMark {
+    fn drop(&mut self) {
+        let _ = STATE_HELD.try_with(|held| held.set(held.get().saturating_sub(1)));
+    }
+}
+
+/// Whether this thread holds a far end's state lock now (tests only).
+#[cfg(test)]
+fn state_held_here() -> bool {
+    STATE_HELD.with(std::cell::Cell::get) > 0
+}
+
 impl EgressFarEnd<'_> {
     fn breaker(&self) -> &dyn Breaker {
         self.breaker.as_ref()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn lock(&self) -> StateGuard<'_> {
+        StateGuard {
+            guard: self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            #[cfg(test)]
+            _held: HeldMark::new(),
+        }
     }
 
     fn retiring(&self) -> Retiring<'_, '_> {
@@ -2394,7 +2485,7 @@ impl EgressFarEnd<'_> {
             owned,
         };
         let invalid = || busbar_ports::PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_POLICY,
+            code: busbar_plugin_sdk::fail::refused::R_POLICY,
             text: "native outbound input is invalid".into(),
             error: None,
         };
@@ -2405,7 +2496,7 @@ impl EgressFarEnd<'_> {
                 "the member's outbound auth style signs the request body, which is open; the attempt is not sent"
             );
             return Err(busbar_ports::PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                code: busbar_plugin_sdk::fail::refused::R_POLICY,
                 text: "an outbound style that signs the body cannot sign an open request body"
                     .into(),
                 error: None,
@@ -2442,6 +2533,7 @@ impl EgressFarEnd<'_> {
                     request_id: self.route.unit.get(),
                     stack: Default::default(),
                     mono_ns: now.mono_ns,
+                    ledger: busbar_ports::ledger::LedgerKey::unit(self.route.unit.get()),
                 },
                 &input,
                 // The walk's held carrier line, which a Caller-source binding reads its key from (the one
@@ -2523,6 +2615,7 @@ impl EgressFarEnd<'_> {
                     request_id: self.route.unit.get(),
                     stack: Default::default(),
                     mono_ns: now.mono_ns,
+                    ledger: busbar_ports::ledger::LedgerKey::unit(self.route.unit.get()),
                 },
                 self.route.subject.as_deref(),
                 &binding.upstream,
@@ -2661,7 +2754,7 @@ impl EgressFarEnd<'_> {
 
         // An origin-relative target (UP_ORIGIN_PATH) is a path only in its one form (the UP_ORIGIN_PATH ruling).
         let path = if request.origin_path {
-            busbar_plugin_abi::plane::origin_path_ok(&request.target)
+            busbar_plugin_sdk::plane::origin_path_ok(&request.target)
         } else {
             request.target.starts_with(b"/")
         };
@@ -2706,9 +2799,10 @@ impl EgressFarEnd<'_> {
             }
         }
 
-        let Some(within) = pin.as_deref().map_or(Some(Vec::new()), |v| {
-            busbar_contract::conn::codes::within_of(v)
-        }) else {
+        let Some(within) = pin
+            .as_deref()
+            .map_or_else(|| Some(Vec::new()), busbar_contract::conn::codes::within_of)
+        else {
             self.lock().unsent = Some(RefusalCode::UnsentOpenRefused);
             self.settle_attempt(&record);
             return false;
@@ -2810,6 +2904,13 @@ impl EgressFarEnd<'_> {
         // A configured binding's answer list is taken over as it is.
         let mut auth = smallvec::SmallVec::<[AuthField; 1]>::new();
         if request.open_body {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+                )
+            )]
             request
                 .fields
                 .retain(|(name, _)| !name.eq_ignore_ascii_case(CONTENT_LENGTH));
@@ -2819,13 +2920,20 @@ impl EgressFarEnd<'_> {
         } else {
             &request.body[..]
         };
-        use busbar_plugin_abi::plane::CARRIER_DEFAULT;
+        use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
         // The connector opens on the resolved ride's default carrier. HTTP needs an explicit
         // identity offer because an absent field allows any coding.
         let http = crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
             scheme.carrier(CARRIER_DEFAULT) == Ok(busbar_ports::plane::core_carrier::HTTP)
         });
         if http {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+                )
+            )]
             request.fields.push((
                 ACCEPT_ENCODING.as_bytes().to_vec(),
                 IDENTITY_CODING.to_vec(),
@@ -2890,7 +2998,7 @@ impl EgressFarEnd<'_> {
                     if binding.framed() && ((!rides_messages && !request.open_body) || waived) {
                         tracing::warn!(provider = %route.provider, "a frame credential requires a held exchange and cannot be waived");
                         Err(busbar_ports::PortError::Refused {
-                            code: busbar_plugin_abi::fail::refused::R_POLICY,
+                            code: busbar_plugin_sdk::fail::refused::R_POLICY,
                             text: "frame credential requires a held exchange".into(),
                             error: None,
                         }
@@ -2915,7 +3023,7 @@ impl EgressFarEnd<'_> {
                 // The native bindings hold no row for this attempt (or it was claimed off a native route).
                 AttemptCredential::Unselected | AttemptCredential::Route => {
                     Err(busbar_ports::PortError::Refused {
-                        code: busbar_plugin_abi::fail::refused::R_POLICY,
+                        code: busbar_plugin_sdk::fail::refused::R_POLICY,
                         text: "native outbound credential unavailable".into(),
                         error: None,
                     }
@@ -3094,6 +3202,13 @@ impl EgressFarEnd<'_> {
             push_lossy(name, &f.name);
             *value = std::mem::take(&mut f.value).into_exposed(&crate::seal::lend());
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "once per upstream attempt: the sweep runs over the outbound head the plane wrote (a plane answer already held under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), only for an open body; the copies are a fixed accept-encoding pair and one fixed sealed-query name per configured query credential"
+            )
+        )]
         head.extend(auth.iter().filter(|f| f.query).map(|f| {
             (
                 busbar_contract::conn::SEALED_QUERY_FIELD.to_owned(),
@@ -3373,6 +3488,7 @@ impl EgressFarEnd<'_> {
                     request_id: self.route.unit.get(),
                     stack: Default::default(),
                     mono_ns: now.mono_ns,
+                    ledger: busbar_ports::ledger::LedgerKey::unit(self.route.unit.get()),
                 },
                 &input,
             ),
@@ -3745,7 +3861,15 @@ impl EgressFarEnd<'_> {
 
             PieceKind::Fields if !answered => self.head(token, &piece, &buf[..piece.len], at),
 
-            PieceKind::Fields | PieceKind::HookReply => {
+            PieceKind::Fields | PieceKind::HookReply =>
+            {
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block is the PAIR records of one framer answer, read under that transport instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: Ceilings::max_out, 1 MiB default, plugin-loader/src/instance.rs) and reserved against the session's storage credit before it is held (busbar-core-connector framed_stream/session_storage.rs Payload::copy); the piece owns its bytes past the lent scratch"
+                    )
+                )]
                 self.trailers(&piece, buf[..piece.len].to_vec())
             }
             PieceKind::Body if answered => {
@@ -3753,6 +3877,13 @@ impl EgressFarEnd<'_> {
                 // from the transport's own mark; its kind from the connection table, where it states one).
                 let messages = self.lock().live.as_ref().is_some_and(|l| l.messages);
                 self.capped(FarPiece {
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block is the PAIR records of one framer answer, read under that transport instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: Ceilings::max_out, 1 MiB default, plugin-loader/src/instance.rs) and reserved against the session's storage credit before it is held (busbar-core-connector framed_stream/session_storage.rs Payload::copy); the piece owns its bytes past the lent scratch"
+                        )
+                    )]
                     bytes: buf[..piece.len].to_vec(),
                     message: messages.then(|| FarMessage {
                         text: e.conns.message_text(e.caller, conn),
@@ -3761,6 +3892,13 @@ impl EgressFarEnd<'_> {
                     ..FarPiece::default()
                 })
             }
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "one copy per far-end read piece: a body piece at most READ_BYTES (16 KiB, the reused scratch read), a trailer block is the PAIR records of one framer answer, read under that transport instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: Ceilings::max_out, 1 MiB default, plugin-loader/src/instance.rs) and reserved against the session's storage credit before it is held (busbar-core-connector framed_stream/session_storage.rs Payload::copy); the piece owns its bytes past the lent scratch"
+                )
+            )]
             PieceKind::Body => self.first_piece(token, &piece, buf[..piece.len].to_vec(), at),
         };
 
@@ -4626,10 +4764,10 @@ impl FarEnd for EgressFarEnd<'_> {
                         .map(|r| r.provider.clone())
                         .unwrap_or_default(),
                     weight: m.weight,
-                    // Core keeps no window of a member: its capacities are opaque (`capacity`).
-                    context_max: None,
                     tier: facts.and_then(|f| f.tier.clone()),
-                    cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
+                    // Core keeps no window or price of a member: it shows the capacities the member
+                    // states, opaque and shared with the walk.
+                    capacity: Arc::clone(&m.capacity),
                     route_cost: busbar_contract::signal::SignalBag::new(),
                     tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
                     latency_ms: self.breaker.head_time_ms(m.destination),
@@ -4735,7 +4873,7 @@ impl FarEnd for EgressFarEnd<'_> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/far_end_tests.rs"]
 pub(super) mod tests;
 

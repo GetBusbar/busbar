@@ -4,7 +4,9 @@
 use crate::verification::{VerificationError, Verifier};
 use busbar_artifact_metadata::{rendering, settings_schema::statement_schema};
 use busbar_crypto::{self as crypto, ed25519};
-use busbar_json::{self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait};
+use busbar_plugin_sdk::json::{
+    self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1472,7 +1474,7 @@ pub fn validate_identity(m: &Manifest, host_identity: &str) -> Result<(), String
 }
 
 /// Classify the actual image bytes, never a manifest claim. A broken native stamp is not legacy.
-pub fn native_stamp(bytes: &[u8]) -> Result<Option<busbar_plugin_abi::stamp::Stamp>, String> {
+pub fn native_stamp(bytes: &[u8]) -> Result<Option<busbar_plugin_sdk::stamp::Stamp>, String> {
     match crate::scan::stamp(bytes) {
         Ok(stamp) => Ok(Some(stamp)),
         Err(crate::scan::StampScanErr::Missing) => Ok(None),
@@ -1482,10 +1484,10 @@ pub fn native_stamp(bytes: &[u8]) -> Result<Option<busbar_plugin_abi::stamp::Sta
 
 fn validate_native_manifest(
     m: &Manifest,
-    stamp: &busbar_plugin_abi::stamp::Stamp,
+    stamp: &busbar_plugin_sdk::stamp::Stamp,
     statement: Option<(Vec<u8>, rendering::Read)>,
 ) -> Result<(), String> {
-    let kind = busbar_plugin_abi::types::KindCode::from_raw(stamp.kind)
+    let kind = busbar_plugin_sdk::types::KindCode::from_raw(stamp.kind)
         .ok_or("native stamp names an unknown kind")?;
     if m.name != crate::scan::text(&stamp.name)
         || m.version != crate::scan::text(&stamp.version)
@@ -1493,7 +1495,7 @@ fn validate_native_manifest(
     {
         return Err("native manifest name/version/kind must match its validated stamp".into());
     }
-    let current = busbar_plugin_abi::versions::abi_of(kind);
+    let current = busbar_plugin_sdk::versions::abi_of(kind);
     if m.abi_version != stamp.kind_abi || stamp.kind_abi != current {
         return Err(format!(
             "native manifest abi_version {} and stamp kind_abi {} must both be the current native ABI v{current} for kind '{}' - {}",
@@ -1536,7 +1538,7 @@ fn validate_native_manifest(
 /// # Errors
 /// A field does not fit the rendering.
 pub fn native_statement(
-    stamp: &busbar_plugin_abi::stamp::Stamp,
+    stamp: &busbar_plugin_sdk::stamp::Stamp,
     schema: &[u8],
 ) -> Result<Vec<u8>, String> {
     use busbar_artifact_metadata::rendering::{write, Read, ReadBlob};

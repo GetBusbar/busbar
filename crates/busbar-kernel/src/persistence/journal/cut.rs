@@ -531,7 +531,7 @@ fn outcome(submission: crate::persistence::facade::Submission) -> Outcome {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 mod boundary_tests {
     use super::*;
 

@@ -822,7 +822,7 @@ pub(crate) fn moves_of(
             term: term.to_owned(),
             groups,
             upstreams: described
-                .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+                .paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
                 .map(str::to_owned)
                 .collect(),
             legacy_member_key,

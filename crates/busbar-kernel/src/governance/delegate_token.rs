@@ -602,6 +602,13 @@ impl DelegateClaims {
     pub fn audit_facts(&self) -> busbar_kernel_audit::DelegateFacts {
         busbar_kernel_audit::DelegateFacts {
             id: self.j.clone(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "bounded by MAX_DELEGATE_CHAIN (ancestor ids, refused above it at verify): DelegateFacts owns the ids it seals, once per admitted unit"
+                )
+            )]
             chain: self.ch.iter().map(|link| link.j.clone()).collect(),
             exp: self.exp,
             audience: self.a.clone(),
@@ -660,6 +667,6 @@ fn delegate_kid(key: &VerifyingKey) -> String {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/delegate_token_tests.rs"]
 mod tests;

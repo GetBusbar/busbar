@@ -22,9 +22,9 @@
 //! Runs in CI on every pipeline (it is an ordinary unit test) until the old judge is deleted.
 
 use super::*;
-use busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S;
-use busbar_plugin_abi::fail::{refused, FAIL_TEXT_WIRE_MAX};
-use busbar_plugin_abi::records::{FailRec, TokenRec};
+use busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S;
+use busbar_plugin_sdk::fail::{refused, FAIL_TEXT_WIRE_MAX};
+use busbar_plugin_sdk::records::{FailRec, TokenRec};
 
 use super::old_judge;
 
@@ -49,17 +49,11 @@ fn print(o: &PlaneOut<'_>) -> String {
         PlaneOut::Want(key, value) => format!("Want {key} {value:?}"),
         PlaneOut::Fact(key, value) => format!("Fact {key} {value:?}"),
         PlaneOut::Conversation(b) => format!("Conversation {b:?}"),
-        PlaneOut::Usage {
-            class,
-            amount,
-            scale,
-            source,
-        } => format!("Usage {class} {amount} {scale} {source}"),
-        PlaneOut::Expect {
-            class,
-            amount,
-            scale,
-        } => format!("Expect {class} {amount} {scale}"),
+        PlaneOut::Ledger {
+            thing,
+            total_micros,
+        } => format!("Ledger {thing} {total_micros}"),
+        PlaneOut::LedgerUnread { reason } => format!("LedgerUnread {reason}"),
         PlaneOut::Audit {
             verdict,
             action,
@@ -83,7 +77,6 @@ type Judge = fn(
     bool,
     Call,
     Declaration<'_>,
-    Option<u32>,
     &mut dyn FnMut(PlaneOut<'_>),
     &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), Judged>;
@@ -97,7 +90,6 @@ fn outcome(judge: Judge, input: &Input, declaration: Declaration<'_>) -> Outcome
         input.opener,
         input.call,
         declaration,
-        input.exchange,
         &mut |o| items.push(print(&o)),
         &mut |m| metrics.push((m.id, m.op, m.value.to_bits())),
     );
@@ -117,21 +109,9 @@ struct Input {
     exchange: Option<u32>,
 }
 
-/// The facts the inputs are judged under: none, and the preparation facts (an upstream answer then takes the
-/// `validate_preparation` pass).
+/// The facts the inputs are judged under: none (REVIEW M9: the retired preparation facts are refused at describe).
 fn declarations(describe: &PlaneDescribe) -> Vec<Declaration<'_>> {
-    let mut all = vec![
-        Declaration::new(0, &describe.usage_classes, &describe.attempt_classes)
-            .expect("no facts declared"),
-    ];
-    if let Ok(prepared) = Declaration::new(
-        FB_PREPARED_ESTIMATES,
-        &describe.usage_classes,
-        &describe.attempt_classes,
-    ) {
-        all.push(prepared);
-    }
-    all
+    vec![Declaration::new(0, &describe.usage_classes).expect("no facts declared")]
 }
 
 /// Both judges over `input`, under every declaration: equal outcomes, and a refusal delivers nothing. Answers how
@@ -245,14 +225,9 @@ fn record(rng: &mut Rng, r: &mut Reply) {
             .unwrap(),
         10 => r.put(g::METRIC, b"abc").unwrap(),
         11 => r
-            .put_pod_tail(
-                t::USAGE,
-                &p::UsageRec {
-                    amount: rng.below(5000),
-                    scale: rng.pick(&[0, 3, 12]),
-                    source: p::SRC_REPORTED,
-                },
-                rng.pick(&[&b"request_units"[..], b"Bad Class", b""]),
+            .put_ledger(
+                rng.pick(&["request_units", "Bad Class", ""]),
+                rng.below(5000),
             )
             .unwrap(),
         12 => r
@@ -317,7 +292,7 @@ fn fail_tail(rng: &mut Rng, status: Status, r: &mut Reply) {
             0 => r
                 .put_pod(
                     g::ERROR,
-                    &busbar_plugin_abi::records::U32Rec { value: 7, _r: 0 },
+                    &busbar_plugin_sdk::records::U32Rec { value: 7, _r: 0 },
                 )
                 .unwrap(),
             1 | 2 => r.put_fact(FACT_RETRY_AFTER_S, rng.below(9)).unwrap(),
@@ -424,7 +399,7 @@ fn corpus() -> Vec<Input> {
             r.put(g::D_METHODS, b"").unwrap();
             token(r, (1 << 63) | 5)
         }),
-        // A late FORWARD after 40 items; a late refusal after METRIC, USAGE and STORE.
+        // A late FORWARD after 40 items; a late refusal after METRIC, LEDGER and STORE.
         ok(Call::Request, false, &|r| {
             served(r, 40);
             r.put_pod(t::FORWARD, &p::Forward { flags: 0, _r: 0 })
@@ -432,16 +407,7 @@ fn corpus() -> Vec<Input> {
         }),
         ok(Call::Request, false, &|r| {
             r.put_metric(1, 1, 2.0, &[]).unwrap();
-            r.put_pod_tail(
-                t::USAGE,
-                &p::UsageRec {
-                    amount: 1,
-                    scale: 0,
-                    source: p::SRC_REPORTED,
-                },
-                b"request_units",
-            )
-            .unwrap();
+            r.put_ledger("request_units", 1).unwrap();
             served(r, 35);
             r.put(0x4FFF, b"").unwrap()
         }),
@@ -455,7 +421,8 @@ fn corpus() -> Vec<Input> {
             r.put(tag, b"").unwrap()
         }));
     }
-    let tails: [(Status, &dyn Fn(&mut Reply)); 8] = [
+    type Tail<'a> = (Status, &'a dyn Fn(&mut Reply));
+    let tails: [Tail<'_>; 8] = [
         (Status::REFUSED, &|r: &mut Reply| {
             fail(r, Status::REFUSED, 1, b"no")
         }),
@@ -566,21 +533,11 @@ fn decode_first(
     opener: bool,
     call: Call,
     declaration: Declaration<'_>,
-    exchange: Option<u32>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
     record: &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), Judged> {
     if status != Status::OK {
-        return old_judge::judge(
-            status,
-            bytes,
-            opener,
-            call,
-            declaration,
-            exchange,
-            sink,
-            record,
-        );
+        return old_judge::judge(status, bytes, opener, call, declaration, sink, record);
     }
     // An opener's leading TOKEN is skipped, as the envelope skips it; nothing else of the envelope runs.
     let at = match Records::new(bytes).next() {
@@ -588,8 +545,7 @@ fn decode_first(
         _ => 0,
     };
     let recs = Records::new(bytes.get(at..).unwrap_or(&[]));
-    decode_recording(call, false, declaration, None, exchange, recs, sink, record)
-        .map_err(Judged::Decode)
+    decode_recording(call, false, declaration, recs, sink, record).map_err(Judged::Decode)
 }
 
 #[test]
@@ -613,19 +569,19 @@ mod live {
     use std::sync::atomic::AtomicBool;
     use std::sync::{Mutex, OnceLock};
 
-    use busbar_ffi::host::{OpenAnswer, OutLease};
-    use busbar_ffi::image::Admitted;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::host_side::caller::InstanceLimits;
-    use busbar_plugin_abi::host_side::driver::{Image, Instance, InstanceParts};
-    use busbar_plugin_abi::host_side::HOST;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plane::{self as kind, PlaneReq, Target};
-    use busbar_plugin_abi::plugin::{Endpoints, Open};
-    use busbar_plugin_abi::records::Out;
-    use busbar_plugin_abi::types::KindCode;
-    use busbar_plugin_abi::Plane;
+    use crate::host_fns::HOST;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+    use busbar_plugin_sdk::ffi::image::Admitted;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+    use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts};
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plane::{self as kind, PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::{Endpoints, Open};
+    use busbar_plugin_sdk::records::Out;
+    use busbar_plugin_sdk::types::KindCode;
+    use busbar_plugin_sdk::Plane;
     use busbar_ports::plane::{PlaneIn, PlanePort};
 
     use crate::instance::SlotRecord;
@@ -734,7 +690,7 @@ mod live {
             }
         }
 
-        busbar_plugin_abi::plugin!(Plane, Scripted);
+        busbar_plugin_sdk::plugin!(Plane, Scripted);
     }
 
     /// A fresh instance of the scripted image on a slot of the process slot table (whose fault sink

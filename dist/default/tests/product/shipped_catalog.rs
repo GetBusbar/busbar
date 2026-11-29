@@ -30,7 +30,7 @@ fn read(path: &str) -> Map {
         .clone()
 }
 
-fn destination<'a>(entry: &'a Map) -> Option<&'a str> {
+fn destination(entry: &Map) -> Option<&str> {
     entry
         .get(&"base_url")
         .or_else(|| entry.get(&"url"))

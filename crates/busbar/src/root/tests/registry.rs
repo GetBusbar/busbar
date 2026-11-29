@@ -524,3 +524,54 @@ fn every_planes_claims_name_a_served_transport() {
         );
     }
 }
+
+// The core-only harness admits its signed HTTP companion before checking the composition.
+// Admission facts are supplied explicitly here: filesystem presence alone never supplies a carrier.
+#[test]
+fn an_admitted_installed_http_carrier_serves_the_admin_claim() {
+    let installed = [crate::root::min3_framers::InstalledCarrier {
+        carrier: busbar_ports::plane::core_carrier::HTTP,
+        identity: "installed-http",
+    }];
+    check_deployment(&[], &[], &installed, |identity| {
+        (identity == "installed-http").then_some((
+            busbar_plugin_sdk::types::KindCode::Transport,
+            busbar_plugin_sdk::transport::FB_CLIENT | busbar_plugin_sdk::transport::FB_SERVER,
+        ))
+    })
+    .expect("the admitted installed HTTP carrier must serve core's admin claim");
+}
+
+#[test]
+fn an_installed_assignment_without_admission_cannot_serve_admin() {
+    let installed = [crate::root::min3_framers::InstalledCarrier {
+        carrier: busbar_ports::plane::core_carrier::HTTP,
+        identity: "installed-http",
+    }];
+    let refused = check_deployment(&[], &[], &installed, |_| None)
+        .expect_err("absent or untrusted images have no admitted facts");
+    assert!(matches!(
+        refused,
+        BootRefusal::UnregisteredClaimTransport {
+            plane: "admin",
+            transport: "http"
+        }
+    ));
+}
+
+#[test]
+fn an_installed_carrier_with_the_wrong_kind_or_role_cannot_serve_admin() {
+    use busbar_plugin_sdk::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
+    use busbar_plugin_sdk::types::KindCode;
+    let installed = [crate::root::min3_framers::InstalledCarrier {
+        carrier: busbar_ports::plane::core_carrier::HTTP,
+        identity: "installed-http",
+    }];
+    for (kind, facts) in [
+        (KindCode::Plane, FB_CLIENT | FB_SERVER),
+        (KindCode::Transport, FB_SERVER),
+        (KindCode::Transport, FB_CLIENT | FB_DATAGRAM),
+    ] {
+        assert!(check_deployment(&[], &[], &installed, |_| Some((kind, facts))).is_err());
+    }
+}

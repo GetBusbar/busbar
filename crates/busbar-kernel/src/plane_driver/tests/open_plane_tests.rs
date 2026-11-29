@@ -6,8 +6,8 @@
 //! the plane cannot render it, with `Retry-After` = the open plane's remaining cooldown (at least 1 s). Any other
 //! port error keeps its answer and states no wait.
 
-use busbar_plugin_abi::fail::failed::{F_INTERNAL, F_UNAVAILABLE};
-use busbar_plugin_abi::fail::CallError;
+use busbar_plugin_sdk::fail::failed::{F_INTERNAL, F_UNAVAILABLE};
+use busbar_plugin_sdk::fail::CallError;
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
@@ -99,7 +99,10 @@ fn req() -> PlaneIn<'static> {
     }
 }
 
-fn head(items: &[ToClient]) -> (u16, Vec<(Vec<u8>, Vec<u8>)>) {
+/// A head's fields: (name, value).
+type Fields = Vec<(Vec<u8>, Vec<u8>)>;
+
+fn head(items: &[ToClient]) -> (u16, Fields) {
     match items.first() {
         Some(ToClient::Head { status, fields }) => (*status, fields.clone()),
         other => panic!("the refusal starts with a head: {other:?}"),

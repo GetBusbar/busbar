@@ -76,7 +76,7 @@ fn both_binaries_reach_the_loader_s_release_mode_only_when_asked() {
 /// The mode this test binary's own loader was built in is the one its feature asked for.
 #[test]
 fn this_build_s_loader_mode_follows_the_feature() {
-    use busbar_plugin_abi::versions::Build;
+    use busbar_plugin_sdk::versions::Build;
     let want = if cfg!(feature = "release-engine") {
         Build::Release
     } else {

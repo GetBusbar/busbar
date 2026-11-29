@@ -18,13 +18,13 @@ use busbar_contract::secret_ref::SecretRef;
 use busbar_kernel::config::Destinations;
 use busbar_kernel::custody::{CustodyDenied, HeldView, Leased, RoundValues};
 use busbar_kernel::plugin_config::Binder;
-use busbar_plugin_abi::host_side::caller::{Accept, CallStack, InstanceLimits};
-use busbar_plugin_abi::need::egress::{
+use busbar_plugin_sdk::host_side::caller::{Accept, CallStack, InstanceLimits};
+use busbar_plugin_sdk::need::egress::{
     DEFAULT, LOOPBACK_ALLOWED, OPEN_WEB, OPERATOR_INFRASTRUCTURE as OPERATOR, PROVIDER,
 };
-use busbar_plugin_abi::need::op::{FETCH, OPEN};
-use busbar_plugin_abi::records::Records;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::need::op::{FETCH, OPEN};
+use busbar_plugin_sdk::records::Records;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::CallCx;
 
 use super::*;

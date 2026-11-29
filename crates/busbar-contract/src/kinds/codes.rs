@@ -17,101 +17,41 @@ pub use crate::extensions;
 
 /// The seven kind WORDS: what a signed manifest's `kind` states, one per [`KindCode`]
 pub mod kind {
-    /// The store kind (busbar-plugin-abi `kinds/store.rs`).
-    pub const STORE: &str = "store";
+    /// The store kind (busbar-plugin-sdk `kinds/store.rs`).
+    pub const STORE: &str = super::KindCode::Store.word();
     /// `abi/secret/`.
-    pub const SECRET: &str = "secret";
+    pub const SECRET: &str = super::KindCode::Secret.word();
     /// `abi/auth/`.
-    pub const AUTH: &str = "auth";
+    pub const AUTH: &str = super::KindCode::Auth.word();
     /// `abi/hook/`.
-    pub const HOOK: &str = "hook";
+    pub const HOOK: &str = super::KindCode::Hook.word();
     /// `abi/export/`.
-    pub const EXPORT: &str = "export";
+    pub const EXPORT: &str = super::KindCode::Export.word();
     /// `abi/plane/`.
-    pub const PLANE: &str = "plane";
+    pub const PLANE: &str = super::KindCode::Plane.word();
     /// `abi/transport/`.
-    pub const TRANSPORT: &str = "transport";
+    pub const TRANSPORT: &str = super::KindCode::Transport.word();
 }
 
 /// The mechanism's version, stamped in every legacy door. v1.5.5 called it `TRANSPORT_VERSION`.
 /// The number is [`busbar_artifact_metadata::versions::MECHANISM`]: the v1.5.5 value plus one.
 pub const MECHANISM_VERSION: u32 = busbar_artifact_metadata::versions::MECHANISM.raw();
 
-/// The seven kinds, as the number a legacy door carries in `kind`. Read off the wire with
-/// [`KindCode::from_raw`]: an unknown number is a refused load, never a guess.
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum KindCode {
-    /// The store kind (busbar-plugin-abi `kinds/store.rs`).
-    Store = 1,
-    /// `abi/secret/`.
-    Secret = 2,
-    /// `abi/auth/`.
-    Auth = 3,
-    /// `abi/hook/`.
-    Hook = 4,
-    /// `abi/export/`.
-    Export = 5,
-    /// `abi/plane/`.
-    Plane = 6,
-    /// `abi/transport/`.
-    Transport = 7,
-}
+/// The seven kinds: the sdk's own `KindCode` (one alphabet), its numbers, `ALL`, `from_raw` and `word`. Read off
+/// the wire with [`KindCode::from_raw`]: an unknown number is a refused load, never a guess.
+pub use busbar_plugin_sdk::types::KindCode;
 
-impl KindCode {
-    /// Every kind, in code order.
-    pub const ALL: [KindCode; 7] = [
-        KindCode::Store,
-        KindCode::Secret,
-        KindCode::Auth,
-        KindCode::Hook,
-        KindCode::Export,
-        KindCode::Plane,
-        KindCode::Transport,
-    ];
-
-    /// The kind a door's `kind` names, or `None` for a number no kind has.
-    #[must_use]
-    pub const fn from_raw(raw: u32) -> Option<KindCode> {
-        match raw {
-            1 => Some(KindCode::Store),
-            2 => Some(KindCode::Secret),
-            3 => Some(KindCode::Auth),
-            4 => Some(KindCode::Hook),
-            5 => Some(KindCode::Export),
-            6 => Some(KindCode::Plane),
-            7 => Some(KindCode::Transport),
-            _ => None,
-        }
-    }
-
-    /// The word a signed manifest's `kind` states for this kind ([`kind`]).
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            KindCode::Store => kind::STORE,
-            KindCode::Secret => kind::SECRET,
-            KindCode::Auth => kind::AUTH,
-            KindCode::Hook => kind::HOOK,
-            KindCode::Export => kind::EXPORT,
-            KindCode::Plane => kind::PLANE,
-            KindCode::Transport => kind::TRANSPORT,
-        }
-    }
-
-    /// The ONE version of this kind's ABI the host accepts (no legacy loading: older and newer are
-    /// refused), from the shared kind version table.
-    #[must_use]
-    pub const fn abi_version(self) -> u32 {
-        match self {
-            KindCode::Store => busbar_artifact_metadata::versions::STORE.raw(),
-            KindCode::Secret => busbar_artifact_metadata::versions::SECRET.raw(),
-            KindCode::Auth => busbar_artifact_metadata::versions::AUTH.raw(),
-            KindCode::Hook => busbar_artifact_metadata::versions::HOOK.raw(),
-            KindCode::Export => busbar_artifact_metadata::versions::EXPORT.raw(),
-            KindCode::Plane => busbar_artifact_metadata::versions::PLANE.raw(),
-            KindCode::Transport => busbar_artifact_metadata::versions::TRANSPORT.raw(),
-        }
+/// The ONE version of a kind's ABI the host accepts (no legacy loading: older and newer are refused), from the
+/// shared kind version table: core's reading of the sdk's `KindCode`.
+pub const fn abi_version(kind: KindCode) -> u32 {
+    match kind {
+        KindCode::Store => busbar_artifact_metadata::versions::STORE.raw(),
+        KindCode::Secret => busbar_artifact_metadata::versions::SECRET.raw(),
+        KindCode::Auth => busbar_artifact_metadata::versions::AUTH.raw(),
+        KindCode::Hook => busbar_artifact_metadata::versions::HOOK.raw(),
+        KindCode::Export => busbar_artifact_metadata::versions::EXPORT.raw(),
+        KindCode::Plane => busbar_artifact_metadata::versions::PLANE.raw(),
+        KindCode::Transport => busbar_artifact_metadata::versions::TRANSPORT.raw(),
     }
 }
 

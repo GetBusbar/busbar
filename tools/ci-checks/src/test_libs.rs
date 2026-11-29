@@ -1,0 +1,778 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! `test-libs` and `with-test-libs <command>...`: the plugin images the root and dist/default tests
+//! load by variable (owner rule CI-YAML-ONLY: this replaces `scripts/test-libs.sh`; PM TEST-LIBS-TO-RUST).
+//!
+//! `test-libs` builds every image once, in the debug profile, and writes `target/test-libs/env`, one
+//! `VARIABLE=tree-relative path` line each. A miss is a finding (the CI job fails), never a skipped test.
+//!
+//! - The product rows are each product's own plugin crate at its pin in `scripts/ci-product-pins.json`:
+//!   the lock is checked against the pin, the source's `.busbar-ref` against the cohort SDK, and the
+//!   crate is built `--features dropped-in` with every busbar crate its lock reaches patched to THIS
+//!   tree's crate of the same name (both source URLs a plugin may name busbar by), so the image carries
+//!   the engine contract under test. A source that no longer compiles against this tree is a finding
+//!   (the plugin needs its repin), never a stale image staged.
+//! - The in-tree rows are `busbar-plugin-test` examples and `busbar-plugin-loader`'s examples.
+//! - The native-listener fixture: the sqlite image packed and signed with the fixture key, and the
+//!   configuration that trusts exactly it.
+//!
+//! `with-test-libs` reads that file, resolves each path against the current directory and runs the
+//! command with the variables set; its exit status is the command's (nextest's 100 stays 100).
+//!
+//! Reads `TEST_LIBS_GIT` (where the product repositories are; default `$CI_SERVER_URL/GetBusbar`).
+//! Writes `ci-reports/house/test-libs.sha256` and `ci-reports/house/source.jsonl` (test fixtures, not
+//! shipping evidence).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+
+use crate::Outcome;
+
+/// The pre-SDKCRATE engine (old pt2a) whose contract the A1 proof diffs against (SDK-CRATE-DESIGN §4).
+const CANONICAL_BEFORE: &str = "552ef8c489";
+
+/// SDK-CRATE-DESIGN §4 evidence, kept before any test lib is built (a test lib refused for an unfilled pin
+/// must not hide it): this tree's canonical contract text (`abi-canon`), every section file and its
+/// fingerprint, the text as of [`CANONICAL_BEFORE`] and the diff between them, in `ci-reports/abi-canon/` (the
+/// test job's artifact). Only in CI (`CI_PROJECT_DIR`); it never fails the check, it reports why it wrote
+/// nothing instead.
+fn keep_canonical_text(root: &Path) {
+    let Ok(project) = std::env::var("CI_PROJECT_DIR") else {
+        return;
+    };
+    let dir = Path::new(&project).join("ci-reports/abi-canon");
+    if let Err(error) = write_canonical_text(root, &dir) {
+        eprintln!("test-libs: abi-canon evidence not written: {error}");
+    }
+}
+
+fn write_canonical_text(root: &Path, dir: &Path) -> Result<(), String> {
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).map_err(|error| format!("{name}: {error}"))
+    };
+    std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let now = busbar_abi_canon::from_dir(root)?;
+    for section in &now {
+        write(&format!("{}.h", section.name), &section.text)?;
+    }
+    let text = busbar_abi_canon::joined(&now);
+    write("canonical.txt", &text)?;
+    let table: String = now
+        .iter()
+        .map(|s| format!("{} 0x{:016x}\n", s.name, busbar_abi_canon::fp(&s.text)))
+        .collect();
+    write("fingerprints.txt", &table)?;
+    eprint!("test-libs: abi-canon fingerprints of this tree:\n{table}");
+    match busbar_abi_canon::from_rev(root, CANONICAL_BEFORE) {
+        Ok(before) => {
+            let before = busbar_abi_canon::joined(&before);
+            write("canonical-before.txt", &before)?;
+            write("diff.txt", &busbar_abi_canon::diff::diff(&before, &text))?;
+        }
+        Err(error) => write("canonical-before.error.txt", &error)?,
+    }
+    Ok(())
+}
+
+pub(crate) const PINS: &str = "scripts/ci-product-pins.json";
+const OUT: &str = "target/test-libs";
+pub(crate) const ENV: &str = "target/test-libs/env";
+pub(crate) const FIXTURE_PUBLISHER: &str = "distribution-fixture";
+pub(crate) const NATIVE_LISTENER_VARIABLE: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE";
+/// The fixture signing seed (test key; not shipping evidence).
+const FIXTURE_SEED: [u8; 32] = [0x5a; 32];
+const BUSBAR_URLS: [&str; 2] = [
+    "https://github.com/GetBusbar/busbar",
+    "https://git.getbusbar.dev/GetBusbar/busbar.git",
+];
+
+/// A product plugin row: the variable the tests read and the product repository.
+pub(crate) struct Product {
+    pub(crate) name: &'static str,
+    pub(crate) variable: &'static str,
+    pub(crate) repo: &'static str,
+}
+
+const fn product(name: &'static str, variable: &'static str, repo: &'static str) -> Product {
+    Product {
+        name,
+        variable,
+        repo,
+    }
+}
+
+pub(crate) const PRODUCTS: [Product; 12] = [
+    product("sqlite", "BUSBAR_TEST_SQLITE_CDYLIB", "busbar-store-sqlite"),
+    product("mysql", "BUSBAR_TEST_MYSQL_CDYLIB", "busbar-store-mysql"),
+    product(
+        "ws",
+        "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
+        "busbar-transport-ws",
+    ),
+    product(
+        "webhook-signature",
+        "BUSBAR_TEST_AUTH_WEBHOOK_SIGNATURE_CDYLIB",
+        "busbar-auth-webhook-signature",
+    ),
+    product(
+        "webrequest",
+        "BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB",
+        "busbar-hook-webrequest",
+    ),
+    product("oidc", "BUSBAR_TEST_AUTH_OIDC_CDYLIB", "busbar-auth-oidc"),
+    product(
+        "sigv4",
+        "BUSBAR_TEST_AUTH_SIGV4_CDYLIB",
+        "busbar-auth-sigv4",
+    ),
+    product(
+        "oauth",
+        "BUSBAR_TEST_AUTH_OAUTH_CDYLIB",
+        "busbar-auth-oauth",
+    ),
+    product(
+        "export-prometheus",
+        "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB",
+        "busbar-export-prometheus",
+    ),
+    product(
+        "export-webhook",
+        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+        "busbar-export-webhook",
+    ),
+    product(
+        "export-file",
+        "BUSBAR_TEST_EXPORT_FILE_CDYLIB",
+        "busbar-export-file",
+    ),
+    product(
+        "export-otlp",
+        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
+        "busbar-export-otlp",
+    ),
+];
+
+/// A `busbar-plugin-test` example image and the variable that names it.
+pub(crate) struct Example {
+    pub(crate) example: &'static str,
+    pub(crate) variable: &'static str,
+}
+
+const fn example(example: &'static str, variable: &'static str) -> Example {
+    Example { example, variable }
+}
+
+pub(crate) const EXAMPLES: [Example; 18] = [
+    example("recording_plane", "BUSBAR_TEST_PLANE_RECORDING_CDYLIB"),
+    example("open_body_plane", "BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB"),
+    example("ref_auth_image", "BUSBAR_TEST_REF_AUTH_CDYLIB"),
+    example(
+        "fixture_verifier_image",
+        "BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB",
+    ),
+    example("ref_export_image", "BUSBAR_TEST_REF_EXPORT_CDYLIB"),
+    example(
+        "ref_export_pull_image",
+        "BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB",
+    ),
+    example(
+        "ref_export_dest_image",
+        "BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB",
+    ),
+    example("ref_auth_io_image", "BUSBAR_TEST_REF_AUTH_IO_CDYLIB"),
+    example(
+        "ref_login_redirect_image",
+        "BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB",
+    ),
+    example(
+        "ref_login_credential_image",
+        "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",
+    ),
+    example("fixture_store_image", "BUSBAR_TEST_FIXTURE_STORE_CDYLIB"),
+    example(
+        "fixture_store_second_image",
+        "BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB",
+    ),
+    example("witness_plane", "BUSBAR_TEST_WITNESS_PLANE_CDYLIB"),
+    example(
+        "issuer_squat_plane",
+        "BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB",
+    ),
+    example(
+        "delegate_squat_plane",
+        "BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB",
+    ),
+    example("credential_plane", "BUSBAR_TEST_PLANE_CREDENTIAL_CDYLIB"),
+    example("widgets_plane", "BUSBAR_TEST_PLANE_WIDGETS_CDYLIB"),
+    example("replacement_hook", "BUSBAR_TEST_HOOK_REPLACEMENT_CDYLIB"),
+];
+
+/// One product row of the product vector.
+pub(crate) struct Pin {
+    pub(crate) repo: String,
+    pub(crate) commit: String,
+    pub(crate) package: String,
+    pub(crate) image: String,
+    pub(crate) alias: String,
+    pub(crate) lock_sha256: String,
+    pub(crate) sdk: String,
+}
+
+fn hex_of(value: &json::Value, len: usize, what: &str) -> Result<String, String> {
+    value
+        .as_str()
+        .filter(|s| s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{what} is not {len} lowercase hex digits"))
+}
+
+/// The one row of `pins` whose repo is `repo`, its SDK the row's own or the vector's.
+pub(crate) fn product_pin(pins: &json::Value, repo: &str) -> Result<Pin, String> {
+    let rows: Vec<&json::Value> = pins["products"]
+        .as_array()
+        .ok_or_else(|| format!("{PINS} has no products"))?
+        .into_iter()
+        .filter(|row| row["repo"].as_str() == Some(repo))
+        .collect();
+    let [row] = rows.as_slice() else {
+        return Err(format!(
+            "{repo} is not exactly one row of the product vector"
+        ));
+    };
+    let text = |key: &str| {
+        row[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{repo}: the product vector row has no {key}"))
+    };
+    let sdk = if row["sdk"].is_null() {
+        hex_of(&pins["sdk"], 40, "the product vector sdk")?
+    } else {
+        hex_of(&row["sdk"], 40, &format!("{repo} sdk"))?
+    };
+    Ok(Pin {
+        repo: repo.to_owned(),
+        commit: hex_of(&row["commit"], 40, &format!("{repo} commit"))?,
+        package: text("package")?,
+        image: text("image")?,
+        alias: text("alias")?,
+        lock_sha256: hex_of(&row["lock_sha256"], 64, &format!("{repo} lock_sha256"))?,
+        sdk,
+    })
+}
+
+/// The `--config` patches that point every busbar crate `lock` reaches at this tree's crate of the
+/// same name (`members`: package name, directory), under both busbar source URLs.
+pub(crate) fn contract_patches(
+    members: &[(String, String)],
+    lock: &str,
+) -> Result<Vec<String>, String> {
+    let doc = toml_edit::ImDocument::parse(lock).map_err(|error| format!("Cargo.lock: {error}"))?;
+    let mut crates: Vec<&str> = doc
+        .get("package")
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .into_iter()
+        .flat_map(|packages| packages.iter())
+        .filter(|package| {
+            package
+                .get("source")
+                .and_then(toml_edit::Item::as_str)
+                .is_some_and(is_busbar_source)
+        })
+        .filter_map(|package| package.get("name").and_then(toml_edit::Item::as_str))
+        .collect();
+    crates.sort_unstable();
+    crates.dedup();
+    if crates.is_empty() {
+        return Err("the lock names no busbar crate".to_owned());
+    }
+    let mut patches = Vec::new();
+    for krate in crates {
+        let dirs: Vec<&String> = members
+            .iter()
+            .filter(|(name, _)| name == krate)
+            .map(|(_, dir)| dir)
+            .collect();
+        let [dir] = dirs.as_slice() else {
+            return Err(format!("no single crate {krate} in this tree"));
+        };
+        for url in BUSBAR_URLS {
+            patches.push(format!("--config=patch.\"{url}\".{krate}.path=\"{dir}\""));
+        }
+    }
+    Ok(patches)
+}
+
+fn is_busbar_source(source: &str) -> bool {
+    [
+        "git+https://github.com/GetBusbar/busbar",
+        "git+https://git.getbusbar.dev/GetBusbar/busbar",
+    ]
+    .iter()
+    .any(|prefix| {
+        source.strip_prefix(prefix).is_some_and(|rest| {
+            let rest = rest.strip_prefix(".git").unwrap_or(rest);
+            rest.starts_with('?') || rest.starts_with('#')
+        })
+    })
+}
+
+/// This tree's crates: `crates/*` and `third_party/*` package names and directories.
+fn members(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut members = Vec::new();
+    for parent in ["crates", "third_party"] {
+        for dir in crate::sorted_entries(&root.join(parent))? {
+            let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+                continue;
+            };
+            let doc = toml_edit::ImDocument::parse(text.as_str())
+                .map_err(|error| format!("{}: {error}", dir.display()))?;
+            if let Some(name) = doc
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(toml_edit::Item::as_str)
+            {
+                members.push((name.to_owned(), dir.display().to_string()));
+            }
+        }
+    }
+    Ok(members)
+}
+
+/// The env file: `VARIABLE=path` per line, each path relative to `root` (artifacts travel by path).
+pub(crate) fn env_file(root: &Path, entries: &[(String, PathBuf)]) -> Result<String, String> {
+    let mut text = String::new();
+    for (variable, path) in entries {
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| format!("{variable}: {} is outside the tree", path.display()))?;
+        text.push_str(&format!("{variable}={}\n", relative.display()));
+    }
+    Ok(text)
+}
+
+/// The env file's entries, each path resolved against `base`.
+pub(crate) fn read_env(text: &str, base: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    text.lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (variable, path) = line
+                .split_once('=')
+                .filter(|(variable, path)| !variable.is_empty() && !path.is_empty())
+                .ok_or_else(|| format!("{ENV}: `{line}` is not VARIABLE=path"))?;
+            Ok((variable.to_owned(), base.join(path)))
+        })
+        .collect()
+}
+
+/// The image `dist/default` assigns to the http carrier (`[package.metadata.busbar.carriers] http`).
+pub(crate) fn http_carrier(manifest: &str) -> Option<String> {
+    let doc = toml_edit::ImDocument::parse(manifest).ok()?;
+    doc.get("package")?
+        .get("metadata")?
+        .get("busbar")?
+        .get("carriers")?
+        .get("http")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// The fixture key's Ed25519 public half, lowercase hex.
+pub(crate) fn fixture_public_key() -> Result<String, String> {
+    let key = busbar_contract::crypto::ed25519::SigningKey::from_seed(&FIXTURE_SEED)
+        .map_err(|error| format!("the fixture key: {error:?}"))?;
+    Ok(key
+        .verifying_key()
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// What the native-listener configuration names.
+pub(crate) struct NativeListener<'a> {
+    pub(crate) repo: &'a str,
+    pub(crate) db: &'a str,
+    pub(crate) plugins: &'a str,
+    pub(crate) public_key: &'a str,
+    pub(crate) sha256: &'a str,
+}
+
+fn quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The native-listener `config.yaml` (JSON, which is YAML): the packed store, trusted by its key alone.
+pub(crate) fn native_listener_config(fixture: &NativeListener<'_>) -> String {
+    let store = quote(fixture.repo);
+    let url = quote(&format!(
+        "https://distribution-fixtures.example/{}.tar.gz",
+        fixture.repo
+    ));
+    format!(
+        "{{\"auth\":{{\"chain\":[\"anonymous\"]}},\
+         \"store\":{{\"module\":{store},\"settings\":{{\"db_path\":{db}}}}},\
+         \"listen\":\"127.0.0.1:8080\",\
+         \"plugins\":{{\"enabled\":true,\"dir\":{plugins},\
+         \"trust\":{{\"publishers\":[{{\"name\":{publisher},\"plugins\":[{store}],\"keys\":[{{\"public_key\":{key},\"revoked\":false}}]}}],\"allow_untrusted\":false}},\
+         \"fetch\":[{{\"url\":{url},\"sha256\":{sha}}}]}}}}\n",
+        db = quote(fixture.db),
+        plugins = quote(fixture.plugins),
+        publisher = quote(FIXTURE_PUBLISHER),
+        key = quote(fixture.public_key),
+        sha = quote(fixture.sha256),
+    )
+}
+
+fn run(command: &mut Command, what: &str) -> Result<(), String> {
+    let status = command
+        .status()
+        .map_err(|error| format!("{what}: {error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{what}: {status}"))
+    }
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok(busbar_contract::sha256_hex(&bytes))
+}
+
+fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// The product row's image, built against this tree.
+fn build_product(
+    root: &Path,
+    pins: &json::Value,
+    members: &[(String, String)],
+    row: &Product,
+    house: &mut Vec<String>,
+) -> Result<PathBuf, String> {
+    let pin = product_pin(pins, row.repo)?;
+    let source = root.join(OUT).join("src").join(row.repo);
+    // Every run starts from an empty folder (2A-sec): a reused folder could carry untracked or ignored
+    // files into the build.
+    if source.exists() {
+        std::fs::remove_dir_all(&source)
+            .map_err(|error| format!("{}: {error}", source.display()))?;
+    }
+    std::fs::create_dir_all(&source).map_err(|error| format!("{}: {error}", source.display()))?;
+    let forge = std::env::var("TEST_LIBS_GIT").unwrap_or_else(|_| {
+        format!(
+            "{}/GetBusbar",
+            std::env::var("CI_SERVER_URL")
+                .unwrap_or_default()
+                .trim_end_matches('/')
+        )
+    });
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(&source).args(args);
+        command
+    };
+    run(&mut git(&["init", "-q"]), "git init")?;
+    let url = format!("{forge}/{}.git", row.repo);
+    run(
+        &mut git(&["fetch", "-q", "--depth", "1", &url, &pin.commit]),
+        &format!("{} at {} could not be fetched", row.repo, pin.commit),
+    )?;
+    run(&mut git(&["checkout", "-q", "FETCH_HEAD"]), "git checkout")?;
+    if git_out(&source, &["rev-parse", "HEAD"]).as_deref() != Some(pin.commit.as_str())
+        || git_out(
+            &source,
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignored",
+            ],
+        )
+        .as_deref()
+            != Some("")
+    {
+        return Err(format!("{} is not the pinned source", source.display()));
+    }
+    let lock = source.join("Cargo.lock");
+    if sha256_file(&lock)? != pin.lock_sha256 {
+        return Err(format!("{} lock differs from its pin", pin.repo));
+    }
+    let reference = std::fs::read_to_string(source.join(".busbar-ref")).unwrap_or_default();
+    let declared = reference.split_whitespace().next().unwrap_or_default();
+    if declared != pin.sdk && declared != "candidate" {
+        return Err(format!(
+            "{} source SDK differs from the declared product cohort",
+            row.repo
+        ));
+    }
+    let lock_text =
+        std::fs::read_to_string(&lock).map_err(|error| format!("{}: {error}", lock.display()))?;
+    let patches =
+        contract_patches(members, &lock_text).map_err(|error| format!("{}: {error}", row.repo))?;
+    let target = root.join(OUT).join(row.name);
+    let built = Command::new("cargo")
+        .arg("build")
+        .arg("--manifest-path")
+        .arg(source.join("Cargo.toml"))
+        .args([
+            "-p",
+            pin.package.as_str(),
+            "--lib",
+            "--features",
+            "dropped-in",
+            "--target-dir",
+        ])
+        .arg(&target)
+        .args(&patches)
+        .status();
+    run(
+        Command::new("git")
+            .arg("-C")
+            .arg(&source)
+            .args(["checkout", "-q", "--", "Cargo.lock"]),
+        "restore the pinned lock",
+    )?;
+    let contract = git_out(root, &["rev-parse", "HEAD"]).unwrap_or_default();
+    if !built.is_ok_and(|status| status.success()) {
+        return Err(format!(
+            "{} does not build against this tree's contract ({contract})",
+            row.repo
+        ));
+    }
+    let image = target.join("debug").join(host_image(&pin.image));
+    if !image.is_file() {
+        return Err(format!("{} built no {}", pin.package, pin.image));
+    }
+    house.push(format!(
+        "{{\"name\":{},\"variable\":{},\"repo\":{},\"commit\":{},\"sdk\":{},\"contract\":{},\"profile\":\"debug\",\"features\":[\"dropped-in\"],\"trust\":\"actual test fixture; not signed shipping evidence\"}}",
+        quote(row.name),
+        quote(row.variable),
+        quote(row.repo),
+        quote(&pin.commit),
+        quote(&pin.sdk),
+        quote(&contract),
+    ));
+    Ok(image)
+}
+
+/// The sqlite image packed, signed with the fixture key, and the configuration that trusts it.
+fn build_native_listener(root: &Path, pins: &json::Value, store: &Path) -> Result<PathBuf, String> {
+    let repo = "busbar-store-sqlite";
+    let pin = product_pin(pins, repo)?;
+    let manifest = std::fs::read_to_string(root.join("dist/default/Cargo.toml"))
+        .map_err(|error| format!("dist/default/Cargo.toml: {error}"))?;
+    let identity = http_carrier(&manifest)
+        .ok_or_else(|| "dist/default assigns no image to the http carrier".to_owned())?;
+    let out = root.join(OUT).join("native-listener-fixture");
+    run(
+        Command::new("cargo")
+            .args(["build", "--locked", "--manifest-path"])
+            .arg(root.join("Cargo.toml"))
+            .args([
+                "-p",
+                "busbar-plugin-loader",
+                "--features",
+                "pack",
+                "--bin",
+                "busbar-plugin-pack",
+                "--target-dir",
+            ])
+            .arg(&out),
+        "build busbar-plugin-pack",
+    )?;
+    let dir = out.join("fixture");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("plugins"))
+        .map_err(|error| format!("{}: {error}", dir.display()))?;
+    let archive = dir.join("plugins").join(format!("{repo}.tar.gz"));
+    let seed: String = FIXTURE_SEED.iter().map(|b| format!("{b:02x}")).collect();
+    run(
+        Command::new(out.join("debug/busbar-plugin-pack"))
+            .env("BUSBAR_SIGN_KEY", seed)
+            .arg("pack")
+            .arg("--lib")
+            .arg(store)
+            .args([
+                "--name",
+                repo,
+                "--alias",
+                pin.alias.as_str(),
+                "--kind",
+                "store",
+                "--publisher",
+                FIXTURE_PUBLISHER,
+                "--out",
+            ])
+            .arg(&archive),
+        "pack the sqlite image",
+    )?;
+    let config = native_listener_config(&NativeListener {
+        repo,
+        db: &dir.join("application.sqlite").display().to_string(),
+        plugins: &dir.join("plugins").display().to_string(),
+        public_key: &fixture_public_key()?,
+        sha256: &sha256_file(&archive)?,
+    });
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.join(name), text).map_err(|error| format!("{name}: {error}"))
+    };
+    write("config.yaml", &config)?;
+    write("transport-identity", &format!("{identity}\n"))?;
+    Ok(dir)
+}
+
+/// The in-tree example images (one cargo invocation) and the loader's examples.
+fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let target = root.join(OUT).join("recording-plane");
+    let mut command = Command::new("cargo");
+    command
+        .args(["build", "--locked", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .args(["-p", "busbar-plugin-test"]);
+    for set in &EXAMPLES {
+        command.args(["--example", set.example]);
+    }
+    run(
+        command.arg("--target-dir").arg(&target),
+        "build the busbar-plugin-test examples",
+    )?;
+    run(
+        Command::new("cargo")
+            .args(["build", "--locked", "--manifest-path"])
+            .arg(root.join("Cargo.toml"))
+            .args(["-p", "busbar-plugin-loader", "--examples"]),
+        "build the busbar-plugin-loader examples",
+    )?;
+    let mut images = Vec::new();
+    for set in &EXAMPLES {
+        let image = target.join(format!(
+            "debug/examples/lib{}{}",
+            set.example,
+            std::env::consts::DLL_SUFFIX
+        ));
+        if !image.is_file() {
+            return Err(format!("busbar-plugin-test built no {}", image.display()));
+        }
+        images.push((set.variable.to_owned(), image));
+    }
+    Ok(images)
+}
+
+/// `test-libs`: build every image and write the env file; each miss is one finding.
+pub(crate) fn test_libs(root: &Path) -> Outcome {
+    keep_canonical_text(root);
+    let pins = std::fs::read(root.join(PINS)).map_err(|error| format!("{PINS}: {error}"))?;
+    let pins = json::parse_value(&pins).map_err(|error| format!("{PINS}: {error}"))?;
+    let members = members(root)?;
+    let mut findings = Vec::new();
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    let mut house = Vec::new();
+    for row in &PRODUCTS {
+        match build_product(root, &pins, &members, row, &mut house) {
+            Ok(image) => entries.push((row.variable.to_owned(), image)),
+            Err(error) => findings.push(format!(
+                "test-libs: {} ({}) NOT provisioned: {error}",
+                row.name, row.variable
+            )),
+        }
+    }
+    let store = entries
+        .iter()
+        .find(|(variable, _)| variable == "BUSBAR_TEST_SQLITE_CDYLIB")
+        .map(|(_, image)| image.clone());
+    match store {
+        Some(store) => match build_native_listener(root, &pins, &store) {
+            Ok(dir) => entries.push((NATIVE_LISTENER_VARIABLE.to_owned(), dir)),
+            Err(error) => findings.push(format!(
+                "test-libs: native-listener-fixture NOT provisioned: {error}"
+            )),
+        },
+        None => findings.push("test-libs: native-listener-fixture needs the sqlite row".to_owned()),
+    }
+    match build_examples(root) {
+        Ok(images) => entries.extend(images),
+        Err(error) => findings.push(format!(
+            "test-libs: in-tree examples NOT provisioned: {error}"
+        )),
+    }
+    std::fs::create_dir_all(root.join(OUT)).map_err(|error| format!("{OUT}: {error}"))?;
+    std::fs::write(root.join(ENV), env_file(root, &entries)?)
+        .map_err(|error| format!("{ENV}: {error}"))?;
+    let reports = root.join("ci-reports/house");
+    std::fs::create_dir_all(&reports).map_err(|error| format!("ci-reports/house: {error}"))?;
+    let mut sums = String::new();
+    for (_, path) in &entries {
+        if path.is_file() {
+            sums.push_str(&format!("{}  {}\n", sha256_file(path)?, path.display()));
+        }
+    }
+    let write = |name: &str, text: String| {
+        std::fs::write(reports.join(name), text).map_err(|error| format!("{name}: {error}"))
+    };
+    write("test-libs.sha256", sums)?;
+    write(
+        "source.jsonl",
+        house.iter().map(|line| format!("{line}\n")).collect(),
+    )?;
+    for (variable, path) in &entries {
+        println!(
+            "test-libs: {variable}={} (built from this tree's contract; not shipping evidence)",
+            path.display()
+        );
+    }
+    Ok(findings)
+}
+
+/// `with-test-libs <command>...`: run the command with the env file's variables; its status is ours.
+pub(crate) fn with_test_libs(args: &[String]) -> Result<i32, String> {
+    let (program, rest) = args
+        .split_first()
+        .ok_or_else(|| "usage: busbar-ci-checks with-test-libs <command>...".to_owned())?;
+    let base =
+        std::env::current_dir().map_err(|error| format!("the current directory: {error}"))?;
+    let text = std::fs::read_to_string(base.join(ENV))
+        .map_err(|error| format!("{ENV}: {error} (the test-libs job writes it)"))?;
+    let status = Command::new(program)
+        .args(rest)
+        .envs(read_env(&text, &base)?)
+        .status()
+        .map_err(|error| format!("{program}: {error}"))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+/// The pins name the Linux image (`lib<name>.so`); cargo names the cdylib for the host it builds on
+/// (`lib<name>.dylib` on macOS, the native Mac CI lane).
+fn host_image(image: &str) -> String {
+    match image.strip_suffix(".so") {
+        Some(stem) => format!("{stem}{}", std::env::consts::DLL_SUFFIX),
+        None => image.to_owned(),
+    }
+}
+
+#[cfg(test)]
+#[path = "test_libs_tests.rs"]
+mod tests;

@@ -11,12 +11,12 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::records::tag::{H_SEALED_PAIR, H_SEALED_QUERY};
-use busbar_plugin_abi::records::{record_size, Fixed, Writer};
+use busbar_plugin_sdk::records::tag::{H_SEALED_PAIR, H_SEALED_QUERY};
+use busbar_plugin_sdk::records::{record_size, Fixed, Writer};
 // The head vocabulary's sealed record (contract: `vocab::head1`): the name's length and the value's
 // length, then the name. No value bytes, ever.
-use busbar_plugin_abi::transport as wire;
-use busbar_plugin_abi::vocab::head1::SealedPairRec;
+use busbar_plugin_sdk::transport as wire;
+use busbar_plugin_sdk::vocab::head1::SealedPairRec;
 
 use super::{stage, timer_at, NativeConnection, NativeFailure, NativeHead, Phase};
 use crate::outbound::connect::{Lane, Step as RaceStep};
@@ -555,7 +555,7 @@ impl NativeConnection {
     /// The encoded length of the engine's own trailing records of `head` (`H_BUDGET_NS`,
     /// `H_BODY_LEN`), as `head_records` writes them.
     fn own_records_len(&self, head: &NativeHead) -> Result<usize, NativeFailure> {
-        let pod = record_size(std::mem::size_of::<busbar_plugin_abi::records::U64Rec>())
+        let pod = record_size(std::mem::size_of::<busbar_plugin_sdk::records::U64Rec>())
             .ok_or_else(|| NativeFailure::outbound("the request head is too large to encode"))?;
         Ok(pod * (usize::from(head.body_len.is_some()) + usize::from(head.budget.is_some())))
     }
@@ -1082,12 +1082,31 @@ mod tests {
         const DIALS: usize = 64;
 
         /// The process's threads now (Linux `/proc`).
+        #[cfg(not(target_os = "macos"))]
         fn threads() -> usize {
             std::fs::read_dir("/proc/self/task")
                 .expect("the process's threads")
                 .count()
         }
 
+        /// The process's threads now (macOS): `ps -M` prints a header and then one row per thread of the
+        /// process. `unsafe` is frozen outside busbar-ffi (unsafe.yaml), so this reads the OS's own tool
+        /// rather than calling `proc_pidinfo` here.
+        #[cfg(target_os = "macos")]
+        fn threads() -> usize {
+            let output = std::process::Command::new("/bin/ps")
+                .args(["-M", "-p", &std::process::id().to_string()])
+                .output()
+                .expect("run ps for the process's threads");
+            assert!(output.status.success(), "ps -M: {}", output.status);
+            let rows = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count();
+            rows.checked_sub(1)
+                .filter(|threads| *threads > 0)
+                .expect("ps -M lists a header and the process's threads")
+        }
         /// Run the calling test alone in a fresh process of this binary; `true` = this is that process.
         fn in_own_process() -> bool {
             const CHILD: &str = "BUSBAR_CONNECTOR_THREAD_COUNT_CHILD";

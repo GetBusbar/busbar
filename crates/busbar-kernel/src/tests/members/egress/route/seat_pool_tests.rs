@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use busbar_contract::json::{json, JsonContainerTrait, Value};
-use busbar_plugin_abi::host_side::caller::Accept;
+use busbar_plugin_sdk::host_side::caller::Accept;
 
 use super::*;
 use crate::plane_driver::port_egress::{

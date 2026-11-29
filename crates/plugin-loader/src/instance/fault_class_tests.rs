@@ -6,7 +6,7 @@
 //! evidence (a forged or foreign token, an answer outside its buffer, a stale handle) is not the breaker: it latches the
 //! instance STOPPED, and only a new lease of a verified image (a restart, or a reload that opens it again) undoes it.
 
-use busbar_plugin_abi::fail::FaultReason;
+use busbar_plugin_sdk::fail::FaultReason;
 
 use super::breaker_tests::record;
 use super::*;
@@ -128,7 +128,7 @@ fn a_panic_fails_only_its_call() {
         FaultReason::BadToken,
         FaultReason::BadInstance,
         // A session TOKEN in an answer that may not carry one: a forged context.
-        FaultReason::UnknownTag(busbar_plugin_abi::records::tag::TOKEN),
+        FaultReason::UnknownTag(busbar_plugin_sdk::records::tag::TOKEN),
     ] {
         assert!(integrity(class), "{class:?} is integrity evidence");
     }
@@ -136,7 +136,7 @@ fn a_panic_fails_only_its_call() {
 
 /// Designer 2A B4: an answer written outside its buffer is integrity evidence. The plugin's lease reports more
 /// bytes than the block it was lent; every shim reads the answer as `buf.get(..len)` and charges the miss as
-/// `FaultReason::BadInstance` (call::on_fixed, busbar-plugin-abi proxy::sync_fixed), which latches STOPPED. An
+/// `FaultReason::BadInstance` (call::on_fixed, busbar-plugin-sdk proxy::sync_fixed), which latches STOPPED. An
 /// answer that is merely too long or malformed inside its buffer (`BadRecords(Size)`, `BadRecords(Truncated)`) is
 /// a bad answer, not evidence: Transient.
 #[test]
@@ -150,8 +150,8 @@ fn an_answer_outside_its_buffer_stops_the_instance() {
         "an answer outside its buffer stops the instance at once"
     );
     for class in [
-        busbar_plugin_abi::records::RecErr::Size,
-        busbar_plugin_abi::records::RecErr::Truncated,
+        busbar_plugin_sdk::records::RecErr::Size,
+        busbar_plugin_sdk::records::RecErr::Truncated,
     ] {
         assert!(
             !integrity(FaultReason::BadRecords(class)),

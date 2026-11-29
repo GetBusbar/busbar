@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use busbar_contract::plugin_settings::Settings;
 use busbar_contract::secret_ref::{SecretRef, SourceReference};
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
 use busbar_ports::binder::{
     BindError, ConfigBinder, DestDef, NetworkEndpoint, RefSource, TrustAnchor,
 };
@@ -54,12 +54,12 @@ fn declared_for(config: &[u8]) -> Option<&'static str> {
 macro_rules! reach_image {
     ($m:ident, $T:ident, $name:literal, $position:ident, $endpoint:literal) => {
         mod $m {
-            use busbar_plugin_abi::auth;
-            use busbar_plugin_abi::fail::Fail;
-            use busbar_plugin_abi::host::Host;
-            use busbar_plugin_abi::need::{egress, need_flag, ChainBytes};
-            use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-            use busbar_plugin_abi::Auth;
+            use busbar_plugin_sdk::auth;
+            use busbar_plugin_sdk::fail::Fail;
+            use busbar_plugin_sdk::host::Host;
+            use busbar_plugin_sdk::need::{egress, need_flag, ChainBytes};
+            use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+            use busbar_plugin_sdk::Auth;
 
             pub struct $T;
 
@@ -81,14 +81,14 @@ macro_rules! reach_image {
                     d.methods(auth::M_OUTBOUND)
                         .schema(super::SCHEMA)
                         .$position("/url")
-                        .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, $endpoint);
+                        .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, $endpoint);
                     d.item_text(auth::tag::D_OUTBOUND_STYLE, "reach-style");
                 }
             }
 
             impl Auth for $T {}
 
-            busbar_plugin_abi::plugin!(Auth, $T, name: $name);
+            busbar_plugin_sdk::plugin!(Auth, $T, name: $name);
         }
     };
 }
@@ -224,7 +224,7 @@ impl RefSource for Source {
 fn registry(custody: &Arc<Custody>) -> Registry {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let mut images = ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &crate::host_fns::HOST,
         Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );
@@ -252,6 +252,7 @@ fn spec<'a>(identity: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     }
 }
 
@@ -635,7 +636,7 @@ fn a_reference_outside_the_declared_endpoint_positions_is_not_resolved() {
 fn registry_with_env(custody: &Arc<Custody>, signer: crate::admit::Signer) -> Registry {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let mut images = ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &crate::host_fns::HOST,
         Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );

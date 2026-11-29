@@ -34,8 +34,7 @@
 
 mod common;
 mod e2e_support;
-#[path = "e2e_support/signed_card.rs"]
-mod signed_card;
+use e2e_support::xdialect::signed_card;
 
 use std::collections::BTreeSet;
 use std::io::{Read as _, Write as _};
@@ -323,6 +322,20 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         format!("trust:\n{trust}")
     };
 
+    let bindings = if shape.binding.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "  role_bindings:\n    anonymous:\n      \"*\": {}\n",
+            shape.binding
+        )
+    };
+    // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
+    // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
+    let decisions = format!("decisions:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  catalog:\n{decision_catalog}  models:\n{decision_models}  rate_card:\n{decision_rates}");
+    // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
+    let streams = format!("streams:\n  models:\n    voice-model:\n      provider: rt\n{stream_models}  session:\n    model: voice-model\n  context_window_tokens: 16384\n");
+
     let path = dir.join("config.yaml");
     std::fs::write(
         &path,
@@ -348,16 +361,6 @@ pools:
 {models}{pools}  insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
 {streams}{decisions}{tools}{agents}{trust}"#,
             chain = shape.chain,
-            bindings = if shape.binding.is_empty() {
-                String::new()
-            } else {
-                format!("  role_bindings:\n    anonymous:\n      \"*\": {}\n", shape.binding)
-            },
-            // The decisions plane's own section (as decisions_served.rs writes it): the model the walk names
-            // (`e2e`), its catalog entry, its rate card and the audited acceptance of the plaintext loopback upstream.
-            decisions = format!("decisions:\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test upstream\" }}\n  catalog:\n{decision_catalog}  models:\n{decision_models}  rate_card:\n{decision_rates}"),
-            // `voice-model`: `test-model` is the llm block's (on `mock`), and one model name is one lane.
-            streams = format!("streams:\n  models:\n    voice-model:\n      provider: rt\n{stream_models}  session:\n    model: voice-model\n  context_window_tokens: 16384\n"),
         ),
     )
     .expect("write config.yaml");
@@ -1134,6 +1137,17 @@ fn approve_same_grammar_every_plane() {
 
 /// The unit records sealed so far, once every plane in `planes` has at least one (by `instance`).
 fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
+    records_where(node, planes, |_, _| true)
+}
+
+/// [`records`], waiting until each of `planes` has a record `sealed` holds for (`sealed(plane, record)`):
+/// a plane's units seal one by one, so its first record is not its last (an MCP `initialize`, which the
+/// plane answers alone, seals before the `tools/call` that walks a member).
+fn records_where(
+    node: &Node,
+    planes: &[&str],
+    sealed: impl Fn(&str, &Value) -> bool,
+) -> Result<Vec<Value>, String> {
     let deadline = Instant::now() + e2e_support::WAIT;
     loop {
         let reply = node.operator("GET", "/api/v1/admin/records?limit=1000");
@@ -1146,7 +1160,11 @@ fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
         let missing: Vec<&str> = planes
             .iter()
             .copied()
-            .filter(|plane| !items.iter().any(|r| r["instance"].as_str() == Some(*plane)))
+            .filter(|plane| {
+                !items
+                    .iter()
+                    .any(|r| r["instance"].as_str() == Some(*plane) && sealed(plane, r))
+            })
             .collect();
         if missing.is_empty() {
             return Ok(items);
@@ -1263,7 +1281,16 @@ fn route_one_walk_every_plane() {
         }
     }
     let direct = request(&node, "llm", "test-model");
-    let items = records(&node, &SEALING).unwrap_or_else(|why| panic!("{why}"));
+    // Each plane's walked unit, not only its first record: on mcp the `initialize` the plane answers
+    // alone seals first, and reading the page then found no walked member (pipeline 52811 macos-root
+    // 217255, "mcp: no record names a walked member").
+    let items = records_where(&node, &SEALING, |plane, record| {
+        record["target"]
+            .as_str()
+            .and_then(|lane| lane.strip_prefix(&format!("{plane}\u{1f}")))
+            .is_some_and(|member| !member.is_empty())
+    })
+    .unwrap_or_else(|why| panic!("{why}"));
     for plane in SEALING {
         let mut walked = 0usize;
         for record in items
@@ -1325,6 +1352,7 @@ fn empty_chain_same_refusal_every_plane() {
     let none: &[Destination] = &[];
     // No anonymous binding: the empty chain is the only thing refused, and the variants differ
     // only in which planes have registrations written.
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     let shapes: [(&str, &[Destination], &[Destination], &[Destination]); 3] = [
         ("base", none, none, none),
         ("tools", none, &written, none),

@@ -12,6 +12,11 @@ version = 2
 ignore = [
     # RUSTSEC-2024-0449 (`unsafe-libyaml`, via serde_yaml_ng) left the graph with serde-saphyr (forbid(unsafe_code),
     # no advisory); the ban below keeps it out.
+    # RUSTSEC-2026-0620 (curve25519-dalek AVX-512 scalar multiplication, https://github.com/dalek-cryptography/curve25519-dalek/issues/934):
+    # no 4.x release is patched (the fix is 5.1.0, behind ed25519-dalek 3). 4.1.3's AVX-512 backend is built only on
+    # nightly or with curve25519_dalek_backend="unstable_avx512"; busbar builds on stable 1.98.0 (rust-toolchain.toml)
+    # and sets no backend cfg or target-cpu, so the serial or AVX2 backend is the one compiled.
+    { id = "RUSTSEC-2026-0620", reason = "4.1.3 AVX-512 backend is nightly-only; busbar builds on stable with no backend override (dalek#934)" },
 ]
 
 [licenses]
@@ -67,7 +72,7 @@ deny = [
     # THE ONE LOAD CHOKEPOINT (LINT-RULES R23, ABI-DECISION §3.1): a dynamic library is loaded only
     # by busbar-plugin-loader's `stage` (memfd staging, the native load guard), so libloading is the
     # loader's alone, and no other dlopen crate may enter the graph.
-    { crate = "libloading", wrappers = ["busbar-ffi", "busbar-plugin-loader"], reason = "dynamic libraries load only through busbar-plugin-loader's stage and the busbar-ffi host boundary" },
+    { crate = "libloading", wrappers = ["busbar-ffi"], reason = "dynamic libraries load only through busbar-ffi's door to an image (feature loader), the one unsafe crate, driven by busbar-plugin-loader's stage" },
     { crate = "dlopen", reason = "dynamic libraries load only through busbar-plugin-loader's stage" },
     { crate = "dlopen2", reason = "dynamic libraries load only through busbar-plugin-loader's stage" },
     { crate = "sharedlib", reason = "dynamic libraries load only through busbar-plugin-loader's stage" },
@@ -124,7 +129,7 @@ deny = [
     { crate = "dimpl", wrappers = ["busbar-core-connector", "busbar-crypto", "busbar-crypto-backend", "busbar-default", "str0m", "str0m-proto"], reason = "the DTLS provider is the crypto backend's; third_party/dimpl draws its randomness only through that provider (#288, crypto-graph); the connector drives the handshake on the provider the facade hands it (datagram security); busbar-default names it as a dev-dependency alone, for the e2e harness's far-end DTLS on busbar_contract::crypto (no backend feature)" },
     { crate = "busbar-crypto-backend", wrappers = ["busbar-crypto"], reason = "the backend is reached only through the facade" },
     { crate = "busbar-crypto-backend", deny-multiple-versions = true, reason = "one backend per graph" },
-    { crate = "busbar-crypto", wrappers = ["busbar", "busbar-artifact-verifier", "busbar-contract", "busbar-core-connector", "busbar-default", "busbar-plugin-abi"], reason = "every crate reaches the facade as busbar_contract::crypto; busbar-plugin-abi[host] sits below busbar-contract and names it directly (ABI-MIN3-INTERFACE §1, §16.23), and so does busbar-artifact-verifier, the standalone YAML-free verifier that does not depend on busbar-contract (7ba7137edc; named in busbar-crypto/Cargo.toml); the root crates busbar and busbar-default name it only to turn on its `dtls` feature from their default features, and busbar-core-connector only as a dev-dependency turning `dtls` on for its tests (#288)" },
+    { crate = "busbar-crypto", wrappers = ["busbar", "busbar-artifact-verifier", "busbar-contract", "busbar-core-connector", "busbar-default"], reason = "every crate reaches the facade as busbar_contract::crypto (busbar-plugin-sdk names no crypto: core injects its crypto bodies, busbar-plugin-loader host_fns); busbar-artifact-verifier names it directly, the standalone YAML-free verifier that does not depend on busbar-contract (7ba7137edc; named in busbar-crypto/Cargo.toml); the root crates busbar and busbar-default name it only to turn on its `dtls` feature from their default features, and busbar-core-connector only as a dev-dependency turning `dtls` on for its tests (#288)" },
     { crate = "busbar-crypto", deny-multiple-versions = true, reason = "one facade per graph" },
     # WHO CAN MINT A CAPABILITY. busbar-seal's two free functions mint every capability seal: a crate that does
     # not list it cannot name the mint (the compiler refuses it). busbar-kernel mints and hands seals on through

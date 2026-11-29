@@ -548,7 +548,7 @@ impl crate::conns::Connector {
             if let std::collections::btree_map::Entry::Vacant(slot) = held.entry(one.carrier) {
                 let lines: std::sync::Arc<[(Vec<u8>, Vec<u8>)]> = one
                     .port
-                    .defaults(busbar_plugin_abi::transport::ROLE_CLIENT)
+                    .defaults(busbar_plugin_sdk::transport::ROLE_CLIENT)
                     .iter()
                     .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()))
                     .collect();

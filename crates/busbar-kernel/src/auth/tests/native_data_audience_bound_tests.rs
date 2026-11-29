@@ -107,7 +107,7 @@ fn bound_route() -> (Fixture, Arc<CarrierKeys>) {
                 slot: 4,
             },
             port: port.clone(),
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
             limits: InstanceLimits::default(),
         },
@@ -289,12 +289,12 @@ impl AuthPort for StatesFacts {
         records.put_text(tag::ID_SUBJECT, "client").unwrap();
         if let Some(audience) = self.audience {
             records
-                .put_fact_text(busbar_plugin_abi::auth::VF_AUDIENCE, audience)
+                .put_fact_text(busbar_plugin_sdk::auth::VF_AUDIENCE, audience)
                 .unwrap();
         }
         if let Some(until) = self.live_until_s {
             records
-                .put_fact(busbar_plugin_abi::auth::VF_LIVE_UNTIL, until)
+                .put_fact(busbar_plugin_sdk::auth::VF_LIVE_UNTIL, until)
                 .unwrap();
         }
         let VerifyOk::Identity(identity) =
@@ -342,7 +342,7 @@ fn facts_route(port: StatesFacts) -> Fixture {
                 slot: 5,
             },
             port: Arc::new(port),
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
             limits: InstanceLimits::default(),
         },

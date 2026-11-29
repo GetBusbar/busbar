@@ -50,11 +50,11 @@ pub fn parse_err_log(bytes_len: usize) -> String {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/depth_guard_tests.rs"]
 mod depth_guard_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/json_sort_keys_tests.rs"]
 mod json_sort_keys_tests;

@@ -19,11 +19,11 @@
 //!    version elsewhere (in its data, not its settings) has no settings-level case here and its own crate test
 //!    covers it.
 
+use super::Source;
 use busbar_contract::json::{
     self as facade, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value,
 };
-use busbar_plugin_abi::fail::refused;
-use busbar_plugin_abi::plugin::Plugin;
+use busbar_plugin_sdk::fail::refused;
 
 use super::harness::{status_code, Harness, InstanceLimits, OpenError, OpenPurpose, OpenedPort};
 use super::{MigrateCase, MigrateExpect};
@@ -43,13 +43,13 @@ const VERSION_KEYS: [&str; 6] = [
 const NEWER: u64 = 1_000_000;
 
 pub(super) fn run(
-    plugin: &'static Plugin,
+    source: &Source,
     case: MigrateCase<'_>,
     legacy: &[&str],
     needs: FakeNeeds,
     expect: MigrateExpect<'_>,
 ) {
-    let harness = match Harness::admit(plugin, needs) {
+    let harness = match source.admit(needs) {
         Ok(harness) => harness,
         Err(refusal) => panic!("migrate: the plugin image was refused at admission: {refusal:?}"),
     };
@@ -226,7 +226,7 @@ fn settled_case(
 /// 10f464ae50, #441), so the next open binds a reference there, never the literal. Custody then answers the
 /// literal for that slot. Settings with no lift are returned unchanged.
 fn lifted(harness: &Harness, canonical: &[u8], core_cfg: &[(u32, &str, &[u8])]) -> Vec<u8> {
-    use busbar_plugin_abi::records::core_cfg::LIFT;
+    use busbar_plugin_sdk::records::core_cfg::LIFT;
     let pointers: Vec<String> = core_cfg
         .iter()
         .filter(|(section, _, _)| *section == LIFT)
@@ -271,7 +271,7 @@ const CORE_REGISTRATION_KEYS: [&str; 7] = [
 /// (the plane's `visible_bag`, root `min3_boot` `declared_planes` over busbar-kernel `upstreams::declared`).
 /// Settings of an image that declares no registration path are returned unchanged.
 fn visible(harness: &Harness, canonical: &[u8]) -> Vec<u8> {
-    use busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH;
+    use busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH;
     let Some(described) = harness.registry().described(harness.identity()) else {
         return canonical.to_vec();
     };
@@ -393,11 +393,11 @@ fn newer_case(harness: &Harness, canonical: &[u8], limits: InstanceLimits) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::{need, ChainBytes};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{settled, Full, Out};
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::{need, ChainBytes};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{settled, Full, Out};
 
     struct LimitsFixture;
     impl Open for LimitsFixture {
@@ -405,7 +405,7 @@ mod tests {
             let connection = need::open(
                 "migration-limits.test:80",
                 need::Tls::None,
-                busbar_plugin_abi::need::egress::OPERATOR_INFRASTRUCTURE,
+                busbar_plugin_sdk::need::egress::OPERATOR_INFRASTRUCTURE,
             )
             .await?;
             need::close(connection.conn, false).await?;
@@ -430,8 +430,8 @@ mod tests {
             settled::config(w, br#"{"v":2}"#)
         }
     }
-    impl busbar_plugin_abi::Auth for LimitsFixture {}
-    busbar_plugin_abi::plugin!(Auth, LimitsFixture, name: "fixture-migration-limits");
+    impl busbar_plugin_sdk::Auth for LimitsFixture {}
+    busbar_plugin_sdk::plugin!(Auth, LimitsFixture, name: "fixture-migration-limits");
 
     #[test]
     fn explicit_limits_reach_initial_fixed_point_newer_and_refused_open_callers() {

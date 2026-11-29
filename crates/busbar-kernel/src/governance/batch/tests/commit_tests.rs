@@ -174,7 +174,7 @@ impl PersistenceBackend for Faults {
             let accept = self.accept.load(Ordering::SeqCst);
             let too_large = accept != 0 && {
                 let mut out =
-                    busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(accept);
+                    busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(accept);
                 busbar_ports::codec::store::encode_candidate(
                     &mut out,
                     &prepared,
@@ -480,7 +480,7 @@ async fn a_lost_ack_applies_the_money_batch_once() {
     assert_eq!(money.watermark(), taken);
     assert_eq!(money.pending(), 3, "the tails stay held");
     let later = unit(2_000_000);
-    let settled = money.tick(ids(&[later.clone()])).await;
+    let settled = money.tick(ids(std::slice::from_ref(&later))).await;
     assert_eq!(settled.end, TickEnd::Applied, "{settled:?}");
     assert_eq!(settled.pass(), FlushPass::Applied);
     assert_eq!(
@@ -556,7 +556,7 @@ async fn a_zombie_writer_is_fenced() {
     let mut zombie = open(&first, 31).await;
     let before = unit(1_000_000);
     assert_eq!(
-        zombie.tick(ids(&[before.clone()])).await.end,
+        zombie.tick(ids(std::slice::from_ref(&before))).await.end,
         TickEnd::Applied
     );
     let successor = writer(&faults).await;
@@ -599,16 +599,16 @@ async fn two_nodes_on_one_bucket_for_1000_ticks_have_zero_conflicts_and_an_exact
     for tick in 0..TICKS {
         let (a, b) = match tick % 3 {
             0 => tokio::join!(
-                left.tick(ids(&[one.clone()])),
-                right.tick(ids(&[one.clone()]))
+                left.tick(ids(std::slice::from_ref(&one))),
+                right.tick(ids(std::slice::from_ref(&one)))
             ),
             1 => {
-                let a = left.tick(ids(&[one.clone()])).await;
-                (a, right.tick(ids(&[one.clone()])).await)
+                let a = left.tick(ids(std::slice::from_ref(&one))).await;
+                (a, right.tick(ids(std::slice::from_ref(&one))).await)
             }
             _ => {
-                let b = right.tick(ids(&[one.clone()])).await;
-                (left.tick(ids(&[one.clone()])).await, b)
+                let b = right.tick(ids(std::slice::from_ref(&one))).await;
+                (left.tick(ids(std::slice::from_ref(&one))).await, b)
             }
         };
         assert_eq!((a.end, a.chunks), (TickEnd::Applied, 1), "tick {tick}");
@@ -797,7 +797,10 @@ async fn a_fresh_node_after_restart_starts_its_own_watermark() {
     let (old_watermark, old_rows) = {
         let mut money = open(&store, 81).await;
         for tail in &old {
-            assert_eq!(money.tick(ids(&[tail.clone()])).await.end, TickEnd::Applied);
+            assert_eq!(
+                money.tick(ids(std::slice::from_ref(tail))).await.end,
+                TickEnd::Applied
+            );
         }
         (money.watermark(), money.own().usage.clone())
     };
@@ -813,7 +816,10 @@ async fn a_fresh_node_after_restart_starts_its_own_watermark() {
     assert_eq!(watermark_of(&restarted, 82).await, Some(taken));
     let from = faults.commits();
     let new = unit(5_000);
-    assert_eq!(fresh.tick(ids(&[new.clone()])).await.end, TickEnd::Applied);
+    assert_eq!(
+        fresh.tick(ids(std::slice::from_ref(&new))).await.end,
+        TickEnd::Applied
+    );
     let sent = faults.sent_since(from);
     assert_eq!(sent.len(), 1);
     assert_eq!(
@@ -1063,7 +1069,7 @@ async fn a_tail_that_alone_encodes_over_the_bound_is_refused_alone_and_the_rest_
     let store = writer(&faults).await;
     let mut money = open(&store, 161).await;
     let huge = spread_with(1, 100, 1_000);
-    let small = vec![unit(3), unit(4)];
+    let small = [unit(3), unit(4)];
     let tagged = ids(&[huge, small[0].clone(), small[1].clone()]);
     let from = faults.attempts();
     let outcome = money.tick(tagged.clone()).await;
@@ -1474,7 +1480,7 @@ async fn a_single_tail_the_store_refuses_without_a_size_answer_is_never_refused_
     let store = writer(&faults).await;
     let mut money = open(&store, 241).await;
     let huge = spread_with(1, 100, 1_000);
-    let small = vec![unit(3), unit(4)];
+    let small = [unit(3), unit(4)];
     let all_tails = vec![huge, small[0].clone(), small[1].clone()];
     let tagged = ids(&all_tails);
     let mut outcomes = vec![money.tick(tagged.clone()).await];
@@ -1554,7 +1560,7 @@ async fn a_tail_over_the_declared_bound_is_refused_alone_and_coded_8036_once() {
     let mut money = open(&store, 281).await;
     *faults.overload.lock().unwrap() = vec![true; 2];
     let huge = spread_with(1, 100, 1_000);
-    let small = vec![unit(3)];
+    let small = [unit(3)];
     let tagged = ids(&[huge, small[0].clone()]);
     let outcomes = settle(&mut money, tagged.clone()).await;
     let refused: Vec<(TailId, Refusal)> = outcomes

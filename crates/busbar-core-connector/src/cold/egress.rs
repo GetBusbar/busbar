@@ -119,6 +119,7 @@ struct Held {
 /// - at most [`REMEMBERED`] keys: past it only keys whose minute is over are forgotten (their held
 ///   counts summarized), never one still in force, so a flood of new hosts cannot reset a real
 ///   host's state; a new key with no room is refused like a row over budget.
+///
 /// What no key's own record states (forgotten counts, refused rows) is handed back as a [`Tally`]
 /// and written as one `dest:*` summary record per action: by the refusal that caused it, by the
 /// root's timer pass once a window is over ([`Self::flush`]), and by the orderly shutdown.

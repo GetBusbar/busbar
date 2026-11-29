@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! THE MCP CROSS-REVISION TABLE ON THE REAL BINARY (card XD-6-RUN; DESIGN-REFINE §24, the plane's
 //! XD-6 table). OUR OWN TEST, never called conformance: no outside suite judges a translated pair.
 //!
 //! MCP is one dialect in four revisions and five carried forms, so its table is not the generic
 //! request/answer matrix of [`super::xdialect`]: a row is a caller REVISION, an upstream FORM and an
-//! OPERATION (`plane-mcp-plugin/tests/vendor_spec/xdialect/cells.tsv` at the revision the engine is
-//! pinned to, read through `common::pinned_planes::resolve`; nothing is copied). ONE node is booted
+//! OPERATION (the plane's `vendor_spec/xdialect/cells.tsv`, kept as the engine's own copy in
+//! `tests/fixtures/xdialect/mcp/`, its source revision in SOURCE.md). ONE node is booted
 //! with one registration per form (`deploy.yaml` names them; the harness refuses a table whose forms
 //! it does not hold), each a far end of this module's own:
 //!
@@ -56,7 +59,6 @@ use busbar_contract::json::{
 use busbar_plugin_test::spec;
 
 use super::{Deployment, Key, Node, WAIT};
-use crate::common;
 
 // ---------------------------------------------------------------------------------------------
 // The revisions and the operations
@@ -171,12 +173,10 @@ fn read(path: &Path) -> String {
         .unwrap_or_else(|why| panic!("XDIALECT mcp: {} does not read: {why}", path.display()))
 }
 
-/// The table at the revision the engine is pinned to.
+/// The table the engine owns: the plane's product pin no longer publishes it (the plugin repository
+/// archived its vendor_spec); the copy and its source revision are `tests/fixtures/xdialect/mcp/` (SOURCE.md).
 fn table_dir() -> PathBuf {
-    common::pinned_planes::resolve(
-        Path::new(env!("CARGO_MANIFEST_DIR")),
-        "crates/busbar-plane-tools-plugin/tests/vendor_spec/xdialect",
-    )
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/xdialect/mcp/vendor_spec/xdialect")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -187,13 +187,14 @@ fn table_dir() -> PathBuf {
 /// compiled from them on first use.
 struct Schemas {
     docs: BTreeMap<String, (String, Vec<u8>, Value)>,
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     compiled: Mutex<BTreeMap<(String, String), Result<Arc<spec::SchemaShape>, String>>>,
 }
 
 impl Schemas {
     /// The documents in `vendor_spec/`, held to the digests the plane's own `vendor_spec.rs` pins.
     fn load(vendor_spec: &Path) -> Schemas {
-        let pins = read(&vendor_spec.with_file_name("vendor_spec.rs"));
+        let pins = read(&vendor_spec.with_file_name("vendor_spec.rs.txt"));
         let mut docs = BTreeMap::new();
         for revision in REVISIONS {
             let file = format!("schema-{revision}.json");
@@ -1622,8 +1623,8 @@ impl Matrix {
         let members: Vec<Member> = FIXTURES
             .iter()
             .map(|(form_name, server, form, speaks)| match form {
-                Form::Stdio => Member::stdio(form_name, server, *speaks, &dir),
-                _ => Member::https(form_name, server, *form, *speaks, &identity),
+                Form::Stdio => Member::stdio(form_name, server, speaks, &dir),
+                _ => Member::https(form_name, server, *form, speaks, &identity),
             })
             .collect();
         let mut section = String::from(

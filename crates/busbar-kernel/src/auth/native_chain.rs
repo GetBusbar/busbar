@@ -16,8 +16,8 @@ use crate::inbound::request_snapshot::ChargedRequestSnapshot;
 use crate::issued::IssuedCredentials;
 use crate::plane_driver::port_intents::Namespace;
 use crate::plane_grants::{KeyRefresh, ReplayGuard};
-use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::{Caller, InstanceLimits};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::auth::{AuthIn, AuthPort, Responded, Verify, VerifyAnswer};
 use busbar_ports::CallCx;
 use foldhash::HashMap;
@@ -131,6 +131,13 @@ impl InstanceFacts {
                     .iter()
                     .map(|header| &**header)
             })),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "chain assembly at boot or config apply, not per request: the names are collected once per chain, bounded by the configured auth instance count"
+                )
+            )]
             names: instances
                 .iter()
                 .map(|instance| Arc::clone(&instance.opened.who.name))
@@ -360,7 +367,7 @@ impl NativeChain {
                 || !ids.insert(opened.who.instance)
                 || !names.insert(opened.who.name.as_ref())
                 || opened.methods
-                    & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
+                    & (busbar_plugin_sdk::auth::M_VERIFY | busbar_plugin_sdk::auth::M_VERIFY_IO)
                     == 0
             {
                 return Err("native data chain has an unsupported or duplicate reservation");
@@ -390,6 +397,13 @@ impl NativeChain {
         Ok(Self {
             facts: InstanceFacts::of(&instances),
             instances,
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "chain assembly at boot or config apply, not per request: the responders are boxed once per chain, bounded by the configured auth instance count"
+                )
+            )]
             responders: responders.into_boxed_slice(),
             policy: ChainPolicy::new(epoch, Vec::new()),
             owners,
@@ -632,7 +646,7 @@ impl NativeChain {
                 let headers = instance.opened.port.cred_headers();
                 headers
                     .iter()
-                    .map(|header| GateReader::Reads(&**header))
+                    .map(|header| GateReader::Reads(header))
                     .chain(headers.is_empty().then_some(GateReader::Undeclared))
             });
         positions
@@ -886,9 +900,9 @@ impl PreparedNativeIdentity {
                     .policy
                     .authorize(instance.opened.who.instance, &self.identity, &now)
             })
-            .map_err(|_| busbar_plugin_abi::fail::refused::R_POLICY)?
+            .map_err(|_| busbar_plugin_sdk::fail::refused::R_POLICY)?
     }
-    pub fn claim(&self) -> busbar_plugin_abi::host_side::caller::BoxFut<'_, bool> {
+    pub fn claim(&self) -> busbar_plugin_sdk::host_side::caller::BoxFut<'_, bool> {
         Box::pin(async move {
             match (self.identity.replay(), self.cutoff, &self.instance) {
                 (Some((key, _)), Some(until), Some(instance)) => {
@@ -1045,6 +1059,13 @@ impl PreparedNativeIdentity {
     }
     /// Refreshes expiry/hold facts without resolving or discarding a governed key.
     pub(crate) fn fresh(&self, now_s: u64) -> Result<(), u32> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one monotonic clock read per re-judge of a prepared identity against its request deadline (fixed at admission); no allocation, and an earlier op reading could admit a passed deadline"
+            )
+        )]
         if self.identity.subject().is_empty()
             || self
                 .identity
@@ -1063,7 +1084,7 @@ impl PreparedNativeIdentity {
                 crate::holds::held_by(Some(&instance.holds), self.identity.subject()).is_some()
             })
         {
-            return Err(busbar_plugin_abi::fail::refused::R_POLICY);
+            return Err(busbar_plugin_sdk::fail::refused::R_POLICY);
         }
         Ok(())
     }

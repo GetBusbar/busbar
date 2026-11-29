@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ESCAPES v2 (UNSAFE-MIN r3.1 §4.6): `unsafe` lives only in busbar-ffi, and its count never rises.
+//! ESCAPES v2 (UNSAFE-MIN r3.1 §4.6; owner ruling, SDK-CRATE-DESIGN §10): `unsafe` lives only in busbar-ffi, the one
+//! unsafe crate (the plugin boundary, core's loader door, OS calls, test allocators), and its count never rises.
+//! `only_busbar_ffi_holds_unsafe` counts escape tokens per package: every package but busbar-ffi counts 0.
 //!
 //! The register is `unsafe.yaml` at the repository root (owner-approved through CODEOWNERS), read through
 //! the YAML facade. CI fails on any drift between it and the code:
@@ -44,8 +46,15 @@ use super::scan::{self, EscapeCounts, Parsed};
 
 const REGISTER: &str = "unsafe.yaml";
 const ESCAPES: &str = "crates/busbar-kernel/tests/arch/escapes.json";
-/// The one crate that may hold `unsafe`. Pinned here and in the register; a different path fails.
+/// The ONE crate that may hold `unsafe` (owner ruling, SDK-CRATE-DESIGN §10). Pinned here and in the register; a
+/// different path fails.
 const FFI_PATH: &str = "crates/busbar-ffi";
+/// busbar-ffi's root file.
+const FFI_ROOT: &str = "crates/busbar-ffi/src/lib.rs";
+/// busbar-ffi's manifest: its dependencies are pinned, none a `busbar-*` crate, a path or a workspace row.
+const FFI_MANIFEST: &str = "crates/busbar-ffi/Cargo.toml";
+/// busbar-plugin-sdk's manifest: its one busbar dependency is busbar-ffi beside it; no other path or workspace row.
+const SDK_MANIFEST: &str = "crates/busbar-plugin-sdk/Cargo.toml";
 
 // ---- the register ----
 
@@ -61,6 +70,32 @@ struct Register {
     /// Vendored upstream packages that hold `unsafe`: package directory (under `third_party/`) → row.
     #[serde(default)]
     vendored: BTreeMap<String, VendoredRow>,
+    /// Core's loader module (dlopen, symbol resolve, the image bounds check): the one other file that may hold
+    /// boundary `unsafe`, at an exact count. Absent before the sdk crate.
+    #[serde(default)]
+    loader: Option<Loader>,
+}
+
+/// Core's loader module: its path, its exact `unsafe` count and why.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+struct Loader {
+    path: String,
+    tokens: usize,
+    reason: String,
+}
+
+/// The tree's whole count: busbar-ffi, a loader row (registers between the split and busbar-ffi held one) and every
+/// interim row. It never rises: moving an interim site into busbar-ffi (owner ruling, SDK-CRATE-DESIGN §10) moves
+/// its tokens between the parts, and replacing one with a safe API lowers it.
+fn boundary_total(register: &Register) -> usize {
+    register.ffi.total
+        + register.loader.as_ref().map_or(0, |loader| loader.tokens)
+        + register
+            .interim
+            .values()
+            .map(|row| row.tokens)
+            .sum::<usize>()
 }
 
 /// One vendored upstream package allowed its upstream `unsafe`: the exact count per file (relative to the
@@ -82,6 +117,8 @@ struct Ffi {
     total: usize,
     files: BTreeMap<String, FileRow>,
     dependencies: BTreeMap<String, String>,
+    /// busbar-ffi's dependents (manifest path → `host`, `forwards host` or `no host`), exactly (E12).
+    #[serde(default)]
     dependents: BTreeMap<String, String>,
     /// The owner's approved rises of `total`, each exact (see [`approved_rise_holds`]).
     #[serde(default)]
@@ -183,16 +220,15 @@ fn approved_rise_holds(
     let stem = rise
         .file
         .strip_prefix("src/")
-        .and_then(|name| name.strip_suffix(".rs"));
+        .unwrap_or(&rise.file)
+        .strip_suffix(".rs");
     let gated = stem.is_some_and(|stem| {
-        tree.files
-            .get(&format!("{FFI_PATH}/src/lib.rs"))
-            .is_some_and(|root| {
-                root.contains(&format!(
-                    "#[cfg(feature = \"{}\")]\npub mod {stem};",
-                    rise.feature
-                ))
-            })
+        tree.files.get(FFI_ROOT).is_some_and(|root| {
+            root.contains(&format!(
+                "#[cfg(feature = \"{}\")]\npub mod {stem};",
+                rise.feature
+            ))
+        })
     });
     rise.from == before
         && rise.to == now.ffi.total
@@ -225,7 +261,7 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
     // E3 and the pins: the path, the file list, the per-file counts and the total.
     if now.ffi.path != FFI_PATH {
         failures.push(format!(
-            "unsafe.yaml: ffi.path is `{}`; the boundary crate is `{FFI_PATH}` and does not move",
+            "unsafe.yaml: ffi.path is `{}`; the boundary module is `{FFI_PATH}` and does not move",
             now.ffi.path
         ));
     }
@@ -296,9 +332,7 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
                 "{path}:{line}: an `unsafe` block or impl without a `// SAFETY:` comment above it (E6)"
             ));
         }
-        if path != &format!("{FFI_PATH}/src/lib.rs")
-            && scan::lowers_any(source, &scan::FFI_ROOT_LINTS[1..])
-        {
+        if path != FFI_ROOT && scan::lowers_any(source, &scan::FFI_ROOT_LINTS[1..]) {
             failures.push(format!(
                 "{path}: allows a lint busbar-ffi's root denies (E10); it is never lowered below the root"
             ));
@@ -309,35 +343,45 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
             "busbar-ffi exports {exported:?}; it exports exactly one macro, `export!` (E4)"
         ));
     }
-    match tree.files.get(&format!("{FFI_PATH}/src/lib.rs")) {
+    // busbar-ffi's root denies the three unsafe lints (`unsafe_code` itself is the crate's purpose; every other
+    // crate forbids it, E2).
+    match tree.files.get(FFI_ROOT) {
         Some(lib) => {
             let denies = scan::inner_denies(lib);
-            for lint in scan::FFI_ROOT_LINTS {
-                if !denies.contains(lint) {
+            for lint in &scan::FFI_ROOT_LINTS[1..] {
+                if !denies.contains(*lint) {
                     failures.push(format!(
-                        "{FFI_PATH}/src/lib.rs: the root lacks `#![deny({lint})]` (E10)"
+                        "{FFI_ROOT}: the root lacks `#![deny({lint})]` (E10)"
                     ));
                 }
             }
         }
-        None => failures.push(format!("{FFI_PATH}/src/lib.rs is missing")),
+        None => failures.push(format!("{FFI_ROOT} is missing")),
+    }
+    match tree
+        .manifests
+        .get(SDK_MANIFEST)
+        .map(|text| manifest::sdk_reach(text))
+    {
+        Some(Ok(())) | None => {}
+        Some(Err(error)) => failures.push(format!("{SDK_MANIFEST}: {error}")),
     }
 
     // The dependency and dependent pins.
-    match tree.manifests.get(&format!("{FFI_PATH}/Cargo.toml")) {
+    match tree.manifests.get(FFI_MANIFEST) {
         Some(text) => match manifest::ffi_dependencies(text) {
             Ok(found) if found == now.ffi.dependencies => {}
             Ok(found) => failures.push(format!(
                 "busbar-ffi depends on {found:?}; the pinned list is {:?} (a new dependency needs the owner)",
                 now.ffi.dependencies
             )),
-            Err(error) => failures.push(format!("{FFI_PATH}/Cargo.toml: {error}")),
+            Err(error) => failures.push(format!("{FFI_MANIFEST}: {error}")),
         },
-        None => failures.push(format!("{FFI_PATH}/Cargo.toml is missing")),
+        None => failures.push(format!("{FFI_MANIFEST} is missing")),
     }
     let mut dependents = BTreeMap::new();
     for (path, text) in &tree.manifests {
-        if path == &format!("{FFI_PATH}/Cargo.toml") {
+        if path == FFI_MANIFEST {
             continue;
         }
         if let Some(role) = manifest::ffi_dependent(text) {
@@ -347,11 +391,30 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
     for (path, role) in &dependents {
         if now.ffi.dependents.get(path) != Some(role) {
             failures.push(format!(
-                "{path} depends on busbar-ffi ({role}); the allowlist is {:?} (E12: only plugin-abi, the \
-                 loader with `host` and plugin-test; plugin crates never enable `host`)",
+                "{path} depends on busbar-ffi ({role}); the pinned dependents are {:?} (E12: only the sdk \
+                 forwards `host`, the loader enables it, the crates whose OS calls or test allocator moved into \
+                 busbar-ffi name it without; a plugin never enables `host`)",
                 now.ffi.dependents
             ));
         }
+    }
+    for path in now.ffi.dependents.keys() {
+        if !dependents.contains_key(path) {
+            failures.push(format!(
+                "unsafe.yaml: ffi.dependents names {path}, which does not depend on busbar-ffi; remove the row (E12)"
+            ));
+        }
+    }
+
+    // One unsafe crate: the loader's door to an image is busbar-ffi's `loader` module, so a loader row is a second
+    // place and is refused (a register before busbar-ffi held one; it parses, for the base comparison).
+    if let Some(loader) = &now.loader {
+        failures.push(format!(
+            "unsafe.yaml: the loader row names {} ({}); busbar-ffi is the one unsafe crate (SDK-CRATE-DESIGN §10): \
+             move it into busbar-ffi and remove the row",
+            loader.path,
+            loader.reason
+        ));
     }
 
     // E1: nothing outside busbar-ffi, except the exact interim rows and the exact vendored pins.
@@ -497,7 +560,7 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
         let Some(before) = at else {
             continue;
         };
-        if now.ffi.total > before.ffi.total
+        if boundary_total(now) > boundary_total(before)
             && !now
                 .ffi
                 .approved_rises
@@ -505,8 +568,10 @@ fn judge(tree: &Tree, now: &Register, bases: &[AtBase]) -> Vec<String> {
                 .any(|rise| approved_rise_holds(rise, before.ffi.total, now, &measured_ffi, tree))
         {
             failures.push(format!(
-                "busbar-ffi: total {} rose above {} at {revision}; no package adds a busbar-ffi token",
-                now.ffi.total, before.ffi.total
+                "unsafe: the tree's total {} (busbar-ffi plus every interim row) rose above {} at {revision}; \
+                 no package adds an unsafe token",
+                boundary_total(now),
+                boundary_total(before)
             ));
         }
         for (path, row) in &now.interim {
@@ -660,14 +725,61 @@ mod manifest {
         line
     }
 
-    /// busbar-ffi's dependencies, each with its role: `always`, `host` (optional, enabled by feature
-    /// `host`), `optional`, `dev`, `build`, or the target cfg it is under.
+    /// busbar-plugin-sdk's reach: its one busbar dependency is busbar-ffi beside it (`path = "../busbar-ffi"`, the
+    /// pair travels in one git tag); no other busbar crate, no other path and no workspace row.
+    pub(crate) fn sdk_reach(text: &str) -> Result<(), String> {
+        for (section, key, value) in entries(text) {
+            if !section.ends_with("dependencies") {
+                continue;
+            }
+            if key == "busbar-ffi" {
+                if !value.contains("path = \"../busbar-ffi\"") {
+                    return Err(
+                        "busbar-ffi is named other than by `path = \"../busbar-ffi\"`".to_string(),
+                    );
+                }
+                continue;
+            }
+            if key.starts_with("busbar-")
+                || value.contains("path =")
+                || value.contains("workspace = true")
+            {
+                return Err(format!(
+                    "`{key}` is a busbar crate, a path or a workspace row; the sdk names only busbar-ffi beside it"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// How a manifest depends on busbar-ffi: `host` (a row enables `host`, or `loader`, which implies it),
+    /// `forwards host` (a feature enables `busbar-ffi/host`), `no host`; None when it does not.
+    pub(crate) fn ffi_dependent(text: &str) -> Option<String> {
+        let mut role = None;
+        let mut forwards = false;
+        for (section, key, value) in entries(text) {
+            if key == "busbar-ffi" && section.ends_with("dependencies") {
+                let host = value.contains("\"host\"")
+                    || value.contains("\"loader\"")
+                    || role == Some("host");
+                role = Some(if host { "host" } else { "no host" });
+            }
+            if section == "features" && value.contains("busbar-ffi/host") {
+                forwards = true;
+            }
+        }
+        role.map(|role| if forwards { "forwards host" } else { role }.to_string())
+    }
+
+    /// busbar-ffi's dependencies, each with its role: `always`, the first feature (in manifest order) that
+    /// enables an optional one (`dep:<name>`), `optional`, `dev`, `build`, or the target cfg it is under. The sdk is
+    /// self-contained: a `busbar-*` dependency, a path dependency or a workspace row is an error.
     pub(crate) fn ffi_dependencies(text: &str) -> Result<BTreeMap<String, String>, String> {
         let entries = entries(text);
-        let host_feature: String = entries
+        let features: Vec<(String, String)> = entries
             .iter()
-            .filter(|(section, key, _)| section == "features" && key == "host")
-            .map(|(_, _, value)| value.clone())
+            .filter(|(section, _, _)| section == "features")
+            .map(|(_, key, value)| (key.clone(), value.clone()))
             .collect();
         let mut out = BTreeMap::new();
         for (section, key, value) in &entries {
@@ -678,13 +790,10 @@ mod manifest {
                 ));
             }
             let role = match section.as_str() {
-                "dependencies" if value.contains("optional = true") => {
-                    if host_feature.contains(&format!("\"dep:{key}\"")) {
-                        "host".to_string()
-                    } else {
-                        "optional".to_string()
-                    }
-                }
+                "dependencies" if value.contains("optional = true") => features
+                    .iter()
+                    .find(|(_, list)| list.contains(&format!("\"dep:{key}\"")))
+                    .map_or_else(|| "optional".to_string(), |(feature, _)| feature.clone()),
                 "dependencies" => "always".to_string(),
                 "dev-dependencies" => "dev".to_string(),
                 "build-dependencies" => "build".to_string(),
@@ -695,30 +804,17 @@ mod manifest {
                 }
                 _ => continue,
             };
+            if key.starts_with("busbar-")
+                || value.contains("path =")
+                || value.contains("workspace = true")
+            {
+                return Err(format!(
+                    "`{key}` is a busbar crate, a path or a workspace row; busbar-ffi builds alone (SDK-CRATE-DESIGN §10)"
+                ));
+            }
             out.insert(key.clone(), role);
         }
         Ok(out)
-    }
-
-    /// How a manifest depends on busbar-ffi: `host`, `forwards host` (a feature enables
-    /// `busbar-ffi/host`), `no host`; None when it does not.
-    pub(crate) fn ffi_dependent(text: &str) -> Option<String> {
-        let entries = entries(text);
-        let mut role = None;
-        let mut forwards = false;
-        for (section, key, value) in &entries {
-            if key == "busbar-ffi" && section.ends_with("dependencies") {
-                role = Some(if value.contains("\"host\"") {
-                    "host"
-                } else {
-                    "no host"
-                });
-            }
-            if section == "features" && value.contains("busbar-ffi/host") {
-                forwards = true;
-            }
-        }
-        role.map(|role| if forwards { "forwards host" } else { role }.to_string())
     }
 }
 
@@ -851,6 +947,75 @@ fn unsafe_lives_only_in_busbar_ffi_and_never_rises() {
     }
 }
 
+// ---- one unsafe crate (owner ruling, SDK-CRATE-DESIGN §10): the count per crate ----
+
+/// The `unsafe` tokens of every package, summed over its tracked `.rs` files (a file belongs to the package of the
+/// deepest manifest above it), and a failure for every package other than busbar-ffi that counts any. Vendored
+/// `third_party/` packages are upstream code, a dependency like any crate, and stay outside the count (PM decision, as for a
+/// crates.io dependency); a file under no package is named as such.
+fn per_crate(tree: &Tree) -> (BTreeMap<String, usize>, Vec<String>) {
+    let dirs: Vec<&str> = tree
+        .manifests
+        .keys()
+        .filter_map(|manifest| manifest.strip_suffix("Cargo.toml"))
+        .collect();
+    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    for (path, source) in &tree.files {
+        if path.starts_with("third_party/") {
+            continue;
+        }
+        let Ok(found) = scan::escape_counts(path, source) else {
+            continue;
+        };
+        // `unsafe` itself: the keyword (doc code included), allows of `unsafe_code`, and the linker identifiers and
+        // extern blocks that need it. An `OUT_DIR` include or a `build.rs` writing `.rs` is no `unsafe` (E1 still
+        // pins those per file).
+        let tokens = if in_ffi(path) {
+            found.ffi()
+        } else {
+            found.ffi() + found.linker + found.extern_blocks
+        };
+        if tokens == 0 {
+            continue;
+        }
+        let package = dirs
+            .iter()
+            .filter(|dir| path.starts_with(**dir))
+            .max_by_key(|dir| dir.len())
+            .map_or_else(
+                || "(no package)".to_string(),
+                |dir| dir.trim_end_matches('/').to_string(),
+            );
+        *totals.entry(package).or_default() += tokens;
+    }
+    let failures = totals
+        .iter()
+        .filter(|(package, _)| package.as_str() != FFI_PATH)
+        .map(|(package, tokens)| {
+            format!(
+                "unsafe: {package} holds {tokens} unsafe tokens; busbar-ffi ({FFI_PATH}) is the one crate that may \
+                 hold `unsafe` (owner ruling, SDK-CRATE-DESIGN §10): replace it with a safe API or move it into \
+                 busbar-ffi"
+            )
+        })
+        .collect();
+    (totals, failures)
+}
+
+#[test]
+fn only_busbar_ffi_holds_unsafe() {
+    let root = scan::load().root;
+    let mut failures = Vec::new();
+    let tree = read_tree(&root, &mut failures);
+    let (totals, found) = per_crate(&tree);
+    failures.extend(found);
+    assert!(
+        failures.is_empty(),
+        "per-crate unsafe tokens: {totals:?}\n{}",
+        failures.join("\n")
+    );
+}
+
 // ---- A7 and the module forbid list (escapes.json, version 2) ----
 
 #[derive(Deserialize)]
@@ -958,11 +1123,13 @@ mod fixtures {
     const FFI_RAW: &str = "#![allow(unsafe_code)]\nfn get(p: *const u8) -> u8 {\n    \
         // SAFETY: fixture.\n    unsafe { *p }\n}\n";
     const FFI_MANIFEST: &str = "[package]\nname = \"busbar-ffi\"\n\n[features]\nhost = [\"dep:libloading\", \
-        \"dep:object\"]\n\n[dependencies]\nzerocopy = { version = \"0.8\" }\nlibloading = { workspace = true, \
+        \"dep:object\"]\n\n[dependencies]\nzerocopy = { version = \"0.8\" }\nlibloading = { version = \"0.9\", \
         optional = true }\nobject = { version = \"0.37\", optional = true }\n\n\
-        [target.'cfg(loom)'.dependencies]\nloom = { workspace = true }\n";
-    const ABI_MANIFEST: &str = "[package]\nname = \"busbar-plugin-abi\"\n\n[features]\nhost = \
-        [\"busbar-ffi/host\"]\n\n[dependencies]\nbusbar-ffi = { path = \"../busbar-ffi\" }\n";
+        [target.'cfg(loom)'.dependencies]\nloom = { version = \"0.7\" }\n";
+    /// A loader module of four tokens: its two loads and two views.
+    const LOADER: &str =
+        "fn a(p: *const u8) -> u8 {\n    // SAFETY: fixture.\n    unsafe { *p }\n}\n\
+        fn b(p: *const u8) -> u8 {\n    // SAFETY: fixture.\n    unsafe { *p }\n}\n";
     const ROOT_OK: &str = "#![forbid(unsafe_code)]\n#![doc(test(attr(forbid(unsafe_code))))]\n";
 
     fn register_text(total: usize, raw: usize, extra: &str) -> String {
@@ -971,8 +1138,7 @@ mod fixtures {
              src/lib.rs: {{ tokens: 0, reason: root lints }}\n    \
              src/header.rs: {{ tokens: 2, reason: export }}\n    \
              src/raw.rs: {{ tokens: {raw}, reason: views }}\n  dependencies:\n    zerocopy: always\n    \
-             libloading: host\n    object: host\n    loom: cfg(loom)\n  dependents:\n    \
-             crates/busbar-plugin-abi/Cargo.toml: forwards host\n{extra}"
+             libloading: host\n    object: host\n    loom: cfg(loom)\n{extra}"
         )
     }
 
@@ -999,10 +1165,6 @@ mod fixtures {
         manifests.insert(
             "crates/busbar-ffi/Cargo.toml".to_string(),
             FFI_MANIFEST.to_string(),
-        );
-        manifests.insert(
-            "crates/busbar-plugin-abi/Cargo.toml".to_string(),
-            ABI_MANIFEST.to_string(),
         );
         manifests.insert(
             "crates/x/Cargo.toml".to_string(),
@@ -1335,7 +1497,7 @@ mod fixtures {
         // A `build.rs` with `include!` inside busbar-ffi: not a pinned file.
         let mut build = tree();
         build.files.insert(
-            "crates/busbar-ffi/build.rs".to_string(),
+            "crates/busbar-ffi/src/build.rs".to_string(),
             "fn main() { include!(\"x.rs\"); }\n".to_string(),
         );
         red(
@@ -1381,11 +1543,11 @@ mod fixtures {
     /// One more token, for a planted block.
     const PLANTED: &str =
         "fn planted(p: *const u8) -> u8 {\n    // SAFETY: fixture.\n    unsafe { *p }\n}\n";
-    /// The owner's rise from the fixture base's 4 to 7: `src/watch.rs`, 3 tokens, behind `test-support`.
+    /// The owner's rise from the fixture base's 4 to 7: `watch.rs`, 3 tokens, behind `test-support`.
     const RISE: &str = "  approved_rises:\n    - { from: 4, to: 7, file: src/watch.rs, tokens: 3, \
         feature: test-support, ruling: \"owner, fixture\", reason: \"fixture\" }\n";
 
-    /// The fixture tree with `src/watch.rs` added as a `test-support` module of busbar-ffi.
+    /// The fixture tree with `watch.rs` added as a `test-support` module of busbar-ffi.
     fn watch_tree() -> Tree {
         let mut tree = tree();
         tree.files.insert(
@@ -1399,7 +1561,7 @@ mod fixtures {
         tree
     }
 
-    /// The register with `src/watch.rs` pinned at `watch` tokens, and `rise` (or nothing) as its approved rises.
+    /// The register with `watch.rs` pinned at `watch` tokens, and `rise` (or nothing) as its approved rises.
     fn watch_register(total: usize, raw: usize, watch: usize, rise: &str) -> Register {
         let text = register_text(total, raw, "")
             .replace(
@@ -1409,8 +1571,8 @@ mod fixtures {
                 ),
             )
             .replace(
-                "crates/busbar-plugin-abi/Cargo.toml: forwards host\n",
-                &format!("crates/busbar-plugin-abi/Cargo.toml: forwards host\n{rise}"),
+                "    loom: cfg(loom)\n",
+                &format!("    loom: cfg(loom)\n{rise}"),
             );
         parse_register("fixture", &text).expect("fixture register")
     }
@@ -1559,8 +1721,8 @@ mod fixtures {
         dependency.manifests.insert(
             "crates/busbar-ffi/Cargo.toml".to_string(),
             format!("{FFI_MANIFEST}libc = \"0.2\"\n").replace(
-                "[target.'cfg(loom)'.dependencies]\nloom = { workspace = true }\nlibc = \"0.2\"\n",
-                "[target.'cfg(loom)'.dependencies]\nloom = { workspace = true }\n\n[dependencies.libc]\nversion = \"0.2\"\n",
+                "[target.'cfg(loom)'.dependencies]\nloom = { version = \"0.7\" }\nlibc = \"0.2\"\n",
+                "[target.'cfg(loom)'.dependencies]\nloom = { version = \"0.7\" }\n\n[dependencies.libc]\nversion = \"0.2\"\n",
             ),
         );
         red(
@@ -1613,5 +1775,72 @@ mod fixtures {
             &base(),
             "src/raw.rs has 3 unsafe tokens",
         );
+    }
+
+    /// One unsafe crate: a loader row (a second place, as before busbar-ffi) is refused, and the per-crate count names
+    /// every package other than busbar-ffi that holds an escape token; vendored upstream packages stay outside it.
+    #[test]
+    fn only_busbar_ffi_holds_unsafe_per_crate() {
+        const ROW: &str =
+            "loader:\n  path: crates/plugin-loader/src/image.rs\n  tokens: 2\n  reason: dlopen\n";
+        let with_row = parse_register("fixture", &register_text(4, 2, ROW)).expect("parses");
+        red(
+            &tree(),
+            &with_row,
+            &base(),
+            "busbar-ffi is the one unsafe crate",
+        );
+
+        let (totals, failures) = per_crate(&tree());
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(totals.get("crates/busbar-ffi"), Some(&4));
+
+        let mut planted = tree();
+        planted
+            .files
+            .insert("crates/x/src/os.rs".to_string(), LOADER.to_string());
+        planted
+            .files
+            .insert("third_party/up/src/lib.rs".to_string(), LOADER.to_string());
+        planted.manifests.insert(
+            "third_party/up/Cargo.toml".to_string(),
+            "[package]\nname = \"up\"\n".to_string(),
+        );
+        let (totals, failures) = per_crate(&planted);
+        assert_eq!(totals.get("crates/x"), Some(&2));
+        assert!(
+            !totals.contains_key("third_party/up"),
+            "vendored upstream stays outside the count"
+        );
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(
+            failures[0].contains("crates/x holds 2 unsafe tokens"),
+            "{failures:?}"
+        );
+    }
+
+    /// The sdk names busbar-ffi beside it and nothing else by path or workspace row.
+    #[test]
+    fn the_sdk_reaches_only_busbar_ffi() {
+        let ok = "[dependencies]\nbusbar-ffi = { path = \"../busbar-ffi\", version = \"=1.6.0-rc.2\" }\nzeroize = \"1.9\"\n";
+        let mut good = tree();
+        good.manifests.insert(
+            "crates/busbar-plugin-sdk/Cargo.toml".to_string(),
+            ok.to_string(),
+        );
+        // The sdk is pinned as busbar-ffi's one dependent here, with the role its manifest gives (no features).
+        let pinned = "  dependents:\n    crates/busbar-plugin-sdk/Cargo.toml: no host\n";
+        let failures = judge(&good, &register(4, 2, pinned), &base());
+        assert!(failures.is_empty(), "{failures:?}");
+        for bad in [
+            "[dependencies]\nbusbar-ffi = { git = \"x\" }\n",
+            "[dependencies]\nbusbar-ffi = { path = \"../busbar-ffi\" }\nbusbar-crypto = { version = \"1\" }\n",
+            "[dependencies]\nbusbar-ffi = { path = \"../busbar-ffi\" }\nzstd = { path = \"../zstd\" }\n",
+            "[dev-dependencies]\nzstd = { workspace = true }\n",
+        ] {
+            let mut leak = tree();
+            leak.manifests.insert("crates/busbar-plugin-sdk/Cargo.toml".to_string(), bad.to_string());
+            red(&leak, &register(4, 2, ""), &base(), "crates/busbar-plugin-sdk/Cargo.toml");
+        }
     }
 }

@@ -1,0 +1,22 @@
+[package]
+name = "busbar-abi-canon"
+version = "1.6.0"
+publish = false            # internal workspace tool; never goes to crates.io
+edition = "2021"
+rust-version = "1.97"
+description = "The canonical contract text of the plugin ABI (SDK-CRATE-DESIGN §4): renders the sdk's generic, vocabulary and kind sections from source (any engine sha) and diffs two renderings. `abi-canon render|diff|check|write`."
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "abi-canon"
+path = "src/main.rs"
+bench = false
+
+[dependencies]
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", default-features = false }
+
+[lints]
+workspace = true

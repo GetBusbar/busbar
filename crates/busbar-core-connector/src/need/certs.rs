@@ -15,8 +15,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 use busbar_contract::digest::sha256;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::custody::{CustodyDenied, SecretCustody};
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::host_side::needs::NeedErr;
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::needs::NeedErr;
 
 const SHARDS: usize = 16;
 

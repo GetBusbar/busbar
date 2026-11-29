@@ -24,11 +24,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::tag as plane;
-use busbar_plugin_abi::plane::{PUSH_DELIVERED, PUSH_EXPIRED, PUSH_FAILED, PUSH_REFUSED};
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::tag as plane;
+use busbar_plugin_sdk::plane::{PUSH_DELIVERED, PUSH_EXPIRED, PUSH_FAILED, PUSH_REFUSED};
+use busbar_plugin_sdk::records::Records;
 use busbar_ports::binder::{ConfigBinder, TrustAnchor};
 use tokio::sync::Notify;
 
@@ -583,17 +583,17 @@ impl StorePushQueue {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod fetch_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod worker_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod held_tests;

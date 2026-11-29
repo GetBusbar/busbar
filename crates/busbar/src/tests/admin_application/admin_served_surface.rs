@@ -367,6 +367,9 @@ fn run_children(var: &str, values: &[String], budget: std::time::Duration) -> Ve
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", &name, "--nocapture"])
                 .env(var, value)
+                // These roots witness the unsupervised restart refusal, regardless of the runner.
+                .env_remove("INVOCATION_ID")
+                .env_remove("KUBERNETES_SERVICE_HOST")
                 .stdout(std::process::Stdio::piped())
                 .spawn()
                 .expect("start the child root"),
@@ -2265,6 +2268,7 @@ async fn named_map_section_routes_answer_wrong_method_unknown_name_and_bad_body(
     let root = format!("/{PROBE_SECTION}");
     let item = format!("{root}/served-surface-probe");
     let settings = format!("{item}/settings");
+    #[allow(clippy::type_complexity)] // a one-off table of heterogeneous probe rows
     let cases: [(&str, &String, Option<&str>, u16, &str, &str); 7] = [
         (
             "POST",

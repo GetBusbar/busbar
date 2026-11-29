@@ -332,12 +332,12 @@ fn a_metering_overflow_is_refused_and_changes_nothing() {
     let before = batch.clone();
     assert_eq!(
         batch.add_tail(&one),
-        Err(FoldError::Meter(id.clone(), CountError::Overflow))
+        Err(FoldError::Meter(Box::new(id.clone()), CountError::Overflow))
     );
     assert_eq!(batch, before);
     assert_eq!(
         fold([&one, &max].into_iter()),
-        Err(FoldError::Meter(id, CountError::Overflow))
+        Err(FoldError::Meter(Box::new(id), CountError::Overflow))
     );
 }
 

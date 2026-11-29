@@ -1177,13 +1177,13 @@ async fn cold_principal_transition_enumerates_exact_scoped_windows_and_eras() {
             .is_err()
     );
     authorization.identity_outputs_unchanged = true;
-    authorization.requirements = changed.clone();
+    authorization.requirements.clone_from(&changed);
     assert!(
         super::reauthorize(&authorization, fresh.clone(), &sha(), &changed)
             .await
             .is_err()
     );
-    authorization.requirements = next.clone();
+    authorization.requirements.clone_from(&next);
     authorization.previous_requirements_sha256 = "b".repeat(64);
     assert!(
         super::reauthorize(&authorization, fresh.clone(), &sha(), &next)
@@ -2680,8 +2680,7 @@ async fn cold_principal_transition_refuses_a_destination_occupied_only_by_node_r
     two_nodes_and_a_correction(&f.store, NEW, window).await;
     let error = prepare(f.spec(), f.store.clone(), f.groups.clone(), None)
         .await
-        .err()
-        .expect("a destination holding node rows is occupied; merging is forbidden");
+        .expect_err("a destination holding node rows is occupied; merging is forbidden");
     assert!(error.contains("occupied"), "{error}");
 }
 
@@ -2711,8 +2710,7 @@ async fn cold_principal_transition_apply_refuses_while_another_node_s_lease_is_l
         &sha(),
     )
     .await
-    .err()
-    .expect("apply refuses while another node's lease is live");
+    .expect_err("apply refuses while another node's lease is live");
     assert!(
         error.contains("stop every node"),
         "the refusal names its way out: {error}"
@@ -3160,8 +3158,7 @@ async fn cold_principal_transition_refuses_a_plan_prepared_before_node_rows_land
         &sha(),
     )
     .await
-    .err()
-    .expect("an old plan is refused");
+    .expect_err("an old plan is refused");
     assert!(error.contains("preimage changed"), "{error}");
     assert!(
         read_head(&TestRows(f.store.clone()))

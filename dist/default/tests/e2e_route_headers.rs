@@ -28,7 +28,7 @@ mod e2e_support;
 use std::path::{Path, PathBuf};
 
 use busbar_contract::json::json;
-use busbar_contract::yaml::prelude::{MappingExt as _, Value as Yaml, ValueExt as _};
+use busbar_contract::yaml::prelude::{Value as Yaml, ValueExt as _};
 use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Reply, Scripted};
 
 const POLICY: &str = "x-busbar-route-policy";

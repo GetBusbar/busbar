@@ -14,9 +14,9 @@ use crate::bridge_fixture::{self as fx, Describe, Status};
 /// bridge's CURRENT was restored on unwind, so no dead chain's mail is reachable); a later chain of X's instance
 /// that reads the stash FAULTs StaleHandle (the second panic, from a stale read); and a fresh chain still works.
 ///
-/// The guard's restore on unwind is also pinned by `bridge::tests` in busbar-plugin-abi. The bare-store
+/// The guard's restore on unwind is also pinned by `bridge::tests` in busbar-plugin-sdk. The bare-store
 /// negative control is `the_bare_store_build_fails_the_case` below; the zero-TLS-access control is
-/// busbar-plugin-abi's (its bridge owns the abi thread-locals a sync entry could touch).
+/// busbar-plugin-sdk's (its bridge owns the abi thread-locals a sync entry could touch).
 #[test]
 #[cfg(not(busbar_abi_test_bare_current))]
 fn a_stale_stash_after_a_panic_faults() {

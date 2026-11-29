@@ -80,7 +80,7 @@ impl UnitCount {
             _ => return Err(CountError::UnknownScale),
         };
         let micros = u64::try_from(count.micros()).map_err(|_| CountError::OutOfRange)?;
-        Ok(if micros % 1_000_000 == 0 {
+        Ok(if micros.is_multiple_of(1_000_000) {
             Self {
                 class,
                 source: base,

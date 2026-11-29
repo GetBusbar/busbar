@@ -13,7 +13,7 @@ use std::sync::Arc;
 use busbar_contract::records::{ScopeRef, VirtualKey};
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::{Caller, Incarnation};
-use busbar_plugin_abi::plane::{CARRIER_DEFAULT, OUTBOUND_DEFAULT};
+use busbar_plugin_sdk::plane::{CARRIER_DEFAULT, OUTBOUND_DEFAULT};
 use busbar_ports::plane::{core_carrier, route_who};
 
 use crate::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotError};
@@ -25,7 +25,8 @@ use crate::state::InvocationId;
 use crate::upstreams::{UpstreamDef, Upstreams};
 
 pub(crate) const MAX_RESOURCES: usize = 65_536;
-pub const MAX_SELECTED: usize = 32;
+/// The most scopes one selection names: the sdk's own bound.
+pub use busbar_plugin_sdk::resource_admission::MAX_SELECTED;
 pub(crate) const MAX_KINDS: usize = 8;
 pub const MAX_VALUE: usize = 256;
 
@@ -153,7 +154,7 @@ impl ResourceInventory {
         config_byte_limit: usize,
     ) -> Result<Arc<Self>, ResourceError> {
         let entries =
-            busbar_plugin_abi::resource_admission::decode_inventory(bytes, config_byte_limit)
+            busbar_plugin_sdk::resource_admission::decode_inventory(bytes, config_byte_limit)
                 .map_err(|_| ResourceError::Selection)?;
         let facts = entries
             .into_iter()
@@ -368,7 +369,7 @@ impl ResourceInventory {
         {
             return Err(ResourceError::Binding);
         }
-        let scopes = busbar_plugin_abi::resource_admission::decode_selection(bytes)
+        let scopes = busbar_plugin_sdk::resource_admission::decode_selection(bytes)
             .map_err(|_| ResourceError::Selection)?;
         if scopes
             .iter()
@@ -547,7 +548,7 @@ impl FrozenRequest {
         withheld: &[Box<str>],
         f: impl FnOnce(&busbar_ports::plane::PlaneIn<'_>, &[u8]) -> R,
     ) -> Result<R, ResourceError> {
-        use busbar_plugin_abi::types::{Bytes, Pair, Str};
+        use busbar_plugin_sdk::types::{Bytes, Pair, Str};
         // Nor any client credential, whatever the route's chain read.
         let lent = |name: &str| {
             !crate::plane_driver::port::is_client_credential(name)
@@ -757,11 +758,11 @@ impl BoundForward {
     /// Other independently validated admission protocols may append their own records.
     pub fn write_admission(
         &self,
-        out: &mut impl busbar_plugin_abi::records::Writer,
-    ) -> Result<(), busbar_plugin_abi::records::Full> {
-        busbar_plugin_abi::resource_admission::write_echo(
+        out: &mut impl busbar_plugin_sdk::records::Writer,
+    ) -> Result<(), busbar_plugin_sdk::records::Full> {
+        busbar_plugin_sdk::resource_admission::write_echo(
             out,
-            busbar_plugin_abi::resource_admission::DescriptorEcho {
+            busbar_plugin_sdk::resource_admission::DescriptorEcho {
                 invocation: self.request.invocation.request_id().get(),
                 generation: self.inventory.epoch,
                 route: self.request.route,
@@ -775,7 +776,7 @@ impl BoundForward {
     /// must retain the decoded echo; regenerating an expected echo is not response validation.
     pub fn resolve_echo(
         &self,
-        echo: busbar_plugin_abi::resource_admission::DescriptorEcho<'_>,
+        echo: busbar_plugin_sdk::resource_admission::DescriptorEcho<'_>,
     ) -> Result<ForwardEcho, ResourceError> {
         if echo.invocation != self.request.invocation.request_id().get()
             || echo.generation != self.inventory.epoch
@@ -872,15 +873,15 @@ pub fn select_resources(
     // still not lent to it.
     frozen.with_selection_input(withheld, |input, body| {
         port.resource_facts(
-            busbar_plugin_abi::plane::RESOURCE_SELECT,
+            busbar_plugin_sdk::plane::RESOURCE_SELECT,
             input,
             body,
-            busbar_plugin_abi::resource_admission::MAX_SELECTION_BYTES,
+            busbar_plugin_sdk::resource_admission::MAX_SELECTION_BYTES,
         )
     })
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/resource_admission_tests.rs"]
 mod tests;

@@ -7,9 +7,9 @@
 //! stub planes here state only what a describe states; the admission reads nothing else, so a
 //! linked image and a dropped-in one meet the same refusal. Pure: no plane list is installed.
 
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 
 use super::{DescribedPlane, ProtocolWords};
 

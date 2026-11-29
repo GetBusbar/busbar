@@ -26,9 +26,9 @@ use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::records::ScopeRef;
 use busbar_contract::route::{METHOD_POST, PATH_EXACT};
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::Caller as AbiCaller;
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
+use busbar_plugin_sdk::host_side::caller::Caller as AbiCaller;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::records::{tag, Records, Reply, U64Rec, Writer};
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
     UpstreamIn, Verify, VerifyAnswer, VerifyOk,
@@ -131,7 +131,7 @@ struct Port {
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }
@@ -154,7 +154,7 @@ impl AuthPort for Port {
             records.put_text(tag::ID_GROUP, "reader").unwrap();
             records
                 .put_pod_tail(
-                    busbar_plugin_abi::auth::tag::REPLAY,
+                    busbar_plugin_sdk::auth::tag::REPLAY,
                     &U64Rec { value: 60 },
                     b"nonce",
                 )
@@ -170,7 +170,7 @@ impl AuthPort for Port {
                     VerifyAnswer::Identity(identity)
                 } else {
                     VerifyAnswer::Refused {
-                        code: busbar_plugin_abi::auth::BAD_CREDENTIAL,
+                        code: busbar_plugin_sdk::auth::BAD_CREDENTIAL,
                         text: "body".into(),
                     }
                 })
@@ -188,7 +188,7 @@ impl AuthPort for Port {
         records.put_text(tag::ID_SUBJECT, "client").unwrap();
         records
             .put_pod_tail(
-                busbar_plugin_abi::auth::tag::REPLAY,
+                busbar_plugin_sdk::auth::tag::REPLAY,
                 &U64Rec { value: 60 },
                 b"nonce",
             )
@@ -236,7 +236,7 @@ fn instance(id: u64, port: Arc<Port>) -> Arc<AuthInstance> {
                 slot: 4,
             },
             port,
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
             limits: InstanceLimits::default(),
         },
@@ -592,9 +592,9 @@ fn arrival_with(
         .unwrap();
     let binding = request.binding();
     let mut wire = Reply::new();
-    busbar_plugin_abi::resource_admission::write_selection(
+    busbar_plugin_sdk::resource_admission::write_selection(
         &mut wire,
-        &[busbar_plugin_abi::resource_admission::Scope {
+        &[busbar_plugin_sdk::resource_admission::Scope {
             kind: "pool",
             value: "chat",
         }],
@@ -605,6 +605,7 @@ fn arrival_with(
         request_id: binding.invocation().request_id().get(),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     (request, wire.as_bytes().to_vec(), cx, owner)
 }
@@ -1583,7 +1584,7 @@ async fn request_on(f: Fixture) -> (NoSelection, StreamOwner) {
             )
             .map_err(|_| ClientRefusal {
                 status: 429,
-                code: busbar_plugin_abi::fail::refused::R_RATE_LIMITED,
+                code: busbar_plugin_sdk::fail::refused::R_RATE_LIMITED,
                 text: "rate limit exceeded".into(),
             })?;
         Ok(ordinary_unit(&book, admitted, Some(&audit_context)))
@@ -1785,7 +1786,7 @@ async fn native_data_refusal_decided_before_money_keeps_its_custody_and_money_ne
         counted.fetch_add(1, Ordering::SeqCst);
         Err(ClientRefusal {
             status: 503,
-            code: busbar_plugin_abi::fail::refused::R_NO_ROUTE,
+            code: busbar_plugin_sdk::fail::refused::R_NO_ROUTE,
             text: "unreachable".into(),
         })
     }));
@@ -1834,7 +1835,7 @@ async fn native_data_request_with_a_withheld_carrier_reaches_the_planes_request(
     let pending = Arc::new(allocation.into_pending(|_| {
         Err(ClientRefusal {
             status: 503,
-            code: busbar_plugin_abi::fail::refused::R_NO_ROUTE,
+            code: busbar_plugin_sdk::fail::refused::R_NO_ROUTE,
             text: "unused".into(),
         })
     }));
@@ -1906,7 +1907,7 @@ fn a_key_without_a_grant_of_the_named_pool_or_model_is_answered_v155s_403() {
         panic!("a scope refusal is answered")
     };
     assert_eq!(refusal.status, 403);
-    assert_eq!(refusal.code, busbar_plugin_abi::fail::refused::R_DENIED);
+    assert_eq!(refusal.code, busbar_plugin_sdk::fail::refused::R_DENIED);
     assert_eq!(
         refusal.text,
         "Your API key does not have permission to access this resource."
@@ -1916,7 +1917,7 @@ fn a_key_without_a_grant_of_the_named_pool_or_model_is_answered_v155s_403() {
         panic!("an unknown route is answered")
     };
     assert_eq!(refusal.status, 404);
-    assert_eq!(refusal.code, busbar_plugin_abi::fail::refused::R_NOT_FOUND);
+    assert_eq!(refusal.code, busbar_plugin_sdk::fail::refused::R_NOT_FOUND);
     assert_eq!(refusal.text, crate::auth::admission_table::TEXT_NO_ROUTE);
     // A request that is genuinely not driven (stale, out of phase) stays NotDriven.
     for error in [AdmissionError::Stale, AdmissionError::Phase] {
@@ -2221,7 +2222,7 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
             Write::Commit(flags) => {
                 ops.put_pod_tail(
                     tag::REC_PUT,
-                    &busbar_plugin_abi::records::RecPutRec {
+                    &busbar_plugin_sdk::records::RecPutRec {
                         flags,
                         key_len: 7,
                         ttl_s: 60,
@@ -2244,7 +2245,7 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
                 }
             }
             Write::Push => {
-                use busbar_plugin_abi::plane::tag as plane;
+                use busbar_plugin_sdk::plane::tag as plane;
                 ops.put_text(tag::H_METHOD, "POST").unwrap();
                 ops.put_text(plane::PUSH_URL, "https://hook.example/cb")
                     .unwrap();
@@ -2257,7 +2258,7 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
                 });
             }
             Write::PushHeld | Write::PushHeldTwice => {
-                use busbar_plugin_abi::plane::tag as plane;
+                use busbar_plugin_sdk::plane::tag as plane;
                 ops.put_text(plane::PUSH_REF, "0123456789abcdef0123456789abcdef.task-1")
                     .unwrap();
                 ops.put(plane::BODY, b"{}").unwrap();
@@ -2274,7 +2275,7 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
                 }
             }
             Write::PushTarget | Write::PushTargetTwice => {
-                use busbar_plugin_abi::plane::tag as plane;
+                use busbar_plugin_sdk::plane::tag as plane;
                 ops.put_text(tag::H_METHOD, "POST").unwrap();
                 ops.put_text(plane::PUSH_URL, "https://hook.example/cb")
                     .unwrap();
@@ -2297,7 +2298,7 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
             }
             Write::WorkOpen => sink(PlaneOut::Work {
                 check: 1,
-                op: busbar_plugin_abi::plane::WORK_OPEN,
+                op: busbar_plugin_sdk::plane::WORK_OPEN,
                 target: Some("/_busbar/run/intent"),
                 reference: None,
                 lifetime_s: Some(3600),
@@ -2384,8 +2385,8 @@ enum DataOutcome {
 /// chain's principal, whose scope is a session handle) is refused with `UnverifiedCallerChain`.
 #[tokio::test]
 async fn native_data_record_writes_must_be_caller_scoped() {
-    use busbar_plugin_abi::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX, LK_RETAIN};
-    use busbar_plugin_abi::records::commit::REC_CALLER;
+    use busbar_plugin_sdk::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX, LK_RETAIN};
+    use busbar_plugin_sdk::records::commit::REC_CALLER;
     const VERIFIED: bool = false;
     const ANONYMOUS: bool = true;
     for (write, anonymous, outcome) in [
@@ -2485,7 +2486,7 @@ async fn an_anonymous_push_target_refusal_is_counted() {
 #[tokio::test]
 async fn native_data_rendezvous_is_one_accepted_offer() {
     use crate::plane_driver::port_session::MediaRule;
-    use busbar_plugin_abi::plane::{MS_MIRROR_ONLY, MS_REMOTE, RV_ACCEPT, RV_REMOTE};
+    use busbar_plugin_sdk::plane::{MS_MIRROR_ONLY, MS_REMOTE, RV_ACCEPT, RV_REMOTE};
     const VERIFIED: bool = false;
     let declared = MediaRule::Declared(busbar_ports::plane::RouteMedia {
         accepts: 1,
@@ -2746,11 +2747,11 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
             }
             Opening::Channel => sink(PlaneOut::Channel {
                 exchange: 1,
-                carrier: busbar_plugin_abi::plane::CARRIER_STDIO,
+                carrier: busbar_plugin_sdk::plane::CARRIER_STDIO,
                 flags: 0,
-                framing: busbar_plugin_abi::plane::CH_FRAME_NDJSON,
+                framing: busbar_plugin_sdk::plane::CH_FRAME_NDJSON,
                 key: "link",
-                head: busbar_plugin_abi::records::Records::new(&[]),
+                head: busbar_plugin_sdk::records::Records::new(&[]),
             }),
             Opening::ExchangeMessage => {
                 sink(new);
@@ -2912,7 +2913,7 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
                         task.hold_for_test(1, Box::new(HeldExchange(rendezvous)));
                     }
                     // The plane goes on from a piece: its answer opens the further exchange.
-                    task.piece(busbar_plugin_abi::plane::FROM_CLIENT, 0, 0, b"", &effects)
+                    task.piece(busbar_plugin_sdk::plane::FROM_CLIENT, 0, 0, b"", &effects)
                 })
                 .map(|next| {
                     let exchanges = next
@@ -2956,7 +2957,7 @@ impl crate::plane_driver::port_session::Calls for VerifyingCalls {
         body: &[u8],
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        use busbar_plugin_abi::plane::{LK_CALLER, TRUST_SERVES, TRUST_STATE};
+        use busbar_plugin_sdk::plane::{LK_CALLER, TRUST_SERVES, TRUST_STATE};
         use busbar_ports::plane::PlaneOut;
         self.0.request(request, body, sink)?;
         sink(PlaneOut::Entitle {
@@ -3259,7 +3260,7 @@ async fn b5a_a_ticket_desk_seat_scans_the_authorization_its_chain_does_not_read(
                             slot: 4,
                         },
                         port: corp.clone(),
-                        methods: busbar_plugin_abi::auth::M_VERIFY,
+                        methods: busbar_plugin_sdk::auth::M_VERIFY,
                         out_of_process: false,
                         limits: InstanceLimits::default(),
                     },

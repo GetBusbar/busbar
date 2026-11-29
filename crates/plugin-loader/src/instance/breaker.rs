@@ -19,9 +19,9 @@ use busbar_kernel_breaker::cell::{
 };
 use busbar_kernel_breaker::cfg::BreakerCfg;
 use busbar_kernel_breaker::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS as WAIT_CAP;
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::host_side::watch;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::host_side::watch;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::{report_health, HealthCause, HealthState, SlotCell, SlotRecord, SlotTable};
 
@@ -151,7 +151,7 @@ pub(crate) fn integrity(reason: FaultReason) -> bool {
         reason,
         FaultReason::BadToken
             | FaultReason::BadInstance
-            | FaultReason::UnknownTag(busbar_plugin_abi::records::tag::TOKEN)
+            | FaultReason::UnknownTag(busbar_plugin_sdk::records::tag::TOKEN)
     )
 }
 

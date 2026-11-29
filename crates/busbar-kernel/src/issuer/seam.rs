@@ -75,7 +75,7 @@ pub struct Issued {
     /// itself (RFC 9068 section 2.2 `sub`). Read it through [`Issued::subject`].
     pub subject: Option<String>,
     /// The client that obtained the grant (an opaque reference).
-    pub client: String,
+    pub client: busbar_contract::kept::Text,
     /// The scopes the grant carries; core maps them through role bindings like any asserted role.
     pub scopes: Vec<String>,
     /// The audience the grant names. Core admits it only where it equals the route's audience.

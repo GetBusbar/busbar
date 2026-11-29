@@ -23,8 +23,8 @@ use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::measurement::UnitCount;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::{Count, UnitKey};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{SRC_REPORTED, W_MEMBER};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::W_MEMBER;
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -75,7 +75,7 @@ enum It {
     UpMethod(&'static str),
     UpPath(&'static str),
     UpEnd,
-    /// A cumulative SRC_REPORTED USAGE at scale 0.
+    /// A LEDGER row: the total so far in WHOLE units (played as millionths).
     Usage(&'static str, u64),
 }
 
@@ -90,11 +90,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpMethod(method) => PlaneOut::UpMethod(method),
             It::UpPath(path) => PlaneOut::UpPath(path),
             It::UpEnd => PlaneOut::UpEnd,
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: SRC_REPORTED,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                total_micros: *amount * 1_000_000,
             },
         });
     }
@@ -134,11 +132,10 @@ impl Calls for Plane {
             .into_iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect();
-        (0, classes.into(), Arc::default())
+        (0, classes.into())
     }
 
     fn request(
@@ -556,7 +553,7 @@ async fn rig() -> Rig {
         UnitMoney {
             key: Arc::clone(&key),
             cost: Arc::clone(&cost),
-            member_set: String::new(),
+            member_set: Default::default(),
             lane: "m".into(),
             classes: classes(),
             arrived: NOW,
@@ -868,7 +865,7 @@ async fn unbilled_an_unpriced_done_piece_bills_the_accepted_usage_once_and_recor
         *r.rows.0.lock().unwrap(),
         [format!(
             "plane-usage-unread unit:{UNIT} lane:m reason:unpriced \
-             stated:input=7/reported,output=11/reported,bytes=5/reported"
+             stated:input=7000000e-6/reported,output=11000000e-6/reported,bytes=5000000e-6/reported"
         )],
         "one unread row: the unit, its lane and the raw stated counts"
     );
@@ -1505,7 +1502,7 @@ fn open_another(r: &Rig, unit: u64) -> UnitCtx {
         UnitMoney {
             key: Arc::clone(&r.key),
             cost: Arc::clone(&r.cost),
-            member_set: String::new(),
+            member_set: Default::default(),
             lane: "m".into(),
             classes: classes(),
             arrived: NOW,
@@ -1563,7 +1560,7 @@ async fn budget_cut_ends_stream() {
         matches!(
             outcome,
             Err(crate::plane_driver::port_session::SessionError::CoreRefused(code))
-                if code == busbar_plugin_abi::fail::refused::R_BUDGET
+                if code == busbar_plugin_sdk::fail::refused::R_BUDGET
         ),
         "the stream ends at the cut, refused for budget: {outcome:?}"
     );

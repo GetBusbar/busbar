@@ -105,7 +105,7 @@ impl NodeCell for AdjustmentCell {
     }
 }
 
-/// What a read observed at one address: its bytes, or absent. A candidate predicates it.
+// What a read observed at one address: its bytes, or absent. A candidate predicates it.
 
 fn same(a: &Expect, b: &Expect) -> bool {
     let seal = crate::seal::lend();
@@ -1032,12 +1032,12 @@ impl NodeCorrectionCells<'_> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "../../governance/tests/correction_rows_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "../../governance/tests/correction_memory_tests.rs"]
 mod memory_tests;
 
@@ -1070,6 +1070,6 @@ fn usage_hook(starts: bool) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "../../governance/tests/correction_store.rs"]
 pub(crate) mod test_store;

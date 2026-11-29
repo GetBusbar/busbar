@@ -2,14 +2,18 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The per-plugin-repo rules of IF §15, run from a plugin repo's CI as `busbar-ci-checks plugin-rules
-//! <repo-dir> [--dev-edges]` (the job line is in busbar-release's plugin template):
+//! <repo-dir>` (the job line is in busbar-release's plugin template):
 //!
-//! - rule 1a: the only busbar normal/build dependency is `busbar-plugin-abi`, plus a kind-free helper
-//!   whose only busbar dependency is `busbar-plugin-abi` with default features; no other plugin crate,
-//!   `busbar-contract`, `plugin-loader`, `busbar-kernel*` or `busbar-core-*`;
-//! - rule 1b (`--dev-edges`, enabled by each repo's port MR): the only direct busbar dev-dependency is
-//!   `busbar-plugin-test` (or the repo's own crates);
-//! - rule 3: no `host` feature on `busbar-plugin-abi` through a normal or build edge;
+//! - rule 1a (SDK-CRATE-DESIGN §3, §6): the only busbar normal/build dependency is `busbar-plugin-sdk`, taken from
+//!   the engine on the forge ([`ENGINE_GIT`]) by its tag `sdk-v<version>` with `version = "=<version>"` (cargo
+//!   then checks the tag's manifest), plus a kind-free helper whose only busbar dependency is the sdk with
+//!   default features; no other engine crate (`busbar-ffi` reaches a plugin only beneath the sdk, never as its own
+//!   edge; `busbar-contract`, `plugin-loader`, `busbar-kernel*`, `busbar-core-*` never), no other plugin crate, and never
+//!   the mirror, a rev, a branch, a path or a registry for the sdk;
+//! - rule 1b: no direct busbar dev-dependency at all (the repo's own crates aside): conformance is the engine's
+//!   CI job (`busbar-plugin-conformance`), a plugin keeps plain unit tests (SDK-CRATE-DESIGN §5);
+//! - rule 3: none of the sdk's core or test features on `busbar-plugin-sdk` ([`CORE_ONLY_FEATURES`]: `host`, core's
+//!   calling side; `conformance` and `test-support`, the conformance runner's and the engine's tests): no test kit;
 //! - rule 8: no `vendor`/`third_party` directory, no `path =` outside the repo, every `[patch]` entry has
 //!   an `upstream PR:` comment, no `legacy`/`historical`/`source_interpretation`/`migration` module;
 //! - rule 9: `std::fs`, `File`, `OpenOptions`, `tokio::fs` only in a repo whose manifest declares the
@@ -40,6 +44,14 @@ pub(crate) const KINDS: [&str; 7] = [
 const BANNED_MODULE_WORDS: [&str; 4] =
     ["legacy", "historical", "source_interpretation", "migration"];
 const VENDOR_DIRS: [&str; 3] = ["vendor", "third_party", "third-party"];
+/// The one busbar crate a plugin names (SDK-CRATE-DESIGN §2).
+pub(crate) const SDK: &str = "busbar-plugin-sdk";
+/// The engine on the forge, the one spelling plugins, their locks and deny.toml name (the mirror is never a source).
+pub(crate) const ENGINE_GIT: &str = "https://git.getbusbar.dev/GetBusbar/busbar.git";
+/// The sdk's tag prefix: `sdk-v<its manifest version>`.
+pub(crate) const SDK_TAG_PREFIX: &str = "sdk-v";
+/// The sdk features a plugin never enables (rule 3): core's side and the test-only ones.
+pub(crate) const CORE_ONLY_FEATURES: [&str; 3] = ["host", "conformance", "test-support"];
 
 /// `busbar-{auth,export,hook,plane,secret,store,transport}-*`.
 pub(crate) fn is_plugin_crate(name: &str) -> bool {
@@ -49,12 +61,41 @@ pub(crate) fn is_plugin_crate(name: &str) -> bool {
     })
 }
 
-fn is_core_only(name: &str) -> bool {
-    matches!(
-        name,
-        "busbar-contract" | "plugin-loader" | "busbar-plugin-test"
-    ) || name.starts_with("busbar-kernel")
-        || name.starts_with("busbar-core-")
+/// A version an `sdk-v` tag may carry: a semver core with an optional pre-release (`1.6.0`, `1.6.0-rc.2`).
+pub(crate) fn sdk_version(version: &str) -> bool {
+    let (core, pre) = version.split_once('-').unwrap_or((version, ""));
+    let numbers: Vec<&str> = core.split('.').collect();
+    numbers.len() == 3
+        && numbers.iter().all(|n| {
+            !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && (n.len() == 1 || !n.starts_with('0'))
+        })
+        && ((pre.is_empty() && !version.contains('-'))
+            || pre.split('.').all(|p| {
+                !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }))
+}
+
+/// Rule 1a's source and version of one sdk edge: `git+ENGINE_GIT?tag=sdk-v<v>` and `=<v>`.
+fn sdk_edge_findings(pname: &str, dep: &json::Value) -> Vec<String> {
+    let source = dep["source"].as_str().unwrap_or("");
+    let req = dep["req"].as_str().unwrap_or("");
+    let prefix = format!("git+{ENGINE_GIT}?tag={SDK_TAG_PREFIX}");
+    match source.strip_prefix(&prefix) {
+        Some(version) if sdk_version(version) => {
+            if req == format!("={version}") {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "{pname}: takes {SDK} at tag {SDK_TAG_PREFIX}{version} with version `{req}`; the row says version = \"={version}\", the tag's own (§15 rule 1a)"
+                )]
+            }
+        }
+        _ => vec![format!(
+            "{pname}: takes {SDK} from `{source}`; its only source is git = \"{ENGINE_GIT}\", tag = \"{SDK_TAG_PREFIX}<version>\" (never the mirror, a rev, a branch, a path or a registry) (§15 rule 1a)"
+        )],
+    }
 }
 
 /// The declared dependencies of the workspace package `name`.
@@ -67,7 +108,7 @@ fn deps_of<'a>(packages: &[&'a json::Value], name: &str) -> Vec<&'a json::Value>
 }
 
 /// Rules 1a, 1b and 3 over `cargo metadata --no-deps` of a plugin repo.
-pub(crate) fn dep_findings(meta: &json::Value, dev_edges: bool) -> Vec<String> {
+pub(crate) fn dep_findings(meta: &json::Value) -> Vec<String> {
     let packages: Vec<&json::Value> = meta["packages"].as_array().into_iter().flatten().collect();
     let members: BTreeSet<&str> = packages.iter().filter_map(|p| p["name"].as_str()).collect();
     let mut findings = Vec::new();
@@ -78,58 +119,54 @@ pub(crate) fn dep_findings(meta: &json::Value, dev_edges: bool) -> Vec<String> {
             if !dname.starts_with("busbar-") && dname != "plugin-loader" {
                 continue;
             }
-            match dep["kind"].as_str() {
-                Some("dev") => {
-                    if dev_edges && dname != "busbar-plugin-test" && !members.contains(dname) {
-                        findings.push(format!(
-                            "{pname}: direct dev-dependency on {dname}; the only busbar dev-dependency is busbar-plugin-test (§15 rule 1b)"
-                        ));
-                    }
-                }
-                _ => {
-                    if dname == "busbar-plugin-abi" {
-                        let host = dep["features"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .any(|feature| feature == "host");
-                        if host {
-                            findings.push(format!(
-                                "{pname}: enables busbar-plugin-abi/host on a normal or build edge (§15 rule 3)"
-                            ));
-                        }
-                    } else if is_core_only(dname) {
-                        findings.push(format!(
-                            "{pname}: depends on {dname}; a plugin's only busbar dependency is busbar-plugin-abi (§15 rule 1a)"
-                        ));
-                    } else if members.contains(dname) {
-                        if !is_plugin_crate(dname) {
-                            for inner in deps_of(&packages, dname) {
-                                let iname = inner["name"].as_str().unwrap_or("");
-                                let normal = !matches!(inner["kind"].as_str(), Some("dev"));
-                                if normal && iname.starts_with("busbar-") {
-                                    if iname != "busbar-plugin-abi" {
-                                        findings.push(format!(
-                                            "{dname}: helper depends on {iname}; a kind-free helper's only busbar dependency is busbar-plugin-abi (§15 rule 1a)"
-                                        ));
-                                    } else if inner["uses_default_features"] == false {
-                                        findings.push(format!(
-                                            "{dname}: helper takes busbar-plugin-abi without default features (§15 rule 1a)"
-                                        ));
-                                    }
-                                }
+            if members.contains(dname) && dname != SDK {
+                // The repo's own crate: a kind-free helper takes nothing busbar but the sdk.
+                if !is_plugin_crate(dname) && !matches!(dep["kind"].as_str(), Some("dev")) {
+                    for inner in deps_of(&packages, dname) {
+                        let iname = inner["name"].as_str().unwrap_or("");
+                        let normal = !matches!(inner["kind"].as_str(), Some("dev"));
+                        if normal && iname.starts_with("busbar-") {
+                            if iname != SDK {
+                                findings.push(format!(
+                                    "{dname}: helper depends on {iname}; a kind-free helper's only busbar dependency is {SDK} (§15 rule 1a)"
+                                ));
+                            } else if inner["uses_default_features"] == false {
+                                findings.push(format!(
+                                    "{dname}: helper takes {SDK} without default features (§15 rule 1a)"
+                                ));
                             }
                         }
-                    } else if is_plugin_crate(dname) {
-                        findings.push(format!(
-                            "{pname}: depends on another plugin crate, {dname} (§15 rule 1a)"
-                        ));
-                    } else {
-                        findings.push(format!(
-                            "{pname}: depends on {dname}; a plugin's only busbar dependency is busbar-plugin-abi (§15 rule 1a)"
-                        ));
                     }
                 }
+                continue;
+            }
+            if matches!(dep["kind"].as_str(), Some("dev")) {
+                findings.push(format!(
+                    "{pname}: direct dev-dependency on {dname}; a plugin has no busbar dev-dependency (§15 rule 1b)"
+                ));
+                continue;
+            }
+            if dname == SDK {
+                findings.extend(sdk_edge_findings(pname, dep));
+                for feature in dep["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|feature| feature.as_str())
+                    .filter(|feature| CORE_ONLY_FEATURES.contains(feature))
+                {
+                    findings.push(format!(
+                        "{pname}: enables {SDK}/{feature} on a normal or build edge; a plugin takes no core or test feature (§15 rule 3)"
+                    ));
+                }
+            } else if is_plugin_crate(dname) {
+                findings.push(format!(
+                    "{pname}: depends on another plugin crate, {dname} (§15 rule 1a)"
+                ));
+            } else {
+                findings.push(format!(
+                    "{pname}: depends on {dname}; a plugin's only busbar dependency is {SDK} (§15 rule 1a)"
+                ));
             }
         }
     }
@@ -295,13 +332,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-/// `plugin-rules <repo-dir> [--dev-edges]`
+/// `plugin-rules <repo-dir>` (rule 1b is always on: `--dev-edges` is gone with busbar-plugin-test).
 pub(crate) fn plugin_rules(args: &[String]) -> Outcome {
-    let dev_edges = args.iter().any(|arg| arg == "--dev-edges");
-    let dir = args
-        .iter()
-        .find(|arg| !arg.starts_with("--"))
-        .ok_or("plugin-rules <repo-dir> [--dev-edges]")?;
+    let [dir] = args else {
+        return Err("plugin-rules <repo-dir>".to_owned());
+    };
     let root = std::fs::canonicalize(dir).map_err(|error| format!("{dir}: {error}"))?;
     let metadata = host_link::run_cargo(
         &root,
@@ -309,7 +344,7 @@ pub(crate) fn plugin_rules(args: &[String]) -> Outcome {
     )?;
     let metadata: json::Value = json::parse_value(metadata.as_bytes())
         .map_err(|error| format!("cargo metadata: {error}"))?;
-    let mut findings = dep_findings(&metadata, dev_edges);
+    let mut findings = dep_findings(&metadata);
     let mut paths = Vec::new();
     walk(&root, &mut paths)?;
     let mut fs_need = false;

@@ -728,6 +728,7 @@ struct Cell {
 ///   (1.6.0 counts it apart); inside input on `gemini`/`cohere` in both releases (no write count).
 /// - the TTL slices `cache_write_30m`/`cache_write_12h`: only `openai`/`responses` meter them; 1.5.5
 ///   billed them inside input.
+///
 /// Every cell bills the same micro-amount after the upgrade, for a card with no cache rate and a card
 /// stating both.
 #[test]

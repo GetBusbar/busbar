@@ -4,29 +4,22 @@
 //! The contract's method table as data, and the check of one crossing against it.
 //!
 //! One row per method of every kind: its table slot, how it is called, the bytes of its head, how many
-//! texts and how many blobs it carries. The kind faces (`call::kinds`) are written to this table by hand;
-//! this module lets the crossing recorder hold every real call to it, so a face that drifts from the
-//! table is named at the crossing (kind, method, which part, what was sent, what the table says) and
-//! not found later as a plugin's fault on a call it could not read.
+//! texts and how many blobs it carries. Every call is built by the sdk's packer (`call::kinds`); this module
+//! lets the crossing recorder hold every real call to its row, so a call that is not the method's (a
+//! session where none belongs, the wrong slot) is named at the crossing (kind, method, which part, what was
+//! sent, what the table says) and not found later as a plugin's fault on a call it could not read.
 
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 use super::record::Seen;
+use busbar_plugin_sdk::{
+    auth as a, export as x, hook as h, plane as p, secret as s, store as st, transport as t,
+};
+use KindCode::{Auth, Export, Hook, Plane, Secret, Store, Transport};
+use Role::{Ends, OnSession};
 
-/// How a method is called.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Role {
-    /// A plain call: no session.
-    Plain,
-    /// Opens a session: called with none.
-    Opens,
-    /// Called on a live session.
-    OnSession,
-    /// Ends a live session.
-    Ends,
-    /// Starts an async chain: called with none.
-    Start,
-}
+/// How a method is called: the sdk's own (`call::Role`).
+pub use busbar_plugin_sdk::call::Role;
 
 /// One row of the method table.
 #[derive(Clone, Copy, Debug)]
@@ -35,7 +28,7 @@ pub struct Method {
     pub slot: u8,
     pub name: &'static str,
     pub role: Role,
-    /// The bytes of the method's head record.
+    /// The bytes of the method's head.
     pub head: usize,
     pub texts: usize,
     /// The fewest and the most blobs the method carries (equal for every method but `emit`, whose
@@ -43,72 +36,40 @@ pub struct Method {
     pub blobs: (usize, usize),
 }
 
-const fn row(
-    kind: KindCode,
-    slot: u8,
-    name: &'static str,
-    role: Role,
-    head: usize,
-    texts: usize,
-    blobs: (usize, usize),
-) -> Method {
-    Method {
-        kind,
-        slot,
-        name,
-        role,
-        head,
-        texts,
-        blobs,
-    }
+/// The 36 methods, in the contract's order: every row is the sdk's (`<kind>::METHODS`, `<kind>::shapes()`, built
+/// from the method signatures `pack` writes by), nothing restated here.
+pub fn table() -> &'static [Method] {
+    static TABLE: std::sync::OnceLock<Vec<Method>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut rows = Vec::with_capacity(36);
+        let mut add =
+            |kind: KindCode, names: &[&'static str], shapes: &[busbar_plugin_sdk::call::Shape]| {
+                for (slot, (name, shape)) in names.iter().zip(shapes).enumerate() {
+                    rows.push(Method {
+                        kind,
+                        slot: u8::try_from(slot).expect("a kind has fewer than 256 methods"),
+                        name,
+                        role: shape.role,
+                        head: shape.head,
+                        texts: shape.texts,
+                        blobs: shape.blobs,
+                    });
+                }
+            };
+        add(Store, &st::METHODS, &st::shapes());
+        add(Secret, &s::METHODS, &s::shapes());
+        add(Auth, &a::METHODS, &a::shapes());
+        add(Hook, &h::METHODS, &h::shapes());
+        add(Export, &x::METHODS, &x::shapes());
+        add(Plane, &p::METHODS, &p::shapes());
+        add(Transport, &t::METHODS, &t::shapes());
+        rows
+    })
 }
-
-use KindCode::{Auth, Export, Hook, Plane, Secret, Store, Transport};
-use Role::{Ends, OnSession, Opens, Plain, Start};
-
-/// The 36 methods, in the contract's order.
-pub const TABLE: [Method; 36] = [
-    row(Store, 0, "read", Start, 0, 0, (1, 1)),
-    row(Store, 1, "scan", Start, 0, 0, (1, 1)),
-    row(Store, 2, "commit", Start, 0, 0, (1, 1)),
-    row(Store, 3, "clock", Start, 0, 0, (1, 1)),
-    row(Store, 4, "info", Plain, 0, 0, (0, 0)),
-    row(Secret, 0, "resolve", Start, 0, 0, (1, 1)),
-    row(Auth, 0, "verify", Plain, 16, 5, (4, 4)),
-    row(Auth, 1, "login", Start, 4, 0, (1, 1)),
-    row(Auth, 2, "outbound", Start, 0, 0, (1, 1)),
-    row(Auth, 3, "refresh", Start, 0, 0, (0, 0)),
-    row(Auth, 4, "serve", Start, 0, 0, (1, 1)),
-    row(Auth, 5, "frame", Start, 0, 0, (1, 1)),
-    row(Auth, 6, "verify_io", Start, 0, 0, (1, 1)),
-    row(Hook, 0, "on", Plain, 4, 0, (1, 1)),
-    row(Hook, 1, "on_io", Start, 4, 0, (1, 1)),
-    row(Export, 0, "deliver", Start, 24, 0, (1, 1)),
-    row(Export, 1, "render", Plain, 4, 0, (1, 1)),
-    row(Export, 2, "confirm", Start, 8, 0, (0, 0)),
-    row(Plane, 0, "request", Opens, 32, 4, (4, 4)),
-    row(Plane, 1, "upstream", OnSession, 8, 5, (2, 2)),
-    row(Plane, 2, "piece", OnSession, 12, 0, (1, 1)),
-    row(Plane, 3, "end", Ends, 0, 0, (0, 0)),
-    row(Plane, 4, "rewrite", OnSession, 0, 0, (1, 1)),
-    row(Plane, 5, "render", Plain, 36, 4, (4, 4)),
-    row(Plane, 6, "admin", Start, 4, 0, (1, 1)),
-    row(Plane, 7, "probe", Opens, 8, 5, (2, 2)),
-    row(Plane, 8, "demux", Plain, 0, 1, (1, 1)),
-    row(Plane, 9, "select_resources", Plain, 40, 4, (4, 4)),
-    row(Plane, 10, "channel", OnSession, 8, 5, (2, 2)),
-    row(Transport, 0, "begin", Opens, 16, 5, (3, 3)),
-    row(Transport, 1, "ingest", OnSession, 0, 0, (1, 1)),
-    row(Transport, 2, "emit", OnSession, 24, 0, (0, 4)),
-    row(Transport, 3, "timer", OnSession, 0, 0, (0, 0)),
-    row(Transport, 4, "datagram", OnSession, 8, 0, (1, 1)),
-    row(Transport, 5, "event", OnSession, 4, 0, (1, 1)),
-    row(Transport, 6, "offer", Plain, 4, 0, (0, 0)),
-];
 
 /// The row of `kind`'s table slot `slot`.
 pub fn method(kind: KindCode, slot: u8) -> Option<&'static Method> {
-    TABLE
+    table()
         .iter()
         .find(|method| method.kind == kind && method.slot == slot)
 }
@@ -204,13 +165,16 @@ pub fn check(kind: KindCode, slot: u8, seen: &Seen<'_>) -> Result<(), Drift> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::frame::{Frame, Mono};
-    use crate::call::kinds;
+    use crate::call::{kinds, Call};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+
+    /// A live session's token (bit 63 set).
+    const SESSION: u64 = 1 << 63;
 
     #[test]
     fn every_kind_has_its_methods_in_slot_order_with_no_gap() {
         for kind in KindCode::ALL {
-            let slots: Vec<u8> = TABLE
+            let slots: Vec<u8> = table()
                 .iter()
                 .filter(|method| method.kind == kind)
                 .map(|method| method.slot)
@@ -218,7 +182,7 @@ mod tests {
             let want: Vec<u8> = (0..slots.len() as u8).collect();
             assert_eq!(slots, want, "{}", kind.word());
         }
-        let count = |kind| TABLE.iter().filter(|method| method.kind == kind).count();
+        let count = |kind| table().iter().filter(|method| method.kind == kind).count();
         assert_eq!(
             [
                 count(Store),
@@ -233,148 +197,56 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_rows_state_the_head_records_the_faces_send() {
-        let head = |kind, slot: u8| method(kind, slot).unwrap().head;
-        assert_eq!(
-            head(Auth, kinds::auth::VERIFY),
-            size_of::<kinds::auth::VerifyHead>()
-        );
-        assert_eq!(
-            head(Auth, kinds::auth::LOGIN),
-            size_of::<kinds::auth::LoginHead>()
-        );
-        assert_eq!(
-            head(Hook, kinds::hook::ON),
-            size_of::<kinds::hook::PointHead>()
-        );
-        assert_eq!(
-            head(Hook, kinds::hook::ON_IO),
-            size_of::<kinds::hook::PointHead>()
-        );
-        assert_eq!(
-            head(Export, kinds::export::DELIVER),
-            size_of::<kinds::export::DeliverHead>()
-        );
-        assert_eq!(
-            head(Export, kinds::export::RENDER),
-            size_of::<kinds::export::ScopeHead>()
-        );
-        assert_eq!(
-            head(Export, kinds::export::CONFIRM),
-            size_of::<kinds::export::ConfirmHead>()
-        );
-        assert_eq!(
-            head(Plane, kinds::plane::REQUEST),
-            size_of::<kinds::plane::RequestHead>()
-        );
-        assert_eq!(
-            head(Plane, kinds::plane::RENDER),
-            kinds::plane::RENDER_HEAD_LEN
-        );
-        assert_eq!(
-            head(Plane, kinds::plane::SELECT_RESOURCES),
-            size_of::<kinds::plane::SelectHead>()
-        );
-        for slot in [
-            kinds::plane::UPSTREAM,
-            kinds::plane::PROBE,
-            kinds::plane::CHANNEL,
-        ] {
-            assert_eq!(head(Plane, slot), size_of::<kinds::plane::TargetHead>());
-        }
-        assert_eq!(
-            head(Plane, kinds::plane::PIECE),
-            size_of::<kinds::plane::PieceHead>()
-        );
-        assert_eq!(
-            head(Plane, kinds::plane::ADMIN),
-            size_of::<kinds::plane::AdminHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::BEGIN),
-            size_of::<kinds::transport::BeginHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::EMIT),
-            size_of::<kinds::transport::EmitHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::DATAGRAM),
-            size_of::<kinds::transport::DatagramHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::EVENT),
-            size_of::<kinds::transport::EventHead>()
-        );
-        assert_eq!(
-            head(Transport, kinds::transport::OFFER),
-            size_of::<kinds::transport::OfferHead>()
-        );
-    }
-
+    /// The sdk's `piece` passes its row; a call that is not the row's is named by the part that differs
+    /// (the drifted calls are built by hand here on purpose: no face can build one any more).
     #[test]
     fn a_call_that_matches_its_row_passes_and_each_drift_is_named() {
-        let piece = kinds::plane::PieceHead {
-            from: 1,
-            exchange: 2,
-            flags: 0,
-        };
-        let frame = Frame::new(piece, [], [b"body".as_slice()]);
-        let call = frame.call(Mono::NONE);
-        let on_session = Seen::of(SESSION | 7, &call, &[]);
-        assert_eq!(check(Plane, kinds::plane::PIECE, &on_session), Ok(()));
-
-        let no_session = Seen::of(0, &call, &[]);
-        let drift = check(Plane, kinds::plane::PIECE, &no_session).unwrap_err();
-        assert_eq!(
-            drift.to_string(),
-            "plane piece (slot 2): called with no session token; the method runs on a session"
-        );
-
-        let two = Frame::new(piece, [], [b"a".as_slice(), b"b".as_slice()]);
-        let call = two.call(Mono::NONE);
-        let drift = check(
-            Plane,
-            kinds::plane::PIECE,
-            &Seen::of(SESSION | 7, &call, &[]),
-        )
-        .unwrap_err();
-        assert_eq!(drift.what, "2 blobs; the table says 1");
-
-        let short = Frame::new(piece, [], [b"a".as_slice()]).known(8, 0, 1);
-        let call = short.call(Mono::NONE);
-        let drift = check(
-            Plane,
-            kinds::plane::PIECE,
-            &Seen::of(SESSION | 7, &call, &[]),
-        )
-        .unwrap_err();
-        assert_eq!(drift.what, "the head is 8 bytes; the table says 12");
-
-        let drift = check(Secret, 3, &Seen::of(0, &call, &[])).unwrap_err();
-        assert_eq!(drift.name, "unknown");
+        let body = Bytes::new(b"body");
+        p::pack::piece(0, 1, 2, 0, body, |call| {
+            let on_session = Seen::of(SESSION | 7, call, &[]);
+            assert_eq!(check(Plane, kinds::plane::PIECE, &on_session), Ok(()));
+            let no_session = Seen::of(0, call, &[]);
+            let drift = check(Plane, kinds::plane::PIECE, &no_session).unwrap_err();
+            assert_eq!(
+                drift.to_string(),
+                "plane piece (slot 2): called with no session token; the method runs on a session"
+            );
+            let blobs = [call.blobs()[0], call.blobs()[0]];
+            let two = Call::new(0, call.head(), &[], &blobs);
+            let drift = check(
+                Plane,
+                kinds::plane::PIECE,
+                &Seen::of(SESSION | 7, &two, &[]),
+            )
+            .unwrap_err();
+            assert_eq!(drift.what, "2 blobs; the table says 1");
+            let short = Call::new(0, &call.head()[..8], &[], call.blobs());
+            let drift = check(
+                Plane,
+                kinds::plane::PIECE,
+                &Seen::of(SESSION | 7, &short, &[]),
+            )
+            .unwrap_err();
+            assert_eq!(drift.what, "the head is 8 bytes; the table says 12");
+            let drift = check(Secret, 3, &Seen::of(0, &short, &[])).unwrap_err();
+            assert_eq!(drift.name, "unknown");
+        });
     }
 
     #[test]
     fn emit_carries_one_blob_per_byte_carrying_piece() {
-        let head = kinds::transport::EmitHead {
-            stream: 1,
-            pieces: 0,
-            arg: 0,
-            credit: 0,
-        };
+        let lent = [Bytes::EMPTY; 4];
         for n in 0..=4usize {
-            let frame = Frame::new(head, [], [b"".as_slice(); 4]).known(24, 0, n);
-            let call = frame.call(Mono::NONE);
-            assert_eq!(
-                check(
-                    Transport,
-                    kinds::transport::EMIT,
-                    &Seen::of(SESSION | 1, &call, &[])
-                ),
-                Ok(())
-            );
+            t::pack::emit(0, 1, 0, 0, 0, Slice::new(&lent[..n]), |call| {
+                assert_eq!(
+                    check(
+                        Transport,
+                        kinds::transport::EMIT,
+                        &Seen::of(SESSION | 1, call, &[])
+                    ),
+                    Ok(())
+                );
+            });
         }
     }
 }

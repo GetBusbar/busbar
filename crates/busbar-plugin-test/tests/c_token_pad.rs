@@ -3,13 +3,13 @@
 
 //! C-TOKEN-PAD (ABI-MIN3-INTERFACE §14 round 6): a session opener's answer begins with exactly one 16-byte TOKEN
 //! record and the next record starts at offset 16. The codec arm is W1-A1's (merged; its crate test is
-//! `busbar-plugin-abi` tests/records.rs); the opener arm (W1-H1) runs through the typed session proxies over
+//! `busbar-plugin-sdk` tests/records.rs); the opener arm (W1-H1) runs through the typed session proxies over
 //! C-OPENER-REFUSE's fixtures.
 //!
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
-use busbar_plugin_abi::records::{tag, Records, Reply, TokenRec, Writer};
+use busbar_plugin_sdk::records::{tag, Records, Reply, TokenRec, Writer};
 
 #[test]
 fn a_token_record_is_16_bytes_and_the_next_record_starts_at_16() {
@@ -41,10 +41,10 @@ fn plane_request_probe_and_transport_begin_answers_parse_with_no_unknown_tag_zer
     use crate::c_opener_refuse::fixture::{
         conn, counts, hosted, plane_req, target, ACCEPT, ACCEPT_BARE, MAX_OUT,
     };
-    use busbar_plugin_abi::fail::CallError;
-    use busbar_plugin_abi::host_side::answer::Answer;
-    use busbar_plugin_abi::host_side::out_bufs::{BufQueues, HostOut};
-    use busbar_plugin_abi::{plane, transport};
+    use busbar_plugin_sdk::fail::CallError;
+    use busbar_plugin_sdk::host_side::answer::Answer;
+    use busbar_plugin_sdk::host_side::out_bufs::{BufQueues, HostOut};
+    use busbar_plugin_sdk::{plane, transport};
 
     /// The answer's records as (tag, body), TOKEN excluded.
     fn records(answer: &Answer<'_>) -> Vec<(u16, Vec<u8>)> {

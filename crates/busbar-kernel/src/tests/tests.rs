@@ -14,6 +14,7 @@ use crate::router::{
 use axum::Router;
 use busbar_contract::json::{self, JsonValueTrait};
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_inbound_concurrency_layer_added_only_when_positive() {
     use std::sync::Arc;
@@ -75,6 +76,7 @@ async fn test_inbound_concurrency_layer_added_only_when_positive() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_inbound_over_capacity_sheds_immediately_and_admitted_request_completes() {
     use std::sync::Arc;
@@ -140,6 +142,7 @@ async fn test_inbound_over_capacity_sheds_immediately_and_admitted_request_compl
     server.abort();
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn test_open_relay_banner_names_the_explicit_empty_chain() {
     let explicit = open_relay_banner(true).expect("explicit empty chain must banner");
@@ -149,11 +152,13 @@ fn test_open_relay_banner_names_the_explicit_empty_chain() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn test_open_relay_banner_silent_when_auth_engaged() {
     assert!(open_relay_banner(false).is_none());
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn test_inert_durable_keys_banner_fires_only_for_durable_keyed_no_token() {
     let b = inert_durable_keys_banner(true, 3, false).expect("durable+keys+no-keys-chain banners");
@@ -178,6 +183,7 @@ fn test_inert_durable_keys_banner_fires_only_for_durable_keyed_no_token() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn test_stateful_plane_ephemeral_store_warn_fires_only_for_ram_plus_stateful() {
     let w = stateful_plane_ephemeral_store_warn(true, true)
@@ -206,6 +212,7 @@ fn test_stateful_plane_ephemeral_store_warn_fires_only_for_ram_plus_stateful() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn test_memory_store_cannot_reach_inert_with_keys() {
     use crate::governance::GovState;
@@ -226,6 +233,7 @@ fn residual_planes() -> crate::plane_driver::dispatch::PlaneDispatch {
     crate::plane_driver::dispatch::PlaneDispatch::default()
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn test_fallback_chat_completions_404_is_json_no_amzn_headers() {
     let resp = fallback_error_response(
@@ -263,6 +271,7 @@ async fn test_fallback_chat_completions_404_is_json_no_amzn_headers() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn test_server_timing_dur_ms() {
     assert!((server_timing_dur_ms(1090, 1000) - 0.090).abs() < 1e-9);
@@ -275,6 +284,7 @@ fn test_server_timing_dur_ms() {
 /// The middleware subtracts the round trip the forward path recorded inside its scope, and a
 /// request that recorded none keeps its whole time (the end-to-end proof through the shipped
 /// binary is `dist/default/tests/server_timing_excludes_upstream.rs`).
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn server_timing_subtracts_the_recorded_upstream_round_trip() {
     use tower::ServiceExt as _;
@@ -331,6 +341,7 @@ async fn server_timing_subtracts_the_recorded_upstream_round_trip() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn test_oversized_body_413_reshaped_to_json_not_plain_text() {
     use axum::response::IntoResponse;
@@ -372,6 +383,7 @@ async fn test_oversized_body_413_reshaped_to_json_not_plain_text() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn native_api_oversized_body_keeps_413_and_the_code_envelope() {
     use http_body_util::BodyExt as _;
@@ -412,6 +424,7 @@ async fn native_api_oversized_body_keeps_413_and_the_code_envelope() {
     assert!(value["error"].get("type").is_none());
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn test_reshape_oversized_413_passthrough() {
     use axum::response::IntoResponse;
@@ -446,6 +459,7 @@ async fn test_reshape_oversized_413_passthrough() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn test_relayed_upstream_413_not_reshaped() {
     use axum::response::IntoResponse;
@@ -481,6 +495,7 @@ async fn test_relayed_upstream_413_not_reshaped() {
     );
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn test_axum_marker_413_is_reshaped_even_as_plain_text() {
     use axum::response::IntoResponse;
@@ -571,6 +586,7 @@ pub(crate) fn skipped_in(
 pub(crate) const UNSIGNED_SKIPPED: &str = "manifest carries no signature; refusing to load an \
      unsigned plugin. Set plugins.trust.allow_untrusted=true to permit unsigned plugins.";
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn the_preflight_warns_about_a_malformed_floor() {
     use crate::diagnostics::CONFIG_ANTIDOWNGRADE_FLOOR_INVALID;
@@ -598,6 +614,7 @@ fn the_preflight_warns_about_a_malformed_floor() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn is_real_auth_plugin_ref_exempts_keys_always_and_in_process_modules_only_where_answered() {
     let none: fn(&str) -> bool = |_| false;
@@ -618,6 +635,7 @@ fn is_real_auth_plugin_ref_exempts_keys_always_and_in_process_modules_only_where
     assert!(is_real_auth_plugin_ref("test-idp-double", none));
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn auth_scope_caps_are_keyed_by_provider_name_not_module() {
     use crate::config::{AuthCfg, AuthChainEntry};
@@ -658,6 +676,7 @@ fn auth_scope_caps_are_keyed_by_provider_name_not_module() {
     assert_eq!(caps.len(), 3, "one entry per NAMED provider: {caps:?}");
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[test]
 fn a_plane_the_boot_did_not_open_builds_no_slot_and_is_reported_awaiting_restart() {
     use crate::appbuild::plane_is_open_for_build;
@@ -677,6 +696,7 @@ fn a_plane_the_boot_did_not_open_builds_no_slot_and_is_reported_awaiting_restart
     assert!(awaiting_restart_added(&pending, &pending).is_empty());
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn a_500_on_the_native_api_root_is_the_frozen_internal_envelope() {
     let resp = fallback_error_response(
@@ -710,6 +730,7 @@ pub(crate) fn frozen_str(key: &str) -> String {
         .to_string()
 }
 
+#[cfg(busbar_unit_tests = "c")]
 #[tokio::test]
 async fn unknown_ingress_error_envelope_is_core_s_own_and_names_no_dialect() {
     let resp = crate::ingress::ingress_error(

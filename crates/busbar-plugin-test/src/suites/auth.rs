@@ -29,11 +29,11 @@
 
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::auth as abi;
-use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_abi::types::KindCode;
+use super::Source;
+use busbar_plugin_sdk::auth as abi;
+use busbar_plugin_sdk::fail::refused::R_UNSUPPORTED;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::auth::{
     AuthIn, AuthPort, FrameIn, FrameOut, OutboundAnswer, ServeIn, UpstreamIn, Verify, VerifyAnswer,
 };
@@ -52,6 +52,7 @@ fn cx(n: u64) -> CallCx {
         request_id: n,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -201,8 +202,8 @@ fn looked_up(
 }
 
 /// The plugin admitted under `needs`; its stamp must name the auth kind.
-fn admitted(plugin: &'static Plugin, needs: FakeNeeds) -> Harness {
-    let harness = match Harness::admit(plugin, needs) {
+fn admitted(source: &Source, needs: FakeNeeds) -> Harness {
+    let harness = match source.admit(needs) {
         Ok(h) => h,
         Err(refusal) => panic!("auth suite: admit refused the image: {refusal:?}"),
     };
@@ -216,20 +217,15 @@ fn admitted(plugin: &'static Plugin, needs: FakeNeeds) -> Harness {
     harness
 }
 
-pub(super) fn run(
-    plugin: &'static Plugin,
-    config: &[u8],
-    needs: FakeNeeds,
-    cases: &[AuthCase<'_>],
-) {
-    run_on(&admitted(plugin, needs), config, cases);
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds, cases: &[AuthCase<'_>]) {
+    run_on(&admitted(source, needs), config, cases);
 }
 
 /// The older `case.bag` opened and settled as the migrate suite's case 1 checks it (with the legacy marker at
 /// `legacy`, if any), each CORE_CFG(LIFT) literal moved into custody as core moves it, then every step of [`run`]
 /// on the settings core persisted: a literal secret in older settings verifies through the reference core wrote.
 pub(super) fn migrated(
-    plugin: &'static Plugin,
+    source: &Source,
     case: &MigrateCase<'_>,
     legacy: &[&str],
     needs: FakeNeeds,
@@ -239,7 +235,7 @@ pub(super) fn migrated(
     let MigrateExpect::Settled { config, core_cfg } = expect else {
         panic!("auth suite: an auth case runs on settings that open; a refused migration is the migrate suite's");
     };
-    let harness = admitted(plugin, needs);
+    let harness = admitted(source, needs);
     if !legacy.is_empty() {
         harness.mark_legacy("migrate", legacy);
     }
@@ -471,20 +467,20 @@ fn frame_conformance(harness: &Harness, port: &dyn AuthPort, style: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::auth::{tag, AuthReq};
-    use busbar_plugin_abi::fail::{refused::R_CONFIG, Fail};
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{Out, Writer};
+    use busbar_plugin_sdk::auth::{tag, AuthReq};
+    use busbar_plugin_sdk::fail::{refused::R_CONFIG, Fail};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Writer};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// One D_CARRIER: the request header `field` this fixture reads its credential from.
     fn header_carrier(d: &mut Describe<'_>, field: &str) {
         d.item_pod_nested(
             tag::D_CARRIER,
-            &busbar_plugin_abi::auth::CarrierRec {
-                place: busbar_plugin_abi::auth::CF_HEADER,
+            &busbar_plugin_sdk::auth::CarrierRec {
+                place: busbar_plugin_sdk::auth::CF_HEADER,
                 flags: 0,
             },
             |w| w.put_text(tag::DC_FIELD, field),
@@ -509,7 +505,7 @@ mod tests {
             header_carrier(d, "authorization");
         }
     }
-    impl busbar_plugin_abi::Auth for RawAuth {
+    impl busbar_plugin_sdk::Auth for RawAuth {
         fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
             VERIFIES.fetch_add(1, Ordering::SeqCst);
             match req.path.get() {
@@ -524,12 +520,12 @@ mod tests {
         async fn refresh(
             &self,
             _: &'static Host,
-        ) -> Result<busbar_plugin_abi::records::Reply, Fail> {
+        ) -> Result<busbar_plugin_sdk::records::Reply, Fail> {
             REFRESHES.fetch_add(1, Ordering::SeqCst);
-            Ok(busbar_plugin_abi::records::Reply::new())
+            Ok(busbar_plugin_sdk::records::Reply::new())
         }
     }
-    busbar_plugin_abi::plugin!(Auth, RawAuth, name: "fixture-raw-auth");
+    busbar_plugin_sdk::plugin!(Auth, RawAuth, name: "fixture-raw-auth");
 
     #[test]
     fn suite_observes_issued_wanted_and_keys_stale_without_host_retries() {
@@ -554,7 +550,7 @@ mod tests {
                 expect: Expect::KeysStale,
             },
         ];
-        run(&PLUGIN, b"{}", FakeNeeds::new(), &cases);
+        run(&Source::Header(&PLUGIN), b"{}", FakeNeeds::new(), &cases);
         assert_eq!(
             VERIFIES.load(Ordering::SeqCst),
             2,
@@ -570,7 +566,7 @@ mod tests {
     /// An auth plugin that answers an identity with a REPLAY record on `/signed` and without one on `/plain`.
     mod replay {
         use super::*;
-        use busbar_plugin_abi::auth::ReplayRec;
+        use busbar_plugin_sdk::auth::ReplayRec;
 
         pub(super) const KEY: &[u8] = b"standard-webhooks/1700000000/msg_1";
         pub(super) const TTL_S: u64 = 300;
@@ -592,10 +588,10 @@ mod tests {
                 header_carrier(d, "webhook-signature");
             }
         }
-        impl busbar_plugin_abi::Auth for ReplayAuth {
+        impl busbar_plugin_sdk::Auth for ReplayAuth {
             fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
                 let full = |_| Fail::refused(R_CONFIG);
-                out.put_text(busbar_plugin_abi::records::tag::ID_SUBJECT, SUBJECT)
+                out.put_text(busbar_plugin_sdk::records::tag::ID_SUBJECT, SUBJECT)
                     .map_err(full)?;
                 if req.path.get() == "/signed" {
                     out.put_pod_tail(tag::REPLAY, &ReplayRec { ttl_s: TTL_S }, KEY)
@@ -604,7 +600,7 @@ mod tests {
                 Ok(())
             }
         }
-        busbar_plugin_abi::plugin!(Auth, ReplayAuth, name: "fixture-replay-auth");
+        busbar_plugin_sdk::plugin!(Auth, ReplayAuth, name: "fixture-replay-auth");
 
         pub(super) fn run_one(path: &str, expect: Expect<'_>) {
             let req = busbar_ports::auth::AuthIn {
@@ -619,7 +615,7 @@ mod tests {
                 now_s: 1000,
             };
             run(
-                &PLUGIN,
+                &Source::Header(&PLUGIN),
                 b"{}",
                 FakeNeeds::new(),
                 &[AuthCase { req, expect }],
@@ -687,8 +683,8 @@ mod tests {
     /// An auth plugin that answers ISSUED_WANTED and judges the credential core looked up for it.
     mod issued {
         use super::*;
-        use busbar_plugin_abi::auth::{IssuedShapeRec, BAD_CREDENTIAL, REQ_ISSUED_LOOKED_UP};
-        use busbar_plugin_abi::records::{tag as rec, Full, Nested};
+        use busbar_plugin_sdk::auth::{IssuedShapeRec, BAD_CREDENTIAL, REQ_ISSUED_LOOKED_UP};
+        use busbar_plugin_sdk::records::{tag as rec, Full, Nested};
 
         pub(super) const KIND: &str = "fixture-key";
         pub(super) const ID: &str = "AKIAFIXTURE000000001";
@@ -731,7 +727,7 @@ mod tests {
                 );
             }
         }
-        impl busbar_plugin_abi::Auth for IssuedAuth {
+        impl busbar_plugin_sdk::Auth for IssuedAuth {
             /// `/known` and `/unknown` ask for an id, then judge what core looked up; `/again` asks a second
             /// time, which core rejects.
             fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
@@ -756,7 +752,7 @@ mod tests {
                 }
             }
         }
-        busbar_plugin_abi::plugin!(Auth, IssuedAuth, name: "fixture-issued-auth");
+        busbar_plugin_sdk::plugin!(Auth, IssuedAuth, name: "fixture-issued-auth");
     }
 
     /// An auth plugin whose older settings held its bearer key as a literal at `/token`: a converting open takes the
@@ -764,9 +760,9 @@ mod tests {
     mod lift {
         use super::*;
         use busbar_contract::json::{self, JsonValueTrait};
-        use busbar_plugin_abi::need::{need, SecretHandle};
-        use busbar_plugin_abi::records::{core_cfg, settled, tag as rec, Full};
-        use busbar_plugin_abi::secure::SecureVec;
+        use busbar_plugin_sdk::need::{need, SecretHandle};
+        use busbar_plugin_sdk::records::{core_cfg, settled, tag as rec, Full};
+        use busbar_plugin_sdk::secure::SecureVec;
 
         pub(super) const BAG: &[u8] = br#"{"token":"lifted-bearer-key"}"#;
         pub(super) const SUBJECT: &str = "lifted-subject";
@@ -807,7 +803,7 @@ mod tests {
                 Ok(())
             }
         }
-        impl busbar_plugin_abi::Auth for LiftAuth {
+        impl busbar_plugin_sdk::Auth for LiftAuth {
             /// `authorization: Bearer <key>` is the subject; another bearer is BAD_CREDENTIAL; none is not mine.
             fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
                 let Some(line) = req
@@ -827,7 +823,7 @@ mod tests {
                 }
             }
         }
-        busbar_plugin_abi::plugin!(Auth, LiftAuth, name: "fixture-lift-auth");
+        busbar_plugin_sdk::plugin!(Auth, LiftAuth, name: "fixture-lift-auth");
     }
 
     /// Older settings with a literal key at a secret position: the converting open lifts it, and the auth cases run
@@ -835,8 +831,8 @@ mod tests {
     #[test]
     fn a_migrated_literal_secret_verifies_through_the_reference_core_wrote() {
         use super::super::{auth_migrated, harness::OpenPurpose, MigrateCase, MigrateExpect};
-        use busbar_plugin_abi::records::core_cfg::LIFT;
-        use busbar_plugin_abi::types::{Bytes, Pair, Str};
+        use busbar_plugin_sdk::records::core_cfg::LIFT;
+        use busbar_plugin_sdk::types::{Bytes, Pair, Str};
         let line = |value: &'static str| Pair {
             name: Str::new("authorization"),
             value: Bytes::new(value.as_bytes()),
@@ -899,7 +895,7 @@ mod tests {
     /// second ISSUED_WANTED rejected BAD_CREDENTIAL. A case that expects ISSUED_WANTED stays one raw call.
     #[test]
     fn the_second_verify_after_issued_wanted_is_driven_with_the_scripted_credential() {
-        use busbar_plugin_abi::auth::BAD_CREDENTIAL;
+        use busbar_plugin_sdk::auth::BAD_CREDENTIAL;
         let cases = [
             AuthCase {
                 req: request("/known"),
@@ -920,7 +916,7 @@ mod tests {
         ];
         let mut needs = FakeNeeds::new();
         needs.issued(issued::KIND, issued::ID, issued::KEY);
-        run(&issued::PLUGIN, b"{}", needs, &cases);
+        run(&Source::Header(&issued::PLUGIN), b"{}", needs, &cases);
         assert_eq!(
             issued::VERIFIES.load(Ordering::SeqCst),
             7,
@@ -933,13 +929,18 @@ mod tests {
     mod responder {
         use super::*;
         use busbar_contract::route::METHOD_OPTIONS;
-        use busbar_plugin_abi::records::U32Rec;
+        use busbar_plugin_sdk::records::U32Rec;
 
         fn describe_responder(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             d.methods(abi::M_VERIFY);
-            // MaskRec: one little-endian u64 of method bits.
-            d.item(tag::D_RESPONDER, &u64::from(METHOD_OPTIONS).to_le_bytes());
+            d.item_pod_nested(
+                tag::D_RESPONDER,
+                &busbar_plugin_sdk::records::MaskRec {
+                    mask: u64::from(METHOD_OPTIONS),
+                },
+                |_| Ok(()),
+            );
         }
 
         fn check_json(config: &[u8]) -> Result<(), Fail> {
@@ -983,7 +984,7 @@ mod tests {
                     describe_responder(d);
                 }
             }
-            impl busbar_plugin_abi::Auth for Conforming {
+            impl busbar_plugin_sdk::Auth for Conforming {
                 fn verify(
                     &self,
                     _: &Host,
@@ -993,7 +994,7 @@ mod tests {
                     stamp(req, out, false)
                 }
             }
-            busbar_plugin_abi::plugin!(Auth, Conforming, name: "fixture-responder-auth");
+            busbar_plugin_sdk::plugin!(Auth, Conforming, name: "fixture-responder-auth");
         }
 
         /// Stamps every head, one that carries no request field included: a responder answers only what a request
@@ -1012,7 +1013,7 @@ mod tests {
                     describe_responder(d);
                 }
             }
-            impl busbar_plugin_abi::Auth for Always {
+            impl busbar_plugin_sdk::Auth for Always {
                 fn verify(
                     &self,
                     _: &Host,
@@ -1022,21 +1023,21 @@ mod tests {
                     stamp(req, out, true)
                 }
             }
-            busbar_plugin_abi::plugin!(Auth, Always, name: "fixture-responder-always-auth");
+            busbar_plugin_sdk::plugin!(Auth, Always, name: "fixture-responder-always-auth");
         }
     }
 
     /// The one request field a responder fixture answers to.
-    fn origin() -> [busbar_plugin_abi::types::Pair<'static>; 1] {
-        [busbar_plugin_abi::types::Pair {
-            name: busbar_plugin_abi::types::Str::new("origin"),
-            value: busbar_plugin_abi::types::Bytes::new(b"https://app.example"),
+    fn origin() -> [busbar_plugin_sdk::types::Pair<'static>; 1] {
+        [busbar_plugin_sdk::types::Pair {
+            name: busbar_plugin_sdk::types::Str::new("origin"),
+            value: busbar_plugin_sdk::types::Bytes::new(b"https://app.example"),
         }]
     }
 
     fn from_origin<'a>(
         method: &'a str,
-        headers: &'a [busbar_plugin_abi::types::Pair<'a>],
+        headers: &'a [busbar_plugin_sdk::types::Pair<'a>],
     ) -> busbar_ports::auth::AuthIn<'a> {
         busbar_ports::auth::AuthIn {
             method,
@@ -1072,7 +1073,7 @@ mod tests {
             },
         ];
         run(
-            &responder::conforming::PLUGIN,
+            &Source::Header(&responder::conforming::PLUGIN),
             b"{}",
             FakeNeeds::new(),
             &cases,
@@ -1092,7 +1093,7 @@ mod tests {
             },
         }];
         run(
-            &responder::stamps_every_head::PLUGIN,
+            &Source::Header(&responder::stamps_every_head::PLUGIN),
             b"{}",
             FakeNeeds::new(),
             &cases,

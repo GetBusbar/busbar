@@ -1236,7 +1236,7 @@ async fn test_admin_v1_config_document_live_edit_not_blamed_for_config_yaml_expo
     const EXPORT_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
     crate::root::exit::needs_dropped_in_plugins(EXPORT_IMAGE);
     let export_image = std::path::PathBuf::from(std::env::var_os(EXPORT_IMAGE).unwrap_or_else(|| {
-        panic!("{EXPORT_IMAGE} is unset: it names the Export image under test (. scripts/test-libs.sh && test_libs); this test never skips")
+        panic!("{EXPORT_IMAGE} is unset: it names the Export image under test (busbar-ci-checks test-libs); this test never skips")
     }));
     let directory = plugins::scratch("admin-document-ephemeral-export");
     let export_manifest =
@@ -1318,7 +1318,7 @@ impl busbar_kernel::appbuild::RootRules for PlaneOnMarker {
         &'a self,
         cfg: &'a busbar_kernel::config::RootCfg,
         plugins: &'a busbar_kernel::config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
     > {
@@ -1334,7 +1334,7 @@ impl busbar_kernel::appbuild::RootRules for PlaneOnMarker {
         &'a self,
         cfg: &'a busbar_kernel::config::RootCfg,
         plugins: &'a busbar_kernel::config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Arc<busbar_kernel::config::secret::SecretResolver>, String>,
     > {

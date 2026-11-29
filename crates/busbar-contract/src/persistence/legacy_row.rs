@@ -218,7 +218,7 @@ mod tests {
         let mut changed = bytes.clone();
         changed.push(0);
         assert!(Row::decode(&changed).is_err());
-        changed = bytes.clone();
+        changed.clone_from(bytes);
         changed[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(Row::decode(&changed).is_err());
     }

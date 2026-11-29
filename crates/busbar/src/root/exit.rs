@@ -50,6 +50,10 @@ pub fn exit(code: i32) -> ! {
         }
     }
     hand_over_armed();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the sole exit call, after unpublished first-start custody is handed over"
+    )]
     std::process::exit(code);
 }
 
@@ -87,6 +91,10 @@ fn hand_over_armed() {
 #[cfg(unix)]
 pub(crate) fn exec(command: &mut std::process::Command) -> std::io::Error {
     use std::os::unix::process::CommandExt;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the sole exec call; its caller hands over first-start custody and closes instances before replacing the process"
+    )]
     command.exec()
 }
 

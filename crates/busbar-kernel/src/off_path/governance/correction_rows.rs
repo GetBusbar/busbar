@@ -561,6 +561,6 @@ pub(crate) async fn repair_below_zero(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/correction_rows_chunk_tests.rs"]
 mod chunk_tests;

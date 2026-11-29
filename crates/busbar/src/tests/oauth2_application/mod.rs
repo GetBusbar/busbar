@@ -546,7 +546,7 @@ async fn try_build_application(
     });
     // The issuer of core credentials serves only what a plane instance that serves HTTP routes
     // names as its route audience (`<term>.routes.<id>.audience`): a resource-auth deployment
-    // stages the SDK test kit's recording plane image (`scripts/test-libs.sh`, the
+    // stages the SDK test kit's recording plane image (`busbar-ci-checks test-libs`, the
     // `test_recording_plane` row) as any dropped-in plane arrives, and binds its route to this
     // deployment's public URL below.
     let recording = resource_auth.then(|| {

@@ -43,7 +43,7 @@ pub fn test_manifest(
     former_names: &[&str],
 ) -> Result<crate::admit::SignedManifest, crate::refusal::Refusal> {
     let stamp = crate::scan::stamp(bytes).map_err(crate::scan::StampScanErr::refusal)?;
-    let kind = busbar_plugin_abi::types::KindCode::from_raw(stamp.kind)
+    let kind = busbar_plugin_sdk::types::KindCode::from_raw(stamp.kind)
         .map_or("", crate::admit::kind_word);
     let name = crate::scan::text(&stamp.name).to_string();
     // A native manifest's former names hold its alias exactly once: the alias is the header's word.
@@ -109,4 +109,19 @@ pub fn admit_bytes(
         manifest,
         &test_trust(expected_scope),
     )
+}
+
+/// A dropped-in MIN-3 image on Windows, admitted through the loader's `admit_bytes` (the boot's own path: the
+/// bytes verified, then staged in the pinned private temp file and loaded) under [`test_trust`] for the explicit
+/// expected plugin scope.
+///
+/// # Errors
+/// The loader's refusal.
+#[cfg(windows)]
+pub fn admit_bytes(
+    bytes: &[u8],
+    manifest: &crate::admit::SignedManifest,
+    expected_scope: &str,
+) -> Result<crate::admit::Admitted, crate::refusal::Refusal> {
+    crate::admit::admit_bytes(bytes, manifest, &test_trust(expected_scope))
 }

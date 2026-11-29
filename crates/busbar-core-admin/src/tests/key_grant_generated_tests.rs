@@ -79,7 +79,7 @@ fn allowed_pools_is_refused_when_no_plane_declares_it() {
 #[test]
 fn a_patch_of_a_plane_grant_replaces_every_kind_it_grants() {
     bind(&[FLEET]);
-    let before = vec![
+    let before = [
         ScopeRef::of("convoy", "north"),
         ScopeRef::of("pool", "north"),
         ScopeRef::of("other", "kept"),

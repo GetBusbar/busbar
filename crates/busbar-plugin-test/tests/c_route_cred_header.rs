@@ -13,11 +13,11 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use busbar_kernel::auth::route_chain::{effective_chain, ConfiguredAuth, RouteAuth};
-use busbar_plugin_abi::auth::{self, tag as at, CarrierRec};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_plugin_loader::adapters::auth::{decode_carriers, header_carriers, refuse_retired};
 use busbar_plugin_loader::adapters::plane::{decode_describe, DescribeInvalid};
+use busbar_plugin_sdk::auth::{self, tag as at, CarrierRec};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 
 /// The retired item's number (the name left the contract in 1.6.0; the number never does).
 const D_ROUTE_CRED_HEADER: u16 = 0x018E;

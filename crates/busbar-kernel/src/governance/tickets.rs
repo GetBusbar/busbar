@@ -827,6 +827,7 @@ impl GovState {
     /// The inbound auth point's ticket check: verify the ticket once, read its native record once
     /// and re-check standing after that read. The verified ticket, with the record it read, is
     /// carried to the final gate (SP-AU3).
+    #[cfg(test)]
     pub(crate) async fn peek_door_ticket_async(
         self: &Arc<Self>,
         prefix: &str,
@@ -1053,11 +1054,11 @@ impl GovState {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/tickets_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/tickets_native_tests.rs"]
 mod native_tests;

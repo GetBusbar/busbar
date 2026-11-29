@@ -52,6 +52,7 @@ struct Answer {
     /// `grpc-status` from the head (trailers-only answer) or the closing trailers.
     grpc_status: Option<String>,
     /// The answer's body, as text (a refusal in the wrong representation shows here).
+    #[allow(dead_code)] // TODO(lint-debt): captured for diagnosis, not asserted on
     body: String,
 }
 

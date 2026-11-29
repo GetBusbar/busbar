@@ -12,7 +12,8 @@ use std::borrow::Cow;
 /// existing `Request|Route|Attempt|Completion` variant names unchanged, see
 /// `crate::hooks`/`busbar::config::HookStage`'s own doc comment).
 ///
-/// 1.6.0 renamed the 1.5.5 bits that carried a plugin word (the member and usage-output signals) and removed the declared-definition count (a plane states a
+/// 1.6.0 renamed the 1.5.5 bits that carried a plugin word (the member and usage-output signals), retired the turn
+/// count and system chars (accepted and dropped at load), and removed the declared-definition count (a plane states a
 /// count of its own declared definitions as its own projection field); every later bit moved down by one. The
 /// 1.5.5 to 1.6.0 table is `docs/migration-1.6.md`.
 ///
@@ -29,18 +30,16 @@ use std::borrow::Cow;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Signal {
-    /// The member the caller asked for. Catalog form of the RESERVED `RoutingRequest::requested_member`
-    /// core field — still projected as a core field today (this design does not migrate any
-    /// existing core field, see the module doc); listed here so a future outcome/log consumer can
-    /// declare it without a struct change.
+    /// The member the caller asked for (the projection key PJ_MEMBER); listed so an outcome/log
+    /// consumer can declare it by name.
     RequestedMember,
-    /// Total prompt chars (system + every turn). Catalog form of `RoutingRequest::total_chars` —
-    /// still a CORE field today; listed for completeness (a consumer that gets the request
-    /// projection some OTHER way, e.g. the request-log preset, can still ask for it by name).
+    /// The request's screenable text chars, a size (the projection key PJ_TOTAL_CHARS); listed so a
+    /// consumer that gets the request projection some other way can ask for it by name.
     RequestTotalChars,
-    /// Conversation-turn count. Catalog form of `RoutingRequest::message_count` (still CORE today).
+    /// Retired (F35): 1.5.5's conversation turn count. No kind vocabulary; a plane that has one states it as
+    /// its own projection field. The name and bit stay (append-only) so an old config still loads.
     RequestMessageCount,
-    /// System-prompt-only chars. Catalog form of the RESERVED `RoutingRequest::system_chars` field.
+    /// Retired (F35): 1.5.5's system text chars, as [`Signal::RequestMessageCount`].
     RequestSystemChars,
 
     /// The circuit breaker's current FSM state for this candidate lane in this member set
@@ -73,13 +72,13 @@ pub enum Signal {
     /// The plane's routing-cost recipe and this candidate's prices. Repeated scalar entries
     /// form the typed stream described by [`route_cost`], over the existing signal array.
     CandidateRouteCost,
-    /// True only when the owning plane attests that all prompt content is represented
-    /// as text and the host lends that complete projection. Unknown is false or absent.
+    /// True only when the owning plane attests that the content document it lends carries the
+    /// whole request content and the host lends that document. Unknown is false or absent.
     RequestTextComplete,
 }
 
 /// The wire/config names, one row per [`Signal::ALL`] entry in the same order. Data, not code:
-/// the rows are the 1.6.0 hook signal names, each 1.5.5 name (`busbar-plugin-abi` fixture
+/// the rows are the 1.6.0 hook signal names, each 1.5.5 name (`busbar-plugin-sdk` fixture
 /// `abi-1.5.5.tsv`, `signal` rows) mapped by `abi-1.5.5-to-1.6.0.tsv`, plus later appends; a row
 /// is never reordered or respelled.
 static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
@@ -136,11 +135,16 @@ impl Signal {
     /// `signals:` asks for. The entry keeps its name and its bit (the catalog is append-only), so
     /// an old config that names it still parses; config load then drops it ([`configured`]).
     ///
-    /// Only `response_units_out` (a plane's usage, not core vocabulary). `candidate_error_rate`
+    /// `request_message_count` and `request_system_chars` (a conversation request's shape, which a plane
+    /// states as its own projection fields, F35) and `response_units_out` (a plane's usage, not
+    /// core vocabulary). `candidate_error_rate`
     /// is core's own breaker fact about a member, names no plane, and is a live signal (owner
     /// decision UD-07).
     pub fn retired(self) -> bool {
-        matches!(self, Signal::ResponseUnitsOut)
+        matches!(
+            self,
+            Signal::RequestMessageCount | Signal::RequestSystemChars | Signal::ResponseUnitsOut
+        )
     }
 }
 

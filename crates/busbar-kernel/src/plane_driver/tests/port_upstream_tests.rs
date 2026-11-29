@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD,
-    W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
+    W_MEMBER, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
-use busbar_plugin_abi::records::{tag as g, Records};
+use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
 
@@ -23,7 +23,7 @@ use super::{
     probe_wait, Attempted, Candidate, Failure, Members, Need, Needs, ProbeOutcome, SendFailed,
     UpReply, UpSend, Wants, Whole,
 };
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 use crate::plane_driver::port_intents::{IntentHost, Looked, Resolver};
 use crate::plane_driver::port_session::{
@@ -147,9 +147,10 @@ enum It {
     /// W_NEEDS as the plane states it: FACT_TEXT `<want-key>=<decimal>`.
     Need(&'static str),
     Attempt(u32, u32, u64),
-    /// A USAGE the far end reported for `class` (SRC_REPORTED, scale 0): kept only for a declared class.
+    /// A LEDGER row the far end reported for `class`: its total so far in WHOLE units (played as millionths), kept
+    /// only for a declared class.
     Usage(&'static str, u64),
-    /// USAGE_UNREAD with its one UR_* reason byte.
+    /// LEDGER_UNREAD with its one LU_* reason byte.
     Unread(u8),
     /// OUTPUT-GATE: the output document (`chat1.out`) stated of the answer's client records.
     Output(&'static [u8]),
@@ -192,13 +193,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 retry_after_s: *retry_after_s,
                 reason: "why",
             },
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: busbar_plugin_abi::plane::SRC_REPORTED,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                total_micros: *amount * 1_000_000,
             },
-            It::Unread(reason) => PlaneOut::UsageUnread { reason: *reason },
+            It::Unread(reason) => PlaneOut::LedgerUnread { reason: *reason },
             It::Output(bytes) => PlaneOut::Output {
                 content_type: "chat1.out",
                 bytes,
@@ -243,18 +242,16 @@ fn nope() -> PortError {
 impl Calls for Plane {
     type Session = Live;
 
-    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
+    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>) {
         (
             0,
             self.classes
                 .iter()
                 .map(|class| busbar_ports::plane::UsageClass {
                     class: (*class).into(),
-                    unit: 0,
                     expected_units: None,
                 })
                 .collect(),
-            Arc::default(),
         )
     }
 
@@ -632,45 +629,34 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
     let wants = Wants::from_facts(&[
         (W_MEMBER, FactVal::Text("gpt".into())),
         (W_STREAM, FactVal::U(1)),
-        (W_CAPABILITY, FactVal::Text("vision".into())),
         (W_UPSTREAM, FactVal::Text("pin".into())),
-        (W_AFFINITY, FactVal::Text("k".into())),
+        (W_STICKY, FactVal::Text("k".into())),
         (0x1FF, FactVal::U(5)),
     ]);
     assert_eq!(wants.member.as_deref(), Some("gpt"));
     assert!(wants.stream);
-    assert_eq!(wants.capability.as_deref(), Some("vision"));
     assert_eq!(wants.upstream.as_deref(), Some("pin"));
     assert_eq!(wants.sticky.as_deref(), Some("k"));
     let wrong = Wants::from_facts(&[
         (W_MEMBER, FactVal::U(1)),
         (W_STREAM, FactVal::Text("yes".into())),
-        (W_AFFINITY, FactVal::Text("a".repeat(257).into())),
+        (W_STICKY, FactVal::Text("a".repeat(257).into())),
     ]);
     assert_eq!(wrong.member, None);
     assert!(!wrong.stream);
     assert_eq!(wrong.sticky, None);
 }
 
-/// ONE-PATH Route: the walk's selector and sticky key are the generic W_MEMBER and W_STICKY. The older
-/// W_AFFINITY still names the sticky key until the interface retires it, but never over a new name, in
-/// either order.
+/// ONE-PATH Route: the walk's selector and sticky key are the generic W_MEMBER and W_STICKY (the older
+/// sticky name is retired: `a_retired_plane_specific_want_reads_as_nothing`).
 #[test]
-fn the_generic_sticky_want_wins_over_the_older_name_in_either_order() {
-    let new_first = Wants::from_facts(&[
-        (W_MEMBER, FactVal::Text("group".into())),
-        (W_STICKY, FactVal::Text("s".into())),
-        (W_AFFINITY, FactVal::Text("a".into())),
-    ]);
-    let old_first = Wants::from_facts(&[
-        (W_AFFINITY, FactVal::Text("a".into())),
+fn the_generic_sticky_want_is_the_one_sticky_key() {
+    let wants = Wants::from_facts(&[
         (W_MEMBER, FactVal::Text("group".into())),
         (W_STICKY, FactVal::Text("s".into())),
     ]);
-    for wants in [new_first, old_first] {
-        assert_eq!(wants.member.as_deref(), Some("group"));
-        assert_eq!(wants.sticky.as_deref(), Some("s"));
-    }
+    assert_eq!(wants.member.as_deref(), Some("group"));
+    assert_eq!(wants.sticky.as_deref(), Some("s"));
     let too_long = Wants::from_facts(&[
         (W_STICKY, FactVal::Text("s".repeat(257).into())),
         (W_MEMBER, FactVal::U(1)),
@@ -680,6 +666,32 @@ fn the_generic_sticky_want_wins_over_the_older_name_in_either_order() {
         too_long.member, None,
         "a member stated as a number is ignored"
     );
+}
+
+/// PT2b F12: the plane-specific wants are retired (`RETIRED_VALUES`): the older sticky name W_AFFINITY and the
+/// capability word W_CAPABILITY. Core reads the generic form only (W_STICKY, W_NEEDS): a retired want, in any
+/// shape, names no sticky key and no member constraint; the walk reads it as nothing.
+#[test]
+fn a_retired_plane_specific_want_reads_as_nothing() {
+    for name in ["W_AFFINITY", "W_CAPABILITY"] {
+        let key = busbar_plugin_sdk::plane::RETIRED_VALUES
+            .iter()
+            .find(|(retired, _)| *retired == name)
+            .map(|(_, number)| *number)
+            .unwrap_or_else(|| panic!("{name} is on the plane retired list"));
+        for value in [FactVal::Text("k".into()), FactVal::U(1)] {
+            assert_eq!(
+                Wants::from_facts(&[(key, value)]),
+                Wants::default(),
+                "{name}"
+            );
+        }
+        let beside = Wants::from_facts(&[
+            (key, FactVal::Text("a".into())),
+            (W_STICKY, FactVal::Text("s".into())),
+        ]);
+        assert_eq!(beside.sticky.as_deref(), Some("s"), "{name}");
+    }
 }
 
 fn need(name: &str, at_least: u64) -> Need {
@@ -1174,7 +1186,7 @@ fn a_failed_probe_call_waits_by_the_probe_site_of_the_retry_policy() {
 
 use super::{Chunk, UpChunks, UpOpen};
 use crate::plane_driver::port_session::ClientSink;
-use busbar_plugin_abi::plane::{P_ERROR, P_TRAILERS};
+use busbar_plugin_sdk::plane::{P_ERROR, P_TRAILERS};
 
 /// A client sink that keeps what it was handed, in order.
 #[derive(Default)]
@@ -1461,7 +1473,7 @@ fn a_reply_cut_after_the_client_response_began_is_a_p_error_and_the_member_stays
 }
 
 /// XD-LLM-R1 (plane ABI, piece flags: a withheld END): the far end fails after the client response began and
-/// the plane answers the P_ERROR with its in-stream failure bytes and USAGE_UNREAD(UR_TRUNCATED), the usage it
+/// the plane answers the P_ERROR with its in-stream failure bytes and LEDGER_UNREAD(LU_TRUNCATED), the usage it
 /// read before the fault already stated, and no END, so the caller's response is cut. That ending breaks no
 /// rule: the walk ends served with no `Violation` (the one thing `port_charge::charge` charges the image for),
 /// the member is recorded served and never failed (its breaker is fed no failure), the client is handed no
@@ -1480,7 +1492,7 @@ fn a_plane_that_withholds_end_after_the_answer_began_is_no_plugin_fault_and_no_b
             vec![It::Body(b"half"), It::Usage("text_tokens_out", 7)],
             vec![
                 It::Body(b"failed"),
-                It::Unread(busbar_plugin_abi::plane::UR_TRUNCATED),
+                It::Unread(busbar_plugin_sdk::records::ledger::LU_TRUNCATED),
             ],
         ],
     );
@@ -1524,9 +1536,9 @@ fn a_plane_that_withholds_end_after_the_answer_began_is_no_plugin_fault_and_no_b
         task.usage().last(),
         &[crate::plane_driver::usage::Reported {
             class: "text_tokens_out".into(),
-            source: busbar_plugin_abi::plane::SRC_REPORTED,
-            amount: 7,
-            scale: 0,
+            source: crate::plane_driver::usage::SRC_REPORTED,
+            amount: 7_000_000,
+            scale: crate::plane_driver::usage::LEDGER_SCALE,
         }][..],
         "the usage read before the fault stands as stated"
     );
@@ -1558,7 +1570,7 @@ fn served_with_tail(plane: &Plane, tail: Vec<It>) -> Task<'_, Plane> {
 }
 
 /// LEDGER-PLANE-DECIDES (owner 25 Nov 10:37): the plane decides what is ledgered; core never invents
-/// a count. A served answer whose plane states no count, only USAGE_UNREAD, keeps no usage and its end
+/// a count. A served answer whose plane states no count, only LEDGER_UNREAD, keeps no usage and its end
 /// bills none (`Bill::Estimate`, which posts nothing: port_money's end with no usage only finishes):
 /// no one-call-one-unit floor stands in, so ledger x rate is 0. A count the plane does state, even a
 /// lone 1, is kept exactly as stated and is what the end bills.
@@ -1572,7 +1584,10 @@ fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
     };
     let task = served_with_tail(
         &silent,
-        vec![It::Unread(busbar_plugin_abi::plane::UR_UNREADABLE), It::End],
+        vec![
+            It::Unread(busbar_plugin_sdk::records::ledger::LU_UNREADABLE),
+            It::End,
+        ],
     );
     assert!(
         task.usage().last().is_empty(),
@@ -1594,9 +1609,9 @@ fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
         task.usage().last(),
         &[Reported {
             class: "calls".into(),
-            source: busbar_plugin_abi::plane::SRC_REPORTED,
-            amount: 1,
-            scale: 0,
+            source: crate::plane_driver::usage::SRC_REPORTED,
+            amount: 1_000_000,
+            scale: crate::plane_driver::usage::LEDGER_SCALE,
         }][..],
         "the plane's own count passes through unchanged"
     );
@@ -1606,7 +1621,7 @@ fn core_ledgers_only_the_counts_a_plane_states_and_never_a_floor_of_its_own() {
     );
 }
 
-/// X4U-UNREAD point 2 (reviewer 1 RULING X4 Q-A): row 11's USAGE_UNREAD reaches the money. The
+/// X4U-UNREAD point 2 (reviewer 1 RULING X4 Q-A): row 11's LEDGER_UNREAD reaches the money. The
 /// reason a piece answer states is kept on the session's usage (the one set every end hands its
 /// books), under core's word, beside the usage read before it, which stands as stated: a mark,
 /// never a usage figure.
@@ -1624,7 +1639,7 @@ fn a_stated_usage_unread_rides_the_session_usage_its_end_hands_the_money() {
             vec![It::Body(b"half"), It::Usage("text_tokens_out", 7)],
             vec![
                 It::Body(b"failed"),
-                It::Unread(busbar_plugin_abi::plane::UR_TRUNCATED),
+                It::Unread(busbar_plugin_sdk::records::ledger::LU_TRUNCATED),
             ],
         ],
     );
@@ -1648,10 +1663,10 @@ fn a_stated_usage_unread_rides_the_session_usage_its_end_hands_the_money() {
     assert_eq!(
         task.usage().unread(),
         Some(crate::plane_driver::usage::StatedUnread::Truncated),
-        "the plane's USAGE_UNREAD is the session's, for its end to mark"
+        "the plane's LEDGER_UNREAD is the session's, for its end to mark"
     );
     assert_eq!(task.usage().last().len(), 1, "the usage read before stands");
-    assert_eq!(task.usage().last()[0].amount, 7);
+    assert_eq!(task.usage().last()[0].amount, 7_000_000);
 }
 
 #[test]
@@ -1918,7 +1933,7 @@ fn a_data_unit_runs_the_attempt_walk_only_without_a_selection() {
 /// W_SIGHT is read as the FACT 1 it is stated as; any other shape, or its absence, is no sighting.
 #[test]
 fn the_sighting_want_is_read_only_as_a_stated_one() {
-    use busbar_plugin_abi::plane::W_SIGHT;
+    use busbar_plugin_sdk::plane::W_SIGHT;
     assert!(Wants::from_facts(&[(W_SIGHT, FactVal::U(1))]).sight);
     assert!(!Wants::from_facts(&[(W_SIGHT, FactVal::U(0))]).sight);
     assert!(!Wants::from_facts(&[(W_SIGHT, FactVal::Text("1".into()))]).sight);
@@ -2143,7 +2158,7 @@ async fn caller_owned_target_is_flagged() {
     use crate::plane_driver::far_end::tests::ProbeEgress;
     use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
     use crate::plane_driver::request_admission::RequestMemberSetReceipt;
-    use busbar_plugin_abi::plane::TGT_CALLER_OWNED;
+    use busbar_plugin_sdk::plane::TGT_CALLER_OWNED;
     for (case, caller_owned, stated, expected) in [
         ("a passthrough member", true, 0, TGT_CALLER_OWNED),
         ("an own-credential member", false, 0, 0),
@@ -2183,7 +2198,7 @@ async fn caller_owned_target_is_flagged() {
 #[tokio::test]
 async fn a_caller_owned_auth_hard_never_benches_the_member() {
     use crate::plane_driver::far_end::tests::ProbeEgress;
-    use busbar_plugin_abi::plane::FC_AUTH;
+    use busbar_plugin_sdk::plane::FC_AUTH;
     let refusing = || {
         let plane = Plane {
             request: vec![It::Forward],
@@ -2376,7 +2391,7 @@ async fn a_streamed_answer_is_screened_one_window_at_a_time() {
 #[test]
 fn a_window_refused_after_an_earlier_one_was_released_ends_the_stream_with_the_planes_error_event()
 {
-    use busbar_plugin_abi::fail::refused::R_POLICY;
+    use busbar_plugin_sdk::fail::refused::R_POLICY;
     const TEXT: &str = "the request was refused by policy";
     struct Screened {
         tap: Arc<Tap>,
@@ -2453,7 +2468,7 @@ fn a_window_refused_after_an_earlier_one_was_released_ends_the_stream_with_the_p
     )
     .expect("the stream ends in dialect: no fresh refusal once the head went out");
     assert_eq!(flags_fed(&plane), vec![P_HEAD, P_BODY, P_BODY, P_ERROR]);
-    let mut refusal = busbar_plugin_abi::records::Reply::new();
+    let mut refusal = busbar_plugin_sdk::records::Reply::new();
     busbar_ports::codec::plane::encode_refusal(&mut refusal, 403, R_POLICY, TEXT).unwrap();
     assert_eq!(
         plane.piece_log.lock().unwrap()[3].3,
@@ -2508,7 +2523,7 @@ impl Effects for RefusingGate {
         Box::pin(std::future::ready(Err(SessionError::HookRefused(
             crate::refusal::ClientRefusal {
                 status: 403,
-                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                code: busbar_plugin_sdk::fail::refused::R_POLICY,
                 text: std::borrow::Cow::Borrowed("the request was refused by policy"),
             },
         ))))
@@ -2592,7 +2607,7 @@ fn a_stream_refused_in_its_first_window_is_the_units_answer_and_the_far_end_is_r
             attempts,
         }) => {
             assert_eq!(refusal.status, 403, "the gate's own status");
-            assert_eq!(refusal.code, busbar_plugin_abi::fail::refused::R_POLICY);
+            assert_eq!(refusal.code, busbar_plugin_sdk::fail::refused::R_POLICY);
             assert_eq!(&*member, "a");
             assert_eq!(attempts, 1);
         }
@@ -2631,9 +2646,9 @@ fn a_stream_blocked_in_its_first_window_bills_the_usage_observed_so_far() {
         Some(
             &[crate::plane_driver::usage::Reported {
                 class: "text_tokens_out".into(),
-                source: busbar_plugin_abi::plane::SRC_REPORTED,
-                amount: 7,
-                scale: 0,
+                source: crate::plane_driver::usage::SRC_REPORTED,
+                amount: 7_000_000,
+                scale: crate::plane_driver::usage::LEDGER_SCALE,
             }][..]
         ),
         "the usage reported with the refused window is what the money was shown"
@@ -2686,7 +2701,7 @@ impl Effects for Gated<'_> {
             Some(_) => Ok(()),
             None => Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
                 status: 503,
-                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                code: busbar_plugin_sdk::fail::refused::R_POLICY,
                 text: std::borrow::Cow::Borrowed("the output gate is unavailable"),
             })),
         };
@@ -2862,7 +2877,7 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
 
 /// 0x103 was the client output cap (`W_MAX_TOKENS`): retired, never reused; core reads no want of that number.
 fn retired_want() -> u32 {
-    busbar_plugin_abi::plane::RETIRED_VALUES
+    busbar_plugin_sdk::plane::RETIRED_VALUES
         .iter()
         .find(|(name, _)| *name == "W_MAX_TOKENS")
         .map(|(_, number)| *number)

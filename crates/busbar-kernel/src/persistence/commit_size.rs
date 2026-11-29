@@ -18,7 +18,7 @@ pub fn encodes_within(prepared: &PreparedCandidate, bound: usize) -> bool {
     let Some(key) = super::slot_seal::slotted(1, 1) else {
         return false;
     };
-    let mut out = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(bound);
+    let mut out = busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(bound);
     busbar_ports::codec::store::encode_candidate(&mut out, prepared, &key, &crate::seal::lend())
         .is_ok()
 }

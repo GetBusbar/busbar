@@ -57,6 +57,17 @@ mod link_policy;
 mod test_source_gen;
 
 fn main() {
+    // Only core's default Clippy policy contains the request-path method list. The default
+    // distribution has a separate, crate-wide exit/exec policy. An explicit config override
+    // selects its own policy; a full request-list override can opt in with --cfg busbar_request_lints.
+    println!("cargo:rustc-check-cfg=cfg(busbar_request_lints)");
+    println!("cargo:rerun-if-env-changed=CLIPPY_CONF_DIR");
+    if env::var("CARGO_PKG_NAME").as_deref() == Ok("busbar")
+        && env::var_os("CLIPPY_CONF_DIR").is_none()
+    {
+        println!("cargo:rustc-cfg=busbar_request_lints");
+    }
+
     // TIER-HARNESS: a tier build (busbar-release sets RELEASE_BUILD_ENV) never compiles the harness in.
     println!("cargo:rerun-if-env-changed={RELEASE_BUILD_ENV}");
     if let Some(refusal) = harness_refusal(

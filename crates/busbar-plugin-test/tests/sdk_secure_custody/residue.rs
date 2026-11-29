@@ -293,10 +293,10 @@ fn secure_string_clone_first_unwind_leaves_no_secret_on_the_stack() {
     );
 }
 
-// ---- busbar-plugin-abi host crypto outputs ----
+// ---- busbar-plugin-sdk host crypto outputs ----
 
-use busbar_ffi::host::Arena;
-use busbar_plugin_abi::host::{
+use busbar_plugin_sdk::ffi::host::Arena;
+use busbar_plugin_sdk::host::{
     crypto_status, CryptoReq, CryptoRet, Ctx, Digest, Hash, Host, HostExt, HostFns, SecretBytes,
 };
 use std::cell::RefCell;
@@ -492,10 +492,10 @@ fn secret_bytes_copy_first_unwind_leaves_no_secret_on_the_stack() {
     );
 }
 
-// ---- busbar-plugin-abi record writers ----
+// ---- busbar-plugin-sdk record writers ----
 
-use busbar_plugin_abi::records::{Fixed, Reply, Writer};
-use busbar_plugin_abi::secret::tag::VALUE;
+use busbar_plugin_sdk::records::{Fixed, Reply, Writer};
+use busbar_plugin_sdk::secret::tag::VALUE;
 
 /// A record head's size: a record of `PAYLOAD_LEN - HEAD` body bytes fills `PAYLOAD_LEN` exactly.
 const HEAD: usize = 8;

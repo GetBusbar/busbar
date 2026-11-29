@@ -232,7 +232,7 @@ fn core_projects_no_models_or_pools_section_of_its_own() {
     let sections = super::kernel_sections(&cfg).expect("projectable sections");
     // The llm plane's own words (its member key and its root term), spelled here by the test alone.
     for key in ["models", "pools"] {
-        assert!(sections.get(key).is_none(), "core projected `{key}`");
+        assert!(!sections.contains_key(key), "core projected `{key}`");
     }
 }
 

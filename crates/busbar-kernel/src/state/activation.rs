@@ -116,6 +116,6 @@ impl PlaneRefreshReport {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "../tests/activation_report_tests.rs"]
 mod tests;

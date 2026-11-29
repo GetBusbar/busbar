@@ -11,19 +11,19 @@
 //! its `open`: an older bag opens, and the `open` shim answers INSTANCE then what `Open::settled` wrote (CONFIG,
 //! CORE_CFG); a current bag answers INSTANCE alone; newer data refuses R_VERSION NEWER with no instance; and
 //! `check` (DRY_RUN) accepts every shape `open` accepts.
-use busbar_plugin_abi::fail::{refused, Fail};
-use busbar_plugin_abi::host::{Host, HostFns};
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::__rt::host::{OpenAnswer, OutLease};
-use busbar_plugin_abi::plugin::__rt::image::Admitted;
-use busbar_plugin_abi::plugin::__rt::kind as marker;
-use busbar_plugin_abi::plugin::{Endpoints, Open, OPEN_DRY_RUN};
-use busbar_plugin_abi::records::{core_cfg, settled, tag, CoreCfgRec, FailRec, Full, Out, Records};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::fail::{refused, Fail};
+use busbar_plugin_sdk::host::{Host, HostFns};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::__rt::host::{OpenAnswer, OutLease};
+use busbar_plugin_sdk::plugin::__rt::image::Admitted;
+use busbar_plugin_sdk::plugin::__rt::kind as marker;
+use busbar_plugin_sdk::plugin::{Endpoints, Open, OPEN_DRY_RUN};
+use busbar_plugin_sdk::records::{core_cfg, settled, tag, CoreCfgRec, FailRec, Full, Out, Records};
+use busbar_plugin_sdk::types::Status;
 
 mod teardown_fixture {
     use super::*;
-    use busbar_plugin_abi::host::HostExt;
+    use busbar_plugin_sdk::store::HostExt;
     use std::cell::Cell;
 
     std::thread_local! {
@@ -42,7 +42,7 @@ mod teardown_fixture {
             let witness = Self(h);
             if config.with(|bytes| bytes == b"park") {
                 drop(
-                    busbar_plugin_abi::need::need::secret(busbar_plugin_abi::need::SecretHandle(1))
+                    busbar_plugin_sdk::need::need::secret(busbar_plugin_sdk::need::SecretHandle(1))
                         .await?,
                 );
             }
@@ -52,26 +52,26 @@ mod teardown_fixture {
             Ok(())
         }
     }
-    impl busbar_plugin_abi::Transport for Witness {
+    impl busbar_plugin_sdk::Transport for Witness {
         type Session = Witness;
         fn begin(
             &self,
             _h: &Host,
-            _conn: &busbar_plugin_abi::transport::ConnInfo<'_>,
+            _conn: &busbar_plugin_sdk::transport::ConnInfo<'_>,
             _out: &mut Out<'_>,
         ) -> Result<Witness, Fail> {
             Ok(Witness(self.0))
         }
     }
-    busbar_plugin_abi::plugin!(Transport, Witness, name: "migration-teardown");
+    busbar_plugin_sdk::plugin!(Transport, Witness, name: "migration-teardown");
 }
 
 /// Called inside an admitted Store's initial step, so each nested raw drop must mask authority.
 pub(crate) fn probe_teardown(host: &'static Host) {
-    use busbar_plugin_abi::host::HostExt;
-    use busbar_plugin_abi::host_side::caller::InstanceLimits;
-    use busbar_plugin_abi::host_side::driver::{Image, Instance, InstanceParts, SlotCell};
-    use busbar_plugin_abi::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+    use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts, SlotCell};
+    use busbar_plugin_sdk::host_side::scrub::Scrub;
+    use busbar_plugin_sdk::store::HostExt;
     use std::sync::Arc;
     let admitted = Admitted::linked(&teardown_fixture::PLUGIN).expect("fixture admission");
     let lease = || OutLease::new(vec![0; 4096], 4096).expect("free ACTIVE slot");
@@ -99,9 +99,9 @@ pub(crate) fn probe_teardown(host: &'static Host) {
     };
     let raw = Arc::new(open());
     let conn = crate::c_opener_refuse::fixture::conn(0);
-    let (status, session) = busbar_plugin_abi::transport::pack::begin(0, &conn, |call| {
+    let (status, session) = busbar_plugin_sdk::transport::pack::begin(0, &conn, |call| {
         raw.open_session(
-            busbar_plugin_abi::transport::slot::begin,
+            busbar_plugin_sdk::transport::slot::begin,
             call,
             &mut lease(),
         )
@@ -143,7 +143,7 @@ pub(crate) fn probe_teardown(host: &'static Host) {
 #[cfg(feature = "test-seal")]
 #[test]
 fn native_teardown_cannot_inherit_an_enclosing_store_admission() {
-    use busbar_plugin_abi::host_side::entry::StoreMigrationAdmission;
+    use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
     use std::sync::Arc;
     let h = crate::min3_store::booted(
         crate::min3_store::inline::PLUGIN.plugin(),
@@ -162,7 +162,7 @@ fn native_teardown_cannot_inherit_an_enclosing_store_admission() {
 #[cfg(feature = "test-seal")]
 #[test]
 fn store_recovery_gate_is_scoped_to_initial_and_resumed_open() {
-    use busbar_plugin_abi::host_side::entry::StoreMigrationAdmission;
+    use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
     use std::sync::Arc;
     let mut needs = busbar_plugin_test::FakeNeeds::new();
     needs.secret("/secret", b"synthetic");
@@ -202,9 +202,9 @@ fn store_recovery_gate_is_scoped_to_initial_and_resumed_open() {
 #[cfg(feature = "test-seal")]
 #[test]
 fn ignored_store_refusal_is_vetoed_before_settlement_and_applied_state() {
-    use busbar_plugin_abi::host_side::entry::StoreMigrationAdmission;
-    use busbar_plugin_abi::types::KindCode;
     use busbar_plugin_loader::instance::OpenError;
+    use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
+    use busbar_plugin_sdk::types::KindCode;
     use std::sync::Arc;
     let h = crate::min3_store::booted(
         crate::min3_store::inline::PLUGIN.plugin(),
@@ -238,7 +238,7 @@ fn ignored_store_refusal_is_vetoed_before_settlement_and_applied_state() {
 #[cfg(feature = "test-seal")]
 #[test]
 fn explicit_unavailable_key_allows_zero_but_missing_authority_does_not() {
-    use busbar_plugin_abi::host_side::entry::StoreMigrationAdmission;
+    use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
     use std::sync::Arc;
     let h = crate::min3_store::booted(
         crate::min3_store::inline::PLUGIN.plugin(),
@@ -256,9 +256,9 @@ fn explicit_unavailable_key_allows_zero_but_missing_authority_does_not() {
 #[cfg(feature = "test-seal")]
 #[test]
 fn refused_replacement_preserves_prior_applied_and_terminal_failure_is_vetoed() {
-    use busbar_plugin_abi::host_side::entry::StoreMigrationAdmission;
-    use busbar_plugin_abi::types::KindCode;
     use busbar_plugin_loader::instance::OpenError;
+    use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
+    use busbar_plugin_sdk::types::KindCode;
     use std::sync::Arc;
     let h = crate::min3_store::booted(
         crate::min3_store::inline::PLUGIN.plugin(),
@@ -293,8 +293,8 @@ fn refused_replacement_preserves_prior_applied_and_terminal_failure_is_vetoed() 
 mod suite_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonValueTrait, Value};
-    use busbar_plugin_abi::need::need::{self, Record};
-    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_sdk::need::need::{self, Record};
+    use busbar_plugin_sdk::plugin::Describe;
 
     pub struct Fixture {
         config: Vec<u8>,
@@ -355,8 +355,8 @@ mod suite_fixture {
             Ok(())
         }
     }
-    impl busbar_plugin_abi::Auth for Fixture {}
-    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-migration-suite");
+    impl busbar_plugin_sdk::Auth for Fixture {}
+    busbar_plugin_sdk::plugin!(Auth, Fixture, name: "fixture-migration-suite");
 }
 
 #[test]
@@ -473,7 +473,7 @@ fn migration_suite_refused_case_keeps_explicit_canonical_purpose() {
 mod custody_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonValueTrait};
-    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_sdk::plugin::Describe;
 
     pub struct Fixture(Vec<u8>);
 
@@ -508,8 +508,8 @@ mod custody_fixture {
         }
     }
 
-    impl busbar_plugin_abi::Auth for Fixture {}
-    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-migration-custody");
+    impl busbar_plugin_sdk::Auth for Fixture {}
+    busbar_plugin_sdk::plugin!(Auth, Fixture, name: "fixture-migration-custody");
 }
 
 #[test]
@@ -575,8 +575,8 @@ fn native_migrated_settings_validation_checks_without_open_or_settlement() {
 mod leaking_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonValueTrait};
-    use busbar_plugin_abi::need::{need, SecretHandle};
-    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_sdk::need::{need, SecretHandle};
+    use busbar_plugin_sdk::plugin::Describe;
 
     pub struct Fixture(Vec<u8>);
 
@@ -614,8 +614,8 @@ mod leaking_fixture {
         }
     }
 
-    impl busbar_plugin_abi::Auth for Fixture {}
-    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-settled-secret-leak");
+    impl busbar_plugin_sdk::Auth for Fixture {}
+    busbar_plugin_sdk::plugin!(Auth, Fixture, name: "fixture-settled-secret-leak");
 }
 
 /// The resolved value of the fixture's `/token`: distinctive, JSON-safe.
@@ -690,8 +690,8 @@ fn a_settled_change_holding_no_resolved_secret_still_writes_back() {
 mod reach_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonValueTrait};
-    use busbar_plugin_abi::need::{egress, need_flag};
-    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_sdk::need::{egress, need_flag};
+    use busbar_plugin_sdk::plugin::Describe;
 
     pub const INVENTED_DEST: &str = "cache.internal:443";
     pub const JOINED_DEST: &str = "db.internal:5432";
@@ -771,7 +771,7 @@ mod reach_fixture {
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             // INTERFACE-MOVE row 17: `/url` is the one endpoint setting whose authority may grant private reach.
-            use busbar_plugin_abi::records::endpoint_purpose::FETCH;
+            use busbar_plugin_sdk::records::endpoint_purpose::FETCH;
             d.endpoint_path(FETCH, "/url");
         }
 
@@ -780,8 +780,8 @@ mod reach_fixture {
         }
     }
 
-    impl busbar_plugin_abi::Auth for Fixture {}
-    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-settled-host");
+    impl busbar_plugin_sdk::Auth for Fixture {}
+    busbar_plugin_sdk::plugin!(Auth, Fixture, name: "fixture-settled-host");
 }
 
 fn reach_harness() -> busbar_plugin_test::suites::harness::Harness {
@@ -977,7 +977,7 @@ fn a_settled_answer_spelling_out_the_operators_scheme_default_port_still_writes_
     );
 }
 
-busbar_plugin_abi::kind! {
+busbar_plugin_sdk::kind! {
     /// A secret-shaped kind for this case.
     pub trait Source: kind = 2, abi = 2 {
         views {}
@@ -986,7 +986,7 @@ busbar_plugin_abi::kind! {
         consts { REQUIRED: u64 = 0b1; }
         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
             let _ = (h, reference);
-            Err(busbar_plugin_abi::fail::Fail::unsupported())
+            Err(busbar_plugin_sdk::fail::Fail::unsupported())
         }
     }
 }
@@ -1030,7 +1030,7 @@ impl Open for Fx {
     }
 }
 
-busbar_plugin_abi::plugin!(@kind [secret] Fx);
+busbar_plugin_sdk::plugin!(@kind [secret] Fx);
 
 static HOST: Host = Host::new(
     0,
@@ -1121,7 +1121,7 @@ fn the_settled_write_back_through_boot() {
 mod lift_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonValueTrait};
-    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_sdk::plugin::Describe;
 
     /// The settings it was opened with, and whether `/token` held a 1.x literal there.
     pub struct Fixture(Vec<u8>, bool);
@@ -1154,8 +1154,8 @@ mod lift_fixture {
         }
     }
 
-    impl busbar_plugin_abi::Auth for Fixture {}
-    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-migration-lift");
+    impl busbar_plugin_sdk::Auth for Fixture {}
+    busbar_plugin_sdk::plugin!(Auth, Fixture, name: "fixture-migration-lift");
 }
 
 /// A converting open that leaves a 1.x literal at a declared secret slot and names it CORE_CFG(LIFT) is complete:
@@ -1184,9 +1184,9 @@ fn a_lifted_literal_reopens_as_the_reference_core_writes_for_it() {
 mod visible_fixture {
     use super::*;
     use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-    use busbar_plugin_abi::plane::{PlaneReq, Target};
-    use busbar_plugin_abi::plugin::Describe;
-    use busbar_plugin_abi::types::Bytes;
+    use busbar_plugin_sdk::plane::{PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::Describe;
+    use busbar_plugin_sdk::types::Bytes;
 
     /// The canonical settings this plane converts an older `{"old_url": ..}` to: one registration whose `url`
     /// core takes over.
@@ -1223,6 +1223,7 @@ mod visible_fixture {
         }
 
         fn describe(d: &mut Describe<'_>) {
+            use busbar_plugin_sdk::plane::DescribeExt as _;
             d.schema(r#"{"type":"object"}"#)
                 .upstream_path("/upstreams/*");
         }
@@ -1235,7 +1236,7 @@ mod visible_fixture {
         }
     }
 
-    impl busbar_plugin_abi::Plane for Fixture {
+    impl busbar_plugin_sdk::Plane for Fixture {
         type Session = ();
         fn request(
             &self,
@@ -1272,7 +1273,7 @@ mod visible_fixture {
         }
     }
 
-    busbar_plugin_abi::plugin!(Plane, Fixture, name: "fixture-migration-visible");
+    busbar_plugin_sdk::plugin!(Plane, Fixture, name: "fixture-migration-visible");
 }
 
 /// A plane that declares D_UPSTREAM_PATH and converts an older bag into registrations carrying core-owned

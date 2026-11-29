@@ -256,6 +256,13 @@ impl MeterDelta {
 
     /// The same row with every zero class left out (a signed sum can net a class to zero).
     fn canonical(mut self) -> Self {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one sweep of one meter row summed from two rows each checked at MAX_METER_UNITS classes (add_meter and add_session_meter check every delta, the held row was checked when it was kept), so at most 2 x MAX_METER_UNITS, only when a signed session remainder takes part"
+            )
+        )]
         self.usage_units.retain(|_, n| !n.is_zero());
         self
     }
@@ -455,7 +462,15 @@ impl MoneyTail {
     pub fn mark_unread(&mut self, reason: &str) -> Result<(), TailError> {
         check_text(reason)?;
         if self.unread.is_none() {
-            self.unread = Some(reason.to_owned());
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "one owned reason per unit's tail, capped at MAX_TAIL_TEXT by check_text before the copy (the first mark wins)"
+                )
+            )]
+            let owned_reason = Some(reason.to_owned());
+            self.unread = owned_reason;
         }
         Ok(())
     }
@@ -468,13 +483,13 @@ impl MoneyTail {
     /// Append the canonical encoding to `out`. Refused past a bound, leaving `out` as it was.
     ///
     /// Layout (all integers big-endian): version u8; cell count u32, then per cell in key order:
-    /// bucket text, window u64, segment (tag u8: 0 requests, 1 fee + era option, 2 unit + lane text
-    /// + unit text + era option), delta i128; metering row count u32, then per row in identity
+    /// bucket text, window u64, segment (tag u8: 0 requests, 1 fee + era option, 2 unit + lane
+    /// text + unit text + era option), delta i128; metering row count u32, then per row in identity
     /// order: key id text, day u64, lane text, provider text, priced_from_ms u64, group text,
-    /// version text, pricing (tag u8: 0 none, 1 usage, 2 request, 3 fee + lane option + charged u64
-    /// + refunded u64 + unknown u64), requests u64, class count u32, then per class in name order:
-    /// name text, micro-units i128. A text is its byte length u32 and its UTF-8 bytes; an option is
-    /// 0, or 1 and the text. The row's role is not written: it is the pricing's identity.
+    /// version text, pricing (tag u8: 0 none, 1 usage, 2 request, 3 fee + lane option + charged
+    /// u64 + refunded u64 + unknown u64), requests u64, class count u32, then per class in name
+    /// order: name text, micro-units i128. A text is its byte length u32 and its UTF-8 bytes; an
+    /// option is 0, or 1 and the text. The row's role is not written: it is the pricing's identity.
     pub fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), TailError> {
         let start = out.len();
         let written = self.write(out);
@@ -777,6 +792,6 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/tail_tests.rs"]
 mod tests;

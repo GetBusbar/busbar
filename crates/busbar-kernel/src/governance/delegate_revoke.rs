@@ -97,8 +97,43 @@ fn audit_revoke(root: &str, by: Option<&str>, id: &str, now: u64) {
     crate::audit::auditlog::emit_row_at(
         crate::audit::auditlog::AuditRowInput {
             action: "credential.delegate.revoke".into(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per applied revocation (an admin action, not per request): three owned strings of the audit row. The id is fixed-size: revoke_delegate admits it only after decode_token_id (delegate_token.rs, via token_id_belongs_to and token_id_exp) parsed it as DELEGATE_ID_PREFIX `dt_` plus URL-safe unpadded base64 decoding to exactly ID_LEN (40) bytes, i.e. 57 bytes of that charset, with a valid root MAC; root is the caller's verified stored key id and by the verified delegate token's own id (signed by this keyset, the token inside MAX_DELEGATE_TOKEN_BYTES 4096, delegate_token.rs)"
+                )
+            )]
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_macros,
+                    reason = "once per applied revocation (an admin action, not per request): three owned strings of the audit row. The id is fixed-size: revoke_delegate admits it only after decode_token_id (delegate_token.rs, via token_id_belongs_to and token_id_exp) parsed it as DELEGATE_ID_PREFIX `dt_` plus URL-safe unpadded base64 decoding to exactly ID_LEN (40) bytes, i.e. 57 bytes of that charset, with a valid root MAC; root is the caller's verified stored key id and by the verified delegate token's own id (signed by this keyset, the token inside MAX_DELEGATE_TOKEN_BYTES 4096, delegate_token.rs)"
+                )
+            )]
             resource: format!("delegate:{id}"),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per applied revocation (an admin action, not per request): three owned strings of the audit row. The id is fixed-size: revoke_delegate admits it only after decode_token_id (delegate_token.rs, via token_id_belongs_to and token_id_exp) parsed it as DELEGATE_ID_PREFIX `dt_` plus URL-safe unpadded base64 decoding to exactly ID_LEN (40) bytes, i.e. 57 bytes of that charset, with a valid root MAC; root is the caller's verified stored key id and by the verified delegate token's own id (signed by this keyset, the token inside MAX_DELEGATE_TOKEN_BYTES 4096, delegate_token.rs)"
+                )
+            )]
             outcome: busbar_contract::vocab::OUTCOME_APPLIED.to_string(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per applied revocation (an admin action, not per request): three owned strings of the audit row. The id is fixed-size: revoke_delegate admits it only after decode_token_id (delegate_token.rs, via token_id_belongs_to and token_id_exp) parsed it as DELEGATE_ID_PREFIX `dt_` plus URL-safe unpadded base64 decoding to exactly ID_LEN (40) bytes, i.e. 57 bytes of that charset, with a valid root MAC; root is the caller's verified stored key id and by the verified delegate token's own id (signed by this keyset, the token inside MAX_DELEGATE_TOKEN_BYTES 4096, delegate_token.rs)"
+                )
+            )]
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_macros,
+                    reason = "once per applied revocation (an admin action, not per request): three owned strings of the audit row. The id is fixed-size: revoke_delegate admits it only after decode_token_id (delegate_token.rs, via token_id_belongs_to and token_id_exp) parsed it as DELEGATE_ID_PREFIX `dt_` plus URL-safe unpadded base64 decoding to exactly ID_LEN (40) bytes, i.e. 57 bytes of that charset, with a valid root MAC; root is the caller's verified stored key id and by the verified delegate token's own id (signed by this keyset, the token inside MAX_DELEGATE_TOKEN_BYTES 4096, delegate_token.rs)"
+                )
+            )]
             principal: format!("key:{root}"),
             data: busbar_contract::json::to_string(&data)
                 .ok()
@@ -111,6 +146,6 @@ fn audit_revoke(root: &str, by: Option<&str>, id: &str, now: u64) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/delegate_revoke_tests.rs"]
 mod tests;

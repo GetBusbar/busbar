@@ -145,10 +145,10 @@ fn allowed_misspellings_are_refused_and_mint_nothing() {
         }
     }
     let listed = keys_listed(&node);
-    for index in 0..MISSPELT.len() {
+    for (index, misspelt) in MISSPELT.iter().enumerate() {
         let name = format!("\"misspelt-{index}\"");
         if listed.contains(&name) {
-            failures.push(format!("{}: a key was minted", MISSPELT[index]));
+            failures.push(format!("{misspelt}: a key was minted"));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

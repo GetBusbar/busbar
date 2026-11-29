@@ -1314,11 +1314,15 @@ fn raise_unpriced(
 /// The BUSBAR-3026 advisories a present rate card raises, as boot logs them. `--validate` runs
 /// before any log subscriber exists, so it prints these through its own report instead.
 pub fn rate_card_advisories(cfg: &RootCfg) -> Vec<String> {
-    let Some(rate_card) = cfg.rate_card.as_ref() else {
+    let Some(rate_card) = plane_rate_card(cfg) else {
         return Vec::new();
     };
-    let flat_rate_card =
-        flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
+    let flat_rate_card = flat_rate_card_present(
+        rate_card
+            .keys()
+            .filter(|key| busbar_kernel_ledger::cost::split_measurement_lane(key).is_none())
+            .map(|key| split_plane_lane(key).0),
+    );
     let lanes = priced_lanes(cfg);
     // Refusals are reported by validation itself; only the advisories are wanted here.
     let mut refusals = Vec::new();
@@ -1339,6 +1343,18 @@ pub fn rate_card_advisories(cfg: &RootCfg) -> Vec<String> {
 
 /// Installed planes declare the classes, while their configured definitions enumerate the lanes
 /// whose counts can be priced.
+/// The configured rate card when it prices any PLANE lane: a pricing table that prices only non-plane subjects
+/// (measurement lanes) turns on no plane rate sheet, so no plane's lanes are judged complete against it.
+fn plane_rate_card(
+    cfg: &RootCfg,
+) -> Option<&std::collections::BTreeMap<String, crate::config::RateEntryCfg>> {
+    cfg.rate_card.as_ref().filter(|rates| {
+        rates
+            .keys()
+            .any(|key| busbar_kernel_ledger::cost::split_measurement_lane(key).is_none())
+    })
+}
+
 fn priced_lanes(cfg: &RootCfg) -> Vec<String> {
     catalog_lanes(cfg)
         .into_iter()
@@ -1385,8 +1401,14 @@ fn judge_plane_rate_card(
         .collect();
     let mut unnamed: Vec<&str> = Vec::new();
     for key in lanes {
-        let lane = split_plane_lane(key).1;
-        let rate = rate_card.get(key);
+        let (plane, lane) = split_plane_lane(key);
+        // OWNER pricing scheme: the exact entry, else the plane's `plane/<term>/*`, else `plane/*`.
+        let sep = busbar_kernel_ledger::cost::PLANE_LANE_SEP;
+        let any = busbar_kernel_ledger::cost::WILDCARD;
+        let rate = rate_card
+            .get(key)
+            .or_else(|| rate_card.get(&format!("{plane}{sep}{any}")))
+            .or_else(|| rate_card.get(&format!("{any}{sep}{any}")));
         // A present rate sheet is the whole rate sheet: a lane it does not name is a refusal in the money
         // layer (LaneUnpriced -> 409 unpriced_class) for spend already served, so refuse it here.
         if present && rate.is_none() {
@@ -1446,7 +1468,7 @@ fn judge_plane_rate_card(
                 .keys()
                 .map(move |unit| (key.as_str(), unit.as_str()))
         })
-        .filter(|(key, unit)| !declared.clone().any(|c| c == *unit) && !own_sum(*key, *unit))
+        .filter(|(key, unit)| !declared.clone().any(|c| c == *unit) && !own_sum(key, unit))
         .map(|(_, unit)| unit)
         .collect();
     if !unknown.is_empty() {
@@ -1626,8 +1648,12 @@ fn judge_completeness(
     errors: &mut Vec<String>,
     advisories: &mut Advisories,
 ) {
-    let flat_rate_card =
-        flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
+    let flat_rate_card = flat_rate_card_present(
+        rate_card
+            .keys()
+            .filter(|key| busbar_kernel_ledger::cost::split_measurement_lane(key).is_none())
+            .map(|key| split_plane_lane(key).0),
+    );
     for d in decls {
         let gaps = judge_plane_rate_card(d, rate_card, flat_rate_card, lanes, errors);
         raise_unpriced(d, gaps, advisories);
@@ -1683,7 +1709,7 @@ fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advis
     // A deployment that configures no rate card anywhere has usage pricing off, as in 1.5.5:
     // there is no rate sheet to complete, so completeness is not judged and boot says nothing about it.
     // Once any rate sheet is present, every plane's lanes are judged against it.
-    if let Some(rate_card) = cfg.rate_card.as_ref() {
+    if let Some(rate_card) = plane_rate_card(cfg) {
         let decls: Vec<&crate::plane_driver::registry::PlaneDeclaration> =
             (crate::plane_driver::registry::plane_decls().iter())
                 .map(|d| &d.declaration)
@@ -1698,7 +1724,7 @@ fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advis
         );
     }
     // After completeness, as 1.5.5 ordered it: the stub for unnamed members prints first.
-    if let Some(rate_card) = cfg.rate_card.as_ref() {
+    if let Some(rate_card) = plane_rate_card(cfg) {
         member_sets::rate_card_lanes_name_members(cfg, rate_card, errors);
     }
 
@@ -2453,91 +2479,91 @@ fn validate_provider_protocol_with(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/store_required_tests.rs"]
 mod store_required_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/literal_store.rs"]
 mod literal_store;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/core_reads_no_plane_block.rs"]
 mod core_reads_no_plane_block;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/secret_module_config_by_schema.rs"]
 mod secret_module_config_by_schema;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/secret_shorthand_declared_tests.rs"]
 mod secret_shorthand_declared_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/boot_advice_tests.rs"]
 mod boot_advice_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/own_process.rs"]
 mod own_process;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/operator_third_party_tests.rs"]
 mod operator_third_party_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/instance_id_tests.rs"]
 mod instance_id_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/member_tls_anchor_shadow_tests.rs"]
 mod member_tls_anchor_shadow_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/plaintext_listener_scope.rs"]
 mod plaintext_listener_scope;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/output_gate_tests.rs"]
 mod output_gate_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/media_route_hooks_tests.rs"]
 mod media_route_hooks_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/rate_card_sums.rs"]
 mod rate_card_sums;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/price_optional.rs"]
 mod price_optional_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/scoped_units.rs"]
 mod scoped_units_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/plugin_breaker.rs"]
 mod plugin_breaker_tests;

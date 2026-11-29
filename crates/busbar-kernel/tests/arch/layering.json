@@ -9,12 +9,12 @@
     "busbar-kernel-identity",
     "busbar-kernel-ledger",
     "busbar-kernel-wal",
-    "busbar-plugin-abi",
+    "busbar-plugin-sdk",
     "busbar-ports",
     "busbar-seal"
   ],
   "allowed_additions": [
-    "busbar-plugin-abi",
+    "busbar-plugin-sdk",
     "busbar-ports",
     "busbar-seal"
   ]

@@ -46,7 +46,7 @@ impl CurrentCredentialRefusal {
     /// Use the existing native auth mapping. A foreign ownership join is an internal binding
     /// error, not an authentication judgment about a credential from this authority domain.
     pub fn auth_code(self) -> Option<u32> {
-        use busbar_plugin_abi::auth::{BAD_CREDENTIAL, EXPIRED};
+        use busbar_plugin_sdk::auth::{BAD_CREDENTIAL, EXPIRED};
         match self {
             Self::ForeignAuthority => None,
             Self::Expired | Self::KeyExpired => Some(EXPIRED),
@@ -254,6 +254,13 @@ fn admissible_claims(claims: &DelegateClaims) -> bool {
 /// passes nothing on, and the result is always a stated list (`Some`, possibly empty).
 fn effective_key(row: &VirtualKey, claims: &DelegateClaims) -> VirtualKey {
     let grants = Grants::of(row);
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "bounded by the token's scope list, capped at verify by MAX_DELEGATE_TOKEN_BYTES and narrowed to the root row's configured grants: the effective key owns allowed_scopes"
+        )
+    )]
     let allowed: Vec<ScopeRef> = claims
         .sc
         .iter()

@@ -32,14 +32,23 @@ include!("../frozen_customer_text.rs");
 impl StrategyRefused<'_> {
     /// The refusal words with `noun` naming the member set's ordering strategy.
     pub fn words(&self, noun: &str) -> String {
+        let mut words = String::new();
+        // Writing into a String cannot fail.
+        let _ = self.write_words(&mut words, noun);
+        words
+    }
+
+    /// The refusal words with `noun` naming the member set's ordering strategy, written to `out`.
+    fn write_words(&self, out: &mut impl std::fmt::Write, noun: &str) -> std::fmt::Result {
         match self {
             StrategyRefused::NotDeclared(word) => {
-                format!("hook instance `{word}` does not declare the strategy word `{word}`")
+                write!(out, "hook instance `{word}` does not declare the strategy word `{word}`")
             }
             StrategyRefused::NoPlugin(word) => {
-                format!("{noun} `{word}` has no admitted hook plugin")
+                write!(out, "{noun} `{word}` has no admitted hook plugin")
             }
-            StrategyRefused::Several(word) => format!(
+            StrategyRefused::Several(word) => write!(
+                out,
                 "{noun} `{word}` is declared by several hook plugins; configure `hooks.{word}` with a \
                  `module:`"
             ),
@@ -49,7 +58,7 @@ impl StrategyRefused<'_> {
 
 impl std::fmt::Display for StrategyRefused<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.words(FROZEN_STRATEGY_NOUN))
+        self.write_words(f, FROZEN_STRATEGY_NOUN)
     }
 }
 
@@ -90,6 +99,6 @@ pub fn resolve_strategy<'w>(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/strategy_tests.rs"]
 mod tests;

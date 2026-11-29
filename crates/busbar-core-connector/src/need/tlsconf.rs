@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use busbar_plugin_abi::host_side::needs::NeedErr;
+use busbar_plugin_sdk::host_side::needs::NeedErr;
 
 use super::TlsPlan;
 use crate::tls::store::TrustStore;

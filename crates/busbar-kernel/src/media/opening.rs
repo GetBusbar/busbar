@@ -4,7 +4,7 @@
 //! A dial's opening (IF §12.13, round 27): nested PAIR* records, `media` = <kind> lines then `channel` =
 //! <label> lines, ≥ 1. `mirror`, `media` and `channel` are core vocabulary (§15.8).
 
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
 
 use crate::plugin_records::RecordsDenied;
 

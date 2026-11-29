@@ -923,6 +923,6 @@ impl Drop for Driving<'_> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "facade_tests.rs"]
 mod tests;

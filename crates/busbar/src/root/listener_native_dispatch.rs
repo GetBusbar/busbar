@@ -54,11 +54,9 @@ impl From<busbar_kernel::inbound::native::ArrivalRefusal> for data::DataPrepareE
     }
 }
 
+#[allow(clippy::large_enum_variant)]
+// DataSettlement is owned by value; boxing it costs one allocation per request (the size gap exists only in some cfgs)
 /// What must be finished after the response has gone.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "DataSettlement is owned by value; boxing it costs one allocation per request"
-)]
 enum Settlement {
     /// A request that reached money: its unit is settled once, by what the client was answered.
     Data(data::DataSettlement),
@@ -219,6 +217,7 @@ async fn signed(
         request_id: binding.invocation().request_id().get(),
         stack: Default::default(),
         mono_ns: binding.mono_ns().ok_or(InputError::Invalid)?,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     match route.admit(request, cx).await? {
         SignedAnswered::Admitted(owner) => Ok(unbilled(
@@ -308,6 +307,7 @@ async fn input_refused(
                 request_id: binding.invocation().request_id().get(),
                 stack: Default::default(),
                 mono_ns,
+                ledger: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
         .await

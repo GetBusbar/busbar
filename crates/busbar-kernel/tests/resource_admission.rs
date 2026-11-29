@@ -18,7 +18,7 @@ use busbar_kernel::resource_admission::{
 };
 use busbar_kernel::state::InvocationId;
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamDef, UpstreamTls, Upstreams};
-use busbar_plugin_abi::plane::OUTBOUND_DEFAULT;
+use busbar_plugin_sdk::plane::OUTBOUND_DEFAULT;
 use busbar_ports::plane::{core_carrier, route_who};
 
 fn caller() -> Caller {
@@ -113,15 +113,15 @@ fn select(
         catalog: false,
         resource_kinds: vec![Box::<str>::from("pool")].into(),
     };
-    let mut out = busbar_plugin_abi::records::Reply::new();
+    let mut out = busbar_plugin_sdk::records::Reply::new();
     let scopes: Vec<_> = scopes
         .iter()
-        .map(|s| busbar_plugin_abi::resource_admission::Scope {
+        .map(|s| busbar_plugin_sdk::resource_admission::Scope {
             kind: &s.kind,
             value: &s.value,
         })
         .collect();
-    busbar_plugin_abi::resource_admission::write_selection(&mut out, &scopes).unwrap();
+    busbar_plugin_sdk::resource_admission::write_selection(&mut out, &scopes).unwrap();
     inventory.select_wire(request, &mounted, out.as_bytes())
 }
 
@@ -140,10 +140,10 @@ fn request(n: u64) -> FrozenRequest {
 fn echo(
     bound: &busbar_kernel::resource_admission::BoundForward,
 ) -> busbar_kernel::resource_admission::ForwardEcho {
-    let mut out = busbar_plugin_abi::records::Reply::new();
+    let mut out = busbar_plugin_sdk::records::Reply::new();
     bound.write_admission(&mut out).unwrap();
     bound
-        .resolve_echo(busbar_plugin_abi::resource_admission::decode_echo(out.as_bytes()).unwrap())
+        .resolve_echo(busbar_plugin_sdk::resource_admission::decode_echo(out.as_bytes()).unwrap())
         .unwrap()
 }
 
@@ -162,25 +162,25 @@ fn wire_echo_cannot_rebind_instance_route_generation_or_invocation() {
     let inventory = build(&caller(), vec![fact("chat", 1)]).unwrap();
     let selected = select(&inventory, request(1), &[ScopeRef::of("pool", "chat")]).unwrap();
     let bound = selected.forward(1).unwrap();
-    let mut out = busbar_plugin_abi::records::Reply::new();
+    let mut out = busbar_plugin_sdk::records::Reply::new();
     bound.write_admission(&mut out).unwrap();
-    let good = busbar_plugin_abi::resource_admission::decode_echo(out.as_bytes()).unwrap();
+    let good = busbar_plugin_sdk::resource_admission::decode_echo(out.as_bytes()).unwrap();
     assert!(bound.resolve_echo(good).is_ok());
     for bad in [
-        busbar_plugin_abi::resource_admission::DescriptorEcho {
+        busbar_plugin_sdk::resource_admission::DescriptorEcho {
             invocation: 2,
             ..good
         },
-        busbar_plugin_abi::resource_admission::DescriptorEcho {
+        busbar_plugin_sdk::resource_admission::DescriptorEcho {
             generation: 8,
             ..good
         },
-        busbar_plugin_abi::resource_admission::DescriptorEcho { route: 4, ..good },
-        busbar_plugin_abi::resource_admission::DescriptorEcho {
+        busbar_plugin_sdk::resource_admission::DescriptorEcho { route: 4, ..good },
+        busbar_plugin_sdk::resource_admission::DescriptorEcho {
             descriptor: 2,
             ..good
         },
-        busbar_plugin_abi::resource_admission::DescriptorEcho {
+        busbar_plugin_sdk::resource_admission::DescriptorEcho {
             instance: "plane/other",
             ..good
         },
@@ -195,9 +195,9 @@ fn wire_echo_cannot_rebind_instance_route_generation_or_invocation() {
 #[test]
 fn selection_is_bound_to_actual_mounted_route_kinds_and_frozen_body() {
     use busbar_kernel::plane_driver::port_routes::Mounted;
-    use busbar_plugin_abi::resource_admission::{write_selection, Scope};
+    use busbar_plugin_sdk::resource_admission::{write_selection, Scope};
     let inventory = build(&caller(), vec![fact("chat", 1)]).unwrap();
-    let mut out = busbar_plugin_abi::records::Reply::new();
+    let mut out = busbar_plugin_sdk::records::Reply::new();
     write_selection(
         &mut out,
         &[Scope {

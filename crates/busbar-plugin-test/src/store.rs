@@ -6,10 +6,10 @@
 
 use crate::fake_needs::FakeNeeds;
 use crate::suites::harness::{Harness, OpenPurpose};
-use busbar_plugin_abi::plugin::__rt::LinkedPlugin;
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::admit::Admitted;
+use busbar_plugin_sdk::plugin::__rt::LinkedPlugin;
+use busbar_plugin_sdk::plugin::Plugin;
+use busbar_plugin_sdk::types::KindCode;
 use std::future::Future;
 
 pub use busbar_contract::persistence::conformance;
@@ -20,9 +20,9 @@ pub use busbar_contract::persistence::{
     SelfFenced, TimeGuard, CANDIDATE_VERSION, MAX_SLOTS,
 };
 pub use busbar_contract::Secret;
-pub use busbar_plugin_abi::host_side::caller::{Accept, InstanceLimits};
 pub use busbar_plugin_loader::instance::OpenError;
 pub use busbar_plugin_loader::refusal::{Refusal, RefusalCode};
+pub use busbar_plugin_sdk::host_side::caller::{Accept, InstanceLimits};
 pub use busbar_ports::store::StoreHandle;
 
 /// One suite case's configured instance and fresh dataset. Names/config are supplied by the plugin,

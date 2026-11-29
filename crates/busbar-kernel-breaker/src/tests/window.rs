@@ -90,8 +90,8 @@ fn counts_equal_the_per_second_walk() {
 #[test]
 fn clear_forgets_every_outcome_and_the_counts_start_again() {
     let mut window = OutcomeWindow::new(8);
-    for second in 0..20 {
-        window.push(second, second % 2 == 0);
+    for second in 0..20u64 {
+        window.push(second, second.is_multiple_of(2));
     }
     window.clear();
     assert_eq!(window.outcomes_in_window(20, 600), (0, 0));

@@ -492,8 +492,7 @@ fn message(body: &str) -> Value {
         .lines()
         .filter_map(|line| line.strip_prefix("data:"))
         .map(str::trim)
-        .filter(|data| !data.is_empty())
-        .next_back()
+        .rfind(|data| !data.is_empty())
         .unwrap_or(body);
     json::parse_value(payload.as_bytes())
         .unwrap_or_else(|_| panic!("the answer carries one JSON-RPC message: {body}"))

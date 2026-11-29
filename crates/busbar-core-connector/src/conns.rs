@@ -6,14 +6,7 @@
 //! request path lives beside it, in `crate::cold` (refusal text) and `crate::off_path` (once per
 //! configuration or process).
 
-// Unix process groups go through rustix (no unsafe); the Windows job objects and ACLs are FFI.
-#[cfg_attr(
-    windows,
-    expect(
-        unsafe_code,
-        reason = "the child job's Windows OS calls (job objects, ACLs) are FFI"
-    )
-)]
+// Unix process groups go through rustix (no unsafe); the Windows job objects and ACLs are busbar-ffi's calls.
 pub mod child_job;
 pub mod clock;
 pub mod egress_audit;
@@ -1850,7 +1843,6 @@ mod native_conns_tests;
 mod explain_tests;
 
 #[cfg(test)]
-#[allow(unsafe_code)]
 #[path = "tests/support_lib.rs"]
 pub(crate) mod support;
 

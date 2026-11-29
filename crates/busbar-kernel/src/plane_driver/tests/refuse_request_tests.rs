@@ -8,8 +8,8 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::plane::tag;
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::plane::tag;
+use busbar_plugin_sdk::records::Records;
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
@@ -113,7 +113,7 @@ fn req() -> PlaneIn<'static> {
 fn failed() -> ClientRefusal {
     ClientRefusal {
         status: 502,
-        code: busbar_plugin_abi::fail::failed::F_INTERNAL,
+        code: busbar_plugin_sdk::fail::failed::F_INTERNAL,
         text: "the request failed".into(),
     }
 }

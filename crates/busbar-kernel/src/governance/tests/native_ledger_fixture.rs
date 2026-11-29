@@ -215,7 +215,8 @@ impl PersistenceBackend for FaultBackend {
     }
 }
 pub(super) struct FlakyStore {
-    pub inner: Arc<CoreStore>,
+    // The first-start facade, held for the fixture's life (never read).
+    _inner: Arc<CoreStore>,
     native: Arc<CoreStore>,
     faults: Arc<Faults>,
 }
@@ -254,13 +255,10 @@ impl FlakyStore {
         }))
         .await;
         Self {
-            inner,
+            _inner: inner,
             native,
             faults,
         }
-    }
-    pub fn set_down(&self, down: bool) {
-        self.down.store(down, Ordering::SeqCst);
     }
 }
 pub(super) trait CoreHandle {

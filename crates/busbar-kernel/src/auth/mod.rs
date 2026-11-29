@@ -280,6 +280,7 @@ impl std::fmt::Debug for PendingClaim {
 }
 
 impl PendingClaim {
+    #[cfg(test)]
     pub(crate) fn for_identity(
         provider: &busbar_contract::kept::Text,
         identity: &busbar_contract::auth_calls::VerifiedIdentity,
@@ -427,8 +428,10 @@ pub(crate) fn without_query_text_where(
         return None;
     }
     let mut pairs = query.split('&').filter(|p| !named(p));
-    let mut kept = pairs.next().map_or_else(String::new, str::to_owned);
-    kept.reserve(query.len().saturating_sub(kept.len()));
+    let mut kept = String::with_capacity(query.len());
+    if let Some(first) = pairs.next() {
+        kept.push_str(first);
+    }
     for pair in pairs {
         kept.push('&');
         kept.push_str(pair);
@@ -451,6 +454,7 @@ pub fn admin_call_context(id: crate::state::InvocationId) -> busbar_ports::CallC
         request_id: id.request_id().get(),
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -623,6 +627,13 @@ fn admin_verification_timed_out(_: tokio::time::error::Elapsed) -> Judgement {
     Judgement::without_verdict(Vec::new())
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "TODO(lint-debt): used only by tests; cfg(test) would orphan its callees"
+    )
+)]
 pub(crate) fn keys_arm_verdict(
     gov: Option<&crate::governance::GovState>,
     candidate: Option<&str>,
@@ -661,8 +672,22 @@ pub(crate) fn principal_from_vkey(key: &crate::governance::VirtualKey) -> Princi
 /// request carries on (`Principal` owns them).
 pub(crate) fn principal_of_identity(identity: &busbar_ports::auth::Identity) -> Principal {
     Principal {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-sdk host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
+            )
+        )]
         id: identity.subject().to_owned(),
         name: None,
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A3): the subject and group copies are made out of the identity record block the request already holds, so together they are at most that block: a verifier answer is written into the host out buffer capped per call at the auth instance max_out (plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB; enforced by busbar-plugin-sdk host_side/out_bufs.rs HostOut::room); a core-built identity (Identity::of_subject / from_ticket) holds only the one subject it was built from. Once per verified request. An explicit groups-count and subject-length cap is owed for PT2 (lander SECURITY-OWED list)"
+            )
+        )]
         roles: identity.groups().map(str::to_owned).collect(),
         ttl_secs: identity.cache_s().map(u64::from),
     }
@@ -767,6 +792,13 @@ pub fn carried_credential(carriers: &[HeaderName], headers: &HeaderMap) -> Optio
     let token = carriers
         .iter()
         .find_map(|carrier| carried_token(headers.get(carrier)?, *carrier == AUTHORIZATION))?;
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "x2 (2A A4): one copy of one carried header value, so at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Both callers (candidate_from_metadata, AuthMiddleware::extract_client_token -> auth_middleware_held) move it at once into busbar_contract::redacted::Secret, whose Drop zeroizes the value"
+        )
+    )]
     Some(token.to_owned())
 }
 
@@ -990,6 +1022,7 @@ async fn run_admin_chain(
                         request_id: app.next_request_id(),
                         stack: Default::default(),
                         mono_ns,
+                        ledger: busbar_ports::ledger::LedgerKey::NONE,
                     }
                 },
                 |invocation| invocation.cx,
@@ -2238,9 +2271,17 @@ async fn auth_middleware_held(
                 proof_proven = true;
                 // A unit's proven token is lent from the unit below. A plain request's is lent
                 // from `req`, which is rewritten below: its one copy, into the wiping type.
-                held = inbound
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "x2 (2A A4): the one copy of a proven token (a plain request's, borrowed from its authorization header) into busbar_contract::redacted::Secret, whose Drop zeroizes it; at most the request's head bytes: every head reaches core through busbar/src/root/listener_native.rs decode_head, which refuses a head over MAX_HEAD_BYTES (64 KiB) before any copy, for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server; each transport's output is also capped at plugin-loader instance.rs Ceilings::DEFAULT.max_out, 1 MiB). Once per request"
+                    )
+                )]
+                let held_token = inbound
                     .is_none()
                     .then(|| busbar_contract::redacted::Secret::new(token.to_owned()));
+                held = held_token;
             }
             sender::SenderConstraint::Refused(reason) => {
                 if let Some(inbound) = inbound.as_ref() {
@@ -2809,104 +2850,104 @@ pub mod route_chain;
 pub mod upstream_binding;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/signed_instance.rs"]
 pub(crate) mod signed_instance;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/open_provider_tests.rs"]
 mod open_provider_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/plugin_chain_tests.rs"]
 mod plugin_chain_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/chain_walk_tests.rs"]
 mod chain_walk_tests;
 
 /// A4: a data chain's responders run apart from its verifiers and stamp the answer.
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/responder_chain_tests.rs"]
 mod responder_chain_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/no_axis_tests.rs"]
 mod no_axis_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/acceptance_1_5_5_tests.rs"]
 mod acceptance_1_5_5_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/native_admin_permit_tests.rs"]
 mod native_admin_permit_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")] // shard b: it pauses a ticket through governance's ticket_offload_tests helper
 #[path = "tests/ticket_admission_policy.rs"]
 mod ticket_admission_policy;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/ticket_single_path.rs"]
 mod ticket_single_path;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/verified_caller_policy.rs"]
 mod verified_caller_policy;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/caller_custody_tests.rs"]
 mod caller_custody_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/one_authn_tests.rs"]
 mod one_authn_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/admin_grant_tests.rs"]
 mod admin_grant_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/sender_constraint_by_verdict.rs"]
 mod sender_constraint_by_verdict;
 
 pub mod admission_table;
 pub mod core_answer;
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 pub mod reference_plane;
 pub mod route_record;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/inbound_table.rs"]
 mod inbound_table;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/counted_unit_tests.rs"]
 mod counted_unit_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/public_metadata_tests.rs"]
 mod public_metadata_tests;

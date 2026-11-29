@@ -15,8 +15,8 @@ use busbar_contract::transport::codes::FAULT_CALLER;
 use busbar_contract::transport::codes::{
     FAULT_HARD, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
 };
-use busbar_plugin_abi::host_side::caller::Accept;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::Accept;
+use busbar_plugin_sdk::plane::{
     ATT_HARD, ATT_RETRY, FC_BILLING, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, FC_SERVER, OUTBOUND_NONE,
 };
@@ -356,7 +356,7 @@ fn judged_of(fake: Fake, run: impl FnOnce(&mut WalkMembers<'_, '_, Fake>)) -> Ve
 fn the_plane_s_verdicts_are_the_breaker_s_inputs() {
     let hard = Failure {
         verdict: ATT_HARD,
-        class: busbar_plugin_abi::plane::FC_AUTH,
+        class: busbar_plugin_sdk::plane::FC_AUTH,
         retry_after_s: 0,
     };
     let limited = Failure {
@@ -425,7 +425,7 @@ fn fault_of_hard(class: u32) -> u8 {
 
 #[test]
 fn a_hard_auth_answer_is_a_hard_down() {
-    assert_eq!(fault_of_hard(busbar_plugin_abi::plane::FC_AUTH), FAULT_HARD);
+    assert_eq!(fault_of_hard(busbar_plugin_sdk::plane::FC_AUTH), FAULT_HARD);
 }
 
 #[test]
@@ -867,7 +867,7 @@ impl crate::plane_driver::port_session::Calls for ProbePlane {
         _: &[u8],
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), busbar_ports::PortError> {
-        if let (Reads::Verdict(verdict, class), busbar_plugin_abi::plane::P_HEAD) = (self.0, flags)
+        if let (Reads::Verdict(verdict, class), busbar_plugin_sdk::plane::P_HEAD) = (self.0, flags)
         {
             sink(busbar_ports::plane::PlaneOut::Attempt {
                 verdict,
@@ -895,7 +895,7 @@ impl crate::plane_driver::port_session::Calls for ProbePlane {
     ) -> Result<(), busbar_ports::PortError> {
         if let Reads::Well(well) = self.0 {
             sink(busbar_ports::plane::PlaneOut::Fact(
-                busbar_plugin_abi::plane::F_PROBE_OK,
+                busbar_plugin_sdk::plane::F_PROBE_OK,
                 busbar_ports::FactRef::U(u64::from(well)),
             ));
         }
@@ -1077,7 +1077,7 @@ async fn a_client_fault_answer_records_nothing() {
 #[tokio::test]
 async fn a_probe_answer_the_plane_reads_as_a_fault_records_that_fault() {
     use busbar_kernel_egress::ports::Outcome;
-    use busbar_plugin_abi::plane::FC_AUTH;
+    use busbar_plugin_sdk::plane::FC_AUTH;
     for (status, reads, outcome) in [
         (
             400,
@@ -1792,7 +1792,7 @@ async fn an_unserved_provider_is_refused_at_walk_resolution_before_any_money() {
                     &admitted,
                     Err(SessionError::AdmissionRefused(r))
                         if r.status == 404
-                            && r.code == busbar_plugin_abi::fail::refused::R_NOT_FOUND
+                            && r.code == busbar_plugin_sdk::fail::refused::R_NOT_FOUND
                 ),
                 "{word}: {admitted:?}"
             );
@@ -2040,7 +2040,7 @@ mod walked_breaker {
     use busbar_kernel_egress::ports::{
         Admit, Breaker, Classified, DestinationId, Outcome, Unavailable, UpstreamStatus,
     };
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
 
     use crate::plane_driver::far_end::tests::ProbeEgress;
     use crate::plane_driver::port_probes::ProbeFar as _;
@@ -2705,7 +2705,7 @@ fn operator_wants(sight: bool) -> Wants {
 /// is told TGT_SIGHT beside the member's own flags.
 #[test]
 fn an_operator_sighting_fetch_reaches_a_member_the_book_holds_unapproved_as_a_sighting() {
-    use busbar_plugin_abi::plane::TGT_SIGHT;
+    use busbar_plugin_sdk::plane::TGT_SIGHT;
     let tok = token();
     let cell = Mutex::new(Some(picking(Fake::default())));
     let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
@@ -2744,7 +2744,7 @@ fn an_operator_forward_without_the_sighting_want_is_never_a_sighting() {
     assert!(finish(members.next(&operator_wants(false))).is_none());
     assert_eq!(
         members.refusal(),
-        Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED)
+        Some(busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED)
     );
 }
 
@@ -2763,7 +2763,7 @@ fn a_sighting_fetch_stated_outside_an_operator_egress_reaches_no_member() {
     assert!(finish(members.next(&operator_wants(true))).is_none());
     assert_eq!(
         members.refusal(),
-        Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED)
+        Some(busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED)
     );
     assert!(walk.far().is_none(), "no far end was built for it");
     assert!(cell.lock().unwrap().is_some(), "nothing was picked");

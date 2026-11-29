@@ -172,7 +172,7 @@ fn a_full_session_is_skipped_and_counted_and_a_dropped_guard_unregisters() {
 #[test]
 fn a_signal_fans_out_to_at_most_max_fanout_sessions() {
     let reg = SignalRegistry::new();
-    let n = busbar_plugin_abi::plane::MAX_FANOUT as usize + 3;
+    let n = busbar_plugin_sdk::plane::MAX_FANOUT as usize + 3;
     let mut held = Vec::with_capacity(n);
     for _ in 0..n {
         let (tx, rx) = mpsc::channel(1);
@@ -180,7 +180,7 @@ fn a_signal_fans_out_to_at_most_max_fanout_sessions() {
     }
     assert_eq!(
         reg.signal(2, b"k", None, 0, b"x"),
-        busbar_plugin_abi::plane::MAX_FANOUT
+        busbar_plugin_sdk::plane::MAX_FANOUT
     );
 }
 

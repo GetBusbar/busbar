@@ -415,21 +415,23 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
 
     // 3b. A plane's fee unit and measured class, read from its declared facts: a stated fee is
     //     judged against `fee_count`, a measured class billed above 0 and left out of the
-    //     cross-pair comparison; a measured class declared in another family is judged exactly.
+    //     cross-pair comparison. SDK rc.2 carries no unit on a ledger thing (every declared class
+    //     is family `count`), so a measured class is known by name; one the plane does not declare
+    //     is judged exactly.
     let billing = PlaneBilling::of(&tree(
         r#"{"fee_units":["per_session"],"billable_classes":[
             {"class":"input","family":"count"},{"class":"per_session","family":"count"},
-            {"class":"session_ms","family":"duration"}]}"#,
+            {"class":"session_ms","family":"count"}]}"#,
     ))
     .expect("declared facts read");
     assert!(billing.fee_units.contains("per_session") && billing.measured.contains("session_ms"));
-    let counted = PlaneBilling::of(&tree(
-        r#"{"fee_units":[],"billable_classes":[{"class":"session_ms","family":"count"}]}"#,
+    let undeclared = PlaneBilling::of(&tree(
+        r#"{"fee_units":[],"billable_classes":[{"class":"input","family":"count"}]}"#,
     ))
     .expect("declared facts read");
     assert!(
-        counted.measured.is_empty(),
-        "a count-family class is judged exactly"
+        undeclared.measured.is_empty(),
+        "a plane that does not declare session_ms measures nothing"
     );
     let fee_case = xdialect::case_of(
         "fee",
@@ -465,29 +467,25 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         6,
         &["fee", "per_session"],
     );
+    // A session under one whole millisecond counts 0, and SDK rc.2 states no LEDGER row for a zero
+    // count: absent and 0 both hold; a count that is not whole milliseconds is reported.
+    for sub_ms in [r#""input":"2""#, r#""input":"2","session_ms":"0""#] {
+        assert!(
+            bill_holds(&cell, &fee_case, &[session(sub_ms, 1)], &billing, AMPLE).is_empty(),
+            "a sub-millisecond session holds: {sub_ms}"
+        );
+    }
     reported(
         &cell,
         &bill_holds(
             &cell,
             &fee_case,
-            &[session(r#""input":"2""#, 1)],
+            &[session(r#""input":"2","session_ms":"4.5""#, 1)],
             &billing,
             AMPLE,
         ),
         6,
-        &["session_ms", "above 0"],
-    );
-    reported(
-        &cell,
-        &bill_holds(
-            &cell,
-            &fee_case,
-            &[session(r#""input":"2","session_ms":"0""#, 1)],
-            &billing,
-            AMPLE,
-        ),
-        6,
-        &["session_ms", "above 0"],
+        &["session_ms", "whole milliseconds"],
     );
     reported(
         &cell,
@@ -991,7 +989,9 @@ fn e2e_xdialect_selftest_framings_round_trip_and_see_a_cut() {
     );
 }
 
-/// A complete HTTP message releases the caller's socket even if its peer keeps it open.
+/// A complete HTTP message is the caller's answer at once, though its peer keeps the connection open:
+/// the caller reads to the answer's framing and never waits for the peer's EOF (the connection then
+/// stays in the caller's pool for the next request, `e2e_support::kept_exchange`).
 #[test]
 fn e2e_xdialect_http_completion_does_not_wait_for_peer_eof() {
     use std::io::{Read as _, Write as _};
@@ -1003,10 +1003,9 @@ fn e2e_xdialect_http_completion_does_not_wait_for_peer_eof() {
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the HTTP peer");
         let port = listener.local_addr().expect("the peer's address").port();
+        let (release, released) = std::sync::mpsc::channel::<()>();
         let peer = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().expect("accept the caller");
-            conn.set_read_timeout(Some(e2e_support::WAIT / 2))
-                .expect("bound the peer's wait for caller release");
             let mut request = Vec::new();
             let mut byte = [0];
             while !request.ends_with(b"\r\n\r\n") {
@@ -1015,14 +1014,18 @@ fn e2e_xdialect_http_completion_does_not_wait_for_peer_eof() {
             }
             conn.write_all(response.as_bytes())
                 .expect("send the complete answer");
-            // Keep the peer open. Completion must make the caller release its own socket.
-            matches!(conn.read(&mut byte), Ok(0))
+            // Keep the peer open until the caller has its answer.
+            let _ = released.recv_timeout(e2e_support::WAIT);
         });
+        let started = std::time::Instant::now();
         let answer =
             xdialect::http_call(port, "GET", "/", &[], &[]).expect("read the framed answer");
+        let took = started.elapsed();
+        let _ = release.send(());
+        peer.join().expect("the HTTP peer");
         assert!(
-            peer.join().expect("the HTTP peer"),
-            "caller waited for peer EOF"
+            took < e2e_support::WAIT / 2,
+            "caller waited for peer EOF ({took:?})"
         );
         assert_eq!(answer.status, 200);
         assert_eq!(answer.body, b"{}");

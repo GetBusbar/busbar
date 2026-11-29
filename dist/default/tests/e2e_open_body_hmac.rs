@@ -205,7 +205,7 @@ fn node_with(
     ] {
         busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
         std::env::var_os(variable)
-            .unwrap_or_else(|| panic!("scripts/test-libs.sh must provide {variable}"));
+            .unwrap_or_else(|| panic!("busbar-ci-checks test-libs must provide {variable}"));
         deployment = deployment.staged_image(kind, variable);
     }
     let ca = json::to_string(&tls.ca_pem).expect("quoted PEM");

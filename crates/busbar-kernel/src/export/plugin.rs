@@ -259,7 +259,7 @@ impl Renders {
 impl Drop for Renders {
     fn drop(&mut self) {
         for (_, r) in &mut self.0 {
-            zeroize::Zeroize::zeroize(&mut r.line);
+            busbar_contract::abi::sdk::wipe::wipe_bytes(&mut r.line);
         }
     }
 }
@@ -319,6 +319,13 @@ impl Handed {
         let Some(runtime) = self.runtime.clone() else {
             return; // CaptureCompletion records any already accepted read as interrupted.
         };
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "the operation class word (an ingress protocol name, the native data op, or an audit action name) moves into the amendment task that outlives the call; once per event some sink read, a short fixed word, not request-sized"
+            )
+        )]
         let op = op.to_owned();
         // The future owns the complete work object before spawning, including its final release
         // guard. Even destruction before its first poll reports integrity and releases ownership.
@@ -410,7 +417,7 @@ impl PluginHttpDispatch for Served {
         // Plugin HTTP dispatch runs on the blocking lane. Collect under the request's
         // exact App generation before making the one synchronous render call.
         let families = match scope {
-            busbar_plugin_abi::kinds::export::export::SCOPE_METRICS => {
+            busbar_plugin_sdk::kinds::export::export::SCOPE_METRICS => {
                 let Ok(runtime) = tokio::runtime::Handle::try_current() else {
                     return EndpointResponse {
                         status: 503,
@@ -429,7 +436,7 @@ impl PluginHttpDispatch for Served {
                     }
                 }
             }
-            busbar_plugin_abi::kinds::export::export::SCOPE_HOOKS => {
+            busbar_plugin_sdk::kinds::export::export::SCOPE_HOOKS => {
                 super::scrape::hook_families(app)
             }
             _ => {
@@ -530,6 +537,6 @@ pub fn assemble_routes(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/plugin_tests.rs"]
 mod tests;

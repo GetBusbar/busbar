@@ -68,6 +68,78 @@ impl Sha256State {
     }
 }
 
+/// An incremental SHA-384 (API 5).
+#[derive(Clone)]
+pub struct Sha384State(digest::Context);
+
+impl core::fmt::Debug for Sha384State {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sha384State").finish_non_exhaustive()
+    }
+}
+
+impl Default for Sha384State {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha384State {
+    /// An empty SHA-384.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(digest::Context::new(&digest::SHA384))
+    }
+
+    /// Absorb `data`.
+    #[inline]
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    /// The digest of everything absorbed.
+    #[must_use]
+    pub fn finish(self) -> [u8; 48] {
+        fixed(self.0.finish())
+    }
+}
+
+/// An incremental SHA-512 (API 5).
+#[derive(Clone)]
+pub struct Sha512State(digest::Context);
+
+impl core::fmt::Debug for Sha512State {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Sha512State").finish_non_exhaustive()
+    }
+}
+
+impl Default for Sha512State {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha512State {
+    /// An empty SHA-512.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(digest::Context::new(&digest::SHA512))
+    }
+
+    /// Absorb `data`.
+    #[inline]
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    /// The digest of everything absorbed.
+    #[must_use]
+    pub fn finish(self) -> [u8; 64] {
+        fixed(self.0.finish())
+    }
+}
+
 /// Fallible SHA-256 contract for authority-bound verification.
 pub fn sha256_checked(data: &[u8]) -> Result<[u8; 32], crate::Error> {
     Ok(sha256(data))

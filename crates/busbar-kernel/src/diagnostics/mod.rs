@@ -40,7 +40,7 @@ mod emit;
 pub use emit::emit;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/catalog_tests.rs"]
 mod catalog_tests;
 
@@ -1478,6 +1478,12 @@ diagnostics! {
         "A plugin's error-number declaration was refused; it runs without error codes — RETIRED",
         "RETIRED. Nothing emits this code: a refused error-number declaration is no longer reported.",
         "Nothing emits this code.";
+
+    /// F13G (SECURITY, Z2-35): a hook's REWRITE named a top-level key its plane did not declare (D_REWRITE_KEY), or was not one JSON object. Warn once per hook's fault window; counted every time.
+    HOOK_REWRITE_UNDECLARED_KEY = 6021, Plugins, Actionable, "hook-rewrite-undeclared-key", "1.6.0", false,
+        "A hook's rewrite named a key its plane does not accept; it was refused before the plane",
+        "A hook granted `prompt: rw` answered a rewrite that is not one JSON object, or whose top-level keys are not all ones the receiving plane declares rewritable. busbar never hands such a rewrite to the plane: an undeclared key (an old key the plane no longer reads included) would otherwise be ignored while the rest applied. The rewrite is the hook's failure: its fallbacks are heard, then its `on_error` decides (`reject` refuses the request with 503; any other keeps the original request). The hook's record says it failed and modified nothing. busbar logs this code with the hook's name, never the rewrite, once per hook until one of its rewrites is accepted again; `busbar_hook_rewrite_refused_total` counts every refusal.",
+        "Fix the hook so its rewrite carries only the keys the plane's conversation document uses (see the plane's documentation), or upgrade a plane that does not yet declare the keys it accepts. A plane that declares none takes no rewrite.";
 
     PLUGIN_ERROR_NUMBER_UNDECLARED in busbar_contract::diagnostic;
     PLUGIN_SETTLED_HOST_REFUSED in busbar_contract::diagnostic;

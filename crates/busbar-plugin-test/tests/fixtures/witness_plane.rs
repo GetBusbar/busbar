@@ -26,20 +26,20 @@
 //! - It states FB_TRIP_ONLY, so a failure below the trip threshold never benches a truck and the breaker alone
 //!   decides when one is skipped.
 //!
-//! Never a row of dist/default; built from this tree by `scripts/test-libs.sh` (BUSBAR_TEST_WITNESS_PLANE_CDYLIB).
+//! Never a row of dist/default; built from this tree by `busbar-ci-checks test-libs` (BUSBAR_TEST_WITNESS_PLANE_CDYLIB).
 
 #![forbid(unsafe_code)]
 
 use busbar_contract::route::METHOD_POST;
-use busbar_plugin_abi::fail::{refused::R_INVALID, Fail};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as head, Out, Records, Reply, U32Rec, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::vocab::route1::{self, Has};
-use busbar_plugin_abi::Plane;
+use busbar_plugin_sdk::fail::{refused::R_INVALID, Fail};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as head, Out, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::vocab::route1::{self, Has};
+use busbar_plugin_sdk::Plane;
 
 /// The root config key this plane owns.
 pub const ROOT_TERM: &str = "fleet";
@@ -100,6 +100,7 @@ impl Open for WitnessPlane {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::plane::DescribeExt as _;
         d.schema(r#"{"type":"object"}"#)
             .facts(p::FB_TRIP_ONLY)
             .item_text(t::D_ROOT_TERM, ROOT_TERM)
@@ -318,5 +319,5 @@ impl Plane for WitnessPlane {
     }
 }
 
-busbar_plugin_abi::plugin!(Plane, WitnessPlane, former_names: "fleet", name: "witness-plane");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Plane, WitnessPlane, former_names: "fleet", name: "witness-plane");
+busbar_plugin_sdk::export!(PLUGIN);

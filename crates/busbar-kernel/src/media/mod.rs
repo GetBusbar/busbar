@@ -16,8 +16,8 @@ pub use opening::{resolve, DialOpening, Lines};
 /// The name `plane_driver::port_services` still reads (until it names the datagram one: NEEDS row, ARCH-E12).
 pub use self::DatagramBridge as MediaBridge;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CLIENT, FROM_UPSTREAM, MSG_FLUSH, MSG_PACED, SK_MEDIA};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{FROM_CLIENT, FROM_UPSTREAM, MSG_FLUSH, MSG_PACED, SK_MEDIA};
 
 use crate::plugin_records::RecordsDenied;
 
@@ -268,5 +268,5 @@ impl DatagramBridge {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 mod tests;

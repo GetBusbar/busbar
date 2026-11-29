@@ -11,10 +11,11 @@
 // `root::cli` (what `busbar --help` renders) for the CLI surface this binary exposes.
 //
 // See `register_protocols`/`register_root`/`register_diagnostics` below for the composition root's
-// one write into each axis. Every plugin is a MIN-3 image (`busbar-plugin-abi`): the linked images
+// one write into each axis. Every plugin is a MIN-3 image (`busbar-plugin-sdk`): the linked images
 // are admitted through the loader's one checked path and opened by the boot in `root::min3_boot`.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![cfg_attr(not(test), deny(dead_code, unused_imports, unused_macros))]
 // The root's listener futures prove `Send`/`Sync` across the serving App graph, which is deeper
 // than the default 128 auto-trait steps (as in busbar-kernel); the graph is acyclic.
@@ -1305,7 +1306,7 @@ async fn run(
     }
     use busbar_kernel::limits::process_admission::AdmissionClass;
 
-    root::registry::check_or_exit(LINKED.claims);
+    root::registry::check_or_exit(LINKED.claims, &effective_images.images);
 
     let export_config = cfg.export.clone();
 
@@ -1344,7 +1345,7 @@ async fn run(
     drop(base_store_settings);
     let _boot_store_binding = boot_store;
     let native_bootstrap_sources = bootstrap_ready.sources();
-    let serving_ready = root::min3_boot::prepare_serving(
+    let mut serving_ready = root::min3_boot::prepare_serving(
         bootstrap_ready,
         &plugin_process,
         effective_images,
@@ -1373,6 +1374,7 @@ async fn run(
         rules: root_rules.clone(),
         shutdown_rx: control_work.shutdown_rx.clone(),
         shutdown_tx: control_work.shutdown_tx.clone(),
+        ledger: serving_ready.take_ledger(),
     };
     // The boot's one App, built over the store admission it holds: the MIN-3 walk's, or the old ABI's
     // current dataset (until #274).
@@ -1441,6 +1443,7 @@ async fn run(
         store_admission
             .store()
             .unwrap_or_else(|| die("S7 has no admitted Store")),
+        Some(native_bootstrap_sources.ledger()),
     );
 
     // Explicit same-open ephemeral initialization uses its newly committed principal baseline
@@ -1660,11 +1663,7 @@ async fn run(
 
     #[cfg(distribution_root)]
     if let Some(book) = &book {
-        let ctx = root::linked::BookCtx {
-            book,
-            #[cfg(test)]
-            app: &app_handle.load(),
-        };
+        let ctx = root::linked::BookCtx { book };
         for step in ROOT_UNITS.iter().filter_map(|u| u.on_book) {
             step(&ctx);
         }
@@ -1818,7 +1817,7 @@ async fn run(
             };
             let native_alpn = supplier
                 .port
-                .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
+                .alpn(busbar_plugin_sdk::transport::ROLE_SERVER)
                 .to_vec();
             let native = Arc::new(
                 root::listener_native::NativeListener::new(
@@ -2091,6 +2090,7 @@ fn spawn_multithread_data(
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)] // wiring entry point; each argument is a distinct boot-owned handle
 fn serve_thread_per_core(
     n: usize,
     addr: String,
@@ -2222,6 +2222,7 @@ fn listener_tls(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // wiring entry point; each argument is a distinct boot-owned handle
 async fn serve_listener(
     listener: impl busbar_core_connector::listen::Admits,
     native: Arc<root::listener_native::NativeListener>,

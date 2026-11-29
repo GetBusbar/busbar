@@ -584,23 +584,6 @@ fn kernel_state(state: CellState) -> busbar_kernel::store::BreakerState {
 }
 
 impl RetainedBreaker {
-    /// Trip every route this breaker retains hard-down at Unix second `now`: the lane an upstream
-    /// refusing every call takes, through the unit the seats and `/readyz` read.
-    #[cfg(test)]
-    pub(crate) fn hard_down_every_route(&self, now: u64) {
-        let routes: Vec<_> = self
-            .routes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .by_identity
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect();
-        for route in routes {
-            self.unit.hard_down_all(route.at, now);
-        }
-    }
-
     /// One generation's breaker over the retained unit: `routes` is each of the generation's
     /// destinations with its route, `policy` the generation's cells, `limits` its
     /// `(hard_down_cooldown_secs, max_honored_retry_after_secs)`.

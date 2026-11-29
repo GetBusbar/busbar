@@ -64,6 +64,13 @@ impl DelegatedMintPolicy {
         }
         let parse = |s: &str| crate::config::parse::parse_duration_secs(s).ok();
         Some(Self {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "config construction and reload only: one owned name per configured instance"
+                )
+            )]
             instances: cfg.instances.keys().cloned().collect(),
             principals: cfg.principals.clone(),
             max_ttl_secs: cfg.max_ttl.as_deref().and_then(parse)?,
@@ -233,6 +240,13 @@ impl MintRate {
             return Ok(());
         }
         if windows.len() >= RATE_TRACKED_MAX {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "capped at RATE_TRACKED_MAX roots: the owned root is copied only for a root's first mint in its window, and the sweep runs only when the table holds RATE_TRACKED_MAX entries"
+                )
+            )]
             windows.retain(|_, (start, _)| !ended(*start));
             if windows.len() >= RATE_TRACKED_MAX {
                 return Err(MintRefusal::RateTableFull);
@@ -241,6 +255,13 @@ impl MintRate {
         if max == 0 {
             return Err(MintRefusal::RateLimited);
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "capped at RATE_TRACKED_MAX roots: the owned root is copied only for a root's first mint in its window, and the sweep runs only when the table holds RATE_TRACKED_MAX entries"
+            )
+        )]
         windows.insert(root.to_owned(), (now, 1));
         Ok(())
     }
@@ -451,10 +472,24 @@ fn audit_mint(
     presented: &Presented<'_>,
     now: u64,
 ) {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
+        )
+    )]
     let kinds: BTreeMap<&str, usize> = scopes
         .iter()
         .map(|(kind, items)| (kind.as_str(), items.len()))
         .collect();
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
+        )
+    )]
     let chain: Vec<&str> = ch.iter().map(|link| link.j.as_str()).collect();
     let data = busbar_contract::json::json!({
         "root": root,
@@ -470,8 +505,43 @@ fn audit_mint(
     crate::audit::auditlog::emit_row_at(
         crate::audit::auditlog::AuditRowInput {
             action: "credential.delegate".into(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
+                )
+            )]
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_macros,
+                    reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
+                )
+            )]
             resource: format!("delegate:{}", minted.id),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
+                )
+            )]
             outcome: busbar_contract::vocab::OUTCOME_APPLIED.to_string(),
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
+                )
+            )]
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_macros,
+                    reason = "once per applied mint (not per request): the chain is at most MAX_DELEGATE_CHAIN ids and the scope kinds fit the minted token, which mint refuses above MAX_DELEGATE_TOKEN_BYTES"
+                )
+            )]
             principal: format!("key:{root}"),
             data: busbar_contract::json::to_string(&data)
                 .ok()
@@ -484,6 +554,6 @@ fn audit_mint(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/delegate_mint_tests.rs"]
 mod tests;

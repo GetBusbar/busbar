@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The §15.8 core scan (IF §15 rule 8, rounds 8, 27): no first-party plugin name or former name at an
-//! identity site in `busbar-migrate`, `plugin-loader`, `busbar-plugin-abi`, `busbar-kernel`,
-//! `busbar-contract`, `busbar-count` and every `busbar-core-*` crate. No exemption. The word list is generated from
+//! identity site in `busbar-migrate`, `plugin-loader`, `busbar-plugin-sdk` (with its `count` and `json`), `busbar-kernel`,
+//! `busbar-contract` and every `busbar-core-*` crate. No exemption. The word list is generated from
 //! `plugins.yaml` (repo, manifest name, alias, former names) plus the enterprise stamps read from release
 //! manifests (`--words <file>`, one word per line); it is never checked into core.
 //!
@@ -35,11 +35,9 @@ fn scanned(name: &str) -> bool {
         name,
         "busbar-migrate"
             | "plugin-loader"
-            | "busbar-plugin-abi"
+            | "busbar-plugin-sdk"
             | "busbar-kernel"
             | "busbar-contract"
-            | "busbar-count"
-            | "busbar-json"
             | "busbar-artifact-metadata"
             | "busbar-artifact-verifier"
     ) || name.starts_with("busbar-core-")

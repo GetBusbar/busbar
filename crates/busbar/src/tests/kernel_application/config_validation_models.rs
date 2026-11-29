@@ -47,6 +47,7 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
         admin_auth: config::default_admin_auth_names(),
         groups: std::collections::BTreeMap::new(),
         plane_fees: Default::default(),
+        plane_expected_units: Default::default(),
         store: Some(config::StoreCfg {
             module: {
                 let path = crate::root::test_plugins::application_store_library();
@@ -388,7 +389,7 @@ fn test_validate_model_without_provider_error() {
 
 /// The explicit plaintext acceptance the root-listener fixtures write (#359 SEC-L1).
 fn fixture_plaintext() -> busbar_kernel::config::min3::InsecureTransport {
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
     busbar_kernel::config::min3::InsecureTransport {
         accept: Accept(Accept::PLAINTEXT),
         reason: "test fixture listener".into(),

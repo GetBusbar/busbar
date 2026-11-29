@@ -9,8 +9,8 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let ours = busbar_json::parse_value(data).is_ok();
-    if busbar_json::exceeds_max_depth(data, busbar_json::MAX_JSON_DEPTH) {
+    let ours = busbar_plugin_sdk::json::parse_value(data).is_ok();
+    if busbar_plugin_sdk::json::exceeds_max_depth(data, busbar_plugin_sdk::json::MAX_JSON_DEPTH) {
         assert!(
             !ours,
             "busbar-json read a document deeper than MAX_JSON_DEPTH"

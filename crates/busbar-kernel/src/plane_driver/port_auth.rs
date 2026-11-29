@@ -24,13 +24,13 @@
 use std::sync::Arc;
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::fail::refused::{
     R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_EXPIRED, R_POLICY, R_REPLAYED,
 };
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::RENDER_REFUSAL;
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::RENDER_REFUSAL;
+use busbar_plugin_sdk::records::Reply;
 use busbar_ports::auth::Identity;
 use busbar_ports::codec::plane::encode_refusal;
 use busbar_ports::plane::route_who::{
@@ -377,10 +377,10 @@ impl Admitted {
 #[cfg(test)]
 #[must_use]
 pub(crate) fn subject_identity(subject: &str) -> Vec<u8> {
-    use busbar_plugin_abi::records::Writer;
+    use busbar_plugin_sdk::records::Writer;
     let mut w = Reply::with_capacity(16 + subject.len());
     // A Reply refuses only past its 16 MiB cap; a subject is bounded far below it.
-    let put = w.put_text(busbar_plugin_abi::records::tag::ID_SUBJECT, subject);
+    let put = w.put_text(busbar_plugin_sdk::records::tag::ID_SUBJECT, subject);
     debug_assert!(put.is_ok(), "a subject identity fits a Reply");
     w.as_bytes().to_vec()
 }
@@ -545,13 +545,14 @@ fn rendered<K: Calls + ?Sized>(
 ) -> Option<Vec<ToClient>> {
     let mut arg = Reply::new();
     encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).ok()?;
-    use busbar_plugin_abi::records::{record_size, Fixed, Writer};
+    use busbar_plugin_sdk::records::{record_size, Fixed, Writer};
     let encoded;
     let input = if body.is_empty()
-        || Writer::put(&mut arg, busbar_plugin_abi::plane::tag::BODY, body).is_ok()
+        || Writer::put(&mut arg, busbar_plugin_sdk::plane::tag::BODY, body).is_ok()
     {
         arg.as_bytes()
-    } else if let Some(request) = effects.render_request() {
+    } else {
+        let request = effects.render_request()?;
         // Reply caps plugin-owned output. A render argument is host input and may span the
         // admitted body. Fund the complete contiguous record sequence before allocating it.
         let prefix = arg.as_bytes().len();
@@ -561,14 +562,12 @@ fn rendered<K: Calls + ?Sized>(
         bytes[..prefix].copy_from_slice(arg.as_bytes());
         Writer::put(
             &mut Fixed::new(&mut bytes[prefix..]),
-            busbar_plugin_abi::plane::tag::BODY,
+            busbar_plugin_sdk::plane::tag::BODY,
             body,
         )
         .ok()?;
         encoded = storage;
         encoded.as_ref()
-    } else {
-        return None;
     };
     match render(calls, req, RENDER_REFUSAL, input, effects) {
         Ok(items) if !items.is_empty() => Some(items),
@@ -599,18 +598,18 @@ pub fn catalog<K: Calls + ?Sized>(
     render(
         calls,
         req,
-        busbar_plugin_abi::plane::RENDER_CATALOG,
+        busbar_plugin_sdk::plane::RENDER_CATALOG,
         arg.as_bytes(),
         effects,
     )
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_auth_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/refuse_request_tests.rs"]
 mod refuse_request_tests;

@@ -57,7 +57,7 @@ impl TransportPort for Unbegun {
         &[]
     }
     fn facts(&self) -> u64 {
-        busbar_plugin_abi::transport::FB_CLIENT
+        busbar_plugin_sdk::transport::FB_CLIENT
     }
     fn begin(
         &self,
@@ -3764,12 +3764,14 @@ mod anchor_seals {
             .expect("sealed");
         c.anchor(OWNER, NEED, "outside", &far.target, &Anchors::default())
             .expect("sealed");
-        assert_eq!(
-            open(NEED, &far.target, "inside"),
-            Ok(()),
-            "the registration's own open reaches"
-        );
+        // An admitted open stays open until the far end has accepted it, as the other far-end
+        // tests here do: `open` only begins the non-blocking connect, and a close that beats the
+        // loopback handshake (macOS finishes it off the connecting thread) withdraws the dial
+        // before the far end can accept it.
+        let reached = open_as(&c, (OWNER, NEED), &far.target, "inside")
+            .expect("the registration's own open reaches");
         assert_eq!(far.accepted(1).await, 1);
+        c.close(OWNER, reached).expect("closed");
         for (need, target, member, why) in [
             (
                 NEED,
@@ -3808,8 +3810,9 @@ mod anchor_seals {
             "a withdrawn reach admits nothing"
         );
         assert_eq!(c.anchor(OWNER, NEED, "inside", &far.target, &reach), Ok(()));
-        assert_eq!(open(NEED, &far.target, "inside"), Ok(()));
+        let reached = open_as(&c, (OWNER, NEED), &far.target, "inside").expect("a restored reach");
         assert_eq!(far.accepted(2).await, 2);
+        c.close(OWNER, reached).expect("closed");
         let metadata = "http://169.254.169.254:80/latest";
         c.anchor(OWNER, NEED, "inside", metadata, &reach)
             .expect("sealed");

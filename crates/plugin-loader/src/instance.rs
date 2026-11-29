@@ -18,27 +18,30 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arc_swap::ArcSwapOption;
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
-use busbar_plugin_abi::fail::{refused, CallError};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::caller::{
+use busbar_plugin_sdk::fail::{refused, CallError};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::caller::{
     transport_verdict, Accept, BoxFut, InstanceLimits, Verdict,
 };
-use busbar_plugin_abi::host_side::driver::Image;
-use busbar_plugin_abi::host_side::entry;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::host_side::scrub::Scrub;
-use busbar_plugin_abi::host_side::watch::ENTRY_DESCRIBE;
-use busbar_plugin_abi::need::{egress, need_flag, op};
-use busbar_plugin_abi::plugin::{ENDPOINTS_MAX, ENDPOINT_DEST_MAX};
-use busbar_plugin_abi::records::{tag, CeilingRec, EndpointRec, Records};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::driver::Image;
+use busbar_plugin_sdk::host_side::entry;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::host_side::scrub::Scrub;
+use busbar_plugin_sdk::host_side::watch::ENTRY_DESCRIBE;
+use busbar_plugin_sdk::need::need_flag;
+#[cfg(test)]
+use busbar_plugin_sdk::need::{egress, op};
+#[cfg(test)]
+use busbar_plugin_sdk::records::EndpointRec;
+use busbar_plugin_sdk::records::{tag, CeilingRec, Records};
+use busbar_plugin_sdk::types::KindCode;
 
 use crate::admit::Admitted;
 use crate::chains::{self, OwnedSpec};
 use crate::refusal::{Refusal, RefusalCode};
-use busbar_ffi::kind as k;
+use busbar_plugin_sdk::ffi::kind as k;
 use busbar_ports::auth::{AuthPort, IssuedShape};
 use busbar_ports::binder::{ConfigBinder, RefSource};
 use busbar_ports::export::ExportPort;
@@ -152,7 +155,7 @@ impl ImagesBuilder {
             d.kind == KindCode::Plane
                 && d.items
                     .iter()
-                    .any(|(t, _)| *t == busbar_plugin_abi::plane::tag::D_LEGACY_CLASS)
+                    .any(|(t, _)| *t == busbar_plugin_sdk::plane::tag::D_LEGACY_CLASS)
         };
         if legacy(&described) {
             if let Some(first) = self.entries.iter().find(|e| legacy(&e.described)) {
@@ -185,12 +188,12 @@ impl ImagesBuilder {
             .iter()
             .filter(|(t, _)| *t == tag::D_CEILING)
             .filter_map(|(t, b)| {
-                let rec = busbar_plugin_abi::records::Rec { tag: *t, body: b };
+                let rec = busbar_plugin_sdk::records::Rec { tag: *t, body: b };
                 rec.pod::<CeilingRec>().ok().map(|c| (c.method, c.micros))
             })
             .collect();
         let blocking = described.kind == KindCode::Store
-            && described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0;
+            && described.facts & busbar_plugin_sdk::kinds::store::store::F_BLOCKING_FILE != 0;
         let row = crate::watchdog::ceiling_row(&declared, blocking).map_err(|have| Refusal {
             code: RefusalCode::DescribeInvalid,
             field: "describe.ceiling",
@@ -217,7 +220,7 @@ impl ImagesBuilder {
             ceilings: row.row,
             header: None,
             image: None,
-            additions: busbar_plugin_abi::versions::Additions::NONE,
+            additions: busbar_plugin_sdk::versions::Additions::NONE,
         });
         Ok(())
     }
@@ -349,7 +352,7 @@ impl Images {
     pub fn outbound_styles(&self) -> Vec<(&str, Vec<&str>)> {
         self.texts(
             KindCode::Auth,
-            busbar_plugin_abi::auth::tag::D_OUTBOUND_STYLE,
+            busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE,
         )
     }
 
@@ -365,7 +368,7 @@ impl Images {
             .described
             .items
             .iter()
-            .filter(|(t, _)| *t == busbar_plugin_abi::auth::tag::D_STYLE_SCHEMA)
+            .filter(|(t, _)| *t == busbar_plugin_sdk::auth::tag::D_STYLE_SCHEMA)
             .filter_map(|(_, b)| crate::chains::style_schema_of(b))
             .find_map(|(word, schema)| (word == style).then_some(schema))
     }
@@ -385,10 +388,10 @@ impl Images {
             .described
             .items
             .iter()
-            .filter(|(t, _)| *t == busbar_plugin_abi::auth::tag::D_STYLE_FLAGS)
+            .filter(|(t, _)| *t == busbar_plugin_sdk::auth::tag::D_STYLE_FLAGS)
             .find_map(|(t, b)| {
-                let rec = busbar_plugin_abi::records::Rec { tag: *t, body: b };
-                let (mask, word) = rec.pod_tail::<busbar_plugin_abi::records::MaskRec>().ok()?;
+                let rec = busbar_plugin_sdk::records::Rec { tag: *t, body: b };
+                let (mask, word) = rec.pod_tail::<busbar_plugin_sdk::records::MaskRec>().ok()?;
                 (word == style.as_bytes()).then_some(mask.mask)
             })
             .unwrap_or(0)
@@ -403,7 +406,7 @@ impl Images {
             .filter(|e| {
                 e.signer.first_party()
                     && e.described.kind == KindCode::Store
-                    && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
+                    && e.described.facts & busbar_plugin_sdk::kinds::store::store::FB_EPHEMERAL != 0
             })
             .map(|e| &*e.identity)
             .collect()
@@ -412,7 +415,7 @@ impl Images {
     /// Round 12: per admitted hook image, its identity and its D_WORD words (§8.4), in admission order. Read
     /// only by the kernel's strategy resolution (§12.25).
     pub fn hook_words(&self) -> Vec<(&str, Vec<&str>)> {
-        self.texts(KindCode::Hook, busbar_plugin_abi::hook::tag::D_WORD)
+        self.texts(KindCode::Hook, busbar_plugin_sdk::hook::tag::D_WORD)
     }
 
     /// Round 12: per issued-credential kind any admitted auth image declares (D_ISSUED_KIND), the shape its
@@ -429,7 +432,7 @@ impl Images {
     pub fn provider_schemas(&self) -> Vec<(&str, &str)> {
         self.texts(
             KindCode::Plane,
-            busbar_plugin_abi::plane::tag::D_PROVIDER_SCHEMA,
+            busbar_plugin_sdk::plane::tag::D_PROVIDER_SCHEMA,
         )
         .into_iter()
         .filter_map(|(identity, texts)| texts.first().map(|schema| (identity, *schema)))
@@ -545,6 +548,9 @@ pub struct Registry {
     /// this registry reserves takes its cell from it, so a candidate's cells never reach the process's installed
     /// source ([`SlotTable::set_breaker_cfgs`]) before it is published.
     breaker_cfgs: OnceLock<BreakerCfgs>,
+    /// SDK rc.2: core's ledger channel, the one every ledger door this registry makes sends its rows down
+    /// ([`Self::with_ledger`]); `None`: a host with no core ledger, whose rows reach no sink.
+    ledger: Option<busbar_ports::ledger::LedgerTx>,
 }
 
 /// One admitted image as `add` left it: the verified identity, its `former_names` words, whether it is
@@ -560,11 +566,11 @@ pub(crate) struct ImageEntry {
     pub(crate) errors: &'static ErrorBook,
     pub(crate) ceilings: [u32; 64],
     /// The header and image `add` admitted (None only for an entry a unit test built by hand).
-    pub(crate) header: Option<busbar_ffi::image::Admitted>,
+    pub(crate) header: Option<busbar_plugin_sdk::ffi::image::Admitted>,
     pub(crate) image: Option<Arc<Image>>,
     /// The ADDED items of its kind the image may state and receive (`Admitted::additions`, row 24 C), set by
     /// `admit` from its stamp's revision. An entry built without an admission (a unit test) states none.
-    pub(crate) additions: busbar_plugin_abi::versions::Additions,
+    pub(crate) additions: busbar_plugin_sdk::versions::Additions,
 }
 
 /// The factory of the kernel seal the store adapter installs (one seal per `StoreAdapter::new`).
@@ -583,6 +589,7 @@ struct Applied {
     caller_upstreams: Vec<Box<str>>,
     token_exchange_upstreams: Vec<Box<str>>,
     route_auth: Option<json::Value>,
+    expected_units: Option<std::collections::BTreeMap<String, f64>>,
     version: u64,
 }
 
@@ -631,7 +638,7 @@ pub enum OpenPurpose {
 pub struct InstanceSpec<'a> {
     pub purpose: OpenPurpose,
     /// One Store-open recovery verdict. Never copied to Applied or a serving/reopen context.
-    pub store_migration: Option<Arc<busbar_plugin_abi::host_side::entry::StoreMigrationAdmission>>,
+    pub store_migration: Option<Arc<busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission>>,
     pub identity: &'a str,
     pub name: &'a str,
     pub config_json: &'a [u8],
@@ -649,6 +656,11 @@ pub struct InstanceSpec<'a> {
     /// (`busbar_kernel::auth::route_auth_facts`). Written only at a D_ROUTE_AUTH_PATH a plane image declared;
     /// None for every other kind and for an open that states none.
     pub route_auth: Option<&'a json::Value>,
+    /// SDK rc.2 (money ruling): the operator's expectation per request of each ledger thing this plane instance
+    /// declares (`<plane>.expected_units`), what core fills a hook's `CostTermRec.expected_units` and a budget
+    /// reserve with. Never written into the plugin's settings. None for every other kind and for a plane block
+    /// that writes none.
+    pub expected_units: Option<&'a std::collections::BTreeMap<String, f64>>,
 }
 
 #[derive(Clone)]
@@ -699,7 +711,15 @@ impl Registry {
             settled: Mutex::new(HashMap::new()),
             legacy: Mutex::new(HashMap::new()),
             breaker_cfgs: OnceLock::new(),
+            ledger: None,
         }
+    }
+
+    /// Every ledger door this registry makes from here on sends its rows to core down `ledger`.
+    #[must_use]
+    pub fn with_ledger(mut self, ledger: busbar_ports::ledger::LedgerTx) -> Self {
+        self.ledger = Some(ledger);
+        self
     }
 
     /// The configured `limits.request_body_max_bytes` as every plane's output ceiling (D_MAX_OUT is clamped at it).
@@ -761,7 +781,7 @@ impl Registry {
             .iter()
             .find(|e| &*e.identity == module)
             .and_then(|e| e.described.formats())
-            .is_some_and(|f| f.flags & busbar_plugin_abi::records::FMT_CHECK_SETTLES != 0)
+            .is_some_and(|f| f.flags & busbar_plugin_sdk::records::FMT_CHECK_SETTLES != 0)
     }
 
     /// D295: whether the image `module` names states `FMT_NARRATES` in its D_FORMATS (core calls `narrate` on no
@@ -772,7 +792,7 @@ impl Registry {
             .iter()
             .find(|e| &*e.identity == module)
             .and_then(|e| e.described.formats())
-            .is_some_and(|f| f.flags & busbar_plugin_abi::records::FMT_NARRATES != 0)
+            .is_some_and(|f| f.flags & busbar_plugin_sdk::records::FMT_NARRATES != 0)
     }
 
     /// The image entry the generic `module:` match resolves: identity first, then `former_names` words.
@@ -838,7 +858,7 @@ impl Registry {
     pub fn outbound_styles(&self) -> Vec<(&str, Vec<&str>)> {
         self.texts(
             KindCode::Auth,
-            busbar_plugin_abi::auth::tag::D_OUTBOUND_STYLE,
+            busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE,
         )
     }
 
@@ -863,10 +883,10 @@ impl Registry {
             .described
             .items
             .iter()
-            .filter(|(t, _)| *t == busbar_plugin_abi::auth::tag::D_STYLE_FLAGS)
+            .filter(|(t, _)| *t == busbar_plugin_sdk::auth::tag::D_STYLE_FLAGS)
             .find_map(|(t, b)| {
-                let rec = busbar_plugin_abi::records::Rec { tag: *t, body: b };
-                let (mask, word) = rec.pod_tail::<busbar_plugin_abi::records::MaskRec>().ok()?;
+                let rec = busbar_plugin_sdk::records::Rec { tag: *t, body: b };
+                let (mask, word) = rec.pod_tail::<busbar_plugin_sdk::records::MaskRec>().ok()?;
                 (word == style.as_bytes()).then_some(mask.mask)
             })
             .unwrap_or(0)
@@ -882,7 +902,7 @@ impl Registry {
             .filter(|e| {
                 e.signer.first_party()
                     && e.described.kind == KindCode::Store
-                    && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
+                    && e.described.facts & busbar_plugin_sdk::kinds::store::store::FB_EPHEMERAL != 0
             })
             .map(|e| &*e.identity)
             .collect()
@@ -891,7 +911,7 @@ impl Registry {
     /// Round 12: per admitted hook image, its identity and its D_WORD words (§8.4), in admission order. Read
     /// only by the kernel's strategy resolution (§12.25).
     pub fn hook_words(&self) -> Vec<(&str, Vec<&str>)> {
-        self.texts(KindCode::Hook, busbar_plugin_abi::hook::tag::D_WORD)
+        self.texts(KindCode::Hook, busbar_plugin_sdk::hook::tag::D_WORD)
     }
 
     /// Round 12: per issued-credential kind any admitted auth image declares (D_ISSUED_KIND), the shape its
@@ -909,7 +929,7 @@ impl Registry {
     pub fn provider_schemas(&self) -> Vec<(&str, &str)> {
         self.texts(
             KindCode::Plane,
-            busbar_plugin_abi::plane::tag::D_PROVIDER_SCHEMA,
+            busbar_plugin_sdk::plane::tag::D_PROVIDER_SCHEMA,
         )
         .into_iter()
         .filter_map(|(identity, texts)| texts.first().map(|schema| (identity, *schema)))
@@ -964,10 +984,11 @@ impl Registry {
                 .open_reserved_instance::<k::Store, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Store, spec.name, &opened.described.metrics)?;
+            let ledger = self.ledger_door(KindCode::Store, spec.name, &opened.described);
             let proxy = crate::call::kinds::store::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             let blocking = proxy.instance().facts
-                & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE
+                & busbar_plugin_sdk::kinds::store::store::F_BLOCKING_FILE
                 != 0;
             let runtime = tokio::runtime::Handle::current();
             let adapter_needs = Arc::clone(&needs);
@@ -979,13 +1000,14 @@ impl Registry {
                     &runtime,
                     adapter_seal,
                     metrics,
+                    ledger,
                     opened.errors,
                 )
             };
             let adapter = if blocking {
                 tokio::task::spawn_blocking(build).await.map_err(|_| {
                     OpenError::Call(CallError::Fault(
-                        busbar_plugin_abi::fail::FaultReason::Panic,
+                        busbar_plugin_sdk::fail::FaultReason::Panic,
                     ))
                 })??
             } else {
@@ -1036,6 +1058,7 @@ impl Registry {
                 .open_reserved_instance::<k::Secret, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Secret, spec.name, &opened.described.metrics)?;
+            let ledger = self.ledger_door(KindCode::Secret, spec.name, &opened.described);
             let proxy = crate::call::kinds::secret::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             self.remember(&spec, KindCode::Secret, &needs, &refs, None);
@@ -1045,7 +1068,8 @@ impl Registry {
                     Arc::clone(&needs),
                     opened.errors,
                 )
-                .recording(metrics),
+                .recording(metrics)
+                .ledgering(ledger),
             );
             Ok(port)
         })
@@ -1088,6 +1112,7 @@ impl Registry {
                 .open_reserved_instance::<k::Auth, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Auth, spec.name, &opened.described.metrics)?;
+            let ledger = self.ledger_door(KindCode::Auth, spec.name, &opened.described);
             // INTERFACE-MOVE row 26: the stated authorization endpoint, judged and pinned once, here.
             let authorization =
                 self.pin_authorization(&spec, &opened.described, &opened.answer.answer())?;
@@ -1104,11 +1129,11 @@ impl Registry {
             )
             .map_err(|e| {
                 OpenError::Call(CallError::Fault(
-                    busbar_plugin_abi::fail::FaultReason::BadRecords(e),
+                    busbar_plugin_sdk::fail::FaultReason::BadRecords(e),
                 ))
             })?;
             self.remember(&spec, KindCode::Auth, &needs, &refs, None);
-            let port: Arc<dyn AuthPort> = Arc::new(adapter.recording(metrics));
+            let port: Arc<dyn AuthPort> = Arc::new(adapter.recording(metrics).ledgering(ledger));
             Ok(AuthOpening {
                 port,
                 limits,
@@ -1163,14 +1188,15 @@ impl Registry {
                 .described
                 .items
                 .iter()
-                .find(|(t, _)| *t == busbar_plugin_abi::hook::tag::D_POINTS)
+                .find(|(t, _)| *t == busbar_plugin_sdk::hook::tag::D_POINTS)
                 .and_then(|(t, b)| {
-                    busbar_plugin_abi::records::Rec { tag: *t, body: b }
-                        .pod::<busbar_plugin_abi::hook::Points>()
+                    busbar_plugin_sdk::records::Rec { tag: *t, body: b }
+                        .pod::<busbar_plugin_sdk::hook::Points>()
                         .ok()
                 })
                 .map_or(0, |p| p.mask);
             let metrics = metric_sink(KindCode::Hook, spec.name, &opened.described.metrics)?;
+            let ledger = self.ledger_door(KindCode::Hook, spec.name, &opened.described);
             self.remember(&spec, KindCode::Hook, &needs, &refs, None);
             let port: Arc<dyn HookPort> = Arc::new(
                 crate::adapters::hook::HookAdapter::new(
@@ -1179,7 +1205,8 @@ impl Registry {
                     points,
                     opened.errors,
                 )
-                .recording(metrics),
+                .recording(metrics)
+                .ledgering(ledger),
             );
             Ok((port, limits))
         })
@@ -1212,6 +1239,7 @@ impl Registry {
                 .open_reserved_instance::<k::Export, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Export, spec.name, &opened.described.metrics)?;
+            let ledger = self.ledger_door(KindCode::Export, spec.name, &opened.described);
             let proxy = crate::call::kinds::export::Proxy::bind(Arc::clone(&opened.instance))
                 .ok_or_else(not_this_kind)?;
             let frame = chains::frame(&opened.described.items);
@@ -1233,7 +1261,7 @@ impl Registry {
             )
             .map_err(OpenError::Call)?;
             self.remember(&spec, KindCode::Export, &needs, &refs, None);
-            let port: Arc<dyn ExportPort> = Arc::new(adapter.recording(metrics));
+            let port: Arc<dyn ExportPort> = Arc::new(adapter.recording(metrics).ledgering(ledger));
             Ok(port)
         })
     }
@@ -1267,7 +1295,7 @@ impl Registry {
             let proxy = crate::call::kinds::plane::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             let frame = chains::frame(&opened.described.items);
-            let describe = crate::adapters::plane::decode_describe(
+            let mut describe = crate::adapters::plane::decode_describe(
                 Records::new(&frame),
                 opened.described.methods,
                 opened.described.facts,
@@ -1275,10 +1303,16 @@ impl Registry {
             .map_err(|e| {
                 OpenError::Unknown(format!("{}: the plane's describe: {}", spec.name, e.0))
             })?;
+            // SDK rc.2: the operator's expectations of the plane's ledger things (the plane states none).
+            if let Some(expected) = spec.expected_units {
+                describe.usage_classes =
+                    busbar_ports::plane::with_expected(&describe.usage_classes, expected)
+                        .map_err(|why| OpenError::Unknown(format!("{}.{why}", spec.name)))?;
+            }
             // The ADDED plane items this image may state, from its admission (row 24 C).
             let additions = self
                 .entry_of(spec.identity)
-                .map_or(busbar_plugin_abi::versions::Additions::NONE, |entry| {
+                .map_or(busbar_plugin_sdk::versions::Additions::NONE, |entry| {
                     entry.additions
                 });
             let metrics = metric_sink(KindCode::Plane, spec.name, &opened.described.metrics)?;
@@ -1324,13 +1358,14 @@ impl Registry {
                 .open_reserved_instance::<k::Transport, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Transport, spec.name, &opened.described.metrics)?;
+            let ledger = self.ledger_door(KindCode::Transport, spec.name, &opened.described);
             let proxy = crate::call::kinds::transport::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             let protocols: Box<[Box<str>]> = opened
                 .described
                 .items
                 .iter()
-                .filter(|(t, _)| *t == busbar_plugin_abi::transport::tag::D_PROTOCOL)
+                .filter(|(t, _)| *t == busbar_plugin_sdk::transport::tag::D_PROTOCOL)
                 .filter_map(|(_, b)| core::str::from_utf8(b).ok())
                 .map(Box::from)
                 .collect();
@@ -1361,6 +1396,7 @@ impl Registry {
                 protocols,
                 listener_slots,
                 metrics,
+                ledger,
             )
             .map_err(crate::answer::open_error)?
             .with_declares(declares);
@@ -1447,7 +1483,7 @@ impl Registry {
     pub fn narrate<'a>(
         &'a self,
         s: &InstanceSpec<'_>,
-        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+        lanes: &'a [busbar_plugin_sdk::plugin::Lane<'a>],
     ) -> BoxFut<'a, Result<Vec<BootLine>, OpenError>> {
         let owned = OwnedSpec::new(s);
         Box::pin(async move {
@@ -1476,7 +1512,7 @@ impl Registry {
             e.described.kind == KindCode::Auth
                 && &*e.identity == identity
                 && e.described.items.iter().any(|(t, b)| {
-                    *t == busbar_plugin_abi::auth::tag::D_JUDGE_CREDENTIAL && b == style.as_bytes()
+                    *t == busbar_plugin_sdk::auth::tag::D_JUDGE_CREDENTIAL && b == style.as_bytes()
                 })
         })
     }
@@ -1517,9 +1553,10 @@ impl Registry {
     /// (257b: no plugin name, branch or table anywhere on this path), so every secret instance a store's open asks
     /// for through SECRET is already open. Every `open_<kind>` (boot, reload, admin install) binds the bag with
     /// `binder.bind_any` on an unstamped boot and `binder.bind` otherwise (§7.2, §12.7), decodes the optional
-    /// CONFIG + CORE_CFG* after INSTANCE with `settled::decode_settled`, validates CONFIG against D_SCHEMA, maps it
-    /// and every CORE_CFG value back through core's reference map with `binder.unbind_refs`, and keeps the owned
-    /// `Settled` for its caller's write-back (§7.2: step 5, step 5W, the reload path or the admin config store).
+    /// CONFIG + CORE_CFG* after INSTANCE with `settled::decode_settled` (no schema validation: the plugin's
+    /// answer is final), maps it and every CORE_CFG value back through core's reference map with
+    /// `binder.unbind_refs`, and keeps the owned `Settled` for its caller's write-back (§7.2: step 5, step 5W, the
+    /// reload path or the admin config store).
     /// REFUSED => `OpenError::Refused` naming the instance index and its configured module, with the plugin's
     /// scrubbed text (or core's own `migrate_admit` text, §5); what that means at boot, reload and admin install
     /// is §7.2's "Refusal" rule, and a reload or admin install refused R_CONFLICT LIVE_WRITER is §7.2's "Live
@@ -1656,6 +1693,7 @@ impl Registry {
                 caller_upstreams: &stored.caller_upstreams,
                 token_exchange_upstreams: &stored.token_exchange_upstreams,
                 route_auth: stored.route_auth.as_ref(),
+                expected_units: stored.expected_units.as_ref(),
             };
             self.check_endpoints_with_refs(&spec, &stored.refs).await?;
             let port =
@@ -1717,6 +1755,7 @@ impl Registry {
                 caller_upstreams: s.caller_upstreams.to_vec(),
                 token_exchange_upstreams: s.token_exchange_upstreams.to_vec(),
                 route_auth: s.route_auth.cloned(),
+                expected_units: s.expected_units.cloned(),
                 version,
             },
         );
@@ -1754,7 +1793,7 @@ impl Registry {
                 &paths(tag::D_SECRET_PATH),
                 &paths(tag::D_TRUST_PATH),
                 &if instances[at].0 == KindCode::Export {
-                    paths(busbar_plugin_abi::export::tag::D_DEST_PATH)
+                    paths(busbar_plugin_sdk::export::tag::D_DEST_PATH)
                 } else {
                     Vec::new()
                 },
@@ -1842,19 +1881,19 @@ pub(crate) enum CoreValue {
 pub(crate) const CORE_WRITTEN: [(KindCode, u16, &str, CoreValue); 3] = [
     (
         KindCode::Export,
-        busbar_plugin_abi::export::tag::D_SCOPES_PATH,
+        busbar_plugin_sdk::export::tag::D_SCOPES_PATH,
         "pull scopes",
         CoreValue::ProducerScopes,
     ),
     (
         KindCode::Plane,
-        busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH,
+        busbar_plugin_sdk::plane::tag::D_PUBLIC_URL_PATH,
         "public_url",
         CoreValue::PublicUrl,
     ),
     (
         KindCode::Plane,
-        busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
+        busbar_plugin_sdk::plane::tag::D_ROUTE_AUTH_PATH,
         "route auth facts",
         CoreValue::RouteAuth,
     ),
@@ -1880,14 +1919,14 @@ impl Described {
             && self
                 .items
                 .iter()
-                .any(|(t, _)| *t == busbar_plugin_abi::secret::tag::D_RESOLVES_OFFLINE)
+                .any(|(t, _)| *t == busbar_plugin_sdk::secret::tag::D_RESOLVES_OFFLINE)
     }
 
     /// MIGRATE-INTERFACE M3: the image's D_FORMATS as it wrote it (`None` when the describe has none). Kept for the
     /// report and `--list-plugins`; core never judges a bag by it.
-    pub fn formats(&self) -> Option<busbar_plugin_abi::records::FormatsRec> {
+    pub fn formats(&self) -> Option<busbar_plugin_sdk::records::FormatsRec> {
         let (t, body) = self.items.iter().find(|(t, _)| *t == tag::D_FORMATS)?;
-        busbar_plugin_abi::records::Rec { tag: *t, body }.pod().ok()
+        busbar_plugin_sdk::records::Rec { tag: *t, body }.pod().ok()
     }
 
     /// INTERFACE-MOVE row 17 (row 13 folded in): the image's D_ENDPOINT_PATH positions in describe order, each with
@@ -1895,6 +1934,20 @@ impl Described {
     /// never decoded again. Read at check time only. A browser login reads its `browser-redirect` ones.
     pub fn endpoint_paths(&self) -> &[busbar_ports::codec::endpoint_paths::EndpointPath] {
         &self.endpoint_paths
+    }
+
+    /// SDK rc.2: the ledger things this image declared (its D_LEDGER items, judged once by `decode_described`), in
+    /// describe order: the only things its LEDGER rows may name.
+    pub fn ledger_things(&self) -> std::sync::Arc<[Box<str>]> {
+        self.items
+            .iter()
+            .filter(|(t, _)| *t == tag::D_LEDGER)
+            .filter_map(|(_, body)| {
+                busbar_plugin_sdk::host_side::answer::decode_ledger_decl(body)
+                    .ok()
+                    .map(Box::from)
+            })
+            .collect()
     }
 
     /// Exact describe texts, in image order. Admission validates D_UPSTREAM_PATH before exposing it.
@@ -1914,7 +1967,7 @@ impl Described {
     /// before the plane reads it, as from an unnamed library entry (LINE-INLINE-CORE-KEYS).
     pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
         let walks_registrations = !self.walks_provider_members();
-        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+        self.paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_registrations)
     }
 
@@ -1923,27 +1976,27 @@ impl Described {
     /// (ROOT-TERM-CUT G4).
     pub fn member_paths(&self) -> impl Iterator<Item = &str> {
         let walks_members = self.walks_provider_members();
-        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+        self.paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_members)
     }
 
     /// Where this image keeps its member sets in its block: its D_GROUP_PATH pointers, in image
     /// order, whatever else it states.
     pub fn set_paths(&self) -> impl Iterator<Item = &str> {
-        self.paths(busbar_plugin_abi::plane::tag::D_GROUP_PATH)
+        self.paths(busbar_plugin_sdk::plane::tag::D_GROUP_PATH)
     }
 
     /// Where this image keeps its members in its block: its D_UPSTREAM_PATH pointers, in image
     /// order, whatever else it states (unlike [`Self::member_paths`], which asks two more
     /// statements of it).
     pub fn all_member_paths(&self) -> impl Iterator<Item = &str> {
-        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+        self.paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
     }
 
     /// The catalog reads this plane's members: it states protocol words (D_PROVIDER_PROTOCOL) and the provider
     /// schema (D_PROVIDER_SCHEMA) the catalog judges a member's plane-owned keys by.
     fn walks_provider_members(&self) -> bool {
-        use busbar_plugin_abi::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA};
+        use busbar_plugin_sdk::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA};
         self.paths(D_PROVIDER_PROTOCOL).next().is_some()
             && self.paths(D_PROVIDER_SCHEMA).next().is_some()
     }
@@ -1977,7 +2030,7 @@ impl Described {
         if self.kind != KindCode::Plane {
             return Ok(());
         }
-        for p in self.paths(busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH) {
+        for p in self.paths(busbar_plugin_sdk::plane::tag::D_CALLER_UPSTREAMS_PATH) {
             let facts = self.upstream_binding_facts(caller_upstreams, token_exchange_upstreams);
             // Accept the older array only when it still matches the resolved callers.
             chains::set_at(v, p, facts, name, Some("caller_upstreams"))?;
@@ -2068,7 +2121,7 @@ impl Described {
                     .collect::<Vec<_>>(),
             )
         };
-        if self.facts & busbar_plugin_abi::plane::FB_UPSTREAM_BINDING_FACTS == 0 {
+        if self.facts & busbar_plugin_sdk::plane::FB_UPSTREAM_BINDING_FACTS == 0 {
             return names(callers);
         }
         let mut facts = json::Map::new();
@@ -2270,7 +2323,7 @@ fn decode_errors<'a>(
         [one] => *one,
         _ => return None,
     };
-    if body.is_empty() || body.len() % 2 != 0 || body.len() > 512 {
+    if body.is_empty() || !body.len().is_multiple_of(2) || body.len() > 512 {
         return None;
     }
     let mut numbers: Vec<u16> = Vec::with_capacity(body.len() / 2);
@@ -2346,32 +2399,28 @@ pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), O
         text,
         error: None,
     };
-    for rec in Records::new(answer) {
-        let rec =
-            rec.map_err(|_| refuse(format!("{name}: the check answer holds a malformed record")))?;
-        if rec.tag == tag::CONFIG || rec.tag == tag::CORE_CFG {
-            return Err(refuse(format!(
-                "{name}: the check answer holds settled records, but the image does not state FMT_CHECK_SETTLES"
-            )));
-        }
+    use busbar_plugin_sdk::host_side::codec::check::{holds_any, SETTLED_TAGS};
+    match holds_any(answer, &SETTLED_TAGS) {
+        Err(_) => Err(refuse(format!("{name}: the check answer holds a malformed record"))),
+        Ok(true) => Err(refuse(format!(
+            "{name}: the check answer holds settled records, but the image does not state FMT_CHECK_SETTLES"
+        ))),
+        Ok(false) => Ok(()),
     }
-    Ok(())
 }
 
 /// D295: BOOT_LINE records are accepted only from an image whose D_FORMATS states `FMT_NARRATES`; from any other
 /// they are refused (R_CONFIG).
 pub(crate) fn refuse_unstated_narration(answer: &[u8], name: &str) -> Result<(), OpenError> {
-    for rec in Records::new(answer) {
-        let rec = rec.map_err(|_| {
-            boot_line_refusal(format!("{name}: the answer holds a malformed record"))
-        })?;
-        if rec.tag == tag::BOOT_LINE {
-            return Err(boot_line_refusal(format!(
-                "{name}: the answer holds boot lines, but the image does not state FMT_NARRATES"
-            )));
-        }
+    match busbar_plugin_sdk::host_side::codec::check::holds_any(answer, &[tag::BOOT_LINE]) {
+        Err(_) => Err(boot_line_refusal(format!(
+            "{name}: the answer holds a malformed record"
+        ))),
+        Ok(true) => Err(boot_line_refusal(format!(
+            "{name}: the answer holds boot lines, but the image does not state FMT_NARRATES"
+        ))),
+        Ok(false) => Ok(()),
     }
-    Ok(())
 }
 
 fn boot_line_refusal(text: String) -> OpenError {
@@ -2402,29 +2451,20 @@ pub struct BootLine {
 /// BOOT_LINE_STDERR or BOOT_LINE_INFO, a nonzero `_r` or a line that is not UTF-8 refuses CONFIG naming the
 /// instance.
 pub(crate) fn decode_boot_lines(answer: &[u8], name: &str) -> Result<Vec<BootLine>, OpenError> {
-    use busbar_plugin_abi::records::{BootLineRec, BOOT_LINE_INFO, BOOT_LINE_STDERR};
     let invalid = |why: &str| boot_line_refusal(format!("{name}: narrate {why}"));
     let mut lines = Vec::new();
-    for rec in Records::new(answer) {
-        let rec = rec.map_err(|_| invalid("answered a malformed record"))?;
-        if rec.tag != tag::BOOT_LINE {
-            return Err(invalid("answered a record that is not a boot line"));
-        }
-        let (head, text) = rec
-            .pod_tail::<BootLineRec>()
-            .map_err(|_| invalid("answered a boot line without its BootLineRec"))?;
-        let kind = match (head.kind, head._r) {
-            (BOOT_LINE_STDERR, 0) => BootLineKind::Stderr,
-            (BOOT_LINE_INFO, 0) => BootLineKind::Info,
-            _ => return Err(invalid("answered a boot line of an unknown kind")),
-        };
-        let text = core::str::from_utf8(text)
-            .map_err(|_| invalid("answered a boot line that is not UTF-8"))?;
+    // The records are read by the sdk (`read_boot_lines`); core words the refusal.
+    busbar_plugin_sdk::host_side::codec::check::read_boot_lines(answer, &mut |line| {
         lines.push(BootLine {
-            kind,
-            text: Box::from(text),
+            kind: if line.stderr {
+                BootLineKind::Stderr
+            } else {
+                BootLineKind::Info
+            },
+            text: Box::from(line.text),
         });
-    }
+    })
+    .map_err(invalid)?;
     Ok(lines)
 }
 
@@ -2448,38 +2488,20 @@ fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, 
         error: None,
     };
     let mut out = Vec::new();
-    for rec in Records::new(answer) {
-        let rec = rec.map_err(|_| invalid("malformed record"))?;
-        if rec.tag != tag::ENDPOINT {
-            continue;
-        }
-        if out.len() == ENDPOINTS_MAX {
-            return Err(invalid("more than 16"));
-        }
-        let (head, dest) = rec
-            .pod_tail::<EndpointRec>()
-            .map_err(|_| invalid("bad size"))?;
-        if head.op != op::OPEN && head.op != op::FETCH {
-            return Err(invalid("op"));
-        }
-        let known = need_flag::TLS_MASK | (0xF << 16);
-        if head.flags & !known != 0 || (head.flags >> 16) & 0xF > egress::LOOPBACK_ALLOWED {
-            return Err(invalid("flags"));
-        }
-        if dest.len() > ENDPOINT_DEST_MAX {
-            return Err(invalid("dest over 2,048 bytes"));
-        }
-        let dest = core::str::from_utf8(dest).map_err(|_| invalid("dest not UTF-8"))?;
+    // The records are read by the sdk (`read_endpoints`); core refuses a destination holding userinfo.
+    busbar_plugin_sdk::host_side::codec::check::read_endpoints(answer, &mut |endpoint| {
         // PLUGIN-URL-CREDENTIAL: refused here, before any judgement that prints the destination.
-        if busbar_contract::net::dest_holds_userinfo(dest) {
-            return Err(invalid(busbar_contract::net::DEST_USERINFO_REFUSED));
+        if busbar_contract::net::dest_holds_userinfo(endpoint.dest) {
+            return Err(busbar_contract::net::DEST_USERINFO_REFUSED);
         }
         out.push(DeclaredEndpoint {
-            op: head.op,
-            flags: head.flags,
-            dest: dest.into(),
+            op: endpoint.op,
+            flags: endpoint.flags,
+            dest: endpoint.dest.into(),
         });
-    }
+        Ok(())
+    })
+    .map_err(invalid)?;
     Ok(out)
 }
 
@@ -2592,11 +2614,11 @@ fn judge_endpoints(
     Ok(())
 }
 
-/// Round 14: one slot's state word and §10.6 ceiling row are `busbar_plugin_abi`'s `SlotCell` (the abi crate
+/// Round 14: one slot's state word and §10.6 ceiling row are `busbar_plugin_sdk`'s `SlotCell` (the abi crate
 /// owns the type because the host-side `Instance` reaches it). The registry's table keeps one `Arc<SlotCell>` per
 /// leased slot and hands the same `Arc` to the lease and then to the `Instance`, so the watchdog's quarantine and
 /// the instance's `is_live` read one word.
-pub use busbar_plugin_abi::host_side::driver::SlotCell;
+pub use busbar_plugin_sdk::host_side::driver::SlotCell;
 
 /// PLUGIN-FAULT-POLICY v3: each instance's one breaker cell, mirrored into its slot's state word.
 mod breaker;
@@ -2835,7 +2857,7 @@ impl SlotTable {
         &self,
         slot: u32,
         image_owned: bool,
-        reason: busbar_plugin_abi::fail::FaultReason,
+        reason: busbar_plugin_sdk::fail::FaultReason,
     ) {
         self.fault_judged(slot, image_owned, reason, false);
     }
@@ -2846,7 +2868,7 @@ impl SlotTable {
         &self,
         slot: u32,
         image_owned: bool,
-        reason: busbar_plugin_abi::fail::FaultReason,
+        reason: busbar_plugin_sdk::fail::FaultReason,
         refused: bool,
     ) {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2881,6 +2903,9 @@ impl SlotTable {
         e.cell.store(None);
         e.record.store(None);
         e.breaker.store(None);
+        // rc.2 HOSTDIGEST: every digest stream the instance left open is wiped before the slot can be leased
+        // again (the last entry that could run under it has returned).
+        busbar_plugin_sdk::host_side::digest_streams::close_slot(slot);
         cold.0.push(slot);
         if let Some(kind) = kind {
             self.note_open_until_locked(kind);
@@ -3143,10 +3168,10 @@ pub(crate) struct KindItems {
 
 fn decode_kind_items(
     described: &Described,
-    describe: busbar_plugin_abi::records::Records<'_>,
+    describe: busbar_plugin_sdk::records::Records<'_>,
     identity: &str,
 ) -> Result<KindItems, Refusal> {
-    let bad = |field: &'static str, e: busbar_plugin_abi::records::RecErr| {
+    let bad = |field: &'static str, e: busbar_plugin_sdk::records::RecErr| {
         Refusal::new(
             RefusalCode::DescribeInvalid,
             field,
@@ -3324,6 +3349,42 @@ pub fn set_health_sink(sink: HealthSink) {
     let _ = HEALTH_SINK.set(sink);
 }
 
+/// OWNER (rc.2, the one generic load step: settings > validate > load or fail): where a plugin's refusal to load
+/// is logged and audited: `sink(kind, instance, code, reason)`, with `kind` the manifest word, `instance` the
+/// configured name, `code` the plugin's FAIL code and `reason` the plugin's own text, scrubbed and cut as every
+/// plugin text (`scrub::fail_text`). The root installs it (it writes the log line and the engine audit row as
+/// [`declined_message`]); this crate cannot name the kernel's audit.
+pub type DeclineSink = fn(&'static str, &str, u32, &str);
+
+/// The installed [`DeclineSink`]. A second installation is ignored. Called once per declined load (cold).
+static DECLINE_SINK: OnceLock<DeclineSink> = OnceLock::new();
+
+/// Install the process's decline sink: where a plugin that declined to load is logged and audited. A second call
+/// is ignored.
+pub fn set_decline_sink(sink: DeclineSink) {
+    let _ = DECLINE_SINK.set(sink);
+}
+
+/// The words a declined load is logged and audited with: `plugin declined to load: <the plugin's reason>`.
+#[must_use]
+pub fn declined_message(reason: &str) -> String {
+    format!("plugin declined to load: {reason}")
+}
+
+/// A refusal of the generic load step as the open's error: when the plugin itself refused (its FAIL at `check` or
+/// `open`, `OpenError::Config` / `OpenError::Failed` built from its answer), the decline is reported once to the
+/// installed sink with the plugin's code and reason. The error is returned unchanged: the instance is not loaded.
+pub(crate) fn declined(kind: KindCode, instance: &str, error: OpenError) -> OpenError {
+    if let (
+        Some(sink),
+        OpenError::Config { code, text, .. } | OpenError::Failed { code, text, .. },
+    ) = (DECLINE_SINK.get(), &error)
+    {
+        sink(kind.word(), instance, *code, text);
+    }
+    error
+}
+
 /// The call gate's report of a recovery probe it let in (`call::Probe`, holding the probe generation `won` it won),
 /// settled on the process's slot table. Cold: only a call that won a probe reaches it.
 pub(crate) fn settle_probe(slot: u32, epoch: u32, won: u64, probed: Probed) {
@@ -3372,7 +3433,7 @@ pub fn reopen_instance(kind: &str, name: &str) -> Option<Result<Reopen, UnknownK
 /// (integrity evidence). None before the process's plugin resources exist. The lease releases the slot when dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub fn faulted_instance_for_test(kind: KindCode, name: &str, stopped: bool) -> Option<SlotLease> {
-    use busbar_plugin_abi::fail::FaultReason;
+    use busbar_plugin_sdk::fail::FaultReason;
     let table = ACTIVE.get()?;
     let lease = table.alloc(
         SlotRecord {
@@ -3443,19 +3504,20 @@ pub(crate) fn install_sinks(slots: &Arc<SlotTable>) -> Result<(), String> {
             Err("process plugin sinks already belong to another slot table".into())
         };
     }
-    busbar_plugin_abi::host_side::watch::init();
-    busbar_plugin_abi::host_side::driver::set_fault_sink(|slot, image_owned, reason| {
+    crate::host_fns::install();
+    busbar_plugin_sdk::host_side::watch::init();
+    busbar_plugin_sdk::host_side::driver::set_fault_sink(|slot, image_owned, reason| {
         if let Some(table) = ACTIVE.get() {
             table.fault(slot, image_owned, reason);
         }
     });
-    busbar_plugin_abi::host_side::driver::set_refusal_sink(|slot, reason| {
+    busbar_plugin_sdk::host_side::driver::set_refusal_sink(|slot, reason| {
         if let Some(table) = ACTIVE.get() {
             table.refused(slot, reason);
         }
     });
-    busbar_plugin_abi::host_side::host_vt::set_log_sink(log_sink);
-    busbar_plugin_abi::host_side::host_vt::set_log_level(
+    busbar_plugin_sdk::host_side::host_vt::set_log_sink(log_sink);
+    busbar_plugin_sdk::host_side::host_vt::set_log_level(
         match tracing::level_filters::LevelFilter::current() {
             tracing::level_filters::LevelFilter::OFF => 0,
             tracing::level_filters::LevelFilter::ERROR => 1,
@@ -3475,7 +3537,7 @@ fn log_sink(slot: Option<u32>, level: u32, error: u32, msg: &str) {
     else {
         return;
     };
-    let shown = busbar_plugin_abi::host_side::scrub::fail_text(&rec.scrub, msg);
+    let shown = busbar_plugin_sdk::host_side::scrub::fail_text(&rec.scrub, msg);
     let code = rec
         .errors
         .resolve(error, &rec.undeclared_warned)
@@ -3493,7 +3555,7 @@ fn log_sink(slot: Option<u32>, level: u32, error: u32, msg: &str) {
 /// The proxy of a kind refused an instance of another kind: a registry bug, never a plugin's.
 fn not_this_kind() -> OpenError {
     OpenError::Call(CallError::Fault(
-        busbar_plugin_abi::fail::FaultReason::BadInstance,
+        busbar_plugin_sdk::fail::FaultReason::BadInstance,
     ))
 }
 
@@ -3561,7 +3623,7 @@ fn secret_handles(v: &json::Value, out: &mut Vec<u32>) {
 #[cfg(test)]
 mod endpoint_decode_tests {
     use super::*;
-    use busbar_plugin_abi::records::{Reply, Writer};
+    use busbar_plugin_sdk::records::{Reply, Writer};
 
     const NAME: &str = "store-x";
 
@@ -3747,6 +3809,9 @@ pub mod authorization;
 #[cfg(test)]
 mod authorization_tests;
 
+#[cfg(test)]
+mod declined_tests;
+
 /// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
 /// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the
 /// ceiling liveness check, the answer parse and `decode_described` (D_SCHEMA held to core's validator) and the
@@ -3756,7 +3821,9 @@ pub(crate) fn describe_with(
     max_out: usize,
     identity: &str,
     kind: KindCode,
-    cross: impl FnOnce(&mut busbar_ffi::host::OutLease) -> busbar_ffi::raw::Status,
+    cross: impl FnOnce(
+        &mut busbar_plugin_sdk::ffi::host::OutLease,
+    ) -> busbar_plugin_sdk::ffi::raw::Status,
 ) -> Result<(Described, KindItems), Refusal> {
     let named = |r: Refusal| r.named(identity);
     let lease = slots.alloc(
@@ -3811,19 +3878,19 @@ pub(crate) fn describe_with(
 
 /// The checks `admit_described` applies after describe that read only the decoded describe, for an inspection
 /// (DES-443 r3 §3.3): the §10.6 ceiling row. NameConflict is not an inspection's concern (no configuration is admitted).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<(), Refusal> {
     let declared: Vec<(u64, u64)> = described
         .items
         .iter()
         .filter(|(t, _)| *t == tag::D_CEILING)
         .filter_map(|(t, b)| {
-            let rec = busbar_plugin_abi::records::Rec { tag: *t, body: b };
+            let rec = busbar_plugin_sdk::records::Rec { tag: *t, body: b };
             rec.pod::<CeilingRec>().ok().map(|c| (c.method, c.micros))
         })
         .collect();
     let blocking = described.kind == KindCode::Store
-        && described.facts & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE != 0;
+        && described.facts & busbar_plugin_sdk::kinds::store::store::F_BLOCKING_FILE != 0;
     crate::watchdog::ceiling_row(&declared, blocking)
         .map(drop)
         .map_err(|have| Refusal {
@@ -3834,4 +3901,26 @@ pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<()
             want: "one CeilingRec per kind method bit 0..=55 or CEIL_OPEN".to_owned(),
             link: None,
         })
+}
+
+impl Registry {
+    /// SDK rc.2: the instance's ledger door, made at open from its describe (its D_LEDGER things) over this
+    /// registry's ledger channel ([`Self::with_ledger`]); `None` when the image declared none, so a LEDGER row
+    /// it states is a FAULT (an undeclared thing).
+    fn ledger_door(
+        &self,
+        kind: KindCode,
+        name: &str,
+        described: &Described,
+    ) -> Option<Arc<busbar_ports::ledger::InstanceLedger>> {
+        let things = described.ledger_things();
+        (!things.is_empty()).then(|| {
+            Arc::new(busbar_ports::ledger::InstanceLedger::new(
+                kind,
+                name,
+                things,
+                self.ledger.clone(),
+            ))
+        })
+    }
 }

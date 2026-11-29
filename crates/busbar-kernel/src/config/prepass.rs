@@ -29,6 +29,7 @@ pub(crate) struct Lifted {
     listen_explicit: bool,
     plane_rate_cards: super::PlaneRateCards,
     plane_fees: super::PlaneFeesMap,
+    plane_expected_units: super::PlaneExpectedUnits,
     plane_insecure_transport: super::PlaneInsecureTransport,
     plane_routes: super::PlaneRoutes,
     /// Each plane section's top-level core words ([`PLANE_SECTION_CORE_WORDS`]), by instance.
@@ -51,6 +52,7 @@ impl Lifted {
         deploy.listen_explicit = self.listen_explicit;
         deploy.plane_rate_cards = self.plane_rate_cards;
         deploy.plane_fees = self.plane_fees;
+        deploy.plane_expected_units = self.plane_expected_units;
         deploy.plane_insecure_transport = self.plane_insecure_transport;
         deploy.plane_routes = self.plane_routes;
         deploy.plane_reserved = self.plane_reserved;
@@ -161,6 +163,26 @@ fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
     })
 }
 
+/// SDK rc.2 (money ruling): a plane's `expected_units:`, `{<thing>: <count>}`: the operator's expectation per
+/// request of each ledger thing, each a finite number at or above zero. `Err` is the refusal's tail, written
+/// after the section key (`: ...` or `.<thing>: ...`). Whether each thing is one the plane declares is judged
+/// when the plane opens (its describe is known there).
+fn read_expected_units(
+    expected: busbar_contract::yaml::Value,
+) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    let read: std::collections::BTreeMap<String, f64> = busbar_contract::yaml::from_value(expected)
+        .map_err(|e| format!(": a map of ledger things to counts: {e}"))?;
+    if let Some((thing, value)) = read
+        .iter()
+        .find(|(_, value)| !value.is_finite() || **value < 0.0)
+    {
+        return Err(format!(
+            ".{thing}: {value} is not a count (a finite number at or above zero)"
+        ));
+    }
+    Ok(read)
+}
+
 /// A plane's `rate_card:`, each entry read under its lane: an entry the rate card cannot hold is
 /// refused naming the lane it prices (`lane '<name>': ...`).
 fn read_rate_card(
@@ -215,6 +237,14 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
             per_session,
         };
         lifted.plane_fees.insert(plane.to_string(), fees);
+    }
+    if let Some(expected) = take(busbar_contract::section::PLANE_EXPECTED_UNITS_KEY) {
+        let key = busbar_contract::section::PLANE_EXPECTED_UNITS_KEY;
+        let expected = read_expected_units(expected)
+            .map_err(|why| D::Error::custom(format!("{section_key}.{key}{why}")))?;
+        lifted
+            .plane_expected_units
+            .insert(plane.to_string(), expected);
     }
     if let Some(accept) = take(PLANE_INSECURE_TRANSPORT_KEY) {
         lifted
@@ -698,31 +728,31 @@ pub fn deploy_from_yaml_value(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/recognizer_tests.rs"]
 mod recognizer_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/plane_remainder_tests.rs"]
 mod plane_remainder_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/document_metadata_tests.rs"]
 mod document_metadata_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/prepass_tests.rs"]
 mod source_declarations_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/reserved_key_tests.rs"]
 mod reserved_key_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/registration_hooks_read.rs"]
 mod registration_hooks_read;

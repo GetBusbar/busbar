@@ -24,12 +24,12 @@
 
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::auth::BAD_CREDENTIAL;
-use busbar_plugin_abi::hook::{
+use busbar_plugin_sdk::auth::BAD_CREDENTIAL;
+use busbar_plugin_sdk::hook::{
     CandidateRec, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE, STAGE_RESPONSE,
     STAGE_ROUTING, S_STAGE, VERB_ABSTAIN, VERB_PREFER,
 };
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::suites::{self, AuthCase, Expect};
@@ -54,6 +54,7 @@ fn cx() -> CallCx {
         deadline: Instant::now() + Duration::from_secs(30),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -163,7 +164,7 @@ fn export_deliver_states_the_batchs_line_count_and_every_head_number() {
         let answer = h
             .block_on(port.deliver(
                 cx(),
-                busbar_plugin_abi::export::STREAM_LOGS,
+                busbar_plugin_sdk::export::STREAM_LOGS,
                 delivery,
                 attempt,
                 lines,
@@ -180,7 +181,7 @@ fn export_deliver_states_the_batchs_line_count_and_every_head_number() {
         assert_eq!(
             head,
             ref_export::Head {
-                stream: busbar_plugin_abi::export::STREAM_LOGS,
+                stream: busbar_plugin_sdk::export::STREAM_LOGS,
                 delivery,
                 attempt,
                 lines: lines.len() as u32,
@@ -282,8 +283,6 @@ fn hook_route_hands_over_the_candidates_in_view_order() {
     let rec = |index| CandidateRec {
         index,
         flags: 0,
-        context_max: 0,
-        cost_per_mtok_micros: 0,
         latency_ms: 0,
         budget_remaining_micros: 0,
         error_rate_ppm: 0,
@@ -299,6 +298,7 @@ fn hook_route_hands_over_the_candidates_in_view_order() {
         provider: "p",
         tier: None,
         tags: &[],
+        capacity: &[],
         cost_terms: &[],
     };
     let candidates = [candidate(0, "m0"), candidate(1, "m1"), candidate(2, "m2")];

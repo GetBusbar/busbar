@@ -24,14 +24,14 @@ use std::time::Duration;
 
 use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
-use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
+use busbar_plugin_sdk::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS, W_PROVIDER,
-    W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
+    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_MEMBER, W_NEEDS, W_PROVIDER, W_SIGHT, W_STICKY,
+    W_STREAM, W_UPSTREAM,
 };
-use busbar_plugin_abi::records::{self, Reply, Writer};
-use busbar_plugin_abi::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::records::{self, Reply, Writer};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_ports::codec::plane::{encode_refusal, encode_upstream_head};
 use busbar_ports::plane::wants::STICKY_KEY_MAX;
 use busbar_ports::plane::TargetIn;
@@ -46,7 +46,7 @@ use super::port_session::{
 use super::HeadFields;
 use crate::retry::{Retry, RetryPolicy, RetrySite};
 
-/// Test support: how many times this thread read a FORWARD's wants ([`Wants::from_facts`]).
+// Test support: how many times this thread read a FORWARD's wants ([`Wants::from_facts`]).
 #[cfg(test)]
 thread_local! {
     pub(crate) static FROM_FACTS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -60,11 +60,11 @@ pub struct Wants {
     /// W_MEMBER: the member, or member group, of the route's walk the request names (the selector the one
     /// walk resolves).
     pub member: Option<Box<str>>,
+    /// W_STREAM: the client asked for a streamed answer.
     pub stream: bool,
-    pub capability: Option<Box<str>>,
     /// W_UPSTREAM: the walk tries only this member and never reroutes.
     pub upstream: Option<Box<str>>,
-    /// W_STICKY (or the older W_AFFINITY): the sticky-routing key (≤ 256 bytes).
+    /// W_STICKY: the sticky-routing key (≤ 256 bytes).
     pub sticky: Option<Box<str>>,
     /// W_SIGHT: the FORWARD is the operator's sighting fetch of its W_UPSTREAM member, never a
     /// forwarded request. Only an operator egress walks it (`port_egress`); every other walk that
@@ -92,6 +92,15 @@ pub struct Need {
 pub struct Needs(indexmap::IndexMap<Box<str>, u64, foldhash::fast::RandomState>);
 
 impl Needs {
+    /// Every need of `needs` raised into one set, in order (what `FromIterator` and the `From`s build).
+    fn raised(needs: impl IntoIterator<Item = Need>) -> Self {
+        let mut held = Self::default();
+        for need in needs {
+            held.raise(need);
+        }
+        held
+    }
+
     /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
     pub fn raise(&mut self, need: Need) {
         let least = self.0.entry(need.name).or_insert(need.at_least);
@@ -145,23 +154,19 @@ impl PartialEq<Vec<Need>> for Needs {
 
 impl FromIterator<Need> for Needs {
     fn from_iter<I: IntoIterator<Item = Need>>(needs: I) -> Self {
-        let mut held = Self::default();
-        for need in needs {
-            held.raise(need);
-        }
-        held
+        Self::raised(needs)
     }
 }
 
 impl From<Vec<Need>> for Needs {
     fn from(needs: Vec<Need>) -> Self {
-        needs.into_iter().collect()
+        Self::raised(needs)
     }
 }
 
 impl<const N: usize> From<[Need; N]> for Needs {
     fn from(needs: [Need; N]) -> Self {
-        needs.into_iter().collect()
+        Self::raised(needs)
     }
 }
 
@@ -187,13 +192,10 @@ impl Wants {
         #[cfg(test)]
         FROM_FACTS_READS.with(|reads| reads.set(reads.get() + 1));
         let mut wants = Wants::default();
-        // The older names count only where the plane states no new one, whatever their order.
-        let mut legacy_sticky = None;
         for (key, value) in facts {
             match (*key, value) {
                 (W_MEMBER, FactVal::Text(t)) => wants.member = Some(t.clone()),
                 (W_STREAM, FactVal::U(n)) => wants.stream = *n != 0,
-                (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
                 (W_SIGHT, FactVal::U(n)) => wants.sight = *n != 0,
                 (W_PROVIDER, FactVal::Text(t)) => wants.provider = Some(t.clone()),
@@ -205,13 +207,9 @@ impl Wants {
                 (W_STICKY, FactVal::Text(t)) if t.len() <= STICKY_KEY_MAX => {
                     wants.sticky = Some(t.clone());
                 }
-                (W_AFFINITY, FactVal::Text(t)) if t.len() <= STICKY_KEY_MAX => {
-                    legacy_sticky = Some(t.clone());
-                }
                 _ => {}
             }
         }
-        wants.sticky = wants.sticky.or(legacy_sticky);
         wants
     }
 
@@ -350,11 +348,57 @@ pub struct Failure {
     pub retry_after_s: u64,
 }
 
+/// What a request's walk chose before its money is asked, by pricing lane: what its admission holds the
+/// operator's estimate at on every spend budget ([`crate::governance::HoldAt`]).
+#[derive(Clone, Debug, Default)]
+pub enum RoutedHold {
+    /// No member is known: nothing is held for money.
+    #[default]
+    Unrouted,
+    /// The member the walk chose: it is dialled first.
+    Member(std::sync::Arc<str>),
+    /// The member is not known before the call: the walk's candidates, the dearest of which is held.
+    Candidates(std::sync::Arc<[std::sync::Arc<str>]>),
+}
+
+impl RoutedHold {
+    /// The hold as admission prices it.
+    #[must_use]
+    pub fn at(&self) -> crate::governance::HoldAt<'_> {
+        match self {
+            Self::Unrouted => crate::governance::HoldAt::Nowhere,
+            Self::Member(lane) => crate::governance::HoldAt::Member(lane),
+            Self::Candidates(lanes) => crate::governance::HoldAt::Dearest(lanes),
+        }
+    }
+}
+
 /// The member walk: candidates in the walk's order, and what each attempt taught it. The egress walk and its
 /// breaker implement it.
 pub trait Members: Send {
     fn request_walk(&self) -> Option<&super::request_admission::RequestWalk> {
         None
+    }
+    /// CHOOSE MEMBER, after the walk is selected and its hooks heard and before the money is asked: the member
+    /// the walk dials first, by its pricing lane, so the admission holds at that member's price. A walk that
+    /// cannot know its member before the call answers its candidates ([`Self::dearest`]), the default.
+    fn choose(&mut self, wants: &Wants) -> impl Future<Output = RoutedHold> + Send {
+        let hold = self.dearest(wants);
+        async move { hold }
+    }
+    /// The walk's candidates by pricing lane, as the hooks are shown them ([`Self::hook_candidates`]):
+    /// [`RoutedHold::Candidates`], or [`RoutedHold::Unrouted`] when it shows none.
+    fn dearest(&mut self, wants: &Wants) -> RoutedHold {
+        let mut lanes: Vec<std::sync::Arc<str>> = Vec::new();
+        let shown = self.hook_candidates(
+            wants,
+            crate::hooks::RequestedSignals::default(),
+            &mut |_, lane| lanes.push(std::sync::Arc::from(lane.as_str())),
+        );
+        if !shown || lanes.is_empty() {
+            return RoutedHold::Unrouted;
+        }
+        RoutedHold::Candidates(std::sync::Arc::from(lanes))
     }
     fn select_request(
         &mut self,
@@ -433,7 +477,7 @@ pub trait Members: Send {
         None
     }
     /// Once `next` answered `None` and no attempt of the walk sent a request: why the last did not, a
-    /// `FACT_UNSENT` value (`busbar_plugin_abi::fail::unsent`), which the exhausted piece names to the plane.
+    /// `FACT_UNSENT` value (`busbar_plugin_sdk::fail::unsent`), which the exhausted piece names to the plane.
     /// `None` = an attempt left, or the walk states none (the default).
     fn unsent(&self) -> Option<u32> {
         None
@@ -499,8 +543,8 @@ pub trait UpChunks: Send {
                 match self.next().await? {
                     Some(Chunk::Body(bytes)) => {
                         return Ok(Some(super::port_duplex::UpMessage {
-                            flags: busbar_plugin_abi::plane::MSG_BINARY
-                                | busbar_plugin_abi::plane::MSG_FIN,
+                            flags: busbar_plugin_sdk::plane::MSG_BINARY
+                                | busbar_plugin_sdk::plane::MSG_FIN,
                             bytes,
                         }));
                     }
@@ -1149,7 +1193,7 @@ async fn connect_refused<K: Calls + ?Sized>(
 /// Whether `exchange` is a datagram leg (CARRIER_DATAGRAM, §12.13): dialled through the media rendezvous, never a
 /// far-end request (it never reaches the carrier's `open` or `follow`).
 pub(super) fn datagram_leg(exchange: &UpExchange) -> bool {
-    exchange.carrier == busbar_plugin_abi::plane::CARRIER_DATAGRAM
+    exchange.carrier == busbar_plugin_sdk::plane::CARRIER_DATAGRAM
 }
 
 /// Dials the datagram leg `exchange` ([`Resolver::dial`]: its PAIR* the opening, the dialled bridge held under its
@@ -1175,7 +1219,7 @@ pub(super) async fn dial_leg<K: Calls + ?Sized>(
         piece = resolver.dial(&mut task.held, exchange.id, &exchange.headers) => piece,
     };
     task.piece(
-        busbar_plugin_abi::plane::FROM_CORE,
+        busbar_plugin_sdk::plane::FROM_CORE,
         piece.exchange,
         piece.flags,
         piece.bytes.as_bytes(),
@@ -1244,6 +1288,18 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 local_quota: false,
             });
         };
+        // The request's money follows the member: re-held at its price before it is asked. A hold that does
+        // not fit ends the walk with the budget's refusal; the member is never dialled.
+        if effects
+            .admission()
+            .is_some_and(|pending| !pending.rehold(&member.qualified_member))
+        {
+            members.declined(&member);
+            return Ok(Attempted::Exhausted {
+                attempts,
+                local_quota: false,
+            });
+        }
         attempts += 1;
         effects.routing(
             attempts,
@@ -1547,11 +1603,11 @@ pub fn probe_wait(policy: &dyn RetryPolicy, attempt: u32, error: &PortError) -> 
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_upstream_tests.rs"]
 pub(crate) mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_dial_tests.rs"]
 mod dial_tests;

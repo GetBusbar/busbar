@@ -8,9 +8,9 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT, CARRIER_STDIO};
-use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane::{CARRIER_DATAGRAM, CARRIER_DEFAULT, CARRIER_STDIO};
+use busbar_plugin_sdk::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::plane::core_carrier;
 
 use super::min3_boot::transports::ServedTransport;
@@ -174,7 +174,10 @@ impl Carriers<Arc<str>> {
     /// admitted transport with the carrier's role, the client role for every stream carrier and the datagram
     /// role for `CARRIER_DATAGRAM`. `described` answers an identity's kind and describe facts, `None` when it is
     /// not admitted.
-    fn check(&self, described: impl Fn(&str) -> Option<(KindCode, u64)>) -> Result<(), String> {
+    pub(crate) fn check(
+        &self,
+        described: impl Fn(&str) -> Option<(KindCode, u64)>,
+    ) -> Result<(), String> {
         for (carrier, word) in CARRIERS {
             let Ok(identity) = self.get(carrier) else {
                 continue;
@@ -317,7 +320,7 @@ pub(crate) fn validate(images: &busbar_plugin_loader::instance::Images) -> Resul
 /// names it by. `None` = one is not UTF-8.
 fn declared_protocols<'a>(items: impl Iterator<Item = (u16, &'a [u8])>) -> Option<Box<[Box<str>]>> {
     items
-        .filter(|(tag, _)| *tag == busbar_plugin_abi::transport::tag::D_PROTOCOL)
+        .filter(|(tag, _)| *tag == busbar_plugin_sdk::transport::tag::D_PROTOCOL)
         .map(|(_, body)| std::str::from_utf8(body).ok().map(Box::from))
         .collect()
 }

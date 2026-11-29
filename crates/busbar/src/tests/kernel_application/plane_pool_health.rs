@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use busbar_kernel as kernel;
-use busbar_plugin_abi::fail::refused::{R_NOT_FOUND, R_UNSUPPORTED};
+use busbar_plugin_sdk::fail::refused::{R_NOT_FOUND, R_UNSUPPORTED};
 use kernel::host_services::KernelServices;
 use kernel::plane_driver::port_intents::MemberSetHealth;
 use kernel::state::AppHandle;

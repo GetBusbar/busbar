@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+// shared by several test binaries; each uses a subset
+#![allow(dead_code)]
+
 //! A real WebRTC far end, in process, for the realtime tests: a [`Caller`] (what a browser does: one
 //! sendrecv opus audio line and one data channel, offered from a UDP socket on 127.0.0.1) and a
 //! [`ProviderPeer`] (what a realtime provider does with the offer the node dials toward it: answer it and
@@ -229,13 +232,12 @@ impl Caller {
     /// Drive connectivity checks, DTLS and SCTP until the channel is open (true) or `timeout` passes.
     pub fn connect(&mut self, timeout: Duration) -> bool {
         let label = self.label.clone();
-        self.peer
-            .drive(timeout, |p| p.opened.iter().any(|l| *l == label))
+        self.peer.drive(timeout, |p| p.opened.contains(&label))
     }
 
     /// Whether the channel is open.
     pub fn is_open(&self) -> bool {
-        self.peer.opened.iter().any(|l| *l == self.label)
+        self.peer.opened.contains(&self.label)
     }
 
     /// Write `text` on the channel; false when it is not open or the write was refused.

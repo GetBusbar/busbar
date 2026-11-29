@@ -5,10 +5,10 @@
 //! own reference (`PUSH_REF`), and hands the outcome back to the plane with `admin(ADMIN_PUSH_OUTCOME)`
 //! ([`crate::plane_driver::port::PortDriver::push_outcome`]). Generic: core names no plane; the reference is opaque.
 
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::plane::tag as plane;
-use busbar_plugin_abi::plane::{PUSH_DELIVERED, PUSH_EXPIRED, PUSH_FAILED, PUSH_REFUSED};
-use busbar_plugin_abi::records::{tag as g, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::plane::tag as plane;
+use busbar_plugin_sdk::plane::{PUSH_DELIVERED, PUSH_EXPIRED, PUSH_FAILED, PUSH_REFUSED};
+use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer};
 
 /// The longest `PUSH_REF` core reads (the key-text bound of the IF's SIGNAL and CHANNEL keys).
 pub const MAX_REF: usize = 128;
@@ -78,6 +78,6 @@ pub fn outcome_arg(reference: &str, outcome: u32) -> Reply {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "outcome_tests.rs"]
 mod tests;

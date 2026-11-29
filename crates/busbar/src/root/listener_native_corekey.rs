@@ -54,6 +54,7 @@ pub(super) async fn prepare(
             request_id: binding.invocation().request_id().get(),
             stack: Default::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         },
         audiences,
     )

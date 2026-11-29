@@ -5,7 +5,7 @@
 //! items make. The plane itself is an ffi handle, so the session runs in the image suite (W2-SW-PLANE e2e).
 
 use busbar_contract::route::{METHOD_GET, METHOD_POST};
-use busbar_plugin_abi::plane::ROUTE_ADMIN;
+use busbar_plugin_sdk::plane::ROUTE_ADMIN;
 use busbar_ports::plane::route_who;
 
 use crate::plane_driver::port_egress::OperatorEgress;
@@ -161,9 +161,9 @@ mod admitted {
     use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::route::METHOD_POST;
     use busbar_contract::services::Caller;
-    use busbar_plugin_abi::fail::FaultReason;
-    use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::{
+    use busbar_plugin_sdk::fail::FaultReason;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
+    use busbar_plugin_sdk::plane::{
         CALLERS_SHARED, CALLER_HOLDER, MONEY_NONE, ROUTE_ADMIN, SCOPE_NONE,
     };
     use busbar_ports::plane::route_who;
@@ -211,7 +211,7 @@ mod admitted {
         fn usage_classes(&self) -> &[UsageClass] {
             &[]
         }
-        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+        fn usage_shared(&self) -> Arc<[UsageClass]> {
             Default::default()
         }
         fn facts(&self) -> u64 {
@@ -501,7 +501,7 @@ impl crate::plane_driver::port_session::Calls for AppliedWithoutHead {
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), busbar_ports::PortError> {
         sink(busbar_ports::plane::PlaneOut::Audit {
-            verdict: busbar_plugin_abi::plane::AUDIT_APPLIED,
+            verdict: busbar_plugin_sdk::plane::AUDIT_APPLIED,
             action: "plane.thing.revoke",
             resource: "thing-1",
         });
@@ -659,7 +659,7 @@ impl crate::plane_driver::port_egress::PortUpstream for EntrySeen {
         &'a self,
         _: crate::plane_driver::port_egress::SessionFacts,
         run: crate::plane_driver::port_serve::SessionRun<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<
             crate::plane_driver::port_serve::Ran,
@@ -675,7 +675,7 @@ impl crate::plane_driver::port_egress::PortUpstream for EntrySeen {
         operator: &'a OperatorEgress,
         facts: crate::plane_driver::port_egress::SessionFacts,
         run: crate::plane_driver::port_serve::SessionRun<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<
             crate::plane_driver::port_serve::Ran,

@@ -184,7 +184,7 @@ fn a_stamped_boot_reads_config_yaml_alone() {
         read: &read,
     };
     assert_eq!(run_in(&config, false, false, &probe), Ok(()));
-    assert_eq!(*paths.borrow(), [config.clone()]);
+    assert_eq!(*paths.borrow(), std::slice::from_ref(&config));
     assert_eq!(*variables.borrow(), [MIGRATED_ENV.to_owned()]);
     assert!(PENDING.get().is_none());
     let _ = std::fs::remove_dir_all(&dir);

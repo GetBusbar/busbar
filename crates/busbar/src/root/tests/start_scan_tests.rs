@@ -443,6 +443,7 @@ fn a_plane_with_a_manifest_alias_parses_under_the_alias_at_start_and_at_reload()
             |_| None,
         )
     };
+    #[allow(clippy::result_large_err)] // the parser's own error type
     let parse = |grammar: &Grammar, key: &str| {
         deploy_from_yaml_str(&format!("{key}:\n  a: 1\nproviders: {{}}\n"), grammar)
     };

@@ -149,6 +149,20 @@ impl ProtocolWords {
                 .find(|(declared, _)| **declared == **word)
         });
         if let Some((word, first)) = taken {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_macros,
+                    reason = "config load: once per admitted plane image; the refusal text is sized by two configured instance names and a declared word"
+                )
+            )]
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "config load: once per admitted plane image; the refusal text is sized by two configured instance names and a declared word"
+                )
+            )]
             return Err(format!(
                 "CONFIG: admitted planes `{first}` and `{second}` both declare the protocol `{word}`; \
                  a provider's `protocol` names exactly one plane, so a protocol word may be declared \
@@ -237,6 +251,13 @@ pub(crate) use crate::off_path::plane_registry::merged_boot_plane_decls;
 /// members, its rate card, ...) are the plane's, never core keys (ARCH-PLAN D1, KR-I2).
 #[must_use]
 pub fn core_owned_sections() -> Vec<&'static str> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "config load: bounded by core's fixed top-level config key list"
+        )
+    )]
     crate::config::recognizer::core_keys()
         .iter()
         .copied()
@@ -330,9 +351,9 @@ pub fn instance_declares_kind(instance: &str, kind: &str) -> bool {
         .then(|| plane_decl_for(instance))
         .flatten()
     {
-        Some(decl) => decl.scope_kinds.iter().any(|held| *held == kind),
+        Some(decl) => decl.scope_kinds.contains(&kind),
         None => crate::plane_grants::grant::fallback_grant_kinds()
-            .is_some_and(|kinds| kinds.iter().any(|held| *held == kind)),
+            .is_some_and(|kinds| kinds.contains(&kind)),
     }
 }
 
@@ -702,21 +723,21 @@ plane_behaviour! {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/registry_memo_tests.rs"]
 mod registry_memo_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/published_trust_key_tests.rs"]
 mod published_trust_key_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/described_plane_tests.rs"]
 mod described_plane_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/dialect_words_unique.rs"]
 mod dialect_words_unique;

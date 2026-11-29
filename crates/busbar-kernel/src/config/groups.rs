@@ -216,10 +216,7 @@ fn scope_kinds() -> Vec<&'static str> {
 /// admitted plane declares reads with core's own member-set noun and a placeholder section.
 fn scope_words(kind: &str) -> (&'static str, &'static str) {
     let decls = crate::plane_driver::registry::plane_decls();
-    match decls
-        .iter()
-        .find(|decl| decl.scope_kinds.iter().any(|k| *k == kind))
-    {
+    match decls.iter().find(|decl| decl.scope_kinds.contains(&kind)) {
         Some(decl) => (decl.words.set, decl.config_section),
         None => (
             busbar_contract::member_set::MemberSetWords::CORE.set,
@@ -241,7 +238,7 @@ fn primary_scope() -> (&'static str, &'static str) {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/groups_tests.rs"]
 mod tests;
 
@@ -881,16 +878,16 @@ impl Serialize for LimitCfg {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/groups.rs"]
 mod limit_grammar_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/group_limit_removed_keys.rs"]
 mod group_limit_removed_keys;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/group_limit_docs_truth.rs"]
 mod group_limit_docs_truth;

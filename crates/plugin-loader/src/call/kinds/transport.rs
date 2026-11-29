@@ -2,75 +2,34 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Transport 2.0: `begin` opens a session; `ingest`, `emit`, `timer`, `datagram` and `event` run on it;
-//! `offer` is plain.
+//! `offer` is plain. Every call is the sdk's (`transport::pack`, `transport::slot`).
 //!
 //! `emit` is the one output call: a set of pieces in the fixed order HEAD, BODY, TRAILERS, END with one
 //! blob per piece that carries bytes, so a small answer is one crossing; `CONSUMED` (credit) and `CLOSE`
 //! carry no blob.
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use busbar_plugin_abi::transport::ConnInfo;
-use zerocopy::{Immutable, IntoBytes};
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::out_bufs::HostOut;
+use busbar_plugin_sdk::transport::{pack, slot, ConnInfo};
+use busbar_plugin_sdk::types::{Bytes, Slice};
 
-use crate::call::{self, Frame, Mono};
+use crate::call::{self, Mono};
 
-pub const BEGIN: u8 = 0;
-pub const INGEST: u8 = 1;
-pub const EMIT: u8 = 2;
-pub const TIMER: u8 = 3;
-pub const DATAGRAM: u8 = 4;
-pub const EVENT: u8 = 5;
-pub const OFFER: u8 = 6;
-
-/// The head of `begin`: `role, flags: u32; mono_ns: u64`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct BeginHead {
-    pub role: u32,
-    pub flags: u32,
-    pub mono_ns: u64,
-}
-
-/// The head of `emit`: `stream: u64; pieces, arg: u32; credit: u64`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct EmitHead {
-    pub stream: u64,
-    pub pieces: u32,
-    pub arg: u32,
-    pub credit: u64,
-}
-
-/// The head of `datagram`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct DatagramHead {
-    pub path: u32,
-    pub flags: u32,
-}
-
-/// The head of `event`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct EventHead {
-    pub ev: u32,
-}
-
-/// The head of `offer`.
-#[repr(C)]
-#[derive(Clone, Copy, IntoBytes, Immutable)]
-pub struct OfferHead {
-    pub role: u32,
-}
+pub const BEGIN: u8 = slot::begin as u8;
+pub const INGEST: u8 = slot::ingest as u8;
+pub const EMIT: u8 = slot::emit as u8;
+pub const TIMER: u8 = slot::timer as u8;
+pub const DATAGRAM: u8 = slot::datagram as u8;
+pub const EVENT: u8 = slot::event as u8;
+pub const OFFER: u8 = slot::offer as u8;
 
 /// The byte-carrying pieces of one `emit`, in the contract's fixed order (defined beside the ports).
 pub use busbar_ports::transport::EmitParts as Pieces;
 
 /// The present pieces packed to the front, and how many there are.
-fn packed<'a>(parts: Pieces<'a>) -> ([&'a [u8]; 4], usize) {
-    let mut out: [&'a [u8]; 4] = [&[]; 4];
+fn packed<'a>(parts: Pieces<'a>) -> ([Bytes<'a>; 4], usize) {
+    let mut out: [Bytes<'a>; 4] = [Bytes::EMPTY; 4];
     let mut n = 0;
     // E_REFUSE is sent alone, so at most four entries are ever present.
     for piece in [
@@ -83,49 +42,10 @@ fn packed<'a>(parts: Pieces<'a>) -> ([&'a [u8]; 4], usize) {
     .into_iter()
     .flatten()
     {
-        out[n] = piece;
+        out[n] = Bytes::new(piece);
         n += 1;
     }
     (out, n)
-}
-
-/// `begin`'s call. texts: alpn, sni, peer, local, local_fingerprint. blobs: tls_peer_cert, leftover,
-/// head.
-pub(crate) fn begin_frame<'a>(conn: &ConnInfo<'a>) -> Frame<'a, BeginHead, 5, 3> {
-    Frame::raw(
-        BeginHead {
-            role: conn.role,
-            flags: conn.flags,
-            mono_ns: conn.mono_ns,
-        },
-        [
-            conn.alpn,
-            conn.sni,
-            conn.peer,
-            conn.local,
-            conn.local_fingerprint,
-        ],
-        [conn.tls_peer_cert, conn.leftover, conn.head],
-    )
-}
-
-/// `emit`'s call: one blob per byte-carrying piece present, packed to the front in the contract's
-/// order.
-pub(crate) fn emit_frame<'a>(
-    stream: u64,
-    pieces: u32,
-    arg: u32,
-    credit: u64,
-    parts: Pieces<'a>,
-) -> Frame<'a, EmitHead, 0, 4> {
-    let (blobs, n) = packed(parts);
-    let head = EmitHead {
-        stream,
-        pieces,
-        arg,
-        credit,
-    };
-    Frame::new(head, [], blobs).known(size_of::<EmitHead>(), 0, n)
 }
 
 super::proxy!(Transport);
@@ -141,12 +61,13 @@ impl Proxy {
         buf: &'o mut HostOut,
         conn: &ConnInfo<'_>,
     ) -> Result<(Option<SessionHandle>, Answer<'o>), CallError> {
-        let frame = begin_frame(conn);
-        let (s, answer) = call::opens(&self.to, BEGIN, Mono(conn.mono_ns), &frame, &[], buf)?;
+        let (s, answer) = pack::begin(conn.mono_ns, conn, |call| {
+            call::opens(&self.to, BEGIN, call, &[], buf)
+        })?;
         Ok((
             s.map(|s| SessionHandle {
                 s,
-                wire: busbar_plugin_abi::wire::Wire::new(),
+                wire: busbar_plugin_sdk::wire::Wire::new(),
             }),
             answer,
         ))
@@ -158,14 +79,9 @@ impl Proxy {
         at: Mono,
         role: u32,
     ) -> Result<Answer<'o>, CallError> {
-        call::plain(
-            &self.to,
-            OFFER,
-            at,
-            &Frame::new(OfferHead { role }, [], []),
-            &[],
-            buf,
-        )
+        pack::offer(at.0, role, |call| {
+            call::plain(&self.to, OFFER, call, &[], buf)
+        })
     }
 }
 
@@ -178,14 +94,9 @@ pub fn ingest<'o>(
     at: Mono,
     bytes: &[u8],
 ) -> Result<Answer<'o>, CallError> {
-    call::on(
-        &mut session.s,
-        INGEST,
-        at,
-        &Frame::new((), [], [bytes]),
-        &[],
-        buf,
-    )
+    pack::ingest(at.0, Bytes::new(bytes), |call| {
+        call::on(&mut session.s, INGEST, call, &[], buf)
+    })
 }
 
 /// One output call. `pieces` is the contract's piece set (its bits name which of `parts` are
@@ -201,8 +112,17 @@ pub fn emit<'o>(
     credit: u64,
     parts: Pieces<'_>,
 ) -> Result<Answer<'o>, CallError> {
-    let frame = emit_frame(stream, pieces, arg, credit, parts);
-    call::on(&mut session.s, EMIT, at, &frame, &[], buf)
+    let (blobs, n) = packed(parts);
+    let lent = blobs.get(..n).unwrap_or_default();
+    pack::emit(
+        at.0,
+        stream,
+        pieces,
+        arg,
+        credit,
+        Slice::new(lent),
+        |call| call::on(&mut session.s, EMIT, call, &[], buf),
+    )
 }
 
 pub fn timer<'o>(
@@ -210,7 +130,7 @@ pub fn timer<'o>(
     buf: &'o mut HostOut,
     at: Mono,
 ) -> Result<Answer<'o>, CallError> {
-    call::on(&mut session.s, TIMER, at, &Frame::new((), [], []), &[], buf)
+    pack::timer(at.0, |call| call::on(&mut session.s, TIMER, call, &[], buf))
 }
 
 /// `blobs[0]` = `bytes`.
@@ -222,14 +142,9 @@ pub fn datagram<'o>(
     flags: u32,
     bytes: &[u8],
 ) -> Result<Answer<'o>, CallError> {
-    call::on(
-        &mut session.s,
-        DATAGRAM,
-        at,
-        &Frame::new(DatagramHead { path, flags }, [], [bytes]),
-        &[],
-        buf,
-    )
+    pack::datagram(at.0, path, flags, Bytes::new(bytes), |call| {
+        call::on(&mut session.s, DATAGRAM, call, &[], buf)
+    })
 }
 
 /// `blobs[0]` = `arg`.
@@ -240,14 +155,9 @@ pub fn event<'o>(
     ev: u32,
     arg: &[u8],
 ) -> Result<Answer<'o>, CallError> {
-    call::on(
-        &mut session.s,
-        EVENT,
-        at,
-        &Frame::new(EventHead { ev }, [], [arg]),
-        &[],
-        buf,
-    )
+    pack::event(at.0, ev, Bytes::new(arg), |call| {
+        call::on(&mut session.s, EVENT, call, &[], buf)
+    })
 }
 
 #[cfg(test)]
@@ -265,9 +175,9 @@ mod tests {
         };
         let (blobs, n) = packed(parts);
         assert_eq!(n, 3);
-        assert_eq!(blobs[0], b"h");
-        assert_eq!(blobs[1], b"t");
-        assert!(blobs[2].is_empty());
+        assert_eq!(blobs[0].get(), b"h");
+        assert_eq!(blobs[1].get(), b"t");
+        assert!(blobs[2].get().is_empty());
     }
 
     #[test]
@@ -275,12 +185,39 @@ mod tests {
         assert_eq!(packed(Pieces::default()).1, 0);
     }
 
+    /// The heads `emit` and the one-number methods cross with are the sdk packer's, at the sizes the method
+    /// table states (converted from the hand head records' sizes: the heads are the sdk's now).
     #[test]
     fn the_heads_are_the_sizes_the_method_table_states() {
-        assert_eq!(size_of::<BeginHead>(), 16);
-        assert_eq!(size_of::<EmitHead>(), 24);
-        assert_eq!(size_of::<DatagramHead>(), 8);
-        assert_eq!(size_of::<EventHead>(), 4);
-        assert_eq!(size_of::<OfferHead>(), 4);
+        type Pack<'p> = dyn Fn(&mut dyn FnMut(&call::Call<'_>)) + 'p;
+        let head = |pack: &Pack<'_>| {
+            let mut len = None;
+            pack(&mut |call| len = Some(call.head().len()));
+            len.expect("the packer crossed")
+        };
+        let conn = ConnInfo {
+            role: 0,
+            flags: 0,
+            alpn: busbar_plugin_sdk::types::Str::EMPTY,
+            sni: busbar_plugin_sdk::types::Str::EMPTY,
+            peer: busbar_plugin_sdk::types::Str::EMPTY,
+            local: busbar_plugin_sdk::types::Str::EMPTY,
+            tls_peer_cert: Bytes::EMPTY,
+            leftover: Bytes::EMPTY,
+            head: Bytes::EMPTY,
+            local_fingerprint: busbar_plugin_sdk::types::Str::EMPTY,
+            mono_ns: 0,
+        };
+        assert_eq!(head(&|f| pack::begin(0, &conn, |c| f(c))), 16);
+        assert_eq!(
+            head(&|f| pack::emit(0, 1, 0, 0, 0, Slice::new(&[]), |c| f(c))),
+            24
+        );
+        assert_eq!(
+            head(&|f| pack::datagram(0, 1, 0, Bytes::EMPTY, |c| f(c))),
+            8
+        );
+        assert_eq!(head(&|f| pack::event(0, 1, Bytes::EMPTY, |c| f(c))), 4);
+        assert_eq!(head(&|f| pack::offer(0, 1, |c| f(c))), 4);
     }
 }

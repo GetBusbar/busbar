@@ -79,11 +79,11 @@ pub(crate) fn graph_findings(package: &str, tree: &str) -> Vec<String> {
                 "{package}: the normal+build graph reaches {name} (§15 rule 11a)"
             ));
         }
-        if name == "busbar-plugin-abi"
+        if name == super::plugin_rules::SDK
             && features.split(',').any(|feature| feature.trim() == "host")
         {
             findings.push(format!(
-                "{package}: busbar-plugin-abi resolves with feature `host` (§15 rule 11a)"
+                "{package}: busbar-plugin-sdk resolves with feature `host` (§15 rule 11a)"
             ));
         }
     }
