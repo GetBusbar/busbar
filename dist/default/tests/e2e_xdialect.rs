@@ -415,21 +415,23 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
 
     // 3b. A plane's fee unit and measured class, read from its declared facts: a stated fee is
     //     judged against `fee_count`, a measured class billed above 0 and left out of the
-    //     cross-pair comparison; a measured class declared in another family is judged exactly.
+    //     cross-pair comparison. SDK rc.2 carries no unit on a ledger thing (every declared class
+    //     is family `count`), so a measured class is known by name; one the plane does not declare
+    //     is judged exactly.
     let billing = PlaneBilling::of(&tree(
         r#"{"fee_units":["per_session"],"billable_classes":[
             {"class":"input","family":"count"},{"class":"per_session","family":"count"},
-            {"class":"session_ms","family":"duration"}]}"#,
+            {"class":"session_ms","family":"count"}]}"#,
     ))
     .expect("declared facts read");
     assert!(billing.fee_units.contains("per_session") && billing.measured.contains("session_ms"));
-    let counted = PlaneBilling::of(&tree(
-        r#"{"fee_units":[],"billable_classes":[{"class":"session_ms","family":"count"}]}"#,
+    let undeclared = PlaneBilling::of(&tree(
+        r#"{"fee_units":[],"billable_classes":[{"class":"input","family":"count"}]}"#,
     ))
     .expect("declared facts read");
     assert!(
-        counted.measured.is_empty(),
-        "a count-family class is judged exactly"
+        undeclared.measured.is_empty(),
+        "a plane that does not declare session_ms measures nothing"
     );
     let fee_case = xdialect::case_of(
         "fee",
