@@ -27,11 +27,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::codes::{CAUSE_FRAMER, DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAMED};
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
 };
+use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::reuse::ReusePosture;

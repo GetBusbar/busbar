@@ -30,7 +30,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::codes::{
     DIRECTION_OUTBOUND, EGRESS_DEFAULT, EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB,
     EGRESS_OPERATOR_INFRASTRUCTURE, EGRESS_PROVIDER, KEEP_NAMED,
@@ -39,6 +38,7 @@ use busbar_contract::conn::{
     ConnError, Conns, DeclaredConns, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
 };
 use busbar_contract::plugin_settings::sugar_words::REWRITE_SUGAR;
+use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::secret_ref::{SecretRef, Sugars};
 use busbar_contract::secure::SecureVec;
 use busbar_contract::services::codes::{DEST_INTERNAL, DEST_METADATA};
@@ -59,11 +59,11 @@ use busbar_kernel::plugin_config::{Binder, ConfigBinder};
 use busbar_kernel::plugin_records::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope,
 };
-use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
 };
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::auth::{AuthPort, UpstreamIn};
