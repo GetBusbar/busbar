@@ -957,6 +957,10 @@ fn start_on_store(dir: &Path, name: &str) -> Start {
 #[test]
 fn e2e_boot_refusals_promised_c24_older_first_party_image_after_newer_refused_at_restart() {
     const OLDER: &str = "1.0.0";
+
+    // The identity read opens the image in this process, and the restamped one is no longer the bytes its
+    // platform signature covers: where dropped-in plugins are not loaded the case ends before either.
+    common::needs_dropped_in_plugins(WEBREQUEST_HOOK_IMAGE);
     let image = native_image();
     let (name, current) = identity(&image);
     let previous = restamped(&image, OLDER);
