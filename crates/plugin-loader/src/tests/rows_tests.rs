@@ -204,9 +204,9 @@ fn reference_slots_are_the_reference_fields_the_statement_names() {
 /// settings paths. An image no admission described declares nothing, so its references stay refused.
 #[test]
 fn a_native_images_slots_are_the_positions_its_describe_declared() {
-    use busbar_plugin_abi::records::tag;
+    use busbar_plugin_sdk::records::tag;
     let described = crate::instance::Described {
-        kind: busbar_plugin_abi::types::KindCode::Auth,
+        kind: busbar_plugin_sdk::types::KindCode::Auth,
         methods: 0,
         facts: 0,
         items: vec![
@@ -273,7 +273,7 @@ fn an_admitted_images_row_schema_is_the_schema_its_describe_declared() {
         .expect("32 bytes");
     let live = r#"{"type":"object","properties":{"threshold":{"type":"integer"}}}"#;
     let described = crate::instance::Described {
-        kind: busbar_plugin_abi::types::KindCode::Hook,
+        kind: busbar_plugin_sdk::types::KindCode::Hook,
         methods: 0,
         facts: 0,
         items: Vec::new(),

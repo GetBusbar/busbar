@@ -85,7 +85,6 @@ impl Write for SecretBytes {
 
 #[cfg(test)]
 pub(crate) fn watch(bytes: &[u8]) {
-    // SAFETY: all callers own this allocation's initialized base prefix and retain it on the
-    // observing thread until it is wiped/freed or the probe finishes. No spare capacity is read.
-    unsafe { crate::alloc_counter::watch_initialized_payload(bytes) }
+    // Every caller owns this allocation's initialized base prefix on the observing thread.
+    crate::alloc_counter::watch_initialized_payload(bytes);
 }

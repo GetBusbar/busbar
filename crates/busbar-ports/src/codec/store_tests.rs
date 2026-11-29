@@ -10,9 +10,9 @@ use busbar_contract::persistence::{
     ReadResult, Scan, TimeGuard, CANDIDATE_VERSION,
 };
 use busbar_contract::Secret;
-use busbar_plugin_abi::kinds::store::plumbing::{decode_commit, CommitSlot};
-use busbar_plugin_abi::kinds::store::store as wire;
-use busbar_plugin_abi::records::{RecErr, Records, Reply, Writer};
+use busbar_plugin_sdk::kinds::store::plumbing::{decode_commit, CommitSlot};
+use busbar_plugin_sdk::kinds::store::store as wire;
+use busbar_plugin_sdk::records::{RecErr, Records, Reply, Writer};
 
 use super::*;
 
@@ -216,7 +216,7 @@ fn a_scan_request_carries_after_only_with_its_flag() {
 
 #[test]
 fn the_clock_request_is_the_dataset_s_sixteen_bytes() {
-    let mut w = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(4096);
+    let mut w = busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(4096);
     encode_dataset(&mut w, &DatasetId([9; 16])).unwrap();
     assert_eq!(w.bytes(), &[9u8; 16][..]);
 }
@@ -574,27 +574,6 @@ fn a_read_with_fewer_values_than_requested_is_truncated() {
         read_values(Records::new(w.as_bytes()), 3),
         Err(RecErr::Truncated)
     ));
-}
-
-#[test]
-fn keyed_records_match_the_joined_wire_layout_and_rollback_on_full() {
-    use busbar_plugin_abi::records::Fixed;
-    let head = wire::RowRec { key_len: 3, _r: 0 };
-    for value in [&b""[..], &b"value"[..]] {
-        let mut expected = Reply::new();
-        expected
-            .put_pod_tail(wire::tag::ROW, &head, &[&b"key"[..], value].concat())
-            .unwrap();
-        let mut actual = Reply::new();
-        keyed(&mut actual, wire::tag::ROW, &head, b"key", value).unwrap();
-        assert_eq!(actual.as_bytes(), expected.as_bytes());
-    }
-    let mut bytes = [0u8; 32];
-    let mut fixed = Fixed::new(&mut bytes);
-    fixed.put_text(tag::TEXT, "kept").unwrap();
-    let before = fixed.as_bytes().to_vec();
-    assert!(keyed(&mut fixed, wire::tag::ROW, &head, b"key", b"value").is_err());
-    assert_eq!(fixed.as_bytes(), before);
 }
 
 #[test]

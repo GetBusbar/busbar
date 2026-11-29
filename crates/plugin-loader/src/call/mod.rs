@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The one place a call is built and a table entry invoked (DESIGN-interface-revision C.3, G.1 item 7).
+//! The one place a table entry is invoked (DESIGN-interface-revision C.3, G.1 item 7).
 //!
 //! Every method of every kind crosses through one of the five functions here, one per shim of the
 //! boundary crate: [`plain`], [`opens`], [`on`], [`ends`], [`chain`] (and the fixed-storage twin of the
@@ -17,27 +17,36 @@
 //!    answer's per-record check to the plane adapter's one walk, which charges a break the same way
 //!    (PERF-ANSWER-ONE-WALK).
 //!
-//! `frame` builds the call record; `kinds` holds the seven typed faces (one function per method, its
-//! head record, its text and blob positions); `record` is the recorder; `ffi` is the bolt onto the
-//! boundary crate and the host half.
+//! The call record itself is never built here: every face builds it with the sdk's packer of its method
+//! (`<kind>::pack::<method>`, the one host-side call encoder; one alphabet, one codec) and hands it to one of
+//! the five. `kinds` holds the seven typed faces (one function per method); `record` is the recorder;
+//! `layout` is the crossing witness's method table; `ffi` is the bolt onto the boundary crate and the
+//! host half.
 
 pub mod ffi;
-pub mod frame;
 pub mod kinds;
 pub mod layout;
 pub mod record;
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::{Answer, DeferredAnswer, OwnedAnswer};
-use busbar_plugin_abi::host_side::driver::{Driver, Instance};
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use busbar_plugin_abi::types::{Pair, Status};
+use busbar_plugin_sdk::fail::{CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::{Answer, DeferredAnswer, OwnedAnswer};
+use busbar_plugin_sdk::host_side::driver::{Driver, Instance};
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::HostOut;
+use busbar_plugin_sdk::types::{Bytes, Pair, Status};
 
 pub use ffi::{Call, Kind, Live, LiveSession};
-pub use frame::{Frame, Mono};
+
+/// The operation's one clock reading, in monotonic nanoseconds, handed to the plugin in `Call::mono_ns`.
+/// `NONE` (0) says no reading was handed in; the plugin then has none for this call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mono(pub u64);
+
+impl Mono {
+    pub const NONE: Mono = Mono(0);
+}
 
 /// One live instance of kind `K` as the adapters hold it: the host's instance record (slot, limits,
 /// declared methods and facts, scrub set) and the boundary crate's live instance behind it.
@@ -215,68 +224,44 @@ impl Drop for Probe {
 }
 
 /// Shim 1: a plain call. The answer borrows `buf`.
-pub fn plain<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    const T: usize,
-    const B: usize,
->(
+pub fn plain<'o, K: Kind>(
     to: &Bound<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
-    plain_as(to, method, at, frame, list, buf, Eager)
+    plain_as(to, method, call, list, buf, Eager)
 }
 
 /// `plain`, its envelope judged as `envelope` says.
-pub fn plain_as<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    J: Judge,
-    const T: usize,
-    const B: usize,
->(
+pub fn plain_as<'o, K: Kind, J: Judge>(
     to: &Bound<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
     if !to.inst.is_live() {
         let probe = Probe::claim(&to.inst)?;
-        return probe.settle(plain_entered(to, method, at, frame, list, buf, envelope));
+        return probe.settle(plain_entered(to, method, call, list, buf, envelope));
     }
-    plain_entered(to, method, at, frame, list, buf, envelope)
+    plain_entered(to, method, call, list, buf, envelope)
 }
 
-fn plain_entered<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    J: Judge,
-    const T: usize,
-    const B: usize,
->(
+fn plain_entered<'o, K: Kind, J: Judge>(
     to: &Bound<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
     let inst = &*to.inst;
-    let call = frame.call(at);
     let status = ffi::guard(inst.slot, method, buf, |lease| {
-        record::toward(inst, method, 0, &call, list);
-        ffi::plain(&to.live, method, &call, lease)
+        record::toward(inst, method, 0, call, list);
+        ffi::plain(&to.live, method, call, lease)
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
@@ -287,69 +272,45 @@ fn plain_entered<
 
 /// Shim 2: a call that opens a session. The session exists if and only if the answer is OK with a
 /// leading session TOKEN; REFUSED and FAILED are `(None, answer)`.
-pub fn opens<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    const T: usize,
-    const B: usize,
->(
+pub fn opens<'o, K: Kind>(
     to: &Bound<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<(Option<Sess<K>>, Answer<'o>), CallError> {
-    opens_as(to, method, at, frame, list, buf, Eager)
+    opens_as(to, method, call, list, buf, Eager)
 }
 
 /// `opens`, its envelope judged as `envelope` says. A deferred answer the decoder later refuses drops the
 /// session it carries there, as `opens` drops it here.
-pub fn opens_as<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    J: Judge,
-    const T: usize,
-    const B: usize,
->(
+pub fn opens_as<'o, K: Kind, J: Judge>(
     to: &Bound<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<(Option<Sess<K>>, J::Out<'o>), CallError> {
     if !to.inst.is_live() {
         let probe = Probe::claim(&to.inst)?;
-        return probe.settle(opens_entered(to, method, at, frame, list, buf, envelope));
+        return probe.settle(opens_entered(to, method, call, list, buf, envelope));
     }
-    opens_entered(to, method, at, frame, list, buf, envelope)
+    opens_entered(to, method, call, list, buf, envelope)
 }
 
-fn opens_entered<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    J: Judge,
-    const T: usize,
-    const B: usize,
->(
+fn opens_entered<'o, K: Kind, J: Judge>(
     to: &Bound<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<(Option<Sess<K>>, J::Out<'o>), CallError> {
     let inst = &*to.inst;
-    let call = frame.call(at);
     let (status, session) = ffi::guard(inst.slot, method, buf, |lease| {
-        record::toward(inst, method, 0, &call, list);
-        ffi::opens(&to.live, method, &call, lease)
+        record::toward(inst, method, 0, call, list);
+        ffi::opens(&to.live, method, call, lease)
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
@@ -367,70 +328,46 @@ fn opens_entered<
 }
 
 /// Shim 3: a call on a live session.
-pub fn on<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    const T: usize,
-    const B: usize,
->(
+pub fn on<'o, K: Kind>(
     s: &mut Sess<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
-    on_as(s, method, at, frame, list, buf, Eager)
+    on_as(s, method, call, list, buf, Eager)
 }
 
 /// `on`, its envelope judged as `envelope` says.
-pub fn on_as<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    J: Judge,
-    const T: usize,
-    const B: usize,
->(
+pub fn on_as<'o, K: Kind, J: Judge>(
     s: &mut Sess<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
     if !s.inst.is_live() {
         let probe = Probe::claim(&s.inst)?;
-        return probe.settle(on_entered(s, method, at, frame, list, buf, envelope));
+        return probe.settle(on_entered(s, method, call, list, buf, envelope));
     }
-    on_entered(s, method, at, frame, list, buf, envelope)
+    on_entered(s, method, call, list, buf, envelope)
 }
 
-fn on_entered<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    J: Judge,
-    const T: usize,
-    const B: usize,
->(
+fn on_entered<'o, K: Kind, J: Judge>(
     s: &mut Sess<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &**inst;
-    let call = frame.call(at);
     let token = ffi::token(session);
     let status = ffi::guard(inst.slot, method, buf, |lease| {
-        record::toward(inst, method, token, &call, list);
-        ffi::on(session, method, &call, lease)
+        record::toward(inst, method, token, call, list);
+        ffi::on(session, method, call, lease)
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
@@ -442,38 +379,24 @@ fn on_entered<
 /// Shim 3 on caller-owned fixed storage: exactly one call, no shared buffer, no growth, no replay. The caller has
 /// already admitted and charged the input and the whole output backing. Answers the validated answer
 /// and the bytes written.
-pub fn on_fixed<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    const T: usize,
-    const B: usize,
->(
+pub fn on_fixed<'o, K: Kind>(
     s: &mut Sess<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut [u8],
 ) -> Result<(Answer<'o>, usize), CallError> {
     if !s.inst.is_live() {
         let probe = Probe::claim(&s.inst)?;
-        return probe.settle(on_fixed_entered(s, method, at, frame, list, buf));
+        return probe.settle(on_fixed_entered(s, method, call, list, buf));
     }
-    on_fixed_entered(s, method, at, frame, list, buf)
+    on_fixed_entered(s, method, call, list, buf)
 }
 
-fn on_fixed_entered<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    const T: usize,
-    const B: usize,
->(
+fn on_fixed_entered<'o, K: Kind>(
     s: &mut Sess<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     list: &[Pair<'_>],
     buf: &'o mut [u8],
 ) -> Result<(Answer<'o>, usize), CallError> {
@@ -481,11 +404,10 @@ fn on_fixed_entered<
     let inst = &**inst;
     let cap = buf.len().min(inst.max_out);
     let buf = buf.get_mut(..cap).ok_or_else(host_fault)?;
-    let call = frame.call(at);
     let token = ffi::token(session);
     let (status, len) = ffi::guard_fixed(inst.slot, method, buf, |lease| {
-        record::toward(inst, method, token, &call, list);
-        let status = ffi::on(session, method, &call, lease);
+        record::toward(inst, method, token, call, list);
+        let status = ffi::on(session, method, call, lease);
         (status, lease.len())
     })
     .ok_or_else(host_fault)?;
@@ -500,68 +422,44 @@ fn on_fixed_entered<
 
 /// Shim 4: the call that ends a session. It consumes the handle: the plugin removes the session
 /// whatever it answers, so nothing is cancelled afterwards.
-pub fn ends<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    const T: usize,
-    const B: usize,
->(
+pub fn ends<'o, K: Kind>(
     s: Sess<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
-    ends_as(s, method, at, frame, buf, Eager)
+    ends_as(s, method, call, buf, Eager)
 }
 
 /// `ends`, its envelope judged as `envelope` says.
-pub fn ends_as<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    J: Judge,
-    const T: usize,
-    const B: usize,
->(
+pub fn ends_as<'o, K: Kind, J: Judge>(
     s: Sess<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
     if !s.inst.is_live() {
         // Refused: `s` drops here and the boundary crate cancels the token.
         let probe = Probe::claim(&s.inst)?;
-        return probe.settle(ends_entered(s, method, at, frame, buf, envelope));
+        return probe.settle(ends_entered(s, method, call, buf, envelope));
     }
-    ends_entered(s, method, at, frame, buf, envelope)
+    ends_entered(s, method, call, buf, envelope)
 }
 
-fn ends_entered<
-    'o,
-    K: Kind,
-    H: zerocopy::IntoBytes + zerocopy::Immutable,
-    J: Judge,
-    const T: usize,
-    const B: usize,
->(
+fn ends_entered<'o, K: Kind, J: Judge>(
     s: Sess<K>,
     method: u8,
-    at: Mono,
-    frame: &Frame<'_, H, T, B>,
+    call: &Call<'_>,
     buf: &'o mut HostOut,
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &*inst;
-    let call = frame.call(at);
     let token = ffi::token(&session);
     let status = ffi::guard(inst.slot, method, buf, |lease| {
-        record::toward(inst, method, token, &call, &[]);
-        ffi::ends(session, method, &call, lease)
+        record::toward(inst, method, token, call, &[]);
+        ffi::ends(session, method, call, lease)
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
@@ -570,65 +468,75 @@ fn ends_entered<
         .map_err(|reason| inst.fault(reason))
 }
 
-/// Shim 5: an async method, to its terminal answer. `req` holds the method's one byte argument
-/// (`blobs[0]`), already encoded; it is lent as it stands and kept by the chain until the token retires.
-/// `lends` false: the method takes no bytes and `req` is only the chain's working block. `head` is the
-/// method's numbers, read during the starting call only. The answer is owned.
-pub async fn chain<
-    'a,
-    K: Kind,
-    N: Needs,
-    H: zerocopy::IntoBytes + zerocopy::Immutable + Send + 'a,
->(
+/// Shim 5: an async method, to its terminal answer. `req` holds the method's one byte argument (`blobs[0]`),
+/// already encoded; it is lent as it stands and kept by the chain until the token retires. `lends` false: the
+/// method takes no bytes and `req` is only the chain's working block. `pack` is the sdk's packer of the method
+/// (`<kind>::pack::<method>`): given the operation's clock reading and the lent argument (empty when `lends` is
+/// false) it builds the one call and hands it to the crossing. The answer is owned.
+pub async fn chain<'a, K: Kind, N: Needs, P>(
     to: &'a Bound<K>,
     drv: &'a mut Driver<'a, N>,
     method: u8,
     at: Mono,
-    head: H,
     req: HostOut,
     lends: bool,
-) -> Result<OwnedAnswer, CallError> {
+    pack: P,
+) -> Result<OwnedAnswer, CallError>
+where
+    P: for<'b> FnOnce(u64, Bytes<'b>, &mut dyn FnMut(&Call<'_>) -> Status) -> Status + Send + 'a,
+{
     if !to.inst.is_live() {
         // Held across the call: a dropped probe future releases the probe.
         let probe = Probe::claim(&to.inst)?;
-        let answer = chain_entered(to, drv, method, at, head, req, lends).await;
+        let answer = chain_entered(to, drv, method, at, req, lends, pack).await;
         return probe.settle(answer);
     }
-    chain_entered(to, drv, method, at, head, req, lends).await
+    chain_entered(to, drv, method, at, req, lends, pack).await
 }
 
 /// Shim 5 past the gate: the caller holds the instance's probe (a background probe, or [`chain`]'s own).
-pub(crate) async fn chain_entered<
-    'a,
-    K: Kind,
-    N: Needs,
-    H: zerocopy::IntoBytes + zerocopy::Immutable + Send + 'a,
->(
+pub(crate) async fn chain_entered<'a, K: Kind, N: Needs, P>(
     to: &'a Bound<K>,
     drv: &'a mut Driver<'a, N>,
     method: u8,
     at: Mono,
-    head: H,
     req: HostOut,
     lends: bool,
-) -> Result<OwnedAnswer, CallError> {
+    pack: P,
+) -> Result<OwnedAnswer, CallError>
+where
+    P: for<'b> FnOnce(u64, Bytes<'b>, &mut dyn FnMut(&Call<'_>) -> Status) -> Status + Send + 'a,
+{
     let inst = &*to.inst;
     let live = &*to.live;
     let owned = ffi::run::<K, N, _>(drv, method, inst.max_out, req, move |req, lease| {
-        record::toward_start(
-            inst,
-            method,
-            at.0,
-            head.as_bytes(),
-            if lends { Some(req.bytes()) } else { None },
-        );
         let (bufs, blob_at) = if lends {
             let (bufs, at) = ffi::staged(req);
             (bufs, Some(at))
         } else {
             (ffi::ChainBufs::new(), None)
         };
-        ffi::starts(live, method, at.0, head.as_bytes(), bufs, blob_at, lease)
+        ffi::starts(
+            live,
+            method,
+            bufs,
+            |bufs, cross| {
+                let blob = blob_at.map(|at| bufs.get(at));
+                pack(at.0, blob.unwrap_or(Bytes::EMPTY), &mut |call: &Call<
+                    '_,
+                >| {
+                    record::toward_start(
+                        inst,
+                        method,
+                        call.mono_ns(),
+                        call.head(),
+                        blob.map(|blob| blob.get()),
+                    );
+                    cross(call)
+                })
+            },
+            lease,
+        )
     })
     .await?;
     let answer = owned.answer();

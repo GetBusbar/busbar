@@ -136,12 +136,6 @@ the upgrade.
 - Leaving 1.4.x or older? Upgrade to 1.5.5 first ([Upgrade to 1.5.5](#older-releases-to-155)), then start
   1.6.0 on the result. A pre-1.5 config started directly on 1.6.0 is refused with an error that names
   that path.
-- On macOS or Windows with a durable Store or any other dropped-in plugin? 1.6.0-rc.1 loads only the
-  bundled plugins there (the `memory` Store among them) and a tarball in the plugins directory refuses
-  the boot, so stay on 1.5.5 or move the node to Linux until 1.6.0-rc.2 ([plugins](plugins.md#plugins)).
-  On Linux, dropped-in plugins still load; as everywhere, only 1.6.0 builds of them (next item).
-  The same holds for a 1.5.5 exporter (`prometheus`, `otlp`, `request-log-*`): 1.6.0 installs them as
-  plugins, which rc.1 cannot load on macOS or Windows.
 - Get 1.6.0 builds of every external kind implementation you use: stores, authentication,
   secret sources, hooks, exports, planes and transports. A native library built for 1.5.5
   cannot be reused. Third-party authors must rebuild against the
@@ -1163,9 +1157,11 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 1.6.0 names kinds, never a plugin: every hook signal, export stream and export field whose 1.5.5 name carried a plugin word (model, pool, tool, prompt, completion, decision, token, message, finish reason) has a kind-generic name. Stream numbers and field bits do not move; hook signal bits after the removed `request_tool_count` move down by one. A hook's `signals:` list and an export's `streams:` and `fields:` lists take the 1.6.0 names; a 1.5.5 name there is refused. Every 1.5.5 name has exactly one row below (`abi-1.5.5-to-1.6.0.tsv`, checked against the code by `abi_1_5_5_wire_mapping`).
 
 - `request_tool_count` is removed from core, with the hook request flag `REQUEST_HAS_TOOLS` and the projection fact `PJ_TOOL_COUNT` (0x13): a count of declared definitions has no meaning common to every kind. A plane that has one states it as its own projection field, which a hook receives by that name.
-- A hook's `rewrite` reply names its injected definitions array `definitions` (1.5.5: `tools`). The reply may carry only `messages` and `definitions`; a reply with any other key, the old `tools` included, is refused whole and the hook's failure policy applies, so a hook that stripped definitions with `"tools": []` is never silently bypassed. Hook images produce this key, not the config, so the migrator moves nothing: rebuild the hook.
-- `prompts` (7) and `completions` (8) stay reserved and never produced, as `request_content` and `response_content`; `content` (9) is the one content stream.
+- `request_message_count` and `request_system_chars` are retired, with the projection facts `PJ_MESSAGE_COUNT` (0x12) and `PJ_SYSTEM_CHARS` (0x14): a chat turn count and a system prompt's chars are no kind vocabulary. A config that names either signal still loads; the signal is dropped with a warning. The models plane states `message_count` and `system_chars` as its own projection fields, so a hook (and a webrequest sidecar) still receives them by those names on that plane; the other planes state neither. A plane image that still states 0x12 or 0x14 has the fact dropped by core. After a hook rewrite, core drops every field a plane stated by its own name; a plane that wants one shown to later hooks states it again in its rewrite answer.
+- A hook's `rewrite` reply is the receiving plane's own document: core reads no word of it (the 1.5.5 reply reader is removed from core) and hands it to the plane only when it is one JSON object whose every top-level key the plane states as a `D_REWRITE_KEY`. Any other reply is refused whole before the plane (BUSBAR-6021, `busbar_hook_rewrite_refused_total`) and the hook's failure policy applies, so a hook that names a key the plane no longer applies is never silently bypassed. The models plane takes `messages` and `tools` (the 1.5.5 keys, unchanged); a plane that states no key takes no rewrite. Hook images produce these keys, not the config, so the migrator moves nothing.
+- `prompts` (7) and `completions` (8) are removed: they were one plane's content shape, never produced (1.5.5 refused a subscription to either too). Their numbers are retired in the export kind (`RETIRED_STREAMS`) and never reused; `content` (9) is the one content stream. The upgrade drops them from a `streams:` list and says so; a 1.6.0 config naming them is refused.
 - `decisions` is the routing-provenance stream: `routing`.
+- The export fields `provider`, `tokens_in`, `tokens_out`, `messages`, `content` and `finish_reason` are removed from core: each was one plane's record shape, not a kind word. A plane states such a value as its own declared fact, which a `logs` sink receives as `attr.<name>` (its label facts), `attributes` (its sealed record attributes) or `usage` (its sealed class counts); the `costs` stream carries `usage` and `cost_cents`. Their bits stay unused. The upgrade drops them from a `fields:` list and says so; 1.5.5 never produced any of them, so no `fields:` list 1.5.5 accepted named one.
 
 | Vocabulary | 1.5.5 name | 1.6.0 name | 1.6.0 number | Note |
 |---|---|---|---|---|
@@ -1176,15 +1172,15 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | export-stream | `decisions` | `routing` | 4 | renamed |
 | export-stream | `events` | `events` | 5 | unchanged |
 | export-stream | `identity` | `identity` | 6 | unchanged |
-| export-stream | `prompts` | `request_content` | 7 | renamed; reserved, never produced, superseded by content; number 7/8 kept |
-| export-stream | `completions` | `response_content` | 8 | renamed; reserved, never produced, superseded by content; number 7/8 kept |
+| export-stream | `prompts` | removed | - | removed from core: one plane's content shape, never produced; content export is the `content` stream (9); the number stays retired, never reused |
+| export-stream | `completions` | removed | - | removed from core: one plane's content shape, never produced; content export is the `content` stream (9); the number stays retired, never reused |
 | export-field | `correlation_id` | `correlation_id` | 0 | unchanged |
 | export-field | `ts` | `ts` | 1 | unchanged |
 | export-field | `ingress_protocol` | `ingress_protocol` | 2 | unchanged |
 | export-field | `pool` | `member_set` | 3 | renamed |
 | export-field | `model_requested` | `member_requested` | 4 | renamed |
 | export-field | `model_served` | `member_served` | 5 | renamed |
-| export-field | `provider` | `provider` | 6 | unchanged |
+| export-field | `provider` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused |
 | export-field | `outcome` | `outcome` | 7 | unchanged |
 | export-field | `status` | `status` | 8 | unchanged |
 | export-field | `latency_ms` | `latency_ms` | 9 | unchanged |
@@ -1198,8 +1194,8 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | export-field | `op` | `op` | 17 | unchanged |
 | export-field | `lane` | `lane` | 18 | unchanged |
 | export-field | `model` | `member` | 19 | renamed |
-| export-field | `tokens_in` | `units_in` | 20 | renamed |
-| export-field | `tokens_out` | `units_out` | 21 | renamed |
+| export-field | `tokens_in` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused (`costs` carries `usage`) |
+| export-field | `tokens_out` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused (`costs` carries `usage`) |
 | export-field | `cost_cents` | `cost_cents` | 22 | unchanged |
 | export-field | `subject` | `subject` | 23 | unchanged |
 | export-field | `identity_provider` | `identity_provider` | 24 | unchanged |
@@ -1215,21 +1211,21 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | export-field | `kind` | `kind` | 34 | unchanged |
 | export-field | `actor` | `actor` | 35 | unchanged |
 | export-field | `resource` | `resource` | 36 | unchanged |
-| export-field | `messages` | `request_items` | 37 | renamed |
-| export-field | `content` | `content` | 38 | unchanged |
-| export-field | `finish_reason` | `end_reason` | 39 | renamed |
+| export-field | `messages` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused (content export is the `content` stream) |
+| export-field | `content` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused (content export is the `content` stream) |
+| export-field | `finish_reason` | removed | - | removed from core: one plane's record shape, not a kind word; the plane states it as its own declared fact, which a logs sink receives as `attr.<name>`, `attributes` or `usage`; the bit stays unused |
 | hook-signal | `requested_model` | `requested_member` | 0 | renamed |
 | hook-signal | `request_total_chars` | `request_total_chars` | 1 | unchanged |
-| hook-signal | `request_message_count` | `request_message_count` | 2 | unchanged |
+| hook-signal | `request_message_count` | `request_message_count` | 2 | unchanged; retired: accepted and dropped at load with a warning (a chat turn count and system chars are no kind vocabulary; a plane that has them states them as its own projection fields) |
 | hook-signal | `request_tool_count` | removed | - | removed from core: no generic meaning; a plane that has a count of declared definitions states it as its own projection field |
-| hook-signal | `request_system_chars` | `request_system_chars` | 3 | unchanged |
+| hook-signal | `request_system_chars` | `request_system_chars` | 3 | unchanged; retired: accepted and dropped at load with a warning (a chat turn count and system chars are no kind vocabulary; a plane that has them states them as its own projection fields) |
 | hook-signal | `candidate_breaker_state` | `candidate_breaker_state` | 4 | unchanged |
 | hook-signal | `candidate_error_rate` | `candidate_error_rate` | 5 | unchanged |
 | hook-signal | `candidate_latency_p95_ms` | `candidate_latency_p95_ms` | 6 | unchanged |
 | hook-signal | `routing_policy` | `routing_policy` | 7 | unchanged |
 | hook-signal | `response_tokens_out` | `response_units_out` | 8 | renamed |
-| hook-reply | `messages` | `messages` | 0 | unchanged |
-| hook-reply | `tools` | `definitions` | 1 | renamed: rewrite reply key; a reply still carrying the old key is refused, never ignored |
+| hook-reply | `messages` | removed | - | removed from core: the hook rewrite reply is not read by core in 1.6.0; the body is the plane's own conversation document, handed through opaque and refused by the plane when it does not fit |
+| hook-reply | `tools` | removed | - | removed from core: the hook rewrite reply is not read by core in 1.6.0; the body is the plane's own conversation document, handed through opaque and refused by the plane when it does not fit |
 | hook-budget | `bucket_id` | `bucket_id` | 0 | unchanged |
 | hook-budget | `budget_group` | `budget_group` | 1 | unchanged |
 | hook-budget | `pool` | `member_set` | 2 | renamed: the budget bucket's member-set scope in the hook routing context (`context.budget[]`); absent on a group-wide bucket, as in 1.5.5 |
@@ -1371,7 +1367,7 @@ does not introduce a separate operator migration tool.
 #### Contract versions
 
 Each contract has a version `first.second`: the core contract and each of the seven kind contracts
-has its own (`busbar_plugin_abi::versions`). The first number moves when something existing is
+has its own (`busbar_plugin_sdk::versions`). The first number moves when something existing is
 changed or removed; the second when something is added. In 1.6.0:
 
 | Contract | Kind code | First number |
@@ -1408,12 +1404,12 @@ adapter.
 
 The complete glue for a plugin is:
 
-- the kind trait (`busbar_plugin_abi::{Store, Secret, Auth, Hook, Export, Plane, Transport}`) and
-  `busbar_plugin_abi::plugin::Open`, implemented by the plugin's type;
-- `busbar_plugin_abi::plugin!(<Kind>, <Type>)` in the logic crate, which emits the stamp, the kind
+- the kind trait (`busbar_plugin_sdk::{Store, Secret, Auth, Hook, Export, Plane, Transport}`) and
+  `busbar_plugin_sdk::plugin::Open`, implemented by the plugin's type;
+- `busbar_plugin_sdk::plugin!(<Kind>, <Type>)` in the logic crate, which emits the stamp, the kind
   table and `pub static PLUGIN`. Optional arms, in this order: `engine_min`, `engine_max`,
   `out_of_process`, `former_names`, `name`;
-- `busbar_plugin_abi::export!(<logic crate>::PLUGIN)` in the dropped-in `cdylib` crate only, which
+- `busbar_plugin_sdk::export!(<logic crate>::PLUGIN)` in the dropped-in `cdylib` crate only, which
   emits the one exported symbol, `busbar_plugin`.
 
 A linked build registers `&<logic crate>::PLUGIN` with the loader and exports no symbol. The usual
@@ -1433,7 +1429,7 @@ reopen.
 
 #### Preserve custody and domain ownership
 
-Secret-bearing buffers use the SDK's wiping storage (`busbar_plugin_abi::secure`). Return opaque held
+Secret-bearing buffers use the SDK's wiping storage (`busbar_plugin_sdk::secure`). Return opaque held
 values and release readable material as soon as the operation permits. Do not duplicate readable
 token storage or turn secrets into ordinary request headers when the host's credential mechanism
 applies.
@@ -1445,7 +1441,7 @@ core's migration path; a store supplies its native inspection and bootstrap adap
 
 #### Hook signal, export stream and export field names (plugin authors)
 
-A hook plugin that requests signals, and an export plugin that names streams or reads record fields, rebuild against these 1.6.0 names. Core names kinds, never a plugin, so the names that carried a plugin word changed; each 1.5.5 name has exactly one row (the same table, `abi-1.5.5-to-1.6.0.tsv`, is checked against the code by `abi_1_5_5_wire_mapping`). Export stream ids (`STREAM_*`) and field bits do not move: `STREAM_DECISIONS` is `STREAM_ROUTING` (4), `STREAM_PROMPTS` is `STREAM_REQUEST_CONTENT` (7), `STREAM_COMPLETIONS` is `STREAM_RESPONSE_CONTENT` (8). Hook signal bits after the removed `request_tool_count` move down by one, and the hook view no longer carries `REQUEST_HAS_TOOLS` or the `PJ_TOOL_COUNT` fact; a plane that has such a count states it as its own projection field. A hook that answers with a `rewrite` reply names its injected definitions array `definitions`, not `tools`: the reply may carry only `messages` and `definitions`, and a 1.5.5 image that still writes `tools` (even `"tools": []`) has its whole rewrite refused, so the hook's failure policy applies. Rebuild such a hook before upgrading.
+A hook plugin that requests signals, and an export plugin that names streams or reads record fields, rebuild against these 1.6.0 names. Core names kinds, never a plugin, so the names that carried a plugin word changed; each 1.5.5 name has exactly one row (the same table, `abi-1.5.5-to-1.6.0.tsv`, is checked against the code by `abi_1_5_5_wire_mapping`). Export stream ids (`STREAM_*`) and the bits of the kept fields do not move (a removed field's bit stays unused, and an exporter that read `provider`, `units_in`, `units_out`, `request_items`, `content` or `end_reason` from a record reads the plane's declared `attr.<name>` or the sealed `usage` instead): `STREAM_DECISIONS` is `STREAM_ROUTING` (4), `STREAM_PROMPTS` (7) and `STREAM_COMPLETIONS` (8) are removed, their ids retired (`RETIRED_STREAMS`): an image that names 7 or 8 in D_STREAMS is DescribeInvalid. Hook signal bits after the removed `request_tool_count` move down by one, and the hook view no longer carries `REQUEST_HAS_TOOLS` or the `PJ_TOOL_COUNT` fact; a plane that has such a count states it as its own projection field. A hook that answers with a `rewrite` reply names its injected definitions array `definitions`, not `tools`: the reply may carry only `messages` and `definitions`, and a 1.5.5 image that still writes `tools` (even `"tools": []`) has its whole rewrite refused, so the hook's failure policy applies. Rebuild such a hook before upgrading.
 
 The full 1.5.5 to 1.6.0 name table is [Hook signal, export stream and export field names](#hook-signal-export-stream-and-export-field-names) above: every 1.5.5 name has exactly one row there.
 
@@ -1498,6 +1494,15 @@ built against an earlier 1.6.0 development SDK changes; the identifiers and valu
   `.kind_revision = BB_SECRET_REVISION` (a stamp stating 0 is refused).
 - Row 25: a plane states `W_MEMBER` right after `rendezvous(RV_ACCEPT)` in the same answer, and the later FORWARD
   restates the same walk (every want equal), or it is refused.
+- PT2b F12: `W_CAPABILITY` (0x102), `W_AFFINITY` (0x105), `F_MEMBER` (0x200), `F_TASK_ID` (0x206),
+  `F_UPSTREAM_REQUEST_ID` (0x208) and `F_UPSTREAM_STATUS` (0x209) are gone
+  (`plane::RETIRED_VALUES`). The sticky key is `W_STICKY`; a capacity a member must carry is a `W_NEEDS`. A fact
+  only your plane means (an agent task id) is a `D_FACT_KEY` you declare in 0x300..=0x3FF under your own name. A
+  retired want beside an `RV_ACCEPT` is refused; after a FORWARD core reads it as nothing, and a retired fact is an opaque fact core reads as nothing.
+- PT2b F13G: a plane whose `rewrite` applies a hook REWRITE states each top-level key it applies as `D_REWRITE_KEY`
+  (0x01CF, at most 16; SDK `plane::rewrite_key`). A plane that states none is handed no REWRITE.
+- PT2b F22R: `D_UPSTREAM_CARRIER` (0x01CC) is retired (`plane::RETIRED_VALUES`), never reused: nothing in core
+  read it. Delete any `plane::upstream_carrier` call; an image that still states it is refused at load.
 
 #### Build and test
 

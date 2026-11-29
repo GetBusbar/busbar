@@ -80,10 +80,10 @@ impl<T> Owned<T> {
     }
 }
 
-use busbar_plugin_abi::plane::{
-    UsageRec, ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED,
-    AUDIT_REJECTED, FROM_CORE, FROM_UPSTREAM, F_TRANSLATION_FROM, F_TRANSLATION_TO,
-    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, WORK_OPEN, W_NEEDS,
+use busbar_plugin_sdk::plane::{
+    ATT_DECLINE, ATT_OK, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED,
+    FROM_CORE, FROM_UPSTREAM, F_TRANSLATION_FROM, F_TRANSLATION_TO, JUDGE_REFUSE_PRIVATE,
+    JUDGE_RESOLVE, WORK_OPEN, W_NEEDS,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, PlanePort, PlaneSession, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -96,11 +96,11 @@ use super::HeadFields;
 
 #[path = "port_prepared.rs"]
 mod prepared;
+use prepared::FrozenUsage;
 pub use prepared::RequestDeclaration;
-use prepared::{FrozenUsage, PreparationFacts};
 
-/// A plane's usage facts, its declared usage classes and its attempt classes (the plane's own shared lists).
-pub type UsageMetadata = (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>);
+/// A plane's usage facts and its declared usage classes (the plane's own shared list).
+pub type UsageMetadata = (u64, Arc<[busbar_ports::plane::UsageClass]>);
 
 /// What a session's route says of media sessions (a declared route capability, D_ROUTE_MEDIA), read once when
 /// the session begins from the mounted generation's port, so a running session can never widen it.
@@ -176,10 +176,10 @@ fn bounded(text: &str) -> &str {
 pub trait Calls {
     type Session: Send + 'static;
 
-    /// The plane's usage facts and its declared classes and attempt classes, as the plane's own
-    /// shared lists: a session freezes its declaration by sharing them, never by copying.
+    /// The plane's usage facts and its declared classes, as the plane's own shared list: a session
+    /// freezes its declaration by sharing it, never by copying.
     fn usage_metadata(&self) -> UsageMetadata {
-        (0, Arc::default(), Arc::default())
+        (0, Arc::default())
     }
 
     /// Declared resource kinds require the separate completed resource admission producer.
@@ -195,6 +195,12 @@ pub trait Calls {
     /// The protocol words the plane declares (D_PROVIDER_PROTOCOL), in describe order: the only words a
     /// translation fact may name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
     fn protocols(&self) -> &[Box<str>] {
+        &[]
+    }
+
+    /// The top-level keys a hook's REWRITE may carry for the plane (D_REWRITE_KEY), in describe order. Empty:
+    /// the plane is handed no REWRITE (`port_hooks::stage` refuses every one before `rewrite`).
+    fn rewrite_keys(&self) -> &[Box<str>] {
         &[]
     }
 
@@ -268,7 +274,7 @@ pub trait Calls {
         _sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         Err(PortError::Refused {
-            code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+            code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
             text: "".into(),
             error: None,
         })
@@ -290,8 +296,7 @@ impl<'p> Calls for dyn PlanePort + 'p {
     }
 
     fn usage_metadata(&self) -> UsageMetadata {
-        let (classes, attempt_classes) = self.usage_shared();
-        (self.facts(), classes, attempt_classes)
+        (self.facts(), self.usage_shared())
     }
 
     fn resource_scoped(&self, route: u32) -> bool {
@@ -304,6 +309,10 @@ impl<'p> Calls for dyn PlanePort + 'p {
 
     fn protocols(&self) -> &[Box<str>] {
         PlanePort::protocols(self)
+    }
+
+    fn rewrite_keys(&self) -> &[Box<str>] {
+        PlanePort::rewrite_keys(self)
     }
 
     fn route_media(&self, route: u32) -> MediaRule {
@@ -534,21 +543,13 @@ impl Forward {
     }
 }
 
-/// One USAGE the plane stated (IF §12.4): its running total for (class, source).
+/// One LEDGER row the plane stated (generic, SDK rc.2): the request's total so far of the thing `class`, in
+/// millionths of a unit; the latest of a thing replaces the session's kept total (never a delta).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageItem {
     pub class: Box<str>,
+    /// The request's total so far of the thing, in millionths of a unit.
     pub amount: u64,
-    pub scale: u32,
-    pub source: u32,
-}
-
-/// One EXPECT: this request's expected usage of a class, for candidate cost recipes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExpectItem {
-    pub class: Box<str>,
-    pub amount: u64,
-    pub scale: u32,
 }
 
 /// One ATTEMPT (IF §8.6): `reason` is operator-only text.
@@ -571,8 +572,8 @@ pub struct ResourceEcho {
 }
 
 impl ResourceEcho {
-    pub fn borrowed(&self) -> busbar_plugin_abi::resource_admission::DescriptorEcho<'_> {
-        busbar_plugin_abi::resource_admission::DescriptorEcho {
+    pub fn borrowed(&self) -> busbar_plugin_sdk::resource_admission::DescriptorEcho<'_> {
+        busbar_plugin_sdk::resource_admission::DescriptorEcho {
             invocation: self.invocation,
             generation: self.generation,
             route: self.route,
@@ -624,10 +625,6 @@ pub struct Answer {
     /// Where the EMITs of an answer that states a write wait in its session until it applied that write
     /// ([`Buffered::release_for`], [`EmitQueue::after_writes`]).
     emits: Option<EmitTicket>,
-    /// The answer stated an attempt's usage (ATTEMPT_USAGE): no admitted attempt takes it.
-    attempt_usage: bool,
-    attempt_end: Option<busbar_ports::codec::fallback_wire::AttemptEnd>,
-    preparation: PreparationFacts,
     resource_echo: Option<ResourceEcho>,
     pub client: Vec<ToClient>,
     pub forward: Option<Forward>,
@@ -649,13 +646,12 @@ pub struct Answer {
     pub finish: bool,
     /// An item a later slice drives (intents, accounting, upstream exchanges, records).
     pub later: bool,
-    /// USAGE records in answer order (cumulative; the task keeps the last per class and source).
+    /// LEDGER rows in answer order (each a total so far; the latest of a thing stands).
     pub usage: Vec<UsageItem>,
-    /// INTERFACE-MOVE row 11: USAGE_UNREAD, the plane's statement that this answer's usage could not be read
-    /// (its UR_* wire reason: UR_UNREADABLE or UR_TRUNCATED). `Task::checked` keeps it on the session's usage
+    /// LEDGER_UNREAD (generic, SDK rc.2), the plane's statement that this answer's ledger could not be read
+    /// (its `ledger::LU_*` wire reason: LU_UNREADABLE or LU_TRUNCATED). `Task::checked` keeps it on the session's usage
     /// ([`SessionUsage::state_unread`]); the session's end marks the unit unread from it, once (BUSBAR-5046).
     pub usage_unread: Option<u8>,
-    pub expects: Vec<ExpectItem>,
     /// The outcome of the current attempt, or ATT_DECLINE from `upstream`.
     pub attempt: Option<AttemptItem>,
     /// AUDIT rows in answer order.
@@ -781,22 +777,7 @@ pub(crate) struct Buffered<'a> {
     emits: Owned<Vec<(u64, busbar_contract::secure::SecureVec)>>,
 }
 
-fn expected_resource_echo(
-    bytes: &[u8],
-) -> Result<Option<busbar_plugin_abi::resource_admission::DescriptorEcho<'_>>, ()> {
-    let mut expected = None;
-    for rec in busbar_plugin_abi::records::Records::new(bytes) {
-        let rec = rec.map_err(|_| ())?;
-        if rec.tag == busbar_plugin_abi::plane::tag::RESOURCE_ECHO {
-            if expected.is_some() {
-                return Err(());
-            }
-            expected =
-                Some(busbar_plugin_abi::resource_admission::echo_record(rec).map_err(|_| ())?);
-        }
-    }
-    Ok(expected)
-}
+use busbar_plugin_sdk::host_side::codec::plane::expected_resource_echo;
 
 impl<'a> Buffered<'a> {
     pub(crate) fn new(inner: &'a dyn Effects) -> Self {
@@ -1010,7 +991,7 @@ pub trait ClientSink: Send + Sync {
 pub fn within_budget(effects: &dyn Effects) -> Result<(), SessionError> {
     if effects.budget_cut() {
         return Err(SessionError::CoreRefused(
-            busbar_plugin_abi::fail::refused::R_BUDGET,
+            busbar_plugin_sdk::fail::refused::R_BUDGET,
         ));
     }
     Ok(())
@@ -1041,7 +1022,7 @@ pub async fn hand_out(effects: &dyn Effects, items: &mut Vec<ToClient>) -> bool 
 #[derive(Default)]
 pub struct OutputWindow {
     /// The window's output document: the previous window's last OUTPUT (the overlap), then every OUTPUT the
-    /// plane stated with the held items, concatenated in order (busbar-plugin-abi `kinds/plane.rs` OUTPUT).
+    /// plane stated with the held items, concatenated in order (busbar-plugin-sdk `kinds/plane.rs` OUTPUT).
     document: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
     /// The length of the last OUTPUT appended (the tail of `document`): the next window's overlap.
     last: usize,
@@ -1197,7 +1178,7 @@ pub(super) async fn policy_end<K: Calls + ?Sized>(
     window: &mut OutputWindow,
     effects: &dyn Effects,
 ) -> Vec<ToClient> {
-    let Some(mut last) = task.ending(busbar_plugin_abi::plane::END_POLICY_BLOCKED, effects) else {
+    let Some(mut last) = task.ending(busbar_plugin_sdk::plane::END_POLICY_BLOCKED, effects) else {
         return Vec::new();
     };
     // The refused window never reached the client. Its overlap must not become part of the
@@ -1290,7 +1271,7 @@ impl Once {
             .any(|intent| matches!(intent, Intent::Rendezvous { .. }));
         let legs_opened = exchanges
             .iter()
-            .any(|exchange| exchange.carrier == busbar_plugin_abi::plane::CARRIER_DATAGRAM);
+            .any(|exchange| exchange.carrier == busbar_plugin_sdk::plane::CARRIER_DATAGRAM);
         if !stated && !legs_opened {
             return Ok(());
         }
@@ -1316,7 +1297,7 @@ impl Once {
         intents: &[Intent],
         exchanges: &[UpExchange],
     ) -> Result<(), &'static str> {
-        use busbar_plugin_abi::plane::{
+        use busbar_plugin_sdk::plane::{
             CARRIER_DATAGRAM, MS_MIRROR_ONLY, MS_REMOTE, RV_ACCEPT, RV_REMOTE,
         };
         let remote_leg = policy.flags & MS_REMOTE != 0;
@@ -1437,15 +1418,8 @@ enum Walk {
     Failed,
 }
 
-/// The status a far end's head piece states (its H_STATUS); `None` when it states none readable.
-fn head_status(bytes: &[u8]) -> Option<u16> {
-    use busbar_plugin_abi::records::{tag, Records, U32Rec};
-    Records::new(bytes)
-        .filter_map(Result::ok)
-        .find(|rec| rec.tag == tag::H_STATUS)
-        .and_then(|rec| rec.pod::<U32Rec>().ok())
-        .and_then(|status| u16::try_from(status.value).ok())
-}
+/// The status a far end's head piece states: the sdk's reader.
+use busbar_plugin_sdk::host_side::codec::plane::head_status;
 
 /// Who a DATA unit's issue is judged for ([`Once::data_issue`]).
 pub(crate) struct IssueCaller<'a> {
@@ -1464,7 +1438,7 @@ impl Once {
     /// END, its failure (P_ERROR); the walk exhausted (P_EXHAUSTED from core) fails it. Pieces of
     /// any other exchange say nothing of it.
     fn walk_piece(&mut self, from: u32, exchange: u32, flags: u32, bytes: &[u8]) {
-        use busbar_plugin_abi::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
+        use busbar_plugin_sdk::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
         if from == FROM_CORE {
             if flags & P_EXHAUSTED != 0 {
                 self.walk = Walk::Failed;
@@ -1621,42 +1595,13 @@ impl Answer {
         if origin == Origin::Channel {
             match out {
                 PlaneOut::Channel { carrier, .. }
-                    if *carrier == busbar_plugin_abi::plane::CARRIER_STDIO
+                    if *carrier == busbar_plugin_sdk::plane::CARRIER_STDIO
                         && self.intents.is_empty() => {}
                 PlaneOut::Fact(_, _) => {}
                 _ => return Err(Violation::BadRecords),
             }
         }
         match *out {
-            PlaneOut::SelectedResource(selected) => {
-                if origin != Origin::Upstream {
-                    return Err(Violation::BadRecords);
-                }
-                self.preparation.selected(selected)?;
-            }
-            PlaneOut::PreparedEstimates(estimates) => {
-                if origin != Origin::Upstream {
-                    return Err(Violation::BadRecords);
-                }
-                self.preparation.estimates(estimates)?;
-            }
-            PlaneOut::AttemptUsage(_) => {
-                if !matches!(origin, Origin::Piece(FROM_UPSTREAM) | Origin::End)
-                    || (matches!(origin, Origin::Piece(_)) && self.default_exchange != 0)
-                    || self.attempt_end.is_some()
-                {
-                    return Err(Violation::BadRecords);
-                }
-                self.attempt_usage = true;
-            }
-            PlaneOut::AttemptUsageEnd(end) => {
-                if !matches!(origin, Origin::Piece(FROM_UPSTREAM) | Origin::End)
-                    || (matches!(origin, Origin::Piece(_)) && self.default_exchange != 0)
-                    || self.attempt_end.replace(end).is_some()
-                {
-                    return Err(Violation::BadRecords);
-                }
-            }
             PlaneOut::ResourceEcho(echo) => {
                 if origin != Origin::Upstream || self.resource_echo.is_some() {
                     return Err(Violation::BadRecords);
@@ -1680,7 +1625,7 @@ impl Answer {
                     not(test),
                     expect(
                         clippy::disallowed_methods,
-                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                     )
                 )]
                 let pair = (name.as_bytes().to_vec(), value.to_vec());
@@ -1704,7 +1649,7 @@ impl Answer {
                     not(test),
                     expect(
                         clippy::disallowed_methods,
-                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                     )
                 )]
                 self.client.push(ToClient::Body(bytes.to_vec()));
@@ -1719,7 +1664,7 @@ impl Answer {
                         not(test),
                         expect(
                             clippy::disallowed_methods,
-                            reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                            reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                         )
                     )]
                     bytes: bytes.to_vec(),
@@ -1780,7 +1725,7 @@ impl Answer {
                 ));
             }
             PlaneOut::OutputUnread => self.unread = true,
-            PlaneOut::UsageUnread { reason } => self.usage_unread = Some(reason),
+            PlaneOut::LedgerUnread { reason } => self.usage_unread = Some(reason),
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -1819,7 +1764,7 @@ impl Answer {
             PlaneOut::UpProtocol(word) => {
                 upstream_placed(origin)?;
                 let at = self.up_open.ok_or(Violation::BadRecords)?;
-                if self.exchanges[at].carrier != busbar_plugin_abi::plane::CARRIER_DEFAULT {
+                if self.exchanges[at].carrier != busbar_plugin_sdk::plane::CARRIER_DEFAULT {
                     return Err(Violation::BadRecords);
                 }
                 self.exchanges[at].carrier =
@@ -1848,7 +1793,7 @@ impl Answer {
                 let formed = exchange
                     .path
                     .as_deref()
-                    .is_some_and(|path| busbar_plugin_abi::plane::origin_path_ok(path.as_bytes()));
+                    .is_some_and(|path| busbar_plugin_sdk::plane::origin_path_ok(path.as_bytes()));
                 if !formed || core::mem::replace(&mut exchange.origin_path, true) {
                     return Err(Violation::BadRecords);
                 }
@@ -1870,7 +1815,7 @@ impl Answer {
                     not(test),
                     expect(
                         clippy::disallowed_methods,
-                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                        reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                     )
                 )]
                 self.exchanges[at].msgs.push((flags, bytes.to_vec()));
@@ -1911,37 +1856,19 @@ impl Answer {
                         not(test),
                         expect(
                             clippy::disallowed_methods,
-                            reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
+                            reason = "each copy is one record of a plane answer that was read whole, before this sink is called, under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room): the owned items are at most the held answer's size"
                         )
                     )]
                     bytes: bytes.to_vec(),
                 });
             }
-            PlaneOut::Usage {
-                class,
-                amount,
-                scale,
-                source,
+            PlaneOut::Ledger {
+                thing,
+                total_micros,
             } => self.usage.push(UsageItem {
-                class: class.into(),
-                amount,
-                scale,
-                source,
+                class: thing.into(),
+                amount: total_micros,
             }),
-            PlaneOut::Expect {
-                class,
-                amount,
-                scale,
-            } => {
-                if !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
-                    return Err(Violation::ForwardOutOfPlace(origin));
-                }
-                self.expects.push(ExpectItem {
-                    class: class.into(),
-                    amount,
-                    scale,
-                });
-            }
             PlaneOut::Attempt {
                 verdict,
                 class,
@@ -2484,11 +2411,19 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             ..Once::default()
         };
         let mut answer = Answer::default();
+        // SR5c: lend the plane the admitted body for this call: it may hold it past the call (no copy)
+        // through one more reference to the snapshot, given back when the plane drops the hold.
+        let lend = data.as_ref().map(|data| {
+            busbar_plugin_sdk::host_side::lend::Offer::set(
+                Arc::clone(data.snapshot()) as busbar_plugin_sdk::host_side::lend::Owner
+            )
+        });
         let session = calls
             .request(req, body, &mut |out| {
                 answer.take(&out, Origin::Request, &mut once, &buffered);
             })
             .map_err(SessionError::Port)?;
+        drop(lend);
         // The request answer's label facts, onto the session's `forward` span.
         super::timing::record_labels(calls.fact_keys(), &answer.facts);
         // The same facts, kept for the unit's records (`port_serve::Ran::labels`).
@@ -2736,7 +2671,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     fn accept_walk(&mut self, answer: &Answer, accepted_before: usize) -> Result<(), &'static str> {
         let accepts = answer.intents.iter().any(|intent| {
             matches!(intent, Intent::Rendezvous { flags, .. }
-                    if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
+                    if *flags == busbar_plugin_sdk::plane::RV_ACCEPT)
         });
         if !accepts
             || answer.forward.is_some()
@@ -2803,12 +2738,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         if !self.calls.ending() || std::mem::replace(&mut self.told_ending, true) {
             return Ok(None);
         }
-        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_sdk::plane::EndingRec>()];
         rec[..4].copy_from_slice(&reason.to_le_bytes());
         let answer = self.piece(
             FROM_CORE,
             0,
-            busbar_plugin_abi::plane::P_ENDING,
+            busbar_plugin_sdk::plane::P_ENDING,
             &rec,
             effects,
         )?;
@@ -2882,9 +2817,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             return None;
         }
         // EndingRec, little-endian: the unchanged reason/reserved prefix, then the drain window.
-        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
+        let mut rec = [0u8; std::mem::size_of::<busbar_plugin_sdk::plane::EndingRec>()];
         rec[..4].copy_from_slice(&reason.to_le_bytes());
-        if reason == busbar_plugin_abi::plane::END_DRAINING {
+        if reason == busbar_plugin_sdk::plane::END_DRAINING {
             let millis = u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX);
             rec[8..16].copy_from_slice(&millis.to_le_bytes());
         }
@@ -2892,7 +2827,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             .piece(
                 FROM_CORE,
                 0,
-                busbar_plugin_abi::plane::P_ENDING,
+                busbar_plugin_sdk::plane::P_ENDING,
                 &rec,
                 effects,
             )
@@ -2953,6 +2888,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(answer)
     }
 
+    /// The top-level keys a hook's REWRITE may carry for this task's plane (D_REWRITE_KEY), decided at load.
+    pub fn rewrite_keys(&self) -> &'k [Box<str>] {
+        let calls: &'k K = self.calls;
+        calls.rewrite_keys()
+    }
+
     /// `rewrite` (a hook's REWRITE).
     pub fn rewrite(
         &mut self,
@@ -2971,7 +2912,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // This exception belongs only to rewrite; other failed operations cancel the session.
         if let Err(
             error @ PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_INVALID,
+                code: busbar_plugin_sdk::fail::refused::R_INVALID,
                 ..
             },
         ) = called
@@ -3007,7 +2948,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     ) -> Result<Answer, SessionError> {
         let expected = match expected_resource_echo(target.admission) {
             Ok(expected) => expected,
-            Err(()) => {
+            Err(_) => {
                 self.session = None;
                 return Err(SessionError::Violation(Violation::BadRecords));
             }
@@ -3024,13 +2965,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             .attempt
             .as_ref()
             .is_some_and(|a| a.verdict == ATT_DECLINE);
-        if let Err(violation) =
-            answer
-                .preparation
-                .validate(self.declaration.declaration(), target, declined)
-        {
-            answer.violation.get_or_insert(violation);
-        }
         if !declined && answer.resource_echo.as_ref().map(ResourceEcho::borrowed) != expected {
             answer.violation.get_or_insert(Violation::BadRecords);
         }
@@ -3282,7 +3216,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         "a DATA unit's issue was refused: outside its rule"
                     );
                     return Err(SessionError::CoreRefused(
-                        busbar_plugin_abi::fail::refused::R_NOT_TRUSTED,
+                        busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED,
                     ));
                 }
             }
@@ -3335,7 +3269,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             });
             let accepted = self.once.accept_walk.as_ref();
             // The SAME walk, every want equal (MC2): the grant and the money were judged on the accept's walk alone, so a
-            // capability, a need, a sticky key, a stream or a sight stated now is a walk nobody judged.
+            // member, a need, a sticky key, a stream or a sight stated now is a walk nobody judged.
             let restated = accepted.is_none_or(|accepted| accepted == wants);
             if admitted.is_some() || !restated {
                 // Counted on the plane instance, and one line per instance per window (MC3): the plane writes the
@@ -3380,17 +3314,31 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
         }
-        let validate = |class: &str| {
-            self.declaration
-                .declaration()
-                .validate_session_class(class)
-                .is_err()
-        };
-        let session_class_refused =
-            self.session_class_refused || answer.usage.iter().any(|usage| validate(&usage.class));
+        // REVIEW M9: no class is attempt-owned any more (the retired attempt words are gone), so a session class
+        // is refused only as before this answer.
+        let session_class_refused = self.session_class_refused;
         if self.once.forwarded && session_class_refused {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
+        }
+        // SDK rc.2: every LEDGER row is audit-recorded as it is stated, the plane's as every other kind's. An
+        // answer whose rows find core's ledger channel full is refused whole, as every other kind's is.
+        if let Some(invocation) = &self.invocation {
+            let stater = busbar_ports::ledger::Stater {
+                kind: busbar_plugin_sdk::types::KindCode::Plane,
+                instance: invocation.instance().into(),
+            };
+            let key = busbar_ports::ledger::LedgerKey::unit(invocation.unit());
+            let audited = busbar_ports::ledger::audit(
+                invocation.generation().core().units().ledger(),
+                key,
+                &stater,
+                answer.usage.iter().map(|row| (&*row.class, row.amount)),
+            );
+            if audited.is_err() {
+                self.session = None;
+                return Err(SessionError::Violation(Violation::BadRecords));
+            }
         }
         // RUN-ONCE: the USAGE rows of an answer that states RUN_USAGE are its run's final usage (the
         // creator's, by the run's binding), never this unit's: judged as every USAGE first (class, scale,
@@ -3418,11 +3366,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let usage = self
             .validated_usage(&answer)
             .inspect_err(|_| self.session = None)?;
-        // An attempt's usage belongs to an admitted attempt, and no walk admits one: it is a broken answer.
-        if answer.attempt_usage || answer.attempt_end.is_some() {
-            self.session = None;
-            return Err(SessionError::Violation(Violation::BadRecords));
-        }
         self.usage = usage;
         // Row 11: the plane's USAGE_UNREAD rides the session's usage, the one set every end hands
         // its books: the money marks the unit unread from it (`PortMoney::ended_taken`).
@@ -3450,12 +3393,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     fn validated_usage(&mut self, answer: &Answer) -> Result<SessionUsage, SessionError> {
         let mut usage = self.usage.clone();
         for u in &answer.usage {
-            let rec = UsageRec {
-                amount: u.amount,
-                scale: u.scale,
-                source: u.source,
-            };
-            if let Err(why) = usage.answer(&u.class, rec) {
+            if let Err(why) = usage.ledger(&u.class, u.amount) {
                 if why == UsageInvalid::Class {
                     self.usage.refuse_undeclared(&u.class);
                 }
@@ -3528,7 +3466,6 @@ pub fn render<K: Calls + ?Sized>(
         || !answer.intents.is_empty()
         || answer.finish
         || !answer.usage.is_empty()
-        || !answer.expects.is_empty()
         || answer.attempt.is_some()
     {
         return Err(SessionError::NotDriven);

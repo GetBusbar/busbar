@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::{CallCx, PortError};
 
 use busbar_kernel::plane_driver::port_intents::Namespace;
@@ -43,8 +43,8 @@ impl busbar_ports::auth::AuthPort for CorsStub {
         req: &busbar_ports::auth::AuthIn<'_>,
         _: Option<&[u8]>,
     ) -> busbar_ports::auth::Verify<'a> {
-        use busbar_plugin_abi::auth::tag;
-        use busbar_plugin_abi::records::{Records, Reply, U32Rec, Writer};
+        use busbar_plugin_sdk::auth::tag;
+        use busbar_plugin_sdk::records::{Records, Reply, U32Rec, Writer};
         use busbar_ports::auth::{decode_respond_ok, Verify, VerifyAnswer};
         let field = |name: &str| {
             req.headers
@@ -129,8 +129,8 @@ pub(super) fn cors_stub() -> busbar_kernel::auth::native_chain::OpenedAuth {
             slot: 4,
         },
         port: Arc::new(CorsStub),
-        methods: busbar_plugin_abi::auth::M_VERIFY,
+        methods: busbar_plugin_sdk::auth::M_VERIFY,
         out_of_process: false,
-        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+        limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
     }
 }

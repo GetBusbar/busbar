@@ -1,34 +1,63 @@
 [package]
 name = "busbar-ffi"
-version = "1.6.0"
-publish = false            # internal workspace crate; plugins name it by git
+version = "1.6.0-rc.2"
+# Never published: it travels with busbar-plugin-sdk's git tag (SDK-CRATE-DESIGN §3, §10).
+publish = false
 edition = "2024"
 rust-version = "1.97"
-description = "The plugin boundary: the only busbar crate that may hold `unsafe` (UNSAFE-MIN r3.1). Pinned in unsafe.yaml: files, per-file counts, dependencies and dependents."
+description = "The one busbar crate that may hold `unsafe` (owner ruling, SDK-CRATE-DESIGN §10): the plugin boundary's C-layout values and entry glue, core's calling side (`host`), core's door to an image (`loader`), core's OS calls (`os`) and the test-only allocation watch. Every block is justified and tested; the count is pinned in unsafe.yaml."
 license = "Apache-2.0"
 
 [lib]
 name = "busbar_ffi"
 path = "src/lib.rs"
 
+# Self-contained: registry crates only, never a `busbar-*` crate, a path or a workspace row (unsafe.yaml pins the
+# list and each role).
 [features]
 default = []
-# The loader's side: instances, sessions, chains, the out lease, the crypto arena and dlopen with its
-# bounds check. busbar-plugin-abi forwards it from its own `host`; plugin crates never enable it.
-host = ["dep:libloading", "dep:object"]
-# Test code only: the allocation watch (`test_watch`) a plugin's tests reach through busbar-plugin-test.
+# Core's calling side: instances, sessions, chains, the out lease, the crypto arena and the admitted image.
+host = []
+# Core's door to an image: dlopen, symbol resolve and the bounds check over the image's own bytes.
+loader = ["host", "dep:libloading", "dep:object", "dep:libc"]
+# Core's operating-system calls that no safe crate covers.
+os = ["dep:libc", "dep:windows-sys"]
+# Test code only: the allocation watch (`test_watch`).
 test-support = []
 
-# Pinned (unsafe.yaml `ffi.dependencies`): no other dependency, no build-dependency, no proc macro of ours.
 [dependencies]
 zerocopy = { version = "0.8", features = ["derive"] }
-libloading = { workspace = true, optional = true }
-# H4: a read-only parse of the bytes the loader already holds (segments and the `busbar_plugin` symbol).
-object = { version = "0.37", optional = true, default-features = false, features = ["read", "std"] }
+# Feature `loader`.
+libloading = { version = "0.9", optional = true }
+# Feature `loader` (H4): a read-only parse of the bytes the loader already holds (segments and the `busbar_plugin`
+# symbol).
+object = { version = "0.37", default-features = false, features = ["read", "std"], optional = true }
+# Features `loader` (unix: the RTLD_NOLOAD and RTLD_LAZY flags of the already-loaded probe) and `os` (macOS: the
+# ACL calls' C types).
+libc = { version = "0.2", optional = true }
+
+# Feature `os`, Windows: the file, security and Job object calls.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"], optional = true }
 
 # The slot model check (slots::loom_tests) swaps the slot atomics only under `--cfg loom`.
 [target.'cfg(loom)'.dependencies]
-loom = { workspace = true }
+loom = "0.7"
 
-[lints]
-workspace = true
+# The workspace's lint rows, spelled here so a copy of this directory builds alone.
+[lints.rust]
+# cfg(loom): the slot model check. cfg(busbar_abi_test_bare_current): C-STALE-PANIC's bare-store negative control.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(busbar_abi_test_bare_current)"] }
+
+[lints.clippy]
+too_many_arguments = "allow"
+disallowed_macros = "allow"
+disallowed_methods = "allow"
+disallowed_types = "allow"
+assigning_clones = "deny"
+cloned_instead_of_copied = "deny"
+unnecessary_to_owned = "deny"
+mutex_atomic = "deny"
+rc_buffer = "deny"
+large_stack_arrays = "deny"
+large_futures = "deny"

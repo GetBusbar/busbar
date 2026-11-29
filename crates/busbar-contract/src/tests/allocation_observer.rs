@@ -3,7 +3,7 @@
 
 //! Test-only observation of contract allocation counts and owned payload destruction.
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -214,7 +214,7 @@ pub(crate) struct InitializedPayloadProbe {
 impl InitializedPayloadProbe {
     /// Begin observing payloads registered on this thread.
     ///
-    /// # Safety
+    /// # Observing correctly
     /// Every payload registered during this scope, including by test instrumentation, must remain
     /// exclusively owned until it is deallocated on this thread or the scope ends. The registered
     /// prefix must remain initialized while owned; deallocation is observed through an OS copy,
@@ -228,8 +228,7 @@ impl InitializedPayloadProbe {
     /// # Errors
     /// On Linux, opening `/proc/self/mem` must succeed before observation is armed. Other platforms
     /// still record registrations and frees, but report `Unsupported` instead of memory proof.
-    #[allow(unsafe_code)]
-    pub(crate) unsafe fn start() -> std::io::Result<Self> {
+    pub(crate) fn start() -> std::io::Result<Self> {
         #[cfg(target_os = "linux")]
         let memory = File::open("/proc/self/mem")?;
         PAYLOADS.with(|payloads| {
@@ -270,12 +269,17 @@ impl Drop for InitializedPayloadProbe {
 /// Register the initialized prefix of an owned allocation. Does nothing outside a probe scope.
 /// Repeated registration of the same live allocation extends its known initialized prefix.
 ///
-/// # Safety
-/// `bytes` must start at the base of a live allocation. Its bytes must remain initialized and
+/// # Observing correctly
+/// `bytes` must start at the base of a live allocation (the bytes are only ever copied out by the OS, never read). Its bytes must remain initialized and
 /// exclusively owned until that allocation is freed on this thread or the active probe ends.
-#[allow(unsafe_code)]
-pub(crate) unsafe fn watch_initialized_payload(bytes: &[u8]) {
-    if bytes.is_empty() {
+pub(crate) fn watch_initialized_payload(bytes: &[u8]) {
+    watch_payload_at(bytes.as_ptr() as usize, bytes.len());
+}
+
+/// [`watch_initialized_payload`] by address: the `len` bytes at `address` (an allocation's base). Only the address
+/// and length are kept; the bytes are copied out by the OS at the free, never read as Rust values.
+pub(crate) fn watch_payload_at(address: usize, len: usize) {
+    if len == 0 {
         return;
     }
     PAYLOADS.with(|payloads| {
@@ -284,16 +288,15 @@ pub(crate) unsafe fn watch_initialized_payload(bytes: &[u8]) {
             return;
         };
         let payloads = &mut state.payloads;
-        let address = bytes.as_ptr() as usize;
         if let Some(payload) = payloads
             .iter_mut()
             .find(|payload| !payload.freed && payload.address == address)
         {
-            payload.len = payload.len.max(bytes.len());
+            payload.len = payload.len.max(len);
         } else {
             payloads.push(ObservedPayload {
                 address,
-                len: bytes.len(),
+                len,
                 freed: false,
                 wiped: false,
                 reallocated: false,
@@ -397,65 +400,36 @@ fn bump() {
     let _ = ALLOCS.try_with(|c| c.set(c.get().saturating_add(1)));
 }
 
-// SAFETY: allocation operations forward their original arguments to System. Registered reallocations
-// use GlobalAlloc's allocate/copy/free semantics so the actual old buffer reaches the observer. Only
-// explicitly registered prefixes are copied by the OS, before System releases their allocations.
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+// The `GlobalAlloc` itself is busbar-ffi's (the one unsafe crate): `busbar_ffi::test_alloc::Observing` forwards to
+// System; this observer counts, tracks one lifetime and copies registered payloads out through the OS before they
+// are freed. A registered block's reallocation goes through allocate/copy/free so its old block is observed.
+impl busbar_ffi::test_alloc::Observer for Counting {
+    fn allocated(&self, address: usize, layout: Layout) {
         note_reentry();
         bump();
-        // SAFETY: forwarded verbatim under the caller's allocator contract.
-        let allocated = unsafe { System.alloc(layout) };
-        lifetime_allocated(allocated as usize, layout.size());
-        allocated
+        lifetime_allocated(address, layout.size());
     }
 
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        note_reentry();
-        bump();
-        // SAFETY: forwarded verbatim under the caller's allocator contract.
-        let allocated = unsafe { System.alloc_zeroed(layout) };
-        lifetime_allocated(allocated as usize, layout.size());
-        allocated
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        lifetime_deallocated(ptr as usize);
+    fn freeing(&self, block: &busbar_ffi::test_alloc::Freeing<'_>) {
+        if block.reallocated() {
+            observe_deallocation(block.address(), block.layout(), true);
+            return;
+        }
+        lifetime_deallocated(block.address());
         if !note_reentry() {
-            observe_deallocation(ptr as usize, layout, false);
-        }
-        // SAFETY: forwarded verbatim under the caller's allocator contract.
-        unsafe {
-            System.dealloc(ptr, layout);
+            observe_deallocation(block.address(), block.layout(), false);
         }
     }
 
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+    fn sees_reallocation(&self, address: usize) -> bool {
+        registered(address)
+    }
+
+    fn reallocated(&self, old: usize, new: usize, layout: Layout, new_size: usize) {
         bump();
         note_reentry();
-        let tracked = lifetime_reallocating(ptr as usize, layout.size(), new_size);
-        if registered(ptr as usize) {
-            // SAFETY: the realloc contract guarantees a valid nonzero new layout.
-            let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
-            // SAFETY: the new layout is valid and nonzero.
-            let new = unsafe { System.alloc(new_layout) };
-            if !new.is_null() {
-                // SAFETY: the live blocks are distinct, contain at least the copied size, and the
-                // old allocation is observed and freed exactly once. Raw copying allows spare bytes.
-                unsafe {
-                    std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
-                    observe_deallocation(ptr as usize, layout, true);
-                    System.dealloc(ptr, layout);
-                }
-            }
-            lifetime_reallocated(ptr as usize, new as usize, tracked);
-            return new;
-        }
-        // SAFETY: forwarded verbatim under the caller's allocator contract.
-        let reallocated = unsafe { System.realloc(ptr, layout, new_size) };
-        lifetime_reallocated(ptr as usize, reallocated as usize, tracked);
-        reallocated
+        let tracked = lifetime_reallocating(old, layout.size(), new_size);
+        lifetime_reallocated(old, new, tracked);
     }
 }
 
@@ -483,6 +457,5 @@ pub(crate) fn allocations_with<R>(f: impl FnOnce() -> R) -> (u64, R) {
 }
 
 #[cfg(test)]
-#[allow(unsafe_code)]
 #[path = "allocation_observer_tests.rs"]
 mod tests;

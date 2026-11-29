@@ -29,6 +29,7 @@ fn cx() -> CallCx {
         deadline: Instant::now() + Duration::from_secs(30),
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -109,7 +110,7 @@ fn a_denied_destination_is_denied_to_a_status_only_fetch_too() {
             matches!(
                 refused,
                 Err(PortError::Refused { code, .. })
-                    if code == busbar_plugin_abi::fail::refused::R_DENIED
+                    if code == busbar_plugin_sdk::fail::refused::R_DENIED
             ),
             "{mode}: the judge's refusal reaches the plugin as R_DENIED"
         );

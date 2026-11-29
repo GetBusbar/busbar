@@ -11,34 +11,35 @@
 //! - Root term and walk kind [`ROOT_TERM`]: the operator's block is `widgetry:`, its far ends under
 //!   `widgetry.members.<name>` (D_UPSTREAM_PATH) and its groups under `widgetry.groups.<name>` (D_GROUP_PATH); a
 //!   key reaches the group [`GROUP`] with `allowed_widgetry: [assembly]`.
-//! - Two usage classes, both UNIT_COUNT: [`WIDGETS`] (expected 1 per request when no EXPECT is stated) and
-//!   [`GADGETS`] (no default expectation: settle-only). No legacy name: the describe states no D_LEGACY_CLASS.
+//! - Two ledger things (D_LEDGER): [`WIDGETS`] and [`GADGETS`], both counts. The plane states no expectation: the operator's
+//!   `expected_units` (or none: settle-only) is the estimate. No legacy name: the describe states no D_LEGACY_CLASS.
 //! - One route, [`ROUTE`] `POST` [`PATH`]: caller class HOLDER, money UNIT, scope WALK (kind [`ROOT_TERM`]),
 //!   callers SHARED, charging both classes (D_ROUTE_CHARGES).
 //! - `request`: N is the decimal value of the request header [`COUNT_HEADER`] (absent or not a number: refused
-//!   R_INVALID). The answer is FORWARD to [`GROUP`] with EXPECT [`WIDGETS`] = N.
+//!   R_INVALID). The answer is FORWARD to [`GROUP`] and states nothing else.
 //! - `upstream`: `POST` [`PATH`] on CARRIER_DEFAULT (the member URL's scheme picks its HTTP carrier) with no
 //!   credential, [`COUNT_HEADER`]: N, the client's body.
 //! - The far end's 2xx head becomes the client's head (status as given), its body the client's body, and at its
-//!   end the plane states USAGE [`WIDGETS`] = N (reported) before END. A 5xx head asks core to retry
-//!   (ATTEMPT RETRY, server class); any other status reaches the client with no usage.
+//!   end the plane states one LEDGER row, [`WIDGETS`] = the request's total N in millionths (`N * ledger::MICROS`),
+//!   before END. A 5xx head asks core to retry (ATTEMPT RETRY, server class); any other status reaches the client
+//!   with no usage.
 //!
-//! - One sum (D_UNIT_SUM): [`WIDGET_POINTS`] = [`WIDGETS`] + [`GADGETS`], a unit in the same list as the two
+//! - One sum (D_LEDGER_SUM): [`WIDGET_POINTS`] = [`WIDGETS`] + [`GADGETS`], a unit in the same list as the two
 //!   classes. A booted node's start stage installs it from this describe under the instance's name.
 
 #![forbid(unsafe_code)]
 
 use busbar_contract::route::METHOD_POST;
-use busbar_plugin_abi::fail::refused::R_INVALID;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as head, Out, Records, Reply, U32Rec, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::vocab::route1::{self, Has};
-use busbar_plugin_abi::Plane;
+use busbar_plugin_sdk::fail::refused::R_INVALID;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{ledger, tag as head, Out, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::vocab::route1::{self, Has};
+use busbar_plugin_sdk::Plane;
 
 /// The configured root term this plane owns, the walk kind its route is judged under, and the instance name a
 /// test opens it as (an operator's block `widgetry:` names the instance by the same word).
@@ -52,13 +53,11 @@ pub const ROUTE: u32 = 1;
 pub const PATH: &str = "/widgets";
 /// The request header whose decimal value is the request's count of [`WIDGETS`].
 pub const COUNT_HEADER: &str = "x-widgets";
-/// The two usage classes.
+/// The two ledger things.
 pub const WIDGETS: &str = "widgets";
 pub const GADGETS: &str = "gadgets";
-/// The sum of both classes the describe states (D_UNIT_SUM).
+/// The sum of both things the describe states (D_LEDGER_SUM).
 pub const WIDGET_POINTS: &str = "widget_points";
-/// The amount of [`WIDGETS`] one request is expected to use when the plane states no EXPECT.
-pub const WIDGETS_EXPECTED: f64 = 1.0;
 /// The status of a far-end head that asks core for another attempt.
 const SERVER_ERROR: core::ops::RangeInclusive<u32> = 500..=599;
 /// A successful far-end head.
@@ -94,26 +93,6 @@ fn requested_widgets(req: &PlaneReq<'_>) -> Result<u64, Fail> {
         .ok_or_else(refused)
 }
 
-/// One whole count of `class`, as a USAGE or EXPECT body states it.
-fn count_of(
-    class: &str,
-    amount: u64,
-    source: u32,
-    tag: u16,
-    out: &mut Out<'_>,
-) -> Result<(), Fail> {
-    out.put_pod_tail(
-        tag,
-        &p::UsageRec {
-            amount,
-            scale: 0,
-            source,
-        },
-        class.as_bytes(),
-    )?;
-    Ok(())
-}
-
 /// The status of a far-end head piece.
 fn head_status(bytes: &[u8]) -> Result<u32, Fail> {
     Records::new(bytes)
@@ -134,21 +113,14 @@ impl Open for WidgetsPlane {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::plane::DescribeExt as _;
         d.schema(r#"{"type":"object"}"#)
             .item_text(t::D_ROOT_TERM, ROOT_TERM)
             .upstream_path("/members/*")
             .item_text(t::D_GROUP_PATH, "/groups/*");
+        // The two things (D_LEDGER): counts, both price-required.
+        d.ledger(WIDGETS).ledger(GADGETS);
         let mut items = Reply::new();
-        // The two classes (D_USAGE_CLASS): counts, widgets expected once per request, gadgets settle-only.
-        let classes = [(WIDGETS, WIDGETS_EXPECTED), (GADGETS, f64::NAN)];
-        let declared = classes.iter().try_for_each(|(class, expected_units)| {
-            let rec = p::UsageClassRec {
-                unit: p::UNIT_COUNT,
-                flags: 0,
-                expected_units: *expected_units,
-            };
-            items.put_pod_tail(t::D_USAGE_CLASS, &rec, class.as_bytes())
-        });
         // The route in the one legal shape (D_ROUTE, D_ROUTE_ADMISSION, D_ROUTE_CALLER), judged by the load rules
         // before it is written, then the classes it charges (D_ROUTE_CHARGES).
         let written = route1::write_route(
@@ -175,11 +147,10 @@ impl Open for WidgetsPlane {
         );
         let charged = route1::charges_body(ROUTE, &[WIDGETS, GADGETS])
             .map(|body| items.put(t::D_ROUTE_CHARGES, &body).is_ok());
-        // The sum of both classes (D_UNIT_SUM), in the contract's one body form.
-        let summed = busbar_plugin_abi::unit_sum::body(WIDGET_POINTS, &[WIDGETS, GADGETS])
-            .map(|body| items.put(t::D_UNIT_SUM, &body).is_ok());
+        // The sum of both things (D_LEDGER_SUM), in the contract's one body form.
+        d.ledger_sum(WIDGET_POINTS, &[WIDGETS, GADGETS]);
         // A describe that did not encode whole is left without its route, and the loader then refuses the image.
-        if declared.is_ok() && written.is_ok() && charged == Some(true) && summed == Some(true) {
+        if written.is_ok() && charged == Some(true) {
             for rec in Records::new(items.as_bytes()).flatten() {
                 d.item(rec.tag, rec.body);
             }
@@ -203,8 +174,6 @@ impl Plane for WidgetsPlane {
         let widgets = requested_widgets(req)?;
         out.put_pod(t::FORWARD, &p::Forward { flags: 0, _r: 0 })?;
         out.put_fact_text(p::W_MEMBER, GROUP)?;
-        // EXPECT's source is reserved: 0 (INTERFACE-MOVE row 20).
-        count_of(WIDGETS, widgets, 0, t::EXPECT, out)?;
         Ok(Order {
             widgets,
             body: body.get().to_vec(),
@@ -274,7 +243,8 @@ impl Plane for WidgetsPlane {
         }
         if flags & p::P_END != 0 {
             if s.succeeded {
-                count_of(WIDGETS, s.widgets, p::SRC_REPORTED, t::USAGE, out)?;
+                // The request's total so far of widgets, in millionths: one LEDGER row, the final total.
+                out.put_ledger(WIDGETS, s.widgets.saturating_mul(ledger::MICROS))?;
             }
             out.put(t::END, b"")?;
         }
@@ -286,5 +256,5 @@ impl Plane for WidgetsPlane {
     }
 }
 
-busbar_plugin_abi::plugin!(Plane, WidgetsPlane, former_names: "widgetry", name: "widgets-plane");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Plane, WidgetsPlane, former_names: "widgetry", name: "widgets-plane");
+busbar_plugin_sdk::export!(PLUGIN);

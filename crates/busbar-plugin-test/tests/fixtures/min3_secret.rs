@@ -9,13 +9,13 @@
 
 use std::collections::HashMap;
 
-use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID, R_NOT_FOUND};
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
-use busbar_plugin_abi::Secret;
+use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID, R_NOT_FOUND};
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer};
+use busbar_plugin_sdk::Secret;
 
 type Entries = HashMap<String, String>;
 
@@ -53,7 +53,7 @@ impl Open for MemSecret {
     fn describe(d: &mut Describe<'_>) {
         d.schema(r#"{"type":"object","additionalProperties":{"type":"string"}}"#);
         d.item_text(
-            busbar_plugin_abi::secret::tag::D_REF_SCHEMA,
+            busbar_plugin_sdk::secret::tag::D_REF_SCHEMA,
             r#"{"type":"object","properties":{"name":{"type":"string"}}}"#,
         );
     }
@@ -74,10 +74,10 @@ impl Secret for MemSecret {
             .ok_or_else(|| Fail::refused_because(R_NOT_FOUND, "no such secret"))?;
         let mut reply = Reply::new();
         reply
-            .put(busbar_plugin_abi::secret::tag::VALUE, value.as_bytes())
+            .put(busbar_plugin_sdk::secret::tag::VALUE, value.as_bytes())
             .map_err(Fail::from)?;
         Ok(reply)
     }
 }
 
-busbar_plugin_abi::plugin!(Secret, MemSecret, name: "fixture-secret-a");
+busbar_plugin_sdk::plugin!(Secret, MemSecret, name: "fixture-secret-a");

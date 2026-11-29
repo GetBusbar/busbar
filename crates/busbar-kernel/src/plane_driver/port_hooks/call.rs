@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use busbar_kernel_audit::record::{HookApplied, HookHead};
-use busbar_plugin_abi::kinds::hook::hook as abi;
+use busbar_plugin_sdk::kinds::hook::hook as abi;
 use busbar_ports::hook::{BudgetIn, CandidateIn, CostTermIn, HookAnswer, HookCall, HookView};
 use busbar_ports::{CallCx, FactRef, FactVal};
 
@@ -62,7 +62,7 @@ fn screens(stage: Option<&Arc<StageFacts>>) -> bool {
 fn lends_content(call: &Call, stage: Option<&Arc<StageFacts>>) -> bool {
     (stage.is_none() || screens(stage))
         && call.prompt.sends_prompt()
-        && call.port.facts() & abi::FB_WANTS_PROMPT != 0
+        && call.port.facts() & abi::FB_WANTS_CONTENT != 0
 }
 
 impl<'a> Input<'a> {
@@ -78,6 +78,8 @@ const TAGS_INLINE: usize = 4;
 const TERMS_INLINE: usize = 4;
 const BUDGETS_INLINE: usize = 4;
 type Tags<'a> = smallvec::SmallVec<[&'a str; TAGS_INLINE]>;
+/// One candidate's stated capacities (name, amount), lent to the view in the member's name order.
+type Capacities<'a> = smallvec::SmallVec<[(&'a str, u64); TAGS_INLINE]>;
 type Terms<'a> = smallvec::SmallVec<[CostTermIn<'a>; TERMS_INLINE]>;
 
 /// Plugin rewrite bytes remain wiping-owned even when an abandoned worker or a gate drops its reply.
@@ -227,7 +229,7 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
             .projection
             .facts
             .iter()
-            .filter(|(key, _)| identity || *key != busbar_plugin_abi::fail::fact::PJ_END_USER)
+            .filter(|(key, _)| identity || *key != busbar_plugin_sdk::fail::fact::PJ_END_USER)
             .cloned()
             .collect(),
         #[cfg_attr(
@@ -254,7 +256,6 @@ async fn prepare(call: &Arc<Call>, point: u32, input: &Input<'_>) -> Result<Repl
         } else {
             None
         },
-        expects: Vec::new(),
     };
     let selected = Arc::clone(input.selected);
     let scope = Arc::clone(input.scope);
@@ -378,11 +379,21 @@ async fn invoke(
         .signals
         .wants(busbar_contract::signal::Signal::CandidateLatencyP95Ms);
     let mut tags = smallvec::SmallVec::<[Tags<'_>; CANDIDATES_INLINE]>::new();
+    let mut capacities = smallvec::SmallVec::<[Capacities<'_>; CANDIDATES_INLINE]>::new();
     let mut costs = smallvec::SmallVec::<[Terms<'_>; CANDIDATES_INLINE]>::new();
     for candidate in input.candidates.iter() {
         let mut own = Tags::new();
         own.extend(candidate.facts.tags.iter().map(String::as_str));
         tags.push(own);
+        let mut stated = Capacities::new();
+        stated.extend(
+            candidate
+                .facts
+                .capacity
+                .iter()
+                .map(|(name, amount)| (&**name, *amount)),
+        );
+        capacities.push(stated);
         // No term at all for a call that did not ask for the route cost.
         let mut terms = Terms::new();
         terms.extend(input.quantities.0.iter().filter(|_| priced).map(
@@ -405,8 +416,6 @@ async fn invoke(
                 let mut rec = abi::CandidateRec {
                     index: u32::try_from(facts.idx).unwrap_or(u32::MAX),
                     flags: 0,
-                    context_max: 0,
-                    cost_per_mtok_micros: 0,
                     latency_ms: 0,
                     budget_remaining_micros: 0,
                     error_rate_ppm: 0,
@@ -417,14 +426,6 @@ async fn invoke(
                     available_concurrency: u32::try_from(facts.available_concurrency)
                         .unwrap_or(u32::MAX),
                 };
-                if let Some(value) = facts.context_max {
-                    rec.flags |= abi::C_HAS_CONTEXT_MAX;
-                    rec.context_max = value as u64;
-                }
-                if let Some(value) = facts.cost_per_mtok {
-                    rec.flags |= abi::C_HAS_COST;
-                    rec.cost_per_mtok_micros = (value.max(0.0) * 1_000_000.0).round() as u64;
-                }
                 if let Some(value) = facts.latency_ms {
                     rec.flags |= abi::C_HAS_LATENCY;
                     rec.latency_ms = value.max(0.0).round() as u64;
@@ -465,6 +466,7 @@ async fn invoke(
                     provider: &facts.provider,
                     tier: facts.tier.as_deref(),
                     tags: &tags[index],
+                    capacity: &capacities[index],
                     cost_terms: &costs[index],
                 }
             }),
@@ -507,6 +509,7 @@ async fn invoke(
         request_id: input.request_id,
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::unit(input.context.unit()),
     };
     let answer = match call.port.on(cx, point, &view) {
         HookCall::Done(result) => result,

@@ -160,6 +160,7 @@ async fn build_product(
             boot_store: core,
             secret_resolver: serving.resolver(),
             narrator: Some(&serving.narration()),
+            ledger: None,
         })
         .await
         .expect("the actual product builds the door deployment");

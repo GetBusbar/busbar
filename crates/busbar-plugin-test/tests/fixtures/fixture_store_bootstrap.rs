@@ -3,7 +3,7 @@
 
 //! Frame construction and exact bootstrap-prefix recovery shared by fixture images and tests.
 
-use busbar_plugin_abi::fail::{failed, refused, Fail};
+use busbar_plugin_sdk::fail::{failed, refused, Fail};
 
 /// The header frame's magic.
 pub(super) const MAGIC: &[u8; 16] = b"busbar.fixture.1";

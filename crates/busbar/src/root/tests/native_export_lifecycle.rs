@@ -194,6 +194,7 @@ impl NativeExport {
                 boot_store: Arc::clone(&core),
                 secret_resolver: ready.resolver(),
                 narrator: Some(&ready.narration()),
+                ledger: None,
             })
             .await
             .expect("build the boot App over its actual admitted native owners");
@@ -211,6 +212,7 @@ impl NativeExport {
                 as Arc<dyn busbar_kernel::host_services::DestJudge>,
             &app,
             Arc::clone(&core),
+            None,
         );
         let observers = ExportObservers::new();
         let reservation = observers
@@ -1013,7 +1015,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
     assert_eq!(
         fixture
             .door
-            .render_scope(busbar_plugin_abi::export::SCOPE_METRICS, &[])
+            .render_scope(busbar_plugin_sdk::export::SCOPE_METRICS, &[])
             .unwrap()
             .status,
         200,
@@ -1131,7 +1133,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
         assert_eq!(
             fixture
                 .door
-                .render_scope(busbar_plugin_abi::export::SCOPE_METRICS, &[])
+                .render_scope(busbar_plugin_sdk::export::SCOPE_METRICS, &[])
                 .unwrap()
                 .status,
             200

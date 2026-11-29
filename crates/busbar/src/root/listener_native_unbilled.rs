@@ -151,6 +151,7 @@ pub(super) async fn prepare_verified(
         request_id: binding.invocation().request_id().get(),
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     // Steps 2 and 3: the route's chain on the head, then key policy and the replay claim.
     let pending = match route.prepare(preparation, cx).await {

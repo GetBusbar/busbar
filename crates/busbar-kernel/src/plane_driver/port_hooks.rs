@@ -26,7 +26,7 @@ pub(super) mod stage;
 mod view;
 
 use super::hooks::{CandidateFacts, HookJournal};
-use super::port_session::{Answer, ExpectItem, SessionError};
+use super::port_session::Answer;
 use busbar_contract::secure::SecureVec;
 use busbar_ports::{plane::UsageClass, FactVal};
 
@@ -110,7 +110,6 @@ struct Projection {
     /// The type the plane declared for its CONTENT (D_CONTENT_TYPE); `None` = the document is a
     /// CONVERSATION (`conversation1`).
     content_type: Option<Arc<str>>,
-    expects: Vec<ExpectItem>,
 }
 
 impl Drop for Projection {
@@ -170,10 +169,10 @@ impl Projection {
     /// answer buffer, wiped at its release. A document this replaces is wiped when its last holder lets go.
     fn absorb(&mut self, answer: &mut Answer) {
         for (key, value) in &answer.facts {
-            if (busbar_plugin_abi::fail::fact::PJ_MEMBER
-                ..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE)
+            if (busbar_plugin_sdk::fail::fact::PJ_MEMBER
+                ..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE)
                 .contains(key)
-                && !busbar_plugin_abi::fail::fact::RETIRED_VALUES
+                && !busbar_plugin_sdk::fail::fact::RETIRED_VALUES
                     .iter()
                     .any(|(_, retired)| retired == key)
             {
@@ -193,30 +192,27 @@ impl Projection {
             self.conversation = Some(Arc::new(content));
             self.content_type = Some(content_type);
         }
-        for expected in &answer.expects {
-            let _ = take_one(&mut self.expects, |held| held.class == expected.class);
-            self.expects.push(expected.clone());
-        }
     }
 
     fn rewritten(&mut self, bytes: SecureVec, answer: &mut Answer) {
-        use busbar_plugin_abi::fail::fact::*;
+        use busbar_plugin_sdk::fail::fact::*;
         self.conversation = Some(Arc::new(bytes));
-        // The counts of the content the rewrite replaced: each held at most once.
-        for stale in [
-            PJ_TOTAL_CHARS,
-            PJ_MESSAGE_COUNT,
-            PJ_SYSTEM_CHARS,
-            PJ_TEXT_COMPLETE,
-        ] {
+        // The kind-level facts of the content the rewrite replaced: each held at most once.
+        for stale in [PJ_TOTAL_CHARS, PJ_TEXT_COMPLETE] {
             let _ = take_one(&mut self.facts, |(key, _)| *key == stale);
+        }
+        // Every field the plane stated by its own name (PROJECT_FIELD): core cannot tell which were
+        // derived from the replaced content, so none survives the rewrite unless the plane's rewrite
+        // answer states it again (absorbed below).
+        for field in self.fields.drain(..) {
+            wipe_field(Some(field));
         }
         self.absorb(answer);
     }
 
     fn shape(&mut self) {
         wipe_fact(take_one(&mut self.facts, |(key, _)| {
-            *key == busbar_plugin_abi::fail::fact::PJ_END_USER
+            *key == busbar_plugin_sdk::fail::fact::PJ_END_USER
         }));
         wipe_field(take_one(&mut self.fields, |(name, _)| {
             &**name == FIELD_END_USER
@@ -229,7 +225,6 @@ impl Projection {
     fn unlend(&mut self) {
         self.conversation = None;
         self.content_type = None;
-        self.expects.clear();
     }
 }
 
@@ -328,29 +323,16 @@ impl std::ops::Deref for Candidates {
     }
 }
 
-/// The stage's expected quantity per declared class, written into the stage's own `out` (cleared first).
-fn quantities(
-    classes: &[UsageClass],
-    expected: &[ExpectItem],
-    out: &mut Vec<(Box<str>, f64)>,
-) -> Result<(), SessionError> {
-    if expected.iter().any(|item| {
-        item.scale > super::usage::MAX_SCALE
-            || !classes.iter().any(|class| class.class == item.class)
-    }) {
-        return Err(SessionError::Encode);
-    }
+/// The stage's expected quantity per declared thing, written into the stage's own `out` (cleared first): the
+/// operator's expectation of each (`<plane>.expected_units`, SDK rc.2), what a hook's cost term
+/// (`CostTermRec.expected_units`) is filled with. A thing with none is left out of the cost recipe.
+fn quantities(classes: &[UsageClass], out: &mut Vec<(Box<str>, f64)>) {
     out.clear();
     out.reserve(classes.len());
     out.extend(classes.iter().filter_map(|class| {
-        let quantity = expected
-            .iter()
-            .find(|item| item.class == class.class)
-            .map(|item| item.amount as f64 / 10_f64.powi(item.scale as i32))
-            .or(class.expected_units)?;
+        let quantity = class.expected_units?;
         (quantity.is_finite() && quantity >= 0.0).then(|| (class.class.clone(), quantity))
     }));
-    Ok(())
 }
 
 /// The head of the field a hook call is shown the unit of work's estimate of a unit under:

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::sign::Manifest;
-use busbar_json as json;
+use busbar_plugin_sdk::json;
 use serde::Deserialize;
 use std::cell::Cell;
 use std::io::{self, Read};

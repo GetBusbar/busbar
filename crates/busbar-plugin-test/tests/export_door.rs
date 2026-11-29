@@ -17,8 +17,8 @@ use busbar_contract::export_calls::{Delivered as Queued, ExportObservation, Expo
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::export::pump::{BoundDisk, PortDoor};
 use busbar_kernel::host_disk::DiskLane;
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::kinds::export::export as x;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::kinds::export::export as x;
 use busbar_ports::binder::{BindError, ConfigBinder, DestDef, RefSource, TrustAnchor};
 use busbar_ports::export::{Custody, Delivered, ExportPort, FamilyIn, RecorderNeeds, ScopeInfo};
 use busbar_ports::{CallCx, PortError};
@@ -124,7 +124,7 @@ impl ExportPort for Double {
     fn confirm(&self, _cx: CallCx, _delivery: u64) -> BoxFut<'_, Result<Custody, PortError>> {
         Box::pin(async {
             Err(PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_UNSUPPORTED,
+                code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
                 text: "the double does not declare confirm".into(),
                 error: None,
             })

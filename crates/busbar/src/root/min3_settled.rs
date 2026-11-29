@@ -6,8 +6,8 @@
 use super::Configured;
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
 use busbar_contract::secure::SecureString;
-use busbar_plugin_abi::{records::tag, types::KindCode};
 use busbar_plugin_loader::instance::{Described, Settled};
+use busbar_plugin_sdk::{records::tag, types::KindCode};
 
 pub(super) fn answer(
     index: u32,

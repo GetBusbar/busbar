@@ -306,6 +306,7 @@ impl Rig {
             request_id: binding.invocation().request_id().get(),
             stack: Default::default(),
             mono_ns: binding.mono_ns().expect("the arrival reading"),
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         };
         match verify_core_key(&chain, &binding, cx).await {
             Ok(authorization) => {

@@ -19,23 +19,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 
-use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::{
-    ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
-};
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::plugin::{Glue, Plugin};
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::admit::admit_header;
+use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{
     Ceilings, InstanceSpec, OpenError, OpenedPort, Reconfigured, Registry,
 };
+use busbar_plugin_sdk::host_side::caller::{Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{
+    ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
+};
+use busbar_plugin_sdk::plugin::{Glue, Plugin};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::MemBinder;
 use busbar_ports::binder::ConfigBinder;
 
 #[test]
-#[ignore = "blocked (re-checked 2026-11-16): the pool acquire/release log the case instruments does not exist (busbar-plugin-abi host_side/pool.rs exposes only the misses()/drops() counters, no per-buffer acquire/release hook), so (a)'s order `req`, both OutBufs and `results` released zeroed, then `release`, then the lease, and 'a second chain never reacquires a buffer of the dropped chain before it is released' cannot be observed; arm (c) needs a MIN-3 `migrate` entry, which the branch does not have (busbar-ffi header.rs `entries()` = describe/open/resume/cancel/close; plugin-loader registry.rs `migrate` is the 1.x door path). Arms (a), (b), (d), (e) for `open` and the reconfigure future run as the sibling test below"]
+#[ignore = "blocked (re-checked 2026-11-16): the pool acquire/release log the case instruments does not exist (busbar-plugin-sdk host_side/pool.rs exposes only the misses()/drops() counters, no per-buffer acquire/release hook), so (a)'s order `req`, both OutBufs and `results` released zeroed, then `release`, then the lease, and 'a second chain never reacquires a buffer of the dropped chain before it is released' cannot be observed; arm (c) needs a MIN-3 `migrate` entry, which the branch does not have (busbar-ffi header.rs `entries()` = describe/open/resume/cancel/close; plugin-loader registry.rs `migrate` is the 1.x door path). Arms (a), (b), (d), (e) for `open` and the reconfigure future run as the sibling test below"]
 fn every_poll_boundary_drop_cancels_or_closes_exactly_once() {
     todo!("owner: W1-H1 (C-CANCEL-INFLIGHT)")
 }
@@ -237,6 +237,7 @@ pub(crate) fn spec<'a>(identity: &'a str, name: &'a str, config: &'a [u8]) -> In
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     }
 }
 
@@ -254,14 +255,14 @@ pub(crate) mod fixture {
     use std::sync::{Mutex, PoisonError};
     use std::thread::{self, ThreadId};
 
-    use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::need::{self, Fetch};
-    use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
-    use busbar_plugin_abi::Export;
+    use busbar_plugin_sdk::fail::refused::{R_CONFIG, R_INVALID};
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::need::{self, Fetch};
+    use busbar_plugin_sdk::need::{egress, ChainBytes, TrustHandle};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag as record, Records, Reply, Writer};
+    use busbar_plugin_sdk::Export;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Event {
@@ -353,10 +354,10 @@ pub(crate) mod fixture {
 
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
-            d.methods(busbar_plugin_abi::export::M_DELIVER);
+            d.methods(busbar_plugin_sdk::export::M_DELIVER);
             d.item(
-                busbar_plugin_abi::export::tag::D_STREAMS,
-                &[busbar_plugin_abi::export::STREAM_LOGS as u8],
+                busbar_plugin_sdk::export::tag::D_STREAMS,
+                &[busbar_plugin_sdk::export::STREAM_LOGS as u8],
             );
         }
     }
@@ -379,15 +380,15 @@ pub(crate) mod fixture {
             let mut reply = Reply::new();
             reply
                 .put_pod(
-                    busbar_plugin_abi::export::tag::ACK,
-                    &busbar_plugin_abi::export::Ack { accepted },
+                    busbar_plugin_sdk::export::tag::ACK,
+                    &busbar_plugin_sdk::export::Ack { accepted },
                 )
                 .map_err(Fail::from)?;
             Ok(reply)
         }
     }
 
-    busbar_plugin_abi::plugin!(Export, Inflight, name: "fixture-cancel-inflight");
+    busbar_plugin_sdk::plugin!(Export, Inflight, name: "fixture-cancel-inflight");
 }
 
 use fixture::Event::{self, Cancel, Close, Opened, Release};

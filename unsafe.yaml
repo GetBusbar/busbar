@@ -2,39 +2,55 @@
 # Read by crates/busbar-kernel/tests/arch/escapes.rs through the YAML facade (busbar_contract::yaml).
 # CI fails on any drift between this file and the code, in either direction.
 #
-# busbar-ffi is for the plugin boundary ONLY. It is never a place where any unsafe can be parked: a
-# non-plugin need (allocators, ACLs, AsyncFd, OS calls) uses a safe crate or goes to the owner.
+# ONE unsafe crate (owner ruling, SDK-CRATE-DESIGN §10: "1 crate with all unsafe code, every unsafe needs 100%
+# justification"): busbar-ffi. It holds the plugin boundary (the sdk's codec and entry glue), core's door to an
+# image (feature `loader`), core's OS calls (feature `os`) and test allocators (feature `test-support`). Every
+# other crate is #![forbid(unsafe_code)] and counts 0 (escapes.rs `only_busbar_ffi_holds_unsafe`); the interim rows
+# below are the tokens still to move in or replace. Every block carries a SAFETY comment and a test
+# (the audit table names both per block). Its total never rises without an owner-approved row.
 version: 2
 ffi:
   # The one crate that may hold `unsafe`. It does not move.
   path: crates/busbar-ffi
   # Every `unsafe` token in the crate (tests and doc code included) plus every allow/expect(unsafe_code).
-  # Measured by W1-U0; it never rises (against the merge base and origin/dev) and only falls.
-  total: 81
+  # It never rises (against the merge base and the target tip) and only falls.
+  total: 140
   # The only files the crate may hold, each with its own pinned count: no file is added, and unsafe
   # cannot move between files without the owner's approval of this file.
   files:
-    src/lib.rs: { tokens: 0, reason: "the root: deny(unsafe_code) and the three unsafe lints; no unsafe" }
-    src/raw.rs: { tokens: 11, reason: "the three non-empty view reads, the Out append (the answer block is the caller's and not pre-filled, so the spare part is written through the pointer) and the Out written-part view, the RawLent read, the pair-list blob retyping (as_pairs, def), the ChainBytes read and Send + Sync for Shared; its allow. Core 3.0: the view-argument read is gone; append's block and as_pairs are new (net +1 in this file, -27 in the crate)" }
-    src/header.rs: { tokens: 2, reason: "export!'s #[unsafe(no_mangle)]; its allow" }
-    src/vt.rs: { tokens: 5, reason: "the three instance-taking entry fn-pointer aliases (Entry, CancelFn, CloseFn), the one pair-list blob read (Args::pairs); its allow" }
-    src/shim.rs: { tokens: 21, reason: "enter (def and block); the five kind shims (plain, opens, on_session, ends, starts: def and enter block each); describe and open (defs: they are Entry-typed); resume and cancel (def and enter block); close (def and drop); its allow" }
-    src/slots.rs: { tokens: 11, reason: "the raw slot write, exclusive value borrow and take, Sync for Slots, tie (the chain-future lifetime erasure), drop_inst (def, the in-place drops of chains and of the owned rest, and the free), the C-CLOSE-PARKED test's one block; its allow" }
-    src/host.rs: { tokens: 8, reason: "the one invoke call block, the describe, open, resume, cancel and close calls, Arena::lend's append; its allow" }
-    src/test_watch.rs: { tokens: 16, reason: "test code only (feature test-support): the allocation watch's GlobalAlloc impl and its four fns, their forwarding calls, the canary and freed-block reads, realloc's layout, alloc, copy and free; its allow. These tokens moved INTO busbar-ffi from busbar-contract (abi/sdk/test_support/watch.rs, interim 14): unsafe outside ffi falls by 14 when the cut deletes that copy; the two extra are realloc's copy and free split in two blocks and this file's allow" }
-    src/image.rs: { tokens: 7, reason: "Library::new, Library::get, the opened and admitted header views, the stamp view, the entry-table view; its allow" }
-  # Exactly these dependencies, each with its role: always, host (optional, feature `host`), or the cfg.
+    src/lib.rs: { tokens: 0, reason: "the root: the three unsafe lints denied; no unsafe" }
+    src/raw.rs: { tokens: 10, reason: "the three non-empty view reads, the Out append (the answer block is the caller's and not pre-filled, so the spare part is written through the pointer) and the Out written-part view, the RawLent read, the pair-list blob retyping (as_pairs, def), the ChainBytes read and Send + Sync for Shared. Core 3.0: the view-argument read is gone; append's block and as_pairs are new (net +1 in this file, -27 in the crate)" }
+    src/header.rs: { tokens: 1, reason: "export!'s #[unsafe(no_mangle)]" }
+    src/vt.rs: { tokens: 4, reason: "the three instance-taking entry fn-pointer aliases (Entry, CancelFn, CloseFn), the one pair-list blob read (Args::pairs)" }
+    src/shim.rs: { tokens: 20, reason: "enter (def and block); the five kind shims (plain, opens, on_session, ends, starts: def and enter block each); describe and open (defs: they are Entry-typed); resume and cancel (def and enter block); close (def and drop)" }
+    src/slots.rs: { tokens: 10, reason: "the raw slot write, exclusive value borrow and take, Sync for Slots, tie (the chain-future lifetime erasure), drop_inst (def, the in-place drops of chains and of the owned rest, and the free), the C-CLOSE-PARKED test's one block" }
+    src/host.rs: { tokens: 7, reason: "the one invoke call block, the describe, open, resume, cancel and close calls, Arena::lend's append" }
+    src/test_watch.rs: { tokens: 13, reason: "test code only (feature test-support): the allocation watch's GlobalAlloc impl and its four fns, their forwarding calls, realloc's layout, alloc, copy and free (freed blocks are copied out by the OS, never read)" }
+    src/image.rs: { tokens: 3, reason: "the admitted header view, the stamp view, the entry-table view" }
+    src/loader.rs: { tokens: 5, reason: "feature loader: Library::new (dlopen), Library::get (the symbol resolve), the opened header view, the admitted header view ('static once admit leaks the library), the RTLD_NOLOAD already-loaded probe (moved from plugin-loader stage.rs)" }
+    src/os/mod.rs: { tokens: 0, reason: "feature os: the module list; no unsafe" }
+    src/os/worker.rs: { tokens: 5, reason: "the borrowing closure's hand-off to a permanent worker (moved from plugin-loader ffi_thread.rs): the trampoline's fn-pointer type, Send for Job, the one trampoline call, the trampoline's definition and its slot view" }
+    src/os/mac_acl.rs: { tokens: 7, reason: "macOS extended ACLs (moved from plugin-loader durable_documents.rs): the foreign declarations, the free, acl_get_fd_np, acl_to_text, the text view, acl_init/acl_from_text, acl_set_fd_np" }
+    src/os/win_file.rs: { tokens: 13, reason: "Windows file identity, descriptors and handle rename (moved from plugin-loader durable_documents.rs): the zeroed info record and its query, the descriptor length query and read, the control read, the component pointer, SetSecurityInfo, the rename record's three field writes, its name field address, the name copy and SetFileInformationByHandle" }
+    src/os/win_job.rs: { tokens: 16, reason: "Windows helper containment (moved from busbar-core-connector child_job.rs): OwnedHandle from a fresh handle, the SDDL conversion, CreateDirectoryW, LocalFree, GetSystemDirectoryW, CreateJobObjectW, SetInformationJobObject, AssignProcessToJobObject, the thread snapshot and its walk (first, next), GetLastError, OpenThread, GetProcessIdOfThread, ResumeThread, TerminateJobObject" }
+    src/test_alloc.rs: { tokens: 26, reason: "test code only (feature test-support): the observing global allocator (moved from busbar-contract tests/allocation_observer.rs and busbar-core-connector tests/support_lib.rs): GlobalAlloc and its four fns, the four forwarding calls, the seen reallocation's layout, allocation, copy and free; macOS: the kernel copy's declarations, task port and call; its tests' ten direct calls" }
+  # Exactly these dependencies, each with its role: always, the first feature that enables an optional one, dev,
+  # or the cfg. None is a busbar crate, a path or a workspace row: busbar-ffi builds alone.
   dependencies:
     zerocopy: always
-    libloading: host
-    object: host
+    libloading: loader
+    object: loader
+    libc: loader
+    windows-sys: cfg(windows)
     loom: cfg(loom)
-  # The only manifests that may depend on busbar-ffi, each with how it may: `forwards host` (a feature
-  # enables busbar-ffi/host), `host`, or `no host`. Plugin crates (outside this repo) never enable host.
+  # Exactly these dependents, each with its role (E12; owner approval 28 Nov 2026): the sdk forwards `host` to core; the loader enables `loader`
+  # (which implies `host`); the connector (`os`, Windows) and contract (`test-support`, dev) name it without `host`.
+  # A plugin never enables `host`.
   dependents:
-    crates/busbar-plugin-abi/Cargo.toml: forwards host
+    crates/busbar-contract/Cargo.toml: no host
+    crates/busbar-core-connector/Cargo.toml: no host
+    crates/busbar-plugin-sdk/Cargo.toml: forwards host
     crates/plugin-loader/Cargo.toml: host
-    crates/busbar-plugin-test/Cargo.toml: no host
   # The owner's approved rises of `total`, each exact: against a comparison revision whose total is `from`,
   # the total may be `to` only when the measured total is exactly `to`, the named file measures exactly
   # `tokens` (= to - from) and is a module behind `feature`, and every other busbar-ffi file together still
@@ -52,45 +68,23 @@ ffi:
 # and the package that deletes it. Rows are never added or raised; the whole map is deleted at the end
 # of wave 3 (taken from the `git ls-files` walk at W1-U0).
 interim:
-  crates/busbar-contract/src/abi/sdk/plane/conditional.rs: { tokens: 2, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/sdk/secret_bytes.rs: { tokens: 1, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/sdk/tests/store_conditional_tests.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/sdk/wipe.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/lib.rs: { tokens: 1, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-contract/src/plugin_settings/owned.rs: { tokens: 3, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-contract/src/tests/allocation_observer_tests.rs: { tokens: 4, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-contract/src/tests/allocation_observer.rs: { tokens: 18, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-contract/src/tests/wipe_support.rs: { tokens: 4, by: "W1-U1 (§4.3, §4.4) / W3-D-CONTRACT" }
-  crates/busbar-core-connector/src/child_job.rs: { tokens: 16, by: "W1-C1C, then PLATFORMS OQ-5" }
-  crates/busbar-core-connector/src/conns.rs: { tokens: 2, by: "W1-U1 (counting swap, Q24)" }
-  crates/busbar-core-connector/src/tests/support_lib.rs: { tokens: 6, by: "W1-U1 (counting swap, Q24)" }
-  crates/busbar-kernel/src/plane_driver/tests/far_end_tests.rs: { tokens: 1, by: "W3-D-BINARY" }
-  crates/busbar-kernel/src/plane_driver/tests/retirement_tests.rs: { tokens: 1, by: "W3-D-BINARY" }
   crates/busbar/build.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/main.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/root/serve.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/root/tests/test_plugins.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
   crates/busbar/src/tests/generated_escapes.rs: { tokens: 1, by: "W3-D-BINARY (linked tables, generated code)" }
-  crates/plugin-loader/src/durable_documents.rs: { tokens: 16, by: "PLATFORMS P6 (OQ-5, OQ-6)" }
-  crates/plugin-loader/src/ffi_thread.rs: { tokens: 5, by: "W1-L1 / W1-L2" }
-  crates/plugin-loader/src/stage.rs: { tokens: 1, by: "W1-L1 / W1-L2" }
   crates/plugin-loader/src/tests/stage_tests.rs: { tokens: 0, by: "W2 / W3 (old dispatch and doors)" }
   dist/default/tests/product/money_one_function_equivalence.rs: { tokens: 1, by: "W3-D-BINARY" }
 # E2: package roots that do not yet carry both #![forbid(unsafe_code)] and
 # #![doc(test(attr(forbid(unsafe_code))))]. Rows are never added.
-interim_roots:
-  crates/busbar-contract/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar-core-admin/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar-core-connector/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar-kernel-ledger/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar-kernel/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/busbar/src/main.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/plugin-loader/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  crates/plugin-loader/src/pack.rs: { by: "W3 (its crate holds interim rows)" }
+interim_roots: {}
 # Vendored upstream packages under third_party/ that hold their upstream `unsafe` (not first-party code;
 # busbar-ffi stays the only first-party home of unsafe). Each row pins every file's exact count, which
 # never rises; the root is excused from #![forbid(unsafe_code)] because upstream unsafe cannot forbid
 # itself. A row arrives with its package and goes with it.
+# PM decision (owner rule "1 crate with all unsafe code"): a vendored package is a third-party DEPENDENCY, like a
+# crates.io crate, so escapes.rs `only_busbar_ffi_holds_unsafe` leaves third_party/ out of the per-crate count;
+# its files stay pinned here exactly.
 vendored:
   third_party/tikv-jemalloc-ctl:
     upstream: "tikv-jemalloc-ctl 0.6.1 (crates.io, checksum 661f1f6a), src byte-identical"

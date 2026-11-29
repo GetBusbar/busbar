@@ -43,7 +43,7 @@ use busbar_contract::persistence::{
 };
 use busbar_contract::plane::codes::wire_code;
 use busbar_contract::Secret;
-use busbar_plugin_abi::fail::refused::{R_INVALID, R_RATE_LIMITED};
+use busbar_plugin_sdk::fail::refused::{R_INVALID, R_RATE_LIMITED};
 
 use crate::governance::batch::run_tail::{
     binding_address, receipt_address, receipt_digest, Boarding, Rode, RunBinding, RunBook,

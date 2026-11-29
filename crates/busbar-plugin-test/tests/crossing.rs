@@ -34,13 +34,13 @@ use busbar_contract::dest::DestinationId;
 use busbar_kernel::auth_bindings::native::{NativeBinding, NativeBindingSpec, SelectedRouteKey};
 use busbar_kernel::custody::{CredCache, CredPolicy};
 use busbar_kernel::retry::Retry;
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::records::{tag, Reply, Writer};
-use busbar_plugin_abi::transport as tp;
-use busbar_plugin_abi::types::{Bytes, KindCode, Pair, Str};
-use busbar_plugin_abi::vocab::head1::SealedPairRec;
 use busbar_plugin_loader::abi_crossings::{self, Verdict};
 use busbar_plugin_loader::call::record::{Crossings, Leak, Place};
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::records::{tag, Reply, Writer};
+use busbar_plugin_sdk::transport as tp;
+use busbar_plugin_sdk::types::{Bytes, KindCode, Pair, Str};
+use busbar_plugin_sdk::vocab::head1::SealedPairRec;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_plugin_test::FakeNeeds;
 use busbar_ports::auth::{AuthIn, AuthPort, UpstreamIn, Verify, VerifyAnswer};
@@ -69,14 +69,14 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 mod canary_auth {
     use std::collections::HashMap;
 
-    use busbar_plugin_abi::auth::{self, AuthReq};
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag as record, Out, Reply, Writer};
-    use busbar_plugin_abi::Auth;
+    use busbar_plugin_sdk::auth::{self, AuthReq};
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag as record, Out, Reply, Writer};
+    use busbar_plugin_sdk::Auth;
 
     pub const SUBJECT: &str = "canary-caller";
 
@@ -168,21 +168,21 @@ mod canary_auth {
         }
     }
 
-    busbar_plugin_abi::plugin!(Auth, CanaryAuth, name: "fixture-canary-auth");
+    busbar_plugin_sdk::plugin!(Auth, CanaryAuth, name: "fixture-canary-auth");
 }
 
 /// A canary dial transport: on the engine's E_HEAD it opens stream 1 and writes the request head, marking
 /// a WIRE_SEALED for every H_SEALED_PAIR slot the head declares. It never holds a sealed value.
 mod canary_transport {
-    use busbar_plugin_abi::fail::{failed, refused, Fail};
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag as head_tag, Out, Records, Writer};
-    use busbar_plugin_abi::transport::{self as tp, tag, ConnInfo, StreamFlow};
-    use busbar_plugin_abi::types::{Bytes, Slice};
-    use busbar_plugin_abi::vocab::head1::SealedPairRec;
-    use busbar_plugin_abi::Transport;
+    use busbar_plugin_sdk::fail::{failed, refused, Fail};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag as head_tag, Out, Records, Writer};
+    use busbar_plugin_sdk::transport::{self as tp, tag, ConnInfo, StreamFlow};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+    use busbar_plugin_sdk::vocab::head1::SealedPairRec;
+    use busbar_plugin_sdk::Transport;
 
     pub struct Dial;
 
@@ -254,8 +254,8 @@ mod canary_transport {
             // Row 18: the fixture consumes every byte it is given.
             let taken = u32::try_from(bytes.get().len()).unwrap_or(u32::MAX);
             out.put_pod(
-                busbar_plugin_abi::transport::tag::TAKEN,
-                &busbar_plugin_abi::records::U32Rec {
+                busbar_plugin_sdk::transport::tag::TAKEN,
+                &busbar_plugin_sdk::records::U32Rec {
                     value: taken,
                     _r: 0,
                 },
@@ -334,7 +334,7 @@ mod canary_transport {
         }
     }
 
-    busbar_plugin_abi::plugin!(Transport, Dial, name: "fixture-canary-transport");
+    busbar_plugin_sdk::plugin!(Transport, Dial, name: "fixture-canary-transport");
 }
 
 fn cx() -> CallCx {
@@ -343,6 +343,7 @@ fn cx() -> CallCx {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -424,7 +425,7 @@ fn binding(port: Arc<dyn AuthPort>, auth_instance: u64, member: &str) -> NativeB
         upstream: "provider".into(),
         auth_instance,
         credential_namespace: auth_instance,
-        style_flags: busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+        style_flags: busbar_plugin_sdk::auth::STYLE_PER_REQUEST,
         source: busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
         cache_max_s: None,
     };

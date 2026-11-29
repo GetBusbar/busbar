@@ -79,7 +79,7 @@ fn no_retired_carrier_literal_in_the_migration_crates_and_no_retire_constant_in_
             }
         }
     }
-    for (path, text) in sources("busbar-plugin-abi") {
+    for (path, text) in sources("busbar-plugin-sdk") {
         for (n, line) in text.lines().enumerate() {
             let code = line.trim_start();
             if code.starts_with("//") {

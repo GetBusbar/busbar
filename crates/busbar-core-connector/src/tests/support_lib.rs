@@ -13,17 +13,13 @@ pub fn worker() -> tokio::runtime::Runtime {
 
 #[derive(Clone, Copy, Default)]
 struct WipeWatch {
-    pointer: usize,
-    len: usize,
-    second: usize,
-    second_len: usize,
+    watched: Option<busbar_ffi::test_alloc::Watched>,
     first_result: Option<bool>,
-    second_result: Option<bool>,
 }
 
 thread_local! {
     static WIPE_WATCH: std::cell::Cell<WipeWatch> = const { std::cell::Cell::new(WipeWatch {
-        pointer: 0, len: 0, second: 0, second_len: 0, first_result: None, second_result: None,
+        watched: None, first_result: None,
     }) };
     /// Heap allocations made on this thread (`alloc`; `alloc_zeroed` and `realloc` go through it).
     static ALLOCATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -124,74 +120,76 @@ pub fn held_bytes() -> isize {
     HELD_BYTES.with(std::cell::Cell::get)
 }
 
-struct ObservingAllocator;
+/// The kit's view of every allocation, through busbar-ffi's observing allocator (the one unsafe crate holds the
+/// `GlobalAlloc`): the counts, the held bytes and the wipe watch.
+struct Observer;
 
 #[global_allocator]
-static OBSERVING_ALLOCATOR: ObservingAllocator = ObservingAllocator;
+static OBSERVING_ALLOCATOR: busbar_ffi::test_alloc::Observing<Observer> =
+    busbar_ffi::test_alloc::Observing::new(Observer);
 
-// SAFETY: every allocation is delegated unchanged to System. The observer reads live allocated
-// bytes immediately before the matching System deallocation, on the observing test's thread.
-unsafe impl std::alloc::GlobalAlloc for ObservingAllocator {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        // The site recorder's own allocation is delegated below, neither counted nor recorded.
-        if !RECORDING.try_with(std::cell::Cell::get).unwrap_or(false) {
-            record_site(layout.size());
-            let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
-            let _ = ALLOCATED_BYTES.try_with(|bytes| {
-                bytes.set(
-                    bytes
-                        .get()
-                        .wrapping_add(u64::try_from(layout.size()).unwrap_or(u64::MAX)),
-                );
-            });
-        }
-        // SAFETY: the caller supplied GlobalAlloc's layout.
-        let pointer = unsafe { std::alloc::GlobalAlloc::alloc(&std::alloc::System, layout) };
-        if !pointer.is_null() {
-            let size = isize::try_from(layout.size()).unwrap_or(isize::MAX);
-            let _ = HELD_BYTES.try_with(|held| held.set(held.get().wrapping_add(size)));
-        }
-        pointer
+impl busbar_ffi::test_alloc::Observer for Observer {
+    fn allocated(&self, _address: usize, layout: std::alloc::Layout) {
+        count(layout.size());
+        hold(layout.size());
     }
 
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: std::alloc::Layout) {
+    fn freeing(&self, block: &busbar_ffi::test_alloc::Freeing<'_>) {
         let _ = WIPE_WATCH.try_with(|watch| {
             let mut state = watch.get();
-            if state.pointer == pointer as usize || state.second == pointer as usize {
-                let len = if state.pointer == pointer as usize {
-                    state.len
-                } else {
-                    state.second_len
-                };
-                // SAFETY: the owner supplied this allocation's initialized prefix, and this
-                // deallocation pointer still owns the live allocation until System receives it.
-                let wiped = len <= layout.size()
-                    && unsafe { std::slice::from_raw_parts(pointer, len) }
-                        .iter()
-                        .all(|byte| *byte == 0);
-                if state.pointer == pointer as usize {
-                    state.first_result = Some(wiped);
-                    state.pointer = 0;
+            if let Some(watched) = state.watched {
+                if watched.address() == block.address() {
+                    state.first_result = Some(block.watched_is_zero(watched).unwrap_or(false));
+                    state.watched = None;
+                    watch.set(state);
                 }
-                if state.second == pointer as usize {
-                    state.second_result = Some(wiped);
-                    state.second = 0;
-                    state.second_len = 0;
-                }
-                watch.set(state);
             }
         });
-        let size = isize::try_from(layout.size()).unwrap_or(isize::MAX);
+        let size = isize::try_from(block.layout().size()).unwrap_or(isize::MAX);
         let _ = HELD_BYTES.try_with(|held| held.set(held.get().wrapping_sub(size)));
-        // SAFETY: the caller returned the allocation and original layout to its allocator.
-        unsafe { std::alloc::GlobalAlloc::dealloc(&std::alloc::System, pointer, layout) };
     }
+
+    /// Every reallocation is an allocation, a copy and a free, as `GlobalAlloc`'s own `realloc` makes it: counted,
+    /// and its old block seen by the wipe watch.
+    fn sees_reallocation(&self, _address: usize) -> bool {
+        true
+    }
+
+    /// The new block of a reallocation, counted as the allocation `GlobalAlloc`'s own `realloc` makes (its old block
+    /// went through `freeing`).
+    fn reallocated(&self, _old: usize, new: usize, _layout: std::alloc::Layout, new_size: usize) {
+        count(new_size);
+        if new != 0 {
+            hold(new_size);
+        }
+    }
+}
+
+/// One counted allocation of `size` bytes on this thread (the site recorder's own allocation is neither counted
+/// nor recorded).
+fn count(size: usize) {
+    if !RECORDING.try_with(std::cell::Cell::get).unwrap_or(false) {
+        record_site(size);
+        let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
+        let _ = ALLOCATED_BYTES.try_with(|bytes| {
+            bytes.set(
+                bytes
+                    .get()
+                    .wrapping_add(u64::try_from(size).unwrap_or(u64::MAX)),
+            );
+        });
+    }
+}
+
+/// `size` more bytes held by this thread.
+fn hold(size: usize) {
+    let size = isize::try_from(size).unwrap_or(isize::MAX);
+    let _ = HELD_BYTES.try_with(|held| held.set(held.get().wrapping_add(size)));
 }
 
 /// Observe real destruction of an owner's initialized buffer and any explicitly lent encode copy.
 pub fn observe_wipe<T>(
-    pointer: *const u8,
-    len: usize,
+    watched: busbar_ffi::test_alloc::Watched,
     run: impl FnOnce() -> T,
 ) -> (T, Option<bool>, Option<bool>) {
     struct Reset;
@@ -202,13 +200,13 @@ pub fn observe_wipe<T>(
     }
     WIPE_WATCH.with(|watch| {
         watch.set(WipeWatch {
-            pointer: pointer as usize,
-            len,
+            watched: Some(watched),
             ..WipeWatch::default()
         })
     });
     let _reset = Reset;
     let result = run();
     let state = WIPE_WATCH.with(std::cell::Cell::get);
-    (result, state.first_result, state.second_result)
+    // No encode copy is lent to a watch here: the second result is always None.
+    (result, state.first_result, None)
 }

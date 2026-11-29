@@ -8,8 +8,8 @@
 //! absence of a kind parameter).
 
 use super::*;
-use busbar_plugin_abi::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_NONE, TLS_REQUIRED};
-use busbar_plugin_abi::records::{Reply, Writer};
+use busbar_plugin_sdk::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_sdk::records::{Reply, Writer};
 
 const VERIFIED: Accept = Accept(0);
 const PLAINTEXT: Accept = Accept(Accept::PLAINTEXT);

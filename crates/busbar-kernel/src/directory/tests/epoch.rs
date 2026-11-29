@@ -9,9 +9,9 @@ use busbar_contract::persistence::{
     PreparedCandidate, Read, ReadResult, Scan,
 };
 use busbar_contract::Secret;
-use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr};
-use busbar_plugin_abi::need::dir;
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr};
+use busbar_plugin_sdk::need::dir;
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use tokio::sync::Notify;
 
 use super::super::ops::{self, Cx, Sink};

@@ -28,22 +28,22 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+use busbar_plugin_sdk::fail::refused::{
     R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::plane::tag::{PUSH as PLANE_PUSH, PUSH_TARGET as PLANE_PUSH_TARGET};
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::plane::tag::{PUSH as PLANE_PUSH, PUSH_TARGET as PLANE_PUSH_TARGET};
+use busbar_plugin_sdk::plane::{
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
     LK_RETAIN, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED, P_LOOKUP,
     P_RENDEZVOUS, P_RV_FAILED, P_SET, P_SIGNAL, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT,
     RV_REMOTE, SIGNED_MALFORMED_ROOT, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN,
     WORK_SETTLE, WORK_SETTLED,
 };
-use busbar_plugin_abi::plane::{PT_DELETE, P_PUSH};
-use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::plane::{PT_DELETE, P_PUSH};
+use busbar_plugin_sdk::records::{commit, Records, Reply};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::codec::plane::encode_push_answers;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_entitle_answers,
@@ -58,7 +58,6 @@ use super::port_services::{MediaHeld, Services};
 use super::port_session::{
     Answer, Calls, Effects, Forward, SessionError, Task, UsageItem, Violation,
 };
-use super::usage::UsageInvalid;
 use crate::channels::SessionSignals;
 use crate::governance::batch::run_tail::{RunBinding, RunId, RunUsage};
 use crate::hashing::Sha256;
@@ -149,13 +148,13 @@ impl RunFees<'_> {
 
 /// RUN-ONCE: routes the USAGE rows of an answer that states RUN_USAGE to the run it names. The rows leave the
 /// answer (the stating unit bills none of them: they are the creator's, by the run's binding) and ride the
-/// answer's one [`Intent::RunUsage`] instead, one row per class with its last running total, in class order.
+/// answer's one [`Intent::RunUsage`] instead, one row per thing with its LATEST row (a LEDGER row is a total so far,
+/// SDK rc.2), in thing order.
 /// R13-RUNBILL: but the rows of the plane's declared fee-unit classes (`fees`) are the answering request's fee
 /// report and stay on the answer: the stating unit's fee refund reads them, and they never enter the run's
 /// rows nor its receipt digest. An answer without RUN_USAGE keeps its rows; the unit bills them as before. A
-/// second RUN_USAGE in one answer is `BadRecords`, and a row the run takes that is not SRC_REPORTED is
-/// `Usage(Source)`: a run's final usage is what the far end reported, never an estimate or a floor (the unread
-/// form is the usage-unread record); a fee-unit row is judged as every USAGE of the request is. A fee-unit row
+/// second RUN_USAGE in one answer is `BadRecords`: a run's final usage is what the far end reported (a LEDGER row has
+/// no other source; the unread form is LEDGER_UNREAD); a fee-unit row is judged as every LEDGER row of the request is. A fee-unit row
 /// on a recovery poll's answer is `BadRecords`: it has no caller, so no request holds a fee. Called on every
 /// answer as it is checked, before its usage reaches the session.
 pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Violation> {
@@ -172,17 +171,11 @@ pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Vio
     if runs.next().is_some() {
         return Err(Violation::BadRecords);
     }
-    if answer
-        .usage
-        .iter()
-        .any(|row| !fees.is_fee(&row.class) && row.source != busbar_plugin_abi::plane::SRC_REPORTED)
-    {
-        return Err(Violation::Usage(UsageInvalid::Source));
-    }
     let (kept, moved): (Vec<UsageItem>, Vec<UsageItem>) = std::mem::take(&mut answer.usage)
         .into_iter()
         .partition(|row| fees.is_fee(&row.class));
     answer.usage = kept;
+    // LATEST wins per thing (a LEDGER row is the request's total so far): a later row replaces an earlier one.
     let mut last: std::collections::BTreeMap<Box<str>, UsageItem> =
         std::collections::BTreeMap::new();
     for row in moved {
@@ -194,7 +187,7 @@ pub fn route_run_usage(answer: &mut Answer, fees: RunFees<'_>) -> Result<(), Vio
                 not(test),
                 expect(
                     clippy::disallowed_methods,
-                    reason = "once per run-usage answer: the Vecs split and move the USAGE rows this one answer already holds (each one record of a plane answer read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), and the kept rows are one per distinct class, so they are at most the held rows; the row count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2); the Vec is the intent's owned rows"
+                    reason = "once per run-usage answer: the Vecs split and move the USAGE rows this one answer already holds (each one record of a plane answer read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), and the kept rows are one per distinct class, so they are at most the held rows; the row count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2); the Vec is the intent's owned rows"
                 )
             )]
             let kept_rows = last.into_values().collect();
@@ -297,7 +290,7 @@ impl RunStatement<'_> {
         let run = RunId::new(&who.name, reference).ok()?;
         let mut units = std::collections::BTreeMap::new();
         for row in self.rows {
-            let (count, _) = super::usage::scaled(row.amount, row.scale)?;
+            let (count, _) = super::usage::scaled(row.amount, 6)?;
             units.insert(String::from(&*row.class), count);
         }
         Some(RunUsage {
@@ -1252,7 +1245,7 @@ impl<'h> Resolver<'h> {
     /// `media_session_refused` for `why` (static) on this request's route.
     fn media_refused(&self, why: &'static str) {
         self.media_audit(
-            busbar_plugin_abi::plane::AUDIT_REJECTED,
+            busbar_plugin_sdk::plane::AUDIT_REJECTED,
             crate::media::unit::MEDIA_SESSION_REFUSED,
             crate::media::unit::refused_resource(self.route, why),
         );
@@ -1261,7 +1254,7 @@ impl<'h> Resolver<'h> {
     /// `media_session_opened` for the session held under `exchange` on this request's route.
     fn media_opened(&self, exchange: u32) {
         self.media_audit(
-            busbar_plugin_abi::plane::AUDIT_APPLIED,
+            busbar_plugin_sdk::plane::AUDIT_APPLIED,
             crate::media::unit::MEDIA_SESSION_OPENED,
             crate::media::unit::opened_resource(self.route, exchange),
         );
@@ -1771,7 +1764,7 @@ impl<'h> Resolver<'h> {
             records_piece(P_JUDGED, self.judges(intents, lent).await),
             records_piece(P_SET, self.set_health_answers(intents, lent)),
             records_piece(
-                busbar_plugin_abi::plane::P_CREDENTIAL,
+                busbar_plugin_sdk::plane::P_CREDENTIAL,
                 super::port_credential::answers(self.credential.as_ref(), intents, lent).await,
             ),
             records_piece(
@@ -1829,59 +1822,48 @@ impl<'h> Resolver<'h> {
         // At most `commit::MAX_OPS`; the common commit is a few ops, held on the stack.
         let mut ops: smallvec::SmallVec<[CommitOp<'_>; 16]> = smallvec::SmallVec::new();
         let mut caller_bound = false;
-        let mut mutating = false;
-        for rec in Records::new(raw) {
-            let Ok(rec) = rec else {
-                return refused(R_INVALID);
-            };
-            let op = match rec.tag {
-                tag::REC_PRED if !mutating => {
-                    let Ok((head, tail)) = rec.pod_tail::<RecPredRec>() else {
-                        return refused(R_INVALID);
-                    };
-                    let Some((key, value)) = split_key(tail, head.key_len) else {
-                        return refused(R_INVALID);
-                    };
-                    let caller = head.flags & commit::REC_CALLER != 0;
-                    caller_bound |= caller;
-                    match head.flags & commit::PRED_MASK {
-                        commit::PRED_ABSENT if value.is_empty() => CommitOp::Absent { key, caller },
-                        commit::PRED_PRESENT if value.is_empty() => {
-                            CommitOp::Present { key, caller }
-                        }
-                        commit::PRED_EQUALS => CommitOp::Equals { key, value, caller },
-                        _ => return refused(R_INVALID),
+        // The ops are read by the sdk (`read_commit_ops`); core keeps the scope and the commit.
+        let read = busbar_plugin_sdk::host_side::codec::plane::walk::read_commit_ops(
+            raw,
+            MAX_KEY,
+            &mut |op| {
+                use busbar_plugin_sdk::host_side::codec::plane::walk::CommitOpRead as R;
+                ops.push(match op {
+                    R::Absent { key, caller } => {
+                        caller_bound |= caller;
+                        CommitOp::Absent { key, caller }
                     }
-                }
-                tag::REC_PUT => {
-                    mutating = true;
-                    let Ok((head, tail)) = rec.pod_tail::<RecPutRec>() else {
-                        return refused(R_INVALID);
-                    };
-                    let Some((key, value)) = split_key(tail, head.key_len) else {
-                        return refused(R_INVALID);
-                    };
-                    let caller = head.flags & commit::REC_CALLER != 0;
-                    caller_bound |= caller;
-                    CommitOp::Put {
+                    R::Present { key, caller } => {
+                        caller_bound |= caller;
+                        CommitOp::Present { key, caller }
+                    }
+                    R::Equals { key, value, caller } => {
+                        caller_bound |= caller;
+                        CommitOp::Equals { key, value, caller }
+                    }
+                    R::Put {
                         key,
                         value,
-                        ttl_s: head.ttl_s,
+                        ttl_s,
                         caller,
+                    } => {
+                        caller_bound |= caller;
+                        CommitOp::Put {
+                            key,
+                            value,
+                            ttl_s,
+                            caller,
+                        }
                     }
-                }
-                tag::REC_DEL => {
-                    mutating = true;
-                    let Ok((head, key)) = rec.pod_tail::<RecDelRec>() else {
-                        return refused(R_INVALID);
-                    };
-                    let caller = head.flags & commit::REC_CALLER != 0;
-                    caller_bound |= caller;
-                    CommitOp::Del { key, caller }
-                }
-                _ => return refused(R_INVALID),
-            };
-            ops.push(op);
+                    R::Del { key, caller } => {
+                        caller_bound |= caller;
+                        CommitOp::Del { key, caller }
+                    }
+                });
+            },
+        );
+        if read.is_err() {
+            return refused(R_INVALID);
         }
         if ops.is_empty() || ops.len() > commit::MAX_OPS as usize {
             return refused(R_INVALID);
@@ -2382,14 +2364,6 @@ impl<'h> Resolver<'h> {
     }
 }
 
-fn split_key(tail: &[u8], key_len: u32) -> Option<(&[u8], &[u8])> {
-    let at = usize::try_from(key_len).ok()?;
-    if at > MAX_KEY {
-        return None;
-    }
-    tail.split_at_checked(at)
-}
-
 /// A STORE or DELETE the host refused: its key, as the plane sent it (P_STORE_FAILED).
 fn store_failed(key: &[u8]) -> Piece<'_> {
     Piece {
@@ -2431,7 +2405,7 @@ pub fn media_dial_permitted(
     policy: Option<busbar_ports::plane::RouteMedia>,
     opening: &crate::media::DialOpening,
 ) -> Result<(), RecordsDenied> {
-    use busbar_plugin_abi::plane::{MS_MIRROR_ONLY, MS_REMOTE};
+    use busbar_plugin_sdk::plane::{MS_MIRROR_ONLY, MS_REMOTE};
     let refused = |why: &'static str| {
         // The caller (`Resolver::dial`) writes the one `media_session_refused` row of the refused dial.
         tracing::info!(why, "a datagram leg was refused before its dial");
@@ -2669,7 +2643,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                                 not(test),
                                 expect(
                                     clippy::disallowed_methods,
-                                    reason = "only for an answer holding writes, at most MAX_ROUNDS (64, port_intents.rs, refused as IntentStorm past it) rounds per stage: each Vec is a subset split off one held plane answer's own intents (read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), so at most that answer's size; the intent count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2)"
+                                    reason = "only for an answer holding writes, at most MAX_ROUNDS (64, port_intents.rs, refused as IntentStorm past it) rounds per stage: each Vec is a subset split off one held plane answer's own intents (read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), so at most that answer's size; the intent count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2)"
                                 )
                             )]
                             intents
@@ -2709,7 +2683,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                         not(test),
                         expect(
                             clippy::disallowed_methods,
-                            reason = "only for an answer holding writes, at most MAX_ROUNDS (64, port_intents.rs, refused as IntentStorm past it) rounds per stage: each Vec is a subset split off one held plane answer's own intents (read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-abi/src/host_side/out_bufs.rs HostOut::room)), so at most that answer's size; the intent count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2)"
+                            reason = "only for an answer holding writes, at most MAX_ROUNDS (64, port_intents.rs, refused as IntentStorm past it) rounds per stage: each Vec is a subset split off one held plane answer's own intents (read under the plane instance's per-call max_out (plugin-loader/src/chains.rs Registry::max_out_of: D_MAX_OUT clamped at Ceilings::max_out_plane = limits.request_body_max_bytes, default DEFAULT_REQUEST_BODY_MAX_BYTES 32 MiB, at most REQUEST_BODY_MAX_BYTES_CEIL 1 GiB, busbar-kernel/src/config/limits.rs; refused past it on every grow, busbar-plugin-sdk/src/host_side/out_bufs.rs HostOut::room)), so at most that answer's size; the intent count is bounded by bytes only (SECURITY-OWED: per-call row-count cap, PT2)"
                         )
                     )]
                     let remaining_intents = intents
@@ -2747,7 +2721,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                         "an offer was refused before it was accepted"
                     );
                     return Err(SessionError::CoreRefused(
-                        busbar_plugin_abi::fail::refused::R_BUDGET,
+                        busbar_plugin_sdk::fail::refused::R_BUDGET,
                     ));
                 }
             }
@@ -2819,23 +2793,9 @@ pub(crate) fn caller_scoped_write(intent: &Intent, lent: &Lent) -> Option<bool> 
         // A wake of the caller's own held stream (a long-lived HTTP event-stream GET): scoped to the
         // verified subject, so it can wake only that caller's sessions.
         Intent::Signal { flags, .. } => Some(flags & LK_CALLER != 0),
-        Intent::Commit { ops, .. } => {
-            let mut any = false;
-            for rec in Records::new(lent.bytes(*ops)) {
-                let Ok(rec) = rec else { return Some(false) };
-                let flags = match rec.tag {
-                    tag::REC_PRED => rec.pod_tail::<RecPredRec>().map(|(head, _)| head.flags),
-                    tag::REC_PUT => rec.pod_tail::<RecPutRec>().map(|(head, _)| head.flags),
-                    tag::REC_DEL => rec.pod_tail::<RecDelRec>().map(|(head, _)| head.flags),
-                    _ => return Some(false),
-                };
-                match flags {
-                    Ok(flags) if flags & commit::REC_CALLER != 0 => any = true,
-                    _ => return Some(false),
-                }
-            }
-            Some(any)
-        }
+        Intent::Commit { ops, .. } => Some(
+            busbar_plugin_sdk::host_side::codec::plane::walk::commit_all_caller(lent.bytes(*ops)),
+        ),
         _ => None,
     }
 }
@@ -3403,9 +3363,9 @@ impl<R: PluginRecords> crate::push::held::Judge for SetJudge<'_, R> {
     fn judge<'a>(&'a self, url: &'a str) -> BoxFut<'a, u32> {
         self.0.judge(
             url,
-            busbar_plugin_abi::need::egress::OPEN_WEB,
-            busbar_plugin_abi::plane::JUDGE_RESOLVE
-                | busbar_plugin_abi::plane::JUDGE_REFUSE_PRIVATE,
+            busbar_plugin_sdk::need::egress::OPEN_WEB,
+            busbar_plugin_sdk::plane::JUDGE_RESOLVE
+                | busbar_plugin_sdk::plane::JUDGE_REFUSE_PRIVATE,
         )
     }
 }
@@ -3423,15 +3383,19 @@ impl<R: PluginRecords> KernelIntents<R> {
     ) -> BoxFut<'a, Result<(), RecordsDenied>> {
         Box::pin(async move {
             if flags & LK_CHAIN != 0 {
-                let split = key.len().checked_sub(8).ok_or(RecordsDenied::Invalid)?;
-                let (chain, after) = key.split_at(split);
-                let after =
-                    u64::from_le_bytes(after.try_into().map_err(|_| RecordsDenied::Invalid)?);
-                // A chain hit's key is the chain key then the entry's sequence number, big-endian.
+                let (chain, after) = busbar_plugin_sdk::host_side::codec::plane::lookup_chain(key)
+                    .ok_or(RecordsDenied::Invalid)?;
+                // A chain hit's key is the chain key then the entry's sequence number (the sdk's `chain_seq`).
                 let read = self
                     .records
                     .chain(&who, scope, chain, after, limit, &mut |seq, entry| {
-                        looked.push(&[chain, &seq.to_be_bytes()], entry);
+                        looked.push(
+                            &[
+                                chain,
+                                &busbar_plugin_sdk::host_side::codec::plane::chain_seq(seq),
+                            ],
+                            entry,
+                        );
                     })
                     .await?;
                 looked.chain = Some((read.len, read.broken_at));
@@ -3867,18 +3831,13 @@ mod tests;
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "a")]
 mod run_usage_tests {
-    use busbar_plugin_abi::plane::SRC_REPORTED;
-
     use super::super::port_session::{Answer, UsageItem, Violation};
-    use super::super::usage::UsageInvalid;
     use super::{route_run_usage, Intent, RunFees};
 
-    fn usage(class: &str, amount: u64, source: u32) -> UsageItem {
+    fn usage(class: &str, amount: u64) -> UsageItem {
         UsageItem {
             class: class.into(),
             amount,
-            scale: 0,
-            source,
         }
     }
 
@@ -3899,10 +3858,7 @@ mod run_usage_tests {
 
     #[test]
     fn the_usage_of_a_run_usage_answer_leaves_the_stating_unit_for_the_run() {
-        let rows = vec![
-            usage("widgets", 18, SRC_REPORTED),
-            usage("gadgets", 8, SRC_REPORTED),
-        ];
+        let rows = vec![usage("widgets", 18), usage("gadgets", 8)];
         let mut answer = stating(rows.clone(), &["wk-1"]);
         route_run_usage(&mut answer, RunFees::default()).expect("one RUN_USAGE with reported rows");
         assert!(
@@ -3928,7 +3884,7 @@ mod run_usage_tests {
 
     #[test]
     fn usage_without_run_usage_stays_on_the_stating_unit() {
-        let rows = vec![usage("widgets", 18, SRC_REPORTED)];
+        let rows = vec![usage("widgets", 18)];
         let mut answer = stating(rows.clone(), &[]);
         route_run_usage(&mut answer, RunFees::default()).expect("no RUN_USAGE");
         assert_eq!(answer.usage, rows);
@@ -3937,7 +3893,7 @@ mod run_usage_tests {
 
     #[test]
     fn a_second_run_usage_in_one_answer_is_refused() {
-        let mut answer = stating(vec![usage("widgets", 18, SRC_REPORTED)], &["wk-1", "wk-2"]);
+        let mut answer = stating(vec![usage("widgets", 18)], &["wk-1", "wk-2"]);
         assert_eq!(
             route_run_usage(&mut answer, RunFees::default()),
             Err(Violation::BadRecords),
@@ -3946,31 +3902,30 @@ mod run_usage_tests {
     }
 
     #[test]
-    fn a_run_final_states_reported_usage_only() {
-        // The retired sources 2 (estimated) and 3 (floor): row 20 removed their names (`plane::RETIRED_VALUES`).
-        for source in [2, 3] {
-            let mut answer = stating(
-                vec![
-                    usage("widgets", 18, SRC_REPORTED),
-                    usage("gadgets", 8, source),
-                ],
-                &["wk-1"],
-            );
-            assert_eq!(
-                route_run_usage(&mut answer, RunFees::default()),
-                Err(Violation::Usage(UsageInvalid::Source)),
-                "no estimate or floor in a run's final usage (source {source})"
-            );
-        }
+    fn a_run_final_is_the_latest_row_of_a_thing_never_a_sum() {
+        let mut answer = stating(
+            vec![usage("widgets", u64::MAX), usage("widgets", 1)],
+            &["wk-1"],
+        );
+        route_run_usage(&mut answer, RunFees::default())
+            .expect("nothing sums, so nothing overflows");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert_eq!(
+            *rows,
+            vec![usage("widgets", 1)],
+            "the later row replaces the earlier"
+        );
     }
 
     #[test]
-    fn a_class_stated_twice_in_a_run_final_keeps_its_last_running_total() {
+    fn a_thing_stated_twice_in_a_run_final_keeps_its_latest_total() {
         let mut answer = stating(
             vec![
-                usage("widgets", 10, SRC_REPORTED),
-                usage("gadgets", 8, SRC_REPORTED),
-                usage("widgets", 18, SRC_REPORTED),
+                usage("widgets", 10),
+                usage("gadgets", 8),
+                usage("widgets", 8),
             ],
             &["wk-1"],
         );
@@ -3980,11 +3935,8 @@ mod run_usage_tests {
         };
         assert_eq!(
             *rows,
-            vec![
-                usage("gadgets", 8, SRC_REPORTED),
-                usage("widgets", 18, SRC_REPORTED),
-            ],
-            "one row per class, its last running total, in class order"
+            vec![usage("gadgets", 8), usage("widgets", 8)],
+            "one row per class, its latest total, in class order"
         );
     }
 
@@ -4007,7 +3959,6 @@ mod run_usage_tests {
             .into_iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect()
@@ -4035,12 +3986,8 @@ mod run_usage_tests {
     fn a_declared_fee_unit_row_stays_on_the_answering_request_and_only_the_other_rows_are_the_runs()
     {
         let classes = declared();
-        let fee = usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED);
-        let rows = vec![
-            fee.clone(),
-            usage("widgets", 18, SRC_REPORTED),
-            usage("gadgets", 8, SRC_REPORTED),
-        ];
+        let fee = usage(busbar_contract::plane::PER_REQUEST, 1);
+        let rows = vec![fee.clone(), usage("widgets", 18), usage("gadgets", 8)];
         let mut answer = stating(rows.clone(), &["wk-1"]);
         route_run_usage(&mut answer, caller(&classes)).expect("one RUN_USAGE with reported rows");
         assert_eq!(
@@ -4056,34 +4003,40 @@ mod run_usage_tests {
     }
 
     #[test]
-    fn the_reported_source_rule_judges_only_the_rows_the_run_takes() {
+    fn the_latest_rule_leaves_the_fee_unit_rows_on_the_request() {
         let classes = declared();
-        // A fee-unit row of another source is the request's to judge (as every USAGE is), not the run's.
+        // Fee-unit rows are the request's to judge (as every LEDGER row is), not the run's.
         let mut answer = stating(
             vec![
-                usage(busbar_contract::plane::PER_REQUEST, 1, 2),
-                usage("widgets", 18, SRC_REPORTED),
+                usage(busbar_contract::plane::PER_REQUEST, u64::MAX),
+                usage(busbar_contract::plane::PER_REQUEST, 1),
+                usage("widgets", 18),
             ],
             &["wk-1"],
         );
         route_run_usage(&mut answer, caller(&classes))
-            .expect("the run's rows are reported; the fee-unit row is not the run's");
+            .expect("the fee-unit rows are not the run's");
         assert_eq!(
             answer.usage,
-            vec![usage(busbar_contract::plane::PER_REQUEST, 1, 2)]
+            vec![
+                usage(busbar_contract::plane::PER_REQUEST, u64::MAX),
+                usage(busbar_contract::plane::PER_REQUEST, 1),
+            ]
         );
-        // A moved row that is not reported still refuses the run's final.
+        // The run's own rows: the latest of a thing stands.
         let mut answer = stating(
             vec![
-                usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED),
-                usage("widgets", 18, 2),
+                usage(busbar_contract::plane::PER_REQUEST, 1),
+                usage("widgets", u64::MAX),
+                usage("widgets", 1),
             ],
             &["wk-1"],
         );
-        assert_eq!(
-            route_run_usage(&mut answer, caller(&classes)),
-            Err(Violation::Usage(UsageInvalid::Source))
-        );
+        route_run_usage(&mut answer, caller(&classes)).expect("nothing sums");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert_eq!(*rows, vec![usage("widgets", 1)]);
     }
 
     #[test]
@@ -4092,8 +4045,8 @@ mod run_usage_tests {
         for runs in [&["wk-1"][..], &[][..]] {
             let mut answer = stating(
                 vec![
-                    usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED),
-                    usage("widgets", 18, SRC_REPORTED),
+                    usage(busbar_contract::plane::PER_REQUEST, 1),
+                    usage("widgets", 18),
                 ],
                 runs,
             );
@@ -4108,7 +4061,7 @@ mod run_usage_tests {
     #[test]
     fn a_recovery_answer_with_no_fee_unit_row_hands_the_run_every_row() {
         let classes = declared();
-        let rows = vec![usage("widgets", 18, SRC_REPORTED)];
+        let rows = vec![usage("widgets", 18)];
         let mut answer = stating(rows.clone(), &["wk-1"]);
         route_run_usage(&mut answer, recovery(&classes)).expect("a recovery final");
         assert!(answer.usage.is_empty());

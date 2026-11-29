@@ -3,7 +3,7 @@
 
 use super::{Attest, KeysDoc, ReleaseKey, Role, Signed, Target, TargetsDoc};
 use crate::verification::Verifier;
-use busbar_json::{
+use busbar_plugin_sdk::json::{
     self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Map, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,0 +1,189 @@
+{
+  "id": "image_generate",
+  "op": "image",
+  "caller": {
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/images/generations",
+        "body": {
+          "model": "xd-{upstream}",
+          "prompt": "A teal square.",
+          "n": 2
+        },
+        "content_type": "application/json"
+      }
+    },
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/models/xd-{upstream}:predict",
+        "route": "/v1beta/models/{model}:predict",
+        "body": {
+          "instances": [
+            {
+              "prompt": "A teal square."
+            }
+          ],
+          "parameters": {
+            "sampleCount": 2
+          }
+        },
+        "content_type": "application/json"
+      }
+    },
+    "bedrock": {
+      "transport": "sigv4",
+      "sigv4": {
+        "region": "us-east-1",
+        "service": "bedrock"
+      },
+      "error": {
+        "kind": "/__type",
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/model/xd-{upstream}/invoke",
+        "route": "/model/{model}/invoke",
+        "body": {
+          "taskType": "TEXT_IMAGE",
+          "textToImageParams": {
+            "text": "A teal square."
+          },
+          "imageGenerationConfig": {
+            "numberOfImages": 2
+          }
+        },
+        "content_type": "application/json"
+      }
+    }
+  },
+  "upstream": {
+    "openai": {
+      "whole": {
+        "route": "POST /v1/images/generations",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "created": 1700000000,
+            "data": [
+              {
+                "b64_json": "iVBORw0KGgo="
+              },
+              {
+                "b64_json": "iVBORw0KGgoBAg=="
+              }
+            ]
+          }
+        }
+      }
+    },
+    "gemini": {
+      "whole": {
+        "route": "POST /v1beta/models/{model}%3Apredict",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "predictions": [
+              {
+                "bytesBase64Encoded": "iVBORw0KGgo=",
+                "mimeType": "image/png"
+              },
+              {
+                "bytesBase64Encoded": "iVBORw0KGgoBAg==",
+                "mimeType": "image/png"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "bedrock": {
+      "whole": {
+        "route": "POST /model/{model}/invoke",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "images": [
+              "iVBORw0KGgo=",
+              "iVBORw0KGgoBAg=="
+            ]
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "openai": "/body/model",
+        "gemini": "/route/model",
+        "bedrock": "/route/model"
+      }
+    },
+    {
+      "id": "task",
+      "on": "request",
+      "at": {
+        "openai": "@route",
+        "gemini": "@route",
+        "bedrock": "/body/taskType"
+      },
+      "value": {
+        "openai": "TEXT_IMAGE",
+        "gemini": "TEXT_IMAGE"
+      }
+    },
+    {
+      "id": "prompt",
+      "on": "request",
+      "at": {
+        "openai": "/body/prompt",
+        "gemini": "/body/instances/0/prompt",
+        "bedrock": "/body/textToImageParams/text"
+      }
+    },
+    {
+      "id": "count",
+      "on": "request",
+      "at": {
+        "openai": "/body/n",
+        "gemini": "/body/parameters/sampleCount",
+        "bedrock": "/body/imageGenerationConfig/numberOfImages"
+      }
+    },
+    {
+      "id": "image",
+      "on": "answer",
+      "at": {
+        "openai": "/body/data/0/b64_json",
+        "gemini": "/body/predictions/0/bytesBase64Encoded",
+        "bedrock": "/body/images/0"
+      }
+    },
+    {
+      "id": "second_image",
+      "on": "answer",
+      "at": {
+        "openai": "/body/data/1/b64_json",
+        "gemini": "/body/predictions/1/bytesBase64Encoded",
+        "bedrock": "/body/images/1"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1,
+    "images": 2
+  }
+}

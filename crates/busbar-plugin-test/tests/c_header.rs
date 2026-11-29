@@ -8,10 +8,10 @@
 //! the arm's body and un-ignores it in its own MR (red first, then green).
 
 // W1-A13: the generator, the compiler step, the C fixture, its C host and the cc job script live with the header
-// (busbar-plugin-abi/tests/c_header/); the cc job runs these arms on every CI target with its own CC.
-#[path = "../../busbar-plugin-abi/tests/c_header/asserts.rs"]
+// (busbar-plugin-sdk/tests/c_header/); the cc job runs these arms on every CI target with its own CC.
+#[path = "../../busbar-plugin-sdk/tests/c_header/asserts.rs"]
 mod asserts;
-#[path = "../../busbar-plugin-abi/tests/c_header/cc.rs"]
+#[path = "../../busbar-plugin-sdk/tests/c_header/cc.rs"]
 pub(crate) mod cc;
 
 /// One `_Static_assert` per size, alignment, offset and constant, read from the Rust items, compiles with the
@@ -39,8 +39,8 @@ pub(crate) fn fixture_library() -> std::path::PathBuf {
 #[cfg(unix)]
 fn build_fixture_library() -> std::path::PathBuf {
     let abi =
-        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../busbar-plugin-abi"));
-    let target = busbar_plugin_abi::stamp::target_now();
+        std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../busbar-plugin-sdk"));
+    let target = busbar_plugin_sdk::stamp::target_now();
     let end = target.iter().position(|&b| b == 0).unwrap_or(target.len());
     let target = std::str::from_utf8(&target[..end]).expect("an ASCII target");
     let out = cc::scratch().join("libbusbar_secret_c_fixture.so");
@@ -72,9 +72,9 @@ fn build_fixture_library() -> std::path::PathBuf {
 #[test]
 #[cfg(unix)]
 fn the_c_fixture_is_admitted_as_a_dropped_in_secret_plugin() {
-    use busbar_plugin_abi::types::KindCode;
     use busbar_plugin_loader::refusal::RefusalCode;
     use busbar_plugin_loader::test_native::{admit_bytes, test_manifest};
+    use busbar_plugin_sdk::types::KindCode;
 
     const {
         assert!(
@@ -127,8 +127,8 @@ fn the_c_fixture_admits_and_runs_every_entry() {
 #[test]
 fn arena_outputs_never_overlap_and_are_zero_after_the_entry() {
     use crate::arena_rig::{self as rig, ARENA_CAP, JEFE_DATA, JEFE_KEY, RANDOM_MAX};
-    use busbar_plugin_abi::host::crypto_status as status;
-    use busbar_plugin_abi::host_side::host_vt::HOST;
+    use busbar_plugin_loader::host_fns::HOST;
+    use busbar_plugin_sdk::host::crypto_status as status;
 
     rig::fresh(|| {
         HOST.scoped(|ctx| {
@@ -257,7 +257,7 @@ struct Holder {
 impl Holder {
     /// A thread that enters once (claiming a word, if one is free) and parks. Whether it claimed one.
     fn spawn() -> (Holder, bool) {
-        use busbar_plugin_abi::host_side::watch;
+        use busbar_plugin_sdk::host_side::watch;
         let before = watch::live();
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let (entered, ready) = std::sync::mpsc::channel::<()>();
@@ -282,7 +282,7 @@ impl Holder {
 }
 
 fn full_table_arm() {
-    use busbar_plugin_abi::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME, WATCH_CAP};
+    use busbar_plugin_sdk::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME, WATCH_CAP};
 
     watch::init();
     let mut holders = Vec::new();
@@ -321,9 +321,9 @@ fn full_table_arm() {
 /// nested entry claimed a word.
 fn nested_under_a_full_table(outer: u8, inner: u8, free: Option<Holder>) -> bool {
     use crate::arena_rig::{self as rig, JEFE_DATA, JEFE_KEY};
-    use busbar_plugin_abi::host::crypto_status as status;
-    use busbar_plugin_abi::host_side::host_vt::HOST;
-    use busbar_plugin_abi::host_side::watch::{self, WATCH_CAP};
+    use busbar_plugin_loader::host_fns::HOST;
+    use busbar_plugin_sdk::host::crypto_status as status;
+    use busbar_plugin_sdk::host_side::watch::{self, WATCH_CAP};
 
     const OUTER: u32 = 0x00C1_0001;
     const INNER: u32 = 0x00C1_0002;

@@ -13,7 +13,7 @@
 //! other scheme has no row and is refused. A datagram path has no destination URL (an association is reached
 //! through its rendezvous) and a child process is `upstreams.<name>.command`: neither is a row.
 //!
-//! The carrier numbers are `busbar_plugin_abi::plane`'s; the number a row resolves to is what `Carriers::get` in
+//! The carrier numbers are `busbar_plugin_sdk::plane`'s; the number a row resolves to is what `Carriers::get` in
 //! the root takes.
 //!
 //! The same table answers which carrier a plane's exchange rides when the plane names a PROTOCOL WORD instead of
@@ -22,7 +22,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use busbar_plugin_abi::plane::CARRIER_DEFAULT;
+use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
 
 /// The carrier of an exchange whose plane named a protocol word (`T_PROTOCOL`) no assigned transport declares
 /// ([`carrier_of_protocol`]): no transport carries it, so the exchange is never dialled (fail closed), exactly as

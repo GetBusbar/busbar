@@ -10,5 +10,5 @@
 
 mod fixture_store;
 
-busbar_plugin_abi::plugin!(Store, fixture_store::FixtureStore, former_names: "durable-fixture-second", name: "fixture-store-second");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Store, fixture_store::FixtureStore, former_names: "durable-fixture-second", name: "fixture-store-second");
+busbar_plugin_sdk::export!(PLUGIN);

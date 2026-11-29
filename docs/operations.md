@@ -52,7 +52,7 @@ What stays per node:
   store plugin genuinely shares keys and the token ledger across N nodes (but
   NOT the durable audit log - see below), and each node's write-behind flush ships
   ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
-  totals. Hard caps (`requests`, `tokens`, `budget`) hold across the **fleet** on any
+  totals. Hard caps (`requests`, `budget`, and every unit a plane declares, by its name) hold across the **fleet** on any
   store that is not `memory`: each node admits only against credit it has reserved from
   the shared store, and the store hands out credit by an atomic conditional write that
   never lets the fleet's reserved total pass the cap. So N nodes together admit no more
@@ -499,7 +499,7 @@ PGO). Platform differences:
 | Area | On unix | On Windows |
 |---|---|---|
 | **Operator-supplied config and secret files** (`config.yaml`, `file:` references) | Restrict with file and directory permissions | Restrict with filesystem ACLs; Unix mode bits do not apply. |
-| **Plugin staging** ([plugins](plugins.md)); in 1.6.0-rc.1 only Linux loads dropped-in plugins, and on Windows only the packer stages | Per-process staging dir `0700`, file `0600`; the boot sweep removes staging left by a crashed process | Directory and file inherit the `%TEMP%` ACL (per-user in a default setup). The **boot sweep removes nothing**: it cannot tell whether the prior process is dead, so an abandoned staging directory accumulates per crash under `%TEMP%`. This costs disk, not integrity: a staged file is regenerated from the verified in-memory bytes on every load. |
+| **Plugin staging** ([plugins](plugins.md)) | Per-process staging dir `0700`, file made `0400` before the load and re-verified at its name before and after it; the boot sweep removes staging left by a crashed process | The file is held open read-only with read sharing only (no write, rename or delete while loaded) and re-verified at its name before and after the load. Directory and file inherit the `%TEMP%` ACL (per-user in a default setup). The **boot sweep removes nothing**: it cannot tell whether the prior process is dead, so an abandoned staging directory accumulates per crash under `%TEMP%`. This costs disk, not integrity: a staged file is regenerated from the verified in-memory bytes on every load. |
 | **Durable write** (`fsync` of the directory after a rename) | The directory entry is fsynced, so a publish survives power loss | **Not performed**. File contents are still fsynced before the rename, so a power loss can lose the rename (old file, or no file) but never yields a torn file. |
 | **Orderly shutdown** | `SIGINT` and `SIGTERM` both drain | Busbar handles `CTRL_C`, `CTRL_BREAK`, `CTRL_CLOSE` and `CTRL_SHUTDOWN` (Ctrl+C, Ctrl+Break, a closing console, `docker stop` on a Windows container, machine shutdown). `TerminateProcess` (Task Manager "End task", `taskkill /F`) cannot be intercepted and does **not** drain. |
 | **Data-plane topology** | One pinned single-threaded runtime per worker, each with its own `SO_REUSEPORT` listener | One multi-threaded data runtime (threads `busbar-data`) with one listener, sized by the same worker count; `SO_REUSEPORT` load distribution has no Windows equivalent. |

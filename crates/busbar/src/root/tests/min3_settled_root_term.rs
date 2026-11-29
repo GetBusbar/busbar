@@ -7,8 +7,8 @@
 use super::settlement::answer;
 use super::Configured;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::instance::{Described, Settled};
+use busbar_plugin_sdk::types::KindCode;
 
 fn plane(items: Vec<(u16, Vec<u8>)>) -> (Configured, Described) {
     let instance = Configured {
@@ -41,7 +41,7 @@ fn settled() -> Settled {
 #[test]
 fn a_plane_block_settles_under_its_root_term() {
     let (instance, described) = plane(vec![(
-        busbar_plugin_abi::plane::tag::D_ROOT_TERM,
+        busbar_plugin_sdk::plane::tag::D_ROOT_TERM,
         b"tools".to_vec(),
     )]);
     let answer = answer(1, &instance, &described, settled()).expect("a plane settles");

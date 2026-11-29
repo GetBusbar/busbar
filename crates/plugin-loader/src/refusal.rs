@@ -3,7 +3,7 @@
 
 pub use busbar_artifact_verifier::refusal::*;
 #[cfg(test)]
-use busbar_plugin_abi::versions::ENGINE;
+use busbar_plugin_sdk::versions::ENGINE;
 
 #[cfg(test)]
 #[path = "tests/refusal_tests.rs"]

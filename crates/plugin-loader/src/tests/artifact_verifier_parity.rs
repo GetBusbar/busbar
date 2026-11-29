@@ -21,7 +21,7 @@ fn signed(image: &[u8]) -> (crate::sign::Manifest, crate::sign::TrustPolicy) {
             kind: "secret".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             publisher: crate::sign::FIRST_PARTY_PUBLISHER.into(),
-            abi_version: busbar_plugin_abi::versions::SECRET,
+            abi_version: busbar_plugin_sdk::versions::SECRET,
             ..Default::default()
         },
         image,

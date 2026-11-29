@@ -13,7 +13,7 @@
 
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::connections::{pkce, settle_outbound, CallbackAnswer, ConnStatus};
-use busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED;
+use busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED;
 use busbar_ports::auth::OutboundAnswer;
 use busbar_ports::PortError;
 

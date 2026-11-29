@@ -8,11 +8,11 @@
 //!
 //! W1-A9 owns arms (a) and (b): the record layout and constants, and the describe rules of `decode_delivery`.
 
-use busbar_plugin_abi::kinds::export::export::{
+use busbar_plugin_sdk::kinds::export::export::{
     tag, CustodyRec, DeliveryRec, ALL, CUSTODY_ACCEPTED, CUSTODY_DURABLE, CUSTODY_INDEXED,
     CUSTODY_NONE, M_CONFIRM, M_DELIVER, M_RENDER, STREAM_CONTENT, STREAM_COUNT,
 };
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_ports::codec::export::decode_delivery;
 
 #[test]
@@ -170,7 +170,7 @@ mod kernel_types {
         Admit, Delivery, DeliveryIds, ExportBreaker, Outcome, BREAKER_OPENS_AFTER,
         RETRY_AFTER_CLAMP_S,
     };
-    use busbar_plugin_abi::fail::failed::{F_BUSY, F_LIMIT, F_UNAVAILABLE};
+    use busbar_plugin_sdk::fail::failed::{F_BUSY, F_LIMIT, F_UNAVAILABLE};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -266,7 +266,7 @@ mod pump {
     use std::time::Duration;
 
     use busbar_kernel::export::pump::{DELIVER_ATTEMPTS, RESEND_BASE, RETRY_AFTER_CLAMP_S};
-    use busbar_plugin_abi::kinds::export::export as x;
+    use busbar_plugin_sdk::kinds::export::export as x;
     use busbar_ports::export::{Custody, Delivered};
     use busbar_ports::PortError;
 

@@ -10,8 +10,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_plugin_abi::fail::CallError;
 use busbar_plugin_loader::instance::{OpenError, Registry};
+use busbar_plugin_sdk::fail::CallError;
 
 use crate::min3_second::{self as fx, ParkNeeds};
 use crate::min3_store as store;

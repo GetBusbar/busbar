@@ -1305,7 +1305,7 @@ pub type CandidateFinish = Box<
     dyn for<'a> FnOnce(
             &'a mut App,
         )
-            -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<(), String>>
+            -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, Result<(), String>>
         + Send,
 >;
 
@@ -1324,8 +1324,8 @@ pub enum BootLine {
 pub trait BootNarrator: Send + Sync {
     fn narrate<'a>(
         &'a self,
-        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<Vec<BootLine>, String>>;
+        lanes: &'a [busbar_plugin_sdk::plugin::Lane<'a>],
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, Result<Vec<BootLine>, String>>;
 }
 
 /// Root-owned early resolver and late completion of one unpublished candidate.
@@ -1366,7 +1366,7 @@ impl CandidatePreparation {
     pub fn finish<'a>(
         self,
         app: &'a mut App,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, Result<(), String>> {
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, Result<(), String>> {
         (self.finish)(app)
     }
 }
@@ -1393,7 +1393,7 @@ pub trait RootRules: Send + Sync {
         &'a self,
         cfg: &'a config::RootCfg,
         _plugins: &'a config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Option<CandidatePreparation>, String>,
     > {
@@ -1428,7 +1428,7 @@ pub trait RootRules: Send + Sync {
         &'a self,
         cfg: &'a config::RootCfg,
         _plugins: &'a config::PluginsCfg,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<Arc<config::secret::SecretResolver>, String>,
     > {
@@ -1808,7 +1808,7 @@ pub fn instance_limits(
     cfg: &config::RootCfg,
     section: &str,
     name: &str,
-) -> busbar_plugin_abi::host_side::caller::InstanceLimits {
+) -> busbar_plugin_sdk::host_side::caller::InstanceLimits {
     limits_of(&cfg.min3.insecure_transport, section, name)
 }
 
@@ -1818,9 +1818,9 @@ pub fn limits_of(
     accepted: &config::min3::InsecureTransportMap,
     section: &str,
     name: &str,
-) -> busbar_plugin_abi::host_side::caller::InstanceLimits {
+) -> busbar_plugin_sdk::host_side::caller::InstanceLimits {
     let key: (Box<str>, Box<str>) = (Box::from(section), Box::from(name));
-    let mut limits = busbar_plugin_abi::host_side::caller::InstanceLimits::default();
+    let mut limits = busbar_plugin_sdk::host_side::caller::InstanceLimits::default();
     // TRANSPORT-SECURITY-POLICY §4: the instance's `insecure_transport`, absent = verified TLS only.
     if let Some(accepted) = accepted.get(&key) {
         limits.accept = accepted.accept;
@@ -2067,6 +2067,7 @@ pub async fn build_app_from_config_with_store(
             None,
             None,
             None,
+            None,
         )),
     )
     .await
@@ -2090,6 +2091,9 @@ pub struct BootBuild<'a> {
     pub secret_resolver: Arc<config::secret::SecretResolver>,
     /// D295: the boot's planes narrate its boot lines (`None`: no plane narrates).
     pub narrator: Option<&'a dyn BootNarrator>,
+    /// SDK rc.2: the receiving end of core's ledger channel, drained into the governor once it exists
+    /// (`None`: no instance was given the channel).
+    pub ledger: Option<busbar_ports::ledger::LedgerRx>,
 }
 
 pub async fn build_boot_app(
@@ -2112,6 +2116,7 @@ pub async fn build_boot_app(
             boot.judged,
             Some(boot.secret_resolver),
             boot.narrator,
+            boot.ledger,
         )),
     )
     .await
@@ -2160,6 +2165,7 @@ async fn build_app_native(
     judged: Option<config_validate::Judged>,
     opened_secrets: Option<Arc<config::secret::SecretResolver>>,
     boot_narrator: Option<&dyn BootNarrator>,
+    ledger: Option<busbar_ports::ledger::LedgerRx>,
 ) -> Result<(state::App, Option<GovCredentialRotation>, InstalledLimits), String> {
     #[cfg(any(test, feature = "test-support"))]
     crate::test_hooks::diag_stall::mark("build.start");
@@ -2448,9 +2454,9 @@ async fn build_app_native(
         .and_then(CandidatePreparation::narrator)
         .or(boot_narrator);
     if let Some(narrator) = narrator {
-        let held: Vec<busbar_plugin_abi::plugin::Lane<'_>> = lane_inputs
+        let held: Vec<busbar_plugin_sdk::plugin::Lane<'_>> = lane_inputs
             .iter()
-            .map(|lane| busbar_plugin_abi::plugin::Lane {
+            .map(|lane| busbar_plugin_sdk::plugin::Lane {
                 name: &lane.member,
                 base_url: &lane.base_url,
             })
@@ -2621,6 +2627,16 @@ async fn build_app_native(
                 }
                 gs.install_transition_self_holds(transition_holds);
                 let gs = Arc::new(gs);
+                // SDK rc.2: core's side of the generic ledger (every row audited; rows with no request account posted to
+                // the stating plugin's system identity). The channel's rows reach this governor from here on, the
+                // ones stated before it existed first, in the order they were stated.
+                if let Some(ledger) = ledger {
+                    tokio::spawn(ledger.drain(
+                        crate::plane_driver::ledger_post::KernelLedgerSink::new(Arc::downgrade(
+                            &gs,
+                        )),
+                    ));
+                }
 
                 if sealed {
                     let completed = rewrap_at_rest(&gs, true).await;

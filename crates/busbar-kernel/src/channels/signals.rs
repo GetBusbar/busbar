@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use busbar_plugin_abi::plane::MAX_FANOUT;
+use busbar_plugin_sdk::plane::MAX_FANOUT;
 use tokio::sync::mpsc;
 
 use super::authority::{AdmissionBucket, ChannelAuthority};

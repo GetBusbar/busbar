@@ -7,19 +7,16 @@
 //! the sink (whole or nothing), however the judgement walks the records.
 
 use super::*;
-use busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S;
-use busbar_plugin_abi::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
-use busbar_plugin_abi::records::{FailRec, TokenRec};
+use busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S;
+use busbar_plugin_sdk::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
+use busbar_plugin_sdk::records::{FailRec, TokenRec};
 
 /// The answer judged as `call`'s, with no usage classes declared: the result and the items the sink saw.
 fn run(status: Status, bytes: &[u8], opener: bool, call: Call) -> (Result<(), Judged>, usize) {
     let describe = PlaneDescribe::default();
-    let declaration =
-        Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+    let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
     let mut seen = 0usize;
-    let got = judge(status, bytes, opener, call, declaration, None, &mut |_| {
-        seen += 1
-    });
+    let got = judge(status, bytes, opener, call, declaration, &mut |_| seen += 1);
     (got, seen)
 }
 
@@ -306,23 +303,14 @@ fn a_refused_or_failed_answer_is_judged_whole_by_its_envelope() {
 }
 
 /// Binding condition 2: whole or nothing covers the side effects of the walk too. A request answer that opens with
-/// valid METRIC, USAGE (money), STORE, AUDIT and FACT records, then many good items, then a refusal at item 40 (an
+/// valid METRIC, LEDGER, STORE, AUDIT and FACT records, then many good items, then a refusal at item 40 (an
 /// envelope tag, a decode tag, a broken frame, or a rule judged only after the last record) hands the sink
 /// nothing and the metric recorder nothing. The control (the same answer without the refusal) hands all of it.
 #[test]
 fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
     fn effects(r: &mut Reply) {
         r.put_metric(1, 1, 2.0, &[]).unwrap();
-        r.put_pod_tail(
-            t::USAGE,
-            &p::UsageRec {
-                amount: 1200,
-                scale: 0,
-                source: p::SRC_REPORTED,
-            },
-            b"request_units",
-        )
-        .unwrap();
+        r.put_ledger("request_units", 1200).unwrap();
         r.put_pod_tail(
             t::STORE,
             &p::StoreRec {
@@ -356,8 +344,7 @@ fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
     };
     let run_recorded = |bytes: &[u8]| {
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let (mut items, mut metrics) = (0usize, 0usize);
         let got = judge_recorded(
             Status::OK,
@@ -365,7 +352,6 @@ fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
             false,
             Call::Request,
             declaration,
-            None,
             &mut |_| items += 1,
             &mut |_| metrics += 1,
         );
@@ -471,8 +457,7 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
     /// Judges `bytes`; checks the items arrive as RESPOND, PAIR 0..pairs, BODY, END, each once.
     fn check(bytes: &[u8], pairs: usize, metrics: bool) {
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let mut next = 0usize;
         let mut wrong = None;
         let mut seen_metrics = Vec::new();
@@ -482,7 +467,6 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
             false,
             Call::Request,
             declaration,
-            None,
             &mut |item| {
                 let fits = match (&item, next) {
                     (PlaneOut::Respond { status: 200 }, 0) => true,
@@ -531,15 +515,13 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
         bytes.extend_from_slice(bad.as_bytes());
         let (mut items, mut metrics) = (0, 0);
         let describe = PlaneDescribe::default();
-        let declaration =
-            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
         let got = judge_recorded(
             Status::OK,
             &bytes,
             false,
             Call::Request,
             declaration,
-            None,
             &mut |_| items += 1,
             &mut |_| metrics += 1,
         );
@@ -562,7 +544,7 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
 fn the_held_items_stay_inside_the_worker_stack_budget() {
     const THREAD_STACK: usize = 2 << 20;
     let hold = size_of::<[Option<Held<'static>>; HELD]>();
-    let nest = 1 + busbar_plugin_abi::host_side::caller::CallStack::default()
+    let nest = 1 + busbar_plugin_sdk::host_side::caller::CallStack::default()
         .ids
         .len();
     println!(

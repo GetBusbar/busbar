@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, InstanceLimits};
 use busbar_ports::binder::{
     BindError, ConfigBinder, DestDef, NetworkEndpoint, RefSource, TrustAnchor,
 };
@@ -61,13 +61,13 @@ const SCHEMA: &str = r#"{"type":"object","properties":{"style":{"type":"string"}
 
 mod judge {
     use super::*;
-    use busbar_plugin_abi::auth;
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::Auth;
+    use busbar_plugin_sdk::auth;
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::Auth;
 
     pub struct Judge;
 
@@ -99,17 +99,17 @@ mod judge {
 
     impl Auth for Judge {}
 
-    busbar_plugin_abi::plugin!(Auth, Judge, name: "judge-credential-auth");
+    busbar_plugin_sdk::plugin!(Auth, Judge, name: "judge-credential-auth");
 }
 
 mod plain {
     use super::*;
-    use busbar_plugin_abi::auth;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::Auth;
+    use busbar_plugin_sdk::auth;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::Auth;
 
     pub struct Plain;
 
@@ -131,7 +131,7 @@ mod plain {
 
     impl Auth for Plain {}
 
-    busbar_plugin_abi::plugin!(Auth, Plain, name: "plain-credential-auth");
+    busbar_plugin_sdk::plugin!(Auth, Plain, name: "plain-credential-auth");
 }
 
 /// The binder as custody: `/credential` bound as a secret becomes a handle; bound as a reference it is resolved to
@@ -235,7 +235,7 @@ impl ConfigBinder for Custody {
 fn registry(custody: &Arc<Custody>) -> Registry {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let mut images = ImagesBuilder::new(
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &crate::host_fns::HOST,
         Arc::clone(process.slots()),
         Ceilings::DEFAULT,
     );
@@ -267,6 +267,7 @@ fn spec<'a>(identity: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     }
 }
 
@@ -360,14 +361,14 @@ fn an_image_that_states_no_judgement_is_never_called() {
 
 #[test]
 fn a_judgement_item_names_a_declared_style_once() {
-    use busbar_plugin_abi::auth::tag as at;
-    use busbar_plugin_abi::records::{tag, MaskRec, Records, Reply, Writer};
+    use busbar_plugin_sdk::auth::tag as at;
+    use busbar_plugin_sdk::records::{tag, MaskRec, Records, Reply, Writer};
     let describe = |styles: &[&str], judged: &[&str]| {
         let mut out = Reply::new();
         out.put_pod(
             tag::D_METHODS,
             &MaskRec {
-                mask: busbar_plugin_abi::auth::REQUIRED,
+                mask: busbar_plugin_sdk::auth::REQUIRED,
             },
         )
         .unwrap();
@@ -381,7 +382,7 @@ fn a_judgement_item_names_a_declared_style_once() {
     };
     let ok = describe(&["jwt-bearer", "bearer"], &["jwt-bearer"]);
     crate::chains::decode_described(
-        busbar_plugin_abi::types::KindCode::Auth,
+        busbar_plugin_sdk::types::KindCode::Auth,
         Records::new(ok.as_bytes()),
     )
     .expect("a judgement for a declared style admits");
@@ -390,7 +391,7 @@ fn a_judgement_item_names_a_declared_style_once() {
         describe(&["jwt-bearer"], &["jwt-bearer", "jwt-bearer"]),
     ] {
         let e = crate::chains::decode_described(
-            busbar_plugin_abi::types::KindCode::Auth,
+            busbar_plugin_sdk::types::KindCode::Auth,
             Records::new(bad.as_bytes()),
         )
         .err()

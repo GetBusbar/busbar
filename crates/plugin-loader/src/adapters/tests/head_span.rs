@@ -6,8 +6,8 @@
 //! rule off its grammar, out of its order, with no route, a route twice or a route never declared.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_ports::plane::HeadSpan;
 
 const POST: u32 = 1 << 2;

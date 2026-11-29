@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::refusal::{Refusal, RefusalCode};
-use busbar_plugin_abi::{records::tag, types::KindCode};
+use busbar_plugin_sdk::{records::tag, types::KindCode};
 
 fn bad() -> Refusal {
     Refusal::new(
@@ -47,7 +47,7 @@ fn overlaps(a: &[String], b: &[String]) -> bool {
 
 /// The tags `kind` declares (its `tags {}` block).
 fn kind_tags(kind: KindCode) -> &'static [u16] {
-    use busbar_plugin_abi as a;
+    use busbar_plugin_sdk as a;
     match kind {
         KindCode::Store => a::store::tag::LIST,
         KindCode::Secret => a::secret::tag::LIST,
@@ -73,7 +73,7 @@ pub(crate) fn validate(kind: KindCode, items: &[(u16, Vec<u8>)]) -> Result<(), R
     // Describe numbers 0x4000..=0x4FFF are each kind's own (kind.rs): 0x4002 is the plane's D_UPSTREAM_PATH but
     // the export kind's D_ONE_INSTANCE. Only a kind that does not declare the number itself is judged as stating
     // a registration map (and refused below, a non-plane may not).
-    let up = busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH;
+    let up = busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH;
     let own_number = kind != KindCode::Plane && kind_tags(kind).contains(&up);
     let mut upstreams: Vec<Vec<String>> = Vec::new();
     for (_, body) in items.iter().filter(|(t, _)| *t == up && !own_number) {
@@ -99,9 +99,9 @@ pub(crate) fn validate(kind: KindCode, items: &[(u16, Vec<u8>)]) -> Result<(), R
             tag::D_SECRET_PATH,
             tag::D_TRUST_PATH,
             tag::D_REF_PATH,
-            busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH,
-            busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
-            busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
+            busbar_plugin_sdk::plane::tag::D_PUBLIC_URL_PATH,
+            busbar_plugin_sdk::plane::tag::D_CALLER_UPSTREAMS_PATH,
+            busbar_plugin_sdk::plane::tag::D_ROUTE_AUTH_PATH,
         ]
         .contains(t)
         {
@@ -130,11 +130,11 @@ pub(crate) fn validate(kind: KindCode, items: &[(u16, Vec<u8>)]) -> Result<(), R
 
 #[cfg(test)]
 mod tests {
-    use busbar_plugin_abi::records::{tag, MaskRec, Records, Reply, Writer};
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::records::{tag, MaskRec, Records, Reply, Writer};
+    use busbar_plugin_sdk::types::KindCode;
 
     /// The plane's own registration-map item (plane 1.0); the generic 0x004D is retired.
-    const UP: u16 = busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH;
+    const UP: u16 = busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH;
 
     #[test]
     fn a_retired_generic_path_number_is_refused_never_kept() {
@@ -170,9 +170,9 @@ mod tests {
                 tag::D_METHODS,
                 &MaskRec {
                     mask: match kind {
-                        KindCode::Plane => busbar_plugin_abi::kinds::plane::plane::REQUIRED,
-                        KindCode::Export => busbar_plugin_abi::kinds::export::export::REQUIRED,
-                        _ => busbar_plugin_abi::kinds::store::store::REQUIRED,
+                        KindCode::Plane => busbar_plugin_sdk::kinds::plane::plane::REQUIRED,
+                        KindCode::Export => busbar_plugin_sdk::kinds::export::export::REQUIRED,
+                        _ => busbar_plugin_sdk::kinds::store::store::REQUIRED,
                     },
                 },
             )
@@ -221,8 +221,8 @@ mod tests {
             tag::D_SECRET_PATH,
             tag::D_TRUST_PATH,
             tag::D_REF_PATH,
-            busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH,
-            busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH,
+            busbar_plugin_sdk::plane::tag::D_PUBLIC_URL_PATH,
+            busbar_plugin_sdk::plane::tag::D_CALLER_UPSTREAMS_PATH,
         ] {
             for path in [
                 "",
@@ -264,7 +264,7 @@ mod tests {
             .any(|(tag, bytes)| *tag == UP && bytes == b"/s~1ervers~0/*"));
         assert_eq!(
             described
-                .paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+                .paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
                 .collect::<Vec<_>>(),
             ["/s~1ervers~0/*"]
         );

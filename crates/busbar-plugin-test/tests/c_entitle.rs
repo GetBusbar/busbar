@@ -8,7 +8,7 @@
 //! intent host over K10's services; the pieces come back P_LOOKUP, P_ENTITLE (host signing left the plane
 //! interface, INTERFACE-MOVE row 8), and P_ENTITLE carries the verified principal's grant.
 
-use busbar_plugin_abi::plane::{tag, EntitleAns, P_ENTITLE};
+use busbar_plugin_sdk::plane::{tag, EntitleAns, P_ENTITLE};
 
 use crate::k10_rig::{if_order, order, piece, records_of, resolve, runtime, Deployment};
 

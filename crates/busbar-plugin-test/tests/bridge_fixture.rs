@@ -3,7 +3,7 @@
 
 //! The plugin-side bridge's fixture image (W1-A3; IF §6.2-§6.5): a secret-kind image whose `resolve` chain runs
 //! one scenario named by its argument, wired by hand exactly as `plugin!`/`kind!` wire an image (busbar-ffi's
-//! `shim::Image` and `Start1` over `busbar_plugin_abi::bridge`), and driven through busbar-ffi's safe host API
+//! `shim::Image` and `Start1` over `busbar_plugin_sdk::bridge`), and driven through busbar-ffi's safe host API
 //! (`Admitted`, `Instance`, `Chain`, `OutLease`). It is what A3's case arms (C-NEEDFUT-SHARED, C-NEEDFUT-LATE,
 //! C-STALE, C-LEAK, C-STALE-PANIC, C-CLOSE-PARKED, C-SLOT-STALE, C-SLOT-REUSE, the shim arms of C-ERROR-RECORDS
 //! and C-FAIL-FACTS) run on until a `plugin!` fixture replaces the hand wiring. No `unsafe` (rule 15).
@@ -18,21 +18,23 @@ use core::task::{Context, Poll, Waker};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use busbar_ffi::header::{StampBytes, STAMP_KIND_AT, STAMP_SIZE};
-pub use busbar_ffi::host::{Chain, ChainBufs, Instance, OpenAnswer, OutLease, Resumed, Started};
-use busbar_ffi::image::Admitted;
-use busbar_ffi::shim::{ChainFut, Image, InstOf, Opening, Step};
-use busbar_ffi::slots::{ChainBox, ChainRef, Slots};
-use busbar_ffi::vt::kind;
-pub use busbar_ffi::Status;
-use busbar_ffi::{plugin, Bytes, ChainBytes, KindCode, LinkedPlugin, Out, Str, Token};
-use busbar_ffi::{ChainArgs, Table};
-use busbar_plugin_abi::bridge::{self, Inbox};
-use busbar_plugin_abi::fail::{fact, failed, refused, Fail};
-use busbar_plugin_abi::host::{Host, HostFns};
-use busbar_plugin_abi::need::need::{self as needs, NeedErr};
-use busbar_plugin_abi::need::{op, NeedResRec, SecretHandle};
-use busbar_plugin_abi::records::{tag, FactRec, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::bridge::{self, Inbox};
+use busbar_plugin_sdk::fail::{fact, failed, refused, Fail};
+use busbar_plugin_sdk::ffi::header::{StampBytes, STAMP_KIND_AT, STAMP_SIZE};
+pub use busbar_plugin_sdk::ffi::host::{
+    Chain, ChainBufs, Instance, OpenAnswer, OutLease, Resumed, Started,
+};
+use busbar_plugin_sdk::ffi::image::Admitted;
+use busbar_plugin_sdk::ffi::shim::{ChainFut, Image, InstOf, Opening, Step};
+use busbar_plugin_sdk::ffi::slots::{ChainBox, ChainRef, Slots};
+use busbar_plugin_sdk::ffi::vt::kind;
+pub use busbar_plugin_sdk::ffi::Status;
+use busbar_plugin_sdk::ffi::{plugin, Bytes, ChainBytes, KindCode, LinkedPlugin, Out, Str, Token};
+use busbar_plugin_sdk::ffi::{ChainArgs, Table};
+use busbar_plugin_sdk::host::{Host, HostFns};
+use busbar_plugin_sdk::need::need::{self as needs, NeedErr};
+use busbar_plugin_sdk::need::{op, NeedResRec, SecretHandle};
+use busbar_plugin_sdk::records::{tag, FactRec, Rec, Records, Reply, U32Rec, U64Rec, Writer};
 
 /// The fixture's secret kind.
 pub type Secret = kind::Secret;
@@ -182,11 +184,12 @@ impl Image for Fixture {
             gone,
         };
         let inst = Box::new(InstOf::<Fixture>::new(plugin)).into_instance();
-        let mut record = [0u8; 16];
-        record[..2].copy_from_slice(&tag::INSTANCE.to_le_bytes());
-        record[4..8].copy_from_slice(&8u32.to_le_bytes());
-        record[8..].copy_from_slice(&inst.to_le_bytes());
-        Opening::Done(if out.append(&record) {
+        // The INSTANCE record, framed by the sdk's writer.
+        let mut record = Reply::new();
+        let framed = record
+            .put_pod(tag::INSTANCE, &U64Rec { value: inst })
+            .is_ok();
+        Opening::Done(if framed && out.append(record.as_bytes()) {
             Status::OK
         } else {
             Status::FAULT
@@ -215,7 +218,7 @@ impl Image for Fixture {
     }
 }
 
-static VT: Table<Fixture, 1> = Table::new([busbar_ffi::shim::starts::<Fixture, 0>()]);
+static VT: Table<Fixture, 1> = Table::new([busbar_plugin_sdk::ffi::shim::starts::<Fixture, 0>()]);
 static STAMP: StampBytes = {
     let mut bytes = [0u8; STAMP_SIZE];
     bytes[STAMP_KIND_AT] = KindCode::Secret as u8;
@@ -388,9 +391,9 @@ pub fn start<'i>(
     let mut bufs = ChainBufs::new();
     let at = bufs.push(scenario.to_vec());
     instance.start(
-        busbar_plugin_abi::secret::slot::resolve,
+        busbar_plugin_sdk::secret::slot::resolve,
         bufs,
-        |bufs, cross| busbar_plugin_abi::secret::pack::resolve(0, bufs.get(at), cross),
+        |bufs, cross| busbar_plugin_sdk::secret::pack::resolve(0, bufs.get(at), cross),
         lease,
     )
 }
@@ -417,7 +420,7 @@ std::thread_local! {
     static LENT: Cell<Option<Vec<u8>>> = const { Cell::new(None) };
 }
 
-/// Like `done`, but the argument is lent the way the engine host lends a request (busbar-plugin-abi
+/// Like `done`, but the argument is lent the way the engine host lends a request (busbar-plugin-sdk
 /// `proxy::staged`, `ChainBufs::lend_block`): when the chain is done busbar-ffi zeroes it and gives the block
 /// back, so it stays live host memory instead of being freed. C-STALE-PANIC's stash points into it, so a stale
 /// read that a broken guard lets through (the bare-store negative control) reads zeroed memory, not a freed
@@ -428,9 +431,9 @@ pub fn done_lent(instance: &Instance<Secret>, scenario: &[u8]) -> Status {
         LENT.set(Some(block))
     });
     let started = instance.start(
-        busbar_plugin_abi::secret::slot::resolve,
+        busbar_plugin_sdk::secret::slot::resolve,
         bufs,
-        |bufs, cross| busbar_plugin_abi::secret::pack::resolve(0, bufs.get(at), cross),
+        |bufs, cross| busbar_plugin_sdk::secret::pack::resolve(0, bufs.get(at), cross),
         &mut lease(),
     );
     match started {
@@ -490,9 +493,11 @@ pub fn error_number(lease: &OutLease) -> Option<u32> {
     answer(lease)
         .into_iter()
         .find(|(t, _)| *t == tag::ERROR)
-        .map(|(_, body)| {
-            assert_eq!(body.len(), core::mem::size_of::<U32Rec>());
-            u32::from_le_bytes([body[0], body[1], body[2], body[3]])
+        .map(|(tag, body)| {
+            Rec { tag, body: &body }
+                .pod::<U32Rec>()
+                .expect("an ERROR body is one U32Rec")
+                .value
         })
 }
 
@@ -501,13 +506,11 @@ pub fn facts(lease: &OutLease) -> Vec<(u32, u64)> {
     answer(lease)
         .into_iter()
         .filter(|(t, _)| *t == tag::FACT)
-        .map(|(_, body)| {
-            assert_eq!(body.len(), core::mem::size_of::<FactRec>());
-            let mut key = [0u8; 4];
-            key.copy_from_slice(&body[..4]);
-            let mut value = [0u8; 8];
-            value.copy_from_slice(&body[8..16]);
-            (u32::from_le_bytes(key), u64::from_le_bytes(value))
+        .map(|(tag, body)| {
+            let fact = Rec { tag, body: &body }
+                .pod::<FactRec>()
+                .expect("a FACT body is one FactRec");
+            (fact.key, fact.value)
         })
         .collect()
 }
@@ -522,7 +525,7 @@ pub fn texts(lease: &OutLease) -> Vec<Vec<u8>> {
 }
 
 /// The fixture's header as the `&'static Plugin` the frozen suite signatures take (`PLUGIN.plugin()`).
-pub fn header() -> &'static busbar_ffi::Plugin {
+pub fn header() -> &'static busbar_plugin_sdk::ffi::Plugin {
     PLUGIN.plugin()
 }
 

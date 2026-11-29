@@ -1415,21 +1415,21 @@ fn a_renewal_answer_in_flight_across_a_cap_list_gone_and_back_is_not_adopted() {
     let (a, b) = (capped_bucket(&both), capped_bucket(&gadgets_alone));
     let caps_a = caps_of(&a).expect("list A caps the bucket");
     let caps_b = caps_of(&b).expect("list B caps the bucket");
-    let one = |figure: u128| UnitFigures::from_elem(figure, extras_of(&a).len());
+    // The figures of (widgets, gadgets), in the order the list names them.
+    let wg =
+        |widgets: u128, gadgets: u128| -> UnitFigures { [widgets, gadgets].into_iter().collect() };
     let mut lease = Lease::open_with(
         window,
         "day",
         caps_a,
-        unit_of(&a),
-        extras_of(&a),
+        units_of(&a),
         Figures {
-            units: one(0),
+            units: wg(0, 0),
             ..Figures::default()
         },
     );
     lease.granted = Figures {
-        tokens_micros: 4 * unit,
-        units: one(unit),
+        units: wg(4 * unit, unit),
         ..Figures::default()
     };
     lease.floored = true;
@@ -1437,35 +1437,24 @@ fn a_renewal_answer_in_flight_across_a_cap_list_gone_and_back_is_not_adopted() {
     let held = lease.clone();
     let ask = Ask {
         need: Figures {
-            tokens_micros: 1,
-            units: one(0),
+            units: wg(1, 0),
             ..Figures::default()
         },
         want: Figures {
-            tokens_micros: 2 * unit,
-            units: one(0),
+            units: wg(2 * unit, 0),
             ..Figures::default()
         },
     };
 
     // Meanwhile the cap list goes A -> B -> A; the node has consumed two widgets.
-    let lease = lease.reopened(
-        window,
-        "day",
-        caps_b,
-        unit_of(&b),
-        extras_of(&b),
-        Figures::default(),
-    );
+    let lease = lease.reopened(window, "day", caps_b, units_of(&b), Figures::default());
     let lease = lease.reopened(
         window,
         "day",
         caps_a,
-        unit_of(&a),
-        extras_of(&a),
+        units_of(&a),
         Figures {
-            tokens_micros: 2 * unit,
-            units: one(0),
+            units: wg(2 * unit, 0),
             ..Figures::default()
         },
     );
@@ -1474,7 +1463,7 @@ fn a_renewal_answer_in_flight_across_a_cap_list_gone_and_back_is_not_adopted() {
         "the restarted lease has yet to read the floor"
     );
     assert_eq!(
-        lease.granted.tokens_micros,
+        lease.granted.units[0],
         2 * unit,
         "widgets restored from the carry keep no more grant than the node consumed"
     );
@@ -1489,8 +1478,7 @@ fn a_renewal_answer_in_flight_across_a_cap_list_gone_and_back_is_not_adopted() {
         &ask,
         Ok((
             Claimed::Granted(Figures {
-                tokens_micros: 2 * unit,
-                units: one(0),
+                units: wg(2 * unit, 0),
                 ..Figures::default()
             }),
             Figures::default(),
@@ -1506,7 +1494,7 @@ fn a_renewal_answer_in_flight_across_a_cap_list_gone_and_back_is_not_adopted() {
         "the restarted lease's next claim still reads the fleet's floor"
     );
     assert_eq!(
-        lease.granted.tokens_micros,
+        lease.granted.units[0],
         2 * unit,
         "the in-flight grant stays counted, unspent; the restarted lease holds none of it"
     );
@@ -1622,8 +1610,10 @@ async fn a_publication_dropped_after_its_store_still_restarts_the_leases() {
     let bucket = crate::cost::group_bucket_id("fleet", "day", None);
     let leases = b.fleet.leases();
     let lease = leases.get(bucket.as_str()).expect("B holds a lease");
+    let named: Vec<&str> = lease.named.iter().map(|&(name, _)| name).collect();
     assert_eq!(
-        lease.unit, GADGET_POINTS,
+        named,
+        [GADGET_POINTS],
         "the published cap list restarted the idle node's lease"
     );
 }
@@ -1845,28 +1835,22 @@ fn a_grant_answered_for_a_restarted_lease_is_owed_back() {
     let both = [(WIDGET_POINTS, CAP), (GADGET_POINTS, 1_000_000)];
     let bucket = capped_bucket(&both);
     let caps = caps_of(&bucket).expect("the list caps the bucket");
-    let one = |figure: u128| UnitFigures::from_elem(figure, extras_of(&bucket).len());
+    // The figures of (widgets, gadgets), in the order the list names them.
+    let wg =
+        |widgets: u128, gadgets: u128| -> UnitFigures { [widgets, gadgets].into_iter().collect() };
     let lease = Lease::open_with(
         window,
         "day",
         caps,
-        unit_of(&bucket),
-        extras_of(&bucket),
+        units_of(&bucket),
         Figures {
-            units: one(0),
+            units: wg(0, 0),
             ..Figures::default()
         },
     );
     let held = lease.clone();
     // A publication restarts the lease while the answer is in flight.
-    let restarted = lease.reopened(
-        window,
-        "day",
-        caps,
-        unit_of(&bucket),
-        extras_of(&bucket),
-        held.base.clone(),
-    );
+    let restarted = lease.reopened(window, "day", caps, units_of(&bucket), held.base.clone());
     assert!(
         restarted.owed.is_empty(),
         "a lease holding nothing owes nothing"
@@ -1883,8 +1867,7 @@ fn a_grant_answered_for_a_restarted_lease_is_owed_back() {
         },
         Ok((
             Claimed::Granted(Figures {
-                tokens_micros: 2 * unit,
-                units: one(0),
+                units: wg(2 * unit, 0),
                 ..Figures::default()
             }),
             Figures::default(),
@@ -1893,7 +1876,7 @@ fn a_grant_answered_for_a_restarted_lease_is_owed_back() {
     let lease = &leases[bucket.bucket_id];
     assert_eq!(adopted, 0, "the answer is not adopted");
     assert_eq!(
-        lease.granted.tokens_micros, 0,
+        lease.granted.units[0], 0,
         "the restarted lease holds none of it"
     );
     assert_eq!(

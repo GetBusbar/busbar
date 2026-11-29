@@ -1,0 +1,137 @@
+{
+  "id": "moderation_text",
+  "op": "moderation",
+  "caller": {
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/moderations",
+        "body": {
+          "model": "xd-{upstream}",
+          "input": "Teal is a colour."
+        },
+        "content_type": "application/json"
+      }
+    }
+  },
+  "upstream": {
+    "openai": {
+      "whole": {
+        "route": "POST /v1/moderations",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "id": "modr-xd",
+            "model": "xd-openai",
+            "results": [
+              {
+                "flagged": false,
+                "categories": {
+                  "harassment": false,
+                  "harassment/threatening": false,
+                  "hate": false,
+                  "hate/threatening": false,
+                  "illicit": false,
+                  "illicit/violent": false,
+                  "self-harm": false,
+                  "self-harm/instructions": false,
+                  "self-harm/intent": false,
+                  "sexual": false,
+                  "sexual/minors": false,
+                  "violence": false,
+                  "violence/graphic": false
+                },
+                "category_scores": {
+                  "harassment": 0,
+                  "harassment/threatening": 0,
+                  "hate": 0,
+                  "hate/threatening": 0,
+                  "illicit": 0,
+                  "illicit/violent": 0,
+                  "self-harm": 0,
+                  "self-harm/instructions": 0,
+                  "self-harm/intent": 0,
+                  "sexual": 0,
+                  "sexual/minors": 0,
+                  "violence": 0,
+                  "violence/graphic": 0
+                },
+                "category_applied_input_types": {
+                  "harassment": [
+                    "text"
+                  ],
+                  "harassment/threatening": [
+                    "text"
+                  ],
+                  "hate": [
+                    "text"
+                  ],
+                  "hate/threatening": [
+                    "text"
+                  ],
+                  "illicit": [
+                    "text"
+                  ],
+                  "illicit/violent": [
+                    "text"
+                  ],
+                  "self-harm": [
+                    "text"
+                  ],
+                  "self-harm/instructions": [
+                    "text"
+                  ],
+                  "self-harm/intent": [
+                    "text"
+                  ],
+                  "sexual": [
+                    "text"
+                  ],
+                  "sexual/minors": [
+                    "text"
+                  ],
+                  "violence": [
+                    "text"
+                  ],
+                  "violence/graphic": [
+                    "text"
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "openai": "/body/model"
+      }
+    },
+    {
+      "id": "input",
+      "on": "request",
+      "at": {
+        "openai": "/body/input"
+      }
+    },
+    {
+      "id": "flagged",
+      "on": "answer",
+      "at": {
+        "openai": "/body/results/0/flagged"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1
+  }
+}

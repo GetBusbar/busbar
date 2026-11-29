@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use busbar_plugin_abi::fail::refused::R_POLICY;
+use busbar_plugin_sdk::fail::refused::R_POLICY;
 use busbar_ports::auth::{AuthIn, Identity};
 
 use super::chain_run::IdentityPolicy;

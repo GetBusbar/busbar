@@ -5,9 +5,9 @@
 
 use super::c_verdict_cache::{cx, join_all, Answer, Fake};
 use busbar_kernel::plane_grants::KeyRefresh;
-use busbar_plugin_abi::auth::KEYS_STALE;
-use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_loader::adapters::auth::verify_refusal;
+use busbar_plugin_sdk::auth::KEYS_STALE;
+use busbar_plugin_sdk::host_side::scrub::Scrub;
 use busbar_ports::auth::VerifyAnswer;
 use std::time::Duration;
 

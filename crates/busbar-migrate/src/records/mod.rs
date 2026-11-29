@@ -40,14 +40,13 @@ use units::LegacyColumns;
 /// The most rows one page (one commit) carries.
 pub const PAGE: u32 = 4096;
 
-/// A generic legacy row (`busbar_plugin_abi::kinds::store::store::R0_ROW`): key = this tag, the TEXT table id, then the
-/// row's key cells; value = the table id, then the row's cells in its head's order.
-pub const ROW: u8 = 8;
-
-/// A legacy table's head (`busbar_plugin_abi::kinds::store::store::R0_HEAD`): key = this tag and the TEXT table id;
-/// value = the table id, the role (the 1.5.5 R0 tag its records held), the key-cell count, then one
-/// reference name per value cell. Heads are not counted in SUMMARY.
-pub const HEAD: u8 = 9;
+/// A generic legacy row (the store kind's `R0_ROW`): key = this tag, the TEXT table id, then the row's key
+/// cells; value = the table id, then the row's cells in its head's order.
+///
+/// A legacy table's head (the store kind's `R0_HEAD`): key = this tag and the TEXT table id; value = the table
+/// id, the role (the 1.5.5 R0 tag its records held), the key-cell count, then one reference name per value
+/// cell. Heads are not counted in SUMMARY.
+pub use busbar_contract::persistence::cells::table::{HEAD, ROW};
 
 /// The SUMMARY row's key.
 pub const SUMMARY_KEY: &[u8] = &[table::SUMMARY];

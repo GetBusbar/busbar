@@ -552,7 +552,7 @@ pub fn default_policy_timeout_ms() -> u64 {
 }
 
 /// An output gate's streamed hold-back window when its definition states none: the most one output
-/// document may carry (the plane ABI bounds OUTPUT, like CONTENT, to 4 MiB: busbar-plugin-abi
+/// document may carry (the plane ABI bounds OUTPUT, like CONTENT, to 4 MiB: busbar-plugin-sdk
 /// `kinds/plane.rs` OUTPUT), so a window's document can always be handed to its gates.
 pub const DEFAULT_OUTPUT_WINDOW_BYTES: u64 = 4 * 1024 * 1024;
 

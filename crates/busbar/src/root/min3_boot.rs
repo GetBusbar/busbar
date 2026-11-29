@@ -48,12 +48,12 @@ use busbar_kernel::plugin_records::{PluginRecords, RecordsDenied, StoreRecords};
 use busbar_kernel::push::StorePushQueue;
 use busbar_kernel::retry::Policy as RetryPolicyImpl;
 use busbar_kernel::trust::plane_book::{CoreTrustBook, StagedTrust};
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller as LoaderCaller};
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::admit::Admitted;
 use busbar_plugin_loader::instance::{
     InstanceSpec, OpenError, OpenedPort, PreparedInstance, Registry,
 };
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller as LoaderCaller};
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::store::StoreHandle;
 
 use busbar_kernel::teller::Kernel;
@@ -575,11 +575,8 @@ fn admit_linked_images(
         .collect()
 }
 
-/// Images dropped into the plugins directory, admitted by the loader's one call on every platform
-/// ([`busbar_plugin_loader::admit::admit_dropped`]); the loader decides where they load (1.6.0-rc.1: Linux only; elsewhere
-/// it refuses the boot, naming the platform). Owner rule (drop in or compiled in is the same to core): an image that does
-/// not admit refuses the boot exactly as a linked one does (`admit_linked_images`). A retired carrier's image is ignored
-/// with its notice.
+/// Admit every loadable image of the plugins directory, on Linux, macOS and Windows alike
+/// ([`busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS`]).
 fn admit_dropped_images(
     plugins: &PluginsCfg,
     scanned: &super::loader::PluginRegistry,
@@ -587,34 +584,29 @@ fn admit_dropped_images(
 ) -> Result<(), String> {
     let policy = super::boot::trust_policy(plugins, busbar_contract::release::RELEASE)
         .map_err(|error| format!("plugins.trust is invalid: {error}"))?;
+    // Decision 16: an image of a retired carrier plugin (tcp, stdio) left in the plugins directory is accepted
+    // and ignored, with one notice per carrier. It is never admitted, and never a refusal of the boot.
     let mut told = Vec::new();
     for row in scanned.loadable() {
-        if retired_image(&row.manifest.name, &mut told) {
+        if let Some(carrier) = super::retired_carriers::retired(&row.manifest.name) {
+            if !told.contains(&carrier) {
+                told.push(carrier);
+                tracing::warn!(
+                    plugin = %row.manifest.name,
+                    "{}",
+                    carrier.notice("an image in the plugins directory")
+                );
+            }
             continue;
         }
+        // Owner rule (drop in or compiled in is the same to core): an image that does not admit refuses the boot
+        // exactly as a linked one does (`admit_linked_images`). There is no other path for it to stay on.
         let image =
-            busbar_plugin_loader::admit::admit_dropped(&row.lib_bytes, &row.manifest, &policy)?;
+            busbar_plugin_loader::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
+                .map_err(|refusal| format!("plugin `{}`: {refusal}", row.manifest.name))?;
         admitted.push((image, row.manifest.alias.clone()));
     }
     Ok(())
-}
-
-/// Decision 16: an image of a retired carrier plugin (tcp, stdio) left in the plugins directory is accepted and
-/// ignored, with one notice per carrier (`told`). It is never admitted, and never a refusal of the boot. Answers
-/// whether `name` is such an image.
-fn retired_image(name: &str, told: &mut Vec<super::retired_carriers::Retired>) -> bool {
-    let Some(carrier) = super::retired_carriers::retired(name) else {
-        return false;
-    };
-    if !told.contains(&carrier) {
-        told.push(carrier);
-        tracing::warn!(
-            plugin = %name,
-            "{}",
-            carrier.notice("an image in the plugins directory")
-        );
-    }
-    true
 }
 
 /// One configured instance, owned until the plan borrows it.
@@ -624,7 +616,7 @@ pub(crate) struct Configured {
     pub(crate) identity: String,
     pub(crate) name: String,
     pub(crate) config: Vec<u8>,
-    pub(crate) limits: busbar_plugin_abi::host_side::caller::InstanceLimits,
+    pub(crate) limits: busbar_plugin_sdk::host_side::caller::InstanceLimits,
 }
 
 /// The published generation's capped members, keyed by the catalog's admitted image and instance name.
@@ -1169,7 +1161,7 @@ pub(crate) fn route_auth(
             continue;
         };
         if described
-            .paths(busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH)
+            .paths(busbar_plugin_sdk::plane::tag::D_ROUTE_AUTH_PATH)
             .next()
             .is_none()
         {
@@ -1241,9 +1233,9 @@ pub(crate) fn route_auth(
             .iter()
             .map(|route| PlaneRoute {
                 id: route.route,
-                admin: route.flags & busbar_plugin_abi::plane::ROUTE_ADMIN != 0,
+                admin: route.flags & busbar_plugin_sdk::plane::ROUTE_ADMIN != 0,
                 signed: plane.route_callers.iter().any(|(id, class)| {
-                    *id == route.route && *class == busbar_plugin_abi::plane::CALLER_SIGNED
+                    *id == route.route && *class == busbar_plugin_sdk::plane::CALLER_SIGNED
                 }),
             })
             .collect();
@@ -1297,7 +1289,7 @@ impl RegistrationLibrary {
                 })?;
                 let block = section_key(&described, &instance.name);
                 if let Some(word) = described
-                    .paths(busbar_plugin_abi::plane::tag::D_REGISTRATION_DEFAULT_PROTOCOL)
+                    .paths(busbar_plugin_sdk::plane::tag::D_REGISTRATION_DEFAULT_PROTOCOL)
                     .next()
                 {
                     registration_defaults.insert(block.clone(), word.to_owned());
@@ -1499,7 +1491,7 @@ fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Res
 /// The upstream protocol words plane image `described` declares (D_PROVIDER_PROTOCOL), in describe order.
 fn plane_protocols(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
     described
-        .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
+        .paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_PROTOCOL)
         .map(str::to_owned)
         .collect()
 }
@@ -1599,7 +1591,7 @@ pub(crate) fn registration_bindings(
                 identity: one.spec.module.to_string(),
                 name: one.spec.name.to_string(),
                 config: one.spec.config_json(credential.as_deref()).into_bytes(),
-                limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+                limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
             });
         }
     }
@@ -1616,7 +1608,7 @@ pub(crate) fn declared_paths(
     registry: &MinRegistry,
     instances: &[Configured],
 ) -> Result<std::collections::BTreeMap<String, super::plane_seats::DeclaredPaths>, String> {
-    use busbar_plugin_abi::plane::tag::{D_GROUP_PATH, D_UPSTREAM_PATH};
+    use busbar_plugin_sdk::plane::tag::{D_GROUP_PATH, D_UPSTREAM_PATH};
     instances
         .iter()
         .filter(|one| matches!(one.kind, KindCode::Plane))
@@ -1646,7 +1638,7 @@ pub(crate) fn declared_paths(
                     })
                     .unwrap_or_default(),
                 member_schema: described
-                    .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_SCHEMA)
+                    .paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_SCHEMA)
                     .next()
                     .map(str::to_owned),
                 settings_schema: described.schema.as_deref().map(str::to_owned),
@@ -1744,6 +1736,7 @@ fn build(
     guard: Guard,
     cfg: &RootCfg,
     images: busbar_plugin_loader::instance::Images,
+    ledger: Option<busbar_ports::ledger::LedgerTx>,
 ) -> Result<Built, String> {
     super::native_secrets::NATIVE.publish_instances(cfg.grammar().map_err(|error| error.0)?);
     let sugars = cfg.grammar().map_err(|error| error.0)?.sugars.clone();
@@ -1761,6 +1754,11 @@ fn build(
     });
     let registry = Registry::new(images, Arc::clone(&binder), Arc::clone(process.ids()))
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
+    // SDK rc.2: every ledger door this registry makes sends its rows down core's ledger channel.
+    let registry = match ledger {
+        Some(ledger) => registry.with_ledger(ledger),
+        None => registry,
+    };
     // Both boot and --validate build this registry before opening any instance. A named
     // store must resolve here, before unrelated semantic errors can hide its refusal.
     // A blank module names no image: it is not resolved here, so the config validator's collecting
@@ -1872,7 +1870,7 @@ impl BootSteps for BootstrapSteps<'_> {
                 })
                 .await;
                 let admission = Arc::new(
-                    busbar_plugin_abi::host_side::entry::StoreMigrationAdmission::new(matches!(
+                    busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission::new(matches!(
                         &verdict,
                         Ok(true)
                     )),
@@ -1888,6 +1886,7 @@ impl BootSteps for BootstrapSteps<'_> {
                     caller_upstreams: spec.caller_upstreams,
                     token_exchange_upstreams: spec.token_exchange_upstreams,
                     route_auth: spec.route_auth,
+                    expected_units: spec.expected_units,
                 };
                 let needs = self.built.bootstrap_needs_for(self.prefix());
                 let opened = self
@@ -1895,10 +1894,10 @@ impl BootSteps for BootstrapSteps<'_> {
                     .open_store(&spec, &needs, &secrets.refs(), Arc::clone(&self.store_seal))
                     .await;
                 if let Some(count) = admission.first_refused() {
-                    let _denied = busbar_plugin_abi::host_side::entry::MigrationScope::deny();
+                    let _denied = busbar_plugin_sdk::host_side::entry::MigrationScope::deny();
                     drop(opened);
                     return Err(OpenError::Config {
-                        code: busbar_plugin_abi::fail::refused::R_CONFIG,
+                        code: busbar_plugin_sdk::fail::refused::R_CONFIG,
                         text: super::migrate::native_admission_refusal(count, verdict),
                         error: None,
                     });
@@ -2700,6 +2699,9 @@ pub(crate) struct BootstrapReady {
     pub(crate) core: Arc<CoreSecrets>,
     converting: bool,
     normalization_source: Option<(std::path::PathBuf, busbar_contract::secure::SecureString)>,
+    /// SDK rc.2: the receiving end of core's ledger channel, until the boot's build takes it (`None` for a
+    /// runtime candidate: the running governor already drains it).
+    ledger: Option<busbar_ports::ledger::LedgerRx>,
 }
 
 /// Only the immutable S5/S6 authorities survive across serving generations.
@@ -2713,6 +2715,11 @@ pub(crate) struct BootstrapSources {
 }
 
 impl BootstrapSources {
+    /// Core's ledger channel, the one every generation's ledger doors and units send down.
+    pub(crate) fn ledger(&self) -> busbar_ports::ledger::LedgerTx {
+        self.candidate_secrets.ledger().clone()
+    }
+
     fn leases(&self) -> Result<super::boot::walk::BootstrapLeases<Option<OpenedPort>>, String> {
         let opened = self
             .leases
@@ -2777,6 +2784,7 @@ impl BootstrapSources {
                 core,
                 converting: false,
                 normalization_source: None,
+                ledger: None,
             },
             (*images).clone(),
             cfg,
@@ -2881,9 +2889,18 @@ pub(crate) struct ServingReady {
     /// This generation's judged breaker source (N3 point 3): its own registry's leases already take it; it becomes
     /// the process's source only when this generation is published ([`Self::breaker_cfgs`]).
     breaker_cfgs: busbar_plugin_loader::instance::BreakerCfgs,
+    /// SDK rc.2: the receiving end of core's ledger channel, until the boot's build takes it
+    /// ([`Self::take_ledger`]).
+    ledger: Option<busbar_ports::ledger::LedgerRx>,
 }
 
 impl ServingReady {
+    /// The receiving end of core's ledger channel, taken once by the boot's build (`None` for a runtime
+    /// candidate, or once taken).
+    pub(crate) fn take_ledger(&mut self) -> Option<busbar_ports::ledger::LedgerRx> {
+        self.ledger.take()
+    }
+
     /// This generation's judged breaker source (N3 point 3): what the process's source becomes when the
     /// generation is published ([`install_plugin_breakers`]), never for one refused before.
     pub(crate) fn breaker_cfgs(&self) -> busbar_plugin_loader::instance::BreakerCfgs {
@@ -2951,7 +2968,7 @@ pub(crate) struct PlaneNarration {
 impl busbar_kernel::appbuild::BootNarrator for PlaneNarration {
     fn narrate<'a>(
         &'a self,
-        lanes: &'a [busbar_plugin_abi::plugin::Lane<'a>],
+        lanes: &'a [busbar_plugin_sdk::plugin::Lane<'a>],
     ) -> BoxFut<'a, Result<Vec<busbar_kernel::appbuild::BootLine>, String>> {
         use busbar_kernel::appbuild::BootLine;
         use busbar_plugin_loader::instance::BootLineKind;
@@ -3038,7 +3055,11 @@ pub(crate) async fn prepare_bootstrap_over(
     if let Some(sections) = stdio {
         stdio_line_plane(&images, &planes, sections)?;
     }
-    let built = build(process, guard, cfg, images)?;
+    // SDK rc.2: core's ledger channel, made before any instance opens. Every ledger door sends its rows down
+    // it; the boot's build drains it into the governor once that exists, so a row the store states before
+    // then waits here and is delivered first.
+    let (ledger, ledger_rx) = busbar_ports::ledger::channel();
+    let built = build(process, guard, cfg, images, Some(ledger.clone()))?;
     // PLUGIN-FAULT-POLICY v3, N3 point 3: each instance the bootstrap leases gets the breaker cell its block
     // resolved to over its kind's default, judged by the one enumerator before anything opens.
     install_plugin_breakers(
@@ -3122,6 +3143,7 @@ pub(crate) async fn prepare_bootstrap_over(
                     protected_images,
                     protected_instances,
                     runtime,
+                    ledger,
                 ),
                 channel_accounts: Arc::new(ChannelAccounts::new()),
                 registry: built.registry,
@@ -3131,6 +3153,7 @@ pub(crate) async fn prepare_bootstrap_over(
             core,
             converting,
             normalization_source,
+            ledger: Some(ledger_rx),
         },
         startup,
     )))
@@ -3139,6 +3162,9 @@ pub(crate) async fn prepare_bootstrap_over(
 #[derive(Default)]
 struct PlaneConfigFacts {
     route_auth: std::collections::BTreeMap<String, busbar_contract::json::Value>,
+    /// SDK rc.2 (money ruling): each plane instance's `expected_units` (the operator's expectation per request of
+    /// its ledger things), by instance name: what its port fills its declared things with at open.
+    expected_units: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>,
     registrations: std::collections::BTreeMap<String, RegistrationFacts>,
 }
 
@@ -3199,6 +3225,10 @@ fn specifications<'a>(
                         .route_auth
                         .get(&one.name)
                         .filter(|_| one.kind == KindCode::Plane),
+                    expected_units: facts
+                        .expected_units
+                        .get(&one.name)
+                        .filter(|_| one.kind == KindCode::Plane),
                 },
             )
         })
@@ -3251,6 +3281,7 @@ fn prepare_serving_owned(
         core,
         converting,
         normalization_source,
+        ledger,
     } = ready;
     let channel_accounts = Arc::clone(&sources.channel_accounts);
     let before = &sources.instances;
@@ -3416,6 +3447,7 @@ fn prepare_serving_owned(
         .collect();
     let plane_facts = PlaneConfigFacts {
         route_auth: route_auth(cfg, &registry, &instances)?,
+        expected_units: cfg.plane_expected_units.clone(),
         registrations: registration_facts(&declared),
     };
     let specs = specifications(
@@ -3564,6 +3596,7 @@ fn prepare_serving_owned(
         plane_facts,
         _bootstrap_registry: Arc::clone(&sources.registry),
         breaker_cfgs,
+        ledger,
     })
 }
 
@@ -3682,6 +3715,7 @@ pub(super) async fn finish_with_store(
         _bootstrap_registry,
         breaker_cfgs: _,
         core: core_secrets,
+        ledger: _,
         public_url,
         prefix,
         converting,
@@ -4645,7 +4679,7 @@ async fn guard_legacy_marks(
         originals.insert(pointer.clone(), resolved);
     }
     let patterns: Vec<&str> = described
-        .paths(busbar_plugin_abi::records::tag::D_SECRET_PATH)
+        .paths(busbar_plugin_sdk::records::tag::D_SECRET_PATH)
         .collect();
     settlement::guard_marked(
         &shown,
@@ -4702,7 +4736,7 @@ impl ValidateOpened {
         cfg: &RootCfg,
         guard: Guard,
     ) -> Result<Self, String> {
-        let built = build(process, guard, cfg, images)?;
+        let built = build(process, guard, cfg, images, None)?;
         let mut prefix = Arc::clone(&built.secrets);
         let mut secrets = Vec::new();
         for one in configured_secrets(cfg)? {
@@ -4726,6 +4760,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
                 token_exchange_upstreams: &[],
                 route_auth: None,
+                expected_units: None,
             };
             let refused = |error: OpenError| {
                 format!(
@@ -4863,7 +4898,7 @@ impl ValidateOpened {
         instances: &[Configured],
         mut declared: std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
     ) -> Result<PlaneConfigFacts, String> {
-        use busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH;
+        use busbar_plugin_sdk::plane::tag::D_CALLER_UPSTREAMS_PATH;
         let registry = &self.built.registry;
         for one in instances {
             if registry.described(&one.identity).is_none_or(|description| {
@@ -4890,6 +4925,9 @@ impl ValidateOpened {
         }
         Ok(PlaneConfigFacts {
             registrations: registration_facts(&declared),
+            // SDK rc.2: validation opens each plane with the operator's expectations, so an expectation of a
+            // thing the plane does not ledger is refused here as at boot.
+            expected_units: cfg.plane_expected_units.clone(),
             // Route auth facts describe the auth instances opened by serving.
             ..Default::default()
         })
@@ -4933,6 +4971,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
                 token_exchange_upstreams: &[],
                 route_auth: None,
+                expected_units: None,
             };
             if let Err(error) = registry.check_endpoints_with_refs(&spec, &refs).await {
                 refusals.push(format!(
@@ -5030,6 +5069,7 @@ impl ValidateOpened {
                 caller_upstreams: &[],
                 token_exchange_upstreams: &[],
                 route_auth: None,
+                expected_units: None,
             };
             let described = cfg.grammar().map_or_else(
                 |_| provider.api_key.describe(),

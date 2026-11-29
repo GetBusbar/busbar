@@ -27,19 +27,19 @@ use busbar_contract::json::{
     self as facade, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value,
 };
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-pub use busbar_plugin_abi::host_side::caller::{Accept, InstanceLimits};
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::need::need_flag;
-use busbar_plugin_abi::plugin::__rt::LinkedPlugin;
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_loader::admit::{admit_header, admit_linked, Admitted};
+use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{
     Ceilings, DeclaredEndpoint, ImagesBuilder, Registry, Settled,
 };
 pub use busbar_plugin_loader::instance::{InstanceSpec, OpenError, OpenPurpose, OpenedPort};
 use busbar_plugin_loader::refusal::{Refusal, RefusalCode};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+pub use busbar_plugin_sdk::host_side::caller::{Accept, InstanceLimits};
+use busbar_plugin_sdk::need::need_flag;
+use busbar_plugin_sdk::plugin::__rt::LinkedPlugin;
+use busbar_plugin_sdk::plugin::Plugin;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::auth::AuthPort;
 use busbar_ports::binder::{BindError, ConfigBinder, DestDef, TrustAnchor};
 use busbar_ports::export::ExportPort;
@@ -746,7 +746,7 @@ impl Harness {
     /// identity. Repeating the same nonzero ID is valid; zero or a different second ID panics.
     /// No default is published, so tests can observe the pre-bootstrap pending state.
     pub fn set_deployment(&self, id: [u8; 16]) {
-        busbar_plugin_abi::host_side::host_vt::set_deployment(id);
+        busbar_plugin_sdk::host_side::host_vt::set_deployment(id);
     }
 
     /// Admit `plugin` (the `&'static Plugin` a plugin crate's `PLUGIN.plugin()` hands the frozen suite
@@ -935,6 +935,7 @@ impl Harness {
             caller_upstreams: &[],
             token_exchange_upstreams: &[],
             route_auth: None,
+            expected_units: None,
         }
     }
 
@@ -1310,8 +1311,8 @@ mod tests {
 
     #[test]
     fn needs_are_matched_against_the_endpoints_check_declared() {
-        use busbar_plugin_abi::need::{need_flag, op};
         use busbar_plugin_loader::instance::DeclaredEndpoint;
+        use busbar_plugin_sdk::need::{need_flag, op};
         let declared = [
             DeclaredEndpoint {
                 op: op::OPEN,

@@ -101,7 +101,7 @@ fn caller_binding_in(set: &str, index: usize) -> (AuthBinding, Arc<NativePort>) 
                 upstream: "provider".into(),
                 auth_instance: 31,
                 credential_namespace: index as u64 + 1,
-                style_flags: busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+                style_flags: busbar_plugin_sdk::auth::STYLE_PER_REQUEST,
                 source: caller_source(),
                 cache_max_s: None,
             },
@@ -268,7 +268,7 @@ async fn phase_b_no_key_on_the_carrier_is_refused_401_naming_the_carrier() {
     );
     assert_eq!(
         crate::refusal::CoreRefusals::default()
-            .for_core(0, busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED)
+            .for_core(0, busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED)
             .status,
         401
     );
@@ -404,7 +404,7 @@ async fn phase_b_an_upstream_401_to_the_callers_key_is_cores_401_never_a_member_
     );
     assert_eq!(
         crate::refusal::CoreRefusals::default()
-            .for_core(0, busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL)
+            .for_core(0, busbar_plugin_sdk::fail::refused::R_BAD_CREDENTIAL)
             .status,
         401
     );

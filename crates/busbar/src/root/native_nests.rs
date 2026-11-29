@@ -23,8 +23,8 @@ use busbar_kernel::plane_driver::port_egress::{PortUpstream, SessionFacts};
 use busbar_kernel::plane_driver::port_serve::{Ran, SessionRun};
 use busbar_kernel::plane_driver::port_session::{ClientSink, SessionError, ToClient};
 use busbar_kernel::plane_driver::{AuditSink, CoreAudit, HeadFields};
-use busbar_plugin_abi::fail::refused::R_BUDGET;
-use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_sdk::fail::refused::R_BUDGET;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 use super::{DispatchSnapshot, NEST_INPUT_FULL, NEST_PARENT_GONE, NEST_REPLY_MAX, NEST_UNREAD};
 

@@ -10,7 +10,7 @@
 //! [`plan`] is written as a `match` with no catch-all arm: an admission with no sequence does not
 //! compile. [`Authority`] is what the serving code is built from, and only [`decide`] yields one.
 
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::refused::{
     R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_BUDGET, R_DENIED, R_INVALID, R_NO_ROUTE, R_POLICY,
     R_RATE_LIMITED, R_REPLAYED, R_UNSUPPORTED,
 };

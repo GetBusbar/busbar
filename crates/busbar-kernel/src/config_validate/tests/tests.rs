@@ -50,6 +50,7 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
         groups: std::collections::BTreeMap::new(),
         rate_card: None,
         plane_fees: Default::default(),
+        plane_expected_units: Default::default(),
         store: Some(config::StoreCfg {
             module: "inert-store-metadata".into(),
             settings: Default::default(),
@@ -2395,7 +2396,7 @@ fn a_retired_metadata_key_is_refused_with_the_manual_fix_and_no_migrate_flag() {
 
 /// The explicit plaintext acceptance the root-listener fixtures write (#359 SEC-L1).
 fn fixture_plaintext() -> crate::config::min3::InsecureTransport {
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
     crate::config::min3::InsecureTransport {
         accept: Accept(Accept::PLAINTEXT),
         reason: "test fixture listener".into(),

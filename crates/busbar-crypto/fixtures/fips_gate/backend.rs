@@ -8,7 +8,8 @@
 //! `EXTERNAL_PLUGINS` is false, and every operation is refused. MD5 and RSA-OAEP-SHA1 are refused on
 //! purpose, as the deny list's own answer (`DENIED`, naming the alg), whatever else is switched on.
 //! Feature `api1` keeps the pre-H0b contract number, `api2` the pre-authority one and `api3` the one
-//! that still carried the DTLS provider; feature `silent` leaves `EXTERNAL_PLUGINS` out;
+//! that still carried the DTLS provider, `api4` the one before the incremental SHA-384 and SHA-512;
+//! feature `silent` leaves `EXTERNAL_PLUGINS` out;
 //! feature `missing` leaves `VALIDATION` out. Each must fail to compile against the facade.
 //! `fill` answers what `BUSBAR_STUB_FILL` asks for: `crngt` a self-test failure, `rng` a generator
 //! failure. `BUSBAR_STUB_PCT_AFTER=N` switches on the
@@ -17,7 +18,13 @@
 //! `ecdsa_p256::from_pkcs8` accepts any key. Unset, both are refused like everything else.
 
 /// The contract version this stub states.
-#[cfg(not(any(feature = "api1", feature = "api2", feature = "api3")))]
+#[cfg(not(any(feature = "api1", feature = "api2", feature = "api3", feature = "api4")))]
+pub const API: u32 = 5;
+/// The contract before the incremental SHA-384 and SHA-512.
+#[cfg(all(
+    feature = "api4",
+    not(any(feature = "api1", feature = "api2", feature = "api3"))
+))]
 pub const API: u32 = 4;
 /// The contract that still carried the DTLS provider.
 #[cfg(all(feature = "api3", not(any(feature = "api1", feature = "api2"))))]
@@ -154,6 +161,44 @@ impl Sha256State {
     /// Zeros.
     pub fn finish(self) -> [u8; 32] {
         [0; 32]
+    }
+}
+
+/// Not a hash.
+#[derive(Clone, Debug, Default)]
+pub struct Sha384State;
+
+impl Sha384State {
+    /// Empty.
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Absorbs nothing.
+    pub fn update(&mut self, _data: &[u8]) {}
+
+    /// Zeros.
+    pub fn finish(self) -> [u8; 48] {
+        [0; 48]
+    }
+}
+
+/// Not a hash.
+#[derive(Clone, Debug, Default)]
+pub struct Sha512State;
+
+impl Sha512State {
+    /// Empty.
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Absorbs nothing.
+    pub fn update(&mut self, _data: &[u8]) {}
+
+    /// Zeros.
+    pub fn finish(self) -> [u8; 64] {
+        [0; 64]
     }
 }
 

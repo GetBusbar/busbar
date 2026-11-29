@@ -5,8 +5,8 @@ use super::*;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::auth::verdicts::{VerdictPolicy, Verdicts};
 use busbar_kernel::plugin_records::RecordsDenied;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::records::{tag, Records, Reply, U64Rec, Writer};
 use busbar_ports::auth::{
     decode_verify_ok, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify,
     VerifyAnswer, VerifyOk,
@@ -60,7 +60,7 @@ struct Port {
 fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
     Box::pin(async {
         Err(PortError::Call(
-            busbar_plugin_abi::fail::CallError::NotDeclared,
+            busbar_plugin_sdk::fail::CallError::NotDeclared,
         ))
     })
 }
@@ -80,7 +80,7 @@ impl AuthPort for Port {
             if req.body == QUARANTINED_VERIFY {
                 // The watchdog quarantined this instance: every call is refused before it runs.
                 return Verify::Done(Err(PortError::Call(
-                    busbar_plugin_abi::fail::CallError::Quarantined,
+                    busbar_plugin_sdk::fail::CallError::Quarantined,
                 )));
             }
             let accepted = req.body == b"admin-body";
@@ -89,7 +89,7 @@ impl AuthPort for Port {
             records.put_text(tag::ID_GROUP, "reader").unwrap();
             records
                 .put_pod_tail(
-                    busbar_plugin_abi::auth::tag::REPLAY,
+                    busbar_plugin_sdk::auth::tag::REPLAY,
                     &U64Rec { value: 60 },
                     b"nonce",
                 )
@@ -105,7 +105,7 @@ impl AuthPort for Port {
                     VerifyAnswer::Identity(identity)
                 } else {
                     VerifyAnswer::Refused {
-                        code: busbar_plugin_abi::auth::BAD_CREDENTIAL,
+                        code: busbar_plugin_sdk::auth::BAD_CREDENTIAL,
                         text: "body".into(),
                     }
                 })
@@ -123,7 +123,7 @@ impl AuthPort for Port {
         records.put_text(tag::ID_SUBJECT, "client").unwrap();
         records
             .put_pod_tail(
-                busbar_plugin_abi::auth::tag::REPLAY,
+                busbar_plugin_sdk::auth::tag::REPLAY,
                 &U64Rec { value: 60 },
                 b"nonce",
             )
@@ -171,7 +171,7 @@ fn instance(id: u64, port: Arc<Port>) -> Arc<AuthInstance> {
                 slot: 4,
             },
             port,
-            methods: busbar_plugin_abi::auth::M_VERIFY,
+            methods: busbar_plugin_sdk::auth::M_VERIFY,
             out_of_process: false,
             limits: InstanceLimits::default(),
         },
@@ -210,6 +210,7 @@ async fn retained_native_chain_snapshots_request_and_rejects_before_replay() {
         request_id: 1,
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let future = {
         let body = b"body".to_vec();
@@ -270,6 +271,7 @@ async fn prepared_native_chain_retains_original_request_without_spending_replay(
         request_id: 9,
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let busbar_kernel::auth::native_admin::PreparedAnswer::Identity(prepared) =
         chain.prepare(cx, request).await.unwrap()
@@ -972,6 +974,7 @@ async fn shared_kernel_chain_preserves_admin_preparation_and_single_claim() {
         request_id: 11,
         stack: Default::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let PreparedAnswer::Identity(prepared) = chain.prepare(cx, request).await.unwrap() else {
         panic!("prepared identity")

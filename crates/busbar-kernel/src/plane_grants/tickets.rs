@@ -14,7 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use busbar_contract::crypto;
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 use busbar_ports::auth::Identity;
 
 use super::{core_caller, core_name, TicketAdmitted, TicketDenied, TicketMint, Tickets};

@@ -174,7 +174,7 @@ impl PersistenceBackend for Faults {
             let accept = self.accept.load(Ordering::SeqCst);
             let too_large = accept != 0 && {
                 let mut out =
-                    busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(accept);
+                    busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(accept);
                 busbar_ports::codec::store::encode_candidate(
                     &mut out,
                     &prepared,

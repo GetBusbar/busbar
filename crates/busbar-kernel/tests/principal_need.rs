@@ -23,7 +23,7 @@ use busbar_kernel::plane_driver::port_auth::{
     admit, Admitted, Credentials, IssuedFor, Principal, Subject,
 };
 use busbar_kernel::refusal::{ClientRefusal, CoreRefusals};
-use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
+use busbar_plugin_sdk::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
 use busbar_ports::plane::route_who;
 
 const ROUTE: u32 = 7;

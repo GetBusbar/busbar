@@ -6,15 +6,15 @@ name = "busbar-transport-grpc"
 version = "1.6.0"
 dependencies = [
  "busbar-kind-transport-hyper",
- "busbar-plugin-abi",
+ "busbar-plugin-sdk",
 ]
 
 [[package]]
 name = "busbar-kind-transport-hyper"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-transport-http.git?rev=bbbb#bbbb"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-transport-http.git?rev=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb#bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 [[package]]
-name = "busbar-plugin-abi"
+name = "busbar-plugin-sdk"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar.git?rev=aaaa#aaaa"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar.git?tag=sdk-v1.6.0#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

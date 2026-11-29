@@ -20,24 +20,24 @@ use std::sync::Arc;
 use crate::call::kinds::export::Proxy;
 use crate::call::Mono;
 use busbar_contract::export_stream::ExportStream;
-use busbar_plugin_abi::fail::{fact, failed::F_LIMIT, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::host_side::driver::Driver;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
-use busbar_plugin_abi::host_side::scrub::fail_text;
-use busbar_plugin_abi::kinds::export::export::{
-    tag, AuditBatchRec, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS,
-    M_CONFIRM, M_RENDER, STREAM_AUDIT, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS,
-    STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT,
-    STREAM_ROUTING, STREAM_TRACES,
+use busbar_plugin_sdk::fail::{fact, failed::F_LIMIT, CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::codec::export::{decode_describe_items, rendered, DescribeItems};
+use busbar_plugin_sdk::host_side::driver::Driver;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::{sync_bufs, BufQueues};
+use busbar_plugin_sdk::host_side::scrub::fail_text;
+use busbar_plugin_sdk::kinds::export::export::{
+    CustodyRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS, M_CONFIRM, RETIRED_STREAMS, STREAM_AUDIT,
+    STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS, STREAM_IDENTITY, STREAM_LOGS,
+    STREAM_METRICS, STREAM_ROUTING, STREAM_TRACES,
 };
-use busbar_plugin_abi::records::Records;
-use busbar_plugin_abi::records::{record_size, tag as generic, RecErr};
-use busbar_plugin_abi::types::{KindCode, Status};
+use busbar_plugin_sdk::records::{RecErr, Records};
+use busbar_plugin_sdk::types::{KindCode, Status};
 
 use crate::instance::ErrorBook;
+pub use busbar_plugin_sdk::host_side::codec::export::audit_fits;
 use busbar_ports::codec::export::{
     decode_audit_bounds, decode_audit_heads, decode_audit_reply, decode_ceiling, decode_confirmed,
     decode_delivered, decode_delivery, encode_audit_batch, encode_batch, encode_snapshot,
@@ -49,7 +49,7 @@ use busbar_ports::export::{
 };
 use busbar_ports::{CallCx, PortError};
 
-// Round 28/29/33: the ten STREAM_* numbers are pinned to core's `ExportStream` (the enum's one home is
+// Round 28/29/33, F10: the eight live STREAM_* numbers are pinned to core's `ExportStream` (the enum's one home is
 // `busbar_contract::export_stream`), so a renumbering on either side is a compile error here.
 const _: () = {
     assert!(STREAM_METRICS == ExportStream::Metrics as u32);
@@ -59,10 +59,9 @@ const _: () = {
     assert!(STREAM_ROUTING == ExportStream::Rulings as u32);
     assert!(STREAM_EVENTS == ExportStream::Events as u32);
     assert!(STREAM_IDENTITY == ExportStream::Identity as u32);
-    assert!(STREAM_REQUEST_CONTENT == ExportStream::ReservedRequest as u32);
-    assert!(STREAM_RESPONSE_CONTENT == ExportStream::ReservedResponse as u32);
     assert!(STREAM_CONTENT == ExportStream::Content as u32);
-    assert!(ExportStream::ALL.len() == STREAM_COUNT as usize);
+    // Every id below STREAM_COUNT is a live stream or a retired one, never both.
+    assert!(ExportStream::ALL.len() + RETIRED_STREAMS.len() == STREAM_COUNT as usize);
 };
 
 /// What one export image's describe stated (§8.5), decoded and validated once at open.
@@ -81,23 +80,6 @@ pub struct Described {
     pub audit: Option<AuditBounds>,
 }
 
-/// D_STREAMS: one ascending `u8` STREAM_* id per byte, 1..=STREAM_COUNT bytes. Anything else is `Size`.
-fn streams_mask(body: &[u8]) -> Result<u32, RecErr> {
-    if body.is_empty() || body.len() > STREAM_COUNT as usize {
-        return Err(RecErr::Size);
-    }
-    let mut mask = 0u32;
-    let mut prev: Option<u8> = None;
-    for &id in body {
-        if u32::from(id) >= STREAM_COUNT || prev.is_some_and(|p| id <= p) {
-            return Err(RecErr::Size);
-        }
-        mask |= 1 << id;
-        prev = Some(id);
-    }
-    Ok(mask)
-}
-
 /// The export describe (§8.5): D_STREAMS (at most one, valid body), D_SCOPE*, D_RECORDER (at most one),
 /// FB_SPAN_RECORDS only with STREAM_TRACES declared, and round 33's D_DELIVERY rules (`decode_delivery`, validation
 /// only in 1.6.0), and row 21's D_AUDIT (`decode_audit_bounds`). Every violation is a `RecErr` the registry turns
@@ -107,63 +89,16 @@ pub fn decode_describe(
     methods: u64,
     facts: u64,
 ) -> Result<Described, RecErr> {
-    let mut streams = None;
-    let mut scopes = Vec::new();
-    let mut scopes_path = false;
-    let mut one_instance = false;
-    let mut recorder = None;
-    for next in describe {
-        let rec = next?;
-        match rec.tag {
-            tag::D_STREAMS => {
-                if streams.is_some() {
-                    return Err(RecErr::Size);
-                }
-                streams = Some(streams_mask(rec.body)?);
-            }
-            tag::D_SCOPE => {
-                let (head, tail) = rec.pod_tail::<ScopeRec>()?;
-                if head._r != 0 {
-                    return Err(RecErr::Reserved);
-                }
-                let path = core::str::from_utf8(tail).map_err(|_| RecErr::Utf8)?;
-                scopes.push(ScopeInfo {
-                    scope: head.scope,
-                    path: path.into(),
-                });
-            }
-            tag::D_SCOPES_PATH => {
-                if scopes_path || methods & M_RENDER == 0 {
-                    return Err(RecErr::Size);
-                }
-                core::str::from_utf8(rec.body).map_err(|_| RecErr::Utf8)?;
-                scopes_path = true;
-            }
-            tag::D_ONE_INSTANCE => {
-                if one_instance {
-                    return Err(RecErr::Size);
-                }
-                if core::str::from_utf8(rec.body)
-                    .map_err(|_| RecErr::Utf8)?
-                    .is_empty()
-                {
-                    return Err(RecErr::Size);
-                }
-                one_instance = true;
-            }
-            tag::D_RECORDER => {
-                if recorder.is_some() {
-                    return Err(RecErr::Size);
-                }
-                let r = rec.pod::<RecorderRec>()?;
-                recorder = Some(RecorderNeeds {
-                    retention_s: r.retention_s,
-                    key_gauge_limit: r.key_gauge_limit,
-                });
-            }
-            _ => {}
-        }
-    }
+    let DescribeItems {
+        streams,
+        scopes,
+        scopes_path,
+        recorder,
+    } = decode_describe_items(describe, methods)?;
+    let mut scopes: Vec<ScopeInfo> = scopes
+        .into_iter()
+        .map(|(scope, path)| ScopeInfo { scope, path })
+        .collect();
     // D_SCOPES_PATH: the image serves the scopes core's producers declare and names none of its own.
     if scopes_path {
         if !scopes.is_empty() {
@@ -187,7 +122,10 @@ pub fn decode_describe(
     Ok(Described {
         streams,
         scopes,
-        recorder,
+        recorder: recorder.map(|r| RecorderNeeds {
+            retention_s: r.retention_s,
+            key_gauge_limit: r.key_gauge_limit,
+        }),
         span_records,
         confirm: methods & M_CONFIRM != 0,
         pending_capacity,
@@ -291,24 +229,6 @@ pub fn trusted_audit_heads(
     Ok(heads)
 }
 
-/// Row 21 (W5): whether the largest batch D_AUDIT states fits the instance's request buffer (`max_out`) framed:
-/// the AUDIT_BATCH record, then per line its record head, the body and at most `ALIGN - 1` padding bytes, so at
-/// most `record_size(AuditBatchRec) + max_lines * (record_size(1) - 1) + max_bytes`. A bound that cannot fit
-/// would fail every batch for ever (and stall line-creating traffic), so it is refused at open.
-pub fn audit_fits(bounds: AuditBounds, max_out: usize) -> bool {
-    let (Some(head), Some(one)) = (
-        record_size(core::mem::size_of::<AuditBatchRec>()),
-        record_size(1),
-    ) else {
-        return false;
-    };
-    let worst = u128::from(bounds.max_lines)
-        .checked_mul((one - 1) as u128)
-        .and_then(|lines| lines.checked_add(u128::from(bounds.max_bytes)))
-        .and_then(|body| body.checked_add(head as u128));
-    worst.is_some_and(|worst| worst <= max_out as u128)
-}
-
 /// Row 21 (W8): whether core built `batch` so it can be sent under `bounds`. A batch core built wrong is
 /// [`AuditError::Unsendable`], never a port failure: nothing is sent and the caller must rebuild or split it,
 /// never resend it as it is (which would fail the same way for ever).
@@ -346,6 +266,8 @@ const CONTENT_FAILED: &str = "the content sink reported a failure";
 pub struct ExportAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
     errors: &'static ErrorBook,
     undeclared_warned: AtomicBool,
@@ -383,6 +305,7 @@ impl<N: Needs> ExportAdapter<N> {
         Ok(Self {
             proxy,
             metrics: None,
+            ledger: None,
             needs,
             errors,
             undeclared_warned: AtomicBool::new(false),
@@ -399,6 +322,22 @@ impl<N: Needs> ExportAdapter<N> {
     ) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    pub(crate) fn ledgering(
+        mut self,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
+    ) -> Self {
+        self.ledger = ledger;
+        self
+    }
+
+    fn sinks(&self, key: busbar_ports::ledger::LedgerKey) -> super::Sinks<'_> {
+        super::Sinks {
+            metrics: self.metrics.as_deref(),
+            ledger: self.ledger.as_deref(),
+            key,
+        }
     }
     pub fn proxy(&self) -> &Proxy {
         &self.proxy
@@ -499,7 +438,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 decode_delivered(&a, self.described.confirm).map_err(bad_records)?;
             let result =
                 delivered_from(accepted, append, custody, self.dest_count).map_err(bad_records)?;
-            super::accepted(&a, self.metrics.as_deref(), result)
+            super::accepted(&a, self.sinks(cx.ledger), result)
         })
     }
 
@@ -573,7 +512,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
             let reply = decode_audit_reply(&a).map_err(|e| AuditError::Port(bad_records(e)))?;
             let answer = audit_answer(batch, reply, self.dest_count)
                 .map_err(|e| AuditError::Port(bad_records(e)))?;
-            super::accepted(&a, self.metrics.as_deref(), answer).map_err(AuditError::Port)
+            super::accepted(&a, self.sinks(cx.ledger), answer).map_err(AuditError::Port)
         })
     }
 
@@ -619,7 +558,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
             let custody = decode_confirmed(&answer).map_err(bad_records)?;
             super::accepted(
                 &answer,
-                self.metrics.as_deref(),
+                self.sinks(cx.ledger),
                 Custody {
                     level: custody.level,
                     recheck_s: custody.recheck_s,
@@ -645,29 +584,10 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 return Err(self.failed(&a, false));
             }
             let (content_type, body) = rendered(a.records()).map_err(bad_records)?;
-            super::accepted(&a, self.metrics.as_deref(), ())?;
+            // A render is made for no request (an exposition scrape): its rows are unattributed.
+            super::accepted(&a, self.sinks(busbar_ports::ledger::LedgerKey::NONE), ())?;
             sink(content_type, body);
             Ok(())
         })
-    }
-}
-
-/// The OK answer of `render`: exactly one CONTENT_TYPE and exactly one BODY, in either order; METRIC
-/// records are passed over; anything else is a contract break. The one grammar of a render answer.
-pub fn rendered<'o>(recs: Records<'o>) -> Result<(&'o str, &'o [u8]), RecErr> {
-    let mut content_type = None;
-    let mut body = None;
-    for next in recs {
-        let rec = next?;
-        match rec.tag {
-            tag::CONTENT_TYPE if content_type.is_none() => content_type = Some(rec.text()?),
-            tag::BODY if body.is_none() => body = Some(rec.body),
-            generic::METRIC => {}
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
-    match (content_type, body) {
-        (Some(content_type), Some(body)) => Ok((content_type, body)),
-        _ => Err(RecErr::Truncated),
     }
 }

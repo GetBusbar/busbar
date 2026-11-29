@@ -130,8 +130,8 @@ fn former_names_match_and_name_conflict_at_add() {
 /// cannot mutate an already-frozen generation, and duplicate admission still refuses by name.
 #[test]
 fn described_images_are_available_before_registry_construction() {
-    use busbar_plugin_abi::host_side::HOST;
     use busbar_plugin_loader::admit::admit_linked;
+    use busbar_plugin_loader::host_fns::HOST;
     use busbar_plugin_loader::instance::{Ceilings, ImagesBuilder, SlotTable};
     use std::sync::Arc;
 

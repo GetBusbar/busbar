@@ -10,14 +10,14 @@
 //! fixture image there (one entry of each role) (GetBusbar/busbar#266 part 2; WBS rule 10: the owner's crate):
 //!
 //! - TEST-VALUE `a_token_of_the_other_space_never_cross_drops`:
-//!   `busbar_ffi::host::call_tests::a_token_of_the_other_space_never_cross_drops` (crates/busbar-ffi/src/host.rs). A
+//!   `busbar_plugin_sdk::ffi::host::call_tests::a_token_of_the_other_space_never_cross_drops` (crates/busbar-ffi/src/host.rs). A
 //!   live plane session and a live chain sit at the same index (tokens differing in bit 63 only). The session
 //!   token passed to `resume` is FAULT and the chain is not polled; the chain token passed to a session
 //!   method and to `end` is FAULT; the chain token passed to `cancel` drops only its own chain and is a no-op once stale; a
 //!   session-space token at a live chain's slot is a no-op. Drop counters show the session and the chain are
 //!   never dropped by the other space's token.
 
-use busbar_plugin_abi::types::{Token, TOKEN_SESSION};
+use busbar_plugin_sdk::types::{Token, TOKEN_SESSION};
 
 #[test]
 fn chain_and_session_tokens_of_one_slot_differ_in_bit_63_only() {

@@ -59,7 +59,7 @@ fn a_fault_of_a_live_instance_reports_once_and_a_second_fault_reports_nothing() 
     table.fault(
         lease.slot(),
         false,
-        busbar_plugin_abi::fail::FaultReason::BadToken,
+        busbar_plugin_sdk::fail::FaultReason::BadToken,
     );
     assert!(
         !lease.is_live(),
@@ -73,7 +73,7 @@ fn a_fault_of_a_live_instance_reports_once_and_a_second_fault_reports_nothing() 
     table.fault(
         lease.slot(),
         false,
-        busbar_plugin_abi::fail::FaultReason::Panic,
+        busbar_plugin_sdk::fail::FaultReason::Panic,
     );
     assert_eq!(
         reports_for("c1-health-fault").len(),
@@ -96,7 +96,7 @@ fn an_image_owned_fault_reports_nothing() {
     table.fault(
         lease.slot(),
         true,
-        busbar_plugin_abi::fail::FaultReason::Panic,
+        busbar_plugin_sdk::fail::FaultReason::Panic,
     );
     assert!(
         lease.is_live(),
@@ -127,7 +127,7 @@ fn a_hang_reports_once_and_a_second_hang_reports_nothing() {
     table.fault(
         lease.slot(),
         false,
-        busbar_plugin_abi::fail::FaultReason::Panic,
+        busbar_plugin_sdk::fail::FaultReason::Panic,
     );
     assert_eq!(
         reports_for("c1-health-hung").len(),

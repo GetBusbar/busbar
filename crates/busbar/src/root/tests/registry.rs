@@ -535,8 +535,8 @@ fn an_admitted_installed_http_carrier_serves_the_admin_claim() {
     }];
     check_deployment(&[], &[], &installed, |identity| {
         (identity == "installed-http").then_some((
-            busbar_plugin_abi::types::KindCode::Transport,
-            busbar_plugin_abi::transport::FB_CLIENT | busbar_plugin_abi::transport::FB_SERVER,
+            busbar_plugin_sdk::types::KindCode::Transport,
+            busbar_plugin_sdk::transport::FB_CLIENT | busbar_plugin_sdk::transport::FB_SERVER,
         ))
     })
     .expect("the admitted installed HTTP carrier must serve core's admin claim");
@@ -561,8 +561,8 @@ fn an_installed_assignment_without_admission_cannot_serve_admin() {
 
 #[test]
 fn an_installed_carrier_with_the_wrong_kind_or_role_cannot_serve_admin() {
-    use busbar_plugin_abi::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::transport::{FB_CLIENT, FB_DATAGRAM, FB_SERVER};
+    use busbar_plugin_sdk::types::KindCode;
     let installed = [crate::root::min3_framers::InstalledCarrier {
         carrier: busbar_ports::plane::core_carrier::HTTP,
         identity: "installed-http",

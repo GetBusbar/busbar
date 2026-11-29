@@ -13,7 +13,7 @@
 
 use busbar_contract::auth::LoginKind;
 use busbar_kernel::auth::login_facts::{login_kind, LoginFactsInvalid};
-use busbar_plugin_abi::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, FB_NEEDS_BODY};
+use busbar_plugin_sdk::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, FB_NEEDS_BODY};
 
 #[test]
 fn login_kind_from_facts() {

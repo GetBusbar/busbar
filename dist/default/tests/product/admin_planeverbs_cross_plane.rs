@@ -47,7 +47,7 @@ fn the_admin_route_table_method_path_scope_is_byte_identical() {
 /// admin prefix). Additive: every method bit of every route is one row.
 fn mounted_plane_admin_routes() -> std::collections::BTreeSet<(String, String, String)> {
     use busbar_contract::route::method_bit;
-    use busbar_plugin_abi::plane::ROUTE_ADMIN;
+    use busbar_plugin_sdk::plane::ROUTE_ADMIN;
     const METHODS: [&str; 9] = [
         "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
     ];

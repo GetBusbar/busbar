@@ -1,0 +1,176 @@
+{
+  "id": "speech_text",
+  "op": "speech",
+  "caller": {
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/audio/speech",
+        "body": {
+          "model": "xd-{upstream}",
+          "input": "Teal.",
+          "voice": "alloy",
+          "response_format": "pcm"
+        },
+        "content_type": "audio/pcm"
+      }
+    },
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/models/xd-{upstream}:generateContent",
+        "route": "/v1beta/models/{model}:generateContent",
+        "body": {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "Teal."
+                }
+              ]
+            }
+          ],
+          "generationConfig": {
+            "responseModalities": [
+              "AUDIO"
+            ],
+            "speechConfig": {
+              "voiceConfig": {
+                "prebuiltVoiceConfig": {
+                  "voiceName": "alloy"
+                }
+              }
+            }
+          }
+        },
+        "content_type": "application/json"
+      }
+    }
+  },
+  "upstream": {
+    "openai": {
+      "whole": {
+        "route": "POST /v1/audio/speech",
+        "answer": {
+          "status": 200,
+          "content_type": "audio/pcm",
+          "raw": "AAABAAIAAwA="
+        }
+      }
+    },
+    "gemini": {
+      "whole": {
+        "route": "POST /v1beta/models/{model}%3AgenerateContent",
+        "answer": {
+          "status": 200,
+          "content_type": "application/json",
+          "body": {
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "inlineData": {
+                        "mimeType": "audio/L16;codec=pcm;rate=24000",
+                        "data": "AAABAAIAAwA="
+                      }
+                    }
+                  ]
+                },
+                "finishReason": "STOP",
+                "index": 0
+              }
+            ],
+            "usageMetadata": {
+              "promptTokenCount": 3,
+              "candidatesTokenCount": 8,
+              "totalTokenCount": 11
+            },
+            "modelVersion": "xd-gemini"
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "openai": "/body/model",
+        "gemini": "/route/model"
+      }
+    },
+    {
+      "id": "text",
+      "on": "request",
+      "at": {
+        "openai": "/body/input",
+        "gemini": "/body/contents/0/parts/0/text"
+      }
+    },
+    {
+      "id": "role",
+      "on": "request",
+      "at": {
+        "openai": "@route",
+        "gemini": "/body/contents/0/role"
+      },
+      "value": {
+        "openai": "user"
+      }
+    },
+    {
+      "id": "modality",
+      "on": "request",
+      "at": {
+        "openai": "@route",
+        "gemini": "/body/generationConfig/responseModalities"
+      },
+      "value": {
+        "openai": [
+          "AUDIO"
+        ]
+      }
+    },
+    {
+      "id": "voice",
+      "on": "request",
+      "at": {
+        "openai": "/body/voice",
+        "gemini": "/body/generationConfig/speechConfig/voiceConfig/prebuiltVoiceConfig/voiceName"
+      }
+    },
+    {
+      "id": "format",
+      "on": "request",
+      "at": {
+        "openai": "/body/response_format",
+        "gemini": "@route"
+      },
+      "value": {
+        "gemini": "pcm"
+      }
+    }
+  ],
+  "units": {
+    "per_request": 1,
+    "characters": 5
+  },
+  "set": {
+    "gemini": [
+      {
+        "at": "/body/model",
+        "why": "the Gemini writer names the routed model in the body as well as the path"
+      }
+    ]
+  }
+}

@@ -4,20 +4,18 @@
 //! The transport port (IF §11.3): the frozen trait the connector drives, implemented over the kind's proxy by
 //! `adapters::transport::TransportAdapter`.
 
-use busbar_plugin_abi::records::Records;
-
 use crate::PortError;
 
 /// One live transport session (a connection) and its output state.
 pub struct TransportSession {
-    pub s: crate::KindSession<busbar_plugin_abi::host_side::boundary::kind::Transport>,
+    pub s: crate::KindSession<busbar_plugin_sdk::host_side::boundary::kind::Transport>,
     /// The session's one validator of the output rules: what the engine asked of each stream and
     /// what the session has written for it (rules L1 to L7 and L9).
-    pub wire: busbar_plugin_abi::wire::Wire,
+    pub wire: busbar_plugin_sdk::wire::Wire,
 }
 
 impl TransportSession {
-    pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_abi::host_side::driver::Instance> {
+    pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance> {
         self.s.instance()
     }
 }
@@ -34,108 +32,9 @@ pub struct EmitParts<'a> {
     pub refuse: Option<&'a [u8]>,
 }
 
-pub enum TransportOut<'o> {
-    /// Write these bytes; they belong to `stream` (0 = the connection). `payload`: a body byte the
-    /// engine gave for that stream, one for one; else control (heads, framing, trailers, settings).
-    WirePart {
-        stream: u64,
-        payload: bool,
-        bytes: &'o [u8],
-    },
-    /// Write bytes `offset..offset + len` of the engine's sealed value `slot` of `stream` here, in
-    /// order with the parts around it. The transport never held the value.
-    WireSealed {
-        stream: u64,
-        slot: u32,
-        offset: u32,
-        len: u32,
-    },
-    /// Nothing more will name `stream`. `how` = END_FLUSH, END_SHUTDOWN or END_FAILED; `arg` =
-    /// END_NO_BODY or 0 on a successful end, an opaque protocol diagnostic on END_FAILED.
-    WireEnd {
-        stream: u64,
-        how: u32,
-        arg: u32,
-    },
-    /// `begin`'s statement of what the session is: whether it carries several streams at once and, if
-    /// so, the bytes of inbound body the engine can be made to hold for one stream and for the
-    /// connection. The engine never compares a protocol name to learn any of this.
-    Session {
-        multiplex: bool,
-        stream_window: u32,
-        conn_window: u32,
-    },
-    /// The answer of an `emit` that asked a dialled session to open a stream when it can carry no
-    /// more now: nothing was taken; the engine uses another connection or waits.
-    StreamBusy,
-    /// The session will open no further stream; the streams it carries go on.
-    NoNewStreams,
-    Close {
-        abort: bool,
-    },
-    WakeAt(u64),
-    Upgrade {
-        protocol: &'o str,
-    },
-    Leftover(&'o [u8]),
-    StreamHead {
-        stream: u64,
-        end_stream: bool,
-        head: Records<'o>,
-    },
-    StreamBody {
-        stream: u64,
-        flags: u32,
-        bytes: &'o [u8],
-    },
-    StreamEnd(u64),
-    /// `not_processed`: the far end guarantees it did not act on the stream, so the engine may send
-    /// the request once more on another connection, recorded, never silently.
-    StreamReset {
-        stream: u64,
-        code: u32,
-        not_processed: bool,
-    },
-    StreamTrailers {
-        stream: u64,
-        pairs: Records<'o>,
-    },
-    StreamOpened(u64),
-    StreamFull(u64),
-    StreamWritable(u64),
-    SendTo {
-        path: u32,
-        secured: bool,
-        bytes: &'o [u8],
-    },
-    /// SECURE: run DTLS on `path` and accept only a far end whose certificate digest under `alg` (FP_*) is
-    /// `peer_fingerprint` (§8.7); the connector enforces it before EV_KEYING.
-    Secure {
-        path: u32,
-        role: u32,
-        alg: u32,
-        peer_fingerprint: &'o [u8],
-    },
-    Rendezvous(&'o str),
-    /// PATH_TARGET (D-MEDIA-GENERIC-PATH): one far address (`ip:port`) the session wants to reach; the connector
-    /// judges it with the egress guard before a path id exists or any byte is sent (EV_PATH NEW or DENIED).
-    PathTarget(&'o str),
-    /// PATH_PROVEN (D-MEDIA-GENERIC-PATH): the session's own reachability proof passed on `path`; the connector
-    /// accepts it only when it has itself heard a datagram from that path's address on the session's port since
-    /// the path was made (EV_PATH VERIFIED), else PATH_REJECTED.
-    PathProven {
-        path: u32,
-    },
-    /// PATH_BIND (from = None) / PATH_REBIND (from = Some(old)).
-    PathBind {
-        path: u32,
-        from: Option<u32>,
-    },
-    /// TAKEN (interface move row 18): the bytes of the `ingest` input the session consumed (0 for a
-    /// `timer`). The adapter judged that the answer states it exactly once and within the input; what
-    /// the session left is the connector's to keep or to close on.
-    Taken(u32),
-}
+pub use busbar_plugin_sdk::host_side::codec::transport::{
+    DeclaredScheme, TransportDeclares, TransportOut,
+};
 
 /// local_fingerprint: ROLE_DATAGRAM only (the connector's host DTLS certificate, session-description form), else "".
 pub struct ConnIn<'a> {
@@ -150,33 +49,6 @@ pub struct ConnIn<'a> {
     pub head: &'a [u8],
     pub local_fingerprint: &'a str,
     pub mono_ns: u64,
-}
-
-/// 1.6 growth (E01, DESIGN-REFINE R9): one URL scheme a transport declared (D_SCHEME).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeclaredScheme {
-    pub scheme: Box<str>,
-    pub default_port: u16,
-    pub tls: bool,
-    pub datagram: bool,
-}
-
-/// 1.6 growth: what one transport image declares about its wire, decoded and judged once at open
-/// (`codec::transport::decode_declares`): its schemes, upgrade words, whether it frames messages, the head
-/// fields it owns on upgrade, and whether it takes the idle notice. Core builds its scheme and carrier tables
-/// from these, never from literals.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TransportDeclares {
-    pub schemes: Box<[DeclaredScheme]>,
-    pub upgrade_words: Box<[Box<str>]>,
-    pub messages: bool,
-    pub owned_head: Box<[Box<str>]>,
-    /// The image stated D_IDLE: core may send it `emit(0, E_IDLE)`.
-    pub idle: bool,
-    /// The image stated D_FLUSH: core may send it `emit(stream, E_FLUSH)`; to any other it makes no flush call.
-    pub flush: bool,
-    /// The image stated D_PACED: core may send it E_PACED beside E_BODY; to any other the body goes without it.
-    pub paced: bool,
 }
 
 pub trait TransportPort: Send + Sync + 'static {

@@ -4,9 +4,9 @@
 //! GENERIC UNITS, THE PROOF (GENERIC-UNITS 0 and f): core prices, limits, budgets and meters a unit it has never
 //! heard of, under the unit's own name. The node is the shipped binary with the SDK test kit's widgets plane dropped
 //! in (`crates/busbar-plugin-test/tests/fixtures/widgets_plane.rs`, built by `busbar-ci-checks test-libs`
-//! `test_widgets_plane`): it ledgers two made-up count classes, `widgets` (estimated per request from the caller's
-//! `x-widgets` header, reported at the end of a 2xx answer) and `gadgets` (never reported), and states the sum
-//! `widget_points` = widgets + gadgets. Every name below is the fixture's; core is given each of them only by the
+//! `test_widgets_plane`): it ledgers two made-up count things, `widgets` (estimated at the operator's `expected_units`; its
+//! count is the caller's `x-widgets` header, stated as a LEDGER row at the end of a 2xx answer) and `gadgets` (never
+//! reported), and states the sum `widget_points` = widgets + gadgets. Every name below is the fixture's; core is given each of them only by the
 //! image and the operator's document.
 //!
 //! One test per claim, each booting what it needs: (1) priced, (2) rate limited, (3) a monthly hard budget that
@@ -51,6 +51,9 @@ const MADE_UP: &str = "sprockets";
 /// The rate card's price of one widget, in micro-units (an integer: the rate card refuses a bare float as inexact).
 /// Not 1, so a spend equal to the count cannot pass for a priced one.
 const WIDGET_MICROS: u64 = 3;
+/// The operator's expectation of one call's `widgets` (`expected_units`): the plane states none, so this is the
+/// estimate every call is held at, whatever its `x-widgets` count is.
+const ESTIMATE: u64 = 30;
 /// The group every capped key is bound to.
 const CAPPED: &str = "capped";
 /// Seconds in a minute window.
@@ -230,6 +233,7 @@ fn widgetry(far: &FarEnd, units: Option<&str>) -> String {
          members:\n    {MEMBER}:\n      url: \"https://127.0.0.1:{port}\"\n      allow_private: true\n      \
          tls: {{ trust: {ca} }}\n  \
          groups:\n    {ASSEMBLY}:\n      members: [{MEMBER}]\n  \
+         expected_units: {{ {WIDGETS}: {ESTIMATE} }}\n  \
          rate_card:\n    {MEMBER}: {{ units: {units} }}\n\
          trust:\n  {ROOT_TERM}:\n    {MEMBER}:\n      items:\n        {EXCHANGE}: \"{digest}\"\n",
         port = far.port,
@@ -484,10 +488,11 @@ fn rate_limited_the_call_after_the_minutes_widget_points_cross_fifty_is_refused_
     assert_eq!(far.posts(), 2, "the refused call reached the far end");
 }
 
-/// (3) MONTHLY HARD BUDGET `{ budget: 50, of: widget_points, per: month }`: a call's estimate (its `x-widgets`) is
-/// held at admission. Two calls of 40 in flight: the second is refused before the far end sees it. Once the first
-/// settles at 40, a call of 20 is refused with the quota text naming the unit. A call the far end fails gives its
-/// hold back (the next call of 10 fits exactly), and the budget, dry at 50, refuses the next call.
+/// (3) MONTHLY HARD BUDGET `{ budget: 50, of: widget_points, per: month }`: a call is held at the operator's estimate
+/// ([`ESTIMATE`], 30, whatever its `x-widgets` says) at admission. One call in flight: a second is refused before the
+/// far end sees it (60 of 50). The first settles at its own count (10). A call the far end fails settles nothing and
+/// gives its hold back: the next call (10 settled + 30 held fits, which it could not if the failed hold were kept)
+/// settles 20, and at 30 settled the next call is refused again (30 + 30 over 50).
 #[test]
 fn monthly_hard_budget_reserves_refuses_before_the_far_end_and_gives_a_failed_calls_hold_back() {
     let far = FarEnd::start();
@@ -500,34 +505,27 @@ fn monthly_hard_budget_reserves_refuses_before_the_far_end_and_gives_a_failed_ca
     .boot();
     let key = mint(&node, "gu-budget", true);
 
-    // Two in flight: the first is held at the far end, the second is refused on its hold.
+    // One in flight, held at the far end at the estimate (30 of 50): a second is refused on its own hold (60 of 50).
     far.hold();
     let (data, token) = (node.data, key.token.clone());
-    let first = std::thread::spawn(move || order(data, &token, 40));
+    let first = std::thread::spawn(move || order(data, &token, 10));
     far.reached(1);
-    let second = order(node.data, &key.token, 40);
+    let second = order(node.data, &key.token, 10);
     assert_budget_refusal(&second);
     assert_eq!(
         far.posts(),
         1,
-        "the second call of 40 reached the far end while 40 were held of 50"
+        "a second call reached the far end while {ESTIMATE} were held of 50"
     );
     far.release();
     let first = first.join().expect("the first call");
-    assert_eq!(first.status, 200, "the held call of 40: {}", first.text());
-    metered(&node, &key, 40);
-
-    // Settled at 40: a call of 20 does not fit.
-    let over = order(node.data, &key.token, 20);
-    assert_budget_refusal(&over);
-    assert_eq!(
-        far.posts(),
-        1,
-        "a call of 20 over 40 settled reached the far end"
-    );
+    assert_eq!(first.status, 200, "the held call of 10: {}", first.text());
+    // The plane's LEDGER row is the call's total in millionths (10 * 1_000_000): it settles as 10 whole widgets.
+    metered(&node, &key, 10);
 
     // A call the far end fails settles nothing and gives its hold back. Its admission waits for the first call's
-    // hold to be given back after its counts posted; until then it is refused on that hold, never sent.
+    // hold to be given back after its counts posted (10 settled + 30 held fits 50); until then it is refused on that
+    // hold, never sent.
     far.answer(400);
     let failed = admitted(&node, &key, 10, &far, 1);
     assert_eq!(
@@ -538,22 +536,27 @@ fn monthly_hard_budget_reserves_refuses_before_the_far_end_and_gives_a_failed_ca
     );
     assert_eq!(far.posts(), 2, "the failing call reached the far end once");
 
-    // Its hold given back, a call of 10 fits exactly: 40 settled + 10 = 50.
+    // Its hold given back, the next call fits: 10 settled + 30 held = 40 of 50 (with the failed hold kept it would be
+    // 70). It settles at its own count, 20.
     far.answer(200);
-    let fits = admitted(&node, &key, 10, &far, 2);
+    let fits = admitted(&node, &key, 20, &far, 2);
     assert_eq!(
         fits.status,
         200,
-        "a call of 10 with 40 settled and no hold left: {}",
+        "a call with 10 settled and no hold left: {}",
         fits.text()
     );
     assert_eq!(far.posts(), 3, "the fitting call reached the far end once");
-    metered(&node, &key, 50);
+    metered(&node, &key, 30);
 
-    // Dry at 50 of 50: the next call is refused, whatever it states.
-    let dry = order(node.data, &key.token, 1);
-    assert_budget_refusal(&dry);
-    assert_eq!(far.posts(), 3, "a call on a dry budget reached the far end");
+    // 30 settled: the next call's estimate does not fit (30 + 30 over 50), whatever it states.
+    let over = order(node.data, &key.token, 1);
+    assert_budget_refusal(&over);
+    assert_eq!(
+        far.posts(),
+        3,
+        "a call whose estimate does not fit reached the far end"
+    );
 }
 
 /// The first answer to a call of `widgets` that the budget admits, retried while the only refusal is the budget's

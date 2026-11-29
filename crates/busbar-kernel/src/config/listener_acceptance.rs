@@ -18,7 +18,7 @@
 //! `tls` wins: the file's acceptance is then inert and the boot warns that it can be removed. TLS and an
 //! acceptance written together in the file contradict each other and are refused.
 
-use busbar_plugin_abi::host_side::caller::Accept;
+use busbar_plugin_sdk::host_side::caller::Accept;
 
 use super::min3::{insecure_transport_at, InsecureTransport};
 use crate::diagnostics::coded;

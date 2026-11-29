@@ -6,8 +6,8 @@
 
 use std::sync::Mutex;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{
     ADMIN_HYDRATE, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
     RQ_RECOVERY,
 };
@@ -38,7 +38,7 @@ fn none(_: u32) -> Option<u32> {
 /// that names resource kinds selects them, every other route states scope none; no money, shared callers.
 /// (The rows below test where a route mounts; the record's own rules are in `auth::inbound_table`.)
 fn stated(r: &RouteInfo) -> (u32, u32, u32, &'static str) {
-    use busbar_plugin_abi::plane::{
+    use busbar_plugin_sdk::plane::{
         CALLERS_SHARED, MONEY_NONE, SCOPE_NONE, SCOPE_SELECTED, SCOPE_WALK,
     };
     let (scope, walk) = if r.flags == ROUTE_CATALOG {
@@ -579,7 +579,7 @@ impl PlanePort for Admin {
     fn usage_classes(&self) -> &[UsageClass] {
         &[]
     }
-    fn usage_shared(&self) -> (std::sync::Arc<[UsageClass]>, std::sync::Arc<[Box<str>]>) {
+    fn usage_shared(&self) -> std::sync::Arc<[UsageClass]> {
         Default::default()
     }
     fn facts(&self) -> u64 {
@@ -591,7 +591,7 @@ impl PlanePort for Admin {
     fn admin_openapi(&self) -> Option<&str> {
         self.openapi.as_deref()
     }
-    fn charge(&self, _: busbar_plugin_abi::fail::FaultReason) {}
+    fn charge(&self, _: busbar_plugin_sdk::fail::FaultReason) {}
     fn request(
         &self,
         _: &PlaneIn<'_>,

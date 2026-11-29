@@ -15,7 +15,8 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
-pub const MAX_CLASSES: usize = 64;
+/// The most usage classes one host measurement names (core's own bound; not `unit_sum::MAX_CLASSES`).
+pub const MAX_MEASURED_CLASSES: usize = 64;
 pub(crate) const MAX_REVISIONS: usize = 4096;
 const MAX_OPERATIONS: usize = 256;
 const MAX_TEXT: usize = 1024;
@@ -194,7 +195,7 @@ impl MeasurementEvidence {
             .contains(&self.plugin_kind.as_str())
             || self.statement_digest == [0; 32]
             || self.classes.is_empty()
-            || self.classes.len() > MAX_CLASSES
+            || self.classes.len() > MAX_MEASURED_CLASSES
             || self
                 .classes
                 .iter()
@@ -229,7 +230,7 @@ impl MeasurementEvidence {
                     || principal.is_empty()
                     || principal.len() > MAX_TEXT
                     || group.len() > MAX_TEXT
-                    || targets.len() > MAX_CLASSES
+                    || targets.len() > MAX_MEASURED_CLASSES
                     || targets.iter().any(|target| {
                         target.bucket.len() > MAX_TEXT
                             || target
@@ -258,7 +259,7 @@ impl MeasurementEvidence {
         Ok(())
     }
 }
-fn system_identity(kind: &str, namespace: &str) -> String {
+pub(crate) fn system_identity(kind: &str, namespace: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(b"busbar/system-measurement/v1\0");
     for part in [kind, namespace] {
@@ -323,7 +324,7 @@ impl MeasurementRuntime {
             || namespace.len() > MAX_TEXT
             || binding.statement_digest == [0; 32]
             || binding.classes.is_empty()
-            || binding.classes.len() > MAX_CLASSES
+            || binding.classes.len() > MAX_MEASURED_CLASSES
             || binding
                 .classes
                 .iter()
@@ -445,12 +446,12 @@ impl MeasurementOperation {
         revision: u64,
         counts: impl IntoIterator<Item = (u32, Count)>,
     ) -> Result<(), Refusal> {
-        let mut incoming = [(0u32, Count::ZERO); MAX_CLASSES];
+        let mut incoming = [(0u32, Count::ZERO); MAX_MEASURED_CLASSES];
         let mut length = 0;
         let mut mask = 0u64;
         for (index, count) in counts {
-            if length == MAX_CLASSES
-                || index as usize >= MAX_CLASSES
+            if length == MAX_MEASURED_CLASSES
+                || index as usize >= MAX_MEASURED_CLASSES
                 || mask & (1u64 << index) != 0
                 || count.is_negative()
                 || !count.fits_a_64_bit_column()

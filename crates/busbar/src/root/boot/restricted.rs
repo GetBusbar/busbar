@@ -6,8 +6,8 @@
 use busbar_kernel::plugin_records::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope,
 };
-use busbar_plugin_abi::host_side::caller::Caller;
-use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
+use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 
 #[derive(Clone, Copy)]
 pub(crate) struct BootstrapRecords;

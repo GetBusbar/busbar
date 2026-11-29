@@ -861,7 +861,7 @@ impl<'de> Deserialize<'de> for RateEntryCfg {
 }
 
 /// `units:` as written ([`units_by_class`]).
-struct UnitsByClass(std::collections::BTreeMap<String, UnitRate>);
+pub(crate) struct UnitsByClass(pub(crate) std::collections::BTreeMap<String, UnitRate>);
 
 impl<'de> Deserialize<'de> for UnitsByClass {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {

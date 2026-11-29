@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_json::JsonValueTrait;
+use busbar_plugin_sdk::json::JsonValueTrait;
 
 /// Maximum wire size of a plugin settings schema in a Statement or native describe.
 pub const MAX_SETTINGS_SCHEMA_BYTES: usize = 256 * 1024;
@@ -22,7 +22,7 @@ pub fn statement_schema(schema: &crate::rendering::ReadBlob) -> Result<Option<St
     }
     let text = std::str::from_utf8(&schema.bytes)
         .map_err(|_| "Statement settings_schema is not UTF-8".to_string())?;
-    let value = busbar_json::parse_value_bounded(text.as_bytes(), 127)
+    let value = busbar_plugin_sdk::json::parse_value_bounded(text.as_bytes(), 127)
         .map_err(|e| format!("Statement settings_schema is not valid JSON: {e}"))?;
     if !value.is_object() && !value.is_boolean() {
         return Err("Statement settings_schema must be a JSON Schema object or boolean".into());

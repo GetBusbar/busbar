@@ -141,3 +141,40 @@ fn measurement_readback_uses_common_classes_without_legacy_request_fees() {
     let row = crate::cost::MeteredRow::new(&lane, legacy_placeholders, 50, &classes);
     assert_eq!(row.spend_micros_at_rate_card(&rate_card).unwrap(), 1);
 }
+
+/// OWNER pricing model: a subject's entry is matched most specific first, trailing wildcards only
+/// (`kind/instance`, then `kind/*`); the matching entry wins WHOLE (its things are never merged with a
+/// wildcard's), and a subject no entry matches is unpriced.
+#[test]
+fn a_wildcard_subject_prices_every_instance_its_exact_entries_leave_out() {
+    let exact = measurement_lane("auth", "corp-ldap");
+    let any = measurement_lane("auth", "*");
+    let rate_card = RateCard::absent(0).with_unit_rates([
+        (LaneClass::new(&exact, "connections"), 7),
+        (LaneClass::new(&any, "connections"), 3),
+        (LaneClass::new(&any, "bytes"), 1),
+    ]);
+    assert_eq!(
+        rate_card.lane_pricing(&exact).class_price("connections"),
+        ClassPrice::Nanos(7),
+        "the exact entry wins"
+    );
+    assert_eq!(
+        rate_card.lane_pricing(&exact).class_price("bytes"),
+        ClassPrice::Unpriced,
+        "the exact entry wins whole: the wildcard's things are not merged into it"
+    );
+    let other = measurement_lane("auth", "other");
+    assert_eq!(
+        rate_card.lane_pricing(&other).class_price("connections"),
+        ClassPrice::Nanos(3),
+        "an instance no exact entry names takes the kind's wildcard"
+    );
+    assert_eq!(
+        rate_card
+            .lane_pricing(&measurement_lane("hook", "x"))
+            .class_price("connections"),
+        ClassPrice::Unpriced,
+        "another kind matches no entry"
+    );
+}

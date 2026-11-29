@@ -15,15 +15,15 @@
 
 #![forbid(unsafe_code)]
 
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::hook::{self, Verdict};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Out, Writer as _};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::Hook;
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::hook::{self, Verdict};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Out, Writer as _};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::Hook;
 
 /// The replacement hook.
 pub struct ReplacementHook;
@@ -69,5 +69,5 @@ impl Hook for ReplacementHook {
     }
 }
 
-busbar_plugin_abi::plugin!(Hook, ReplacementHook, former_names: "replacement-hook", name: "replacement-hook-fixture");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Hook, ReplacementHook, former_names: "replacement-hook", name: "replacement-hook-fixture");
+busbar_plugin_sdk::export!(PLUGIN);

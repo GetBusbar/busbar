@@ -1137,6 +1137,17 @@ fn approve_same_grammar_every_plane() {
 
 /// The unit records sealed so far, once every plane in `planes` has at least one (by `instance`).
 fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
+    records_where(node, planes, |_, _| true)
+}
+
+/// [`records`], waiting until each of `planes` has a record `sealed` holds for (`sealed(plane, record)`):
+/// a plane's units seal one by one, so its first record is not its last (an MCP `initialize`, which the
+/// plane answers alone, seals before the `tools/call` that walks a member).
+fn records_where(
+    node: &Node,
+    planes: &[&str],
+    sealed: impl Fn(&str, &Value) -> bool,
+) -> Result<Vec<Value>, String> {
     let deadline = Instant::now() + e2e_support::WAIT;
     loop {
         let reply = node.operator("GET", "/api/v1/admin/records?limit=1000");
@@ -1149,7 +1160,11 @@ fn records(node: &Node, planes: &[&str]) -> Result<Vec<Value>, String> {
         let missing: Vec<&str> = planes
             .iter()
             .copied()
-            .filter(|plane| !items.iter().any(|r| r["instance"].as_str() == Some(*plane)))
+            .filter(|plane| {
+                !items
+                    .iter()
+                    .any(|r| r["instance"].as_str() == Some(*plane) && sealed(plane, r))
+            })
             .collect();
         if missing.is_empty() {
             return Ok(items);
@@ -1266,7 +1281,16 @@ fn route_one_walk_every_plane() {
         }
     }
     let direct = request(&node, "llm", "test-model");
-    let items = records(&node, &SEALING).unwrap_or_else(|why| panic!("{why}"));
+    // Each plane's walked unit, not only its first record: on mcp the `initialize` the plane answers
+    // alone seals first, and reading the page then found no walked member (pipeline 52811 macos-root
+    // 217255, "mcp: no record names a walked member").
+    let items = records_where(&node, &SEALING, |plane, record| {
+        record["target"]
+            .as_str()
+            .and_then(|lane| lane.strip_prefix(&format!("{plane}\u{1f}")))
+            .is_some_and(|member| !member.is_empty())
+    })
+    .unwrap_or_else(|why| panic!("{why}"));
     for plane in SEALING {
         let mut walked = 0usize;
         for record in items

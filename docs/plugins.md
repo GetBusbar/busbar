@@ -29,21 +29,6 @@ store is such a plugin, linked into the default distribution. The plugin-boundar
 the rebuild against the 1.6.0 SDK. See [Plugins and
 1.6.0](#plugins-and-160).
 
-**In 1.6.0-rc.1, dropped-in plugins load on Linux only.** On macOS and Windows Busbar loads bundled
-plugins only (the plugins linked into the distribution). There, with `plugins.enabled: true`, a plugin
-tarball in the plugins directory refuses the boot, and the error names the plugin and the platform. It
-is never silently ignored. An image of a retired carrier (tcp, stdio) is still accepted and ignored,
-with its notice, as on Linux. Dropped-in plugin loading on macOS and Windows arrives in 1.6.0-rc.2.
-On macOS and Windows rc.1 ships only the bundled memory store, with no durable bundled store:
-durable stores, and dropped-in loading generally, are Linux only until 1.6.0-rc.2.
-`busbar --validate` and a configuration reload refuse a dropped-in plugin the same way. The bundled plugins, which are
-all that macOS and Windows load in rc.1, are: the `memory` store; the `env` and `file` secret sources;
-the `admin-tokens`, `header`, `oauth` and `sigv4` auth plugins; the `ranking` and `complexity` hooks;
-the models, tools, agents, streams and decisions planes; and the `http` and `webrtc` transports.
-Everything else needs Linux in rc.1: the durable stores (SQLite, Postgres, MySQL, Valkey), the other
-secret backends (such as Vault), hosted sign-in (OIDC, GitHub, LDAP), the exporters (Prometheus, OTLP
-and the request-log sinks) and the gRPC and WebSocket transports.
-
 - [What makes it a plugin](#what-makes-it-a-plugin)
 - [The artifact](#the-artifact)
 - [Enabling plugins](#enabling-plugins)
@@ -145,7 +130,7 @@ The stamp additionally limits the entire version, including any suffix, to 32 AS
 
 `abi_version` declares which version of its kind's memory ABI the cdylib was built against. It is
 set **per kind**: store `3`, secret `2`, auth `3`, hook `2`, export `3`, plane `1`, transport `1`
-(`busbar_plugin_abi::versions` is authoritative), and must equal the kind version in the library's
+(`busbar_plugin_sdk::versions` is authoritative), and must equal the kind version in the library's
 stamp. The core contract has its own version too (`2`), stamped in every image. The loader admits a
 library only when, for core and its kind, the first number equals this engine's and the second is not
 above it; anything else is refused at boot, naming the plugin, rather than mis-called.
@@ -186,8 +171,6 @@ store:
 With `enabled: false` (or the block absent) a tarball in the directory is inert: Busbar does not
 read it, and referencing a plugin store (`store.module: <store-plugin>`) fails boot with an error naming
 `plugins.enabled`. See [configuration.md](configuration.md#plugins) for the field reference.
-With `enabled: true`, the directory's tarballs load on Linux only in 1.6.0-rc.1; on macOS and Windows a
-tarball there refuses the boot (see [above](#plugins)).
 
 Verified Busbar releases and valid signatures from configured publishers admit automatically.
 A configured publisher can sign only the exact canonical names in its `plugins` list; aliases do
@@ -203,7 +186,7 @@ permissions. Disabling dynamic plugins does not disable linked built-ins.
 
 ## Building a store plugin
 
-A store plugin implements the `busbar_plugin_abi::Store` kind trait (store contract 3). Core prepares
+A store plugin implements the `busbar_plugin_sdk::Store` kind trait (store contract 3). Core prepares
 reads, scans and atomic commits; the plugin translates those operations into its database's
 native requests. Accounting arithmetic, credential rules and plane relationships remain in core.
 The backend also provides its clock and native bootstrap/inspection operations for automatic
@@ -264,7 +247,7 @@ Store's plugin version pins at boot, or would be at the next start after a rollb
 refuses with BUSBAR-3170 and names both owners; a version change with an equal declaration never
 refuses.
 
-A secret plugin implements the `busbar_plugin_abi::Secret` kind trait (secret contract 2). Per-reference settings describe the requested secret; instance settings
+A secret plugin implements the `busbar_plugin_sdk::Secret` kind trait (secret contract 2). Per-reference settings describe the requested secret; instance settings
 configure the backend. Use the shared credential SDK for guarded response bodies, selected JSON
 values and opaque held results. Readable secret bytes must not escape into logs, persisted
 configuration or unrelated plugin state. An unresolved reference fails boot or config apply.
@@ -297,7 +280,7 @@ secrets:
 
 ## Auth plugins (`kind: auth`)
 
-An auth plugin implements the `busbar_plugin_abi::Auth` kind trait (auth contract 3). Its methods
+An auth plugin implements the `busbar_plugin_sdk::Auth` kind trait (auth contract 3). Its methods
 are `verify` (inbound verification), `verify_io` (inbound verification that needs I/O), `login`
 (hosted login), `outbound` (outbound credential preparation), `refresh`, `serve` (public routes) and
 `frame` (per-message wrapping of a held stream for a `STYLE_FRAME` style); the plugin declares the ones
@@ -414,7 +397,7 @@ revision 2 states that by writing the empty record `UP_ORIGIN_PATH` (0x0205) rig
 `H_PATH`: core then sends it to the member's origin (`https://h/messages?sessionId=...`), with the member's
 own credential, and to nothing else. The path must be path-absolute and plain: no scheme, no authority, no
 `//`, no `.` or `..` segment (spelled or percent-encoded), no `..` anywhere, no encoded `/` or `\`, no
-backslash, no fragment, printable ASCII only (`busbar_plugin_abi::plane::origin_path_ok`). Any other path
+backslash, no fragment, printable ASCII only (`busbar_plugin_sdk::plane::origin_path_ok`). Any other path
 with the record, the record anywhere but right after its path, twice, or with a body is a fault
 (BadRecords). It is an added item: a plane built at revision 1 keeps loading and never states it.
 
@@ -439,7 +422,7 @@ Statement are cross-checked against the library at load, and the signed `needs`
 field caps what grants the plugin may receive. For process isolation, a hook plugin can forward
 the decision to an out-of-process sidecar; a hook is always a signed plugin.
 
-A Rust hook implements the `busbar_plugin_abi::Hook` kind trait (hook contract 2): `on` for a
+A Rust hook implements the `busbar_plugin_sdk::Hook` kind trait (hook contract 2): `on` for a
 synchronous opinion and `on_io` for one that needs host I/O, each given the decision point and a
 typed view, and returning typed decisions or rewrites.
 
@@ -623,8 +606,7 @@ The guarantee is uniform across every plugin kind: a configured plugin that cann
 missing or untrusted tarball, the wrong `kind`, a `dlopen`/ABI failure, or a reference to a plugin
 while `plugins.enabled: false`) is a **hard boot / config-apply error**, named at the flag or file.
 A dropped store, secret backend, identity provider, or security gate never silently disappears or
-degrades to open. On macOS and Windows in 1.6.0-rc.1 every dropped-in tarball is such an error:
-those platforms load bundled plugins only until 1.6.0-rc.2. `busbar --validate` catches offline configuration, artifact and trust failures
+degrades to open. `busbar --validate` catches offline configuration, artifact and trust failures
 before boot. It cannot prove a successful native opening, Store recovery or backend readiness.
 
 ## How plugins are secured
@@ -717,15 +699,15 @@ get code executed, and a compromised or replayed plugin must not load.
    the manifest never touches disk. On Linux the verified library bytes go into a sealed `memfd` and are
    loaded from `/proc/self/fd/N`: no disk file, no path for anyone to race or swap. If the memfd
    cannot be created or loaded, busbar logs a warning and falls back to the private staging
-   directory described next. In 1.6.0-rc.1 the boot loads dropped-in plugins on Linux only: on
-   macOS and Windows it loads bundled plugins only, and a dropped-in tarball refuses the boot,
-   naming the plugin and the platform (dropped-in plugin loading there arrives in 1.6.0-rc.2).
-   On macOS and Windows rc.1 ships only the bundled memory store, with no durable bundled store:
-   durable stores, and dropped-in loading generally, are Linux only until 1.6.0-rc.2.
-   What stages on macOS and Windows today is the packer's native inspection
-   (`busbar-plugin-pack pack --native`): the verified bytes are written to a fresh file inside a
-   per-process private staging directory and loaded from there. On macOS that directory is created `0700` and the file
-   `0600`. **On Windows it is neither**: mode bits do not exist there, so the staging directory and
+   directory described next. On macOS
+   and Windows the verified bytes are written to a fresh file inside a per-process private
+   staging directory and loaded from there, and the file is checked against the verified bytes at its
+   name immediately before the load and again after it (a change unloads the image and refuses it). On
+   macOS that directory is created `0700`, the file is created new without following a symlink and
+   made `0400` before the load, and the check also requires this process's uid, mode `0400`, a single
+   link and the same inode at the name. On Windows the file is created new and exclusively, then held
+   open read-only with read sharing only while it is loaded and for the life of the process, so nothing
+   can open it to write, rename or delete it. Mode bits do not exist there, so the staging directory and
    file are created with whatever the inherited ACL grants — in practice the per-user ACL on
    `%TEMP%`, which is narrower than a world-writable `/tmp` but is NOT the `0700` guarantee, and an
    operator running busbar as a user whose `%TEMP%` is shared does not get one. The properties that
@@ -734,7 +716,7 @@ get code executed, and a compromised or replayed plugin must not load.
    verification and load. The boot-time sweep of staging left by a **crashed** prior process is
    **unix-only**: it decides a prior pid is dead with `kill(pid, 0)`, and on Windows that liveness
    test is not implemented and reports every pid as alive, so the sweep removes nothing. A Windows
-   deployment that crashes will therefore accumulate (once rc.2 loads dropped-in plugins there; rc.1 stages nothing at boot) one abandoned staging directory per crash under
+   deployment that crashes therefore accumulates one abandoned staging directory per crash under
    `%TEMP%`, to be cleared by the OS temp cleaner or by hand. This costs disk, not integrity —
    nothing on disk is ever trusted input, so an abandoned directory cannot be loaded from.
    Location: every per-process staging directory (`busbar-plugins-<pid>-<random>`) lives under

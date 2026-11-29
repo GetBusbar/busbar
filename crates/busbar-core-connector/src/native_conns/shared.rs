@@ -530,7 +530,9 @@ impl<K: Eq + Hash + Clone, C: Clone> InUse<K, C> {
         keyed.entry.dial_began();
         keyed.entry.dial_opened(&Session {
             flags: crate::outbound::records::S_MULTIPLEX,
-            ..Session::default()
+            stream_window: 0,
+            conn_window: 0,
+            _r: 0,
         });
         keyed.conns.push(conn.clone());
     }

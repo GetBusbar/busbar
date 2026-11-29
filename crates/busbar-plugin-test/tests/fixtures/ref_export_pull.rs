@@ -8,15 +8,15 @@
 //! route-table lifecycle are proved without naming any product sink. It has no push stream and no state.
 
 use busbar_contract::json::JsonValueTrait as _;
-use busbar_plugin_abi::export::{tag, M_RENDER, SCOPE_HOOKS, SCOPE_METRICS, STREAM_METRICS};
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{Out, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::Export;
+use busbar_plugin_sdk::export::{tag, M_RENDER, SCOPE_HOOKS, SCOPE_METRICS, STREAM_METRICS};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Out, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::Export;
 
 /// The settings schema: the two recorder settings, marked as a recorder sink's schema marks them.
 const SETTINGS_SCHEMA: &str = r#"{
@@ -75,6 +75,7 @@ impl Open for RefPull {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::export::DescribeExt as _;
         d.methods(M_RENDER)
             .schema(SETTINGS_SCHEMA)
             .one_instance(
@@ -111,4 +112,4 @@ impl Export for RefPull {
     }
 }
 
-busbar_plugin_abi::plugin!(Export, RefPull, former_names: "ref-export-pull", name: "reference-export-pull");
+busbar_plugin_sdk::plugin!(Export, RefPull, former_names: "ref-export-pull", name: "reference-export-pull");

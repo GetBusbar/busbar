@@ -6,7 +6,7 @@
 //! Every method of every kind crosses the boundary in the same shape: `Entry(inst, host, &Call, &mut RawOut)`.
 //! A kind's table is an array of `Entry`; the header says how many it holds. This crate knows no kind: it
 //! does not know what a method's `head`, `texts` or `blobs` mean, only how to lend them. A kind states the
-//! layout of each of its methods (busbar-plugin-abi's `kind!`), and a field added later goes at the end of
+//! layout of each of its methods (busbar-plugin-sdk's `kind!`), and a field added later goes at the end of
 //! `head`, `texts` or `blobs`, where an older image never looks.
 //!
 //! `unsafe` here: the three entry fn-pointer aliases (`Entry`, `CancelFn`, `CloseFn`) and the one read of a
@@ -33,8 +33,6 @@
 //!   that puts a live token in a call; closing the instance cannot overlap any call.
 //!
 //! `host::invoke`, `cancel_raw` and `Instance::drop` are the call sites; `shim` implements the callee side.
-
-#![allow(unsafe_code)]
 
 use core::ffi::c_void;
 use core::marker::PhantomData;

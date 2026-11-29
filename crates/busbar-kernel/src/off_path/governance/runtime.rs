@@ -133,12 +133,11 @@ pub(crate) fn unit_checkpoint_validate(snapshot: &UnitCheckpoint) -> RecordStore
 
 #[cfg(any(test, feature = "test-support"))]
 /// `GovState::record_metering`: a legacy usage report's four integer fields as class counts
-/// (`TokenUsage::legacy_class_counts`), a zero count left off. The test and embedder entry only.
+/// (`busbar_contract::billing::legacy_class_counts`), a zero count left off. The test and embedder entry only.
 pub(crate) fn legacy_usage_counts(
     usage: &busbar_contract::billing::TokenUsage,
 ) -> std::collections::BTreeMap<String, Count> {
-    usage
-        .legacy_class_counts()
+    busbar_contract::billing::legacy_class_counts(usage)
         .into_iter()
         .filter(|(_, n)| *n != 0)
         .map(|(class, n)| (class.to_owned(), crate::governance::whole_count(n)))
@@ -151,8 +150,7 @@ pub(crate) fn legacy_usage_counts(
 pub(crate) fn legacy_usage_whole(
     usage: &busbar_contract::billing::TokenUsage,
 ) -> std::collections::BTreeMap<String, i128> {
-    usage
-        .legacy_class_counts()
+    busbar_contract::billing::legacy_class_counts(usage)
         .into_iter()
         .filter(|(_, n)| *n != 0)
         .map(|(class, n)| (class.to_owned(), i128::from(n)))

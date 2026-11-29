@@ -227,12 +227,12 @@ allow = [
 # ── The MIN-3 closure (IF §15 rules 1a and 1b; W1-X1) ─────────────────────────────────────────────
 # What a rendered plugin repo's Cargo workspace may name of busbar. `tools/ci-checks` (`fleet-manifest`)
 # holds this table to these values; `plugin-rules` holds every plugin repo's `cargo metadata` to it.
-#   - busbar-plugin-abi is a plugin's ONLY busbar dependency (never `host`); a kind-free helper crate may be a second one if its only busbar dependency is
-#     busbar-plugin-abi at default features (rule 1a, round 30).
-#   - busbar-plugin-test is the ONLY busbar dev-dependency (rule 1b; a repo's own crates aside).
+#   - busbar-plugin-sdk is a plugin's ONLY busbar dependency (never `host`), by git tag sdk-v<version> on
+#     https://git.getbusbar.dev/GetBusbar/busbar.git (SDK-CRATE-DESIGN §3); a kind-free helper crate may be a second one if its
+#     only busbar dependency is busbar-plugin-sdk at default features (rule 1a, round 30).
+#   - A plugin has NO busbar dev-dependency (rule 1b; a repo's own crates aside): conformance is the engine's CI job.
 #   - No plugin crate, and none of the core crates below, is reachable through a normal or build edge.
 [min3-closure]
-plugin_busbar_dependency = "busbar-plugin-abi"
-helper_busbar_dependency = "busbar-plugin-abi"
-plugin_busbar_dev_dependency = "busbar-plugin-test"
-forbidden_plugin_dependencies = ["busbar-contract", "plugin-loader", "busbar-kernel", "busbar-core-connector", "busbar-crypto", "busbar-crypto-backend"]
+plugin_busbar_dependency = "busbar-plugin-sdk"
+helper_busbar_dependency = "busbar-plugin-sdk"
+forbidden_plugin_dependencies = ["busbar-contract", "plugin-loader", "busbar-kernel", "busbar-core-connector", "busbar-crypto", "busbar-crypto-backend", "busbar-plugin-abi", "busbar-plugin-test"]

@@ -18,7 +18,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAMED};
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
@@ -26,6 +25,7 @@ use busbar_contract::conn::{
 use busbar_contract::crypto::testing::rcgen::{
     BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PublicKeyData as _,
 };
+use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::{key_pin, Anchors, EgressTrust};
 use busbar_core_connector::native_dial::NativeCarrier;

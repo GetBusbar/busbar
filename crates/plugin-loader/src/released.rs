@@ -8,14 +8,14 @@
 //!
 //! A pin line is `<first>.<second> 0x<16 lower-case hex digits>`: a released version and the wire fingerprint a
 //! stamp of that version carries. Lines are in ascending version order and are only ever appended
-//! (`scripts/release/released-pins.sh` writes them from `ci/abi.frozen`, never a typed value). A new released
+//! (`scripts/release/released-pins.sh` writes them from `crates/busbar-plugin-sdk/abi.frozen`, never a typed value). A new released
 //! line is the owner's act: `pins/` is on the `abi-frozen` guarded list (MOVE-Z), so every change there, an
 //! appended line too, carries an `Owner-Ruling` trailer (designer 2A-move 19:54 B3). A malformed pin file, or
 //! one with the 0x0 placeholder fingerprint, fails the build. An empty pin file is no released line yet
 //! (designer 2B-console 22:03 P1): it builds, and an rc or final build of it is refused below.
 
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{contract_of, Contract, Line, Version, CORE_CONTRACT};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{contract_of, Contract, Line, Version, CORE_CONTRACT};
 
 /// `pins/<word>.pin`, compiled in.
 macro_rules! pin {
@@ -231,7 +231,7 @@ const fn parse<const N: usize>(text: &str) -> [Line; N] {
         }
         assert!(
             wire != 0,
-            "a pin fingerprint is never 0x0 (the move pin commit's placeholder): run scripts/release/released-pins.sh at the real ci/abi.frozen"
+            "a pin fingerprint is never 0x0 (the move pin commit's placeholder): run scripts/release/released-pins.sh at the real crates/busbar-plugin-sdk/abi.frozen"
         );
         let version = Version { first, second };
         if n > 0 {

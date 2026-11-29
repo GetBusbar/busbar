@@ -15,7 +15,7 @@ use syn::visit::{self, Visit};
 
 const ANSWER_RS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../busbar-plugin-abi/src/host_side/answer.rs"
+    "/../busbar-plugin-sdk/src/host_side/answer.rs"
 );
 
 fn names(ty: &syn::ReturnType, words: &[&str]) -> Option<String> {

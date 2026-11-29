@@ -1,0 +1,28 @@
+{
+  "id": "interaction_create_on_bedrock",
+  "op": "interactions",
+  "caller": {
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/interactions",
+        "body": {
+          "input": "Name a colour.",
+          "model": "gemini-3-flash-preview"
+        }
+      }
+    }
+  },
+  "upstream": {
+    "bedrock": {
+    }
+  },
+  "facts": [
+
+  ],
+  "units": {
+  }
+}

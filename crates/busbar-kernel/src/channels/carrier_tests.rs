@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{
     CARRIER_STDIO, CH_FRAME_NDJSON, CH_PER_CALLER, CH_SERIAL, DX_BROADCAST, DX_FINAL,
     DX_OUTSTANDING, DX_RESIGHT, P_SIGNAL, P_TEXT,
 };
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::records::Records;
 use busbar_ports::plane::core_carrier;
 use tokio::io::{
     duplex, split, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf,
@@ -126,8 +126,8 @@ impl Demuxer for Script {
     ) -> Result<Option<Demuxed>, busbar_ports::PortError> {
         if message == b"native-fault" {
             return Err(busbar_ports::PortError::Call(
-                busbar_plugin_abi::fail::CallError::Fault(
-                    busbar_plugin_abi::fail::FaultReason::BadInstance,
+                busbar_plugin_sdk::fail::CallError::Fault(
+                    busbar_plugin_sdk::fail::FaultReason::BadInstance,
                 ),
             ));
         }
@@ -908,7 +908,7 @@ async fn a_held_request_streams_in_and_takes_no_writes() {
     let mut f = fixture(up.clone()).await;
     let mut r = req(&f.budget, &f.authority, 1, "k", 0);
     r.carrier = core_carrier::HTTP;
-    r.framing = busbar_plugin_abi::plane::CH_FRAME_SSE;
+    r.framing = busbar_plugin_sdk::plane::CH_FRAME_SSE;
     let mut a = attach(&f, &up, r).await.unwrap();
     a.ready(b"").unwrap();
     let mut held = f.remotes.recv().await.unwrap();

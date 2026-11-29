@@ -1,0 +1,17 @@
+# The engine's reference export image (busbar-plugin-test tests/fixtures/ref_export.rs, built as the ref_export_image
+# cdylib): a logs sink. c_boundary_fleet runs the export suite over it with `{}`. Must pass.
+format = "busbar.conformance.cases/1"
+kind = "export"
+
+[image]
+former_names = ["ref-export"]
+
+[describe]
+name = "reference-export"
+
+[[open]]
+name = "empty settings open"
+expect = "ok"
+
+[[export]]
+name = "the reference sink"

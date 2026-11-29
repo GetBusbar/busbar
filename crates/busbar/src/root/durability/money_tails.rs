@@ -949,7 +949,7 @@ impl busbar_kernel::plane_driver::port_intents::RunUsageSink for MoneyRuns {
         who: &'a busbar_kernel::plane_driver::port_intents::Namespace,
         statement: &'a busbar_kernel::plane_driver::port_intents::RunStatement<'a>,
         owned: busbar_kernel::plane_driver::port_intents::RunOwned<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         busbar_kernel::plane_driver::port_intents::RunStated,
     > {

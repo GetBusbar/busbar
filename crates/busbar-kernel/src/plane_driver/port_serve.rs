@@ -22,11 +22,11 @@
 //! report is billed as stated (the ceiling never rewrites what the provider stated), nothing after it is
 //! served or billed. A session whose crossing report is its last (its END piece) simply ends.
 
-use busbar_plugin_abi::fail::fact::FACT_UNSENT;
-use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_NOT_FOUND, R_NO_ROUTE};
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED, W_UPSTREAM};
-use busbar_plugin_abi::records::{Reply, Writer as _};
+use busbar_plugin_sdk::fail::fact::FACT_UNSENT;
+use busbar_plugin_sdk::fail::refused::{R_BAD_CREDENTIAL, R_NOT_FOUND, R_NO_ROUTE};
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::{FROM_CORE, P_EXHAUSTED, W_UPSTREAM};
+use busbar_plugin_sdk::records::{Reply, Writer as _};
 use busbar_ports::plane::PlaneIn;
 use busbar_ports::FactVal;
 use std::future::Future;
@@ -435,7 +435,7 @@ pub type Labels = Vec<(Box<str>, FactVal)>;
 /// whose key is not declared FK_LABEL is not one, and a key stated twice keeps its first value. A
 /// plane that declares no label fact costs one pass over its keys and nothing else.
 pub(super) fn labels_of(keys: &[(u32, u32, Box<str>)], facts: &[(u32, FactVal)]) -> Labels {
-    use busbar_plugin_abi::plane::FK_LABEL;
+    use busbar_plugin_sdk::plane::FK_LABEL;
     let mut labels = Labels::new();
     if facts.is_empty() || keys.iter().all(|(_, flags, _)| flags & FK_LABEL == 0) {
         return labels;
@@ -651,13 +651,14 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         if let Some(wants) = &wants {
             issued_walk(drive.effects, req.route, wants)?;
         }
-        // The request's one admission, in three steps and in this order. (1) Its walk is
+        // The request's one admission, in four steps and in this order. (1) Its walk is
         // resolved and the key's grant of it judged: a key that may not take the walk is
         // refused here and no hook is shown its request. (2) The route's hooks, when it has
         // any: a hook that refuses has spoken before any unit is opened and before anything is
         // charged, and its refusal drops `resolved` with the monetary callback never run.
-        // (3) The money: the unit is opened and held. A route with no hook goes from (1) to (3)
-        // with nothing between them: no stage is built, nothing is allocated, no hook is called.
+        // (3) The member the walk dials first is chosen. (4) The money: the unit is opened and
+        // held at that member's price. A route with no hook goes from (1) to (3) with nothing
+        // between them: no stage is built, nothing is allocated, no hook is called.
         let resolved = pending
             .resolve_walk(
                 drive.members.as_deref_mut(),
@@ -686,23 +687,22 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         };
         // Taken before the money is asked: a money refusal ends the request's admission.
         let completion = stage.as_ref().and_then(|stage| stage.completion());
-        // The unit of work's estimates (design d), known now: the EXPECTs of the answers that
-        // reached the walk, and those a rewrite restated, else each declared class's default.
-        // The money reserves them on every budget of a unit they reach; none known reserves
-        // nothing, and such a budget is settle-only.
+        // The unit of work's estimates, known now: the operator's expectation of each declared
+        // thing. The money holds them on every budget of a unit they reach and, priced at the
+        // member chosen below, on every spend budget; none known holds nothing, and such a budget
+        // is settle-only.
         let estimates = {
-            let (_, classes, _) = calls.usage_metadata();
-            let restated = stage.as_ref().map_or(&[][..], |stage| stage.expects());
-            super::usage::UnitEstimates::of(
-                &classes,
-                &answers
-                    .iter()
-                    .flat_map(|answer| answer.expects.iter())
-                    .chain(restated.iter())
-                    .map(|item| (&*item.class, item.amount, item.scale)),
-            )
+            let (_, classes) = calls.usage_metadata();
+            super::usage::UnitEstimates::of(&classes)
         };
-        let resolved = resolved.estimated(estimates);
+        // CHOOSE MEMBER: the walk picks the member it dials first now, after its hooks and before
+        // its money, so the admission holds at that member's price. A walk that cannot know its
+        // member before the call holds its dearest candidate's.
+        let hold = match (drive.members.as_deref_mut(), wants.as_ref()) {
+            (Some(members), Some(wants)) if resolved.walks() => members.choose(wants).await,
+            _ => super::port_upstream::RoutedHold::Unrouted,
+        };
+        let resolved = resolved.estimated(estimates).held_at(hold);
         if let Err(error) = pending.admit_money(drive.members.as_deref_mut(), resolved) {
             if let (Some(stage), SessionError::AdmissionRefused(refusal)) = (&stage, &error) {
                 stage.money_refused(refusal.status, completion.as_ref());
@@ -833,7 +833,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
 fn end_user_of(first: &Answer) -> Option<&str> {
     first.facts.iter().find_map(|(key, value)| match value {
         FactVal::Text(user)
-            if *key == busbar_plugin_abi::fail::fact::PJ_END_USER && !user.is_empty() =>
+            if *key == busbar_plugin_sdk::fail::fact::PJ_END_USER && !user.is_empty() =>
         {
             Some(&**user)
         }
@@ -889,11 +889,20 @@ struct WalkEnd {
 }
 
 impl WalkEnd {
-    fn of<M: Members + ?Sized>(members: &M) -> Self {
+    /// A walk the request's money ended (a member's re-held price did not fit its spend budget) is refused
+    /// with the budget's code; any other end is the walk's own judgement.
+    fn of<M: Members + ?Sized>(members: &M, effects: &dyn Effects) -> Self {
+        let over_budget = effects
+            .admission()
+            .is_some_and(super::port_admission::Pending::rehold_refused);
         Self {
             wait: members.retry_after(),
             unsent: members.unsent(),
-            refusal: members.refusal(),
+            refusal: if over_budget {
+                Some(busbar_plugin_sdk::fail::refused::R_BUDGET)
+            } else {
+                members.refusal()
+            },
             connect: members.connect_required(),
             carrier: members.caller_carrier(),
         }
@@ -930,14 +939,14 @@ async fn walk<K: Calls + ?Sized, M: Members, S: UpSend>(
                 books,
             )
             .await?;
-            Ok((walked, WalkEnd::of(&mapped)))
+            Ok((walked, WalkEnd::of(&mapped, effects)))
         }
         None => {
             let walked = run_attempts(
                 task, wants, protocol, wire_name, members, send, resolver, effects, books,
             )
             .await?;
-            Ok((walked, WalkEnd::of(&*members)))
+            Ok((walked, WalkEnd::of(&*members, effects)))
         }
     }
 }
@@ -1050,12 +1059,12 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     Attempted::Refused { client, attempts } => {
                         if task.answered_first() {
                             late_refusal = Some((
-                                busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED,
+                                busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED,
                                 WalkFailed::MemberRefused,
                             ));
                         } else {
                             ran.walk_refusal =
-                                Some(busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED);
+                                Some(busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED);
                         }
                         ran.client.extend(client);
                         drive.effects.observed_usage(task.usage());
@@ -1164,7 +1173,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 task,
                 &mut ran,
                 drive.seams(),
-                busbar_plugin_abi::fail::refused::R_POLICY,
+                busbar_plugin_sdk::fail::refused::R_POLICY,
                 WalkFailed::Hooks,
             )
             .await?;
@@ -1421,7 +1430,7 @@ async fn exhausted<K: Calls + ?Sized>(
         "the upstream walk exhausted without serving the request"
     );
     let code = if local_quota {
-        busbar_plugin_abi::fail::refused::R_RATE_LIMITED
+        busbar_plugin_sdk::fail::refused::R_RATE_LIMITED
     } else {
         refusal.unwrap_or(R_NO_ROUTE)
     };
@@ -1438,7 +1447,7 @@ async fn exhausted<K: Calls + ?Sized>(
     // carrier (a configured field name, never a value) and the cause's published code: no key on it
     // (BUSBAR-4074), or the key on it refused (BUSBAR-4073).
     if let Some(field) = carrier {
-        if code == busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED {
+        if code == busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED {
             refusal.text = crate::cold::far_end::caller_key_refusal_text(&field).into();
         } else if code == R_BAD_CREDENTIAL {
             refusal.text = crate::cold::far_end::caller_key_refused_text(&field).into();
@@ -1449,7 +1458,7 @@ async fn exhausted<K: Calls + ?Sized>(
     let wait = wait.filter(|_| {
         !matches!(
             code,
-            busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED | R_BAD_CREDENTIAL
+            busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED | R_BAD_CREDENTIAL
         )
     });
     let before = ran.client.len();
@@ -1484,7 +1493,7 @@ async fn exhausted<K: Calls + ?Sized>(
 /// quota, else no route.
 fn walk_refusal(end: &WalkEnd, local_quota: bool) -> u32 {
     if local_quota {
-        busbar_plugin_abi::fail::refused::R_RATE_LIMITED
+        busbar_plugin_sdk::fail::refused::R_RATE_LIMITED
     } else {
         end.refusal.unwrap_or(R_NO_ROUTE)
     }
@@ -1504,7 +1513,7 @@ async fn end_after_answer<K: Calls + ?Sized>(
     code: u32,
     cause: WalkFailed,
 ) -> Result<(), SessionError> {
-    use busbar_plugin_abi::plane::{AUDIT_APPLIED, END_BUDGET_EXHAUSTED, END_POLICY_BLOCKED};
+    use busbar_plugin_sdk::plane::{AUDIT_APPLIED, END_BUDGET_EXHAUSTED, END_POLICY_BLOCKED};
     let route = drive.resolver.route();
     tracing::info!(
         audit = MEDIA_SESSION_WALK_FAILED,
@@ -1518,7 +1527,7 @@ async fn end_after_answer<K: Calls + ?Sized>(
         action: MEDIA_SESSION_WALK_FAILED.into(),
         resource: walk_failed_resource(route, cause).into(),
     });
-    let reason = if code == busbar_plugin_abi::fail::refused::R_BUDGET {
+    let reason = if code == busbar_plugin_sdk::fail::refused::R_BUDGET {
         END_BUDGET_EXHAUSTED
     } else {
         END_POLICY_BLOCKED

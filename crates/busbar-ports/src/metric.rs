@@ -19,10 +19,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use busbar_plugin_abi::records::metric::{
+use busbar_plugin_sdk::records::metric::{
     MX_ADD, MX_COUNTER, MX_GAUGE, MX_OBSERVE, MX_SET, MX_SUMMARY,
 };
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 /// The label core writes on every plugin metric: the instance's kind word (IF §12.17). There is no `plugin` label:
 /// no metric names a stamp name, module or former name (I2).
@@ -295,7 +295,7 @@ impl InstanceMetrics {
 
     /// Record a validated wire observation without allocating label references. One
     /// extra label is sufficient to detect an observation that exceeds every declaration.
-    pub fn record_wire(&self, observation: busbar_plugin_abi::host_side::answer::MetricObsIn<'_>) {
+    pub fn record_wire(&self, observation: busbar_plugin_sdk::host_side::answer::MetricObsIn<'_>) {
         let mut labels = [""; MAX_LABEL_KEYS + 1];
         let mut count = 0;
         for value in observation.labels().take(labels.len()) {

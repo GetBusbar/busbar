@@ -14,9 +14,9 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use busbar_contract::secret_ref::SecretRef;
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::CARRIER_STDIO;
-use busbar_plugin_abi::records::tag;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::plane::CARRIER_STDIO;
+use busbar_plugin_sdk::records::tag;
 use busbar_ports::plane::core_carrier;
 use tokio::io::AsyncRead;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};

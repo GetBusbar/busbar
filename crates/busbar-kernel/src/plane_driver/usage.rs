@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! MIN-3 plane usage (IF §12.4): the cumulative USAGE kept per session, the cancel table that decides
-//! what a session's end bills, and the one generic mapping from a USAGE onto a ledger `UsageLine`.
+//! MIN-3 plane usage (IF §12.4): the ledger kept per session, the cancel table that decides what a
+//! session's end bills, and the one generic mapping from a kept thing onto a ledger `UsageLine`.
 //!
-//! The plane reports quantities only (§8.6 `UsageRec`, class text in the tail). Core keeps, per session,
-//! the last value per (class, source) any `request`, `piece` or `end` answer stated; it never adds two
-//! USAGE of one (class, source). When the session ends, [`bill`] decides from core's own facts
+//! SDK rc.2 (money ruling): the plane states generic LEDGER rows `{thing, total_micros}` (the sdk's
+//! `records::LedgerRec`, thing text in the tail): the request's TOTAL SO FAR of the thing, in millionths of a
+//! unit. Core keeps, per session, the LATEST total per thing of every row any `request`, `piece` or `end`
+//! answer stated (a lower total corrects downward; the same row twice changes nothing; never added). When the session ends, [`bill`] decides from core's own facts
 //! (`far_end_answered`, `streamed`) what of that set is posted, and [`DeclaredClasses::map`] turns it
 //! into `UsageLine`s for the existing `Posting::from_usage` + `cost::price` path.
 
@@ -14,7 +15,12 @@ use busbar_contract::caps::{QuantitySource, ReasonCode, UsageLine};
 use busbar_contract::{ids::MeterClassId, Count};
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
+/// The one source a kept value has: a count the plane stated (core's ledger word for a reported figure; a
+/// LEDGER row carries no source of its own).
+pub const SRC_REPORTED: u32 = busbar_contract::measurement::UNITS_REPORTED;
+
+/// The scale of a kept LEDGER total: it is stated in millionths of a unit.
+pub const LEDGER_SCALE: u32 = 6;
 use busbar_ports::plane::UsageClass;
 
 /// The four pinned 1.5.5 cancel rules, as core's own text (IF §12.4). Byte-equal to the headings of
@@ -46,17 +52,13 @@ pub const fn source_bills(source: u32) -> bool {
     source == SRC_REPORTED
 }
 
-/// A USAGE the session may not keep.
+/// A LEDGER row the session may not keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageInvalid {
     /// The class text is empty, longer than 64 bytes or outside `[a-z0-9_.:]`, or names a class the
     /// plane did not declare ([`SessionUsage::declares`] tells the two apart). Either way the session
     /// notes it ([`SessionUsage::refuse_undeclared`]) and its end audits `usage_class_undeclared` once.
     Class,
-    /// `scale` > 9.
-    Scale,
-    /// `source` is not SRC_REPORTED.
-    Source,
 }
 
 /// One kept value: the session's running total for (class, source).
@@ -111,8 +113,8 @@ impl StatedUnread {
     #[must_use]
     pub const fn from_wire(reason: u8) -> Option<Self> {
         match reason {
-            busbar_plugin_abi::plane::UR_UNREADABLE => Some(Self::Unreadable),
-            busbar_plugin_abi::plane::UR_TRUNCATED => Some(Self::Truncated),
+            busbar_plugin_sdk::records::ledger::LU_UNREADABLE => Some(Self::Unreadable),
+            busbar_plugin_sdk::records::ledger::LU_TRUNCATED => Some(Self::Truncated),
             _ => None,
         }
     }
@@ -192,7 +194,6 @@ impl SessionUsage {
                 .iter()
                 .map(|class| UsageClass {
                     class: (*class).into(),
-                    unit: busbar_plugin_abi::plane::UNIT_COUNT,
                     expected_units: None,
                 })
                 .collect(),
@@ -220,10 +221,12 @@ impl SessionUsage {
         }
     }
 
-    /// Keep one USAGE from any `request`, `piece` or `end` answer: it replaces the (class, source)'s
-    /// previous value, never adds to it. A class the plane did not declare (a malformed class never
-    /// is) is refused first, whatever the rest of the report, and not kept.
-    pub fn answer(&mut self, class: &str, rec: UsageRec) -> Result<(), UsageInvalid> {
+    /// Keep one LEDGER row from any `request`, `piece` or `end` answer (SDK rc.2): `total_micros` is the
+    /// request's total so far of the thing and REPLACES what the session kept (latest wins; never added). A
+    /// thing the plane did not declare (a malformed thing never is) is refused first and not kept. A first row
+    /// of a thing is kept even at zero (a stated zero is a statement: the session is no longer estimated); a
+    /// row equal to the kept value changes nothing (idempotent, the revision does not move).
+    pub fn ledger(&mut self, class: &str, total_micros: u64) -> Result<(), UsageInvalid> {
         let spelled = !class.is_empty()
             && class.len() <= MAX_CLASS
             && class
@@ -232,29 +235,22 @@ impl SessionUsage {
         let Some(declared_at) = self.declared.get(class).copied().filter(|_| spelled) else {
             return Err(UsageInvalid::Class);
         };
-        if rec.scale > MAX_SCALE {
-            return Err(UsageInvalid::Scale);
-        }
-        let Some(source_at) = SOURCES.iter().position(|source| *source == rec.source) else {
-            return Err(UsageInvalid::Source);
-        };
-        let slot = declared_at * SOURCES.len() + source_at;
+        let slot = declared_at * SOURCES.len();
         let held = self.slots.get(slot).copied().flatten();
         if let Some(kept) = held.and_then(|at| self.last.get_mut(at)) {
-            if kept.amount == rec.amount && kept.scale == rec.scale {
+            if kept.amount == total_micros {
                 return Ok(());
             }
-            kept.amount = rec.amount;
-            kept.scale = rec.scale;
+            kept.amount = total_micros;
         } else {
             if let Some(cell) = self.slots.get_mut(slot) {
                 *cell = Some(self.last.len());
             }
             self.last.push(Reported {
                 class: class.into(),
-                source: rec.source,
-                amount: rec.amount,
-                scale: rec.scale,
+                source: SRC_REPORTED,
+                amount: total_micros,
+                scale: LEDGER_SCALE,
             });
         }
         self.revision = self.revision.wrapping_add(1);
@@ -518,26 +514,11 @@ impl DeclaredClasses {
     }
 }
 
-/// An EXPECT's quantity at the ledger's micro-unit scale, rounded UP (an estimate is never read
-/// short): exact at a scale of 6 or less, the next micro-unit above a finer quantity. `None`: the
-/// scale is past [`MAX_SCALE`], so the EXPECT states no count.
-#[must_use]
-pub fn estimate_scaled(amount: u64, scale: u32) -> Option<Count> {
-    if scale > MAX_SCALE {
-        return None;
-    }
-    if scale <= 6 {
-        return Some(Count::from_micros(
-            i128::from(amount) * 10_i128.pow(6 - scale),
-        ));
-    }
-    let micros = u64::div_ceil(amount, 10_u64.pow(scale - 6));
-    Some(Count::from_micros(i128::from(micros)))
-}
+pub use busbar_ports::plane::with_expected;
 
-/// A class's declared default expectation (`expected_units`) at the ledger's micro-unit scale,
-/// rounded UP. `None`: NaN, infinite or below zero, so the class states no default. A default
-/// past the count range is held at the range's end, which no cap admits.
+/// A thing's expectation (`expected_units`, the operator's) at the ledger's micro-unit scale,
+/// rounded UP. `None`: NaN, infinite or below zero, so the thing has no expectation. One past the
+/// count range is held at the range's end, which no cap admits.
 #[must_use]
 pub fn estimate_of_default(expected_units: f64) -> Option<Count> {
     if !expected_units.is_finite() || expected_units < 0.0 {
@@ -547,10 +528,10 @@ pub fn estimate_of_default(expected_units: f64) -> Option<Count> {
     Some(Count::from_micros((expected_units * 1e6).ceil() as i128))
 }
 
-/// A unit of work's estimate per class its plane declared, known before the call (design d):
-/// the largest EXPECT the plane stated for the class, else the class's declared finite
-/// `expected_units`, each rounded UP to the count scale. A class with neither has no estimate,
-/// and a budget on it is settle-only. Empty: no estimate at all, which reserves nothing.
+/// A unit of work's estimate per thing its plane declared, known before the call (design d): the
+/// operator's finite `expected_units` of the thing ([`with_expected`]; SDK rc.2: the plane states no
+/// expectation), rounded UP to the count scale. A thing with none has no estimate, and a budget on it
+/// is settle-only. Empty: no estimate at all, which reserves nothing.
 #[derive(Clone, Debug, Default)]
 pub struct UnitEstimates {
     /// The plane's declared classes, shared with its declaration: an estimate names its class by
@@ -561,23 +542,12 @@ pub struct UnitEstimates {
 }
 
 impl UnitEstimates {
-    /// The estimates of `classes` (the plane's declaration) from the EXPECTs it `stated`, each
-    /// as (class, amount, scale). An EXPECT of a class the plane did not declare is no estimate.
+    /// The estimates of `classes` (the plane's declaration with the operator's expectations).
     #[must_use]
-    pub fn of<'a>(
-        classes: &Arc<[UsageClass]>,
-        stated: &(impl Iterator<Item = (&'a str, u64, u32)> + Clone),
-    ) -> Self {
+    pub fn of(classes: &Arc<[UsageClass]>) -> Self {
         let mut counts = smallvec::SmallVec::new();
         for (at, class) in classes.iter().enumerate() {
-            let said = stated
-                .clone()
-                .filter(|(name, _, _)| **name == *class.class)
-                .filter_map(|(_, amount, scale)| estimate_scaled(amount, scale))
-                .max();
-            if let Some(estimate) =
-                said.or_else(|| class.expected_units.and_then(estimate_of_default))
-            {
+            if let Some(estimate) = class.expected_units.and_then(estimate_of_default) {
                 counts.push((at, estimate));
             }
         }

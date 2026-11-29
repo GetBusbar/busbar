@@ -8,11 +8,11 @@
 use crate::chains::decode_described;
 use crate::instance::{refuse_unstated_settles, Described};
 use crate::refusal::RefusalCode;
-use busbar_plugin_abi::kinds::hook::hook;
-use busbar_plugin_abi::records::{
+use busbar_plugin_sdk::kinds::hook::hook;
+use busbar_plugin_sdk::records::{
     tag, FormatsRec, MaskRec, Records, Reply, Writer, FMT_CHECK_SETTLES,
 };
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 
 const fn formats(settings: u32, settings_oldest: u32, flags: u32, r: u32) -> FormatsRec {
     FormatsRec {
@@ -91,7 +91,7 @@ fn settled_records_in_a_check_answer_need_the_flag() {
 /// D295: `FMT_NARRATES` is a known D_FORMATS bit and is kept as written.
 #[test]
 fn the_narrates_bit_is_kept_as_written() {
-    use busbar_plugin_abi::records::FMT_NARRATES;
+    use busbar_plugin_sdk::records::FMT_NARRATES;
     let d = describe(&[formats(1, 0, FMT_NARRATES, 0)]).expect("loads");
     assert_eq!(d.formats().expect("kept").flags, FMT_NARRATES);
 }
@@ -100,7 +100,7 @@ fn the_narrates_bit_is_kept_as_written() {
 #[test]
 fn boot_lines_need_the_narrates_bit() {
     use crate::instance::refuse_unstated_narration;
-    use busbar_plugin_abi::records::{BootLineRec, BOOT_LINE_INFO};
+    use busbar_plugin_sdk::records::{BootLineRec, BOOT_LINE_INFO};
     let mut with_line = Reply::new();
     with_line
         .put_parts(
@@ -119,7 +119,7 @@ fn boot_lines_need_the_narrates_bit() {
 }
 
 fn boot_line(kind: u32, r: u32, text: &[u8]) -> Reply {
-    use busbar_plugin_abi::records::BootLineRec;
+    use busbar_plugin_sdk::records::BootLineRec;
     let mut reply = Reply::new();
     reply
         .put_parts(
@@ -138,7 +138,7 @@ fn boot_line(kind: u32, r: u32, text: &[u8]) -> Reply {
 #[test]
 fn a_narrate_answer_decodes_in_order_and_refuses_anything_else() {
     use crate::instance::{decode_boot_lines, BootLine, BootLineKind};
-    use busbar_plugin_abi::records::{BOOT_LINE_INFO, BOOT_LINE_STDERR};
+    use busbar_plugin_sdk::records::{BOOT_LINE_INFO, BOOT_LINE_STDERR};
     let mut answer = Vec::new();
     answer.extend_from_slice(boot_line(BOOT_LINE_STDERR, 0, b"lane fast").as_bytes());
     answer.extend_from_slice(boot_line(BOOT_LINE_INFO, 0, b"pool=p on_exhausted=queue").as_bytes());
@@ -168,7 +168,7 @@ fn a_narrate_answer_decodes_in_order_and_refuses_anything_else() {
         assert!(matches!(
             err,
             crate::instance::OpenError::Config {
-                code: busbar_plugin_abi::fail::refused::R_CONFIG,
+                code: busbar_plugin_sdk::fail::refused::R_CONFIG,
                 ..
             }
         ));

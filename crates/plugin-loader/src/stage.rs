@@ -66,22 +66,22 @@ pub(crate) enum Unopened {
     Stage(String),
     /// busbar-ffi refused the image: dlopen failed, or a step-9 header check failed (the library, if one was
     /// loaded, has already been dropped on the permanent worker).
-    Image(busbar_ffi::image::ImageError),
+    Image(busbar_plugin_sdk::ffi::image::ImageError),
     /// The image's initializer or `busbar_plugin()` panicked on the worker.
     Panicked,
 }
 
-/// Admit steps 8-9 (IF §11.1): `busbar_ffi::image::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
+/// Admit steps 8-9 (IF §11.1): `busbar_ffi::loader::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
 /// check of the header, the stamp, the kind table and `former_names`) on the permanent ffi worker, the only
 /// thread that runs an image's code before admission.
 #[cfg(any(unix, windows))]
 fn open_on_worker(
     path: &std::ffi::OsStr,
     bytes: &[u8],
-) -> Result<busbar_ffi::image::Opened, Unopened> {
+) -> Result<busbar_ffi::loader::Opened, Unopened> {
     match crate::ffi_thread::on_plugin_thread(|| {
         crate::ffi_thread::debug_assert_permanent("dlopen");
-        busbar_ffi::image::Opened::open(path, bytes)
+        busbar_ffi::loader::Opened::open(path, bytes)
     }) {
         Ok(opened) => opened.map_err(Unopened::Image),
         Err(_) => Err(Unopened::Panicked),
@@ -90,7 +90,7 @@ fn open_on_worker(
 
 /// Exit b (IF §11.1, I13): a refused image's library is dropped on the permanent ffi worker.
 #[cfg(any(unix, windows))]
-pub(crate) fn close_on_worker(opened: busbar_ffi::image::Opened) {
+pub(crate) fn close_on_worker(opened: busbar_ffi::loader::Opened) {
     #[cfg(test)]
     crate::UNLOADS_ON_WORKER.with(|n| n.set(n.get() + 1));
     // The thread `dlclose` (and with it the image's finalizers) ran on, when that thread is a permanent worker.
@@ -112,7 +112,7 @@ pub(crate) fn close_on_worker(opened: busbar_ffi::image::Opened) {
 pub(crate) fn open_image(
     bytes: &[u8],
     display: &str,
-) -> Result<(busbar_ffi::image::Opened, Staged), Unopened> {
+) -> Result<(busbar_ffi::loader::Opened, Staged), Unopened> {
     if let Some(guard) = NATIVE_LOAD_GUARD.get() {
         guard(bytes, display).map_err(Unopened::Stage)?;
     }
@@ -126,11 +126,11 @@ pub(crate) fn open_image(
                 let staged = Staged::Memfd { fd: Some(fd) };
                 match open_on_worker(std::ffi::OsStr::new(&path), bytes) {
                     Ok(opened) => return Ok((opened, staged)),
-                    Err(Unopened::Image(busbar_ffi::image::ImageError::Load(e))) => {
+                    Err(Unopened::Image(busbar_plugin_sdk::ffi::image::ImageError::Load(e))) => {
                         eprintln!(
                             "[warn] memfd load failed for plugin '{display}' ({}); falling back to \
                              private temp staging",
-                            loader_error(&e)
+                            loader_error(&*e)
                         );
                     }
                     Err(refused) => return Err(refused),
@@ -155,7 +155,7 @@ pub(crate) fn open_image(
 fn open_staged_file(
     bytes: &[u8],
     before_verify: &mut dyn FnMut(&std::path::Path),
-) -> Result<(busbar_ffi::image::Opened, Staged), Unopened> {
+) -> Result<(busbar_ffi::loader::Opened, Staged), Unopened> {
     let (path, pin) = stage_temp_file(bytes).map_err(Unopened::Stage)?;
     let abandon = |pin: std::fs::File, path: &PathBuf| {
         drop(pin);
@@ -290,13 +290,16 @@ pub(crate) enum Staged {
     },
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(unix, windows))]
 impl Staged {
-    /// Whether the dynamic loader still maps the image staged here, probed by its staged name with RTLD_NOLOAD on a
-    /// permanent worker (DES-443 r3 §4): asked after `close_on_worker`, true means the image pinned itself.
+    /// Whether the dynamic loader still maps the image staged here, probed by its staged name on a permanent worker
+    /// (RTLD_NOLOAD on unix, the loaded-module lookup on Windows; DES-443 r3 §4): asked after `close_on_worker`,
+    /// true means the image pinned itself.
     pub(crate) fn still_loaded(&self) -> bool {
         match self {
+            #[cfg(target_os = "linux")]
             Staged::Memfd { fd: Some(fd) } => name_still_loaded(&memfd_name(fd)),
+            #[cfg(target_os = "linux")]
             Staged::Memfd { fd: None } => false,
             Staged::TempFile { path, .. } => path.to_str().is_none_or(name_still_loaded),
         }
@@ -639,15 +642,13 @@ fn retire_memfd(fd: std::os::fd::OwnedFd) {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Whether the dynamic loader maps a library at `name`, asked on a permanent worker without loading anything:
+/// RTLD_NOLOAD on unix, the already-loaded module lookup (GetModuleHandleExW) on Windows. A found handle is
+/// released at once, which only drops the reference the probe took. A panicked probe reads as still loaded.
+#[cfg(any(unix, windows))]
 fn name_still_loaded(name: &str) -> bool {
-    let probe = crate::ffi_thread::on_plugin_thread(|| {
-        // SAFETY: RTLD_NOLOAD loads nothing and runs no initialiser; see the doc comment.
-        let found = unsafe {
-            libloading::os::unix::Library::open(Some(name), libc::RTLD_NOLOAD | libc::RTLD_LAZY)
-        };
-        found.is_ok()
-    });
+    // The probe itself is busbar-ffi's (the one unsafe crate): RTLD_NOLOAD is an unsafe call by libloading's rule.
+    let probe = crate::ffi_thread::on_plugin_thread(|| busbar_ffi::loader::name_still_loaded(name));
     probe.unwrap_or(true)
 }
 

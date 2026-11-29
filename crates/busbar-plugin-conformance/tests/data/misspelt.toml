@@ -1,0 +1,10 @@
+# NEGATIVE CONTROL: a cases file with a misspelt key. The runner must refuse the file (never ignore the key).
+format = "busbar.conformance.cases/1"
+kind = "export"
+
+[image]
+former_names = ["ref-export"]
+
+[[export]]
+name = "the reference sink"
+setings = {}

@@ -9,10 +9,10 @@
 //! lock and decode cases are the SDK store cases every store runs against its own backend in its own repository.
 
 use busbar_contract::persistence::{ClockObservation, Decision};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::kinds::store::store as wire;
-use busbar_plugin_abi::records::{RecErr, Reply, Writer};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::kinds::store::store as wire;
+use busbar_plugin_sdk::records::{RecErr, Reply, Writer};
+use busbar_plugin_sdk::types::Status;
 use busbar_ports::codec::store::decode_decision;
 
 const AUTHORITY: [u8; 16] = [6; 16];

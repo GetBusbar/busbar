@@ -341,6 +341,64 @@ impl Sha256 {
     }
 }
 
+/// An incremental SHA-384 (backend API 5).
+#[derive(Clone, Debug, Default)]
+pub struct Sha384(b::Sha384State);
+
+impl Sha384 {
+    /// An empty SHA-384.
+    #[must_use]
+    pub fn new() -> Self {
+        crate::power_on::gate();
+        work::digest(0);
+        Self(b::Sha384State::new())
+    }
+
+    /// Absorb `data`.
+    #[inline]
+    pub fn update(&mut self, data: &[u8]) {
+        crate::power_on::gate();
+        work::bytes(data.len());
+        self.0.update(data);
+    }
+
+    /// The digest of everything absorbed.
+    #[must_use]
+    pub fn finish(self) -> [u8; 48] {
+        crate::power_on::gate();
+        self.0.finish()
+    }
+}
+
+/// An incremental SHA-512 (backend API 5).
+#[derive(Clone, Debug, Default)]
+pub struct Sha512(b::Sha512State);
+
+impl Sha512 {
+    /// An empty SHA-512.
+    #[must_use]
+    pub fn new() -> Self {
+        crate::power_on::gate();
+        work::digest(0);
+        Self(b::Sha512State::new())
+    }
+
+    /// Absorb `data`.
+    #[inline]
+    pub fn update(&mut self, data: &[u8]) {
+        crate::power_on::gate();
+        work::bytes(data.len());
+        self.0.update(data);
+    }
+
+    /// The digest of everything absorbed.
+    #[must_use]
+    pub fn finish(self) -> [u8; 64] {
+        crate::power_on::gate();
+        self.0.finish()
+    }
+}
+
 /// The audit-link hash (SEALING-FIX §3). SHA-256
 /// (`busbar.audit.link.v1`) on every backend.
 pub mod link {

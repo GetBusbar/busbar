@@ -10,7 +10,7 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use busbar_plugin_abi::host_side::watch::{enter, init, leave};
+use busbar_plugin_sdk::host_side::watch::{enter, init, leave};
 
 use super::*;
 use crate::call::kinds;
@@ -168,7 +168,7 @@ fn a_stuck_call_returning_does_not_close_an_instance_reopened_since_its_hang() {
         table.fault(
             lease.slot(),
             false,
-            busbar_plugin_abi::fail::FaultReason::MissingFail,
+            busbar_plugin_sdk::fail::FaultReason::MissingFail,
         );
         assert_eq!(
             lease.cell().state(epoch),

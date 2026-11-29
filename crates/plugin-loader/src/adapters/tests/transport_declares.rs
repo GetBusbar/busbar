@@ -4,7 +4,7 @@
 //! DESIGN-REFINE R9 (NEEDS 276): core reads what a transport declares about its wire, and refuses a
 //! malformed declaration at open.
 
-use busbar_plugin_abi::transport::{tag as t, SCH_DATAGRAM, SCH_TLS};
+use busbar_plugin_sdk::transport::{tag as t, SCH_DATAGRAM, SCH_TLS};
 use busbar_ports::codec::transport::decode_declares;
 use busbar_ports::transport::{DeclaredScheme, TransportDeclares};
 

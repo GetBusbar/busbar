@@ -282,7 +282,7 @@ fn a_trust_path_holds_pem_or_refuses() {
 
 #[test]
 fn unix_paths_are_frozen_check_targets_only() {
-    use busbar_plugin_abi::need::{egress, need_flag, op};
+    use busbar_plugin_sdk::need::{egress, need_flag, op};
     use busbar_ports::binder::NetworkEndpoint;
     let endpoint = |path: &str| {
         NetworkEndpoint::new(

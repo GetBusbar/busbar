@@ -18,9 +18,9 @@ use busbar_contract::conn::codes::EGRESS_DEFAULT;
 use busbar_kernel::audit::auditlog::AuditRowInput;
 use busbar_kernel::media::{DatagramCarrier, DatagramLeg};
 use busbar_kernel::plugin_records::RecordsDenied;
-use busbar_plugin_abi::plane;
-use busbar_plugin_abi::records::{tag, Records, Reply, Writer as _};
-use busbar_plugin_abi::transport as wire;
+use busbar_plugin_sdk::plane;
+use busbar_plugin_sdk::records::{tag, Records, Reply, Writer as _};
+use busbar_plugin_sdk::transport as wire;
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };

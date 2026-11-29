@@ -174,11 +174,9 @@ impl Projection {
     }
 }
 
+/// The stream's bit in a flow mask: its id (a retired id is never set).
 fn stream_bit(stream: ExportStream) -> u16 {
-    ExportStream::ALL
-        .iter()
-        .position(|s| *s == stream)
-        .expect("every stream is in ExportStream::ALL") as u16
+    u16::from(stream as u8)
 }
 
 /// The config generation's UNION-OF-PROJECTIONS — "what does ANYTHING configured on this generation
@@ -247,7 +245,7 @@ pub(crate) const SPAN_MEMBER: &str = "span";
 /// orders its keys).
 #[derive(Clone, Copy)]
 pub(crate) enum Member {
-    /// A field, with its bit (its index in [`ExportField::ALL`]).
+    /// A field, with its bit ([`ExportField::bit`]).
     Field(ExportField, u32),
     Span,
 }
@@ -261,11 +259,16 @@ impl Member {
     }
 }
 
-pub(crate) const FIELDS: usize = ExportField::ALL.len();
+/// The size of a table indexed by field bit ([`ExportField::bit`]; a retired bit's slot is never
+/// written).
+pub(crate) const FIELDS: usize = busbar_contract::export_calls::codes::FIELD_BITS;
+
+/// The members a record may carry: every field, and the span member.
+pub(crate) const MEMBERS: usize = ExportField::ALL.len() + 1;
 
 /// Every member, by name, and each member's rank in that order (indexed by field bit, the span
 /// member last): built once, off the request path.
-static MEMBER_ORDER: std::sync::LazyLock<([Member; FIELDS + 1], [u8; FIELDS + 1])> =
+static MEMBER_ORDER: std::sync::LazyLock<([Member; MEMBERS], [u8; FIELDS + 1])> =
     std::sync::LazyLock::new(crate::off_path::export::member_order);
 
 /// The rank bit a member holds in a record's present-member mask.

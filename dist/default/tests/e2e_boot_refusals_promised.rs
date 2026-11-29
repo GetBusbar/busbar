@@ -727,7 +727,7 @@ fn native_image() -> Vec<u8> {
 fn restamped(image: &[u8], version: &str) -> Vec<u8> {
     const VERSION_AT: usize = 152;
     const VERSION_LEN: usize = 32;
-    let magic = busbar_plugin_abi::stamp::STAMP_MAGIC;
+    let magic = busbar_plugin_sdk::stamp::STAMP_MAGIC;
     let at = image
         .windows(magic.len())
         .position(|window| window == magic)
@@ -736,6 +736,37 @@ fn restamped(image: &[u8], version: &str) -> Vec<u8> {
     let field = &mut bytes[at + VERSION_AT..at + VERSION_AT + VERSION_LEN];
     field.fill(0);
     field[..version.len()].copy_from_slice(version.as_bytes());
+    resigned(bytes)
+}
+
+/// A rewritten macOS image signed again (ad hoc, as the linker signed the original): the kernel kills
+/// a process that maps a page whose bytes no longer match the image's code signature, so the
+/// restamped release is signed as a release build of that version would be (macos-root 217243:
+/// SIGKILL at the first load). Elsewhere the bytes are the image.
+#[cfg(target_os = "macos")]
+fn resigned(bytes: Vec<u8>) -> Vec<u8> {
+    let path = std::env::temp_dir().join(format!(
+        "busbar-c24-restamped-{}-{:?}.dylib",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::write(&path, &bytes).expect("the restamped image writes");
+    let signed = std::process::Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&path)
+        .status()
+        .expect("codesign runs");
+    assert!(
+        signed.success(),
+        "codesign signs the restamped image: {signed}"
+    );
+    let bytes = std::fs::read(&path).expect("the signed image reads");
+    let _ = std::fs::remove_file(&path);
+    bytes
+}
+
+#[cfg(not(target_os = "macos"))]
+fn resigned(bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 

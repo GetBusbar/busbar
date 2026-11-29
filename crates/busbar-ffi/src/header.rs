@@ -7,8 +7,6 @@
 //! `unsafe` here: `export!`'s `#[unsafe(no_mangle)]`, the only `unsafe` token in
 //! any busbar-ffi macro body (E4).
 
-#![allow(unsafe_code)]
-
 use crate::raw::{Shared, Str};
 use crate::shim::{self, Image};
 use crate::vt::{CancelFn, CloseFn, Entry, Kind, Table};
@@ -29,9 +27,12 @@ pub(crate) type Entries = (
     Option<CancelFn>,
     Option<CloseFn>,
 );
+/// The two lifecycle entries of the generic part (rc.2 HANDSHAKE), in header order: health, drain.
+#[cfg(feature = "host")]
+pub type Lifecycle = (Option<Entry>, Option<Entry>);
 
 mechanism! {
-/// The stamp's bytes (IF §7.4: 272 bytes, align 8); busbar-plugin-abi's `Stamp` is the typed view.
+/// The stamp's bytes (IF §7.4: 272 bytes, align 8); busbar-plugin-sdk's `Stamp` is the typed view.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct StampBytes(pub [u8; 272]);
@@ -53,6 +54,12 @@ pub struct Plugin {
     cancel: Option<CancelFn>,
     close: Option<CloseFn>,
     former_names: Str<'static>,
+    /// The generic lifecycle (rc.2 HANDSHAKE): the instance's health. `inst` = the instance, the call empty;
+    /// the answer is exactly one HEALTH record. Sync, no Need, no I/O.
+    health: Option<Entry>,
+    /// The generic lifecycle: stop starting new work of the instance's own. `inst` = the instance, head =
+    /// DrainHead (deadline_ms: u64); the answer is OK with no records. Idempotent; `close` follows.
+    drain: Option<Entry>,
 }
 
 pub const OPEN_DRY_RUN: u32 = 1;
@@ -68,7 +75,7 @@ pub const SYMBOL: &[u8] = b"busbar_plugin\0";
 /// safe `extern "C" fn` (it only returns the address of a `'static` header), so the pointer type is safe too.
 pub type EntryFn = extern "C" fn() -> *const Plugin;
 
-/// Byte offsets of `Plugin`'s private fields, for busbar-plugin-abi's C-HEADER static asserts (IF §7.8).
+/// Byte offsets of `Plugin`'s private fields, for busbar-plugin-sdk's C-HEADER static asserts (IF §7.8).
 pub const PLUGIN_SIZE_AT: usize = core::mem::offset_of!(Plugin, size);
 /// Byte offset of `Plugin::entries`.
 pub const PLUGIN_ENTRIES_AT: usize = core::mem::offset_of!(Plugin, entries);
@@ -88,6 +95,10 @@ pub const PLUGIN_CANCEL_AT: usize = core::mem::offset_of!(Plugin, cancel);
 pub const PLUGIN_CLOSE_AT: usize = core::mem::offset_of!(Plugin, close);
 /// Byte offset of `Plugin::former_names`.
 pub const PLUGIN_FORMER_NAMES_AT: usize = core::mem::offset_of!(Plugin, former_names);
+/// Byte offset of `Plugin::health` (rc.2 HANDSHAKE, appended after `former_names`).
+pub const PLUGIN_HEALTH_AT: usize = core::mem::offset_of!(Plugin, health);
+/// Byte offset of `Plugin::drain`.
+pub const PLUGIN_DRAIN_AT: usize = core::mem::offset_of!(Plugin, drain);
 
 // `Plugin` is `Sync` structurally: its two raw pointers are `Shared`, pointing at immutable statics of the
 // image (`STAMP`, the kind table) that live as long as the image, which is never unloaded once admitted
@@ -124,7 +135,7 @@ impl core::ops::Deref for LinkedPlugin {
 }
 
 /// The kind a stamp names.
-pub(crate) const fn stamp_kind(stamp: &StampBytes) -> u32 {
+pub const fn stamp_kind(stamp: &StampBytes) -> u32 {
     let b = &stamp.0;
     u32::from_le_bytes([
         b[STAMP_KIND_AT],
@@ -149,6 +160,8 @@ pub const fn plugin<M: Image, K: Kind, const N: usize>(
     let describe: Entry = shim::describe::<M>;
     let open: Entry = shim::open::<M>;
     let resume: Entry = shim::resume::<M>;
+    let health: Entry = shim::health::<M>();
+    let drain: Entry = shim::drain::<M>();
     LinkedPlugin(Plugin {
         size: size_of::<Plugin>() as u32,
         entries: N as u32,
@@ -160,6 +173,8 @@ pub const fn plugin<M: Image, K: Kind, const N: usize>(
         cancel: Some(shim::cancel::<M>),
         close: Some(shim::close::<M>),
         former_names,
+        health: Some(health),
+        drain: Some(drain),
     })
 }
 
@@ -174,6 +189,8 @@ impl Plugin {
             ("resume", self.resume.is_none()),
             ("cancel", self.cancel.is_none()),
             ("close", self.close.is_none()),
+            ("health", self.health.is_none()),
+            ("drain", self.drain.is_none()),
         ]
         .into_iter()
         .find_map(|(name, null)| null.then_some(name))
@@ -187,11 +204,11 @@ impl Plugin {
         self.entries
     }
     #[cfg(feature = "host")]
-    pub(crate) fn stamp_ptr(&self) -> *const StampBytes {
+    pub fn stamp_ptr(&self) -> *const StampBytes {
         self.stamp.get()
     }
     #[cfg(feature = "host")]
-    pub(crate) fn table_ptr(&self) -> *const Option<Entry> {
+    pub fn table_ptr(&self) -> *const Option<Entry> {
         self.table.get()
     }
     #[cfg(feature = "host")]
@@ -205,19 +222,23 @@ impl Plugin {
         )
     }
     #[cfg(feature = "host")]
-    pub(crate) fn former_names_raw(&self) -> Str<'static> {
+    pub fn lifecycle(&self) -> Lifecycle {
+        (self.health, self.drain)
+    }
+    #[cfg(feature = "host")]
+    pub fn former_names_raw(&self) -> Str<'static> {
         self.former_names
     }
 }
 
 /// Emits the one exported symbol of a dropped-in plugin: `busbar_plugin`, returning `$p`'s header.
-/// `$p` must be a `LinkedPlugin` (`busbar_ffi::plugin(..)`); `$p` and `$crate` sit only in the safe body.
+/// `$p` must be a `LinkedPlugin` (`crate::plugin(..)`); `$p` and `$crate` sit only in the safe body.
 /// The plugin image emits this export exactly once and reserves the `busbar_plugin` symbol for this
 /// signature. `$p` names its static header; the header, stamp and kind table remain live while the
 /// image is mapped. The loader borrows them while opened and retains the mapping after admission.
 ///
 /// ```text
-/// busbar_ffi::export!(my_logic_crate::PLUGIN);
+/// busbar_plugin_sdk::export!(my_logic_crate::PLUGIN);
 /// ```
 #[macro_export]
 macro_rules! export {

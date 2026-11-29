@@ -1,0 +1,52 @@
+# NEGATIVE CONTROL: ref-export-deliver.toml with one request byte wrong (the second body). Must fail.
+format = "busbar.conformance.cases/1"
+kind = "export"
+
+[image]
+former_names = ["ref-export"]
+
+[[export]]
+name = "the reference sink"
+
+[[open]]
+name = "the sink advertises the logs stream only and declares its one FETCH endpoint"
+settings = { url = "https://127.0.0.1:9/ingest" }
+expect = "ok"
+port = { streams = 2 }
+observe = { endpoints = [{ op = "fetch", dest = "https://127.0.0.1:9/ingest" }], seen = [] }
+
+[[deliver]]
+name = "two lines, two exact POSTs"
+settings = { url = "https://127.0.0.1:9/ingest" }
+needs.fetch = [
+  { method = "POST", url = "https://127.0.0.1:9/ingest", status = 200 },
+  { method = "POST", url = "https://127.0.0.1:9/ingest", status = 200 },
+]
+
+[[deliver.steps]]
+stream = 1
+delivery = 41
+lines = ['{"a":1}', '{"b":"two"}']
+expect = { acked = 2 }
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://127.0.0.1:9/ingest"
+headers = [["content-type", "application/json"]]
+body = '{"a":1}'
+
+[[deliver.observe.fetches]]
+method = "POST"
+url = "https://127.0.0.1:9/ingest"
+headers = [["content-type", "application/json"]]
+body = '{"b":"TWO"}'
+
+[[deliver]]
+name = "a 503 stops the batch with F_UPSTREAM"
+settings = { url = "https://127.0.0.1:9/ingest" }
+needs.fetch = [{ method = "POST", url = "https://127.0.0.1:9/ingest", status = 503 }]
+
+[[deliver.steps]]
+stream = 1
+lines = ['{"a":1}']
+expect = { failed = "F_UPSTREAM" }

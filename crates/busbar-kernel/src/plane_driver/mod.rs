@@ -10,6 +10,7 @@ mod far_end;
 pub(crate) mod hooks;
 pub mod host;
 pub mod image_identity;
+pub(crate) mod ledger_post;
 mod money;
 pub mod native_hook_bindings;
 pub mod plane_judge;
