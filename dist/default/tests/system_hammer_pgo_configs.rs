@@ -36,6 +36,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use base64::Engine as _;
+use busbar_contract::crypto::testing::rcgen::{self, PublicKeyData as _};
+
 /// The hammer's own directory, beside this distribution.
 fn hammer() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/system-hammer")
@@ -207,29 +210,34 @@ fn far_end_vars() -> Vec<(String, String)> {
 }
 
 /// The variables the hammer fills before boot, with well-formed values: real ports, a real
-/// self-signed certificate (its PEM and SPKI pin), a real ed25519 card-signing key, a real RSA
-/// service account.
+/// self-signed v3 CA certificate (its PEM and SPKI pin), a well-formed ed25519 card-signing key, a real
+/// RSA service account.
 fn vars(work: &Path, admin_token: &str) -> BTreeMap<String, String> {
     let listen = format!("127.0.0.1:{}", boot::free_port());
     let admin = format!("127.0.0.1:{}", boot::free_port());
     let mock_port = boot::free_port();
     let tls_port = boot::free_port();
-    sh(
-        "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout mock.key \
-         -out mock.pem -subj /CN=127.0.0.1 -days 2 2>/dev/null",
-        work,
-    );
-    let pem = std::fs::read_to_string(work.join("mock.pem")).expect("the mock certificate");
-    let spki = sh(
-        "openssl x509 -in mock.pem -pubkey -noout | openssl pkey -pubin -outform DER \
-         | openssl dgst -sha256 -binary | openssl base64 -A",
-        work,
-    );
-    let signer = sh(
-        "openssl genpkey -algorithm ed25519 2>/dev/null | openssl pkey -pubout -outform DER \
-         | openssl base64 -A",
-        work,
-    );
+    // The mock's certificate is made here, not by the host's `openssl`: a host whose `openssl` is
+    // LibreSSL with no config writes a v1 certificate (no basicConstraints) and has no Ed25519, so the
+    // trust anchor read as "not an X.509 v3 certificate" and the card key came out empty (pipeline 52796
+    // macos-root 217198). A self-signed P-256 v3 CA for 127.0.0.1, as the hammer's own mock serves.
+    let mock_key = rcgen::KeyPair::generate().expect("the mock key");
+    let mut params =
+        rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("mock parameters");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "127.0.0.1");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let mock = params.self_signed(&mock_key).expect("the mock certificate");
+    let pem = mock.pem();
+    std::fs::write(work.join("mock.pem"), &pem).expect("mock.pem");
+    std::fs::write(work.join("mock.key"), mock_key.serialize_pem()).expect("mock.key");
+    let spki = base64::engine::general_purpose::STANDARD.encode(busbar_contract::crypto::sha256(
+        &mock_key.subject_public_key_info(),
+    ));
+    // A well-formed Ed25519 card-signing public key (RFC 8410 SubjectPublicKeyInfo, standard base64):
+    // RFC 8032 section 7.1 test 1's public key. Only its form is read here; nothing is signed.
+    let signer = "MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=".to_owned();
     let rsa = sh(
         "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null",
         work,

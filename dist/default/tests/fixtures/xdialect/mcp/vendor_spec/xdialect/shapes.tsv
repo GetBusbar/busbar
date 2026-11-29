@@ -1,0 +1,6 @@
+upstream	revision_spoken	handshake	version_header	carried_as	validates_against
+member-2026-07-28	2026-07-28	none	required	POST	schema-2026-07-28.json
+member-counters-2025-11-25	2025-11-25	initialize+notifications/initialized	required after initialize	POST+GET+DELETE	schema-2025-11-25.json
+member-counters-2025-06-18	2025-06-18	initialize+notifications/initialized	required after initialize	POST+GET+DELETE	schema-2025-06-18.json
+member-2024-11-05-sse	2024-11-05	initialize+notifications/initialized	never	GET event stream naming a message address, POST to it	schema-2024-11-05.json
+stdio-child	2025-11-25	initialize+notifications/initialized	not applicable	newline-delimited lines on stdin/stdout	schema-2025-11-25.json

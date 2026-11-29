@@ -290,10 +290,12 @@ fn store_postgres_boots_through_the_min3_path() {
 }
 
 /// Every old store ABI name the switch-over deletes (WBS W2-SW-STORE "no old store ABI reference").
+/// The old store module is named by its old crate: the sdk's own `busbar_plugin_sdk::store` (core's
+/// `use busbar_plugin_sdk as abi` included) is the store kind as it is now, not the old ABI.
 const OLD_STORE_ABI: &[&str] = &[
-    "abi::store::",
+    "busbar_plugin_abi::store::",
     "abi::sdk::store",
-    "sdk::store::",
+    "busbar_plugin_abi::sdk::store",
     "store_v4",
     "StoreV4",
     "admit_recoverable",

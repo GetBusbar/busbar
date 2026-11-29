@@ -22,7 +22,6 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAMED};
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, OpenDesc, PieceKind, PollConns,
@@ -31,6 +30,7 @@ use busbar_contract::crypto::testing::rcgen::{
     self, BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, PublicKeyData as _,
 };
 use busbar_contract::json::{json, Value};
+use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::storage::{StorageAccount, StorageDenied, StorageSource};
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_core_connector::native_dial::NativeCarrier;

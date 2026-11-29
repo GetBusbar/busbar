@@ -238,6 +238,20 @@ fn deadlines_read_nothing_and_saturate() {
     assert!(!Deadline::NEVER.passed(START));
 }
 
+/// The process's first reading fixes the origin and is taken in the same tick: on a host whose
+/// monotonic clock is coarser than a nanosecond (macOS arm64 ticks at 24 MHz) it reads the origin
+/// itself. A 0 never stands for a time (`Caller::reading` takes a fresh reading for a 0), so a
+/// reading at the origin is still a time: the clock's smallest, 1.
+#[test]
+fn a_reading_at_the_origin_is_a_time_not_zero() {
+    let origin = Instant::now();
+    assert_eq!(super::os::since(origin, origin), 1);
+    assert_eq!(
+        super::os::since(origin, origin + Duration::from_nanos(5)),
+        5
+    );
+}
+
 #[test]
 fn the_system_clock_reads_the_one_origin() {
     let clock = HostClock::system(no_sleep);

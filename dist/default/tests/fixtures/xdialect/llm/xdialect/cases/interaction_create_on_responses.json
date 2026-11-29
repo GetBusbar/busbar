@@ -1,0 +1,28 @@
+{
+  "id": "interaction_create_on_responses",
+  "op": "interactions",
+  "caller": {
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/interactions",
+        "body": {
+          "input": "Name a colour.",
+          "model": "gemini-3.5-flash"
+        }
+      }
+    }
+  },
+  "upstream": {
+    "responses": {
+    }
+  },
+  "facts": [
+
+  ],
+  "units": {
+  }
+}

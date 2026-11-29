@@ -189,6 +189,13 @@ pub fn field_holds(op: u32, name: &str, value: &[u8], fields: &[(&str, &[u8])]) 
         })
 }
 
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::route::{
+    FIELD_PRESENT, FIELD_VALUE_PREFIX, METHOD_ANY, METHOD_CONNECT, METHOD_DELETE, METHOD_GET,
+    METHOD_HEAD, METHOD_OPTIONS, METHOD_PATCH, METHOD_POST, METHOD_PUT, METHOD_TRACE,
+    PATH_CONTAINS, PATH_EXACT, PATH_PATTERN, PATH_PREFIX, PATH_SUFFIX,
+};
+
 #[cfg(test)]
 mod tests {
     use super::{path_matches, pattern_segments, SegRef, PATH_PATTERN};
@@ -246,10 +253,3 @@ mod tests {
         }
     }
 }
-
-/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
-pub use busbar_plugin_sdk::codes::route::{
-    FIELD_PRESENT, FIELD_VALUE_PREFIX, METHOD_ANY, METHOD_CONNECT, METHOD_DELETE, METHOD_GET,
-    METHOD_HEAD, METHOD_OPTIONS, METHOD_PATCH, METHOD_POST, METHOD_PUT, METHOD_TRACE,
-    PATH_CONTAINS, PATH_EXACT, PATH_PATTERN, PATH_PREFIX, PATH_SUFFIX,
-};

@@ -1,0 +1,8 @@
+# The members the cross-dialect cells run against (one per upstream form in shapes.tsv).
+# Run by the engine e2e e2e_xdialect_mcp (dist/default/tests/e2e_support/xdialect_mcp.rs); each cells.tsv row records its run.
+members:
+  - {form: member-2026-07-28, speaks: "2026-07-28", counters: null}
+  - {form: member-counters-2025-11-25, speaks: "2025-11-25", counters: "2025-11-25"}
+  - {form: member-counters-2025-06-18, speaks: "2025-06-18", counters: "2025-06-18"}
+  - {form: member-2024-11-05-sse, speaks: "2024-11-05", carried: event-stream}
+  - {form: stdio-child, speaks: "2025-11-25", carried: stdio}

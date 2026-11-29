@@ -354,8 +354,10 @@ impl RateCardFields {
 /// lane it names, each class the lane's plane (of `planes`) declared price-optional that the lane leaves
 /// unpriced stated at an explicit 0. So the class costs nothing and the money layer never meets it
 /// unpriced: no request-path conditional reads the flag. A price-required class is never filled
-/// (validation refuses a rate card leaving one unpriced), a class the lane prices (itself or through a
-/// sum) keeps its rate, and an absent rate card stays absent (usage pricing off).
+/// (validation refuses a rate card leaving one unpriced), nor is a fee unit (`fees:` prices it, never a
+/// lane: SDK rc.2 reads every ledger thing price-optional, the fee things included, and validation
+/// refuses a fee unit on a lane), a class the lane prices (itself or through a sum) keeps its rate,
+/// and an absent rate card stays absent (usage pricing off).
 #[must_use]
 pub fn with_optional_zeros(
     rate_card: Option<BTreeMap<String, RateEntryCfg>>,
@@ -376,7 +378,7 @@ pub fn with_optional_zeros(
         };
         let priced = entry.priced_on(key);
         let free: Vec<&'static str> = (owner.price_optional.iter().copied())
-            .filter(|class| !priced.iter().any(|(priced, _)| priced == class))
+            .filter(|c| !owner.fee_units.contains(c) && !priced.iter().any(|(p, _)| p == c))
             .collect();
         for class in free {
             entry.units.insert(

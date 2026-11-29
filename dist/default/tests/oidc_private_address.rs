@@ -45,11 +45,11 @@ use busbar_kernel::plugin_config::{Binder, ConfigBinder};
 use busbar_kernel::plugin_records::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope,
 };
-use busbar_plugin_sdk::host_side::caller::{Accept, BoxFut, Caller, InstanceLimits};
-use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
 };
+use busbar_plugin_sdk::host_side::caller::{Accept, BoxFut, Caller, InstanceLimits};
+use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
 use busbar_ports::binder::RefSource;
 use busbar_ports::CallCx;
 
@@ -533,6 +533,7 @@ impl OidcRig {
             token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
+            expected_units: None,
         };
         let opened = self.runtime.block_on(async {
             tokio::time::timeout(
@@ -561,6 +562,7 @@ impl OidcRig {
             token_exchange_upstreams: &[],
             route_auth: None,
             store_migration: None,
+            expected_units: None,
         };
         self.runtime
             .block_on(self.registry.check_endpoints(&spec))

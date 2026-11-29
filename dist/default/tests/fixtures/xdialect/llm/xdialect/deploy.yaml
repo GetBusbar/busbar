@@ -1,0 +1,54 @@
+# The llm plane's deployment for its cross-dialect table (DESIGN-REFINE 24.3; card XD-2): one scripted far
+# end per upstream dialect, one loopback provider speaking each dialect, and one model per dialect named
+# `xd-<dialect>`, so a case's caller names `xd-{upstream}` and core's walk reaches exactly the cell's far end.
+# The upstream model id is the model's own name (no `upstream_model`), so a model fact carries unchanged.
+# Every model declares `reasoning` and `prompt_caching` (the cases that cross a thinking budget or a cache
+# marker need the lane to accept them, docs/protocols.md "carried when the target lane declares").
+far_ends:
+  anthropic: { transport: http }
+  openai: { transport: http }
+  responses: { transport: http }
+  gemini: { transport: http }
+  bedrock: { transport: http }
+  cohere: { transport: http }
+# The webhook route (`/v1/llm/webhooks/openai`, route 11) is a signed route: core serves it only once the
+# config binds it to its verifier (`routes."11".auth_instances`), and verifies each delivery before the plane
+# sees it. `openai_webhooks` names the staged auth image whose Standard Webhooks variant the runner configures
+# as the instance `openai-webhooks`; a caller header `{webhook_signature}` signs with the same secret.
+stage: [webhook-signature]
+openai_webhooks:
+  auth_token_from: webhook-signature
+providers:
+  far-anthropic: { protocol: anthropic, far_end: anthropic }
+  far-openai: { protocol: openai, far_end: openai }
+  far-responses: { protocol: responses, far_end: responses }
+  far-gemini: { protocol: gemini, far_end: gemini }
+  far-bedrock: { protocol: bedrock, far_end: bedrock }
+  far-cohere: { protocol: cohere, far_end: cohere }
+config: |
+  pools:
+    models:
+      xd-anthropic: { provider: far-anthropic, reasoning: true, prompt_caching: true }
+      xd-openai: { provider: far-openai, reasoning: true, prompt_caching: true }
+      xd-responses: { provider: far-responses, reasoning: true, prompt_caching: true }
+      xd-gemini: { provider: far-gemini, reasoning: true, prompt_caching: true }
+      xd-bedrock: { provider: far-bedrock, reasoning: true, prompt_caching: true }
+      xd-cohere: { provider: far-cohere, reasoning: true, prompt_caching: true }
+      gemini-2.5-pro: { provider: far-gemini }
+      gemini-2.5-flash: { provider: far-anthropic }
+      gemini-2.5-flash-lite: { provider: far-openai }
+      gemini-3.5-flash: { provider: far-responses }
+      gemini-3-flash-preview: { provider: far-bedrock }
+      gemini-flash-latest: { provider: far-cohere }
+    interactions:
+      models:
+        gemini-2.5-flash: { account_namespace: matrix, pricing_modes: [standard] }
+        gemini-2.5-flash-lite: { account_namespace: matrix, pricing_modes: [standard] }
+        gemini-3.5-flash: { account_namespace: matrix, pricing_modes: [standard] }
+        gemini-2.5-pro: { account_namespace: matrix, pricing_modes: [standard] }
+        gemini-3-flash-preview: { account_namespace: matrix, pricing_modes: [standard] }
+        gemini-flash-latest: { account_namespace: matrix, pricing_modes: [standard] }
+    webhooks: { openai_responses: true }
+    routes:
+      "11": { auth_instances: [openai-webhooks] }
+    insecure_transport: { accept: plaintext, reason: "loopback scripted far ends of the cross-dialect table" }

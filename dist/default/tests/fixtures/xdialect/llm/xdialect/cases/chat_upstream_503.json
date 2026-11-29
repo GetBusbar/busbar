@@ -1,0 +1,386 @@
+{
+  "id": "chat_upstream_503",
+  "op": "chat",
+  "caller": {
+    "anthropic": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/messages",
+        "headers": {
+          "anthropic-version": "2023-06-01"
+        },
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "application/json",
+        "status": 503
+      }
+    },
+    "openai": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/chat/completions",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "application/json",
+        "status": 503
+      }
+    },
+    "responses": {
+      "error": {
+        "kind": "/error/type",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1/responses",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_output_tokens": 64,
+          "input": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "input_text",
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ]
+        },
+        "content_type": "application/json",
+        "status": 503
+      }
+    },
+    "gemini": {
+      "error": {
+        "kind": "/error/status",
+        "words": "/error/message"
+      },
+      "whole": {
+        "path": "/v1beta/models/xd-{upstream}:generateContent",
+        "route": "/v1beta/models/{model}:generateContent",
+        "body": {
+          "contents": [
+            {
+              "role": "user",
+              "parts": [
+                {
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ],
+          "generationConfig": {
+            "maxOutputTokens": 64
+          }
+        },
+        "content_type": "application/json",
+        "status": 503
+      }
+    },
+    "bedrock": {
+      "transport": "sigv4",
+      "sigv4": {
+        "region": "us-east-1",
+        "service": "bedrock"
+      },
+      "error": {
+        "kind": "/__type",
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/model/xd-{upstream}/converse",
+        "route": "/model/{model}/converse",
+        "body": {
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "text": "Name a colour."
+                }
+              ]
+            }
+          ],
+          "inferenceConfig": {
+            "maxTokens": 64
+          }
+        },
+        "content_type": "application/json",
+        "status": 503
+      }
+    },
+    "cohere": {
+      "error": {
+        "words": "/message"
+      },
+      "whole": {
+        "path": "/v2/chat",
+        "body": {
+          "model": "xd-{upstream}",
+          "max_tokens": 64,
+          "messages": [
+            {
+              "role": "user",
+              "content": "Name a colour."
+            }
+          ]
+        },
+        "content_type": "application/json",
+        "status": 503
+      }
+    }
+  },
+  "upstream": {
+    "anthropic": {
+      "whole": {
+        "route": "POST /v1/messages",
+        "answer": {
+          "status": 503,
+          "content_type": "application/json",
+          "body": {
+            "type": "error",
+            "error": {
+              "type": "overloaded_error",
+              "message": "Unavailable."
+            },
+            "request_id": "req_xd"
+          }
+        }
+      }
+    },
+    "openai": {
+      "whole": {
+        "route": "POST /v1/chat/completions",
+        "answer": {
+          "status": 503,
+          "content_type": "application/json",
+          "body": {
+            "error": {
+              "message": "Unavailable.",
+              "type": "server_error",
+              "param": null,
+              "code": "server_error"
+            }
+          }
+        }
+      }
+    },
+    "responses": {
+      "whole": {
+        "route": "POST /v1/responses",
+        "answer": {
+          "status": 503,
+          "content_type": "application/json",
+          "body": {
+            "error": {
+              "message": "Unavailable.",
+              "type": "server_error",
+              "param": null,
+              "code": "server_error"
+            }
+          }
+        }
+      }
+    },
+    "gemini": {
+      "whole": {
+        "route": "POST /v1beta/models/{model}%3AgenerateContent",
+        "answer": {
+          "status": 503,
+          "content_type": "application/json",
+          "body": {
+            "error": {
+              "code": 503,
+              "message": "Unavailable.",
+              "status": "UNAVAILABLE"
+            }
+          }
+        }
+      }
+    },
+    "bedrock": {
+      "whole": {
+        "route": "POST /model/{model}/converse",
+        "answer": {
+          "status": 503,
+          "content_type": "application/json",
+          "headers": {
+            "x-amzn-errortype": "ServiceUnavailableException"
+          },
+          "body": {
+            "message": "Unavailable."
+          }
+        }
+      }
+    },
+    "cohere": {
+      "whole": {
+        "route": "POST /v2/chat",
+        "answer": {
+          "status": 503,
+          "content_type": "application/json",
+          "body": {
+            "message": "Unavailable."
+          }
+        }
+      }
+    }
+  },
+  "facts": [
+    {
+      "id": "model",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/model",
+        "openai": "/body/model",
+        "responses": "/body/model",
+        "gemini": "/route/model",
+        "bedrock": "/route/model",
+        "cohere": "/body/model"
+      }
+    },
+    {
+      "id": "role",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/0/role",
+        "openai": "/body/messages/0/role",
+        "responses": "/body/input/0/role",
+        "gemini": "/body/contents/0/role",
+        "bedrock": "/body/messages/0/role",
+        "cohere": "/body/messages/0/role"
+      }
+    },
+    {
+      "id": "prompt",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/messages/0/content/0",
+        "openai": "/body/messages/0/content/0",
+        "responses": "/body/input/0/content/0",
+        "gemini": "/body/contents/0/parts/0",
+        "bedrock": "/body/messages/0/content/0",
+        "cohere": "/body/messages/0/content"
+      },
+      "value": {
+        "anthropic": {
+          "type": "text",
+          "text": "Name a colour."
+        },
+        "openai": {
+          "type": "text",
+          "text": "Name a colour."
+        },
+        "responses": {
+          "type": "input_text",
+          "text": "Name a colour."
+        },
+        "gemini": {
+          "text": "Name a colour."
+        },
+        "bedrock": {
+          "text": "Name a colour."
+        },
+        "cohere": "Name a colour."
+      }
+    },
+    {
+      "id": "output_cap",
+      "on": "request",
+      "at": {
+        "anthropic": "/body/max_tokens",
+        "openai": "/body/max_tokens",
+        "responses": "/body/max_output_tokens",
+        "gemini": "/body/generationConfig/maxOutputTokens",
+        "bedrock": "/body/inferenceConfig/maxTokens",
+        "cohere": "/body/max_tokens"
+      }
+    },
+    {
+      "id": "failure",
+      "on": "answer",
+      "at": {
+        "anthropic": "/body/error/message",
+        "openai": "/body/error/message",
+        "responses": "/body/error/message",
+        "gemini": "/body/error/message",
+        "bedrock": "/body/message",
+        "cohere": "/body/message"
+      },
+      "value": {
+        "anthropic": "no upstream is available for this request",
+        "openai": "no upstream is available for this request",
+        "responses": "no upstream is available for this request",
+        "gemini": "no upstream is available for this request",
+        "bedrock": "no upstream is available for this request",
+        "cohere": "no upstream is available for this request"
+      }
+    }
+  ],
+  "set": {
+    "anthropic": [
+      {
+        "at": "/body/stream",
+        "why": "the plane states the caller's stream choice to the far end"
+      }
+    ],
+    "openai": [
+      {
+        "at": "/body/stream",
+        "why": "the plane states the caller's stream choice to the far end"
+      }
+    ],
+    "responses": [
+      {
+        "at": "/body/stream",
+        "why": "the plane states the caller's stream choice to the far end"
+      }
+    ],
+    "cohere": [
+      {
+        "at": "/body/stream",
+        "why": "the plane states the caller's stream choice to the far end"
+      }
+    ],
+    "gemini": [
+      {
+        "at": "/body/model",
+        "why": "the Gemini writer names the routed model in the body as well as the path"
+      }
+    ]
+  },
+  "units": {}
+}

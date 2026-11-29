@@ -29,6 +29,8 @@ default-filter = '''
 [test-groups]
 "perf-cap" = { max-threads = 1 }
 "serial-admin-mcp" = { max-threads = 1 }
+"xdialect-nodes" = { max-threads = 6 }
+"xdialect-llm" = { max-threads = 2 }
 
 [[profile.default.overrides]]
 filter = '''
@@ -67,6 +69,20 @@ slow-timeout = { period = "120s", terminate-after = 2 }
 [[profile.default.overrides]]
 filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_mcp)'
 slow-timeout = { period = "120s", terminate-after = 4 }
+
+# The llm table's parts (550 rows in 24 parts, every row several runs) run two at a time, ahead of the rest: in
+# pipeline 52811 four of them failed to connect to their own nodes at one instant (12:30:12.70) at six wide.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::e2e_xdialect) & test(/^e2e_xdialect_llm_part_/)'
+test-group = "xdialect-llm"
+
+# Every XDIALECT test boots its own node and one far end per upstream dialect and runs its rows at once: all
+# 34 of them side by side took the macOS host past what it answers, and five parts at 12:00:50 failed to connect
+# to their own node ("Operation timed out") beside a health probe test that missed its ticks (pipeline 52809
+# macos-root 217243; the engine-owned llm corpus now runs its rows here). Six at a time.
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::e2e_xdialect)'
+test-group = "xdialect-nodes"
 
 # The LLM cross-dialect table was split into parts; part_00 carries the slowest rows.
 # Marked slow at 120 s, stopped at 240 s.
