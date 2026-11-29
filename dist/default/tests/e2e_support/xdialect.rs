@@ -2326,6 +2326,7 @@ fn degraded_equal(
     case: &Case,
     caller: &str,
     upstream: &str,
+    scripted_env: &Value,
     audit: &[Value],
     unit: Option<&str>,
 ) -> Vec<Fault> {
@@ -2347,7 +2348,21 @@ fn degraded_equal(
             }
         }
     }
-    seen.iter()
+    // A case that bills no unit on this upstream, whose far end states a usage count the plane cannot
+    // read (below zero), REQUIRES the row: allowing it alone cannot tell a count stated unread from one
+    // billed as nothing, silently (the gemini-decisions `openai-unreadable` cell).
+    let mut faults = Vec::new();
+    let stated = &scripted_env["body"]["usage"];
+    if case.units_for(upstream).is_empty()
+        && unreadable_count(stated)
+        && !seen.contains_key(PLANE_USAGE_UNREAD)
+    {
+        faults.push(Fault::product(
+            4,
+            format!("{upstream}'s answer states an unreadable usage count ({stated}) and the case bills no unit, but the unit carries no AUDIT_DEGRADED row `{PLANE_USAGE_UNREAD}`: the count was billed as nothing, not stated unread"),
+        ));
+    }
+    faults.extend(seen.iter()
         .filter(|(action, _)| !declared.contains(**action))
         .map(|(action, rows)| {
             let rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
@@ -2363,8 +2378,19 @@ fn degraded_equal(
                     rows.join(" ; ")
                 ),
             )
-        })
-        .collect()
+        }));
+    faults
+}
+
+/// Whether a far end's stated `usage` holds a count no plane can read: a number below zero.
+fn unreadable_count(usage: &Value) -> bool {
+    if let Some(object) = usage.as_object() {
+        object.iter().any(|(_, member)| unreadable_count(member))
+    } else if let Some(items) = usage.as_array() {
+        items.iter().any(unreadable_count)
+    } else {
+        usage.as_f64().is_some_and(|n| n < 0.0)
+    }
 }
 
 fn fact_value<'v>(env: &'v Value, pointer: &str) -> Option<&'v Value> {
@@ -2554,7 +2580,7 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
             }
         }
     }
-    faults.extend(degraded_equal(case, c, u, audit, unit));
+    faults.extend(degraded_equal(case, c, u, scripted_env, audit, unit));
     faults
 }
 
