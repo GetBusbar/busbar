@@ -199,6 +199,11 @@ pub struct Conn<'a> {
     c: &'a ConnInfo<'a>,
 }
 impl<'a> Conn<'a> {
+    /// The view over a conn record (a plugin's tests build one; core's calls come through the adapter).
+    #[doc(hidden)]
+    pub fn of(c: &'a ConnInfo<'a>) -> Conn<'a> {
+        Conn { c }
+    }
     pub fn role(&self) -> Role {
         Role::of(self.c.role)
     }
@@ -421,6 +426,14 @@ pub enum Event<'a> {
     /// An event this version of the transport kind does not name, or a record that is not its own.
     Other,
 }
+impl<'a> Event<'a> {
+    /// An event decoded from its code and argument record as core sends it (a plugin's tests).
+    #[doc(hidden)]
+    pub fn decode(ev: u32, arg: &'a [u8]) -> Result<Event<'a>, Fail> {
+        event(ev, arg)
+    }
+}
+
 fn event(ev: u32, arg: &[u8]) -> Result<Event<'_>, Fail> {
     let rec = match Records::new(arg).next_rec() {
         Some(Ok(rec)) => rec,
