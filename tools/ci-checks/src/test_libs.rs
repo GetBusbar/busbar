@@ -419,6 +419,12 @@ fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// The cargo target directory of one image build (a product row, the native-listener pack tool, the
+/// in-tree examples).
+pub(crate) fn build_dir(root: &Path, build: &str) -> PathBuf {
+    root.join(OUT).join(build)
+}
+
 /// The product row's image, built against this tree.
 fn build_product(
     root: &Path,
@@ -487,7 +493,7 @@ fn build_product(
         std::fs::read_to_string(&lock).map_err(|error| format!("{}: {error}", lock.display()))?;
     let patches =
         contract_patches(members, &lock_text).map_err(|error| format!("{}: {error}", row.repo))?;
-    let target = root.join(OUT).join(row.name);
+    let target = build_dir(root, row.name);
     let built = Command::new("cargo")
         .arg("build")
         .arg("--manifest-path")
@@ -555,7 +561,7 @@ fn build_native_listener(root: &Path, pins: &json::Value, store: &Path) -> Resul
                 "busbar-plugin-pack",
                 "--target-dir",
             ])
-            .arg(&out),
+            .arg(build_dir(root, "native-listener-fixture")),
         "build busbar-plugin-pack",
     )?;
     let dir = out.join("fixture");
@@ -565,7 +571,7 @@ fn build_native_listener(root: &Path, pins: &json::Value, store: &Path) -> Resul
     let archive = dir.join("plugins").join(format!("{repo}.tar.gz"));
     let seed: String = FIXTURE_SEED.iter().map(|b| format!("{b:02x}")).collect();
     run(
-        Command::new(out.join("debug/busbar-plugin-pack"))
+        Command::new(build_dir(root, "native-listener-fixture").join("debug/busbar-plugin-pack"))
             .env("BUSBAR_SIGN_KEY", seed)
             .arg("pack")
             .arg("--lib")
@@ -601,7 +607,7 @@ fn build_native_listener(root: &Path, pins: &json::Value, store: &Path) -> Resul
 
 /// The in-tree example images (one cargo invocation) and the loader's examples.
 fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    let target = root.join(OUT).join("recording-plane");
+    let target = build_dir(root, "recording-plane");
     let mut command = Command::new("cargo");
     command
         .args(["build", "--locked", "--manifest-path"])
