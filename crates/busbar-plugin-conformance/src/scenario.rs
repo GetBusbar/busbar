@@ -850,7 +850,7 @@ pub fn echo(source: &Source, e: &Echo, settings: &[u8]) -> Result<Vec<String>, S
             .map_err(|f| format!("{leg}: the host target refused its limits: {f:?}"))?;
         let subject = if mutant { subject.mutant() } else { subject };
         let served = subject
-            .serve_admitted(image.clone())
+            .serve_admitted((**image).clone())
             .map_err(|f| format!("{leg}: the host target did not start: {f:?}"))?;
         let mut caught = false;
         for connection in 0..e.connections {
