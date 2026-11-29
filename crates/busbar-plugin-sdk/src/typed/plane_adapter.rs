@@ -189,6 +189,53 @@ impl Staged {
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
     }
+    /// Whether a RESPOND record is staged.
+    pub fn responds(&self) -> bool {
+        Records::new(self.0.as_bytes())
+            .flatten()
+            .any(|r| r.tag == tag::RESPOND)
+    }
+    /// Copy every staged record into `out` in order, holding back OUTPUT and OUTPUT_UNREAD (read them from the
+    /// answer: `Screened::outputs`, `Screened::unread`).
+    pub fn screened_into<S: Sink>(&self, out: &mut S) -> Result<Screened<'_>, Fail> {
+        let mut seen = Screened {
+            payload: false,
+            ended: false,
+            unread: false,
+            staged: self.0.as_bytes(),
+        };
+        for rec in Records::new(self.0.as_bytes()) {
+            let rec = rec?;
+            match rec.tag {
+                tag::OUTPUT => {}
+                tag::OUTPUT_UNREAD => seen.unread = true,
+                t => {
+                    seen.payload |= t == tag::BODY || t == tag::MSG;
+                    seen.ended |= t == tag::END;
+                    out.w().put(t, rec.body)?;
+                }
+            }
+        }
+        Ok(seen)
+    }
+}
+
+/// What `Staged::screened_into` copied: whether a payload (BODY, MSG) or an END went out, whether an OUTPUT_UNREAD
+/// was held back, and the OUTPUT documents held back, in order.
+pub struct Screened<'s> {
+    pub payload: bool,
+    pub ended: bool,
+    pub unread: bool,
+    staged: &'s [u8],
+}
+
+impl<'s> Screened<'s> {
+    pub fn outputs(&self) -> impl Iterator<Item = &'s [u8]> + 's {
+        Records::new(self.staged)
+            .flatten()
+            .filter(|r| r.tag == tag::OUTPUT)
+            .map(|r| r.body)
+    }
 }
 
 /// The plane vocabulary: one typed method per record a plane writes, on every sink.
@@ -315,6 +362,16 @@ sink! {
     /// DEMUX to `slot` (DX_* flags), and the key form.
     fn demux(slot: u64, flags: u32) |w| w.put_pod(tag::DEMUX, &wire::DemuxRec { slot, flags, _r: 0 });
     fn demux_key(slot: u64, flags: u32, key: &[u8]) |w| w.put_pod_tail(tag::DEMUX, &wire::DemuxRec { slot, flags, _r: 0 }, key);
+    /// PUSH_TARGET (PT_* flags) with its staged `method` / `push_url` / `push_trust` / `push_ref` / `pair` tail.
+    fn push_target(check: u32, flags: u32, ttl_s: u64, tail: &Staged) |w| w.put_pod_tail(tag::PUSH_TARGET, &wire::PushTargetRec { check, flags, ttl_s }, tail.0.as_bytes());
+    /// PUSH with its staged `push_ref` / `body` tail.
+    fn push(ttl_s: u64, tail: &Staged) |w| w.put_pod_tail(tag::PUSH, &wire::PushRec { ttl_s }, tail.0.as_bytes());
+    fn push_url(url: &str) |w| w.put_text(tag::PUSH_URL, url);
+    fn push_trust(value: u32) |w| w.put_pod(tag::PUSH_TRUST, &records::U32Rec { value, _r: 0 });
+    fn push_ref(reference: &str) |w| w.put_text(tag::PUSH_REF, reference);
+    fn t_protocol(word: &str) |w| w.put_text(tag::T_PROTOCOL, word);
+    fn tr_payload(bytes: &[u8]) |w| w.put(tag::TR_PAYLOAD, bytes);
+    fn tr_signatures(bytes: &[u8]) |w| w.put(tag::TR_SIGNATURES, bytes);
 }
 
 impl<'o> Sink for Out<'_, 'o> {
@@ -391,6 +448,19 @@ pub enum Answer<'a> {
         check: u32,
         verdict: u32,
         tail: &'a [u8],
+    },
+    /// One item's state inside a TRUST answer's nested tail.
+    TrustItem {
+        verdict: u32,
+        flags: u32,
+        name: &'a [u8],
+        digests: &'a [u8],
+    },
+    /// A PUSH_TARGET answer (P_PUSH).
+    PushTarget {
+        check: u32,
+        status: u32,
+        reference: &'a [u8],
     },
     /// A record this reader does not type.
     Other,
@@ -516,6 +586,27 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
                 tail,
             }
         }
+        tag::TR_ITEM_STATE => {
+            let (s, tail) = rec.pod_tail::<wire::TrustItemState>()?;
+            let at = usize::try_from(s.name_len).map_err(|_| records::RecErr::Truncated)?;
+            let (name, digests) = tail
+                .split_at_checked(at)
+                .ok_or(records::RecErr::Truncated)?;
+            Answer::TrustItem {
+                verdict: s.verdict,
+                flags: s.flags,
+                name,
+                digests,
+            }
+        }
+        tag::PUSH_TARGET => {
+            let (a, reference) = rec.pod_tail::<wire::PushAns>()?;
+            Answer::PushTarget {
+                check: a.check,
+                status: a.status,
+                reference,
+            }
+        }
         _ => Answer::Other,
     })
 }
@@ -586,6 +677,10 @@ pub trait Items {
     fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self;
     /// D_ROUTE_AUTH_PATH.
     fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self;
+    /// D_ROUTE alone (`auth` 0), for a plane that states its callers apart (`route_caller`).
+    fn route_decl(&mut self, route: u32, methods: u32, flags: u32, path: &str) -> &mut Self;
+    /// D_ROUTE_CALLER alone.
+    fn route_caller(&mut self, route: u32, class: u32) -> &mut Self;
 }
 
 impl Items for Describe<'_> {
@@ -747,6 +842,21 @@ impl Items for Describe<'_> {
     fn route_auth_path(&mut self, pointer: &'static str) -> &mut Self {
         wire::DescribeExt::route_auth_path(self, pointer)
     }
+    fn route_decl(&mut self, route: u32, methods: u32, flags: u32, path: &str) -> &mut Self {
+        let rec = wire::RouteRec {
+            route,
+            methods,
+            flags,
+            auth: 0,
+        };
+        self.item_parts(tag::D_ROUTE, &[rec.as_bytes(), path.as_bytes()])
+    }
+    fn route_caller(&mut self, route: u32, class: u32) -> &mut Self {
+        self.item(
+            tag::D_ROUTE_CALLER,
+            wire::RouteCallerRec { route, class }.as_bytes(),
+        )
+    }
     fn stated_formats(
         &mut self,
         settings: [u32; 2],
@@ -907,6 +1017,10 @@ pub mod entry {
 /// `Open::describe` of a plane: the schema, then the plugin's own items (`Items` on `Describe`), as the legacy planes
 /// wrote them.
 pub fn describe<T: Plane>(d: &mut Describe<'_>) {
+    if T::SCHEMA_IN_DESCRIBE {
+        T::describe(d);
+        return;
+    }
     if T::METHODS != 0 {
         d.methods(T::METHODS);
     }
@@ -915,6 +1029,7 @@ pub fn describe<T: Plane>(d: &mut Describe<'_>) {
 
 /// What `typed::plane` re-exports: the views, sinks, reader, describe items and commit words a plane names.
 pub mod types {
+    pub use super::Screened;
     pub use super::{
         APPLIED, Answer, Answers, Arg, Body, CONFLICT, Held, Items, Out, PRED_ABSENT, PRED_EQUALS,
         PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
@@ -922,6 +1037,10 @@ pub mod types {
     pub use crate::fail::Fail;
     /// The ledger words: millionths per unit, and why a count is unread (`Sink::ledger_unread`).
     pub use crate::records::ledger::{LU_TRUNCATED, LU_UNREADABLE, MICROS};
+    /// The metric words: kinds (MX_COUNTER, MX_GAUGE, MX_SUMMARY) and ops (MX_ADD, MX_SET, MX_OBSERVE).
+    pub use crate::records::metric::{
+        MX_ADD, MX_COUNTER, MX_GAUGE, MX_OBSERVE, MX_SET, MX_SUMMARY,
+    };
     /// A plane method's result.
     pub type Res<T = ()> = Result<T, Fail>;
     /// The answer of a cold method a plane does not implement.
