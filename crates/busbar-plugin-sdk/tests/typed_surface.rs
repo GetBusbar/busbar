@@ -104,7 +104,7 @@ fn the_public_surface_is_exactly_this() {
         "src/typed.rs: trait Plugin",
         "src/typed.rs: use adapter::{Ctx, Settled}",
         "src/typed.rs: use crate::fail::{Fail, fact, failed, refused}",
-        "src/typed.rs: use crate::need::api::{ChildAnswer, Fetch, Fetched, NeedErr}",
+        "src/typed.rs: use crate::need::api::{ChildAnswer, Fetch, Fetched, NeedErr, Record, RecordOut}",
         "src/typed.rs: use crate::need::{SecretHandle, TrustHandle, egress}",
         "src/typed.rs: use crate::plugin::{BootLines, Describe, Endpoints, Health, Lane, Lanes}",
         "src/typed.rs: use crate::records::{Full, endpoint_purpose}",

@@ -41,25 +41,23 @@ impl Value<'_> {
 
 /// The legacy `Secret::resolve` of a typed source: the reference is read in place in the chain's first poll; a
 /// source that answers at once never awaits.
-pub fn resolve<'p, T: Secret>(
-    p: &'p T,
+pub async fn resolve<T: Secret>(
+    p: &T,
     h: &'static Host,
     reference: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'p {
-    async move {
-        let (cx, mut out) = (
-            Ctx::new(h),
-            Value {
-                reply: Reply::new(),
-                _out: core::marker::PhantomData,
-            },
-        );
-        let pending = reference.with(|request| p.resolve(cx, settings(request), &mut out))?;
-        if let Some(pending) = pending {
-            p.fetch(cx, pending, &mut out).await?;
-        }
-        Ok(out.reply)
+) -> Result<Reply, Fail> {
+    let (cx, mut out) = (
+        Ctx::new(h),
+        Value {
+            reply: Reply::new(),
+            _out: core::marker::PhantomData,
+        },
+    );
+    let pending = reference.with(|request| p.resolve(cx, settings(request), &mut out))?;
+    if let Some(pending) = pending {
+        p.fetch(cx, pending, &mut out).await?;
     }
+    Ok(out.reply)
 }
 
 /// The reference's settings inside a resolve request: the body of its one leading CONFIG record (the loader's
