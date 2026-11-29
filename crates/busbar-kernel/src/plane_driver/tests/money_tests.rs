@@ -4229,13 +4229,10 @@ async fn a_unit_stated_unread_three_times_through_the_port_writes_one_row() {
     use crate::plane_driver::port_money::PortMoney;
     use crate::plane_driver::usage::{SessionUsage, UsageInvalid};
     for (case, expect) in [
-        (
-            "open",
-            &["unit:1 lane:m reason:unpriced refused:overflow"][..],
-        ),
+        ("open", &["unit:1 lane:m reason:unpriced refused:class"][..]),
         (
             "ledgered",
-            &["unit:1 lane:m reason:unpriced refused:overflow"][..],
+            &["unit:1 lane:m reason:unpriced refused:class"][..],
         ),
         ("absent", &[][..]),
     ] {
