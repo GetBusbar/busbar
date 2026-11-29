@@ -56,6 +56,9 @@ pub struct FetchExpect {
     pub body: Option<Vec<u8>>,
 }
 
+/// One RECORD row an observation names: (instance, key, value).
+pub type RecordRow = (String, Vec<u8>, Vec<u8>);
+
 /// What a case asserts on what core saw after its calls (each stated field; an absent one is not checked).
 #[derive(Default)]
 pub struct Observe {
@@ -67,7 +70,7 @@ pub struct Observe {
     /// How many resolved secrets custody registered for scrubbing.
     pub scrub_slots: Option<u64>,
     /// The exact RECORD rows held at the end: (instance, key, value).
-    pub records: Option<Vec<(String, Vec<u8>, Vec<u8>)>>,
+    pub records: Option<Vec<RecordRow>>,
     /// Whether the open wrote settled settings back to core.
     pub settled: Option<bool>,
     /// The exact OPEN/FETCH destinations, in order: (`open`|`fetch`, dest or URL). Empty = no network.
