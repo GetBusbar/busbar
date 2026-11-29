@@ -663,18 +663,97 @@ async fn the_plain_posture_advertises_none_of_the_profile() {
         "pushed_authorization_request_endpoint",
         "require_pushed_authorization_requests",
         "dpop_signing_alg_values_supported",
-        "token_endpoint_auth_signing_alg_values_supported",
     ] {
         assert!(meta.get(member).is_none(), "`{member}` in {meta}");
     }
+    // The posture serves the provisioned `issuer.clients:` (this deployment declares three), whose
+    // one method is `private_key_jwt`: RFC 8414 s2 lists what the token endpoint accepts, so the
+    // method and the algorithms its assertions are verified under are advertised; no other
+    // assertion method is.
     assert_eq!(
         meta["token_endpoint_auth_methods_supported"],
-        json!(["client_secret_basic", "client_secret_post", "none"])
+        json!([
+            "client_secret_basic",
+            "client_secret_post",
+            "none",
+            "private_key_jwt"
+        ])
+    );
+    assert_eq!(
+        meta["token_endpoint_auth_signing_alg_values_supported"],
+        json!(["ES256", "PS256"]),
+        "the asymmetric algorithms a provisioned client's assertion is verified under"
     );
     let (status, _) = post(&s, "/par", &push_form(&s, CLIENT_ID, &s.key), None).await;
     assert_ne!(
         status, 201,
         "the plain posture serves no pushed authorization endpoint"
+    );
+    println!("{WITNESS}");
+}
+
+/// `issuer.clients:` without the profile: an operator-provisioned `private_key_jwt` client runs the
+/// plain OAuth 2.1 code flow (no PAR, no DPoP), authenticating at the token endpoint with an RFC
+/// 7523 assertion under its declared key, and its Bearer token reaches the protected resource. An
+/// assertion under another key is `invalid_client`, and the refresh grant takes the same assertion.
+#[tokio::test]
+async fn a_provisioned_private_key_jwt_client_runs_the_plain_flow() {
+    isolated!(CHILD, WITNESS);
+    let s = serve(false).await;
+    let authorize = format!(
+        "{}/authorize?response_type=code&client_id={CLIENT_ID}&redirect_uri={}&state=s1\
+         &scope={SCOPE}&code_challenge={CHALLENGE}&code_challenge_method=S256",
+        s.base,
+        encode_component(REDIRECT_URI)
+    );
+    let mut jar = Jar::new(true);
+    let redirect = consent(&s, &mut jar, &authorize, "approve").await;
+    assert!(redirect.starts_with(REDIRECT_URI), "{redirect}");
+    let code = query_param(&redirect, "code").expect("a code");
+
+    let (status, token) = post(&s, "/token", &token_form(&s, &code), None).await;
+    assert_eq!(
+        status, 200,
+        "the assertion authenticates the client: {token}"
+    );
+    assert_eq!(
+        token["token_type"]
+            .as_str()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("bearer")
+    );
+    let access = token["access_token"].as_str().expect("access_token");
+    assert_eq!(payload(access)["client_id"], json!(CLIENT_ID));
+    assert_eq!(
+        resource(&s, &format!("Bearer {access}"), &[]).await,
+        200,
+        "the provisioned client's token reaches the /mcp resource it names"
+    );
+
+    let refresh = token["refresh_token"].as_str().expect("a refresh token");
+    let refresh_form = |key: &Key| {
+        vec![
+            ("grant_type", "refresh_token".to_string()),
+            ("refresh_token", refresh.to_string()),
+            ("client_id", CLIENT_ID.to_string()),
+            ("client_assertion_type", ASSERTION_TYPE.to_string()),
+            (
+                "client_assertion",
+                key.assertion(CLIENT_ID, json!(s.origin)),
+            ),
+        ]
+    };
+    let (status, body) = post(&s, "/token", &refresh_form(&s.other), None).await;
+    assert!(
+        status == 400 || status == 401,
+        "an assertion under a key the client does not hold is refused: {status} {body}"
+    );
+    assert_eq!(body["error"], json!("invalid_client"), "{body}");
+    let (status, body) = post(&s, "/token", &refresh_form(&s.key), None).await;
+    assert_eq!(
+        status, 200,
+        "the refresh grant takes the client's own assertion: {body}"
     );
     println!("{WITNESS}");
 }
