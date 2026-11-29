@@ -362,15 +362,30 @@ fn every_form_has_one_family() {
 fn a_disjoint_answer_is_never_contradicted_by_an_arrival() {
     let selectors = path_fixtures();
     let corpus = arrival_corpus();
-    for left in &selectors {
-        for right in &selectors {
+    // Each selector is evaluated on each arrival once (not once per pair it is in): the same
+    // pairs and the same arrivals, without re-running the matcher selectors-times over.
+    let matched: Vec<Vec<bool>> = selectors
+        .iter()
+        .map(|selector| {
+            corpus
+                .iter()
+                .map(|path| matches_path(selector, path))
+                .collect()
+        })
+        .collect();
+    for (left, left_matched) in selectors.iter().zip(&matched) {
+        for (right, right_matched) in selectors.iter().zip(&matched) {
             if left.overlaps(right) {
                 continue;
             }
-            for path in &corpus {
-                assert!(
-                    !(matches_path(left, path) && matches_path(right, path)),
-                    "{left:?} and {right:?} were called disjoint, and `{path}` matches both"
+            if let Some(both) = left_matched
+                .iter()
+                .zip(right_matched)
+                .position(|(l, r)| *l && *r)
+            {
+                panic!(
+                    "{left:?} and {right:?} were called disjoint, and `{}` matches both",
+                    corpus[both]
                 );
             }
         }
