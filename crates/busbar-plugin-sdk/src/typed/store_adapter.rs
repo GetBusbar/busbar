@@ -334,15 +334,20 @@ impl Values {
 
     /// The value at the next address, or `None` when nothing lives there.
     pub fn value(&mut self, value: Option<&[u8]>) -> Result<(), Fail> {
-        Ok(match value {
+        match value {
             Some(v) => {
-                self.reply
-                    .put_pod_tail(wire::tag::VALUE, &wire::ValueRec { found: 1, _r: 0 }, v)?
+                self.reply.put_pod_tail(
+                    wire::tag::VALUE,
+                    &wire::ValueRec { found: 1, _r: 0 },
+                    v,
+                )?;
             }
-            None => self
-                .reply
-                .put_pod(wire::tag::VALUE, &wire::ValueRec { found: 0, _r: 0 })?,
-        })
+            None => {
+                self.reply
+                    .put_pod(wire::tag::VALUE, &wire::ValueRec { found: 0, _r: 0 })?;
+            }
+        }
+        Ok(())
     }
 }
 
