@@ -886,3 +886,192 @@ pub fn transport(plugin: &'static LinkedPlugin, settings: &[u8], steps: &[Step<'
     }
     log
 }
+
+/// A client request as core hands a plane (`golden::plane`).
+#[derive(Clone, Copy)]
+pub struct PlaneRequest<'a> {
+    pub route: u32,
+    pub flags: u32,
+    pub auth: u32,
+    pub method: &'a str,
+    pub path: &'a str,
+    pub query: &'a str,
+    pub headers: &'a [(&'a str, &'a [u8])],
+    pub body: &'a [u8],
+}
+
+/// A member core chose for a plane's attempt (`golden::plane`).
+#[derive(Clone, Copy)]
+pub struct PlaneMember<'a> {
+    pub attempt: u32,
+    pub flags: u32,
+    pub protocol: &'a str,
+    pub member: &'a str,
+    pub upstream: &'a str,
+    pub provider: &'a str,
+}
+
+/// One crossing of a plane scenario (`golden::plane`).
+pub enum PlaneOp<'a> {
+    /// Open a session (`request`).
+    Request(PlaneRequest<'a>),
+    /// Open a probe session.
+    Probe(PlaneMember<'a>),
+    Upstream(PlaneMember<'a>),
+    /// from, exchange, flags, bytes.
+    Piece(u32, u32, u32, Vec<u8>),
+    Rewrite(&'a [u8]),
+    End,
+    /// Sessionless: request, what, arg.
+    Render(PlaneRequest<'a>, u32, Vec<u8>),
+    /// Instance work: op, arg (a NEED is recorded as the step's status and not answered).
+    Admin(u32, Vec<u8>),
+}
+
+/// The one monotonic reading every plane call carries.
+const PLANE_MONO_NS: u64 = 1_000_000_000;
+
+fn with_plane_req<R>(
+    r: &PlaneRequest<'_>,
+    f: impl FnOnce(&busbar_plugin_sdk::plane::PlaneReq<'_>) -> R,
+) -> R {
+    use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Str};
+    let pairs: Vec<Pair<'_>> = r
+        .headers
+        .iter()
+        .map(|(n, v)| Pair {
+            name: Str::new(n),
+            value: Bytes::new(v),
+        })
+        .collect();
+    f(&busbar_plugin_sdk::plane::PlaneReq {
+        route: r.route,
+        flags: r.flags,
+        auth: r.auth,
+        _r: 0,
+        method: Str::new(r.method),
+        path: Str::new(r.path),
+        query: Str::new(r.query),
+        headers: Slice::new(&pairs),
+        identity: Bytes::new(&[]),
+        request_id: 7,
+        carrier: 0,
+        work: Str::new(""),
+        ticket_record: Bytes::new(&[]),
+    })
+}
+
+fn with_plane_target<R>(
+    m: &PlaneMember<'_>,
+    f: impl FnOnce(&busbar_plugin_sdk::plane::Target<'_>) -> R,
+) -> R {
+    use busbar_plugin_sdk::types::{Bytes, Slice, Str};
+    f(&busbar_plugin_sdk::plane::Target {
+        attempt: m.attempt,
+        flags: m.flags,
+        protocol: Str::new(m.protocol),
+        member: Str::new(m.member),
+        base_path: Str::new(""),
+        upstream: Str::new(m.upstream),
+        provider: Str::new(m.provider),
+        params: Slice::new(&[]),
+        admission: Bytes::new(&[]),
+    })
+}
+
+/// A plane image's transcript: describe; check, then open, with `settings`; then each scenario in turn, each on its
+/// own session (`End` ends it; an unended session is dropped). One line per crossing, labelled `<scenario>.<n>`.
+pub fn plane(
+    plugin: &'static LinkedPlugin,
+    settings: &[u8],
+    scenarios: &[(&str, Vec<PlaneOp<'_>>)],
+) -> String {
+    use busbar_plugin_sdk::ffi::host::{Instance, Session};
+    use busbar_plugin_sdk::plane::{pack, slot, Marker};
+    use busbar_plugin_sdk::types::Bytes;
+    let mut log = String::new();
+    let image = Admitted::linked(plugin).expect("a linked image");
+    cross(&mut log, "describe", |lease| image.describe(&HOST, lease));
+    let open = |flags, lease: &mut OutLease, inst: &mut Option<Instance<Marker>>| match image
+        .open::<Marker>(&HOST, settings.to_vec(), flags, lease)
+    {
+        OpenAnswer::Done(status, opened) => {
+            *inst = opened;
+            status
+        }
+        OpenAnswer::Chain(_) => Status::FAULT,
+    };
+    cross(&mut log, "check", |lease| {
+        open(OPEN_DRY_RUN, lease, &mut None)
+    });
+    let mut inst = None;
+    cross(&mut log, "open", |lease| open(0, lease, &mut inst));
+    let Some(inst) = inst.map(std::sync::Arc::new) else {
+        return log;
+    };
+    for (name, ops) in scenarios {
+        let mut session: Option<Session<Marker>> = None;
+        for (n, op) in ops.iter().enumerate() {
+            cross(&mut log, &format!("{name}.{n}"), |lease| match op {
+                PlaneOp::Request(r) => with_plane_req(r, |req| {
+                    pack::request(PLANE_MONO_NS, req, Bytes::new(r.body), |call| {
+                        let (status, s) = inst.open_session(slot::request, call, lease);
+                        session = s;
+                        status
+                    })
+                }),
+                PlaneOp::Probe(m) => with_plane_target(m, |t| {
+                    pack::probe(PLANE_MONO_NS, t, |call| {
+                        let (status, s) = inst.open_session(slot::probe, call, lease);
+                        session = s;
+                        status
+                    })
+                }),
+                PlaneOp::Upstream(m) => match session.as_mut() {
+                    Some(s) => with_plane_target(m, |t| {
+                        pack::upstream(PLANE_MONO_NS, t, |call| s.call(slot::upstream, call, lease))
+                    }),
+                    None => Status::FAULT,
+                },
+                PlaneOp::Piece(from, exchange, flags, bytes) => match session.as_mut() {
+                    Some(s) => pack::piece(
+                        PLANE_MONO_NS,
+                        *from,
+                        *exchange,
+                        *flags,
+                        Bytes::new(bytes),
+                        |call| s.call(slot::piece, call, lease),
+                    ),
+                    None => Status::FAULT,
+                },
+                PlaneOp::Rewrite(conversation) => match session.as_mut() {
+                    Some(s) => pack::rewrite(PLANE_MONO_NS, Bytes::new(conversation), |call| {
+                        s.call(slot::rewrite, call, lease)
+                    }),
+                    None => Status::FAULT,
+                },
+                PlaneOp::End => match session.take() {
+                    Some(s) => pack::end(PLANE_MONO_NS, |call| s.end(slot::end, call, lease)),
+                    None => Status::FAULT,
+                },
+                PlaneOp::Render(r, what, arg) => with_plane_req(r, |req| {
+                    pack::render(PLANE_MONO_NS, req, *what, Bytes::new(arg), |call| {
+                        inst.call(slot::render, call, lease)
+                    })
+                }),
+                PlaneOp::Admin(op, arg) => {
+                    let mut bufs = ChainBufs::new();
+                    let at = bufs.push(arg.clone());
+                    let pack = |b: &ChainBufs, f: &mut dyn FnMut(&Call<'_>) -> Status| {
+                        pack::admin(PLANE_MONO_NS, *op, b.get(at), |c| f(c))
+                    };
+                    match inst.start(slot::admin, bufs, pack, lease) {
+                        Started::Done(status) => status,
+                        Started::Need(_) => Status::NEED,
+                    }
+                }
+            });
+        }
+    }
+    log
+}
