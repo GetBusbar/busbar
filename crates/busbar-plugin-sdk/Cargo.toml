@@ -98,10 +98,11 @@ indexmap = { version = "2", features = ["serde"], optional = true }
 [dev-dependencies]
 futures = "0.3"
 
-# Core-side tests (they read host_side, feature `host`): skipped by a consumer build without it.
+# Core-side tests (they read host_side, feature `host`): skipped by a consumer build without it. slot_cell also
+# moves a slot directly (`SlotCell::quarantine`, a test and conformance move only).
 [[test]]
 name = "slot_cell"
-required-features = ["host"]
+required-features = ["conformance"]
 
 [[test]]
 name = "kind_auto_traits"
