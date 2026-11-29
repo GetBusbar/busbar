@@ -410,7 +410,7 @@ pub fn describe<T: Export>(d: &mut Describe<'_>) {
 }
 
 /// The legacy `Export::deliver`: the batch stays core's for the chain; the receipt is the chain's answer.
-pub fn deliver<T: Export>(
+pub async fn deliver<T: Export>(
     p: &T,
     h: &'static Host,
     stream: u32,
@@ -418,23 +418,21 @@ pub fn deliver<T: Export>(
     attempt: u32,
     lines: u32,
     batch: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + '_ {
-    async move {
-        let delivery = Delivery {
-            stream: Stream(stream),
-            id,
-            attempt,
-        };
-        let batch = Batch {
-            bytes: batch,
-            lines,
-        };
-        let mut out = Receipt {
-            reply: Reply::new(),
-        };
-        p.deliver(Ctx::new(h), delivery, batch, &mut out).await?;
-        Ok(out.reply)
-    }
+) -> Result<Reply, Fail> {
+    let delivery = Delivery {
+        stream: Stream(stream),
+        id,
+        attempt,
+    };
+    let batch = Batch {
+        bytes: batch,
+        lines,
+    };
+    let mut out = Receipt {
+        reply: Reply::new(),
+    };
+    p.deliver(Ctx::new(h), delivery, batch, &mut out).await?;
+    Ok(out.reply)
 }
 
 /// The legacy `Export::render`: the snapshot and the answer buffer are core's, borrowed for the call.
@@ -454,23 +452,17 @@ pub fn render<T: Export>(
 }
 
 /// The legacy `Export::confirm`: one CUSTODY record.
-pub fn confirm<T: Export>(
-    p: &T,
-    h: &'static Host,
-    delivery: u64,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + '_ {
-    async move {
-        let Confirmed { custody, recheck_s } = p.confirm(Ctx::new(h), delivery).await?;
-        let mut reply = Reply::new();
-        reply.put_pod(
-            etag::CUSTODY,
-            &wire::CustodyRec {
-                level: custody.level(),
-                recheck_s,
-            },
-        )?;
-        Ok(reply)
-    }
+pub async fn confirm<T: Export>(p: &T, h: &'static Host, delivery: u64) -> Result<Reply, Fail> {
+    let Confirmed { custody, recheck_s } = p.confirm(Ctx::new(h), delivery).await?;
+    let mut reply = Reply::new();
+    reply.put_pod(
+        etag::CUSTODY,
+        &wire::CustodyRec {
+            level: custody.level(),
+            recheck_s,
+        },
+    )?;
+    Ok(reply)
 }
 
 /// `typed_plugin!(Export, T, ..)`'s kind arm: the legacy export trait over the typed one.

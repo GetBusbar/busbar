@@ -457,19 +457,17 @@ pub fn on<T: Hook>(
 }
 
 /// The legacy `Hook::on_io`: the view stays core's for the chain; the opinion is the chain's answer.
-pub fn on_io<T: Hook>(
+pub async fn on_io<T: Hook>(
     p: &T,
     h: &'static Host,
     point: u32,
     view: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + '_ {
-    async move {
-        let lent = Lent { bytes: view };
-        let mut opinion = Verdicts { w: Reply::new() };
-        p.on_io(Ctx::new(h), Point(point), lent, &mut opinion)
-            .await?;
-        Ok(opinion.w)
-    }
+) -> Result<Reply, Fail> {
+    let lent = Lent { bytes: view };
+    let mut opinion = Verdicts { w: Reply::new() };
+    p.on_io(Ctx::new(h), Point(point), lent, &mut opinion)
+        .await?;
+    Ok(opinion.w)
 }
 
 /// `typed_plugin!(Hook, T, ..)`'s kind arm: the legacy hook trait over the typed one.
