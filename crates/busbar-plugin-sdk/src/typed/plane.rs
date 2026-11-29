@@ -15,6 +15,9 @@ pub trait Plane: super::Plugin {
     type Session: Send + 'static;
     /// The D_METHODS mask (M_* bits) stated before the schema, as most planes state it; 0: stated in `describe`, or not.
     const METHODS: u64 = 0;
+    /// The plane writes its methods, facts and schema itself, in `describe` (generic `Describe` calls), where its
+    /// legacy order put them; the adapter then writes nothing before `describe`.
+    const SCHEMA_IN_DESCRIBE: bool = false;
     /// Start one request: answer locally, FORWARD with wants, or state intents.
     fn request(&self, cx: Ctx, r: &Req, body: Body, o: &mut Out) -> Res<Self::Session>;
     /// Encode upstream exchange 0 for one attempt (core retries and reroutes).
