@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `verdict <junit-dir> <job>...`: the ONE verdict of a CI pipeline (busbar-release
-//! `pipeline/check/verdict.yml`). It judges the JUnit reports the test partitions left in
-//! `<junit-dir>` against [`KNOWN`], the known-failures ratchet (the tooling repo's old
+//! `verdict <junit-dir>[,<junit-dir>...] <job>...`: the ONE verdict of a CI pipeline (busbar-ci
+//! `templates/engine.yml`). It judges the JUnit reports the test partitions left in the
+//! `<junit-dir>`s against [`KNOWN`], the known-failures ratchet (the tooling repo's old
 //! `ci/scripts/ratchet.sh`, as code). It is red when:
 //! - a partition left no report. A `parallel: n` job's partitions are named `<job>-<i>-<n>` by
-//!   GitLab and each keeps `<job>-<i>-<n>-*.xml`: every `<job>` needs a report for each i in 1..=n,
+//!   GitLab. A partition runs nextest with its own profile `ci-<job>-<i>-<n>` (`.config/nextest.toml`),
+//!   so its report is nextest's own `<store>/ci-<job>-<i>-<n>/junit.xml`, read where nextest wrote
+//!   it: a junit dir is a nextest store (`target/nextest`; dist/default has its own), and CI copies
+//!   nothing. A flat `<job>-<i>-<n>-*.xml` in a junit dir is read too. Every `<job>` needs a report for each i in 1..=n,
 //!   n read from the names themselves, so the count is written once (the job's `parallel:`). A
 //!   report that holds no test case counts as no report. Not run is not pass;
 //! - a test outside the list fails (new: fix it or revert what broke it; never list it);
@@ -20,7 +23,7 @@
 //! non-gating job and are not judged at all. The failing ids are written to [`FAILING`].
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::Outcome;
@@ -36,7 +39,11 @@ pub(crate) const FAILING: &str = "ci-reports/failing-ids.txt";
 /// dropped the row cd912b1f re-added, so that settled add no longer reds every verdict. A history
 /// without it starts where the list was created.
 pub(crate) const BASE: &str = "e642ef540d689067c32ec71f8f0445e4168e3150";
-const USAGE: &str = "usage: busbar-ci-checks verdict <junit-dir> <job>...";
+const USAGE: &str = "usage: busbar-ci-checks verdict <junit-dir>[,<junit-dir>...] <job>...";
+/// The profile prefix of a partition's own nextest profile: `ci-<job>-<i>-<n>`.
+const PROFILE: &str = "ci-";
+/// The report nextest writes in each profile's store directory (`[profile.ci.junit] path`).
+const STORE_REPORT: &str = "junit.xml";
 
 /// Per job, the partitions that left a report: index -> the count its name states.
 pub(crate) type Partitions = BTreeMap<String, BTreeMap<u32, u32>>;
@@ -81,12 +88,22 @@ pub(crate) fn verdict(args: &[String]) -> Outcome {
     };
     let env = |key: &str| std::env::var(key).unwrap_or_default();
     let mode = Mode::of(&env("CI_COMMIT_BRANCH"), &env("CI_COMMIT_TAG"));
-    judge(Path::new("."), Path::new(junit), jobs, mode)
+    let dirs: Vec<&Path> = junit
+        .split(',')
+        .filter(|d| !d.is_empty())
+        .map(Path::new)
+        .collect();
+    judge_in(Path::new("."), &dirs, jobs, mode)
 }
 
 /// The findings that make the verdict red; an error when a report or the list's history cannot be read.
 pub(crate) fn judge(root: &Path, junit: &Path, jobs: &[String], mode: Mode) -> Outcome {
-    if jobs.is_empty() {
+    judge_in(root, &[junit], jobs, mode)
+}
+
+/// [`judge`] over the reports of several junit dirs (nextest stores) at once.
+pub(crate) fn judge_in(root: &Path, junit: &[&Path], jobs: &[String], mode: Mode) -> Outcome {
+    if jobs.is_empty() || junit.is_empty() {
         return Err(USAGE.to_owned());
     }
     let mut red = Vec::new();
@@ -166,32 +183,18 @@ pub(crate) fn judge(root: &Path, junit: &Path, jobs: &[String], mode: Mode) -> O
 /// Every test case of the reports of `jobs` in `junit` (failed in one report = failed; ran in one =
 /// ran), and per job the partitions that reported (index -> count).
 fn reports(
-    junit: &Path,
+    junit: &[&Path],
     jobs: &[String],
 ) -> Result<(BTreeMap<String, Status>, Partitions), String> {
     let mut status: BTreeMap<String, Status> = BTreeMap::new();
     let mut partitions = Partitions::new();
-    let Ok(dir) = std::fs::read_dir(junit) else {
-        return Ok((status, partitions)); // no report at all: every partition is missing
-    };
     let mut files = Vec::new();
-    for entry in dir {
-        files.push(
-            entry
-                .map_err(|e| format!("{}: {e}", junit.display()))?
-                .path(),
-        );
+    for dir in junit {
+        files.extend(report_files(dir)?);
     }
     files.sort();
-    for file in files {
-        if file.extension().and_then(|e| e.to_str()) != Some("xml") {
-            continue;
-        }
-        let stem = file
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let Some((job, index, count)) = partition(stem, jobs) else {
+    for (stem, file) in files {
+        let Some((job, index, count)) = partition(&stem, jobs) else {
             continue;
         };
         let text =
@@ -207,6 +210,34 @@ fn reports(
         }
     }
     Ok((status, partitions))
+}
+
+/// The reports of one junit dir, each with the partition stem its name states: a profile's
+/// `ci-<stem>/junit.xml` (a nextest store) or a flat `<stem>.xml`. A missing dir holds none.
+fn report_files(junit: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let Ok(dir) = std::fs::read_dir(junit) else {
+        return Ok(Vec::new()); // no report at all: every partition is missing
+    };
+    let mut out = Vec::new();
+    for entry in dir {
+        let path = entry
+            .map_err(|e| format!("{}: {e}", junit.display()))?
+            .path();
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        if path.is_dir() {
+            let report = path.join(STORE_REPORT);
+            if let (Some(stem), true) = (name.strip_prefix(PROFILE), report.is_file()) {
+                out.push((stem.to_owned(), report));
+            }
+        } else if let Some(stem) = name.strip_suffix(".xml") {
+            out.push((stem.to_owned(), path));
+        }
+    }
+    Ok(out)
 }
 
 /// The partitions with no report: every job needs i = 1..=n, all its reports naming the same n.
