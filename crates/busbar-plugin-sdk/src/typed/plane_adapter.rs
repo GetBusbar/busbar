@@ -462,6 +462,8 @@ pub enum Answer<'a> {
     IdSubject(&'a str),
     /// A BODY record beside a render argument (the refused request's body core lends).
     Body(&'a [u8]),
+    /// The catalogue digest inside a TRUST answer's nested tail (TR_CATALOG).
+    TrCatalog(&'a [u8]),
     /// The connect address a R_CONNECT_REQUIRED refusal carries (RF_CONNECT_URL).
     ConnectUrl(&'a [u8]),
     /// A channel attachment (CH_ATTACH): its generation, slot, greet word, reserved word and tail.
@@ -628,6 +630,7 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
         }
         rtag::ID_SUBJECT => Answer::IdSubject(rec.text()?),
         tag::BODY => Answer::Body(rec.body),
+        tag::TR_CATALOG => Answer::TrCatalog(rec.body),
         tag::RF_CONNECT_URL => Answer::ConnectUrl(rec.body),
         tag::CH_ATTACH => {
             let (a, tail) = rec.pod_tail::<wire::ChanAttach>()?;
@@ -1132,6 +1135,8 @@ pub mod types {
         PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
     };
     pub use crate::fail::Fail;
+    /// The most operations one COMMIT carries.
+    pub use crate::records::commit::MAX_OPS;
     /// The ledger words: millionths per unit, and why a count is unread (`Sink::ledger_unread`).
     pub use crate::records::ledger::{LU_TRUNCATED, LU_UNREADABLE, MICROS};
     /// The metric words: kinds (MX_COUNTER, MX_GAUGE, MX_SUMMARY) and ops (MX_ADD, MX_SET, MX_OBSERVE).
