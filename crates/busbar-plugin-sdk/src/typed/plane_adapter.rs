@@ -223,6 +223,8 @@ sink! {
     /// H_PATH written as the one record of its `parts` (a base and a target).
     fn path_parts(parts: &[&[u8]]) |w| w.put_parts(rtag::H_PATH, parts);
     fn up_body(bytes: &[u8]) |w| w.put(tag::UP_BODY, bytes);
+    /// One UP_BODY record of its `parts` (a body with one span replaced, no copy).
+    fn up_body_parts(parts: &[&[u8]]) |w| w.put_parts(tag::UP_BODY, parts);
     fn up_end() |w| w.put(tag::UP_END, &[]);
     fn up_cut() |w| w.put(tag::UP_CUT, &[]);
     /// Start upstream exchange `exchange` (then `method`, `path`, `pair`s, `up_body`).
