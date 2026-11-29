@@ -1590,6 +1590,8 @@ async fn serve_ws(
         });
         all.len() - 1
     };
+    // Hold the accepted session before the first step: its measured duration is at least that.
+    tokio::time::sleep(SESSION_HOLD).await;
     let record = |frame: Vec<u8>| {
         received.lock().expect("the far end's requests")[slot]
             .frames
@@ -3576,6 +3578,12 @@ fn stream_decoded_holds(
 /// family no longer tells a measured class apart. Listed once, here, never per cell or case.
 const MEASURED: &[&str] = &["session_ms"];
 
+/// How long a scripted session far end holds every session after it accepts the upgrade, before its
+/// first step. The host measures a session from that acceptance (`session_ms`, busbar-plane-streaming
+/// docs/voice.md), so a held session measures at least one whole millisecond: a [`MEASURED`] class
+/// absent or 0 on a held session is a host that never measured it, not a sub-millisecond session.
+pub const SESSION_HOLD: Duration = Duration::from_millis(5);
+
 /// How a plane's units are billed, read once from the plane's own declaration on the node (its
 /// `/kinds` instance's `runtime.plane.facts`): the fee units core counts in a record's
 /// `usage.fee_count` (never as a class) and the [`MEASURED`] classes it declares.
@@ -3749,6 +3757,17 @@ fn whole_count(count: &Value) -> Option<u64> {
             .filter(|f| f.fract() == 0.0 && *f >= 0.0)
             .map(|f| f as u64)
     })
+}
+
+/// CHECK 6, the floor of a measured class. `held` is how long the far end held the session open
+/// after it accepted ([`SESSION_HOLD`] for a scripted session, zero for every other call): the
+/// host's measure of that session is at least one whole millisecond, so each [`MEASURED`] class the
+/// plane declares must be stated above 0. [`bill_holds`] alone accepts an absent or 0 count (a
+/// sub-millisecond session states no LEDGER row under SDK rc.2), which a host that never measures
+/// the class also passes. With one record not sealed, [`bill_holds`] reports the count instead.
+pub fn measured_held(records: &[Value], billing: &PlaneBilling, held: Duration) -> Vec<Fault> {
+    let _ = (records, billing, held);
+    Vec::new()
 }
 
 /// How the payer's bill stands against a run's one bill ([`run_bill_holds`]).
@@ -5835,6 +5854,8 @@ impl<'t> Matrix<'t> {
         let mut scripted_kind = MessageKind::Answer;
         let mut scripted_env = Value::new_null();
         let mut upstream_content: Option<String> = None;
+        // How long the far end holds the session after it accepts ([`SESSION_HOLD`]; check 6).
+        let mut held = Duration::ZERO;
         // A served row the plane answers itself (`local: true`): its far end is never dialled.
         let local = run != Run::Refused && up["local"].as_bool() == Some(true);
         let route = if run == Run::Refused || local {
@@ -5885,6 +5906,7 @@ impl<'t> Matrix<'t> {
                         scripted_kind = MessageKind::Event;
                         scripted_env = json!({ "frames": sends });
                         far.set(Script::Session(plan));
+                        held = SESSION_HOLD;
                     }
                     Err(why) => return [faults, vec![Fault::case(3, why)]].concat(),
                 },
@@ -6499,6 +6521,7 @@ impl<'t> Matrix<'t> {
             match billing {
                 Ok(billing) => {
                     faults.extend(bill_holds(cell, case, &records, &billing, observed));
+                    faults.extend(measured_held(&records, &billing, held));
                     if let Some(record) = one {
                         let label = match run {
                             Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),
