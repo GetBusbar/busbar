@@ -9,7 +9,8 @@
 //!
 //! A kind adapter supplies two functions to the `@open` arm: its open (normally [`open`]: the sync `open` over the
 //! borrowed settings, then the async `opened`) and its describe, which owns the WHOLE describe order (schema,
-//! plugin items, kind items in the kind's legacy order; [`describe_head`] is the common prefix).
+//! plugin items, kind items in the kind's legacy order; [`describe_head`] is the common prefix). An optional third, its
+//! settled writer (default [`settled`]), lets a kind write records after the plugin's CONFIG (auth-oidc's endpoint).
 
 use super::conn::{Close, Open, OpenParts, Opened, Read, ReadInto, StartTls, Write};
 use super::{CoreSection, Fail, Fetch, Fetched, Need, NeedErr, Plugin, SecretHandle};
@@ -81,6 +82,7 @@ need! {
     Read<'a> => SecureVec, |r| io::read(r.conn, r.max);
     ReadInto<'a> => bool, |r| io::read_into(r.conn, r.max, r.buf);
     Close => (), |r| io::close(r.conn, r.reusable);
+    io::Dir<'a> => io::DirOut, |r| io::directory(r);
 }
 
 impl Settled<'_, '_> {
@@ -152,6 +154,9 @@ macro_rules! typed_plugin {
         $crate::plugin! { Secret, $T $(, $($arm)*)? }
     };
     (@open $T:ty [$($open:tt)*] [$($describe:tt)*]) => {
+        $crate::typed_plugin! { @open $T [$($open)*] [$($describe)*] [$crate::typed::adapter::settled] }
+    };
+    (@open $T:ty [$($open:tt)*] [$($describe:tt)*] [$($settled:tt)*]) => {
         impl $crate::__wire::plugin::Open for $T {
             fn open(
                 h: &'static $crate::__wire::host::Host,
@@ -163,7 +168,7 @@ macro_rules! typed_plugin {
                 &self,
                 w: &mut $crate::__wire::records::Out<'_>,
             ) -> ::core::result::Result<(), $crate::__wire::records::Full> {
-                $crate::typed::adapter::settled(self, w)
+                $($settled)*(self, w)
             }
             fn check(
                 h: &'static $crate::__wire::host::Host,
