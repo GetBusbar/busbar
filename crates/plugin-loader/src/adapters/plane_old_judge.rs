@@ -139,10 +139,8 @@ fn walk(
                     projected.push(key);
                 }
             }
-            t::WORK => {
-                if rec.pod_tail::<p::WorkRec>().map_err(fault)?.0.op == p::WORK_OPEN {
-                    work_opens += 1;
-                }
+            t::WORK if rec.pod_tail::<p::WorkRec>().map_err(fault)?.0.op == p::WORK_OPEN => {
+                work_opens += 1;
             }
             _ => {}
         }

@@ -5,12 +5,8 @@
 //! `&mut`, drop without `end` = `cancel`. W0-ABI stub: frozen signatures, `todo!()` bodies; L8 fills it.
 
 use busbar_plugin_sdk::host_side::caller::BoxFut;
-#[cfg(test)]
-use busbar_plugin_sdk::records::Records;
 use busbar_plugin_sdk::types::Pair;
 
-#[cfg(test)]
-use crate::FactRef;
 use crate::{CallCx, PortError};
 
 pub type PlaneSession = crate::KindSession<busbar_plugin_sdk::host_side::boundary::kind::Plane>;

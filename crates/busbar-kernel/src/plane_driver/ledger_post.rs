@@ -17,7 +17,8 @@
 //! An unpriced thing (its subject lane has no price for it at the posting's rate era) fails closed: it is not
 //! posted (not billed), and it is logged, once per (subject, thing) per process, and counted.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock, PoisonError, Weak};
 
 use busbar_contract::Count;
@@ -67,10 +68,10 @@ fn priced(
 
 /// One stater's kept totals as the counts a posting takes: each priced thing at its latest total (micros);
 /// each unpriced one logged once and left out.
-fn priced_counts(
+fn priced_counts<'r>(
     stater: &Stater,
     lane: &str,
-    rows: &BTreeMap<String, u64>,
+    rows: impl IntoIterator<Item = (&'r str, u64)>,
     fallback: Option<&RateCard>,
     era: RawRateEra,
     at_s: u64,
@@ -78,7 +79,7 @@ fn priced_counts(
     let mut counts = BTreeMap::new();
     for (thing, total) in rows {
         if priced(fallback, lane, thing, era, at_s) {
-            counts.insert(thing.clone(), Count::from_micros(i128::from(*total)));
+            counts.insert(String::from(thing), Count::from_micros(i128::from(total)));
         } else {
             unpriced(stater, thing);
         }
@@ -89,16 +90,27 @@ fn priced_counts(
 /// An unpriced thing: not billed. Logged once per (subject, thing) per process, counted every time.
 #[cold]
 fn unpriced(stater: &Stater, thing: &str) {
-    static SEEN: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
+    // The (subject, thing) pairs already logged, by stater (its subject `kind/instance`): looked up by the
+    // borrowed thing, copied in only on first sight.
+    static SEEN: OnceLock<Mutex<foldhash::HashMap<Stater, foldhash::HashSet<Box<str>>>>> =
+        OnceLock::new();
     metrics::counter!(UNPRICED_TOTAL, "kind" => stater.kind.word()).increment(1);
-    let first = SEEN
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert((
-            format!("{}/{}", stater.kind.word(), stater.instance),
-            thing.to_owned(),
-        ));
+    let first = {
+        let mut seen = SEEN
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match seen.get_mut(stater) {
+            Some(things) if things.contains(thing) => false,
+            Some(things) => things.insert(Box::<str>::from(thing)),
+            None => {
+                let mut things = foldhash::HashSet::default();
+                things.insert(Box::<str>::from(thing));
+                seen.insert(stater.clone(), things);
+                true
+            }
+        }
+    };
     if first {
         tracing::warn!(
             subject = %format_args!("{}/{}", stater.kind.word(), stater.instance),
@@ -122,7 +134,7 @@ pub(crate) fn post_unit(
         let counts = priced_counts(
             &stater,
             &lane,
-            &things,
+            things.iter().map(|(thing, total)| (thing.as_str(), *total)),
             Some(m.cost.rate_card()),
             era,
             m.arrived,
@@ -152,7 +164,11 @@ pub(crate) fn post_unit(
 
 /// Post one stater's rows with no request account: to the plugin's system identity, no budget target, at the
 /// current rate era (recorded and metered, never charged to a principal).
-fn post_system(gov: &GovState, stater: &Stater, rows: &BTreeMap<String, u64>) {
+fn post_system<'r>(
+    gov: &GovState,
+    stater: &Stater,
+    rows: impl IntoIterator<Item = (&'r str, u64)>,
+) {
     let now = crate::store::now();
     let era = crate::rate_apply::era_at(now.saturating_mul(1000));
     let lane = lane_of(stater);
@@ -201,44 +217,67 @@ impl KernelLedgerSink {
     }
 }
 
+/// One `plugin_ledger` audit row for `stater` on request `key`: resource `request:<key> <kind>/<instance> <tail>`,
+/// principal `plugin:<kind>/<instance>`. Both are written into one buffer sized for them.
+fn record_row(
+    key: LedgerKey,
+    stater: &Stater,
+    outcome: &'static str,
+    tail_len: usize,
+    tail: std::fmt::Arguments<'_>,
+) {
+    let kind = stater.kind.word();
+    let subject_len = kind.len() + 1 + stater.instance.len();
+    // "request:" + key (at most 20 digits) + " " + subject + " " + tail, then "plugin:" + subject.
+    let mut text = String::with_capacity(8 + 20 + 2 + tail_len + 7 + 2 * subject_len);
+    // Writing into a String cannot fail.
+    let _ = write!(text, "request:{} ", key.get());
+    text.push_str(kind);
+    text.push('/');
+    text.push_str(&stater.instance);
+    text.push(' ');
+    let _ = text.write_fmt(tail);
+    let resource_end = text.len();
+    text.push_str("plugin:");
+    text.push_str(kind);
+    text.push('/');
+    text.push_str(&stater.instance);
+    let (resource, principal) = text.split_at(resource_end);
+    super::CoreAudit.record("plugin_ledger", resource, outcome, principal);
+}
+
 impl LedgerSink for KernelLedgerSink {
     fn audited(&self, key: LedgerKey, stater: &Stater, thing: &str, total_micros: u64) {
-        let resource = format!(
-            "request:{} {}/{} {thing}={total_micros}",
-            key.get(),
-            stater.kind.word(),
-            stater.instance
+        // "=" + total (at most 20 digits).
+        record_row(
+            key,
+            stater,
+            "applied",
+            thing.len() + 21,
+            format_args!("{thing}={total_micros}"),
         );
-        let principal = format!("plugin:{}/{}", stater.kind.word(), stater.instance);
-        super::CoreAudit.record("plugin_ledger", &resource, "applied", &principal);
     }
 
     fn unread(&self, key: LedgerKey, stater: &Stater, reason: u8) {
-        let resource = format!(
-            "request:{} {}/{} unread:{reason}",
-            key.get(),
-            stater.kind.word(),
-            stater.instance
-        );
-        let principal = format!("plugin:{}/{}", stater.kind.word(), stater.instance);
-        super::CoreAudit.record("plugin_ledger", &resource, "degraded", &principal);
+        // "unread:" + reason (at most 3 digits).
+        record_row(key, stater, "degraded", 10, format_args!("unread:{reason}"));
     }
 
     fn unattributed(&self, _key: LedgerKey, stater: &Stater, thing: &str, total_micros: u64) {
         metrics::counter!(UNATTRIBUTED_TOTAL, "kind" => stater.kind.word()).increment(1);
         if let Some(gov) = self.gov.upgrade() {
-            post_system(
-                &gov,
-                stater,
-                &BTreeMap::from([(thing.to_owned(), total_micros)]),
-            );
+            post_system(&gov, stater, std::iter::once((thing, total_micros)));
         }
     }
 
     fn unposted(&self, _key: LedgerKey, rows: BTreeMap<Stater, BTreeMap<String, u64>>) {
         if let Some(gov) = self.gov.upgrade() {
             for (stater, things) in &rows {
-                post_system(&gov, stater, things);
+                post_system(
+                    &gov,
+                    stater,
+                    things.iter().map(|(thing, total)| (thing.as_str(), *total)),
+                );
             }
         }
     }
