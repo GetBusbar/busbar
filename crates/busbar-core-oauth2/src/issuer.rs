@@ -689,7 +689,8 @@ impl Issuer {
             ))
             .build()
             .map_err(AsBuildError::Service)?;
-        let plain_metadata = (!identity.fapi2()).then(|| plain_metadata(&server));
+        let plain_metadata =
+            (!identity.fapi2()).then(|| plain_metadata(&server, !identity.clients.is_empty()));
         let mut dpop_verifiers = oauth_as::jwt::JwsVerifiers::new();
         dpop_verifiers.install(Arc::new(Es256Verifier));
         dpop_verifiers.install(Arc::new(Ps256Verifier));
@@ -813,13 +814,26 @@ fn fapi2_posture(mut config: ServerConfig, identity: &AsIdentity) -> ServerConfi
         .with_jws_alg_allow_list(oauth_as::jwt::AlgAllowList::fapi())
 }
 
-fn plain_metadata(server: &AsServer) -> bytes::Bytes {
+/// The plain posture's RFC 8414 document. RFC 8414 s2 lists what the token endpoint ACCEPTS, so
+/// `private_key_jwt` and the asymmetric algorithms its assertions are verified under are listed
+/// exactly when `issuer.clients:` declares a client that authenticates that way (registration
+/// carries no key, so no other client can). `client_secret_jwt`, HS256 and the DPoP members are
+/// never listed here.
+fn plain_metadata(server: &AsServer, provisioned: bool) -> bytes::Bytes {
     let mut meta = server.metadata();
     meta.token_endpoint_auth_methods_supported.retain(|m| {
         m != oauth_as::client_assertion::CLIENT_SECRET_JWT
-            && m != oauth_as::client_assertion::PRIVATE_KEY_JWT
+            && (provisioned || m != oauth_as::client_assertion::PRIVATE_KEY_JWT)
     });
-    meta.token_endpoint_auth_signing_alg_values_supported = None;
+    let algs = meta.token_endpoint_auth_signing_alg_values_supported.take();
+    meta.token_endpoint_auth_signing_alg_values_supported = provisioned
+        .then(|| {
+            algs.unwrap_or_default()
+                .into_iter()
+                .filter(|alg| alg != "HS256")
+                .collect::<Vec<_>>()
+        })
+        .filter(|algs| !algs.is_empty());
     meta.dpop_signing_alg_values_supported = None;
     let document = busbar_contract::json::to_vec(&meta)
         .expect("the RFC 8414 document is plain JSON and serializes");
