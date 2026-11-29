@@ -90,7 +90,7 @@ pub enum Billing {
     /// A COUNTED non-token unit the provider billed: a rerank's search units. The
     /// `class` is the plane's DATA — the meter-class string it declares and an operator prices under
     /// `rate_card.<member>.units` (#77(1)/(4)); this crate names no class. Ledgered verbatim as that
-    /// open class (#71); a present rate card silent about it refuses (#42), an absent rate card reads 0.
+    /// open class (#71); a present rate card with no entry for its lane refuses (#42), one that leaves the class out bills it nothing, and an absent rate card reads 0.
     Counted { class: String, count: u64 },
 }
 

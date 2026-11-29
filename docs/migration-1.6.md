@@ -692,8 +692,8 @@ review them:
 
 - Gemini tool-use prompt tokens. 1.5.5 counted input as `promptTokenCount -
   cachedContentTokenCount` and never read `toolUsePromptTokenCount`. 1.6.0 counts input the same
-  way. It meters the tool-use prompt tokens as their own price-optional unit,
-  `tool_use_prompt_tokens`. A price-optional unit is always recorded and can be limited and
+  way. It meters the tool-use prompt tokens as their own unit,
+  `tool_use_prompt_tokens`. The unit is always recorded and can be limited and
   budgeted by count. A rate card may leave it unpriced, and it then costs nothing. A Gemini lane
   therefore bills what 1.5.5 billed until you price the unit, which you do with
   `pools.rate_card.<lane>.units.tool_use_prompt_tokens: "<rate>"`. Unproven: whether Google bills
@@ -711,7 +711,7 @@ review them:
   1.6.0 also ledgers it on chat when Cohere reports it. The upgrade writes the unit at 0, so the
   bill is unchanged until you price it.
 - Cohere chat `classifications`. 1.5.5 never read `billed_units.classifications`. 1.6.0 counts it
-  on chat as its own price-optional unit, `classifications`. It costs nothing until you price it
+  on chat as its own unit, `classifications`. It costs nothing until you price it
   with `pools.rate_card.<lane>.units.classifications: "<rate>"`, and a rate card needs no line for
   it.
 
@@ -749,16 +749,16 @@ state. Two of those counts are not token classes:
   input or output.
 
 Both classes are always recorded and can be limited and budgeted by count. Neither counts toward
-the `tokens` sum. They differ in pricing:
+the `tokens` sum. Like every declared unit, an unpriced one is recorded, billed nothing and
+never refuses a configuration:
 
-- `tool_use_prompt_tokens` is PRICE-OPTIONAL (`UC_PRICE_OPTIONAL`). A rate card that leaves it out
-  prices it at nothing and is not refused. To charge it, write it by name:
+- A `streams.rate_card` lane that leaves `tool_use_prompt_tokens` out prices it at nothing. To
+  charge it, write it by name:
   `streams.rate_card.<lane>.units.tool_use_prompt_tokens: <rate>`.
-- `unitemized_tokens` is PRICE-REQUIRED, like every other streams class. The llm plane declares
-  the same name the same way: one rule per class name across planes. A `streams.rate_card` lane
-  that does not price `unitemized_tokens` is REFUSED at boot, on reload and on every apply. Add
+- A lane that leaves `unitemized_tokens` out prices it at nothing too. The llm plane declares the
+  same name the same way. To charge it, add
   `streams.rate_card.<lane>.units.unitemized_tokens: <rate>` (for example your text input rate,
-  or `0` to leave it free on purpose) before you start 1.6.0.
+  or `0` to leave it free on purpose).
 
 Some Gemini Live reports cannot be counted as Google stated them. The OpenAI Realtime reader
 applies the same rules:
@@ -1466,8 +1466,9 @@ built against an earlier 1.6.0 development SDK changes; the identifiers and valu
 - Row 9: a plane that pushes on a caller's behalf states `plane::held_push(d)` and sets the target once with
   `PUSH_TARGET` (`PushTargetRec`, `PT_DELETE` to remove it); a later push names the reference core answered, never
   a URL or a header. A DATA unit's push that carries its own address is refused (BUSBAR-7120).
-- Row 10: `UsageClassRec { _r }` is `UsageClassRec { flags }`: 0 (the price is required) unless the class may be
-  unpriced (`UC_PRICE_OPTIONAL`).
+- Row 10 (superseded by SDK rc.2): the usage-class flags left with the plane's money records. A plane states its
+  ledger things with the generic `D_LEDGER` item, and every thing may stay unpriced: it is recorded, billed nothing
+  and never refuses a configuration.
 - Row 11: usage a plane cannot read is one `USAGE_UNREAD` record (`UR_UNREADABLE` or `UR_TRUNCATED`).
 - Row 12: a store states `FB_ATOMIC_COMMIT` in its one `facts` call (`facts(.. | store::FB_ATOMIC_COMMIT)`) and its
   conformance subject implements `Subject::interrupt_next_commit`, so the kit's crash case
