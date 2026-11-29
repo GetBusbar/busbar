@@ -56,46 +56,6 @@ crate::kind! {
         async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail>;
 
         extras {
-            /// States D_RESOLVES_OFFLINE (empty body): this image resolves with no operator instance settings and
-            /// no network, so core may resolve its references at `--validate` and config time. Only a compiled-in
-            /// image may state it; a dropped-in one is refused at admission.
-            pub fn resolves_offline(d: &mut crate::plugin::Describe<'_>) {
-                d.item(tag::D_RESOLVES_OFFLINE, &[]);
-            }
-
-            /// Declares one secret-reference shorthand (D_SUGAR: SugarRec + word, key, shown, names), over
-            /// `Describe::item` (IF §8.2).
-            pub fn sugar(
-                d: &mut crate::plugin::Describe<'_>,
-                role: u32,
-                flags: u32,
-                word: &str,
-                key: &str,
-                shown: &str,
-                names: &str,
-            ) {
-                // A body that cannot be built (a text past the 16 MiB record cap) declares nothing; core's
-                // `decode_sugars` bounds every real word, key and text far below that.
-                if let Some(body) = sugar_body(role, flags, [word, key, shown, names]) {
-                    d.item(tag::D_SUGAR, &body);
-                }
-            }
-
-            /// The D_SUGAR item body: the SugarRec, then exactly four TEXT records (word, key, shown, names).
-            fn sugar_body(role: u32, flags: u32, texts: [&str; 4]) -> Option<Vec<u8>> {
-                use crate::records::{Reply, Writer};
-                use zerocopy::IntoBytes;
-
-                let mut tail = Reply::new();
-                for text in texts {
-                    tail.put_text(crate::records::tag::TEXT, text).ok()?;
-                }
-                let mut body = Vec::with_capacity(size_of::<SugarRec>() + tail.len());
-                body.extend_from_slice(SugarRec { role, flags }.as_bytes());
-                body.extend_from_slice(tail.as_bytes());
-                Some(body)
-            }
-
             /// The host side of the secret kind: a typed face over busbar-ffi's `Instance` (IF §10.4).
             /// `live` points into the plugin image and is valid because `inst` holds the image (I13).
             #[cfg(feature = "host")]
@@ -147,30 +107,6 @@ crate::kind! {
             #[cfg(test)]
             mod tests {
                 use super::*;
-                use crate::records::{Records, tag};
-
-                #[test]
-                fn a_sugar_body_is_the_rec_then_four_text_records_in_order() {
-                    let texts = ["env", "key", "VAR", "the variable"];
-                    let body = sugar_body(SUGAR_ROLE_FILL, SUGAR_ALIAS, texts).unwrap();
-                    assert_eq!(body[..4], SUGAR_ROLE_FILL.to_ne_bytes());
-                    assert_eq!(body[4..8], SUGAR_ALIAS.to_ne_bytes());
-                    let read: Vec<&str> = Records::new(&body[8..])
-                        .map(|r| {
-                            let r = r.unwrap();
-                            assert_eq!(r.tag, tag::TEXT);
-                            r.text().unwrap()
-                        })
-                        .collect();
-                    assert_eq!(read, texts);
-                }
-
-                #[test]
-                fn an_empty_shown_text_is_still_a_record() {
-                    let body =
-                        sugar_body(SUGAR_ROLE_PATH, 0, ["file", "path", "", "the file"]).unwrap();
-                    assert_eq!(Records::new(&body[8..]).count(), 4);
-                }
 
                 #[test]
                 fn the_kind_states_its_numbers() {

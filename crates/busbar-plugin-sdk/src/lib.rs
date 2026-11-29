@@ -113,6 +113,7 @@ pub mod slots;
 #[cfg(feature = "json")]
 pub mod spans;
 pub mod stamp;
+pub mod typed;
 pub mod types;
 pub mod unit_sum;
 /// What an upstream's answer means: the status classes and their dispositions (moved from busbar-contract).
