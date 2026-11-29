@@ -12,7 +12,7 @@
 //! plugin items, kind items in the kind's legacy order; [`describe_head`] is the common prefix). An optional third, its
 //! settled writer (default [`settled`]), lets a kind write records after the plugin's CONFIG (auth-oidc's endpoint).
 
-use super::conn::{Close, Open, OpenParts, Opened, Read, ReadInto, StartTls, Write};
+use super::conn::{Close, Conn, Open, OpenParts, Opened, Read, ReadInto, StartTls, Tls, Write};
 use super::{
     Child, ChildAnswer, CoreSection, Fail, Fetch, FetchHead, Fetched, Need, NeedErr, Plugin,
     SecretHandle,
@@ -59,6 +59,63 @@ impl<'h> Ctx<'h> {
         need: N,
     ) -> impl Future<Output = Result<N::Answer, NeedErr>> + Send + 'a {
         need.ask()
+    }
+
+    /// CONN in one line each (sugar over `need` with the `typed::conn` requests; the same futures, nothing copied):
+    /// dial `dest` with `tls` under egress class `egress`.
+    pub fn conn_open<'a>(
+        &self,
+        dest: &'a str,
+        tls: Tls<'a>,
+        egress: u32,
+    ) -> impl Future<Output = Result<Opened, NeedErr>> + Send + 'a {
+        self.need(Open { dest, tls, egress })
+    }
+
+    /// Write all of `bytes` to `conn`.
+    pub fn write<'a>(
+        &self,
+        conn: &'a Conn,
+        bytes: &'a [u8],
+    ) -> impl Future<Output = Result<(), NeedErr>> + Send + 'a {
+        self.need(Write { conn, bytes })
+    }
+
+    /// Read up to `max` bytes from `conn` into a fresh wiped buffer.
+    pub fn read<'a>(
+        &self,
+        conn: &'a Conn,
+        max: u32,
+    ) -> impl Future<Output = Result<SecureVec, NeedErr>> + Send + 'a {
+        self.need(Read { conn, max })
+    }
+
+    /// Read up to `max` bytes from `conn`, appended to `buf`; answers whether the peer closed.
+    pub fn read_into<'a>(
+        &self,
+        conn: &'a Conn,
+        max: u32,
+        buf: &'a mut SecureVec,
+    ) -> impl Future<Output = Result<bool, NeedErr>> + Send + 'a {
+        self.need(ReadInto { conn, max, buf })
+    }
+
+    /// Upgrade `conn` to TLS in band (STARTTLS).
+    pub fn starttls<'a>(
+        &self,
+        conn: &'a Conn,
+        tls: Tls<'a>,
+    ) -> impl Future<Output = Result<(), NeedErr>> + Send + 'a {
+        self.need(StartTls { conn, tls })
+    }
+
+    /// Close `conn`; `reusable` hands it back to the host's pool.
+    pub fn close(
+        &self,
+        conn: Conn,
+        reusable: bool,
+    ) -> impl Future<Output = Result<(), NeedErr>> + Send + 'static {
+        self.need(Close { conn, reusable })
     }
 }
 
