@@ -14,3 +14,7 @@ as engine code. The product pin (dist/default/Cargo.toml `busbar-plane-models`) 
 corpus; the engine owns this copy so updating the product cannot silently remove cross-dialect coverage.
 `xdialect/shapes.tsv` verifies every vendor document's digest when the table is loaded. A row that fails
 against the product is a translation finding, never quarantined here.
+
+`docs/protocols.md` is the same revision's `docs/protocols.md`, byte for byte: the cases' `dropped` rows
+name lines of it (`doc: docs/protocols.md`), read from this directory as the plane repository root
+(`busbar_plugin_test::spec::plane_root` stops at a directory holding this file).
