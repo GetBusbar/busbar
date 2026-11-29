@@ -100,8 +100,8 @@ pub struct PlaneDescribe {
     /// The declared usage classes: a shared list, made once when the describe is decoded, so a session that
     /// freezes its declaration shares it and copies none.
     pub usage_classes: Arc<[UsageClass]>,
-    /// INTERFACE-MOVE row 10: the declared usage classes that state UC_PRICE_OPTIONAL (they may stay unpriced
-    /// and then cost nothing); every other declared class is price-required, judged once at config apply.
+    /// The declared classes a lane may leave unpriced (recorded, billed nothing, never refused). SDK rc.2
+    /// declares every ledger thing this way; judged once at config apply.
     pub price_optional: Vec<Box<str>>,
     pub tick_s: Option<u64>,
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the ROUTE_ADMIN routes, for K8's admin document merge (round 8).
