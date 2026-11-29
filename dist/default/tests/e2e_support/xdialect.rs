@@ -3623,13 +3623,13 @@ fn stream_decoded_holds(
 }
 
 /// The classes whose count the HOST measures while a unit runs, never a far end's stated count, so
-/// no case can state it exactly: each with the unit family its plane must declare it in
-/// (`billable_classes`) for it to be measured here. A plane that does not declare it so has it
-/// judged exactly, as any class. `session_ms`: a streaming session's duration, the whole
-/// milliseconds from the far end's acceptance on the host's monotonic clock (busbar-plane-streaming
-/// docs/voice.md), declared `UNIT_MILLISECONDS` (family `duration`). Listed once, here, never per
-/// cell or case.
-const MEASURED: &[(&str, &str)] = &[("session_ms", "duration")];
+/// no case can state it exactly: measured here when the plane declares the class
+/// (`billable_classes`); a plane that does not declare it has it judged exactly, as any class.
+/// `session_ms`: a streaming session's duration, the whole milliseconds from the far end's
+/// acceptance on the host's monotonic clock (busbar-plane-streaming docs/voice.md). Read by name:
+/// SDK rc.2 carries no unit on a ledger thing, so every declared class is family `count` and a
+/// family no longer tells a measured class apart. Listed once, here, never per cell or case.
+const MEASURED: &[&str] = &["session_ms"];
 
 /// How a plane's units are billed, read once from the plane's own declaration on the node (its
 /// `/kinds` instance's `runtime.plane.facts`): the fee units core counts in a record's
@@ -3638,7 +3638,7 @@ const MEASURED: &[(&str, &str)] = &[("session_ms", "duration")];
 pub struct PlaneBilling {
     /// `fee_units`: a case's count of one is judged against `usage.fee_count`.
     pub fee_units: BTreeSet<String>,
-    /// The [`MEASURED`] classes the plane declares in their family: billed above 0, never compared
+    /// The [`MEASURED`] classes the plane declares: billed above 0, never compared
     /// as a count.
     pub measured: BTreeSet<String>,
 }
@@ -3661,12 +3661,12 @@ impl PlaneBilling {
             .ok_or_else(|| format!("the plane's facts list no `billable_classes`: {facts}"))?;
         let measured = MEASURED
             .iter()
-            .filter(|(class, family)| {
-                declared.iter().any(|row| {
-                    row["class"].as_str() == Some(*class) && row["family"].as_str() == Some(*family)
-                })
+            .filter(|class| {
+                declared
+                    .iter()
+                    .any(|row| row["class"].as_str() == Some(**class))
             })
-            .map(|(class, _)| (*class).to_owned())
+            .map(|class| (*class).to_owned())
             .collect();
         Ok(PlaneBilling {
             fee_units,
