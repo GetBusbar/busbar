@@ -386,11 +386,12 @@ impl<'a> Request<'a> {
     }
 }
 
-/// The records of one async request, read in place.
+/// The records of one async request, read in place. A record core sent twice: the last one counts.
 fn find(bytes: &[u8], want: u16) -> Option<&[u8]> {
     Records::new(bytes)
         .map_while(Result::ok)
-        .find(|rec| rec.tag == want)
+        .filter(|rec| rec.tag == want)
+        .last()
         .map(|rec| rec.body)
 }
 fn text(bytes: &[u8], want: u16) -> Option<&str> {
@@ -407,7 +408,8 @@ fn fact(bytes: &[u8], key: u32) -> Option<u64> {
         .map_while(Result::ok)
         .filter(|rec| rec.tag == tag::FACT)
         .filter_map(|rec| rec.pod::<FactRec>().ok())
-        .find(|f| f.key == key)
+        .filter(|f| f.key == key)
+        .last()
         .map(|f| f.value)
 }
 
@@ -836,4 +838,122 @@ macro_rules! __typed_auth {
             }
         }
     };
+}
+
+/// Every record of a request in order, for a plugin that judges the request's shape itself (duplicates, records
+/// it does not know): `Some(Ok((tag, body)))`, then `Some(Err(()))` once at a framing fault, which ends the walk.
+fn walk(bytes: &[u8]) -> impl Iterator<Item = Result<(u16, &[u8]), ()>> {
+    let mut recs = Records::new(bytes);
+    let mut done = false;
+    core::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        match recs.next()? {
+            Ok(rec) => Some(Ok((rec.tag, rec.body))),
+            Err(_) => {
+                done = true;
+                Some(Err(()))
+            }
+        }
+    })
+}
+
+/// One record of a login request, as `LoginIn::records` walks them (the body as sent, not judged).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginRecord<'a> {
+    ReturnTo(&'a [u8]),
+    RedirectUri(&'a [u8]),
+    StateKey(&'a [u8]),
+    Nonce(&'a [u8]),
+    CallbackQuery(&'a [u8]),
+    State(&'a [u8]),
+    Username(&'a [u8]),
+    Password(&'a [u8]),
+    Connect(&'a [u8]),
+    Scope(&'a [u8]),
+    /// A record this vocabulary does not name for a login.
+    Other,
+    /// The request's framing is broken here; the walk ends.
+    Malformed,
+}
+
+impl<'a> LoginIn<'a> {
+    /// Every record in order, duplicates included.
+    pub fn records(&self) -> impl Iterator<Item = LoginRecord<'a>> + use<'a> {
+        walk(self.0).map(|rec| {
+            let Ok((t, b)) = rec else {
+                return LoginRecord::Malformed;
+            };
+            match t {
+                atag::L_RETURN_TO => LoginRecord::ReturnTo(b),
+                atag::L_REDIRECT_URI => LoginRecord::RedirectUri(b),
+                atag::L_STATE_KEY => LoginRecord::StateKey(b),
+                atag::L_NONCE => LoginRecord::Nonce(b),
+                atag::L_CALLBACK_QUERY => LoginRecord::CallbackQuery(b),
+                atag::L_STATE => LoginRecord::State(b),
+                atag::L_USERNAME => LoginRecord::Username(b),
+                atag::L_PASSWORD => LoginRecord::Password(b),
+                atag::L_CONNECT => LoginRecord::Connect(b),
+                atag::L_SCOPE => LoginRecord::Scope(b),
+                _ => LoginRecord::Other,
+            }
+        })
+    }
+}
+
+/// One record of a frame request, as `FrameIn::records` walks them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameRecord<'a> {
+    /// The frame head: `last` = the stream's orderly end; `known` = no flag bit core does not define and no
+    /// reserved bits set.
+    Head {
+        last: bool,
+        known: bool,
+    },
+    Chain(&'a [u8]),
+    Payload(&'a [u8]),
+    /// Core's clock, seconds.
+    Now(u64),
+    /// Another fact (a key this frame vocabulary does not name).
+    Fact,
+    /// A record this vocabulary does not name for a frame.
+    Other,
+    /// The framing (or a head or fact body) is broken here; the walk ends.
+    Malformed,
+}
+
+impl<'a> FrameIn<'a> {
+    /// Every record in order, duplicates included.
+    pub fn records(&self) -> impl Iterator<Item = FrameRecord<'a>> + use<'a> {
+        let mut broken = false;
+        walk(self.0).map_while(move |rec| {
+            if broken {
+                return None;
+            }
+            let rec = rec.ok().and_then(|(t, b)| frame_record(t, b));
+            broken = rec.is_none();
+            Some(rec.unwrap_or(FrameRecord::Malformed))
+        })
+    }
+}
+
+fn frame_record(t: u16, b: &[u8]) -> Option<FrameRecord<'_>> {
+    use zerocopy::FromBytes as _;
+    Some(match t {
+        atag::FR_HEAD => {
+            let h = wire::FrameRec::read_from_bytes(b).ok()?;
+            FrameRecord::Head {
+                last: h.flags & wire::FRAME_LAST != 0,
+                known: h.flags & !wire::FRAME_LAST == 0 && h._r == 0,
+            }
+        }
+        atag::FR_CHAIN => FrameRecord::Chain(b),
+        atag::FR_PAYLOAD => FrameRecord::Payload(b),
+        tag::FACT => match FactRec::read_from_bytes(b).ok()? {
+            f if f.key == wire::F_NOW_S => FrameRecord::Now(f.value),
+            _ => FrameRecord::Fact,
+        },
+        _ => FrameRecord::Other,
+    })
 }
