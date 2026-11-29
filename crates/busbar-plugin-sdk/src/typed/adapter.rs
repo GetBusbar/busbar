@@ -166,6 +166,13 @@ macro_rules! typed_plugin {
         $crate::__typed_secret! { $T }
         $crate::plugin! { Secret, $T $(, $($arm)*)? }
     };
+    (Store, $T:ty $(, $($arm:tt)*)?) => {
+        $crate::typed_plugin! { @open $T
+            [$crate::typed::adapter::open::<$T>]
+            [$crate::typed::store_adapter::describe::<$T>] }
+        $crate::__typed_store! { $T }
+        $crate::plugin! { Store, $T $(, $($arm)*)? }
+    };
     (@open $T:ty [$($open:tt)*] [$($describe:tt)*]) => {
         $crate::typed_plugin! { @open $T [$($open)*] [$($describe)*] [$crate::typed::adapter::settled] }
     };
