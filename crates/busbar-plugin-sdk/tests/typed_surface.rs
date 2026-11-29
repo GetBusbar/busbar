@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The typed plugin interface's public surface, held exactly: the trait files (`typed.rs`, `typed/secret.rs`) name
+//! The typed plugin interface's public surface, held exactly: the trait files (`typed.rs`, `typed/conn.rs`, `typed/secret.rs`, `typed/hook.rs`, `typed/export.rs`) name
 //! no ABI type (only the adapters do), and their top-level public items are the list below. A change to what a
 //! plugin implements is a deliberate edit here, never a side effect of an ABI change.
 
-const TRAIT_FILES: [&str; 3] = ["src/typed.rs", "src/typed/conn.rs", "src/typed/secret.rs"];
+const TRAIT_FILES: [&str; 5] = [
+    "src/typed.rs",
+    "src/typed/conn.rs",
+    "src/typed/export.rs",
+    "src/typed/hook.rs",
+    "src/typed/secret.rs",
+];
 
 /// What only an adapter may name: the rc.2 wire's records, tags, call and out shapes, status and host table.
 const WIRE: [&str; 12] = [
@@ -74,6 +80,10 @@ fn the_public_surface_is_exactly_this() {
         "src/typed.rs: enum CoreSection",
         "src/typed.rs: mod adapter",
         "src/typed.rs: mod conn",
+        "src/typed.rs: mod export",
+        "src/typed.rs: mod export_adapter",
+        "src/typed.rs: mod hook",
+        "src/typed.rs: mod hook_adapter",
         "src/typed.rs: mod secret",
         "src/typed.rs: mod secret_adapter",
         "src/typed.rs: struct Child",
@@ -95,6 +105,12 @@ fn the_public_surface_is_exactly_this() {
         "src/typed/conn.rs: struct StartTls",
         "src/typed/conn.rs: struct Write",
         "src/typed/conn.rs: use crate::need::api::{Conn, Opened, Tls}",
+        "src/typed/export.rs: struct Confirmed",
+        "src/typed/export.rs: struct Delivery",
+        "src/typed/export.rs: trait Export",
+        "src/typed/export.rs: use super::export_adapter::{",
+        "src/typed/hook.rs: trait Hook",
+        "src/typed/hook.rs: use super::hook_adapter::{",
         "src/typed/secret.rs: enum Role",
         "src/typed/secret.rs: struct Sugar",
         "src/typed/secret.rs: trait Secret",
