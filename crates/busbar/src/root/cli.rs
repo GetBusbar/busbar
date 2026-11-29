@@ -683,11 +683,13 @@ pub(crate) async fn validate_config_command() -> i32 {
     let ignore_overlay = argv.ignore_overlay;
 
     // The refusals of the stages boot runs before it reads the configuration (process start, the
-    // migration, the operator credential) are boot's own: the same condition prints the same code
-    // and message here as at boot.
+    // operator credential) are boot's own: the same condition prints the same code and message here
+    // as at boot.
     // Old settings are migrated, never refused: an unstamped (1.5.5) config.yaml is judged as boot
     // runs it, the document boot's migration plans in memory, and the plan's report is said. Nothing
-    // is written.
+    // is written. A refused plan is a refused configuration (BUSBAR-3015, as every --validate config
+    // refusal), unless process start refused the plugins directory the plan read under: that is
+    // boot's start refusal and keeps its code (BUSBAR-9007).
     match crate::root::migrate::plan_for_validate(
         &config_path,
         argv.providers_flag_given(),
@@ -700,7 +702,12 @@ pub(crate) async fn validate_config_command() -> i32 {
             }
         }
         Err(refusal) => {
-            eprintln!("[error] {}", diagnostics::BOOT_FATAL_ERROR.coded(refusal));
+            let code = if crate::root::boot::start_refusal().is_some() {
+                &diagnostics::BOOT_FATAL_ERROR
+            } else {
+                &diagnostics::CLI_VALIDATE_CONFIG_INVALID
+            };
+            eprintln!("[error] {}", code.coded(refusal));
             return EXIT_FAILURE;
         }
     }
