@@ -10,19 +10,19 @@
 
 use super::*;
 
-use busbar_ffi::host::{OpenAnswer, OutLease};
-use busbar_ffi::image::Admitted;
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::host_side::caller::InstanceLimits;
-use busbar_plugin_abi::host_side::driver::{Image, Instance, InstanceParts};
-use busbar_plugin_abi::host_side::HOST;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plugin::{Endpoints, Open};
-use busbar_plugin_abi::records::Out;
-use busbar_plugin_abi::resource_admission::{decode_selection, write_selection, Scope};
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::Plane;
+use crate::host_fns::HOST;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+use busbar_plugin_sdk::ffi::image::Admitted;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Endpoints, Open};
+use busbar_plugin_sdk::records::Out;
+use busbar_plugin_sdk::resource_admission::{decode_selection, write_selection, Scope};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::Plane;
 
 use crate::instance::SlotRecord;
 
@@ -145,7 +145,7 @@ mod image {
         }
     }
 
-    busbar_plugin_abi::plugin!(Plane, Selector);
+    busbar_plugin_sdk::plugin!(Plane, Selector);
 }
 
 /// A fresh instance of the selecting image (max_out 64 KiB) and the adapter over it, with route 1 opted into

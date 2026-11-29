@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use busbar_contract::plugin_rows::{Provenance, Row, Skipped, Trust};
-use busbar_plugin_abi::records::tag;
+use busbar_plugin_sdk::records::tag;
 
 use crate::registry::{LoadablePlugin, PluginRegistry, SkippedPlugin};
 use crate::sign::Verdict;

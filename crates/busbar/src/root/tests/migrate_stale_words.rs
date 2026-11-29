@@ -49,10 +49,29 @@ fn an_old_export_stream_is_refused_naming_the_new_one() {
 #[test]
 fn an_old_export_field_is_refused_naming_the_new_one() {
     refused(
-        "export:\n  e: {module: m, fields: [tokens_in]}\n",
+        "export:\n  e: {module: m, fields: [model_served]}\n",
         "export.e.fields",
-        "units_in",
+        "member_served",
     );
+}
+
+/// F10: a field that carried one plane's record shape is retired from core, so the refusal says to
+/// remove it (the plane states that value as its own declared fact), never names a core word.
+#[test]
+fn a_retired_export_field_is_refused_saying_to_remove_it() {
+    for old in [
+        "tokens_in",
+        "tokens_out",
+        "provider",
+        "messages",
+        "finish_reason",
+    ] {
+        refused(
+            &format!("export:\n  e: {{module: m, fields: [{old}]}}\n"),
+            "export.e.fields",
+            "Remove it",
+        );
+    }
 }
 
 #[test]
@@ -85,5 +104,6 @@ fn boot_refuses_a_stamped_config_with_an_old_word() {
     };
     let refusal = run_in(Path::new("config.yaml"), false, false, &probe)
         .expect_err("boot refuses the stale word");
-    assert!(refusal.contains("request_content"), "{refusal}");
+    assert!(refusal.contains("prompts"), "{refusal}");
+    assert!(refusal.contains("Remove it"), "{refusal}");
 }

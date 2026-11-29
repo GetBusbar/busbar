@@ -10,14 +10,14 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::records::Records;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc::error::TrySendError;
 
 use super::*;
 use crate::framed_stream::STREAM_STALL_DEFAULT_MS;
 use crate::outbound::records::{END_FAILED, END_FLUSH, WIRE_CONTROL};
-use busbar_plugin_abi::transport::{
+use busbar_plugin_sdk::transport::{
     CR_DRAIN, CR_NORMAL, E_BODY, E_CLOSE, E_END, E_HEAD, E_REFUSE, E_REFUSE_HEAD_SENT, E_RESET,
     RESET_STALLED,
 };
@@ -129,7 +129,7 @@ impl Script {
         }
         if let Call::Emit {
             stream,
-            piece: busbar_plugin_abi::transport::E_CONSUMED,
+            piece: busbar_plugin_sdk::transport::E_CONSUMED,
             credit,
             ..
         } = call
@@ -197,7 +197,7 @@ impl Script {
                     bytes: b"dg",
                 }),
                 Out::WakeIn(after) => sink(TransportOut::WakeAt(
-                    busbar_plugin_abi::host_side::host_vt::vt::mono()
+                    busbar_plugin_sdk::host_side::host_vt::vt::mono()
                         .saturating_add(u64::try_from(after.as_nanos()).unwrap_or(u64::MAX)),
                 )),
                 Out::Fails(_) => {}
@@ -210,11 +210,9 @@ impl Script {
                 }),
                 Out::NoTaken => {}
                 Out::Upgrade(protocol, leftover) => {
-                    sink(TransportOut::Upgrade {
-                        protocol: *protocol,
-                    });
+                    sink(TransportOut::Upgrade { protocol });
                     if !leftover.is_empty() {
-                        sink(TransportOut::Leftover(*leftover));
+                        sink(TransportOut::Leftover(leftover));
                     }
                 }
             }
@@ -230,7 +228,7 @@ impl Script {
             _ => None,
         }) {
             return Err(PortError::Failed {
-                code: busbar_plugin_abi::fail::failed::F_INTERNAL,
+                code: busbar_plugin_sdk::fail::failed::F_INTERNAL,
                 text: text.into(),
                 retry_after_s: None,
                 backend_status: None,
@@ -265,7 +263,7 @@ fn take_all(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
 /// in the contract's order, each with its own entry and the argument that is its own (the set's
 /// `arg` is E_BODY's when a body is in it, else E_HEAD's).
 fn seen_of(call: Call<'_>) -> Vec<Seen> {
-    use busbar_plugin_abi::transport::E_TRAILERS;
+    use busbar_plugin_sdk::transport::E_TRAILERS;
     match call {
         Call::Ingest(bytes) => vec![Seen::Ingest(Vec::from(bytes))],
         Call::Timer => vec![Seen::Timer],
@@ -397,7 +395,7 @@ fn scripted(respond: Respond, stall_ms: Option<u32>, quarantined: bool) -> Scrip
         respond,
         stall_ms,
         quarantined,
-        records::Session::stated(true, 1 << 20, 4 << 20),
+        records::session_stated(true, 1 << 20, 4 << 20),
         Credits::default(),
     )
 }
@@ -1445,7 +1443,7 @@ struct Rig {
 #[test]
 fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
     use crate::outbound::records::{
-        Out as Item, StreamReset, WireSealed, RESET_NOT_PROCESSED, WIRE_PAYLOAD,
+        reset_stated, sealed_stated, Out as Item, RESET_NOT_PROCESSED, WIRE_PAYLOAD,
     };
     let mut answers = Answers::new(None, Instant::now());
     answers.start(Called::Timer, Instant::now());
@@ -1476,7 +1474,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
     assert!(
         matches!(&acts[0], Act::WirePart { stream: 3, class: WIRE_PAYLOAD, bytes } if acts.bytes(*bytes) == b"body")
     );
-    assert_eq!(acts[1], Act::WireSealed(WireSealed::stated(3, 0, 4, 20)));
+    assert_eq!(acts[1], Act::WireSealed(sealed_stated(3, 0, 4, 20)));
     assert_eq!(
         acts[2],
         Act::WireEnd {
@@ -1506,7 +1504,7 @@ fn a_transport_2_answer_is_kept_as_the_drivers_items_in_order() {
     assert_eq!(driven[3], Item::NoNewLanes);
     assert_eq!(
         driven[4],
-        Item::Reset(StreamReset::stated(5, 7, true)),
+        Item::Reset(reset_stated(5, 7, true)),
         "the far end's guarantee reaches the redial decision"
     );
 }
@@ -1528,7 +1526,7 @@ fn session_is_begins_statement_once_and_nobody_elses() {
     stated(&mut answers, Called::Begin, 1).expect("begin states the session");
     assert_eq!(
         answers.acts.as_slice(),
-        [Act::Session(crate::outbound::records::Session::stated(
+        [Act::Session(crate::outbound::records::session_stated(
             true,
             1 << 16,
             1 << 18
@@ -1596,7 +1594,7 @@ fn stream_busy_answers_a_head_on_stream_zero_and_nothing_else() {
 
 #[test]
 fn one_piece_is_the_ports_set_of_one_with_its_bytes_in_its_own_entry() {
-    use busbar_plugin_abi::transport::{E_CONSUMED, E_TRAILERS};
+    use busbar_plugin_sdk::transport::{E_CONSUMED, E_TRAILERS};
     let head = parts_of(E_HEAD, b"h");
     assert!(head.head == Some(&b"h"[..]) && head.body.is_none() && head.end.is_none());
     let body = parts_of(E_BODY, b"b");
@@ -1629,7 +1627,7 @@ fn one_piece_is_the_ports_set_of_one_with_its_bytes_in_its_own_entry() {
 
 #[test]
 fn credit_is_its_own_call_and_an_emit_is_exactly_one_piece() {
-    use busbar_plugin_abi::transport::E_CONSUMED;
+    use busbar_plugin_sdk::transport::E_CONSUMED;
     let mut s = scripted(Box::new(|_: &Seen| Vec::new()), None, false);
     let now = Instant::now();
     assert!(matches!(
@@ -2209,7 +2207,7 @@ async fn a_small_answer_ready_whole_crosses_to_the_transport_in_one_emit() {
 /// piece taken to see whether it joined is the stream's next piece, nothing is lost or reordered.
 #[test]
 fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
-    use busbar_plugin_abi::records::{Fixed, Writer as _};
+    use busbar_plugin_sdk::records::{tag, Fixed, U32Rec, Writer as _};
     fn status(code: u32) -> Vec<u8> {
         let mut head = [0_u8; 64];
         let len = {
@@ -3449,7 +3447,7 @@ const OUTPUT_SECRET: &[u8] = b"HTTP/1.1 200 OK\r\nset-cookie: session=s3cr3t-004
 /// address and extent of the output block that holds it.
 fn custody_session(
     account: &Arc<busbar_kernel::limits::process_admission::ProcessAdmission>,
-) -> (Scripted, *const u8, usize) {
+) -> (Scripted, busbar_ffi::test_alloc::Watched) {
     use busbar_kernel::limits::process_admission::AdmissionClass;
     let source = account.connection_storage(AdmissionClass::Data);
     let mut s = scripted(Box::new(|_| Vec::new()), None, false);
@@ -3459,8 +3457,8 @@ fn custody_session(
         .part(0, WIRE_CONTROL, OUTPUT_SECRET)
         .expect("head");
     let block = s.conn.actions().out.allocation().expect("block");
-    let (pointer, len) = (block.as_ptr(), block.len());
-    (s, pointer, len)
+    let watched = busbar_ffi::test_alloc::Watched::of(block);
+    (s, watched)
 }
 
 fn custody_runtime() -> tokio::runtime::Runtime {
@@ -3474,7 +3472,7 @@ fn custody_runtime() -> tokio::runtime::Runtime {
 fn a_finished_session_frees_its_output_buffer_zeroed_and_returns_its_account_to_the_start() {
     use busbar_kernel::limits::process_admission::ProcessAdmission;
     let account = ProcessAdmission::with_limits(2, 1 << 20, 512);
-    let (mut s, pointer, len) = custody_session(&account);
+    let (mut s, watched) = custody_session(&account);
     s.conn
         .actions()
         .push(Act::Close { abort: false })
@@ -3483,7 +3481,7 @@ fn a_finished_session_frees_its_output_buffer_zeroed_and_returns_its_account_to_
     let written = Arc::new(AtomicU64::new(0));
     let sink = CountingSink(Arc::clone(&written));
     let runtime = custody_runtime();
-    let (closed, wiped, _) = crate::support::observe_wipe(pointer, len, || {
+    let (closed, wiped, _) = crate::support::observe_wipe(watched, || {
         let outcome = runtime.block_on(drive(s.conn, Vec::new(), sink, r.wiring));
         matches!(outcome, Outcome::Closed)
     });
@@ -3501,10 +3499,10 @@ fn a_finished_session_frees_its_output_buffer_zeroed_and_returns_its_account_to_
 fn a_session_dropped_mid_write_frees_its_output_buffer_zeroed_and_returns_its_account() {
     use busbar_kernel::limits::process_admission::ProcessAdmission;
     let account = ProcessAdmission::with_limits(2, 1 << 20, 512);
-    let (s, pointer, len) = custody_session(&account);
+    let (s, watched) = custody_session(&account);
     let r = rig();
     let runtime = custody_runtime();
-    let (cut, wiped, _) = crate::support::observe_wipe(pointer, len, || {
+    let (cut, wiped, _) = crate::support::observe_wipe(watched, || {
         runtime.block_on(async {
             // The socket takes three bytes, then nothing: the task is dropped while it writes.
             let driven = drive(s.conn, Vec::new(), PartialWriteThenPending(false), r.wiring);
@@ -3948,7 +3946,10 @@ fn a_read_block_never_reallocates_and_is_freed_wiped_over_what_reads_wrote() {
     assert!(room
         .poll_ingest(&mut PendingRead, &mut s.conn, &mut clock, &mut cx)
         .is_pending());
-    let ((), wiped, _) = crate::support::observe_wipe(pointer, READ_CHUNK, || room.release());
+    let ((), wiped, _) = crate::support::observe_wipe(
+        busbar_ffi::test_alloc::Watched::at(pointer.addr(), READ_CHUNK),
+        || room.release(),
+    );
     assert_eq!(wiped, Some(true), "the freed block holds no byte read");
     assert_eq!(room.first_used, 0, "the task's own room was wiped with it");
 }
@@ -4143,12 +4144,12 @@ fn walk_cost(count: usize) -> (u64, u64) {
     (keep_ns, release_ns)
 }
 
-/// The frozen interface's per-crossing buffers (`busbar-plugin-abi` `host_side::out_bufs::sync_bufs`, what
+/// The frozen interface's per-crossing buffers (`busbar-plugin-sdk` `host_side::out_bufs::sync_bufs`, what
 /// every transport `begin`, `ingest`, `emit` and `close` goes through), on a fresh thread: its first
 /// crossing's heap, then per crossing writing a response-sized answer; and the 4 KiB `fill(0)` the
 /// lease does on every call (`busbar-ffi` `OutLease::new`), timed alone.
 fn pool_cost(rounds: usize) -> ((u64, u64), u64, u64, u64) {
-    use busbar_plugin_abi::host_side::out_bufs::sync_bufs;
+    use busbar_plugin_sdk::host_side::out_bufs::sync_bufs;
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -4360,7 +4361,7 @@ async fn a_reset_stream_s_late_body_does_not_close_the_window_of_an_accepted_con
         windowed(Arc::clone(&credits)),
         None,
         false,
-        records::Session::stated(true, 64, 256),
+        records::session_stated(true, 64, 256),
         Arc::clone(&credits),
     );
     let mut r = rig();
@@ -4518,7 +4519,7 @@ fn a_kept_alive_connection_gone_idle_lets_its_answer_storage_go() {
 #[tokio::test]
 async fn the_lanes_are_made_at_first_use_and_let_go_at_the_idle_point_with_one_idle_notice() {
     use busbar_contract::response_delivery::DeliveryTerminal;
-    use busbar_plugin_abi::transport::E_IDLE;
+    use busbar_plugin_sdk::transport::E_IDLE;
     let mut s = scripted(Box::new(serving), None, false);
     if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
         script.idle_notice = true;
@@ -4627,7 +4628,7 @@ async fn the_lanes_are_made_at_first_use_and_let_go_at_the_idle_point_with_one_i
 /// that writes is FAULT BadRecords (the instance charged, the session ended).
 #[tokio::test]
 async fn the_idle_notice_goes_only_to_an_image_that_stated_d_idle_and_takes_no_record() {
-    use busbar_plugin_abi::transport::E_IDLE;
+    use busbar_plugin_sdk::transport::E_IDLE;
     for takes in [false, true] {
         let mut s = scripted(
             Box::new(|call: &Seen| match call {
@@ -4693,7 +4694,7 @@ async fn the_idle_notice_goes_only_to_an_image_that_stated_d_idle_and_takes_no_r
 /// read buffer) for its whole life. Its first request is served as on any connection.
 #[tokio::test]
 async fn an_accepted_connection_that_sends_nothing_is_released_at_the_idle_point() {
-    use busbar_plugin_abi::transport::E_IDLE;
+    use busbar_plugin_sdk::transport::E_IDLE;
     let mut s = scripted(Box::new(serving), None, false);
     if let Some(Backend::Script(script)) = s.conn.backend.as_mut() {
         script.idle_notice = true;
@@ -4763,7 +4764,7 @@ fn scripted_role(respond: Respond, role: u32) -> Scripted {
         respond,
         None,
         false,
-        records::Session::stated(false, 0, 0),
+        records::session_stated(false, 0, 0),
         Credits::default(),
     );
     s.conn.state_role(role);
@@ -5130,7 +5131,14 @@ fn two_instances_alternating_write_one_residue_row_each_per_window() {
     // 1_000_001 % 64 == 1_000_065 % 64.
     let rows = (0..8u32)
         .filter(|&i| {
-            crate::cold::conns::residue_due(if i % 2 == 0 { 1_000_001 } else { 1_000_065 }, now)
+            crate::cold::conns::residue_due(
+                if i.is_multiple_of(2) {
+                    1_000_001
+                } else {
+                    1_000_065
+                },
+                now,
+            )
         })
         .count();
     assert_eq!(rows, 2, "one row per instance per window");

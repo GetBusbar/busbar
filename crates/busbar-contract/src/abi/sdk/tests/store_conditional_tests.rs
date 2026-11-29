@@ -22,7 +22,6 @@ fn candidate() -> Request {
 }
 
 #[test]
-#[allow(unsafe_code)] // Existing SDK allocation-probe test moved with its codec.
 fn raw_record_encoder_growth_and_partial_decodes_retire_every_owned_copy_wiped() {
     use crate::alloc_counter::InitializedPayloadProbe;
 
@@ -31,9 +30,9 @@ fn raw_record_encoder_growth_and_partial_decodes_retire_every_owned_copy_wiped()
     if let Mutation::Put { value, .. } = &mut request.mutations[0] {
         *value = b"new-record-CANARY".repeat(24);
     }
-    // SAFETY: every encoder allocation is an initialized owned base prefix and stays on this
-    // thread through wiping/free or the end of observation. No spare capacity is inspected.
-    let probe = unsafe { InitializedPayloadProbe::start().expect("open payload observer") };
+    // Every encoder allocation is an initialized owned base prefix and stays on this thread through
+    // wiping/free or the end of observation.
+    let probe = InitializedPayloadProbe::start().expect("open payload observer");
     let bytes = request.encode_held().unwrap();
     let decoded = Request::decode(&bytes).unwrap();
     assert_eq!(decoded, request);
@@ -51,9 +50,9 @@ fn raw_record_encoder_growth_and_partial_decodes_retire_every_owned_copy_wiped()
             let len = broken.len() - removed;
             broken.truncate(len);
         }
-        // SAFETY: decoded field owners remain initialized on this thread until the failed
-        // constructor's guards wipe them and free them before returning.
-        let probe = unsafe { InitializedPayloadProbe::start().expect("open payload observer") };
+        // Decoded field owners remain initialized on this thread until the failed constructor's guards
+        // wipe them and free them before returning.
+        let probe = InitializedPayloadProbe::start().expect("open payload observer");
         assert!(Request::decode(&broken).is_err());
         assert_owned_wiped(probe, 4);
     }
@@ -287,7 +286,7 @@ fn result_requires_ready_lease_presence_and_complete_correlation() {
         let mut changed = request.clone();
         changed.op_id = OpId::from_parts(4, 8);
         assert!(read_result(Outcome::Ready, true, &ext, &changed).is_err());
-        changed = request.clone();
+        changed.clone_from(&request);
         changed.predicates[0].expected = Expected::Bytes(vec![1]);
         assert!(read_result(Outcome::Ready, true, &ext, &changed).is_err());
         for end in 0..value.len() {

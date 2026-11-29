@@ -51,7 +51,7 @@ fn code_thousands_digit_matches_class() {
             d.code / 1000,
         );
         assert!(
-            d.code % 1000 != 0,
+            !d.code.is_multiple_of(1000),
             "{} ({}): the x000 slot is reserved for the class itself, not a member",
             d.banner(),
             d.slug
@@ -378,7 +378,10 @@ fn every_live_catalog_code_has_an_emitter() {
             reexported.push(name.to_owned());
         }
     }
-    let contract = read(&root.join("crates/busbar-contract/src/diagnostic.rs"));
+    // busbar_contract::diagnostic re-exports the shapes, and the section split's CONFIG_RESERVED_NAME, from
+    // busbar-plugin-sdk (shared helpers live once, there): a re-exported row is defined in either file.
+    let contract = read(&root.join("crates/busbar-contract/src/diagnostic.rs"))
+        + &read(&root.join("crates/busbar-plugin-sdk/src/diagnostic.rs"));
     for name in &reexported {
         let head = format!("pub const {name}: Diagnostic = Diagnostic {{");
         let (_, body) = contract
@@ -452,6 +455,7 @@ fn every_live_catalog_code_has_an_emitter() {
                         | "fixtures"
                         | "busbar-plugin-test"
                         | "busbar-plugin-bench"
+                        | "busbar-plugin-conformance"
                 ) {
                     dirs.push(path);
                 }

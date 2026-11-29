@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::*;
 use crate::trust::reverify::Policy;
 use crate::trust::section::{DeclaredPin, TrustEntry};
-use busbar_plugin_abi::plane as abi_plane;
+use busbar_plugin_sdk::plane as abi_plane;
 
 const PAYLOAD: &[u8] = br#"{"name":"peer","version":"1"}"#;
 
@@ -72,19 +72,19 @@ fn eddsa() -> Value {
 
 /// A native plane's caller as the port adapter builds it (IF §12.14): `name` is the configured
 /// instance name the trust book keys off.
-fn plane(name: &str) -> busbar_plugin_abi::host_side::caller::Caller<'_> {
-    busbar_plugin_abi::host_side::caller::Caller {
+fn plane(name: &str) -> busbar_plugin_sdk::host_side::caller::Caller<'_> {
+    busbar_plugin_sdk::host_side::caller::Caller {
         plugin: "plane",
-        kind: busbar_plugin_abi::types::KindCode::Plane,
+        kind: busbar_plugin_sdk::types::KindCode::Plane,
         name,
         instance: 1,
         slot: 0,
         chain: 1,
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
-        stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
+        stack: busbar_plugin_sdk::host_side::caller::CallStack::default(),
         out_of_process: false,
         mono_ns: 0,
-        limits: busbar_plugin_abi::host_side::caller::InstanceLimits::default(),
+        limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
     }
 }
 

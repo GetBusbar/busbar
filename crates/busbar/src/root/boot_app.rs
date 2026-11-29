@@ -214,6 +214,8 @@ pub(crate) struct Preparation {
     pub rules: Arc<dyn RootRules>,
     pub shutdown_rx: watch::Receiver<bool>,
     pub shutdown_tx: watch::Sender<bool>,
+    /// SDK rc.2: the receiving end of core's ledger channel, drained into the governor the build makes.
+    pub ledger: Option<busbar_ports::ledger::LedgerRx>,
 }
 
 /// Moving this value into serving transfers the actual validated owners.
@@ -308,6 +310,7 @@ async fn prepare_inner(input: Preparation) -> Result<ReadyCandidate, Box<Prepara
         rules,
         shutdown_rx,
         shutdown_tx,
+        ledger,
     } = input;
     let mut failed = PreparationFailure::new(startup);
     let Some(core) = failed.startup.as_ref().and_then(Startup::store) else {
@@ -357,6 +360,7 @@ async fn prepare_inner(input: Preparation) -> Result<ReadyCandidate, Box<Prepara
             rules: &rules,
             boot_store: core.clone(),
             narrator: Some(&narration),
+            ledger,
         }))
         .await
         {
@@ -494,15 +498,6 @@ impl BootApp {
                 taken: false,
             }),
         })
-    }
-    #[cfg(test)]
-    pub(crate) async fn phase(&self) -> Phase {
-        self.state.lock().await.phase
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn pending_reason(&self) -> Option<&'static str> {
-        self.state.lock().await.pending_reason
     }
 
     /// One bounded wait. Timeout leaves the same future in custody for the next call.

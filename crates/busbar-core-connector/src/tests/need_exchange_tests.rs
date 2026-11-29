@@ -9,8 +9,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::host_side::needs::FetchNeed;
+use busbar_plugin_sdk::host_side::caller::BoxFut;
+use busbar_plugin_sdk::host_side::needs::FetchNeed;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 

@@ -8,13 +8,12 @@ description = "The plugin-visible contract: the traits, closed grammars and boun
 license = "Apache-2.0"
 
 [dependencies]
-busbar-json = { path = "../busbar-json" }
+# The plugin SDK's shared helpers (one source, core and plugins alike): the JSON seam (`json`), exact counts
+# (`count`) and the one wiping byte owner (`secure`, SDK-SECRET-BUFFER), re-exported by this crate's facades.
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json", "count", "codec", "net", "protocol", "config"] }
 busbar-artifact-metadata = { path = "../busbar-artifact-metadata" }
-busbar-count = { path = "../busbar-count" }
 # The two capability seal TYPES, re-exported from `caps` (never the mint: busbar-seal's lib.rs, deny.toml).
 busbar-seal = { path = "../busbar-seal" }
-# SDK-SECRET-BUFFER: one shared byte owner, exposed only through the producer facades.
-busbar-secure = { path = "../busbar-secure" }
 # The crypto facade, re-exported whole as `busbar_contract::crypto`.
 busbar-crypto = { path = "../busbar-crypto" }
 # Calendar dates and RFC 3339 (`civil`).
@@ -24,9 +23,6 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # The JSON facade (`json`): sonic-rs, numbers exact (`arbitrary_precision`, workspace row).
 sonic-rs = { workspace = true }
 # `axum` only: `json::Body`, the JSON responder.
-serde-saphyr = { workspace = true }
-ciborium = { workspace = true }
-serde_path_to_error = { workspace = true }
 indexmap = { workspace = true }
 futures = { workspace = true }
 smallvec = { workspace = true }
@@ -36,24 +32,26 @@ hex = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
-idna = { workspace = true }
 memchr = { workspace = true }
 percent-encoding = { workspace = true }
-sseer = { workspace = true }
 subtle = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+# The test binary's observing global allocator (`alloc_counter`): busbar-ffi's, the one unsafe crate.
+busbar-ffi = { path = "../busbar-ffi", features = ["test-support"] }
 # The integration tests under `tests/` read `test_support` and `canary_scan`.
 busbar-contract = { path = ".", features = ["test-support"] }
-# The one audited test allocator (busbar-ffi `test_watch::Watch`, re-exported there) for
-# tests/kept_allocations.rs. Never busbar-ffi directly (E12 dependents).
+# The one audited test allocator (busbar-plugin-sdk `ffi::test_watch::Watch`, re-exported there) for
+# tests/kept_allocations.rs.
 busbar-plugin-test = { path = "../busbar-plugin-test" }
-busbar-secure = { path = "../busbar-secure", features = ["test-support"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json", "count", "codec", "net", "protocol", "config", "test-support"] }
 # This crate's own unit tests mint with the test seals (`SlotSeal::acquire_for_tests`).
 busbar-seal = { path = "../busbar-seal", features = ["test-seal"] }
 libc = { workspace = true }
 stats_alloc = { workspace = true }
+# The YAML library behind busbar-plugin-sdk `yaml`, named directly by tests that pin its options.
+serde-saphyr = { workspace = true }
 serde_json = { workspace = true }
 jsonschema = { workspace = true }
 proc-macro2 = { workspace = true }
@@ -63,10 +61,10 @@ syn = { workspace = true }
 [features]
 # Enables `json::SchemaCheck` for JSON Schema validation over bytes. The kernel uses it in the
 # secret-reference binder and plane provider catalog. Conformance tooling and tests also use it.
-schema = ["busbar-json/schema"]
+schema = ["busbar-plugin-sdk/json-schema"]
 
 # `json::Body`: a JSON answer over axum (axum's own `Json` is serde_json's; its `json` stays off).
-axum = ["busbar-json/axum"]
+axum = ["busbar-plugin-sdk/json-axum"]
 
 # Test-only; named only in [dev-dependencies], absent from release builds.
 test-seal = ["test-support", "busbar-seal/test-seal"]
@@ -74,7 +72,7 @@ test-seal = ["test-support", "busbar-seal/test-seal"]
 # Ordinary test support (`test_support`, `canary_scan`): the all-zero value of a reviewed ABI
 # struct, `Default` on it, and the lending pairs. It forges nothing; sealed credentials stay
 # behind the dev-dependency-only `test-seal` feature.
-test-support = ["busbar-crypto/test-support", "busbar-secure/test-support"]
+test-support = ["busbar-crypto/test-support", "busbar-plugin-sdk/test-support"]
 
 # TLS configs and verifiers through the crypto facade (TLS crates and tests only).
 tls = ["busbar-crypto/tls"]

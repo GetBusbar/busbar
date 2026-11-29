@@ -18,7 +18,7 @@ use busbar_kernel::trust::plane_book::{CoreTrustBook, TrustAudit};
 use busbar_kernel::trust::reverify::Policy;
 use busbar_kernel::trust::section::{DeclaredPin, TrustEntry};
 use busbar_kernel::trust::DemotionRecord;
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     SIGNED_ALGORITHM, SIGNED_CRITICAL, SIGNED_MALFORMED_HEADER, SIGNED_MALFORMED_ROOT,
     SIGNED_MALFORMED_SIGNATURE, SIGNED_NONE, SIGNED_NOT_BY_ROOT, SIGNED_TOO_MANY, SIGNED_VERIFIED,
 };

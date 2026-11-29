@@ -73,6 +73,7 @@ busbar_hook_call_duration_seconds histogram [hook,point] seconds -\n\
 busbar_hook_call_failures_total counter [hook,point,reason] - -\n\
 busbar_hook_calls_total counter [hook,point] - -\n\
 busbar_hook_project_over_cap_total counter [part] - -\n\
+busbar_hook_rewrite_refused_total counter [] - -\n\
 busbar_insecure_transport_admitted_total counter [accept,instance,kind] - -\n\
 busbar_key_spend_cents gauge [key] count -\n\
 busbar_key_units_total gauge [key,unit] count -\n\

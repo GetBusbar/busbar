@@ -64,6 +64,13 @@ pub struct MemberFacts<'a> {
 pub fn keys_member<'a>(name: &'a str, carriers: &KeyCarriers) -> MemberFacts<'a> {
     MemberFacts {
         name,
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "boot (min3_boot), not per request: the carriers are collected once per keys member, bounded by the operator's configured key carriers"
+            )
+        )]
         carriers: carriers
             .names()
             .map(|field| DeclaredCarrier {
@@ -129,6 +136,13 @@ pub fn route_auth_facts(
         if route.signed && bound.is_none() {
             continue;
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "boot (min3_boot), once per plane instance, not per request: bounded by the plane's configured routes and chain members; the refusal text is a boot-time config error"
+            )
+        )]
         let id = route.id.to_string();
         let Ok(chain) = effective_chain(
             RouteAuth {
@@ -159,13 +173,35 @@ pub fn route_auth_facts(
                 .iter()
                 .find(|member| member.name == name)
                 .ok_or_else(|| {
-                    format!(
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "boot (min3_boot), once per plane instance, not per request: bounded by the plane's configured routes and chain members; the refusal text is a boot-time config error"
+                        )
+                    )]
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_macros,
+                            reason = "boot (min3_boot), once per plane instance, not per request: bounded by the plane's configured routes and chain members; the refusal text is a boot-time config error"
+                        )
+                    )]
+                    let message = format!(
                         "{plane}.routes.{id}: chain member '{name}' states no auth facts to write at \
                          its D_ROUTE_AUTH_PATH"
-                    )
+                    );
+                    message
                 })?;
             stated.push(Member {
                 instance: facts.name,
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "boot (min3_boot), once per plane instance, not per request: bounded by the plane's configured routes and chain members; the refusal text is a boot-time config error"
+                    )
+                )]
                 carriers: facts
                     .carriers
                     .iter()
@@ -181,10 +217,24 @@ pub fn route_auth_facts(
         }
         out.insert(id, stated);
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "boot (min3_boot), once per plane instance, not per request: bounded by the plane's configured routes and chain members; the refusal text is a boot-time config error"
+        )
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "boot (min3_boot), once per plane instance, not per request: bounded by the plane's configured routes and chain members; the refusal text is a boot-time config error"
+        )
+    )]
     json::to_value(&out).map_err(|error| format!("{plane}: route auth facts: {error}"))
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/route_auth_facts.rs"]
 mod tests;

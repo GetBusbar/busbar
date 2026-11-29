@@ -8,16 +8,15 @@
 //! in-memory store, the contract busbar-store-memory serves. The separate auth_record_host test exercises
 //! FakeNeeds' in-memory CAS fixture; it does not replace these native record-custody assertions.
 
-#[path = "../../busbar-kernel/src/tests/memory_backend.rs"]
-mod memory_backend;
+use crate::memory_backend;
 
 use std::sync::{Arc, Barrier};
 
 use busbar_kernel::persistence::facade::{CoreStore, Limits};
 use busbar_kernel::persistence::startup::{Progress, Startup};
 use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, PluginRecords, Scope, StoreRecords};
-use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::{CallStack, Caller, InstanceLimits};
+use busbar_plugin_sdk::types::KindCode;
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()

@@ -10,23 +10,24 @@
 //! - open: a malformed config is refused (never a panic), a good one opens, two instances of one image are
 //!   independent, and `points` / `facts` agree with describe;
 //! - on: for every served point, over request-stage views, a candidate view (presence bits clear and set, tier,
-//!   tags, priced and unpriced cost terms, budgets), the S_ROUTING_POLICY word of every D_WORD, every stage tap
+//!   tags, capacity attributes, priced and unpriced cost terms, budgets), the S_ROUTING_POLICY word of every
+//!   D_WORD, every stage tap
 //!   (S_STAGE, S_STAGE_MEMBER) and the prompt/body/identity parts the hook asked for (FB_*): the answer is a
 //!   legal verdict (C-REFUSAL-MAP: a failure is a Refused or Failed, never a fault; reject status in range;
 //!   ORDER indices in range and distinct; RESTRICT and REWRITE only with their verb);
 //! - C-COST-TERMS / C_HAS_*: a view with an unpriced class and a candidate with no latency sample never makes the
 //!   hook fault, and a `fastest` hook never ranks the no-sample member first.
 
-use busbar_plugin_abi::hook::{
-    self, C_HAS_BUDGET, C_HAS_CONTEXT_MAX, C_HAS_COST, C_HAS_LATENCY, C_HAS_RATE_HEADROOM,
-    FB_WANTS_PROMPT, M_ON, M_ON_IO, POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE,
-    STAGE_RESPONSE, STAGE_ROUTING, S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME,
-    S_REMAINING_CANDIDATES, S_ROUTING_POLICY, S_SET, S_STAGE, S_STAGE_MEMBER, S_USER_SUBJECT,
-    VERB_ABSTAIN, VERB_PREFER, VERB_PRIORITIZE, VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
+use super::Source;
+use busbar_plugin_sdk::hook::{
+    self, C_HAS_BUDGET, C_HAS_LATENCY, C_HAS_RATE_HEADROOM, FB_WANTS_CONTENT, M_ON, M_ON_IO,
+    POINT_NOTIFY, POINT_REWRITE, POINT_ROUTE, STAGE_CANDIDATE, STAGE_RESPONSE, STAGE_ROUTING,
+    S_ATTEMPT, S_INGRESS_PROTOCOL, S_KEY_ID, S_KEY_NAME, S_REMAINING_CANDIDATES, S_ROUTING_POLICY,
+    S_SET, S_STAGE, S_STAGE_MEMBER, S_USER_SUBJECT, VERB_ABSTAIN, VERB_PREFER, VERB_PRIORITIZE,
+    VERB_REJECT, VERB_RESTRICT, VERB_REWRITE,
 };
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::hook::{
     BudgetIn, CandidateIn, CostTermIn, HookAnswer, HookCall, HookPort, HookView,
 };
@@ -37,8 +38,9 @@ use crate::fake_needs::FakeNeeds;
 
 type Candidate = hook::CandidateRec;
 
-pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-    let h = Harness::admit(plugin, needs)
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
+    let h = source
+        .admit(needs)
         .unwrap_or_else(|r| panic!("hook suite: admission refused the image: {r:?}"));
     assert_eq!(
         h.kind(),
@@ -69,7 +71,7 @@ pub(super) fn run(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
         "D_POINTS names a point that is not ROUTE, REWRITE or NOTIFY: {points:#b}"
     );
     assert_eq!(
-        port.facts() & !FB_WANTS_PROMPT,
+        port.facts() & !FB_WANTS_CONTENT,
         0,
         "facts carry a bit that is not an FB_*"
     );
@@ -149,8 +151,12 @@ fn describe_cases(h: &Harness) -> Vec<String> {
             .items
             .iter()
             .find(|(t, _)| *t == hook::tag::D_POINTS)
-            .and_then(|(_, b)| b.get(..4))
-            .map_or(0, |m| u32::from_le_bytes([m[0], m[1], m[2], m[3]]));
+            .and_then(|(tag, body)| {
+                busbar_plugin_sdk::records::Rec { tag: *tag, body }
+                    .pod::<hook::Points>()
+                    .ok()
+            })
+            .map_or(0, |points| points.mask);
         assert_ne!(
             points & bit(POINT_ROUTE),
             0,
@@ -185,6 +191,8 @@ struct OwnedCandidate {
     provider: &'static str,
     tier: Option<&'static str>,
     tags: Vec<&'static str>,
+    /// The member's stated capacities (C_TAG_PAIR `capacity.<name>`), generic named amounts.
+    capacity: Vec<(&'static str, u64)>,
     cost: Vec<OwnedCost>,
 }
 
@@ -250,6 +258,7 @@ fn with_view<R>(case: &Case, f: impl FnOnce(&HookView<'_>) -> R) -> R {
             provider: c.provider,
             tier: c.tier,
             tags: &c.tags,
+            capacity: &c.capacity,
             cost_terms: t,
         })
         .collect();
@@ -282,16 +291,6 @@ fn rec(index: u32, flags: u32) -> Candidate {
     Candidate {
         index,
         flags,
-        context_max: if flags & C_HAS_CONTEXT_MAX != 0 {
-            128_000
-        } else {
-            0
-        },
-        cost_per_mtok_micros: if flags & C_HAS_COST != 0 {
-            3_000_000 + u64::from(index)
-        } else {
-            0
-        },
         latency_ms: if flags & C_HAS_LATENCY != 0 {
             120 + 40 * u64::from(index)
         } else {
@@ -327,6 +326,12 @@ fn candidate(index: u32, flags: u32, priced: bool) -> OwnedCandidate {
         } else {
             Vec::new()
         },
+        // A member states capacities under names core never reads; a hook must take any name.
+        capacity: if index.is_multiple_of(2) {
+            vec![("context_max", 128_000), ("depth", 0)]
+        } else {
+            Vec::new()
+        },
         cost: vec![
             OwnedCost {
                 class: "input",
@@ -343,7 +348,7 @@ fn candidate(index: u32, flags: u32, priced: bool) -> OwnedCandidate {
 }
 
 fn all_flags() -> u32 {
-    C_HAS_LATENCY | C_HAS_BUDGET | C_HAS_RATE_HEADROOM | C_HAS_CONTEXT_MAX | C_HAS_COST
+    C_HAS_LATENCY | C_HAS_BUDGET | C_HAS_RATE_HEADROOM
 }
 
 fn base(_point: u32, facts: u64) -> Case {
@@ -359,7 +364,7 @@ fn base(_point: u32, facts: u64) -> Case {
         ],
         candidates: Vec::new(),
         budgets: Vec::new(),
-        conversation: (facts & FB_WANTS_PROMPT != 0)
+        conversation: (facts & FB_WANTS_CONTENT != 0)
             .then(|| br#"{"messages":[{"role":"user","content":"hello"}]}"#.to_vec()),
         // Hook 3.0: the raw body and the identity are not part of the view (their fact bits are retired).
         body: None,
@@ -405,9 +410,9 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
 
     let mut mixed = base(point, facts);
     mixed.candidates = vec![
-        candidate(0, C_HAS_LATENCY | C_HAS_COST, true),
+        candidate(0, C_HAS_LATENCY, true),
         candidate(1, C_HAS_BUDGET, false),
-        candidate(2, C_HAS_RATE_HEADROOM | C_HAS_CONTEXT_MAX, true),
+        candidate(2, C_HAS_RATE_HEADROOM, true),
         candidate(3, 0, false),
     ];
     out.push(mixed);
@@ -426,7 +431,7 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
             c.candidates = vec![
                 candidate(0, all_flags(), true),
                 candidate(1, all_flags(), true),
-                candidate(2, C_HAS_COST, true),
+                candidate(2, C_HAS_BUDGET, true),
             ];
             c.signals
                 .push((S_ROUTING_POLICY, OwnedFact::Text(w.to_owned())));
@@ -467,6 +472,7 @@ fn cx() -> CallCx {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -551,9 +557,9 @@ fn check_answer(point: u32, case: &Case, answer: &Result<HookAnswer, PortError>)
 /// C-COST-TERMS and the C_HAS_* rule: the member with no latency sample is never ranked first by `fastest`.
 fn no_sample_member_cases(h: &Harness, port: &dyn HookPort, words: &[String]) {
     let mut c = base(POINT_ROUTE, port.facts());
-    let mut no_sample = candidate(0, C_HAS_COST, false);
+    let mut no_sample = candidate(0, 0, false);
     no_sample.cost[1].price = None;
-    let mut sampled = candidate(1, C_HAS_COST | C_HAS_LATENCY, true);
+    let mut sampled = candidate(1, C_HAS_LATENCY, true);
     sampled.rec.latency_ms = 900;
     c.candidates = vec![no_sample, sampled];
     c.signals

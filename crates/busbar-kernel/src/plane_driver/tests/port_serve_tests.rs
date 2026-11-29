@@ -11,10 +11,8 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::measurement::UnitCount;
 use busbar_contract::UnitKey;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{
-    UsageRec, AUDIT_APPLIED, FROM_CORE, P_EXHAUSTED, P_LOOKUP, SRC_REPORTED, W_MEMBER,
-};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{AUDIT_APPLIED, FROM_CORE, P_EXHAUSTED, P_LOOKUP, W_MEMBER};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -70,8 +68,6 @@ enum It {
     UpPath(&'static str),
     UpEnd,
     Usage(&'static str, u64),
-    /// The plane's EXPECT of a class, in whole units.
-    Expect(&'static str, u64),
     Audit(&'static str),
     Fact(u32, &'static str),
     /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
@@ -106,7 +102,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 key,
             },
             It::Store(key) => PlaneOut::Store {
-                flags: busbar_plugin_abi::plane::LK_CALLER,
+                flags: busbar_plugin_sdk::plane::LK_CALLER,
                 ttl_s: 60,
                 key,
                 value: b"record",
@@ -114,16 +110,9 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             It::UpMethod(m) => PlaneOut::UpMethod(m),
             It::UpPath(p) => PlaneOut::UpPath(p),
             It::UpEnd => PlaneOut::UpEnd,
-            It::Usage(class, amount) => PlaneOut::Usage {
-                class,
-                amount: *amount,
-                scale: 0,
-                source: SRC_REPORTED,
-            },
-            It::Expect(class, amount) => PlaneOut::Expect {
-                class,
-                amount: *amount,
-                scale: 0,
+            It::Usage(class, amount) => PlaneOut::Ledger {
+                thing: class,
+                total_micros: *amount * 1_000_000,
             },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
             It::Conversation(bytes) => PlaneOut::Conversation(bytes),
@@ -139,13 +128,13 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
             },
             It::Attempt(verdict) => PlaneOut::Attempt {
                 verdict: *verdict,
-                class: busbar_plugin_abi::plane::FC_SERVER,
+                class: busbar_plugin_sdk::plane::FC_SERVER,
                 retry_after_s: 0,
                 reason: "why",
             },
             It::WorkOpen => PlaneOut::Work {
                 check: 9,
-                op: busbar_plugin_abi::plane::WORK_OPEN,
+                op: busbar_plugin_sdk::plane::WORK_OPEN,
                 target: Some("/runs/1"),
                 reference: None,
                 lifetime_s: None,
@@ -184,6 +173,8 @@ struct Plane {
     /// `rewrite` answers R_INVALID: the hook's rewrite does not fit this request (IF 8.6), and the
     /// plane keeps the original.
     rewrite_unfit: bool,
+    /// The top-level keys a hook's REWRITE may carry for this plane (D_REWRITE_KEY); none = it takes no REWRITE.
+    rewrite_keys: Vec<Box<str>>,
     /// The fact keys the plane declares (D_FACT_KEY): (key, FK_* flags, name).
     fact_keys: Vec<(u32, u32, Box<str>)>,
     /// Every route declares one media session per request (one RV_ACCEPT, no remote leg); else none (closed).
@@ -203,17 +194,20 @@ fn nope() -> PortError {
 impl Calls for Plane {
     type Session = Live;
 
-    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
+    fn rewrite_keys(&self) -> &[Box<str>] {
+        &self.rewrite_keys
+    }
+
+    fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>) {
         let classes: Vec<busbar_ports::plane::UsageClass> = self
             .classes
             .iter()
             .map(|class| busbar_ports::plane::UsageClass {
                 class: (*class).into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect();
-        (self.usage_facts, classes.into(), Arc::default())
+        (self.usage_facts, classes.into())
     }
 
     fn resource_scoped(&self, _: u32) -> bool {
@@ -277,7 +271,7 @@ impl Calls for Plane {
     ) -> Result<(), PortError> {
         if self.rewrite_unfit {
             return Err(PortError::Refused {
-                code: busbar_plugin_abi::fail::refused::R_INVALID,
+                code: busbar_plugin_sdk::fail::refused::R_INVALID,
                 text: "the rewrite does not fit the request".into(),
                 error: None,
             });
@@ -612,7 +606,7 @@ fn pending_money_refusal_holds_emits_even_without_hooks() {
         move |receipt| {
             assert_eq!(receipt.domain(), &RequestDomain::Local);
             count.fetch_add(1, Ordering::SeqCst);
-            Err(CoreRefusals::new().for_core(0, busbar_plugin_abi::fail::refused::R_POLICY))
+            Err(CoreRefusals::new().for_core(0, busbar_plugin_sdk::fail::refused::R_POLICY))
         },
     );
     struct Waiting<'a>(&'a Pending);
@@ -832,7 +826,7 @@ fn tc1_an_ungranted_callers_credential_is_never_captured_on_the_serve_path() {
         let count = asked.clone();
         let pending = Pending::new(allocation, Arc::clone(&routes), None, move |_| {
             count.fetch_add(1, Ordering::SeqCst);
-            Err(CoreRefusals::new().for_core(0, busbar_plugin_abi::fail::refused::R_POLICY))
+            Err(CoreRefusals::new().for_core(0, busbar_plugin_sdk::fail::refused::R_POLICY))
         });
         let plane = Plane {
             request: vec![It::Forward, It::Want(W_MEMBER, "p")],
@@ -953,7 +947,7 @@ impl Effects for Gated {
             Some(_) => Ok(()),
             None => Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
                 status: 503,
-                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                code: busbar_plugin_sdk::fail::refused::R_POLICY,
                 text: std::borrow::Cow::Borrowed("the output gate is unavailable"),
             })),
         };
@@ -1009,14 +1003,14 @@ fn gated_unit_local_answer_without_output_never_reaches_the_client() {
     );
     assert_eq!(
         ran.rejected_by_gate,
-        Some(busbar_plugin_abi::fail::refused::R_POLICY)
+        Some(busbar_plugin_sdk::fail::refused::R_POLICY)
     );
 }
 
 #[test]
 fn a_first_window_refusal_lends_the_renderer_the_original_request_with_its_rpc_id() {
-    use busbar_plugin_abi::plane::{tag, RENDER_REFUSAL};
-    use busbar_plugin_abi::records::Records;
+    use busbar_plugin_sdk::plane::{tag, RENDER_REFUSAL};
+    use busbar_plugin_sdk::records::Records;
 
     let body = br#"{"jsonrpc":"2.0","id":"call-42","method":"tools/list"}"#;
     let local = Plane {
@@ -1046,7 +1040,7 @@ fn a_first_window_refusal_lends_the_renderer_the_original_request_with_its_rpc_i
         .unwrap();
         assert_eq!(
             ran.rejected_by_gate,
-            Some(busbar_plugin_abi::fail::refused::R_POLICY)
+            Some(busbar_plugin_sdk::fail::refused::R_POLICY)
         );
         let renders = plane.render_log.lock().unwrap();
         let [(what, arg)] = renders.as_slice() else {
@@ -1149,7 +1143,7 @@ fn gated_unit_content_the_plane_says_it_did_not_state_is_refused() {
 fn the_end_user_a_plane_projects_reaches_the_books() {
     let stated = Plane {
         request: vec![
-            It::Fact(busbar_plugin_abi::fail::fact::PJ_END_USER, "u-1"),
+            It::Fact(busbar_plugin_sdk::fail::fact::PJ_END_USER, "u-1"),
             It::Respond(200),
             It::End,
         ],
@@ -1177,7 +1171,7 @@ fn the_end_user_a_plane_projects_reaches_the_books() {
 /// whose key is not declared FK_LABEL is not one, and a label stated twice keeps its first value.
 #[test]
 fn the_request_answers_label_facts_reach_the_units_record() {
-    use busbar_plugin_abi::plane::{FK_LABEL, FK_TEXT};
+    use busbar_plugin_sdk::plane::{FK_LABEL, FK_TEXT};
     use busbar_ports::FactVal;
     let plane = Plane {
         fact_keys: vec![
@@ -1304,7 +1298,7 @@ fn a_failed_over_attempts_audit_rows_are_booked_once_beside_the_serving_attempts
         ])),
         pieces: Mutex::new(VecDeque::from([
             vec![
-                It::Attempt(busbar_plugin_abi::plane::ATT_RETRY),
+                It::Attempt(busbar_plugin_sdk::plane::ATT_RETRY),
                 It::Audit("first_failed"),
             ],
             vec![It::Respond(200)],
@@ -1371,7 +1365,7 @@ fn intents_resolve_before_the_forward_is_walked() {
 
 #[test]
 fn intents_a_plane_states_on_the_upstream_reply_are_resolved_before_the_reply_goes_on() {
-    use busbar_plugin_abi::plane::{FROM_UPSTREAM, P_BODY, P_END, P_HEAD};
+    use busbar_plugin_sdk::plane::{FROM_UPSTREAM, P_BODY, P_END, P_HEAD};
     let plane = forwarding();
     // The plane reads a record before it writes the client's head (a pinned agent's trust check, say): its
     // answer to the far end's HEAD states only the read; the head comes on the answer to the read's result.
@@ -1446,9 +1440,9 @@ fn an_exhausted_walk_tells_the_plane_and_serves_what_it_renders_else_cores_refus
 /// a walk that states none hands the REFUSAL alone. The client's answer is the same either way.
 #[test]
 fn an_exhausted_piece_names_why_nothing_was_sent() {
-    use busbar_plugin_abi::fail::fact::FACT_UNSENT;
-    use busbar_plugin_abi::fail::unsent::UN_AUTH_FAILED;
-    use busbar_plugin_abi::records::{FactRec, Records};
+    use busbar_plugin_sdk::fail::fact::FACT_UNSENT;
+    use busbar_plugin_sdk::fail::unsent::UN_AUTH_FAILED;
+    use busbar_plugin_sdk::records::{FactRec, Records};
     let piece = |unsent: Option<u32>| {
         let plane = Plane {
             request: vec![It::Forward],
@@ -1473,11 +1467,11 @@ fn an_exhausted_piece_names_why_nothing_was_sent() {
     let (named, named_client) = piece(Some(UN_AUTH_FAILED));
     let (plain, plain_client) = piece(None);
     assert_eq!(plain.len(), 1, "no class stated: the REFUSAL alone");
-    assert_eq!(plain[0].0, busbar_plugin_abi::plane::tag::REFUSAL);
+    assert_eq!(plain[0].0, busbar_plugin_sdk::plane::tag::REFUSAL);
     assert_eq!(named.len(), 2, "{named:?}");
     assert_eq!(named[0], plain[0], "the REFUSAL is unchanged");
-    assert_eq!(named[1].0, busbar_plugin_abi::records::tag::FACT);
-    let fact = busbar_plugin_abi::records::Rec {
+    assert_eq!(named[1].0, busbar_plugin_sdk::records::tag::FACT);
+    let fact = busbar_plugin_sdk::records::Rec {
         tag: named[1].0,
         body: &named[1].1,
     }
@@ -1537,7 +1531,7 @@ impl IntentHost for Opens {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(std::future::ready(WorkOutcome {
             status: 0,
-            state: busbar_plugin_abi::plane::WORK_LIVE,
+            state: busbar_plugin_sdk::plane::WORK_LIVE,
             reference: "ref-1".into(),
             target: "/runs/1".into(),
         }))
@@ -1589,7 +1583,7 @@ fn forwarding_work() -> Plane {
 /// the first piece the plane is handed: before any `upstream` encodes the paid send. The walk then serves.
 #[test]
 fn a_forwards_work_is_answered_before_the_first_upstream() {
-    use busbar_plugin_abi::plane::P_WORK;
+    use busbar_plugin_sdk::plane::P_WORK;
     let plane = forwarding_work();
     *plane.pieces.lock().unwrap() = VecDeque::from([
         Vec::new(),
@@ -1624,8 +1618,8 @@ fn a_forwards_work_is_answered_before_the_first_upstream() {
 /// work's own refusal code, told to the plane once (P_EXHAUSTED).
 #[test]
 fn a_forward_whose_work_core_refused_dials_nothing_and_ends_on_the_works_refusal() {
-    use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
-    use busbar_plugin_abi::plane::P_WORK;
+    use busbar_plugin_sdk::fail::refused::R_UNSUPPORTED;
+    use busbar_plugin_sdk::plane::P_WORK;
     let plane = forwarding_work();
     // `Store` refuses every WORK (`WorkOutcome::unsupported`).
     let mut walk = Walk {
@@ -1652,8 +1646,8 @@ fn a_forward_whose_work_core_refused_dials_nothing_and_ends_on_the_works_refusal
 #[test]
 fn a_deferred_forward_after_a_work_core_refused_alone_dials_nothing_and_ends_on_the_works_refusal()
 {
-    use busbar_plugin_abi::fail::refused::R_UNSUPPORTED;
-    use busbar_plugin_abi::plane::{FROM_UPSTREAM, P_WORK};
+    use busbar_plugin_sdk::fail::refused::R_UNSUPPORTED;
+    use busbar_plugin_sdk::plane::{FROM_UPSTREAM, P_WORK};
     // The request answer carries the WORK_OPEN alone; the plane states its FORWARD in its answer to P_WORK.
     let plane = Plane {
         request: vec![It::WorkOpen],
@@ -1699,7 +1693,7 @@ fn a_deferred_forward_after_a_work_core_refused_alone_dials_nothing_and_ends_on_
 /// exhausted walk: no P_EXHAUSTED, no core rendering after the plane's answer.
 #[test]
 fn a_work_core_refused_alone_whose_plane_answers_its_own_refusal_keeps_its_one_response() {
-    use busbar_plugin_abi::plane::P_WORK;
+    use busbar_plugin_sdk::plane::P_WORK;
     let plane = Plane {
         request: vec![It::WorkOpen],
         ..Plane::default()
@@ -1741,7 +1735,7 @@ async fn a_hook_refusal_leaves_a_forwards_work_unmade() {
     use crate::plane_driver::port_hooks::Invocation;
     use crate::plane_driver::port_upstream::Wants;
     use busbar_contract::kept::Text;
-    use busbar_plugin_abi::kinds::hook::hook as abi;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
     use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
     use busbar_ports::CallCx;
 
@@ -1911,7 +1905,7 @@ fn run_issued(
     member: Option<&'static str>,
     issued: &Issued,
 ) -> (Result<super::Ran, SessionError>, usize, usize, Vec<String>) {
-    use busbar_plugin_abi::plane::W_MEMBER;
+    use busbar_plugin_sdk::plane::W_MEMBER;
     let mut plane = forwarding();
     plane.request = match member {
         Some(member) => vec![It::Forward, It::Want(W_MEMBER, member)],
@@ -1957,7 +1951,7 @@ fn a_credential_issued_for_a_member_serves_a_request_that_walks_that_member() {
 
 #[test]
 fn a_credential_issued_for_one_member_never_walks_another_of_its_kind() {
-    use busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL;
+    use busbar_plugin_sdk::fail::refused::R_BAD_CREDENTIAL;
     // Issued for `room-1`; the request names `room-2` of the same kind: the one 401 a credential issued for
     // another resource gets, before the walk is taken: no dial, no upstream byte, no member served.
     let (ran, dials, fed, served) = run_issued(Some("room-2"), &Issued(Some("room-1")));
@@ -2130,16 +2124,7 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
     };
     let books = UnitBooks::new(&money, &ctx, Some("alice"));
     let mut usage = SessionUsage::declaring(&["tokens"]);
-    usage
-        .answer(
-            "tokens",
-            UsageRec {
-                amount: 4,
-                scale: 0,
-                source: SRC_REPORTED,
-            },
-        )
-        .unwrap();
+    usage.ledger("tokens", 4_000_000).unwrap();
     books.audit(&AuditRow {
         verdict: AUDIT_APPLIED,
         action: "act".into(),
@@ -2477,7 +2462,7 @@ fn a_stub_walk_ending_on_no_caller_key_answers_401_naming_the_carrier_with_no_re
     };
     let mut walk = Walk {
         wait: Some(30),
-        refusal: Some(busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED),
+        refusal: Some(busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED),
         carrier: Some("x-api-key".into()),
         ..Walk::default()
     };
@@ -2528,11 +2513,11 @@ fn a_stub_walks_401_for_the_callers_own_key_names_its_cause_and_carrier_and_carr
     };
     for (code, published) in [
         (
-            busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED,
+            busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED,
             "BUSBAR-4074",
         ),
         (
-            busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL,
+            busbar_plugin_sdk::fail::refused::R_BAD_CREDENTIAL,
             "BUSBAR-4073",
         ),
     ] {
@@ -2693,7 +2678,7 @@ async fn a_native_gate_holds_emits_and_tells_response_taps_why_it_refused() {
     use crate::config::{PromptAccess, UserAccess};
     use crate::plane_driver::port_hooks::tests::{configured, Fixture};
     use crate::plane_driver::port_hooks::Invocation;
-    use busbar_plugin_abi::kinds::hook::hook as abi;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
     use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
     use busbar_ports::CallCx;
     struct Gate(tokio::sync::mpsc::UnboundedSender<Vec<(u32, busbar_ports::FactVal)>>);
@@ -2896,7 +2881,7 @@ async fn route_policy_selections_and_rejections_counters_move() {
     use crate::plane_driver::port_hooks::{Call, Invocation, RouteCounters};
     use crate::plane_driver::port_upstream::Wants;
     use busbar_contract::kept::Text;
-    use busbar_plugin_abi::kinds::hook::hook as abi;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
     use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
     use busbar_ports::CallCx;
 
@@ -3227,7 +3212,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
         );
         count.fetch_add(1, Ordering::SeqCst);
         // The key's budget is spent.
-        Err(CoreRefusals::new().for_core(0, busbar_plugin_abi::fail::refused::R_RATE_LIMITED))
+        Err(CoreRefusals::new().for_core(0, busbar_plugin_sdk::fail::refused::R_RATE_LIMITED))
     });
     /// The caller's side of an upgrade: it takes messages, and keeps what it was given.
     struct Side {
@@ -3351,8 +3336,8 @@ const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{
 #[test]
 fn rc5_a_credential_refusal_end_on_an_operator_member_carries_no_retry_after() {
     for code in [
-        busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED,
-        busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL,
+        busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED,
+        busbar_plugin_sdk::fail::refused::R_BAD_CREDENTIAL,
     ] {
         let silent = Plane {
             request: vec![It::Forward],

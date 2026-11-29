@@ -17,10 +17,10 @@ use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::InstanceLimits;
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::caller::InstanceLimits;
 #[cfg(test)]
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::{CallCx, PortError};
 use tokio::sync::Semaphore;
 
@@ -153,10 +153,10 @@ impl PortGates {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 mod tests {
     use super::*;
-    use busbar_plugin_abi::host_side::caller::CallStack;
+    use busbar_plugin_sdk::host_side::caller::CallStack;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn cx(within: Duration) -> CallCx {
@@ -166,6 +166,7 @@ mod tests {
             request_id: 1,
             stack: CallStack::default(),
             mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
         }
     }
 

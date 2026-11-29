@@ -1161,7 +1161,7 @@ async fn tokens_cap_counts_every_token_family_class_a_plane_declares() {
     }
     crate::plane_driver::registry::publish_planes(&[&TOKEN_FAMILY_PLANE]);
     // The plane declares its own sum over its token classes, as a plane image states it
-    // (`D_UNIT_SUM`); core no longer counts a class toward a sum by its unit family. The plane
+    // (`D_LEDGER_SUM`); core no longer counts a class toward a sum by its unit family. The plane
     // owns the unqualified lane this case ledgers on.
     crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
         name: "tokens".into(),
@@ -2324,7 +2324,7 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
         return;
     }
     crate::plane_driver::registry::publish_planes(&[&CLASS_PARENT_PLANE]);
-    // The plane declares the sum its caps count, over its own classes (`D_UNIT_SUM`).
+    // The plane declares the sum its caps count, over its own classes (`D_LEDGER_SUM`).
     crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
         name: "tokens".into(),
         plane: "class-parent-plane".into(),

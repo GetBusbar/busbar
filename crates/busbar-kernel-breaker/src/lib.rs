@@ -565,6 +565,13 @@ impl BreakerUnit {
 
     /// The reason the last stated hard-down of `destination` gave, if one did (an off-path read).
     pub fn hard_down_reason(&self, destination: DestinationId) -> Option<String> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "off-path read (health reporting, not per request): the owned copy is the answer"
+            )
+        )]
         self.read()
             .get(&destination)?
             .hard_down_reason

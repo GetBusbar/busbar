@@ -63,7 +63,7 @@ fn spend(counts: &[(String, i128)]) -> i128 {
     let counts: Vec<(&str, busbar_kernel_ledger::cost::Count)> = counts
         .iter()
         .map(|(class, n)| {
-            let micros = i128::try_from(*n).expect("a count");
+            let micros = *n;
             let whole_units = u64::try_from(micros / i128::from(MICRO)).expect("whole");
             (class.as_str(), whole(whole_units))
         })

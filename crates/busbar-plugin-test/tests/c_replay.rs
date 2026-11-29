@@ -15,7 +15,7 @@ use std::sync::Arc;
 use busbar_kernel::ingress::replay::StoreReplay;
 use busbar_kernel::plane_grants::ReplayGuard as _;
 use busbar_kernel::plugin_records::StoreRecords;
-use busbar_plugin_abi::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::Caller;
 
 use crate::k10_rig::{plane, runtime, store};
 
@@ -56,13 +56,13 @@ fn a_replay_claim_is_won_once_on_every_replica() {
 mod replay_auth {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use busbar_plugin_abi::auth::{self, AuthReq, ReplayRec};
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::Host;
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-    use busbar_plugin_abi::records::{tag, Out, Writer};
+    use busbar_plugin_sdk::auth::{self, AuthReq, ReplayRec};
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag, Out, Writer};
 
     pub const SUBJECT: &str = "hook";
     pub const TTL_S: u64 = 300;
@@ -91,7 +91,7 @@ mod replay_auth {
             }
         }
     }
-    impl busbar_plugin_abi::Auth for ReplayAuth {
+    impl busbar_plugin_sdk::Auth for ReplayAuth {
         fn verify(&self, _: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
             VERIFIES.fetch_add(1, Ordering::SeqCst);
             let id = req
@@ -109,7 +109,7 @@ mod replay_auth {
                 .map_err(full)
         }
     }
-    busbar_plugin_abi::plugin!(Auth, ReplayAuth, name: "fixture-c-replay-auth");
+    busbar_plugin_sdk::plugin!(Auth, ReplayAuth, name: "fixture-c-replay-auth");
 }
 
 /// Host policy that admits every identity and holds no issued credentials: the arm judges replay alone.
@@ -133,7 +133,7 @@ impl busbar_kernel::issued::IssuedCredentials for AdmitAll {
         _: u64,
         _: &'a str,
         _: &'a str,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, busbar_contract::secure::SecureVec> {
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, busbar_contract::secure::SecureVec> {
         Box::pin(async { busbar_contract::secure::SecureVec::new() })
     }
 }
@@ -146,9 +146,9 @@ fn a_replay_answer_is_never_served_from_the_verdict_cache() {
     use busbar_kernel::auth::chain_run::{verify_cached, AuthServices, ChainInstance, Verdict};
     use busbar_kernel::auth::verdicts::{VerdictPolicy, Verdicts};
     use busbar_kernel::plane_grants::KeyRefresh;
-    use busbar_plugin_abi::fail::refused::R_REPLAYED;
-    use busbar_plugin_abi::host_side::caller::CallStack;
-    use busbar_plugin_abi::types::{Bytes, KindCode, Pair, Str};
+    use busbar_plugin_sdk::fail::refused::R_REPLAYED;
+    use busbar_plugin_sdk::host_side::caller::CallStack;
+    use busbar_plugin_sdk::types::{Bytes, KindCode, Pair, Str};
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_plugin_test::FakeNeeds;
     use busbar_ports::auth::AuthIn;
@@ -217,6 +217,7 @@ fn a_replay_answer_is_never_served_from_the_verdict_cache() {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let before = replay_auth::VERIFIES.load(Ordering::SeqCst);
 

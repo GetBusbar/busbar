@@ -9,7 +9,7 @@ use crate::persistence::{
     caller_intents::{CallerIntents, Outcome},
     facade::CoreStore,
 };
-use busbar_plugin_abi::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::Caller;
 use busbar_ports::auth::{AuthPort, Identity, OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -122,7 +122,7 @@ impl CallerGrantOwner {
         identity: &Identity,
         upstream: &str,
     ) -> Result<GrantKey, GrantError> {
-        if plane.kind != busbar_plugin_abi::types::KindCode::Plane {
+        if plane.kind != busbar_plugin_sdk::types::KindCode::Plane {
             return Err(GrantError::Invalid);
         }
         GrantKey::new(plane.plugin, plane.name, identity.subject(), upstream)
@@ -303,7 +303,7 @@ impl MintPermit {
                 let connect_required = matches!(
                     error,
                     PortError::Refused {
-                        code: busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED,
+                        code: busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED,
                         ..
                     }
                 );

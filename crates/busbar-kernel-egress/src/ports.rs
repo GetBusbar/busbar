@@ -553,6 +553,13 @@ impl MemberPermits {
     #[must_use]
     pub fn shared(limits: impl IntoIterator<Item = (DestinationId, Arc<MemberSlots>)>) -> Self {
         Self {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "construction, not per request: built once per plane seat (busbar root egress_of) and the collected map is the returned MemberPermits"
+                )
+            )]
             limits: limits
                 .into_iter()
                 .map(|(d, slots)| (d, Slots::Shared(slots)))

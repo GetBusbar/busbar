@@ -15,7 +15,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use busbar_plugin_abi::host_side::needs::NeedErr;
+use busbar_plugin_sdk::host_side::needs::NeedErr;
 
 use crate::host_services::{NestReply, NEST_FULL};
 

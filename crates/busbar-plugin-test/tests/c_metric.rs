@@ -12,8 +12,8 @@ use std::sync::Arc;
 use busbar_kernel::recorder::{
     audit_refusal, MetricDecl, Observed, Recorder, Scope, Value, MAX_LABEL_SETS,
 };
-use busbar_plugin_abi::records::metric::{MX_ADD, MX_COUNTER};
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER};
+use busbar_plugin_sdk::types::KindCode;
 
 const HITS: MetricDecl<'static> = MetricDecl {
     id: 1,

@@ -32,10 +32,11 @@ fn stored_common_rates_refuse_an_unknown_kind_or_a_bad_name() {
 
 #[test]
 fn configured_price_classes_follow_the_measurement_declaration_grammar() {
-    for name in ["two words", "_leading", &"a".repeat(257)] {
+    // SDK rc.2: the grammar is the ledger thing's (`ledger::valid_thing`, `[a-z0-9_.:]{1,64}`).
+    for name in ["two words", "Upper", "a/b", "a-b", &"a".repeat(65)] {
         assert!(validate(&cards(&format!("hook: {{ gate: {{ '{name}': 0 }} }}"))).is_err());
     }
-    for name in ["a/valid.name-1", &"a".repeat(256)] {
+    for name in ["valid.name_1:x", "_leading", &"a".repeat(64)] {
         assert!(validate(&cards(&format!("hook: {{ gate: {{ '{name}': 0 }} }}"))).is_ok());
     }
 }

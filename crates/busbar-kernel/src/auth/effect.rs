@@ -97,6 +97,13 @@ impl Context {
                 method: method.into(),
                 target: target.into(),
                 headers,
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "x2 (2A A3): one copy of the admitted door's principal id per admitted admin verb (built once per admin effect, off_path/auth/keys.rs context); the id is the admitted subject (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or a configured key's name"
+                    )
+                )]
                 actor: actor(admitted).map(str::to_owned),
                 roles: crate::off_path::auth::keys::effect::roles(admitted),
             })),
@@ -197,6 +204,13 @@ impl Context {
     pub fn principal(&self) -> Option<String> {
         if let Some(execution) = &self.native {
             let door = execution.door_for(self.retained_generation()?)?;
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "x2 (2A A3): the owned answer, one copy of the admitted door's principal id, read only by a refusal that names who tried (cold); the id is the admitted subject (principal_of_identity: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or a configured key's name"
+                )
+            )]
             return actor(&door).map(str::to_owned);
         }
         self.legacy.as_ref()?.actor.clone()
@@ -303,12 +317,26 @@ fn record_refused(
     let Some((_, prepared)) = execution.native() else {
         return;
     };
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "x2 (2A A5): one audit row per re-judge refusal (cold, at most once per admitted native admin effect); the resource is the received target without its query, capped before it ever reached core, so before this write: every head enters through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server), so a refused oversize target is never written; the principal is the admitted subject (2A A3: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or the door's configured actor; the message and data name a fixed reason word"
+        )
+    )]
     let principal = execution
         .door_for(admitted)
         .as_ref()
         .and_then(actor)
         .map_or_else(|| prepared.identity().subject().to_owned(), str::to_owned);
     let target = prepared.request().target();
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "x2 (2A A5): one audit row per re-judge refusal (cold, at most once per admitted native admin effect); the resource is the received target without its query, capped before it ever reached core, so before this write: every head enters through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server), so a refused oversize target is never written; the principal is the admitted subject (2A A3: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or the door's configured actor; the message and data name a fixed reason word"
+        )
+    )]
     let resource = target.split('?').next().unwrap_or(target).to_owned();
     let reason = reason.as_str();
     crate::audit_ring::AUDIT.record_row(crate::audit::auditlog::AuditRowInput {
@@ -317,7 +345,35 @@ fn record_refused(
         outcome: crate::audit_ring::OUTCOME_REJECTED.into(),
         principal,
         severity: "warning".into(),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A5): one audit row per re-judge refusal (cold, at most once per admitted native admin effect); the resource is the received target without its query, capped before it ever reached core, so before this write: every head enters through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server), so a refused oversize target is never written; the principal is the admitted subject (2A A3: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or the door's configured actor; the message and data name a fixed reason word"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "x2 (2A A5): one audit row per re-judge refusal (cold, at most once per admitted native admin effect); the resource is the received target without its query, capped before it ever reached core, so before this write: every head enters through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server), so a refused oversize target is never written; the principal is the admitted subject (2A A3: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or the door's configured actor; the message and data name a fixed reason word"
+            )
+        )]
         message: format!("admitted effect refused on re-judge: {reason}"),
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "x2 (2A A5): one audit row per re-judge refusal (cold, at most once per admitted native admin effect); the resource is the received target without its query, capped before it ever reached core, so before this write: every head enters through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server), so a refused oversize target is never written; the principal is the admitted subject (2A A3: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or the door's configured actor; the message and data name a fixed reason word"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "x2 (2A A5): one audit row per re-judge refusal (cold, at most once per admitted native admin effect); the resource is the received target without its query, capped before it ever reached core, so before this write: every head enters through busbar/src/root/listener_native.rs decode_head, which refuses a request target over MAX_REQUEST_TARGET_BYTES (16 KiB) for HTTP/1, HTTP/2 and every plugin TransportPort alike (core runs no hyper server), so a refused oversize target is never written; the principal is the admitted subject (2A A3: at most the held identity block, host per-call out cap: plugin-loader instance.rs Ceilings::DEFAULT.max_out 1 MiB) or the door's configured actor; the message and data name a fixed reason word"
+            )
+        )]
         data: crate::audit_ring::AuditData::from_json(&format!(r#"{{"reason":"{reason}"}}"#))
             .unwrap_or_default(),
         ..Default::default()

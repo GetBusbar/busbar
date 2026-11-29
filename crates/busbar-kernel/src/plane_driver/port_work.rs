@@ -23,12 +23,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use busbar_contract::Secret;
-use busbar_plugin_abi::fail::refused::{
+use busbar_plugin_sdk::fail::refused::{
     R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
 };
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::plane::{WORK_LIVE, WORK_SETTLED};
-use busbar_plugin_abi::records::{tag as g, Records};
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::plane::{WORK_LIVE, WORK_SETTLED};
+use busbar_plugin_sdk::records::{tag as g, Records};
 
 use super::port_intents::{DurableWork, RefusedRuns, RunUsageSink};
 use crate::governance::batch::run_tail::{RunBinding, RunId};
@@ -440,11 +440,18 @@ impl RunNotRecorded {
     pub fn answer(&self) -> Vec<super::port_session::ToClient> {
         let refusal = crate::refusal::ClientRefusal {
             status: u16::try_from(super::refusal_status(self.code)).unwrap_or(503),
-            code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+            code: busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
             text: std::borrow::Cow::Borrowed("the run could not be recorded in time; retry"),
         };
         let mut items = super::port_auth::plain_refusal(&refusal);
         if let Some(super::port_session::ToClient::Head { fields, .. }) = items.first_mut() {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "cold refusal: once per stalled run create; a fixed 11-byte field name and a u64 decimal (at most 20 bytes)"
+                )
+            )]
             fields.push((
                 b"retry-after".to_vec(),
                 self.retry_after_s.to_string().into_bytes(),
@@ -721,6 +728,13 @@ impl StoreWork {
             for run in &waiting.runs {
                 listed.insert(Arc::clone(&run.instance));
             }
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "batch writer tick: the snapshot is bounded by the configured plane instances with run work"
+                )
+            )]
             listed.iter().cloned().collect()
         };
         let mut flush = RunFlush::default();
@@ -908,6 +922,8 @@ impl StoreWork {
     fn release(&self, run: PendingRun) {
         run.slot.state().phase = Phase::Abandoned;
         self.book.unreserve(run.handle);
+        // Dropping `run` drops its sender: the waiting create answers the durability refusal now.
+        drop(run);
     }
 
     /// Whether the tick puts `run` now; marks the put in flight (the slot is held from here). A
@@ -921,7 +937,7 @@ impl StoreWork {
         if state.phase == Phase::Abandoned {
             return BeforePut::Abandoned;
         }
-        if !state.attempted && !bound(&*run.instance, &run.run) {
+        if !state.attempted && !bound(&run.instance, &run.run) {
             return BeforePut::Unbound;
         }
         state.phase = Phase::Writing;
@@ -944,11 +960,25 @@ impl StoreWork {
             op,
             predicates: vec![Predicate {
                 schema: schema.into(),
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "batch writer tick: one row put per pending run, keyed by the run's fixed-size reference"
+                    )
+                )]
                 key: run.run.to_vec(),
                 expected: Expected::Absent,
             }],
             mutations: vec![Mutation::Put {
                 schema: schema.into(),
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "batch writer tick: one row put per pending run, keyed by the run's fixed-size reference"
+                    )
+                )]
                 key: run.run.to_vec(),
                 value: Secret::new(run.row.clone()),
             }],
@@ -1065,6 +1095,13 @@ impl StoreWork {
     ) {
         let mut closing = locked(&*self.closing);
         let closing = &mut *closing;
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "recovery scan, off the request path: the sweep runs over one store page of the instance's scanned run rows (refilled only once empty)"
+            )
+        )]
         pending.retain(|(key, bytes)| {
             let Ok(run) = Reference::try_from(key.as_slice()) else {
                 return true;
@@ -1264,11 +1301,25 @@ impl StoreWork {
                 op: rows.record_op().await.map_err(|_| R_UNSUPPORTED)?,
                 predicates: vec![Predicate {
                     schema: schema.into(),
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "once per settle write of one work row, keyed by its fixed-size reference"
+                        )
+                    )]
                     key: key.to_vec(),
                     expected: Expected::Exact(expected),
                 }],
                 mutations: vec![Mutation::Put {
                     schema: schema.into(),
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "once per settle write of one work row, keyed by its fixed-size reference"
+                        )
+                    )]
                     key: key.to_vec(),
                     value: Secret::new(row.into_vec()),
                 }],
@@ -1295,7 +1346,7 @@ impl StoreWork {
     ) -> Result<(), u32> {
         use crate::persistence::scoped::Error;
         use busbar_contract::persistence::Failure;
-        use busbar_plugin_abi::{
+        use busbar_plugin_sdk::{
             records::record_size,
             store::{AddressRec, ReadDone, ReadHead, ValueRec},
         };
@@ -1566,6 +1617,6 @@ impl DurableWork for StoreWork {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_work_tests.rs"]
 mod tests;

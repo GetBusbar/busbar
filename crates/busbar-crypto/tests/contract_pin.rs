@@ -3,7 +3,7 @@
 
 //! The backend contract is pinned to `busbar_crypto_backend::API` (DES crypto-seam r3 §4, I-3-353).
 //!
-//! The contract is src/contract.rs. Its hash is FNV-1a 64 (busbar-plugin-abi's `fp_parts`, restated
+//! The contract is src/contract.rs. Its hash is FNV-1a 64 (busbar-plugin-sdk's `fp_parts`, restated
 //! below) over, in order:
 //! - every top-level item of a hashed kind: `use`, `type`, `const` (named or `_`) and `const fn`, each
 //!   with its `#[cfg(..)]` attributes kept, every other attribute (docs included) dropped, printed by
@@ -88,7 +88,7 @@ fn git(args: &[&str]) -> Result<String, String> {
 const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// busbar-plugin-abi's `fp_parts`, restated: FNV-1a 64 over the non-whitespace bytes of each part,
+/// busbar-plugin-sdk's `fp_parts`, restated: FNV-1a 64 over the non-whitespace bytes of each part,
 /// with a 0xFF byte folded in between two parts.
 fn fp_parts(parts: &[String]) -> u64 {
     let mut hash = OFFSET;
@@ -465,7 +465,7 @@ fn busbar_crypto_backend_api() -> u32 {
 }
 
 #[test]
-fn the_hash_is_busbar_plugin_abi_fp_parts() {
+fn the_hash_is_busbar_plugin_sdk_fp_parts() {
     assert_eq!(fp_parts(&[]), OFFSET);
     assert_eq!(fp_parts(&["foobar".into()]), 0x8594_4171_f739_67e8);
     assert_eq!(

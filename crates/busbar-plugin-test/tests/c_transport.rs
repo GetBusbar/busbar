@@ -25,13 +25,13 @@
 //! `busbar_core_connector::need::need_host::transport_undeclared_acceptance_kept`. Their check halves run here
 //! (`transport_in_process_needs_nothing_at_check`, `transport_undeclared_acceptance_kept_at_check`).
 
-use busbar_plugin_abi::fail::refused::R_CONFIG;
-use busbar_plugin_abi::host_side::caller::{transport_verdict, Accept, InstanceLimits, Verdict};
-use busbar_plugin_abi::need::need_flag::{
+use busbar_plugin_loader::instance::{DeclaredEndpoint, InstanceSpec, OpenError};
+use busbar_plugin_sdk::fail::refused::R_CONFIG;
+use busbar_plugin_sdk::host_side::caller::{transport_verdict, Accept, InstanceLimits, Verdict};
+use busbar_plugin_sdk::need::need_flag::{
     TLS_INBAND, TLS_MASK, TLS_MUTUAL, TLS_NONE, TLS_REQUIRED,
 };
-use busbar_plugin_abi::plugin::Plugin;
-use busbar_plugin_loader::instance::{DeclaredEndpoint, InstanceSpec, OpenError};
+use busbar_plugin_sdk::plugin::Plugin;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 
@@ -138,6 +138,7 @@ fn check_with(
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     };
     h.block_on(h.registry().check_endpoints(&spec))
 }
@@ -265,7 +266,7 @@ fn admin_dry_run_runtime_transport_and_health() {
 fn transport_setting_validation() {
     use busbar_kernel::config::min3::parse_min3;
     use busbar_kernel::config::{deploy_from_yaml_str, resolve, Grammar};
-    use busbar_plugin_abi::host_side::caller::Accept;
+    use busbar_plugin_sdk::host_side::caller::Accept;
     let deploy = |block: &str| {
         let yaml =
             format!("providers: {{}}\nstore:\n  module: example\n  insecure_transport: {block}\n");

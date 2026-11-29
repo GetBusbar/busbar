@@ -23,7 +23,7 @@ use busbar_core_connector::framed_stream::session::{
 use busbar_core_connector::listen::{Admits, Admitted};
 use busbar_kernel::inbound::native::StreamOwner;
 use busbar_kernel::plane_driver::port_duplex::{ClientEvent, DrainNotice};
-use busbar_plugin_abi::transport::{CR_DRAIN, CR_NORMAL, CR_REVOKED, CR_TIMEOUT};
+use busbar_plugin_sdk::transport::{CR_DRAIN, CR_NORMAL, CR_REVOKED, CR_TIMEOUT};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Sleep;
@@ -295,6 +295,7 @@ pub(crate) async fn serve_admitted(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
 async fn accepted(
     admitted: Admitted,
     _count: Option<ConnCountGuard>,
@@ -565,12 +566,12 @@ impl MediaCalls {
     ) -> bool {
         let held = ingress.slots.iter().any(|slot| slot.owner.media_owned());
         if draining && held && self.ended.is_none() {
-            self.ended = Some(busbar_plugin_abi::plane::END_DRAINING);
+            self.ended = Some(busbar_plugin_sdk::plane::END_DRAINING);
         }
         if let Some(reason) = self.ended.filter(|_| held) {
             let now = std::time::Instant::now();
             // A revoked call is given no time of its own; a drained one what is left of the grace.
-            let remaining = if reason == busbar_plugin_abi::plane::END_REVOKED {
+            let remaining = if reason == busbar_plugin_sdk::plane::END_REVOKED {
                 std::time::Duration::ZERO
             } else {
                 self.due
@@ -580,7 +581,7 @@ impl MediaCalls {
                 self.due = Some(now + grace);
             }
         }
-        held && self.ended != Some(busbar_plugin_abi::plane::END_REVOKED)
+        held && self.ended != Some(busbar_plugin_sdk::plane::END_REVOKED)
     }
 
     /// A credential or grant the connection's requests were admitted on no longer stands. Per slot:
@@ -591,13 +592,13 @@ impl MediaCalls {
     /// drain it is now (r5): those calls' held sessions read the drain's end and are driving their
     /// last answers within its grace, and a revoked key's call keeps none of it.
     pub(super) fn revoked(&mut self, ingress: &super::NativeIngress, grace: std::time::Duration) {
-        let drained = self.ended == Some(busbar_plugin_abi::plane::END_DRAINING);
-        self.ended = Some(busbar_plugin_abi::plane::END_REVOKED);
+        let drained = self.ended == Some(busbar_plugin_sdk::plane::END_DRAINING);
+        self.ended = Some(busbar_plugin_sdk::plane::END_REVOKED);
         for slot in &ingress.slots {
             if slot.owner.media_owned() {
                 ingress.connection.end_media_owned(
                     &slot.owner,
-                    busbar_plugin_abi::plane::END_REVOKED,
+                    busbar_plugin_sdk::plane::END_REVOKED,
                     std::time::Duration::ZERO,
                 );
             } else {
@@ -667,6 +668,7 @@ fn session_limit_reached(
 /// The connection's supervisor. What it holds is made here, before its task, and the task takes it
 /// as it is: an `async fn` keeps each argument twice for its whole life (the argument, and the local
 /// the body moves it into), so an idle connection would hold its opened connection twice.
+#[allow(clippy::too_many_arguments)] // wiring signature; each argument is a distinct handle or fact
 fn supervise(
     opened: OpenedConnection,
     native: Arc<NativeListener>,

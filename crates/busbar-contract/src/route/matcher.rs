@@ -7,46 +7,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::grammar::{next_seg, one_level_under, segs_match, PathSeg, SegRef};
 
-/// `GET`.
-pub const METHOD_GET: u32 = 1;
-/// `HEAD`.
-pub const METHOD_HEAD: u32 = 1 << 1;
-/// `POST`.
-pub const METHOD_POST: u32 = 1 << 2;
-/// `PUT`.
-pub const METHOD_PUT: u32 = 1 << 3;
-/// `PATCH`.
-pub const METHOD_PATCH: u32 = 1 << 4;
-/// `DELETE`.
-pub const METHOD_DELETE: u32 = 1 << 5;
-/// `OPTIONS`.
-pub const METHOD_OPTIONS: u32 = 1 << 6;
-/// `CONNECT`.
-pub const METHOD_CONNECT: u32 = 1 << 7;
-/// `TRACE`.
-pub const METHOD_TRACE: u32 = 1 << 8;
-/// Every method.
-pub const METHOD_ANY: u32 = (1 << 9) - 1;
-
-/// The whole path equals the route's path.
-pub const PATH_EXACT: u32 = 1;
-/// A `/`-separated pattern. Matching skips empty segments in both the pattern and the path.
-/// Literals match exactly. `{name}` matches one segment, a terminal `{*name}` matches all
-/// remaining segments (including zero), and `{name+}` matches one or more segments.
-/// At most one `{name+}` is allowed per pattern.
-pub const PATH_PATTERN: u32 = 2;
-/// Exactly one segment under the route's path (`/a` admits `/a/b`, never `/a`, `/ab` or `/a/b/c`).
-pub const PATH_PREFIX: u32 = 3;
-/// The path ends with the route's path.
-pub const PATH_SUFFIX: u32 = 4;
-/// The path contains the route's path.
-pub const PATH_CONTAINS: u32 = 5;
-
-/// The field line is present, whatever its value.
-pub const FIELD_PRESENT: u32 = 1;
-/// The field line is present and its value starts with the predicate's value.
-pub const FIELD_VALUE_PREFIX: u32 = 2;
-
 /// A route read into Rust: what the kernel orders and matches, and what
 /// [`crate::route::check_route_view`] judges.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,6 +188,13 @@ pub fn field_holds(op: u32, name: &str, value: &[u8], fields: &[(&str, &[u8])]) 
             _ => false,
         })
 }
+
+/// The numbers that cross the plugin boundary live once, in the sdk (`busbar_plugin_sdk::codes`).
+pub use busbar_plugin_sdk::codes::route::{
+    FIELD_PRESENT, FIELD_VALUE_PREFIX, METHOD_ANY, METHOD_CONNECT, METHOD_DELETE, METHOD_GET,
+    METHOD_HEAD, METHOD_OPTIONS, METHOD_PATCH, METHOD_POST, METHOD_PUT, METHOD_TRACE,
+    PATH_CONTAINS, PATH_EXACT, PATH_PATTERN, PATH_PREFIX, PATH_SUFFIX,
+};
 
 #[cfg(test)]
 mod tests {

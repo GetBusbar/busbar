@@ -111,8 +111,8 @@ const fn scheme_variant(s: b::rsa::Scheme) -> u8 {
 
 const _: () = {
     assert!(
-        b::API == 4,
-        "busbar-crypto-backend API must be 4 (the 1.6.0 contract: VALIDATION and the checked operations, no DTLS provider); update the backend"
+        b::API == 5,
+        "busbar-crypto-backend API must be 5 (the 1.6.0 contract: VALIDATION, the checked operations and the incremental SHA-384/SHA-512, no DTLS provider); update the backend"
     );
     // Required, no default (IF §5.2 round 13): a backend that never states it does not build.
     let _: bool = b::EXTERNAL_PLUGINS;
@@ -151,6 +151,12 @@ const _: () = {
     let _: fn() -> b::Sha256State = b::Sha256State::new;
     let _: fn(&mut b::Sha256State, &[u8]) = b::Sha256State::update;
     let _: fn(b::Sha256State) -> [u8; 32] = b::Sha256State::finish;
+    let _: fn() -> b::Sha384State = b::Sha384State::new;
+    let _: fn(&mut b::Sha384State, &[u8]) = b::Sha384State::update;
+    let _: fn(b::Sha384State) -> [u8; 48] = b::Sha384State::finish;
+    let _: fn() -> b::Sha512State = b::Sha512State::new;
+    let _: fn(&mut b::Sha512State, &[u8]) = b::Sha512State::update;
+    let _: fn(b::Sha512State) -> [u8; 64] = b::Sha512State::finish;
     let _: &str = b::link::RECIPE;
     let _: fn() -> b::link::Hasher = b::link::Hasher::new;
     let _: fn(&str) -> Option<b::link::Hasher> = b::link::Hasher::verifier;

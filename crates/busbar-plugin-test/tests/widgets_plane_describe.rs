@@ -3,7 +3,7 @@
 
 //! The widgets plane (`fixtures/widgets_plane.rs`, GENERIC-UNITS f), admitted through the loader exactly as a
 //! dropped-in plane is: it describes its two made-up count classes, its one money route charging both, and no
-//! legacy name; it states the sum `widget_points` over both (D_UNIT_SUM), which installs, as the start stage installs
+//! legacy name; it states the sum `widget_points` over both (D_LEDGER_SUM), which installs, as the start stage installs
 //! it, under the fixture's instance name; and none of the fixture's names holds a word of any plugin's vocabulary
 //! (plugins.yaml).
 //!
@@ -16,13 +16,11 @@ mod widgets_plane;
 use busbar_kernel::governance::units::{
     declared_sums, install_unit_sums, is_sum, unit_name, UnitSum,
 };
-use busbar_plugin_abi::plane as p;
 use busbar_plugin_loader::adapters::plane::UnitSumInfo;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use widgets_plane::{
-    COUNT_HEADER, GADGETS, GROUP, INSTANCE, PATH, ROOT_TERM, ROUTE, WIDGETS, WIDGETS_EXPECTED,
-    WIDGET_POINTS,
+    COUNT_HEADER, GADGETS, GROUP, INSTANCE, PATH, ROOT_TERM, ROUTE, WIDGETS, WIDGET_POINTS,
 };
 
 /// Every word of every `vocabulary:` list in the workspace's plugins.yaml.
@@ -57,19 +55,17 @@ fn the_widgets_plane_describes_its_two_classes() {
         .open_plane(INSTANCE, b"{}")
         .unwrap_or_else(|error| panic!("the widgets plane opens: {error:?}"));
 
-    // Its two classes, both counts: widgets expected once per request, gadgets settle-only.
-    let classes: Vec<(&str, u32, Option<f64>)> = port
+    // Its two things (D_LEDGER), counts: the plane states no expectation, so the operator's (none opened here)
+    // is the only estimate there is.
+    let classes: Vec<(&str, Option<f64>)> = port
         .usage_classes()
         .iter()
-        .map(|class| (&*class.class, class.unit, class.expected_units))
+        .map(|class| (&*class.class, class.expected_units))
         .collect();
     assert_eq!(
         classes,
-        [
-            (WIDGETS, p::UNIT_COUNT, Some(WIDGETS_EXPECTED)),
-            (GADGETS, p::UNIT_COUNT, None),
-        ],
-        "the widgets plane ledgers exactly its two count classes"
+        [(WIDGETS, None), (GADGETS, None)],
+        "the widgets plane ledgers exactly its two things, with no expectation of its own"
     );
 
     // Its one route, which moves money and charges both classes.
@@ -88,7 +84,7 @@ fn the_widgets_plane_describes_its_two_classes() {
         "the route charges both classes"
     );
 
-    // The sum the image states (D_UNIT_SUM), as the loader decoded it: one, over both classes.
+    // The sum the image states (D_LEDGER_SUM), as the loader decoded it: one, over both classes.
     let describe = h
         .registry()
         .described(h.identity())

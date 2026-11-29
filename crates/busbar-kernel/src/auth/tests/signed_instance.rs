@@ -11,7 +11,7 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use busbar_contract::crypto;
-use busbar_plugin_abi::types::Pair;
+use busbar_plugin_sdk::types::Pair;
 
 /// Clock tolerance either side of now, seconds.
 pub(crate) const TOLERANCE_S: u64 = 300;

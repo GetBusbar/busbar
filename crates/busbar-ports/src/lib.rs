@@ -17,6 +17,7 @@
 pub mod auth;
 pub mod export;
 pub mod hook;
+pub mod ledger;
 pub mod metric;
 pub mod network;
 pub mod plane;
@@ -24,9 +25,9 @@ pub mod secret;
 pub mod store;
 pub mod transport;
 
-use busbar_plugin_abi::fail::CallError;
-use busbar_plugin_abi::host_side::caller::CallStack;
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::fail::CallError;
+use busbar_plugin_sdk::host_side::caller::CallStack;
+use busbar_plugin_sdk::records::Records;
 
 /// `stack` is the host call stack outside this call; the adapter copies it into Caller.stack. Kernel
 /// callers start with `CallStack::default()`; custody passes `who.stack.push(who.instance)` (§12.2).
@@ -38,6 +39,10 @@ pub struct CallCx {
     /// The operation's one monotonic clock reading, in nanoseconds, handed to the plugin with the call;
     /// 0: none was made, and a plugin that needs the time asks the host once.
     pub mono_ns: u64,
+    /// SDK rc.2 (money ruling): the request this call is made for, as the generic ledger keeps it: a LEDGER row
+    /// the answer states is kept on that request's ledger and posted at its end ([`ledger`]).
+    /// [`ledger::LedgerKey::NONE`]: the call is made for no request.
+    pub ledger: ledger::LedgerKey,
 }
 
 /// `text` is always the scrubbed plugin text (§12.16) and is for operators and audit only. `code` may be a
@@ -74,11 +79,8 @@ pub enum FactVal {
 
 pub type Facts = Vec<(u32, FactVal)>;
 
-#[derive(Clone, Copy, Debug)]
-pub enum FactRef<'o> {
-    U(u64),
-    Text(&'o str),
-}
+/// A fact value as a plane answer states it: the sdk's (one codec).
+pub use busbar_plugin_sdk::host_side::codec::plane::out::FactRef;
 
 /// Round 31: the optional settled part of an `open` answer (§8.8 `settled::decode_settled`), borrowed from the
 /// answer buffer. core_cfg = the CORE_CFG records (CoreCfgRec + name + value), validated by the decoder.
@@ -108,13 +110,13 @@ impl core::fmt::Display for PluginCode {
 /// A live session of kind `K` and the instance it runs on. `Send`, not `Sync`: every call takes
 /// `&mut`, so one entry per token runs at a time; dropping it cancels the token. Field order is drop order: the
 /// session cancels (as the instance's slot) while `inst` still holds the instance and its slot lease.
-pub struct KindSession<K: busbar_plugin_abi::host_side::boundary::Kind> {
-    pub session: busbar_plugin_abi::host_side::boundary::Session<K>,
-    pub inst: std::sync::Arc<busbar_plugin_abi::host_side::driver::Instance>,
+pub struct KindSession<K: busbar_plugin_sdk::host_side::boundary::Kind> {
+    pub session: busbar_plugin_sdk::host_side::boundary::Session<K>,
+    pub inst: std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance>,
 }
 
-impl<K: busbar_plugin_abi::host_side::boundary::Kind> KindSession<K> {
-    pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_abi::host_side::driver::Instance> {
+impl<K: busbar_plugin_sdk::host_side::boundary::Kind> KindSession<K> {
+    pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance> {
         &self.inst
     }
 }

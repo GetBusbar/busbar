@@ -3,4 +3,4 @@
 
 mod ref_export_dest;
 use ref_export_dest::PLUGIN;
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::export!(PLUGIN);

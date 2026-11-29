@@ -5,8 +5,9 @@
 //! its callers only as its caller class (mask 0); core derives its own admission bits from that class.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::tag as g;
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use busbar_ports::plane::route_who;
 
 const POST: u32 = 1 << 2;
@@ -274,12 +275,7 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
 fn legacy_classes_and_group_paths_are_accepted_and_kept() {
     let mut r = Reply::new();
     route(&mut r, p::CALLER_HOLDER);
-    let class = p::UsageClassRec {
-        unit: p::UNIT_COUNT,
-        flags: 0,
-        expected_units: f64::NAN,
-    };
-    r.put_pod_tail(t::D_USAGE_CLASS, &class, b"stuff").unwrap();
+    r.put(g::D_LEDGER, b"stuff").unwrap();
     let mut legacy = Reply::new();
     legacy.put_text(t::LG_FROM, "stuff_count").unwrap();
     legacy.put_text(t::LG_CLASS, "stuff").unwrap();
@@ -424,7 +420,7 @@ fn record_attribute_fact_keys_load_once_per_source() {
 /// The number is the frozen ABI value of `D_OUTPUT_CONTENT_TYPE`.
 #[test]
 fn output_gate_describe_states_the_output_document_type_once() {
-    const D_OUTPUT_CONTENT_TYPE: u16 = 0x01B5;
+    use busbar_plugin_sdk::plane::tag::D_OUTPUT_CONTENT_TYPE;
     let stated = |names: &[&str]| {
         let mut r = Reply::new();
         route(&mut r, p::CALLER_HOLDER);

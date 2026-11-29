@@ -10,7 +10,9 @@
       "crates/busbar-contract/src/plugin_settings.rs": ["Custody"],
       "crates/busbar-contract/src/secret.rs": ["SecretAxis", "SecretCalls", "SecretResolve"],
       "crates/busbar-contract/src/services.rs": ["CredentialRead"],
-      "crates/busbar-contract/src/yaml.rs": ["MappingExt", "ValueExt"],
+      "crates/busbar-plugin-sdk/src/host_side/host_vt.rs": ["HostCrypto", "StreamDigest"],
+      "crates/busbar-plugin-sdk/src/host_side/lend.rs": ["Lendable"],
+      "crates/busbar-plugin-sdk/src/yaml.rs": ["MappingExt", "ValueExt"],
       "crates/busbar-core-admin/src/admin_state.rs": ["AppAdmin"],
       "crates/busbar-core-admin/src/governance.rs": ["Governance"],
       "crates/busbar-core-connector/src/need.rs": ["Admission", "NeedIo"],
@@ -62,12 +64,12 @@
       "crates/busbar-kernel/src/store/vocab.rs": ["LaneRuntime"],
       "crates/busbar-kernel/src/teller.rs": ["UnitTaps"],
       "crates/busbar-kernel/src/tick.rs": ["ClockWork"],
-      "crates/busbar-plugin-abi/src/host.rs": ["HostExt"],
       "crates/busbar/src/root/boot/walk.rs": ["BootSteps"],
       "crates/busbar/src/root/units_admin/mod.rs": ["AuditView"],
       "crates/busbar-ports/src/auth.rs": ["AuthPort"],
       "crates/busbar-ports/src/export.rs": ["ExportPort"],
       "crates/busbar-ports/src/hook.rs": ["HookPort"],
+      "crates/busbar-ports/src/ledger.rs": ["LedgerSink"],
       "crates/busbar-ports/src/plane.rs": ["PlanePort"],
       "crates/busbar-ports/src/secret.rs": ["SecretPort"],
       "crates/busbar-ports/src/transport.rs": ["TransportPort"],
@@ -83,8 +85,8 @@
       "crates/busbar-kernel-audit/src/record.rs": ["Sealed"],
       "crates/busbar-kernel-breaker/src/lib.rs": ["Sealed"],
       "crates/busbar-kernel/src/config/providers.rs": ["PlaneFields"],
-      "crates/busbar-plugin-abi/src/plugin.rs": ["Glue"],
-      "crates/busbar-plugin-abi/src/records.rs": ["Pod"]
+      "crates/busbar-plugin-sdk/src/plugin.rs": ["Glue"],
+      "crates/busbar-plugin-sdk/src/records.rs": ["Pod"]
     }
   },
   "a4_late_binding": {
@@ -100,5 +102,11 @@
       "crates/busbar-kernel/src/hook_child.rs": "hook_child::Grant is the hook-child operation binding read from config (serde), not the capability token",
       "crates/busbar-kernel/src/trust/validate.rs": "trust::validate::Grant is one scope or egress grant a visibility check needs (Copy by design), not the capability token"
     }
+  },
+  "admitted": {
+    "crates/busbar-plugin-sdk/src/host_side/host_vt.rs HostCrypto": "owner approval 28 Nov 2026: the crate boundary sdk -> busbar-crypto forces it. The sdk's host vtable calls the host's crypto through this trait; its one production impl is plugin-loader's host_fns, which holds busbar-crypto. The sdk may not depend on busbar-crypto (plugins link the sdk), so the concrete type cannot be named here.",
+    "crates/busbar-plugin-sdk/src/host_side/host_vt.rs StreamDigest": "owner approval 28 Nov 2026: the crate boundary sdk -> busbar-crypto forces it. An incremental digest the host keeps per stream is reached from the sdk's host vtable; its one production impl is plugin-loader's host_fns over busbar-crypto, a crate the sdk may not depend on.",
+    "crates/busbar-plugin-sdk/src/host_side/lend.rs Lendable": "owner approval 28 Nov 2026: the crate boundary sdk -> busbar-kernel forces it. The sdk lends a stable byte region to a plugin call through Arc<dyn Lendable>; its one production impl is the kernel's ChargedRequestSnapshot, and the sdk may not depend on the kernel.",
+    "crates/busbar-ports/src/ledger.rs LedgerSink": "owner approval 28 Nov 2026: the crate boundary busbar-ports -> busbar-kernel forces it. Ledger rows a plugin states arrive in ports and are kept by the kernel's ledger_post; ports sits below the kernel and may not name its type."
   }
 }

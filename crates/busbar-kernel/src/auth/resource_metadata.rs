@@ -35,6 +35,20 @@ pub fn declare(name: &str) -> bool {
     if name.is_empty() || !quotable(name) || name.contains('/') {
         return false;
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once, at the composition root (OnceLock), not per request: bounded by the declared well-known name"
+        )
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "once, at the composition root (OnceLock), not per request: bounded by the declared well-known name"
+        )
+    )]
     let declared = WELL_KNOWN.get_or_init(|| format!("{WELL_KNOWN_PREFIX}{name}").into_boxed_str());
     declared.strip_prefix(WELL_KNOWN_PREFIX) == Some(name)
 }
@@ -63,6 +77,20 @@ pub fn path(audience: &str, public_url: &str) -> Option<String> {
     if !(rest.is_empty() || rest.starts_with('/')) || !quotable(rest) {
         return None;
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "at route bind (NativeDataRoute::bind, listener plan or reload) and the root metadata mount, not per request: bounded by the configured public URL and the seat's configured audience"
+        )
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "at route bind (NativeDataRoute::bind, listener plan or reload) and the root metadata mount, not per request: bounded by the configured public URL and the seat's configured audience"
+        )
+    )]
     Some(format!("{}{rest}", well_known()?))
 }
 
@@ -96,6 +124,20 @@ pub fn challenge(public_url: Option<&str>, audience: Option<&str>) -> Option<Box
     let public_url = public_url?;
     let path = path(audience?, public_url)?;
     let base = public_url.trim_end_matches('/');
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "at route bind (NativeDataRoute::bind, listener plan or reload), not per request: the challenge is built once per route, bounded by the configured public URL and audience"
+        )
+    )]
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_macros,
+            reason = "at route bind (NativeDataRoute::bind, listener plan or reload), not per request: the challenge is built once per route, bounded by the configured public URL and audience"
+        )
+    )]
     Some(format!("Bearer resource_metadata=\"{base}{path}\"").into_boxed_str())
 }
 
@@ -120,6 +162,6 @@ pub fn document(resource: &str, authorization_servers: &[&str]) -> Option<Vec<u8
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/resource_metadata_tests.rs"]
 mod tests;

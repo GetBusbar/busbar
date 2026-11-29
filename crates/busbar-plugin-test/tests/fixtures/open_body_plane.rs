@@ -7,15 +7,15 @@
 #![forbid(unsafe_code)]
 
 use busbar_contract::route::METHOD_GET;
-use busbar_plugin_abi::fail::{refused::R_INVALID, Fail};
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plane::{self as p, tag as t, PlaneReq, Target};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag as head, Out, Records, Reply, U32Rec, Writer};
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::vocab::route1::{self, Has};
-use busbar_plugin_abi::Plane;
+use busbar_plugin_sdk::fail::{refused::R_INVALID, Fail};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag as head, Out, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::vocab::route1::{self, Has};
+use busbar_plugin_sdk::Plane;
 
 pub struct OpenBodyPlane;
 
@@ -29,6 +29,7 @@ impl Open for OpenBodyPlane {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::plane::DescribeExt as _;
         d.schema(r#"{"type":"object"}"#)
             .item_text(t::D_ROOT_TERM, "framing")
             .upstream_path("/members/*")
@@ -181,5 +182,5 @@ impl Plane for OpenBodyPlane {
     }
 }
 
-busbar_plugin_abi::plugin!(Plane, OpenBodyPlane, former_names: "framing", name: "open-body-plane");
-busbar_plugin_abi::export!(PLUGIN);
+busbar_plugin_sdk::plugin!(Plane, OpenBodyPlane, former_names: "framing", name: "open-body-plane");
+busbar_plugin_sdk::export!(PLUGIN);

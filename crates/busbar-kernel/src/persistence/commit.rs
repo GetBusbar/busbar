@@ -255,7 +255,7 @@ impl Attempt {
     #[must_use]
     pub(crate) fn encoded_request_bytes(&self) -> Option<usize> {
         let key = self.key.as_ref()?;
-        let mut out = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(1 << 30);
+        let mut out = busbar_plugin_sdk::host_side::out_bufs::BufQueues::global().acquire(1 << 30);
         busbar_ports::codec::store::encode_candidate(
             &mut out,
             &self.candidate,
@@ -630,6 +630,6 @@ impl Drop for Crossing<'_> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "commit_tests.rs"]
 mod tests;

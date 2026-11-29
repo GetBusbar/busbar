@@ -598,6 +598,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Request answers refused because the plane's projection passed a host cap, by part: conversation (a second document: a CONVERSATION beside another CONVERSATION or a CONTENT; its size is held by the request body limit), content (over 4 MiB, or a second document), fields (a declared key stated twice; at most 64 keys of at most 1,024 bytes), facts (a projection fact id stated twice)",
     ),
     row(
+        HOOK_REWRITE_REFUSED_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Hook REWRITEs refused before the plane because they were not one JSON object or named a top-level key the plane did not declare rewritable (BUSBAR-6021); each is the rewriting hook's failure",
+    ),
+    row(
         PLANE_RETIRED_WORD_REFUSALS_TOTAL,
         Counter,
         &[],
@@ -745,6 +752,6 @@ pub fn plane_carried_series(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "../tests/metric_catalogue_tests.rs"]
 mod tests;

@@ -15,6 +15,8 @@
 //!   Rust file or manifest under the first-party source trees (crates, dist, the repo's utility crates, testing) names serde_json, tests
 //!   included, outside the ratchet `ci/serde-json-w3.allow`, whose lines each name the slice that
 //!   removes them and may only shrink (`no_serde_json.rs`).
+//! - `one-codec`: the ABI is defined once, in the sdk; core restates none of its numbers or record layouts
+//!   and builds no call head by hand (owner ruling "one alphabet, one codec", `one_codec.rs`).
 //! - `crypto-graph`: AWS-LC is the one crypto provider, reached only through the facade (229). In
 //!   the root workspace's feature-resolved graph (`cargo tree`: every feature, target and edge
 //!   kind), `ring`, `sha2`, `hmac`, `md-5`, `aes`, `cipher`, `ed25519-dalek` and `curve25519-dalek` are built only beneath
@@ -39,7 +41,7 @@
 //! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
-//! - `abi-frozen <from> <to>`: after the freeze, no commit of the pushed range changes `ci/abi.frozen` (the
+//! - `abi-frozen <from> <to>`: after the freeze, no commit of the pushed range changes `crates/busbar-plugin-sdk/abi.frozen` (the
 //!   frozen plugin interface) or any other guarded path (the pin, the freeze and pin tests, fp.rs, kind.rs,
 //!   versions.rs, the C header asserts, this rule and its tests (a test there holds this file's abi-frozen
 //!   arm), `pins/`) without an `Owner-Ruling: <inbox id>` trailer (INTERFACE-MOVE freeze; `abi_frozen.rs` `GUARDED`). Run on
@@ -50,6 +52,8 @@
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
 //! - `openapi-additive`, `openapi-breaking --since-tag`: the served OpenAPI only grows (`openapi.rs`).
 //! - `size --baseline <tsv>`, `fork-pins`, `fleet-compile`: the nightly ratchets (`ratchets.rs`).
+//! - `test-libs`, `with-test-libs <command>...`: the plugin images the tests load by variable, built once
+//!   into `target/test-libs`, and a command run with their variables (`test_libs.rs`).
 //! - `verdict <junit-dir> <job>...`: the ONE verdict of a CI pipeline: every partition reported, and the
 //!   known-failures ratchet over their JUnit reports (`verdict.rs`).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
@@ -80,16 +84,19 @@ mod migrate_overlay;
 mod migrate_size;
 mod no_serde_json;
 mod no_stubs;
+mod one_codec;
 mod openapi;
 mod ratchets;
 mod record_op_source;
 mod spdx;
+mod test_libs;
 mod uncompiled_tests;
 mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 21] = [
+const CHECKS: [&str; 23] = [
     "no-getrandom",
+    "sdk-self-contained",
     "no-known-red",
     "no-stubs",
     "spdx-headers",
@@ -110,9 +117,10 @@ const CHECKS: [&str; 21] = [
     "migrate-size",
     "record-op-source",
     "no-uncompiled-tests",
+    "one-codec",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 18] = [
+const ARG_CHECKS: [&str; 19] = [
     "openapi-additive",
     "openapi-breaking",
     "size",
@@ -131,6 +139,7 @@ const ARG_CHECKS: [&str; 18] = [
     "core-boundary",
     "plugin-boundary",
     "abi-frozen",
+    "test-libs",
 ];
 
 /// A check's findings, or the error that stopped it.
@@ -145,6 +154,7 @@ mod known_red;
 mod plugin_rules;
 mod protocol_opaque;
 mod rule13;
+mod sdk_crate;
 mod supply;
 /// The crypto seam: `busbar-crypto` and `busbar-crypto-backend` (crate directories and packages).
 const SEAM: &str = "busbar-crypto";
@@ -175,6 +185,18 @@ const THIRD_PARTY_RNG: [&str; 5] = ["rand", "rand_core", "rand_chacha", "chacha2
 fn main() -> ExitCode {
     let root = repo_root();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(("with-test-libs", rest)) = args
+        .split_first()
+        .map(|(first, rest)| (first.as_str(), rest))
+    {
+        return match test_libs::with_test_libs(rest) {
+            Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            Err(error) => {
+                eprintln!("with-test-libs: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     // A check that takes arguments is named first and owns the rest of the command line.
     let (names, rest): (Vec<&str>, &[String]) = match args.split_first() {
         None => (CHECKS.to_vec(), &[]),
@@ -201,7 +223,9 @@ fn main() -> ExitCode {
             "core-bytes" => core_bytes::core_bytes(&root, rest),
             "record-op-source" => record_op_source::record_op_source(&root),
             "no-uncompiled-tests" => uncompiled_tests::no_uncompiled_tests(&root),
+            "one-codec" => one_codec::one_codec(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
+            "sdk-self-contained" => sdk_crate::sdk_self_contained(&root),
             "c-alias" => fleet::c_alias(&root, rest),
             "c-transport" => core_src::c_transport(&root),
             "export-stream" => core_src::export_stream(&root),
@@ -222,6 +246,7 @@ fn main() -> ExitCode {
             "fork-pins" => ratchets::fork_pins(&root, rest),
             "fleet-compile" => ratchets::fleet_compile(&root, rest),
             "verdict" => verdict::verdict(rest),
+            "test-libs" => test_libs::test_libs(&root),
             "abi-frozen" => abi_frozen::abi_frozen(&root, rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",

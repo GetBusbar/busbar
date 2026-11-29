@@ -379,6 +379,7 @@ fn entry_of(
 /// equal to what they write.
 /// `store.disconnected` and `store.connected` are the audit flusher's stall and recovery,
 /// `plugin.health` one breaker transition of a plugin instance (section 17 engine events; never coalesced).
+/// `plugin.declined` a plugin's refusal to load an instance with its own reason (the one generic load step).
 /// `keyset.rotated` is not listed: 1.6.0 has no keyset rotation, so nothing could write it
 /// (DES-I-3-376); nor is `signing_key.report`, whose writer left with `POST /signing-key/rotate`
 /// (#306); nor `plugin.reloaded`, which no released version wrote (1.5.5 had no such row): every
@@ -497,6 +498,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     crate::config_validate::authorization_origin::AUTHORIZATION_ORIGIN_CHANGED,
     "plugin.credential.revoke",
     "plugin.credential.rotate",
+    "plugin.declined",
     "plugin.health",
     "plugin.inspect",
     "plugin.install",
@@ -1860,7 +1862,7 @@ impl RosterCache {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/audit_chain_view_tests.rs"]
 mod chain_view_tests;
 
@@ -2928,10 +2930,7 @@ impl PendingAuditQueue {
 
     /// Move held originals into the bound while they fit, oldest first.
     fn refill(&self, q: &mut PendingAuditRows) {
-        loop {
-            let Some(class) = q.held.front().map(|p| p.class) else {
-                break;
-            };
+        while let Some(class) = q.held.front().map(|p| p.class) {
             if !self.fits(q, class) {
                 break;
             }
@@ -3883,7 +3882,7 @@ pub async fn ensure_global_audit_stream_registered() {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/auditlog_tests.rs"]
 mod tests;
 
@@ -4603,7 +4602,7 @@ async fn drain_native_bounded(
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/auditlog_native_tests.rs"]
 mod native_tests;
 
@@ -4713,11 +4712,11 @@ pub fn held_operator_rows() -> Vec<String> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/audit_keyset_tests.rs"]
 mod keyset_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/audit_row_tests.rs"]
 mod row_tests;

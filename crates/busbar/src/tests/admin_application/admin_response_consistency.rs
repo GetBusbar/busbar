@@ -319,7 +319,7 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
             .get_mut("snapshot-group")
             .unwrap()
             .enabled = true;
-        let before = current.config_version;
+        let _before = current.config_version;
         let generation_before = generation_of(&handle);
         handle.swap(Arc::new(current)).await;
         swap_on_capture.store(true, Ordering::SeqCst);

@@ -9,7 +9,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use busbar_contract::records::VirtualKey;
-use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
 
 use super::{Admit, PortBilling};
 use crate::config::groups::GroupCfg;
@@ -78,16 +77,7 @@ fn admit(r: &Rig, group: Option<&str>) -> Admit {
 
 fn five_tokens() -> SessionUsage {
     let mut usage = SessionUsage::declaring(&["requests", "tokens"]);
-    usage
-        .answer(
-            "tokens",
-            UsageRec {
-                amount: 5,
-                scale: 0,
-                source: SRC_REPORTED,
-            },
-        )
-        .unwrap();
+    usage.ledger("tokens", 5_000_000).unwrap();
     usage
 }
 
@@ -801,7 +791,7 @@ mod routed {
 
     fn budget_refusal(c: &Charged) -> &LimitBlocked {
         match c.admitted.as_ref() {
-            Some(Err(NativeAdmissionError::Blocked(blocked))) => &**blocked,
+            Some(Err(NativeAdmissionError::Blocked(blocked))) => blocked,
             Some(Ok(_)) => panic!("the unit was admitted"),
             Some(Err(error)) => panic!("refused, but not by a limit: {error:?}"),
             None => panic!("the walk was refused: {:?}", c.walked),

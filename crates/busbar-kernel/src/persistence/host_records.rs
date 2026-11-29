@@ -636,11 +636,11 @@ fn outcome(submission: Submission) -> Result<Outcome> {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "fixtures")]
 #[path = "host_records_tests.rs"]
 pub(crate) mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "host_records_timed_tests.rs"]
 pub(crate) mod timed_tests;

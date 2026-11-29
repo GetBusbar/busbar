@@ -362,7 +362,11 @@ fn held_micros(node: &GovState) -> u128 {
     node.fleet
         .leases()
         .get(&bucket())
-        .map_or(0, |lease| lease.granted.tokens_micros)
+        .and_then(|lease| {
+            let at = lease.named.iter().position(|&(name, _)| name == GADGETS)?;
+            lease.granted.units.get(at).copied()
+        })
+        .unwrap_or(0)
 }
 
 /// The credit (gadget micro-units) the fleet cap record says the fleet was granted.

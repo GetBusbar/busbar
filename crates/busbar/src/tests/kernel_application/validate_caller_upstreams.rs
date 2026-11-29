@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
-use busbar_plugin_abi::plane::{PlaneReq, Target};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::Out;
-use busbar_plugin_abi::types::Bytes;
-use busbar_plugin_abi::Plane;
+use busbar_plugin_sdk::fail::Fail;
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plane::{PlaneReq, Target};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::Out;
+use busbar_plugin_sdk::types::Bytes;
+use busbar_plugin_sdk::Plane;
 
 struct Fixture<const CALLERS: bool>;
 
@@ -18,6 +18,7 @@ impl<const CALLERS: bool> Open for Fixture<CALLERS> {
     }
 
     fn describe(d: &mut Describe<'_>) {
+        use busbar_plugin_sdk::plane::DescribeExt as _;
         d.schema(r#"{"type":"object","properties":{"callers":{"type":"array","items":{"type":"string"}}}}"#)
             .upstream_path("/members/*");
         if CALLERS {
@@ -27,7 +28,7 @@ impl<const CALLERS: bool> Open for Fixture<CALLERS> {
 
     fn check(_: &Host, config: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
         use busbar_contract::json::JsonValueTrait as _;
-        use busbar_plugin_abi::fail::refused::R_CONFIG;
+        use busbar_plugin_sdk::fail::refused::R_CONFIG;
         let bag =
             busbar_contract::json::parse_value(config).map_err(|_| Fail::refused(R_CONFIG))?;
         let expected = CALLERS.then(|| busbar_contract::json::json!(["member"]));
@@ -74,12 +75,12 @@ impl<const CALLERS: bool> Plane for Fixture<CALLERS> {
 
 mod declaring {
     type Fixture = super::Fixture<true>;
-    busbar_plugin_abi::plugin!(Plane, Fixture, name: "fixture-with-callers");
+    busbar_plugin_sdk::plugin!(Plane, Fixture, name: "fixture-with-callers");
 }
 
 mod undeclaring {
     type Fixture = super::Fixture<false>;
-    busbar_plugin_abi::plugin!(Plane, Fixture, name: "fixture-without-callers");
+    busbar_plugin_sdk::plugin!(Plane, Fixture, name: "fixture-without-callers");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

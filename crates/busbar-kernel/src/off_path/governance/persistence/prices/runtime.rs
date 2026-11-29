@@ -1057,7 +1057,7 @@ impl PriceTableStore {
                     base,
                     writer: self.node,
                     set_fields: Vec::new(),
-                    rate_card: rate_card,
+                    rate_card,
                     correction: None,
                 };
                 let pending = Arc::new(Pending::new(entry, false));
@@ -1300,7 +1300,7 @@ impl crate::rate_apply::RateCommit for ConfirmedRateCard {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 mod retry_tests {
     use super::super::tests::{entry, runtime_book, Backend};
     use super::*;

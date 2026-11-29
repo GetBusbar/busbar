@@ -9,7 +9,7 @@
 //! stored: stamp strings are checked by `scan` (step 3) before any refusal names them, manifest strings by
 //! `valid_name`/the version rule, and a dynamic loader's reason by `stage::loader_reason`.
 
-use busbar_plugin_abi::versions::ENGINE;
+use busbar_plugin_sdk::versions::ENGINE;
 
 /// One refusal, printed as r10 §4.1, audited as `plugin.compat` rejected (r10 §4.3), diagnostic BUSBAR-6013
 /// unless the code says otherwise.
@@ -99,7 +99,7 @@ impl Refusal {
 
 /// The download link for `name` on this busbar's engine and target.
 fn link(name: &str) -> String {
-    let target = busbar_plugin_abi::stamp::target_now();
+    let target = busbar_plugin_sdk::stamp::target_now();
     let end = target.iter().position(|&b| b == 0).unwrap_or(target.len());
     format!(
         "{LINK_BASE}/{name}?engine={}.{}.{}&target={}",

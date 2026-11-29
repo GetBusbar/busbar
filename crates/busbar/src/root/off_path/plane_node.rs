@@ -112,7 +112,9 @@ impl Node {
                 unit_key: self.mint(),
                 incarnation: 0,
                 op_class: RecordOpClass::new(REFUSALS_OP_CLASS),
-                destination: Some(std::borrow::Cow::Owned(count.listener.to_string())),
+                destination: Some(busbar_contract::kept::Text::Shared(std::sync::Arc::from(
+                    count.listener.as_ref(),
+                ))),
                 parent: None,
                 pre_hook_head: None,
                 post_hook_head: None,

@@ -267,7 +267,7 @@ impl Shared {
             ended: None,
             task_done: false,
         };
-        state.settle(&*audit, now, mono_ns);
+        state.settle(&audit, now, mono_ns);
         Arc::new(Shared {
             state: Mutex::new(state),
             audit,
@@ -303,7 +303,7 @@ impl Shared {
             let mono_ns = crate::clock::now_ns();
             let now = crate::clock::instant_of(mono_ns);
             let got = f(&mut state.engine, now, mono_ns, &mut state.fx);
-            state.settle(&*self.audit, now, mono_ns);
+            state.settle(&self.audit, now, mono_ns);
             got
         };
         self.changed.notify_waiters();
@@ -337,7 +337,7 @@ impl Shared {
             let mono_ns = crate::clock::now_ns();
             let now = crate::clock::instant_of(mono_ns);
             state.engine.close(now, mono_ns, &mut state.fx);
-            state.settle(&*self.audit, now, mono_ns);
+            state.settle(&self.audit, now, mono_ns);
         }
         self.changed.notify_waiters();
         self.wake_task();

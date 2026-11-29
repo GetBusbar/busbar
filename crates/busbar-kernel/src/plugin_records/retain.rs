@@ -18,7 +18,7 @@
 //! at most [`EVICT_BATCH`] records each.
 
 use busbar_contract::Secret;
-use busbar_plugin_abi::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::Caller;
 
 use crate::persistence::scoped::{Expected, Mutation, Predicate, Request};
 

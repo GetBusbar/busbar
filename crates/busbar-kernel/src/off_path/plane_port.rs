@@ -108,7 +108,7 @@ impl PortSeat {
 /// not one), and one field-less entry callsite per mounted route that states D_ROUTE_SPAN. Core reads no
 /// word of either: the entry names are the plane's data.
 fn bind_spans(port: &dyn PlanePort, mounted: &BTreeMap<u32, Arc<Mounted>>) -> Spans {
-    use busbar_plugin_abi::plane::FK_LABEL;
+    use busbar_plugin_sdk::plane::FK_LABEL;
     let mut fields: Vec<&str> = crate::plane_driver::timing::forward_fields(
         crate::telemetry::MetricWords::of_fallback().member_set,
     )

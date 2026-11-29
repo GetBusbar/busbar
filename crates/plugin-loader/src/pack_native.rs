@@ -99,13 +99,13 @@ pub fn complete(
     Ok(manifest)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct Inspection {
-    opened: Option<busbar_ffi::image::Opened>,
+    opened: Option<busbar_ffi::loader::Opened>,
     _staged: crate::stage::Staged,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Drop for Inspection {
     fn drop(&mut self) {
         if let Some(opened) = self.opened.take() {
@@ -117,16 +117,16 @@ impl Drop for Inspection {
 
 /// The native Statement rendering of the opened image: its describe, run as the loader runs it
 /// (`instance::describe_with` and the inspection checks), rendered with its verified `stamp`.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn stated(
-    opened: &busbar_ffi::image::Opened,
-    stamp: &busbar_plugin_abi::stamp::Stamp,
-    kind: busbar_plugin_abi::types::KindCode,
+    opened: &busbar_ffi::loader::Opened,
+    stamp: &busbar_plugin_sdk::stamp::Stamp,
+    kind: busbar_plugin_sdk::types::KindCode,
     name: &str,
 ) -> Result<Vec<u8>, Undescribed> {
     let slots = std::sync::Arc::new(crate::instance::SlotTable::new());
     let max_out = crate::instance::Ceilings::DEFAULT.max_out;
-    let host = &busbar_plugin_abi::host_side::host_vt::HOST;
+    let host = &crate::host_fns::HOST;
     let described = crate::ffi_thread::on_plugin_thread(|| {
         crate::instance::describe_with(&slots, max_out, name, kind, |out| {
             opened.describe(host, out)
@@ -142,7 +142,7 @@ fn stated(
 
 /// Why packing could not describe the image: refused, or a host-side panic inside the describe
 /// entry (the image may be mid-entry, so it is never closed).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 enum Undescribed {
     Refused(String),
     Panicked,
@@ -150,11 +150,11 @@ enum Undescribed {
 
 /// Open the image once, check its header stamp and read its `former_names`, then run `then` on the
 /// opened image before it closes.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn inspect<T>(
     bytes: &[u8],
     name: &str,
-    then: impl FnOnce(&busbar_ffi::image::Opened) -> Result<T, Undescribed>,
+    then: impl FnOnce(&busbar_ffi::loader::Opened) -> Result<T, Undescribed>,
 ) -> Result<(Vec<String>, T), String> {
     let (opened, staged) = crate::stage::open_image(bytes, name).map_err(|error| match error {
         crate::stage::Unopened::Stage(why) => format!("native pack staging: {why}"),
@@ -173,7 +173,7 @@ fn inspect<T>(
     // complete already established exactly one well-formed stamp; retain its original encoding.
     let stamped = bytes
         .windows(crate::scan::STAMP_SIZE)
-        .find(|window| window.starts_with(&busbar_plugin_abi::stamp::STAMP_MAGIC))
+        .find(|window| window.starts_with(&busbar_plugin_sdk::stamp::STAMP_MAGIC))
         .ok_or("native stamp disappeared from immutable image bytes")?;
     if opened.stamp().0.as_slice() != stamped {
         return Err("native header stamp differs from the image stamp".into());
@@ -209,15 +209,15 @@ fn inspect<T>(
     }
 }
 
-/// Without the staged-image loader nothing is ever opened or described.
-#[cfg(not(unix))]
+/// Without the staged-image loader (a platform neither unix nor Windows) nothing is ever opened or described.
+#[cfg(not(any(unix, windows)))]
 enum Undescribed {}
 
 /// No image is ever opened here.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 enum Unopened {}
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn inspect<T>(
     _bytes: &[u8],
     _name: &str,
@@ -226,16 +226,16 @@ fn inspect<T>(
     Err("native pack inspection requires a platform with the native staged-image loader".into())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn stated(
     opened: &Unopened,
-    _stamp: &busbar_plugin_abi::stamp::Stamp,
-    _kind: busbar_plugin_abi::types::KindCode,
+    _stamp: &busbar_plugin_sdk::stamp::Stamp,
+    _kind: busbar_plugin_sdk::types::KindCode,
     _name: &str,
 ) -> Result<Vec<u8>, Undescribed> {
     match *opened {}
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, any(unix, windows)))]
 #[path = "tests/pack_native_tests.rs"]
 mod tests;

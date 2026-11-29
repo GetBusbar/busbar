@@ -16,12 +16,13 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use super::usage::SRC_REPORTED;
 use busbar_contract::caps::{PrincipalId, ReasonCode};
 use busbar_contract::measurement::UnitCount;
 use busbar_contract::measurement::UNITS_REPORTED;
 use busbar_contract::plane::codes::{CANCEL_ABORTED, CANCEL_OK_PARTIAL};
 use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
-use busbar_plugin_abi::plane::{AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED, SRC_REPORTED};
+use busbar_plugin_sdk::plane::{AUDIT_APPLIED, AUDIT_DEGRADED, AUDIT_REJECTED};
 
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::usage::{
@@ -248,7 +249,7 @@ impl PortMoney {
         let mut outside: Vec<Box<str>> = Vec::new();
         let mut counted = counts_of(
             values.filter(|r| {
-                let charged = names.iter().any(|name| *name == r.class);
+                let charged = names.contains(&r.class);
                 if !charged && !outside.contains(&r.class) {
                     outside.push(r.class.clone());
                 }
@@ -401,6 +402,13 @@ impl PortMoney {
                 let (disposition, billed) = match billed {
                     Bill::Usage(values) => {
                         let counted = self.counted(values.into_iter(), ctx, principal);
+                        #[cfg_attr(
+                            not(test),
+                            expect(
+                                clippy::disallowed_methods,
+                                reason = "once per cancelled unit end: at most one line per usage class the plane declared at describe (the session's kept rows, SessionUsage::declared, usage.rs: sized at open, never grown, bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the cancel's billed lines"
+                            )
+                        )]
                         let lines: Vec<_> = counted
                             .counts
                             .iter()
@@ -505,8 +513,6 @@ impl PortMoney {
                 resource.push_str(" refused:");
                 resource.push_str(match why {
                     UsageInvalid::Class => "class",
-                    UsageInvalid::Scale => "scale",
-                    UsageInvalid::Source => "source",
                 });
             }
         }
@@ -565,6 +571,6 @@ impl PortMoney {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_money_tests.rs"]
 mod tests;

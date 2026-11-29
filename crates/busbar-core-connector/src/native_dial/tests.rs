@@ -6,6 +6,7 @@
 //! image (`dist/default/tests/default_distribution_serves_from_min3_images.rs`).
 
 use super::*;
+use busbar_plugin_sdk::records::{Records, U32Rec};
 use busbar_ports::plane::core_carrier::{
     FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, HTTP as CARRIER_HTTP,
 };
@@ -642,7 +643,7 @@ mod driven {
                 answer_by_close(call, sink);
                 let after = u64::try_from(WAKE_AFTER.as_nanos()).expect("nanoseconds");
                 sink(TransportOut::WakeAt(
-                    busbar_plugin_abi::host_side::host_vt::vt::mono() + after,
+                    busbar_plugin_sdk::host_side::host_vt::vt::mono() + after,
                 ));
             }
             Call::Timer => {

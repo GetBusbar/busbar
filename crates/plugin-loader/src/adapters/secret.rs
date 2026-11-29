@@ -9,17 +9,15 @@
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::fail::{fact, refused, CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::host_side::driver::Driver;
-use busbar_plugin_abi::host_side::needs::Needs;
-use busbar_plugin_abi::host_side::out_bufs::BufQueues;
-use busbar_plugin_abi::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_abi::kinds::secret::secret::{tag, F_LEASE_S};
-use busbar_plugin_abi::records::{FactRec, RecErr, Records};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::fail::{fact, refused, CallError, FaultReason};
+use busbar_plugin_sdk::host_side::answer::Answer;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::host_side::driver::Driver;
+use busbar_plugin_sdk::host_side::needs::Needs;
+use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
+use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::records::{RecErr, Records};
+use busbar_plugin_sdk::types::Status;
 
 use crate::call::kinds::secret::Proxy;
 use busbar_ports::codec::secret::encode_reference;
@@ -33,6 +31,8 @@ use crate::instance::ErrorBook;
 pub struct SecretAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
+    ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
     /// The image's `ErrorBook` (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
@@ -46,6 +46,7 @@ impl<N: Needs> SecretAdapter<N> {
         Self {
             proxy,
             metrics: None,
+            ledger: None,
             needs,
             errors,
             latch: AtomicBool::new(false),
@@ -57,6 +58,22 @@ impl<N: Needs> SecretAdapter<N> {
     ) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    pub(crate) fn ledgering(
+        mut self,
+        ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
+    ) -> Self {
+        self.ledger = ledger;
+        self
+    }
+
+    fn sinks(&self, key: busbar_ports::ledger::LedgerKey) -> super::Sinks<'_> {
+        super::Sinks {
+            metrics: self.metrics.as_deref(),
+            ledger: self.ledger.as_deref(),
+            key,
+        }
     }
 }
 
@@ -103,7 +120,7 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
                 .map_err(PortError::Call)?;
             let answer = owned.answer();
             let error = self.errors.resolve(answer.fail_error(), &self.latch);
-            match decode_accepted(&inst.scrub, &answer, error, self.metrics.as_deref()) {
+            match decode_accepted(&inst.scrub, &answer, error, self.sinks(cx.ledger)) {
                 Ok(answer) => Ok(answer),
                 // A malformed answer: charged on the instance's one fault path (its breaker counts it, the
                 // health row is written there), never a second mechanism.
@@ -120,10 +137,10 @@ fn decode_accepted(
     scrub: &Scrub,
     answer: &Answer<'_>,
     error: Option<PluginCode>,
-    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
+    sinks: super::Sinks<'_>,
 ) -> Result<SecretAnswer, PortError> {
     let value = decode_answer(scrub, answer, error)?;
-    super::accepted(answer, metrics, value)
+    super::accepted(answer, sinks, value)
 }
 
 /// The answer to a `PortError` or a `SecretAnswer`: REFUSED and FAILED become the port's refusal and failure
@@ -156,34 +173,10 @@ fn decode_answer(
 /// The OK answer of `resolve`: exactly one VALUE and at most one FACT(F_LEASE_S) (IF §8.2). Anything else is a
 /// contract break (`Unknown` for a foreign tag, `Size` for a missing or repeated record or another fact).
 pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
-    let mut value = None;
-    let mut lease_s = None;
-    for rec in recs {
-        let rec = rec?;
-        match rec.tag {
-            busbar_plugin_abi::records::tag::METRIC => {}
-            tag::VALUE if value.is_none() => {
-                let mut v = SecureVec::new();
-                v.extend_from_slice(rec.body);
-                value = Some(v);
-            }
-            busbar_plugin_abi::records::tag::FACT if lease_s.is_none() => {
-                let f = rec.pod::<FactRec>()?;
-                if f._r != 0 {
-                    return Err(RecErr::Reserved);
-                }
-                if f.key != F_LEASE_S {
-                    return Err(RecErr::Size);
-                }
-                lease_s = Some(f.value);
-            }
-            tag::VALUE | busbar_plugin_abi::records::tag::FACT => return Err(RecErr::Size),
-            other => return Err(RecErr::Unknown(other)),
-        }
-    }
+    let read = busbar_plugin_sdk::host_side::codec::secret::answer_value(recs)?;
     Ok(SecretAnswer {
-        value: value.ok_or(RecErr::Size)?,
-        lease_s,
+        value: read.value,
+        lease_s: read.lease_s,
     })
 }
 

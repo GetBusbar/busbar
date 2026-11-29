@@ -12,7 +12,7 @@ impl GovResolve for crate::governance::GovState {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/validate_tests.rs"]
 mod validate_tests;
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use busbar_kernel::config::grammar::PhaseOneIn;
 use busbar_kernel::config::{Grammar, GrammarRefusal};
-use busbar_plugin_abi::host_side::host_vt::HOST;
+use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{Ceilings, Images, ImagesBuilder};
 use busbar_plugin_loader::process::ProcessResources;
 
@@ -141,7 +141,7 @@ fn schema_takes_settings(schema: &str) -> bool {
 
 #[derive(Clone, PartialEq, Eq)]
 struct ImageProof {
-    kind: busbar_plugin_abi::types::KindCode,
+    kind: busbar_plugin_sdk::types::KindCode,
     // A linked image cannot be replaced within the running process.
     digest: Option<[u8; 32]>,
 }
@@ -166,7 +166,7 @@ impl FileImages {
                 .keys()
                 .filter(|identity| {
                     self.images.described(identity).is_some_and(|described| {
-                        described.kind == busbar_plugin_abi::types::KindCode::Secret
+                        described.kind == busbar_plugin_sdk::types::KindCode::Secret
                             && described
                                 .schema
                                 .as_deref()
@@ -266,19 +266,10 @@ impl FileImages {
         busbar_kernel::plugin_routes::publish_described_plane_routes(&claims);
     }
 
-    /// The unit family a declared usage class counts in, from the ABI unit it states
-    /// (`D_USAGE_CLASS`): the family words of the contract's billable classes (`count`, `byte`,
-    /// `duration`, `character`). A total over classes is the plane's own `D_UNIT_SUM`, never a family.
-    fn unit_family(unit: u32) -> &'static str {
-        use busbar_plugin_abi::plane as p;
-        match unit {
-            p::UNIT_BYTES => "byte",
-            p::UNIT_MILLISECONDS => "duration",
-            p::UNIT_CHARACTERS => "character",
-            // UNIT_COUNT; the describe decode admits no other unit.
-            _ => "count",
-        }
-    }
+    /// The unit family every declared ledger thing counts in (SDK rc.2): a generic LEDGER row is an opaque
+    /// count of its thing (no byte, duration or character unit crosses the interface), so every thing is the
+    /// contract's `count` family. A total over things is the image's own `D_LEDGER_SUM`, never a family.
+    const THING_FAMILY: &'static str = "count";
 
     /// Publish these images' plane rows as the process plane list (R19): each admitted plane
     /// image's describe (its instance name, the section its block is read under, its route walk
@@ -331,7 +322,7 @@ impl FileImages {
                 kinds.iter().map(|kind| Box::from(*kind)).collect(),
             ));
             let classes: Vec<(&str, &str)> = (describe.usage_classes.iter())
-                .map(|class| (&*class.class, Self::unit_family(class.unit)))
+                .map(|class| (&*class.class, Self::THING_FAMILY))
                 .collect();
             let required: Vec<&str> = describe.required_sections.iter().map(|s| &**s).collect();
             // The facts its records carry: each fact key it declared for core to fill.
@@ -339,7 +330,7 @@ impl FileImages {
                 (describe.fact_keys.iter())
                     .filter_map(|(_, flags, name)| {
                         use busbar_contract::plane::AttributeSource;
-                        use busbar_plugin_abi::plane::{FK_CORE_NAMED, FK_CORE_SERVED};
+                        use busbar_plugin_sdk::plane::{FK_CORE_NAMED, FK_CORE_SERVED};
                         let source = if flags & FK_CORE_SERVED != 0 {
                             AttributeSource::Served
                         } else if flags & FK_CORE_NAMED != 0 {
@@ -400,7 +391,7 @@ impl FileImages {
         }
         let claims: Vec<KindClaim<'_>> = (kind_owners.iter())
             .map(|(image, kinds)| KindClaim {
-                image: *image,
+                image,
                 kinds: kinds.as_slice(),
             })
             .collect();
@@ -459,7 +450,7 @@ impl FileImages {
             .iter()
             .filter_map(|(identity, alias)| {
                 let described = self.images.described(identity)?;
-                (described.kind == busbar_plugin_abi::types::KindCode::Auth).then(|| {
+                (described.kind == busbar_plugin_sdk::types::KindCode::Auth).then(|| {
                     NativeAuthImage {
                         identity: identity.clone(),
                         alias: alias.clone(),
@@ -479,7 +470,7 @@ impl FileImages {
     pub(crate) fn transport_images(&self) -> BTreeMap<String, Option<[u8; 32]>> {
         self.proofs
             .iter()
-            .filter(|(_, proof)| proof.kind == busbar_plugin_abi::types::KindCode::Transport)
+            .filter(|(_, proof)| proof.kind == busbar_plugin_sdk::types::KindCode::Transport)
             .map(|(name, proof)| (name.clone(), proof.digest))
             .collect()
     }
@@ -507,11 +498,11 @@ impl FileImages {
             let Some(described) = self
                 .images
                 .described(identity)
-                .filter(|d| d.kind == busbar_plugin_abi::types::KindCode::Plane)
+                .filter(|d| d.kind == busbar_plugin_sdk::types::KindCode::Plane)
             else {
                 continue;
             };
-            for word in described.paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL) {
+            for word in described.paths(busbar_plugin_sdk::plane::tag::D_PROVIDER_PROTOCOL) {
                 if !declared.iter().any(|w| w == word) {
                     declared.push(word.to_owned());
                 }
@@ -535,7 +526,7 @@ impl FileImages {
         let proof = self
             .proofs
             .get(canonical)
-            .filter(|proof| proof.kind == busbar_plugin_abi::types::KindCode::Plane)
+            .filter(|proof| proof.kind == busbar_plugin_sdk::types::KindCode::Plane)
             .ok_or_else(|| format!("plane `{canonical}` has no retained admitted image proof"))?;
         busbar_kernel::plane_driver::image_identity::PlaneImageIdentity::new(
             canonical.into(),
@@ -575,7 +566,7 @@ impl FileImages {
         &self,
         cfg: &busbar_kernel::config::RootCfg,
     ) -> Result<BootImages, String> {
-        use busbar_plugin_abi::types::KindCode;
+        use busbar_plugin_sdk::types::KindCode;
         // UD-09: a config that names no store protects no store image (none is admitted for it).
         let Some(identity) = self.store_identity(cfg)? else {
             let proofs = self
@@ -613,7 +604,7 @@ impl BootImages {
             }
         }
         for (name, proof) in candidate {
-            if proof.kind == busbar_plugin_abi::types::KindCode::Secret
+            if proof.kind == busbar_plugin_sdk::types::KindCode::Secret
                 && !self.proofs.contains_key(name)
             {
                 return Err(format!("overlay-only image {name} contributes secret reference grammar; restart required"));
@@ -626,7 +617,7 @@ impl BootImages {
 #[cfg(test)]
 mod pin_tests {
     use super::*;
-    use busbar_plugin_abi::types::KindCode;
+    use busbar_plugin_sdk::types::KindCode;
 
     #[test]
     fn unchanged_grammar_does_not_authorize_replacing_its_image() {
@@ -738,6 +729,9 @@ pub(crate) fn fixture(
     plugins: &busbar_kernel::config::PluginsCfg,
 ) -> Result<FileImages, String> {
     let metadata = super::scanned_registry(plugins)?;
+    // Every platform with the staged-image loader admits dropped-in images (`admit::LOADS_DROPPED_IN_PLUGINS`), as
+    // the boot does (`min3_boot::admit_dropped_images`); so does this fixture.
+    #[cfg(any(unix, windows))]
     let policy = super::trust_policy(plugins, busbar_contract::release::RELEASE)?;
     let mut admitted = Vec::new();
     for row in crate::LINKED.images {
@@ -747,6 +741,7 @@ pub(crate) fn fixture(
         ));
     }
     // Every loadable row is a dropped-in archive: the registry holds no linked rows.
+    #[cfg(any(unix, windows))]
     for row in metadata.loadable() {
         if let Ok(image) =
             busbar_plugin_loader::admit::admit_bytes(&row.lib_bytes, &row.manifest, &policy)
@@ -800,23 +795,25 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
         .get_or_init(|| {
             // Before any instance exists, so every breaker transition is audited.
             busbar_plugin_loader::instance::set_health_sink(plugin_health_row);
+            // OWNER (settings > validate > load or fail): every plugin that declines to load is logged and audited.
+            busbar_plugin_loader::instance::set_decline_sink(plugin_declined_row);
             // PLUGIN-FAULT-POLICY v3: the admin door's no-verdict 503 states an open auth provider's
             // remaining cooldown as its Retry-After.
             busbar_kernel::auth::set_open_auth_cooldown(|| {
                 busbar_plugin_loader::instance::open_cooldown_remaining(
-                    busbar_plugin_abi::types::KindCode::Auth,
+                    busbar_plugin_sdk::types::KindCode::Auth,
                 )
             });
             // Designer 2A-sec-B K2: a stopped auth provider's no-verdict 503 states no Retry-After.
             busbar_kernel::auth::set_stopped_auth(|| {
                 busbar_plugin_loader::instance::kind_stopped(
-                    busbar_plugin_abi::types::KindCode::Auth,
+                    busbar_plugin_sdk::types::KindCode::Auth,
                 )
             });
             // PLUGIN-FAULT-POLICY v3 N7: an open plane instance's 503 states its remaining cooldown as Retry-After.
             busbar_kernel::refusal::set_open_plane_cooldown(|| {
                 busbar_plugin_loader::instance::open_cooldown_remaining(
-                    busbar_plugin_abi::types::KindCode::Plane,
+                    busbar_plugin_sdk::types::KindCode::Plane,
                 )
             });
             // PLUGIN-FAULT-POLICY v3 N8: each instance's breaker on /metrics.
@@ -867,6 +864,23 @@ fn plugin_health_row(
         instance,
         state.word(),
         cause.word(),
+    ));
+}
+
+/// OWNER (the one generic load step: settings > validate > load or fail): a plugin declined to load an instance with
+/// its FAIL `code` and its own `reason` (scrubbed and cut by the loader): one warning line and one `plugin.declined`
+/// engine row, both `plugin declined to load: <reason>`. The instance is not loaded; what that means at boot, reload
+/// and admin install is each path's own existing rule.
+fn plugin_declined_row(kind: &'static str, instance: &str, code: u32, reason: &str) {
+    tracing::warn!(
+        kind,
+        instance,
+        code,
+        "{}",
+        busbar_plugin_loader::instance::declined_message(reason)
+    );
+    busbar_kernel::audit::events::engine_transition(busbar_kernel::audit::events::plugin_declined(
+        kind, instance, code, reason,
     ));
 }
 
@@ -963,7 +977,7 @@ fn with_http_instances(
         .filter(|(identity, _)| {
             proofs
                 .get(identity)
-                .is_some_and(|proof| proof.kind == busbar_plugin_abi::types::KindCode::Plane)
+                .is_some_and(|proof| proof.kind == busbar_plugin_sdk::types::KindCode::Plane)
         })
         .map(|(identity, alias)| {
             let root_term = images
@@ -1114,7 +1128,7 @@ fn audit_untrusted(admitted: &[(busbar_plugin_loader::admit::Admitted, String)])
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[path = "../tests/untrusted_admission_audit.rs"]
 mod untrusted_admission_audit_tests;
 

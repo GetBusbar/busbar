@@ -348,8 +348,7 @@ pub(crate) fn install_process(
     let _ = PROCESS.set(std::sync::Arc::clone(process));
 }
 
-// Only the Linux native_schema inspection reads it.
-#[cfg(target_os = "linux")]
+// Only the native_schema inspection reads it.
 fn process(
 ) -> Result<&'static std::sync::Arc<busbar_plugin_loader::process::ProcessResources>, String> {
     if let Some(process) = PROCESS.get() {
@@ -364,7 +363,6 @@ fn process(
 /// `lib`'s D_SCHEMA text (None when it declares none), from the loader's describe-only inspection under `policy`
 /// (DES-443 r3): cached, described from a resident image, or opened once, described, closed and probed. A busy
 /// slot, a passed deadline or the cap is a 503 the caller may retry.
-#[cfg(target_os = "linux")]
 fn native_schema(
     lib: &[u8],
     manifest: &Manifest,
@@ -390,7 +388,7 @@ fn native_schema(
         lib,
         manifest,
         policy,
-        &busbar_plugin_abi::host_side::host_vt::HOST,
+        &busbar_plugin_loader::host_fns::HOST,
         process.slots(),
         late,
     );
@@ -413,26 +411,6 @@ fn native_schema(
     (answer, Some(kernel_outcome(&outcome)))
 }
 
-/// Native images are inspected only where the loader's sealed-memfd staging runs.
-#[cfg(not(target_os = "linux"))]
-fn native_schema(
-    _lib: &[u8],
-    _manifest: &Manifest,
-    _policy: &TrustPolicy,
-    _principal: &str,
-) -> (
-    Result<Option<String>, Refusal>,
-    Option<busbar_kernel::admission::InspectOutcome>,
-) {
-    (
-        Err(Refusal::Validation(
-            "a native plugin is inspected only on Linux, where its image can be staged".into(),
-        )),
-        None,
-    )
-}
-
-#[cfg(target_os = "linux")]
 fn kernel_outcome(
     outcome: &busbar_plugin_loader::inspect::InspectOutcome,
 ) -> busbar_kernel::admission::InspectOutcome {
@@ -446,7 +424,6 @@ fn kernel_outcome(
 
 /// The audit row of an inspection that finished after its request answered 503 (DES-443 r3 §5): the same fields as
 /// the request's row, the principal captured at dispatch, outcome `late`.
-#[cfg(target_os = "linux")]
 fn audit_late(plugin: &str, principal: &str, outcome: &busbar_kernel::admission::InspectOutcome) {
     let mut message = format!(
         "verdict=trusted opened={} sha256={}",
@@ -696,7 +673,6 @@ mod inspect_tests {
 
     /// #443 (DES-443 r3, A-F3): inspecting a Trusted native image that is never installed leaves no resident
     /// mapping: it is described, closed on a worker and unloaded (or pinned), never admitted for life.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_inspected_image_is_not_left_resident() {
         use crate::root::loader::sign::{sign, PublisherKey, PublisherTrust, SigningKey};

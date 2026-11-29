@@ -192,7 +192,7 @@ fn nest_of(parent: &UnitRecord, principal: Option<Arc<VirtualKey>>) -> Nest {
 async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
     use busbar_kernel::plane_driver::port_auth::{admit, IssuedFor};
     use busbar_kernel::refusal::CoreRefusals;
-    use busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED;
+    use busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED;
     use busbar_ports::plane::route_who::{OPTIONAL as AUTH_OPTIONAL, PUBLIC as AUTH_PUBLIC};
     let key = parent_key();
     let parent = UnitRecord {
@@ -218,14 +218,12 @@ async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
         1,
     )
     .await
-    .err()
-    .expect("a principal route refuses a nested child on its parent's key");
+    .expect_err("a principal route refuses a nested child on its parent's key");
     assert_eq!(refused.status, 401);
     assert_eq!(refused.code, R_AUTH_REQUIRED);
     for open in [AUTH_OPTIONAL, AUTH_PUBLIC] {
         let admitted = admit(9, open, &creds, IssuedFor::nothing(), &refusals, "", 1)
             .await
-            .ok()
             .expect("an open route serves the child");
         assert!(
             admitted.identity.is_none(),
@@ -293,8 +291,8 @@ mod nest_custody {
     use busbar_kernel::plane_driver::port_session::SessionError;
     use busbar_kernel::plane_driver::{CoreAudit, EndPost, PlaneMoney};
     use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
-    use busbar_plugin_abi::fail::FaultReason;
-    use busbar_plugin_abi::host_side::caller::BoxFut;
+    use busbar_plugin_sdk::fail::FaultReason;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
     use busbar_ports::plane::route_who::PUBLIC as AUTH_PUBLIC;
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
@@ -334,7 +332,7 @@ mod nest_custody {
 
     impl PlanePort for NestPlane {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
-            use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
+            use busbar_plugin_sdk::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
         }
         fn routes(&self) -> &[RouteInfo] {
@@ -346,7 +344,7 @@ mod nest_custody {
         fn usage_classes(&self) -> &[UsageClass] {
             &self.classes
         }
-        fn usage_shared(&self) -> (Arc<[UsageClass]>, Arc<[Box<str>]>) {
+        fn usage_shared(&self) -> Arc<[UsageClass]> {
             Default::default()
         }
         fn facts(&self) -> u64 {
@@ -583,7 +581,6 @@ mod nest_custody {
             .into_iter()
             .map(|class| UsageClass {
                 class: class.into(),
-                unit: 0,
                 expected_units: None,
             })
             .collect()
@@ -771,7 +768,6 @@ mod nest_custody {
             let unit = key.map(|key| {
                 self.billing
                     .open(self.admit(key))
-                    .ok()
                     .expect("the keyed parent opens its unit")
             });
             self.registered(key, unit)
@@ -849,7 +845,6 @@ mod nest_custody {
                     &PortSeat::instance_lane("seat"),
                     Arc::from(Vec::<String>::new()),
                 )
-                .ok()
                 .expect("the child opens on its parent's admission");
             let id = unit.ctx.key.get();
             self.core.units().admitted_for(
@@ -1166,9 +1161,9 @@ mod nest_custody {
         async fn serve(&self, run: SessionRun<'_>) -> Result<Ran, SessionError> {
             if run.body == b"credential" {
                 use busbar_kernel::plane_driver::port_intents::{Intent, Lent};
-                use busbar_plugin_abi::need::{credential, need_status};
-                use busbar_plugin_abi::plane::{self, tag};
-                use busbar_plugin_abi::records::Records;
+                use busbar_plugin_sdk::need::{credential, need_status};
+                use busbar_plugin_sdk::plane::{self, tag};
+                use busbar_plugin_sdk::records::Records;
                 let mut lent = Lent::default();
                 let intent = Intent::Credential {
                     check: 7,
@@ -1218,7 +1213,7 @@ mod nest_custody {
 
     impl PortUpstream for Pooled {
         fn reaches_member(&self, member: &str) -> bool {
-            self.members.iter().any(|m| *m == member)
+            self.members.contains(&member)
         }
         fn walk<'a>(
             &'a self,
@@ -1481,7 +1476,6 @@ mod nest_custody {
             1,
         )
         .await
-        .ok()
         .expect("a principal route serves the host-bound child");
         assert!(admitted.identity.is_some(), "served as its parent");
 
@@ -1631,7 +1625,7 @@ mod nest_custody {
             if cut {
                 return Box::pin(async {
                     Err(SessionError::CoreRefused(
-                        busbar_plugin_abi::fail::refused::R_BUDGET,
+                        busbar_plugin_sdk::fail::refused::R_BUDGET,
                     ))
                 });
             }
@@ -1646,7 +1640,7 @@ mod nest_custody {
     /// differs by exactly the child's priced usage: 30,000 units at one micro each, 3 cents.
     #[tokio::test]
     async fn a_host_bound_child_over_its_spend_cap_is_billed_what_it_used_and_answers_limit() {
-        use busbar_plugin_abi::host_side::needs::NeedErr;
+        use busbar_plugin_sdk::host_side::needs::NeedErr;
         let spending = Arc::new(Spending {
             units: 30_000,
             money: std::sync::OnceLock::new(),
@@ -2007,7 +2001,6 @@ mod nest_custody {
                 &PortSeat::instance_lane("seat"),
                 Arc::from(Vec::<String>::new()),
             )
-            .ok()
             .expect("the child opens on its parent's admission");
         let id = child.ctx.key;
         rig.core.units().admitted_for(
@@ -2326,7 +2319,7 @@ mod child_grants {
 
     impl PortUpstream for Reaches {
         fn reaches_member(&self, member: &str) -> bool {
-            self.0.iter().any(|m| *m == member)
+            self.0.contains(&member)
         }
         fn walk<'a>(
             &'a self,

@@ -3,7 +3,7 @@
 
 //! C-PANIC-HOST (ABI-MIN3-INTERFACE §14 rounds 20, 24). A panicking sink installed by `set_log_sink`, through
 //! the real path with no injection, is W1-H0's (merged). The injection arms run inside real entries of a fixture
-//! (busbar-plugin-abi's dev-only `conformance` feature) and run here through `entry::guard`, with a SIGABRT
+//! (busbar-plugin-sdk's dev-only `conformance` feature) and run here through `entry::guard`, with a SIGABRT
 //! control for the uncontained case; the audit row and metric are the registry
 //! watchdog's (W1-L2); the round-24 arm goes through the ports and `RefusalMap` (W1-K8D).
 //!
@@ -12,8 +12,8 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use busbar_plugin_abi::host::level;
-use busbar_plugin_abi::host_side::host_vt::{set_log_sink, vt, HOST_FAULTS};
+use busbar_plugin_sdk::host::level;
+use busbar_plugin_sdk::host_side::host_vt::{set_log_sink, vt, HOST_FAULTS};
 
 /// `HOST_FAULTS[HOST_PANIC]` (§10.7).
 const HOST_PANIC: usize = 1;
@@ -51,11 +51,12 @@ fn a_panicking_log_sink_is_contained_and_counted_once() {
 /// `log` nothing), and nothing unwinds into the caller.
 #[test]
 fn every_host_fn_panicking_inside_a_real_entry_answers_its_fallback() {
-    use busbar_ffi::{Bytes, CryptoReq, RawOut, Str};
-    use busbar_plugin_abi::host::{alg, crypto_status};
-    use busbar_plugin_abi::host_side::entry;
-    use busbar_plugin_abi::host_side::host_vt::{conformance, HOST};
-    use busbar_plugin_abi::host_side::out_bufs::BufQueues;
+    use busbar_plugin_loader::host_fns::HOST;
+    use busbar_plugin_sdk::ffi::{Bytes, CryptoReq, RawOut, Str};
+    use busbar_plugin_sdk::host::{alg, crypto_status};
+    use busbar_plugin_sdk::host_side::entry;
+    use busbar_plugin_sdk::host_side::host_vt::conformance;
+    use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 
     let fns = HOST.fns();
     let mut out = BufQueues::global().acquire(4096);
@@ -133,7 +134,8 @@ fn the_uncontained_control_dies_with_sigabrt() {
     const NAME: &str = "c_panic_host::the_uncontained_control_dies_with_sigabrt";
     const SIGABRT: i32 = 6;
     if std::env::var_os(OWN_PROCESS).is_some_and(|child| child == NAME) {
-        use busbar_plugin_abi::host_side::host_vt::{conformance, HOST};
+        use busbar_plugin_loader::host_fns::HOST;
+        use busbar_plugin_sdk::host_side::host_vt::conformance;
         HOST.scoped(|ctx| conformance::uncontained_now(ctx));
         unreachable!("an uncontained host panic must abort the process");
     }
@@ -161,7 +163,7 @@ fn one_host_callback_panic_row_and_metric_within_a_tick() {
 }
 
 #[test]
-#[ignore = "owner: W1-K8D; blocked (re-checked on dev 2026-11-16): needs an auth fixture's verify through the MIN-3 auth port (plugin-loader adapters/auth.rs chain_req is todo!(), OUTSTANDING row 1) with busbar-plugin-abi's conformance crypto injection armed (no such dev edge here), and a store fixture through the store adapter (adapters/store.rs request todo!()); RefusalMap::from_port's 502 then runs beside the kernel's refusal map"]
+#[ignore = "owner: W1-K8D; blocked (re-checked on dev 2026-11-16): needs an auth fixture's verify through the MIN-3 auth port (plugin-loader adapters/auth.rs chain_req is todo!(), OUTSTANDING row 1) with busbar-plugin-sdk's conformance crypto injection armed (no such dev edge here), and a store fixture through the store adapter (adapters/store.rs request todo!()); RefusalMap::from_port's 502 then runs beside the kernel's refusal map"]
 fn a_crypto_panic_reaches_the_port_as_failed_unavailable() {
     todo!("owner: W1-K8D (C-PANIC-HOST)")
 }

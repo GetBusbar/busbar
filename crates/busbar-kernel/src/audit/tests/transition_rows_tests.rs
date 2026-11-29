@@ -19,9 +19,11 @@ const TRANSITIONS: [(&str, &str, &str); 5] = [
     ("reopened", "operator", "info"),
 ];
 
+type GaugeSet = (String, Vec<(String, String)>, f64);
+
 /// The gauge sets a scrape made: (name, labels, value).
 #[derive(Default)]
-struct Gauges(Mutex<Vec<(String, Vec<(String, String)>, f64)>>);
+struct Gauges(Mutex<Vec<GaugeSet>>);
 
 struct OneGauge {
     key: metrics::Key,
@@ -175,7 +177,11 @@ fn held_transitions_are_capped_and_the_rest_fold_into_one_counted_summary() {
     let mut coalescer = super::Coalescer::default();
     let over = 5;
     for n in 0..super::TRANSITIONS_HELD_MAX + over {
-        let state = if n % 2 == 0 { "open" } else { "closed" };
+        let state = if n.is_multiple_of(2) {
+            "open"
+        } else {
+            "closed"
+        };
         coalescer.hold_distinct(super::plugin_health("hook", "capped", state, "fault"));
     }
     assert_eq!(

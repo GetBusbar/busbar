@@ -9,9 +9,9 @@
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
-use busbar_plugin_abi::fail::{fact, failed, Fail, FAIL_TEXT_WIRE_MAX};
-use busbar_plugin_abi::host::level;
-use busbar_plugin_abi::records::{tag, FailRec, Records, Reply, U32Rec, Writer};
+use busbar_plugin_sdk::fail::{fact, failed, Fail, FAIL_TEXT_WIRE_MAX};
+use busbar_plugin_sdk::host::level;
+use busbar_plugin_sdk::records::{tag, FailRec, Records, Reply, U32Rec, Writer};
 
 #[test]
 fn fail_error_and_two_facts_fit_the_first_4_kib_in_order() {
@@ -84,7 +84,7 @@ fn the_shim_writes_error_only_when_the_number_is_set() {
     }
 }
 
-/// W1-A13: the C fixture, driven out of process by a C host (busbar-plugin-abi/tests/c_header/driver.c), writes
+/// W1-A13: the C fixture, driven out of process by a C host (busbar-plugin-sdk/tests/c_header/driver.c), writes
 /// what the Rust shim writes for `Fail::failed_because(F_INTERNAL, text).with_error(7071)`: one FAIL, then one
 /// ERROR, with everything written before wiped; `bb_log` passes error 0 and `bb_log_error` the number, both as
 /// the raw `log` entry receives `Host::log` and `Host::log_error`; and describe declares that number.
@@ -144,10 +144,10 @@ fn the_c_helpers_write_the_same_bytes_and_arguments_as_the_rust_shim() {
 /// ERROR in an OK answer FAULT; the accepted forms read back, the number raw (never narrowed).
 #[test]
 fn an_error_record_out_of_place_faults_and_the_accepted_forms_pass() {
-    use busbar_plugin_abi::fail::{refused, FaultReason};
-    use busbar_plugin_abi::host::Answer;
-    use busbar_plugin_abi::records::RecErr;
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::fail::{refused, FaultReason};
+    use busbar_plugin_sdk::host::Answer;
+    use busbar_plugin_sdk::records::RecErr;
+    use busbar_plugin_sdk::types::Status;
 
     let answer = |status: Status, tail: &[(u16, Vec<u8>)]| {
         let mut r = Reply::new();
@@ -228,7 +228,7 @@ fn an_error_record_out_of_place_faults_and_the_accepted_forms_pass() {
 fn a_raw_log_over_9999_renders_no_code_and_warns_once() {
     use std::time::{Duration, Instant};
 
-    use busbar_plugin_abi::host_side::caller::CallStack;
+    use busbar_plugin_sdk::host_side::caller::CallStack;
     use busbar_plugin_test::fake_needs::FakeNeeds;
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_ports::CallCx;
@@ -245,6 +245,7 @@ fn a_raw_log_over_9999_renders_no_code_and_warns_once() {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     assert!(h
         .block_on(port.resolve(cx, br#"{"name":"raw-log"}"#))

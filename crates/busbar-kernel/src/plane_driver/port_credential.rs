@@ -4,8 +4,8 @@
 //! Credential intents run after monetary admission. Only the original physical binding
 //! carries the verified bearer and accepted socket. An instance cannot supply either one.
 
-use busbar_plugin_abi::need::{credential, need_status as status};
-use busbar_plugin_abi::records::Reply;
+use busbar_plugin_sdk::need::{credential, need_status as status};
+use busbar_plugin_sdk::records::Reply;
 use busbar_ports::codec::plane::credential_answer;
 use busbar_ports::plane::PlanePort;
 
@@ -59,6 +59,20 @@ impl BoundCredential<'_> {
                 {
                     return Err(status::DENIED);
                 }
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_macros,
+                        reason = "once per delegate mint the plane asks for, sized by the configured instance name"
+                    )
+                )]
+                #[cfg_attr(
+                    not(test),
+                    expect(
+                        clippy::disallowed_methods,
+                        reason = "once per delegate mint the plane asks for, sized by the configured instance name"
+                    )
+                )]
                 let via = format!("plugin:{instance}");
                 // Only core-signed bbk_/bbd_ bearers produce CoreKey. A proven sender-constraint
                 // presentation is an issuer identity and never reaches this point.

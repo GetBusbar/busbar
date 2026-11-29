@@ -5,8 +5,8 @@
 //! The root supplies the connector implementation. A plane never receives this authority.
 
 use busbar_contract::secure::SecureVec;
-use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
-use busbar_plugin_abi::records::Records;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
+use busbar_plugin_sdk::records::Records;
 
 use crate::retry::PortError;
 

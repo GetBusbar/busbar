@@ -4,7 +4,7 @@
 //! C-UNIX-DEST: rules (1) to (3).
 
 use super::*;
-use busbar_plugin_abi::need::egress::{DEFAULT, LOOPBACK_ALLOWED};
+use busbar_plugin_sdk::need::egress::{DEFAULT, LOOPBACK_ALLOWED};
 
 const OPS: u32 = OPERATOR_INFRASTRUCTURE;
 

@@ -10,15 +10,14 @@ license = "Apache-2.0"
 [dependencies]
 busbar-contract = { path = "../busbar-contract" }
 # The session handle of a kind holds the boundary crate's live session, named through
-# busbar_plugin_abi::host_side::boundary (only plugin-abi, the loader and plugin-test depend on busbar-ffi: E12).
-busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host"] }
+# busbar_plugin_sdk::host_side::boundary.
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host"] }
 zeroize = { workspace = true }
 # The staged metric instances of a candidate generation's opens (metric::staging) and the recorder's WARNs.
-tokio = { workspace = true, features = ["rt"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 tracing = { workspace = true }
 # The POD heads of plane records written as borrowed parts (codec::plane: put_parts, no staging copy); the same
-# zerocopy 0.8 busbar-plugin-abi derives them with. `derive`: the retired selected-session records core keeps
-# (codec::fallback_wire::words, INTERFACE-MOVE row 1-I).
+# zerocopy 0.8 busbar-plugin-sdk derives them with.
 zerocopy = { version = "0.8", default-features = false, features = ["derive"] }
 
 [dev-dependencies]

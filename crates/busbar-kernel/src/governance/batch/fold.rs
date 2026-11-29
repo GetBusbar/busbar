@@ -75,7 +75,7 @@ pub enum FoldError {
     /// A cell's credits or debits left the exact range.
     CellOverflow(CellKey),
     /// A metering row's sum was refused (an overflow, or pricing on one side only).
-    Meter(MeterIdentity, CountError),
+    Meter(Box<MeterIdentity>, CountError),
 }
 
 impl std::fmt::Display for FoldError {
@@ -126,7 +126,7 @@ impl MoneyBatch {
         for (identity, delta) in tail.meters() {
             if let Some(held) = self.meters.get(identity) {
                 held.checked_sum(delta)
-                    .map_err(|error| FoldError::Meter(identity.clone(), error))?;
+                    .map_err(|error| FoldError::Meter(Box::new(identity.clone()), error))?;
             }
         }
         for (key, delta) in tail.cells() {
@@ -152,7 +152,7 @@ impl MoneyBatch {
         for (identity, delta) in &other.meters {
             if let Some(held) = self.meters.get(identity) {
                 held.checked_sum(delta)
-                    .map_err(|error| FoldError::Meter(identity.clone(), error))?;
+                    .map_err(|error| FoldError::Meter(Box::new(identity.clone()), error))?;
             }
         }
         for (key, sum) in &other.cells {
@@ -175,6 +175,13 @@ impl MoneyBatch {
             None => delta.clone(),
         };
         // A signed session remainder can net a class, or the whole row, to zero (B2E).
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "batch writer tick only (MoneyBatch::add_tail in MoneyWriter, never per request): one sweep of one meter row summed from two tails' rows each checked at MAX_METER_UNITS classes, so at most 2 x MAX_METER_UNITS"
+            )
+        )]
         row.usage_units.retain(|_, n| !n.is_zero());
         if row.is_zero() {
             self.meters.remove(identity);
@@ -214,6 +221,6 @@ impl MoneyBatch {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/fold_tests.rs"]
 mod tests;

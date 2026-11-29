@@ -1787,18 +1787,6 @@ impl AmendmentJournal {
         AmendmentJournal { book, token }
     }
 
-    #[cfg(test)]
-    pub(crate) async fn record(
-        &self,
-        record: &AmendmentRecord,
-        wall_secs: u64,
-    ) -> Result<(), GovernanceError> {
-        let (sequence, _) = self.seal_policy(amendment_body(record)?, wall_secs)?;
-        self.acked(sequence)
-            .await
-            .map_err(|_| GovernanceError::Store)
-    }
-
     pub(crate) async fn admit(&self) -> Result<(), String> {
         let journal = Arc::clone(&self.book.lock().unwrap_or_else(|p| p.into_inner()).journal);
         journal.flush().await.map_err(|error| format!("{error:?}"))
@@ -2094,7 +2082,7 @@ impl AdminWalk {
 }
 
 pub(crate) type AdminDoorFuture =
-    busbar_plugin_abi::host_side::caller::BoxFut<'static, busbar_kernel::auth::AdminVerdict>;
+    busbar_plugin_sdk::host_side::caller::BoxFut<'static, busbar_kernel::auth::AdminVerdict>;
 pub(crate) type AdminDoorFn = Arc<dyn Fn(&AdminRequest) -> AdminDoorFuture + Send + Sync>;
 
 /// A test door that identifies every request as the operator, holding `Full`: the door of a test

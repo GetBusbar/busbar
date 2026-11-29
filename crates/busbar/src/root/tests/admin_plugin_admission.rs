@@ -1838,7 +1838,10 @@ fn admission_retains_the_actual_rotated_signer_and_never_claims_unknown_signatur
     let admitted = ADMISSION
         .admit_upload(&dir, "s.tar.gz", &bytes, &cfg)
         .expect("second active key admits");
-    assert_eq!(admitted.verification.signers, [expected.clone()]);
+    assert_eq!(
+        admitted.verification.signers,
+        std::slice::from_ref(&expected)
+    );
     assert_eq!(admitted.verification.root, None);
     assert_eq!(admitted.verification.keys_version, None);
     let (_, judged, proof) = ADMISSION

@@ -5,14 +5,14 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 /// The same shared JSON facade used by release documents and manifest serialization.
-pub use busbar_json as json;
+pub use busbar_plugin_sdk::json;
 pub mod refusal;
 pub mod release_trust;
 pub mod scan;
 pub mod sign;
 pub mod tarball;
 pub mod verification;
-use busbar_plugin_abi::types::KindCode;
+use busbar_plugin_sdk::types::KindCode;
 /// The existing source-current rebuild remedy.
 pub const REBUILD: &str = "rebuild the plugin against the 1.6.0 SDK";
 
@@ -30,21 +30,21 @@ pub fn kind_word(kind: KindCode) -> &'static str {
 }
 
 /// The ONE abi_version this binary loads for `kind` (LINT-RULES R21: exact match, never a range
-/// or a set); `None` for a kind it does not know. The number is busbar-plugin-abi's
+/// or a set); `None` for a kind it does not know. The number is busbar-plugin-sdk's
 /// `versions::abi_of`, the same one a native stamp must carry (`sign::validate_native_manifest`).
 pub fn supported_abi(kind: &str) -> Option<u32> {
     (1..=7)
         .filter_map(KindCode::from_raw)
         .find(|&code| kind_word(code) == kind)
-        .map(busbar_plugin_abi::versions::abi_of)
+        .map(busbar_plugin_sdk::versions::abi_of)
 }
 
 #[cfg(test)]
 mod abi_tests {
     use super::{kind_word, supported_abi};
     use crate::sign::{validate_abi, Manifest};
-    use busbar_plugin_abi::types::KindCode;
-    use busbar_plugin_abi::versions::abi_of;
+    use busbar_plugin_sdk::types::KindCode;
+    use busbar_plugin_sdk::versions::abi_of;
 
     #[test]
     fn supported_abi_is_the_call_shape_number_of_every_kind() {
@@ -126,12 +126,12 @@ mod abi_tests {
         b
     }
 
-    /// ABI-MECH: the mechanism a Statement rendering is stamped with is busbar-plugin-abi's
-    /// `versions::CORE` (the number `ci/abi.pin` pins and the loader admits a native stamp at), and
+    /// ABI-MECH: the mechanism a Statement rendering is stamped with is busbar-plugin-sdk's
+    /// `versions::CORE` (the number `crates/busbar-plugin-sdk/abi.pin` pins and the loader admits a native stamp at), and
     /// only that exact number reads back: the previous generation and the next are refused.
     #[test]
     fn a_statement_stamped_with_another_mechanism_is_refused_and_core_is_admitted() {
-        use busbar_plugin_abi::versions::CORE;
+        use busbar_plugin_sdk::versions::CORE;
         let stamped = |mechanism: u32| Manifest {
             kind: "secret".to_string(),
             abi_version: abi_of(KindCode::Secret),

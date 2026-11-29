@@ -18,20 +18,13 @@ pub struct RoutingRequest<'a> {
     /// The member set (of the serving plane's declared root term) the request addressed.
     pub member_set: &'a str,
     pub ingress_protocol: &'a str,
-    pub message_count: usize,
-    /// Whether the request carries any function definitions.
-    pub has_functions: bool,
-    /// Sum of all text-block chars across system + messages. A v1 SIZE signal (NOT a token count).
+    /// The request's screenable text chars: a SIZE signal (never a unit count). A count of the
+    /// serving plane's own parts (turns, declared definitions) is no core field: the plane states it
+    /// as its own projection field.
     pub total_chars: usize,
-    /// System-prompt text chars only. RESERVED for the hook seam (no reader yet).
-    pub system_chars: usize,
     pub stream: bool,
-    /// The request's prompt content — `Some` ONLY when the hook was granted `prompt: ro` or `rw`
-    /// (default `no`). The default projection is shape-only; this is the operator-granted exception
-    /// that lets a trusted hook screen content (PII, guardrails, audit) or rewrite it (`rw`). Borrows
-    /// from the parsed body where it can (bare-string content); only block-array flattening
-    /// allocates, and that cost is paid only behind the grant.
-    pub prompt: Option<PromptProjection<'a>>,
+    // The request's content reaches a hook only as the serving plane's content document (the hook
+    // view's CONTENT, under `prompt: ro|rw`), never as a core-shaped turn list.
     /// Caller identity — `Some` ONLY when the hook was granted `user: ro` (default `no`). Carries the
     /// governance virtual-key `id`/`name` and the body's end-user field. NEVER the caller's
     /// secret/token, regardless of configuration.
@@ -48,47 +41,6 @@ pub struct RoutingRequest<'a> {
     /// Never on the 1.5.5 JSON wire (no JSON request-wire builder reads it): only the memory
     /// ABI's view carries it.
     pub session: Option<&'a [u8]>,
-}
-
-/// The prompt content projection (the hook's `prompt: ro|rw` grant), read from the normalized IR.
-///
-/// Text only: every content block that carries screenable text is flattened, including reasoning
-/// text, function-call arguments and function-result content. Content busbar cannot read (provider-encrypted
-/// reasoning, in any of the wire shapes that carry it) is replaced by a fixed non-content marker
-/// rather than shown or silently dropped — the correct read of that marker is *"there is content
-/// here I cannot screen"*, never *"this turn is empty"* and never *"this is genuine ciphertext"*.
-/// Structurally text-less blocks (images) contribute no text, but their message entries remain —
-/// with empty text — so a screening hook never sees fewer turns than the provider does.
-///
-/// # ALIGNMENT: entries are the wire turns, as 1.5.5 showed them
-///
-/// The projection is built from the normalized request, but each in-band system turn that
-/// normalization folded into the system slot is put back at its wire position, under the role it was
-/// written in. So `message_count` equals the wire array's length, and `system` is only the protocol's
-/// own system field. A `prompt: rw` hook's reply replaces the whole turn array, so a view that moved
-/// an in-band system turn into `system` would delete the operator's system prompt upstream.
-///
-/// `Cow`: a single-block turn borrows straight from the normalized request (the common case, zero
-/// copies); only a multi-block turn allocates a joined string.
-#[derive(Clone)]
-pub struct PromptProjection<'a> {
-    /// The system prompt's text, flattened (bare string, or text blocks concatenated).
-    pub system: Option<std::borrow::Cow<'a, str>>,
-    /// Every message as `(role, flattened text)`, in request order.
-    pub messages: Vec<(std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>)>,
-}
-
-/// Debug REDACTS the content: this struct exists precisely because the operator opted prompt text
-impl std::fmt::Debug for PromptProjection<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PromptProjection")
-            .field(
-                "system_chars",
-                &self.system.as_deref().map(|s| s.chars().count()),
-            )
-            .field("message_count", &self.messages.len())
-            .finish_non_exhaustive()
-    }
 }
 
 /// The caller identity projection (the hook's `user: ro` grant). By construction this can never
@@ -131,11 +83,9 @@ pub struct Candidate<'a> {
     /// The configured SWRR weight. Projected to the hook wire so an external hook can implement a
     /// weighted-variant strategy (the signal the built-in `weighted` floor uses).
     pub weight: u32,
-    /// Member context-window ceiling. Projected to the hook wire so a hook can route by context-fit.
-    pub context_max: Option<usize>,
-
+    /// The member's configured tier, verbatim. Core states no context window or per-token price of a
+    /// member (PT2b F5): a capacity reaches a hook as a named attribute, a price as its cost terms.
     pub tier: Option<&'a str>,
-    pub cost_per_mtok: Option<f64>,
     /// Free-form operator tags. Projected to the hook wire (omitted when empty).
     pub tags: &'a [String],
 
@@ -263,14 +213,4 @@ impl RoutingDecision {
             RoutingDecision::Prefer(order)
         }
     }
-}
-
-/// A parsed, validated `rewrite` reply: the replacement message body and any injected definitions. Both are
-/// opaque protocol-agnostic JSON arrays busbar re-renders per target protocol. FAIL-CLOSED —
-/// the engine's parser returns `None` for a malformed rewrite so the caller proceeds with the
-/// ORIGINAL body, never a corrupted one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RewriteReply {
-    pub messages: Vec<crate::json::Value>,
-    pub definitions: Vec<crate::json::Value>,
 }

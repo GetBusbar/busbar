@@ -8,8 +8,6 @@
 //! `Sync for Slots`, `tie` (the one lifetime erasure of a chain future that borrows its instance) and
 //! `drop_inst` (def, the two in-place drops and the free; the C-CLOSE-PARKED test calls it).
 
-#![allow(unsafe_code)]
-
 use core::cell::{Cell, UnsafeCell};
 use core::ffi::c_void;
 use core::future::Future;

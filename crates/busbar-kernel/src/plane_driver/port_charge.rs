@@ -7,7 +7,7 @@
 //! port's one `charge` entry, which does the same. What is core's own doing (a record that did not read back) and
 //! what the port already handled (`SessionError::Port`) charges nothing.
 
-use busbar_plugin_abi::fail::FaultReason;
+use busbar_plugin_sdk::fail::FaultReason;
 use busbar_ports::plane::PlanePort;
 
 use super::port_session::{SessionError, Violation};
@@ -54,6 +54,6 @@ pub fn charge(port: &dyn PlanePort, error: &SessionError) -> bool {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_charge_tests.rs"]
 mod tests;

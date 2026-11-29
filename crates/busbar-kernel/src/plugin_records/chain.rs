@@ -17,7 +17,7 @@
 //! is missing (a missing tail included), and no entry from it on is handed over.
 
 use busbar_contract::Secret;
-use busbar_plugin_abi::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::Caller;
 
 use crate::audit::stream_registry::{StreamInput, StreamRecord};
 use crate::audit::Framing;

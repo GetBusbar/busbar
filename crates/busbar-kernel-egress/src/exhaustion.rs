@@ -38,6 +38,13 @@ pub fn least_bad(
     now: u64,
     token: &Pass<Route>,
 ) -> Option<(Member, Permit)> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the least_bad exhaustion terminal, reached at most once per walk and only after the member set refused every member: the ordered member list is materialised once (bounded by the set's members) so each breaker and capacity port is queried exactly once per member, in cooldown order"
+        )
+    )]
     let mut ranked: Vec<_> = members
         .iter()
         .enumerate()

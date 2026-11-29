@@ -6,7 +6,7 @@
 //!
 //! 1.6.0 is a breaking release and core names kinds, never a plugin, so some 1.5.5 names moved. This test
 //! replaces the old rule that a 1.5.5 name never moves with a rule that nothing is dropped: the committed
-//! data table `busbar-plugin-abi/tests/fixtures/abi-1.5.5-to-1.6.0.tsv` gives every row of
+//! data table `busbar-plugin-sdk/tests/fixtures/abi-1.5.5-to-1.6.0.tsv` gives every row of
 //! `abi-1.5.5.tsv` (signal, stream, field) exactly one 1.6.0 row, and every 1.6.0 name it states exists in
 //! the 1.6.0 ABI at the stated number. A name removed from core is a row that says so (`-` and a note),
 //! never an absent row. The table is data: keeping an old name would be a change to the table, and this test
@@ -17,13 +17,11 @@ use std::collections::HashSet;
 
 use busbar_contract::export_calls::codes::ExportField;
 use busbar_contract::export_stream::ExportStream;
-use busbar_contract::hook_wire::reply::{parse_rewrite, REWRITE_REPLY_KEYS};
 use busbar_contract::hooks::BudgetBucketState;
-use busbar_contract::json::json;
 use busbar_contract::signal::Signal;
 
-const WAS: &str = include_str!("../../busbar-plugin-abi/tests/fixtures/abi-1.5.5.tsv");
-const MAP: &str = include_str!("../../busbar-plugin-abi/tests/fixtures/abi-1.5.5-to-1.6.0.tsv");
+const WAS: &str = include_str!("../../busbar-plugin-sdk/tests/fixtures/abi-1.5.5.tsv");
+const MAP: &str = include_str!("../../busbar-plugin-sdk/tests/fixtures/abi-1.5.5-to-1.6.0.tsv");
 
 /// The 1.5.5 rewrite reply keys at their position in the reply (1.5.5 `hook_wire/reply.rs`). They are JSON
 /// keys, not rows of the binary ABI fixture, so the table that is the 1.5.5 record lives here.
@@ -154,11 +152,9 @@ fn now(kind: &str) -> Vec<(&'static str, i64)> {
             .iter()
             .map(|&f| (f.as_token(), i64::from(f.bit())))
             .collect(),
-        "hook-reply" => REWRITE_REPLY_KEYS
-            .iter()
-            .zip(0_i64..)
-            .map(|(&key, position)| (key, position))
-            .collect(),
+        // The rewrite reply is no core-read shape in 1.6.0: a hook rewrite body is the plane's own
+        // conversation document, handed through opaque. Both 1.5.5 reply keys are removed rows.
+        "hook-reply" => Vec::new(),
         "hook-budget" => budget_bucket_keys(),
         other => panic!("no vocabulary {other}"),
     }
@@ -348,34 +344,4 @@ fn every_number_and_bit_in_the_table_is_the_one_in_the_1_5_5_fixture_and_no_two_
         numbers.dedup();
         assert_eq!(numbers.len(), held, "{kind}: a number is held by two names");
     }
-}
-
-#[test]
-fn a_rewrite_reply_carrying_a_renamed_1_5_5_key_is_refused_not_ignored() {
-    let renamed: Vec<Row> = mapping()
-        .into_iter()
-        .filter(|row| row.kind == "hook-reply" && row.now != row.was)
-        .collect();
-    assert!(!renamed.is_empty());
-    for row in renamed {
-        for held in [json!([]), json!(null), json!([{}])] {
-            let mut reply = json!({"messages": [{}]});
-            reply[row.was] = held.clone();
-            assert!(
-                parse_rewrite(&reply).is_none(),
-                "hook-reply {} -> {}: a reply carrying the 1.5.5 key ({held}) is refused",
-                row.was,
-                row.now
-            );
-            if row.now != "-" {
-                reply[row.now] = json!([]);
-                assert!(
-                    parse_rewrite(&reply).is_none(),
-                    "hook-reply {}: the old key beside the new one is refused",
-                    row.was
-                );
-            }
-        }
-    }
-    assert!(parse_rewrite(&json!({"messages": [{}], "definitions": []})).is_some());
 }

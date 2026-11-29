@@ -1,0 +1,34 @@
+# NEGATIVE CONTROL: ref-login.toml expecting another subject. Must fail.
+format = "busbar.conformance.cases/1"
+kind = "auth"
+
+[image]
+former_names = ["ref-login-redirect"]
+
+[[files]]
+name = "keep"
+contents = ""
+
+[[login]]
+name = "redirect, then complete with the sealed state"
+settings = { subject = "ada", capture_to = "{dir}" }
+
+[[login.steps]]
+begin = { redirect_uri = "https://app.test/callback", state_key = "k1", nonce = "n1" }
+expect = { redirect = { prefix = "https://idp.test/authorize", query = [["state", "k1"], ["nonce", "n1"]], absent = ["code_challenge"] } }
+
+[[login.steps]]
+complete = { callback_query = "state=k1&code=ok.n1", redirect_uri = "https://app.test/callback", nonce = "n1" }
+expect = { subject = "someone-else" }
+
+[[login]]
+name = "a code for another nonce is refused"
+settings = { subject = "ada", capture_to = "{dir}" }
+
+[[login.steps]]
+begin = { redirect_uri = "https://app.test/callback", state_key = "k2", nonce = "n2" }
+expect = { redirect = { present = ["state", "nonce"] } }
+
+[[login.steps]]
+complete = { callback_query = "state=k2&code=ok.other", redirect_uri = "https://app.test/callback", nonce = "n2" }
+expect = { refused = "SECURITY_CHECK" }

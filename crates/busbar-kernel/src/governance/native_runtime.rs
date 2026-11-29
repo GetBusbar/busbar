@@ -248,6 +248,13 @@ impl GovState {
         &self,
         buckets: &[(&str, u64)],
     ) -> RecordStoreResult<Vec<BudgetCell>> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "off the request path (the /metrics scrape): one cell per configured bucket the scrape names, grouped per window"
+            )
+        )]
         let mut cells: Vec<Option<BudgetCell>> = buckets
             .iter()
             .map(|(bucket_id, window)| self.live_cell(bucket_id, *window))
@@ -264,6 +271,13 @@ impl GovState {
             }
         }
         for (window, slots) in stored {
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "off the request path (the /metrics scrape): one cell per configured bucket the scrape names, grouped per window"
+                )
+            )]
             let ids: Vec<&str> = slots.keys().copied().collect();
             let read = self.stored_cells_async(&ids, window).await?;
             for (positions, cell) in slots.into_values().zip(read) {
@@ -272,6 +286,13 @@ impl GovState {
                 }
             }
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "off the request path (the /metrics scrape): one cell per configured bucket the scrape names, grouped per window"
+            )
+        )]
         cells
             .into_iter()
             .map(|cell| {
@@ -308,6 +329,13 @@ impl GovState {
             &core, bucket_ids, window,
         )
         .await?;
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "bounded by the configured buckets asked (one, on a live-cell miss; or the /metrics scrape's configured bucket list): one owned cell each, after the store read"
+            )
+        )]
         bucket_ids
             .iter()
             .zip(read)
@@ -325,6 +353,6 @@ fn store_error(error: &dyn std::fmt::Display) -> RecordStoreError {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "b")]
 #[path = "tests/admin_usage_cold_tests.rs"]
 mod admin_usage_cold_tests;

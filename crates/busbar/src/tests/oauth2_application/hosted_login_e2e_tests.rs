@@ -6,7 +6,7 @@
 //! binds its hosted-login door before the generation serves), each case in a process of its own:
 //! the browser's `/auth/token` pages driven over HTTP against the two reference login images of the
 //! SDK test kit (`crates/busbar-plugin-test/tests/fixtures/ref_login.rs`, built by
-//! `scripts/test-libs.sh`: `BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB` and
+//! `busbar-ci-checks test-libs`: `BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB` and
 //! `BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB`). Each image writes one line per judging call under
 //! its `capture_to` directory, so every refusal below also proves whether the plugin was called.
 //!

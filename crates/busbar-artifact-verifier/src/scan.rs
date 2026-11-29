@@ -7,16 +7,16 @@
 //! §2.3.1 step 3 with [`STAMP_FORMAT`], [`STAMP_SIZE`] bytes, flags `STAMP_FLAGS_KNOWN` only). The bytes are untrusted
 //! and later printed, so a failure names the byte offset inside the stamp and the rule, never the bytes.
 
-use busbar_plugin_abi::stamp::{Stamp, STAMP_FLAGS_KNOWN, STAMP_LOCAL_BUILD, STAMP_MAGIC};
-use busbar_plugin_abi::versions::EngineVersion;
+use busbar_plugin_sdk::stamp::{Stamp, STAMP_FLAGS_KNOWN, STAMP_LOCAL_BUILD, STAMP_MAGIC};
+use busbar_plugin_sdk::versions::EngineVersion;
 
 use crate::refusal::{Refusal, RefusalCode};
 
-/// The stamp's size (IF §7.4).
-pub const STAMP_SIZE: usize = 272;
-/// The stamp format this busbar reads: busbar-plugin-abi's `stamp::STAMP_FORMAT`, the one a stamp is
+/// The stamp's size (IF §7.4): the size of busbar-plugin-sdk's `stamp::Stamp`, the one layout (no second copy).
+pub const STAMP_SIZE: usize = core::mem::size_of::<busbar_plugin_sdk::stamp::Stamp>();
+/// The stamp format this busbar reads: busbar-plugin-sdk's `stamp::STAMP_FORMAT`, the one a stamp is
 /// written with (no second copy kept here).
-pub const STAMP_FORMAT: u32 = busbar_plugin_abi::stamp::STAMP_FORMAT;
+pub const STAMP_FORMAT: u32 = busbar_plugin_sdk::stamp::STAMP_FORMAT;
 
 /// Why `stamp` found no usable stamp (r10 step 3). W1-L1: the IF names this type and never defines it; it is the
 /// three stamp refusals with what each prints.

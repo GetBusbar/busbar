@@ -130,7 +130,7 @@ The stamp additionally limits the entire version, including any suffix, to 32 AS
 
 `abi_version` declares which version of its kind's memory ABI the cdylib was built against. It is
 set **per kind**: store `3`, secret `2`, auth `3`, hook `2`, export `3`, plane `1`, transport `1`
-(`busbar_plugin_abi::versions` is authoritative), and must equal the kind version in the library's
+(`busbar_plugin_sdk::versions` is authoritative), and must equal the kind version in the library's
 stamp. The core contract has its own version too (`2`), stamped in every image. The loader admits a
 library only when, for core and its kind, the first number equals this engine's and the second is not
 above it; anything else is refused at boot, naming the plugin, rather than mis-called.
@@ -186,7 +186,7 @@ permissions. Disabling dynamic plugins does not disable linked built-ins.
 
 ## Building a store plugin
 
-A store plugin implements the `busbar_plugin_abi::Store` kind trait (store contract 3). Core prepares
+A store plugin implements the `busbar_plugin_sdk::Store` kind trait (store contract 3). Core prepares
 reads, scans and atomic commits; the plugin translates those operations into its database's
 native requests. Accounting arithmetic, credential rules and plane relationships remain in core.
 The backend also provides its clock and native bootstrap/inspection operations for automatic
@@ -247,7 +247,7 @@ Store's plugin version pins at boot, or would be at the next start after a rollb
 refuses with BUSBAR-3170 and names both owners; a version change with an equal declaration never
 refuses.
 
-A secret plugin implements the `busbar_plugin_abi::Secret` kind trait (secret contract 2). Per-reference settings describe the requested secret; instance settings
+A secret plugin implements the `busbar_plugin_sdk::Secret` kind trait (secret contract 2). Per-reference settings describe the requested secret; instance settings
 configure the backend. Use the shared credential SDK for guarded response bodies, selected JSON
 values and opaque held results. Readable secret bytes must not escape into logs, persisted
 configuration or unrelated plugin state. An unresolved reference fails boot or config apply.
@@ -280,7 +280,7 @@ secrets:
 
 ## Auth plugins (`kind: auth`)
 
-An auth plugin implements the `busbar_plugin_abi::Auth` kind trait (auth contract 3). Its methods
+An auth plugin implements the `busbar_plugin_sdk::Auth` kind trait (auth contract 3). Its methods
 are `verify` (inbound verification), `verify_io` (inbound verification that needs I/O), `login`
 (hosted login), `outbound` (outbound credential preparation), `refresh`, `serve` (public routes) and
 `frame` (per-message wrapping of a held stream for a `STYLE_FRAME` style); the plugin declares the ones
@@ -397,7 +397,7 @@ revision 2 states that by writing the empty record `UP_ORIGIN_PATH` (0x0205) rig
 `H_PATH`: core then sends it to the member's origin (`https://h/messages?sessionId=...`), with the member's
 own credential, and to nothing else. The path must be path-absolute and plain: no scheme, no authority, no
 `//`, no `.` or `..` segment (spelled or percent-encoded), no `..` anywhere, no encoded `/` or `\`, no
-backslash, no fragment, printable ASCII only (`busbar_plugin_abi::plane::origin_path_ok`). Any other path
+backslash, no fragment, printable ASCII only (`busbar_plugin_sdk::plane::origin_path_ok`). Any other path
 with the record, the record anywhere but right after its path, twice, or with a body is a fault
 (BadRecords). It is an added item: a plane built at revision 1 keeps loading and never states it.
 
@@ -422,7 +422,7 @@ Statement are cross-checked against the library at load, and the signed `needs`
 field caps what grants the plugin may receive. For process isolation, a hook plugin can forward
 the decision to an out-of-process sidecar; a hook is always a signed plugin.
 
-A Rust hook implements the `busbar_plugin_abi::Hook` kind trait (hook contract 2): `on` for a
+A Rust hook implements the `busbar_plugin_sdk::Hook` kind trait (hook contract 2): `on` for a
 synchronous opinion and `on_io` for one that needs host I/O, each given the decision point and a
 typed view, and returning typed decisions or rewrites.
 
@@ -701,8 +701,13 @@ get code executed, and a compromised or replayed plugin must not load.
    cannot be created or loaded, busbar logs a warning and falls back to the private staging
    directory described next. On macOS
    and Windows the verified bytes are written to a fresh file inside a per-process private
-   staging directory and loaded from there. On macOS that directory is created `0700` and the file
-   `0600`. **On Windows it is neither**: mode bits do not exist there, so the staging directory and
+   staging directory and loaded from there, and the file is checked against the verified bytes at its
+   name immediately before the load and again after it (a change unloads the image and refuses it). On
+   macOS that directory is created `0700`, the file is created new without following a symlink and
+   made `0400` before the load, and the check also requires this process's uid, mode `0400`, a single
+   link and the same inode at the name. On Windows the file is created new and exclusively, then held
+   open read-only with read sharing only while it is loaded and for the life of the process, so nothing
+   can open it to write, rename or delete it. Mode bits do not exist there, so the staging directory and
    file are created with whatever the inherited ACL grants — in practice the per-user ACL on
    `%TEMP%`, which is narrower than a world-writable `/tmp` but is NOT the `0700` guarantee, and an
    operator running busbar as a user whose `%TEMP%` is shared does not get one. The properties that

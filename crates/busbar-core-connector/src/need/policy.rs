@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE TRANSPORT-SECURITY GATE of every OPEN, STARTTLS and FETCH Need (TRANSPORT-SECURITY-POLICY
-//! 3, IF 13). One call to [`busbar_plugin_abi::host_side::caller::transport_verdict`] with the
+//! 3, IF 13). One call to [`busbar_plugin_sdk::host_side::caller::transport_verdict`] with the
 //! caller's core-held `Accept`, made before the reuse set lookup and before any DNS. It reads no kind,
 //! module, loopback name, `destinations[].plaintext`, `plaintext_admitted`, `limits.plaintext` or
 //! `kind_default`: the verdict is a function of the acceptance, the TLS mode and the destination
@@ -14,9 +14,9 @@ use std::sync::{Mutex, PoisonError, RwLock};
 
 use busbar_kernel::telemetry::{counter_slot, CounterSlot};
 
-use busbar_plugin_abi::host_side::caller::{transport_verdict, Accept, Caller, Verdict};
-use busbar_plugin_abi::host_side::needs::NeedErr;
-use busbar_plugin_abi::need::need_flag::TLS_NONE;
+use busbar_plugin_sdk::host_side::caller::{transport_verdict, Accept, Caller, Verdict};
+use busbar_plugin_sdk::host_side::needs::NeedErr;
+use busbar_plugin_sdk::need::need_flag::TLS_NONE;
 
 /// The audit action of a Need refused by the transport-security gate.
 const REFUSED_ACTION: &str = "egress.insecure_transport_refused";

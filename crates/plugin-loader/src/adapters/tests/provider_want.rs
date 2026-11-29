@@ -11,11 +11,11 @@
 //! The want is named by its number here: these tests state the rule before the item exists.
 
 use crate::adapters::plane::{decode_answer, Call};
-use busbar_plugin_abi::fail::FaultReason;
-use busbar_plugin_abi::plane::{self as p, tag as t};
-use busbar_plugin_abi::records::{Records, Reply, Writer};
-use busbar_plugin_abi::types::KindCode;
-use busbar_plugin_abi::versions::{additions_of, Additions};
+use busbar_plugin_sdk::fail::FaultReason;
+use busbar_plugin_sdk::plane::{self as p, tag as t};
+use busbar_plugin_sdk::records::{Records, Reply, Writer};
+use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::versions::{additions_of, Additions};
 use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::plane::PlaneOut;
 use busbar_ports::FactRef;
@@ -40,7 +40,7 @@ fn judged(
 ) -> Result<Vec<String>, FaultReason> {
     let mut reply = Reply::new();
     write(&mut reply);
-    let declaration = Declaration::new(0, &[], &[])
+    let declaration = Declaration::new(0, &[])
         .expect("a plane declaring no attempt usage")
         .with_additions(additions);
     let mut seen = Vec::new();
@@ -48,8 +48,6 @@ fn judged(
         call,
         false,
         declaration,
-        None,
-        None,
         Records::new(reply.as_bytes()),
         &mut |out: PlaneOut<'_>| match out {
             PlaneOut::Want(key, FactRef::Text(text)) => seen.push(format!("{key:#x} {text}")),

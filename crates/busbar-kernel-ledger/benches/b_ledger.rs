@@ -73,7 +73,7 @@ fn history(n: u64) -> History {
     let mut history = History::opening(RateCard::absent(0), 0);
     for i in 1..n {
         let from = 1_000 * i;
-        let author = if i % 8 == 0 {
+        let author = if i.is_multiple_of(8) {
             Author::Amend {
                 reason_hash: [i as u8; 32],
             }

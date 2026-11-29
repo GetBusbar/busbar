@@ -7,8 +7,6 @@
 //! folder `abi/`, whose `abi::sdk::digest` path only re-exports them until `abi/` is deleted.
 //! Nothing here is part of the plugin interface.
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 /// The SHA-256 digest of `data`, raw.
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -52,19 +50,14 @@ impl Sha256Stream {
     }
 }
 
-/// The tag a SHA-256 digest is shown under: `sha256/`.
-pub const SHA256_TAG: &str = "sha256/";
+/// The tag a SHA-256 digest is shown under (`sha256/`) and a digest tagged with it: the sdk's (`net`), the one
+/// tagged spelling core and plugins share.
+pub use busbar_plugin_sdk::net::{tagged, SHA256_TAG};
 
 /// The SHA-256 digest of `data`, tagged: `sha256/<standard base64>`.
 #[must_use]
 pub fn sha256_tagged(data: &[u8]) -> String {
     tagged(&sha256(data))
-}
-
-/// A SHA-256 `digest`, tagged: `sha256/<standard base64, padded>`. The ONE place a tagged digest is
-#[must_use]
-pub fn tagged(digest: &[u8; 32]) -> String {
-    format!("{SHA256_TAG}{}", STANDARD.encode(digest))
 }
 
 /// `bytes` as lower-case hex, two digits a byte: the one spelling a plugin renders a digest or a

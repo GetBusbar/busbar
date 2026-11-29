@@ -1053,7 +1053,7 @@ pub struct InsecureTransportDoc {
 /// A validated `insecure_transport`: the acceptance and the human's reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InsecureTransport {
-    pub accept: busbar_plugin_abi::host_side::caller::Accept,
+    pub accept: busbar_plugin_sdk::host_side::caller::Accept,
     pub reason: Box<str>,
 }
 
@@ -1067,7 +1067,7 @@ impl InsecureTransportDoc {
 
     /// [`Self::resolve`] for an acceptance written at `at`, its full key; every refusal names `<at>.<key>`.
     pub(crate) fn resolve_at(self, at: &str) -> Result<InsecureTransport, String> {
-        use busbar_plugin_abi::host_side::caller::Accept;
+        use busbar_plugin_sdk::host_side::caller::Accept;
         let words = match self.accept {
             AcceptDoc::One(w) => vec![w],
             AcceptDoc::Many(v) => v,
@@ -1116,7 +1116,7 @@ impl InsecureTransport {
     /// The `accept` words as the audit row, the admin API and the warning print them.
     #[must_use]
     pub fn accept_words(&self) -> Vec<&'static str> {
-        use busbar_plugin_abi::host_side::caller::Accept;
+        use busbar_plugin_sdk::host_side::caller::Accept;
         let mut words = Vec::new();
         if self.accept.0 & Accept::PLAINTEXT != 0 {
             words.push("plaintext");
@@ -1407,11 +1407,11 @@ fn parent_text(tokens: &[String]) -> String {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/min3_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/registration_hooks_lifted.rs"]
 mod registration_hooks_lifted;

@@ -105,7 +105,7 @@ pub struct UnitMoney {
     /// The generation's cost table (the rate card and the budget chain).
     pub cost: Arc<CostBasis>,
     /// The member set the unit routes over (a member set-scoped budget applies only to it).
-    pub member_set: String,
+    pub member_set: Arc<str>,
     /// The lane the unit's counts are priced, ledgered and metered under: the serving member's
     /// name, or the ledger lane the plane named ([`MoneySeam::laned`]). An opaque key to the
     /// kernel; the rate card and the metering row are keyed by it.
@@ -695,6 +695,10 @@ pub(super) struct Open {
     grant: Option<Arc<AdmitGrant>>,
     pub(super) money: Arc<UnitMoney>,
     last: Vec<UnitCount>,
+    /// SDK rc.2: the request's generic ledger (`busbar_ports::ledger`): the rows the request's non-plane calls stated,
+    /// posted onto this unit's account when it settles ([`super::ledger_post::post_unit`]). Taken when the unit is
+    /// inserted; `None` when the request opened none.
+    ledger: Option<Arc<busbar_ports::ledger::OpenLedger>>,
     /// Bumped whenever a checkpoint replaces [`Self::last`].
     rev: u32,
     /// The fold of [`Self::last`] at the revision it was taken (SP-M1).
@@ -798,6 +802,7 @@ impl Open {
     ) -> Self {
         Self {
             ordinary_terminal: None,
+            ledger: None,
             spend_ceiling_micros: None,
             observation: None,
             observation_started: false,
@@ -925,7 +930,8 @@ impl Shard {
         }
     }
 
-    fn insert(&mut self, key: UnitKey, open: Open) -> Option<Open> {
+    fn insert(&mut self, key: UnitKey, mut open: Open) -> Option<Open> {
+        open.ledger = busbar_ports::ledger::held(key.get());
         let replaced = self.units.insert(key, open);
         if replaced.is_none() {
             self.open.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1136,6 +1142,13 @@ impl PlaneMoney {
         let reserved = self.reserve_admission(parent, expected_key)?;
         Ok(TicketReservation {
             money: reserved,
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per ticket reservation, sized by the core-issued ticket id (prefix plus core-minted id); the reservation owns it past the borrowed identity"
+                )
+            )]
             id: identity.id().to_owned(),
             expires_at: identity.expires_at(),
             key: identity.principal().clone(),
@@ -1464,6 +1477,11 @@ impl PlaneMoney {
                 || delivered,
             );
         }
+        // SDK rc.2: the request's non-plane LEDGER rows (latest total per stater and thing), posted once, onto
+        // this unit's account.
+        if let Some(ledger) = open.ledger.take() {
+            super::ledger_post::post_unit(&self.gov, &open.money, ledger.take());
+        }
         open.fee.refund = open
             .money
             .fee
@@ -1631,6 +1649,13 @@ impl PlaneMoney {
                 tracing::error!("a held session's remainder out of range refused at settlement");
                 return;
             };
+            #[cfg_attr(
+                not(test),
+                expect(
+                    clippy::disallowed_methods,
+                    reason = "once per unit settlement: the sweep splits its own signed remainder, bounded by the route's declared money classes, into what posts and what returns"
+                )
+            )]
             signed.retain(|class, n| {
                 if n.is_negative() {
                     returned.insert(class.clone(), *n);
@@ -2068,6 +2093,13 @@ fn named(
 }
 
 pub(super) fn reported(units: &[UnitCount]) -> Vec<(u32, Count)> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "once per plane usage report: at most one count per usage class the plane declared at describe (SessionUsage::declared, usage.rs: one kept row per declared class and source, sized at open, never grown, bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the billing counts a usage fold and a settlement own"
+        )
+    )]
     units
         .iter()
         .filter(|u| units_bill(u.source))
@@ -2086,6 +2118,13 @@ impl MoneySeam for PlaneMoney {
                     unit: *key,
                     checkpoint: open.checkpoint_id,
                     money: Arc::clone(&open.money),
+                    #[cfg_attr(
+                        not(test),
+                        expect(
+                            clippy::disallowed_methods,
+                            reason = "off-path: once at exit (SHUTDOWN-HANG F4), bounded by the open unit count; the evidence owns each unit's last report"
+                        )
+                    )]
                     reported: open.last.to_vec(),
                     ledgered: open.ledgered,
                     finished: open.finished,
@@ -2467,6 +2506,13 @@ impl MoneySeam for PlaneMoney {
     }
 
     fn lane(&self, ctx: &UnitCtx) -> Option<String> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "one copy of the unit's serving lane, sized by the configured instance and member names"
+            )
+        )]
         self.serving(ctx.key, str::to_owned)
     }
 }
@@ -2482,21 +2528,21 @@ fn bills(usage: impl IntoIterator<Item = (u32, Count)>) -> bool {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/money_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/qualified_pool_tests.rs"]
 mod qualified_pool_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/checkpoint_change_tests.rs"]
 mod checkpoint_change_tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/unit_budget_cut_tests.rs"]
 mod unit_budget_cut_tests;

@@ -139,6 +139,7 @@ const PROVIDER_CALL: &str = "/v1/realtime/calls/rtc_e2e_provider_call";
 /// A realtime provider on loopback that keeps what it was sent.
 pub struct Provider {
     pub port: u16,
+    #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
     received: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
 }
 

@@ -22,7 +22,7 @@ pub const DELEGATED_OPENS_NO_WORK: &str =
 
 /// The longest lifetime a plane may state for a run's work (RUN-ONCE D): 30 days, in seconds. A
 /// run's lifetime is a provider fact the plane states at work open; no operator setting moves it.
-pub const MAX_RUN_LIFETIME_S: u32 = 30 * 24 * 60 * 60;
+pub const MAX_RUN_LIFETIME_S: u32 = busbar_plugin_sdk::plane::RUN_LIFETIME_MAX_S;
 
 /// A plane-stated run lifetime core accepts: above zero and at most [`MAX_RUN_LIFETIME_S`].
 #[must_use]
@@ -801,6 +801,6 @@ impl WorkBook {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/host_work_tests.rs"]
 mod tests;

@@ -32,13 +32,16 @@ const LIFETIME: u64 = 0;
 const ERA: &str = "era-widgets-2026-11-01";
 const DAY: u64 = 20_416;
 
+/// One recorded compaction send: its operation id, its fingerprint and its size.
+type RecordedSend = ([u8; 16], [u8; 32], usize);
+
 /// The real in-memory Store, with a yield before every scan page and commit (so a concurrent
 /// reader's pages interleave with compaction commits), a record of every compaction send, and a
 /// switch that loses the reply of the next compaction commit AFTER the Store applied it.
 struct Recorder {
     inner: Arc<dyn PersistenceBackend>,
     lose_next: AtomicBool,
-    sends: Mutex<Vec<([u8; 16], [u8; 32], usize)>>,
+    sends: Mutex<Vec<RecordedSend>>,
 }
 
 fn compaction(candidate: &PreparedCandidate) -> bool {
@@ -169,7 +172,6 @@ async fn advance_root(world: &World) -> Arc<CoreStore> {
     let manifest_bytes = values.next().flatten().expect("the manifest");
     let root = control::Dataset::decode(root_bytes.expose(&crate::seal::lend())).unwrap();
     let manifest = Manifest::decode(manifest_bytes.expose(&crate::seal::lend()))
-        .ok()
         .expect("the manifest decodes");
     let epoch = root.writer_epoch + 1;
     let registrar = [0x7a; 16];

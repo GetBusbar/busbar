@@ -5,18 +5,18 @@ use busbar_kernel::config;
 use std::sync::Arc;
 
 /// Fixture store opener with complete per-open custody and store authority.
-pub(crate) struct RegistryStore<N: busbar_plugin_abi::host_side::needs::Needs> {
+pub(crate) struct RegistryStore<N: busbar_plugin_sdk::host_side::needs::Needs> {
     pub(crate) registry: Arc<busbar_plugin_loader::instance::Registry>,
     pub(crate) needs: Arc<N>,
     pub(crate) refs: Arc<dyn busbar_ports::binder::RefSource>,
     pub(crate) seal: busbar_plugin_loader::instance::StoreSeal,
 }
 
-impl<N: busbar_plugin_abi::host_side::needs::Needs> StoreOpener for RegistryStore<N> {
+impl<N: busbar_plugin_sdk::host_side::needs::Needs> StoreOpener for RegistryStore<N> {
     fn open_store<'a>(
         &'a self,
         spec: &'a busbar_plugin_loader::instance::InstanceSpec<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::store::StoreHandle, busbar_plugin_loader::instance::OpenError>,
     > {
@@ -34,7 +34,7 @@ pub trait StoreOpener: Send + Sync {
     fn open_store<'a>(
         &'a self,
         spec: &'a busbar_plugin_loader::instance::InstanceSpec<'a>,
-    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_ports::store::StoreHandle, busbar_plugin_loader::instance::OpenError>,
     >;
@@ -80,6 +80,7 @@ async fn open_config_store(
         caller_upstreams: &[],
         token_exchange_upstreams: &[],
         route_auth: None,
+        expected_units: None,
     };
     opener
         .open_store(&spec)
@@ -88,15 +89,13 @@ async fn open_config_store(
         .map_err(|error| failed(store_open_refusal(&error)))
 }
 
-/// Core's own words for a refused store open, with the code only (IF §12.16: the plugin's text is never
-/// interpolated into a core message).
+/// A refused store open in the words every other instance's refused open uses ([`super::walk::OpenText`]): its code
+/// and, when the store itself declined to load (OWNER: settings > validate > load or fail), the store's own reason,
+/// scrubbed and cut as every plugin text, never core's substitute. The decline itself is logged and audited once
+/// by the loader's decline sink as `plugin declined to load: <reason>`.
 fn store_open_refusal(error: &busbar_plugin_loader::instance::OpenError) -> String {
-    use busbar_plugin_loader::instance::OpenError;
     match error {
-        OpenError::Refused { refusal, .. } => format!("refused: {refusal}"),
-        OpenError::Config { code, .. } => format!("its settings were refused (code {code})"),
-        OpenError::Failed { code, .. } => format!("its open failed (code {code})"),
-        OpenError::Call(_) => "its open faulted".to_owned(),
-        OpenError::Unknown(what) => format!("unknown store open answer: {what}"),
+        busbar_plugin_loader::instance::OpenError::Call(_) => "its open faulted".to_owned(),
+        other => super::walk::OpenText(other).to_string(),
     }
 }

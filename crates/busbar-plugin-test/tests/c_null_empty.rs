@@ -10,7 +10,7 @@
 //! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
 //! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
-use busbar_plugin_abi::types::{Bytes, Slice, Str};
+use busbar_plugin_sdk::types::{Bytes, Slice, Str};
 
 #[test]
 fn every_empty_view_reads_empty() {
@@ -36,8 +36,8 @@ fn every_empty_view_reads_empty() {
 fn a_c_fixture_sends_null_zero_in_every_crypto_req_field() {
     use std::time::{Duration, Instant};
 
-    use busbar_plugin_abi::host_side::caller::CallStack;
     use busbar_plugin_loader::test_native::{admit_bytes, test_manifest};
+    use busbar_plugin_sdk::host_side::caller::CallStack;
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_plugin_test::FakeNeeds;
     use busbar_ports::CallCx;
@@ -56,6 +56,7 @@ fn a_c_fixture_sends_null_zero_in_every_crypto_req_field() {
         request_id: 1,
         stack: CallStack::default(),
         mono_ns: 0,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
     let answer = harness
         .block_on(port.resolve(cx, br#"{"name":"null-empty"}"#))
@@ -83,10 +84,10 @@ fn a_c_fixture_sends_null_zero_in_every_crypto_req_field() {
 /// live, under Miri: busbar-ffi `raw::tests::an_empty_view_reads_empty_whatever_its_pointer`.
 #[test]
 fn raw_null_zero_results_and_config_reach_a_rust_shim_as_empty() {
-    use busbar_plugin_abi::plugin::__rt::host::{ChainBufs, OpenAnswer, Started};
-    use busbar_plugin_abi::plugin::__rt::kind as marker;
-    use busbar_plugin_abi::plugin::OPEN_DRY_RUN;
-    use busbar_plugin_abi::types::Status;
+    use busbar_plugin_sdk::plugin::__rt::host::{ChainBufs, OpenAnswer, Started};
+    use busbar_plugin_sdk::plugin::__rt::kind as marker;
+    use busbar_plugin_sdk::plugin::OPEN_DRY_RUN;
+    use busbar_plugin_sdk::types::Status;
     use empty_arm::{admitted, lease, seen, Saw, HOST};
 
     let mut out = lease();
@@ -108,9 +109,9 @@ fn raw_null_zero_results_and_config_reach_a_rust_shim_as_empty() {
     let mut bufs = ChainBufs::new();
     let at = bufs.push(Vec::new());
     let started = inst.start(
-        busbar_plugin_abi::secret::slot::resolve,
+        busbar_plugin_sdk::secret::slot::resolve,
         bufs,
-        |bufs, cross| busbar_plugin_abi::secret::pack::resolve(0, bufs.get(at), cross),
+        |bufs, cross| busbar_plugin_sdk::secret::pack::resolve(0, bufs.get(at), cross),
         &mut out,
     );
     assert!(matches!(started, Started::Done(Status::OK)));
@@ -118,9 +119,9 @@ fn raw_null_zero_results_and_config_reach_a_rust_shim_as_empty() {
     drop(out);
     let mut out = lease();
     let started = inst.start(
-        busbar_plugin_abi::secret::slot::resolve,
+        busbar_plugin_sdk::secret::slot::resolve,
         ChainBufs::new(),
-        |_, cross| busbar_plugin_abi::secret::pack::resolve(0, Bytes::EMPTY, cross),
+        |_, cross| busbar_plugin_sdk::secret::pack::resolve(0, Bytes::EMPTY, cross),
         &mut out,
     );
     assert!(matches!(started, Started::Done(Status::OK)));
@@ -139,15 +140,15 @@ fn raw_null_zero_results_and_config_reach_a_rust_shim_as_empty() {
 mod empty_arm {
     use std::cell::RefCell;
 
-    use busbar_plugin_abi::fail::Fail;
-    use busbar_plugin_abi::host::{Host, HostFns};
-    use busbar_plugin_abi::need::ChainBytes;
-    use busbar_plugin_abi::plugin::__rt::host::OutLease;
-    use busbar_plugin_abi::plugin::__rt::image::Admitted;
-    use busbar_plugin_abi::plugin::{Endpoints, Open};
-    use busbar_plugin_abi::records::Reply;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::{Host, HostFns};
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::__rt::host::OutLease;
+    use busbar_plugin_sdk::plugin::__rt::image::Admitted;
+    use busbar_plugin_sdk::plugin::{Endpoints, Open};
+    use busbar_plugin_sdk::records::Reply;
 
-    busbar_plugin_abi::kind! {
+    busbar_plugin_sdk::kind! {
         /// A secret-shaped kind for this case.
         pub trait Empties: kind = 2, abi = 2 {
             views {}
@@ -194,7 +195,7 @@ mod empty_arm {
         }
     }
 
-    busbar_plugin_abi::plugin!(@kind [secret] Fx);
+    busbar_plugin_sdk::plugin!(@kind [secret] Fx);
 
     pub static HOST: Host = Host::new(
         0,

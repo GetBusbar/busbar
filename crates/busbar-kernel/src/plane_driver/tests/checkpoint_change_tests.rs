@@ -73,7 +73,7 @@ fn unit(cost: &Arc<CostBasis>) -> UnitMoney {
             ..Default::default()
         }),
         cost: Arc::clone(cost),
-        member_set: String::new(),
+        member_set: Default::default(),
         lane: "m".into(),
         classes: Arc::from(vec!["input".to_string(), "output".to_string()]),
         arrived: NOW,

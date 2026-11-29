@@ -21,7 +21,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_plugin_abi::plane::{
+use busbar_plugin_sdk::plane::{
     ADMIN_HYDRATE, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
     RQ_RECOVERY,
 };
@@ -225,6 +225,13 @@ pub fn plan(
     const ALL: u32 = SPECIAL | ROUTE_CATALOG;
     let admin_openapi = port.admin_openapi();
     let mut table = PortRoutes {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "construction: once per instance open, bounded by the plane image's declared route count"
+            )
+        )]
         admin_openapi: admin_openapi.map(str::to_owned),
         ..PortRoutes::default()
     };
@@ -249,7 +256,7 @@ pub fn plan(
                 || auth != route_who::PRINCIPAL
                 || r.resource_kinds.len() > 8
                 || r.resource_kinds.iter().any(|kind| {
-                    !busbar_plugin_abi::resource_admission::valid_kind(kind) || !kinds.insert(kind)
+                    !busbar_plugin_sdk::resource_admission::valid_kind(kind) || !kinds.insert(kind)
                 })
             {
                 return Err(RouteRefused::Resources { route: r.route });
@@ -342,6 +349,13 @@ fn refuse_reserved<'a>(
 /// the generation is assembled (`plugin_routes::build_route_table_beside`).
 fn refuse_admin_overlap(admin: &[Mounted]) -> Result<(), RouteRefused> {
     use crate::path_claims::{first_overlap, Claimant, ListenerId, PathClaim};
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: once per instance open, bounded by the plane image's declared admin route count"
+        )
+    )]
     let claims: Vec<PathClaim<'_>> = admin
         .iter()
         .map(|m| PathClaim {
@@ -420,6 +434,13 @@ fn declared_rates(
             *rates.entry(route.route).or_default() |= bit;
         }
     }
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: once per instance open, bounded by the plane image's declared admin route count; the Vec is the table's owned answer"
+        )
+    )]
     Ok(rates
         .into_iter()
         .map(|(route, methods)| AdminRate {
@@ -487,6 +508,13 @@ pub fn described_kinds(
     admissions: &[wire::AdmissionItem<'_>],
     checked: &[Box<str>],
 ) -> Vec<Box<str>> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: once per loaded image describe, bounded by its declared route, admission and checked-kind counts"
+        )
+    )]
     admissions
         .iter()
         .map(|admission| admission.walk_kind)
@@ -518,6 +546,13 @@ pub fn declare_described_kinds(
     admissions: &[wire::AdmissionItem<'_>],
     checked: &[Box<str>],
 ) {
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::disallowed_methods,
+            reason = "construction: once per loaded image describe, bounded by its declared route count"
+        )
+    )]
     let Some(records) = routes
         .iter()
         .map(|route| {
@@ -616,6 +651,7 @@ fn admin_cx() -> CallCx {
         request_id: 0,
         stack: Default::default(),
         mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
     }
 }
 
@@ -628,6 +664,6 @@ pub async fn admin_hydrate(port: &dyn PlanePort, stored: &[u8]) -> Result<Vec<u8
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_routes_tests.rs"]
 mod tests;

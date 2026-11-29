@@ -15,8 +15,7 @@
 
 mod common;
 mod e2e_support;
-#[path = "e2e_support/signed_card.rs"]
-mod signed_card;
+use e2e_support::xdialect::signed_card;
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,8 +23,6 @@ use std::sync::Arc;
 
 use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{post_json, send, Deployment, Node};
-
-/// The registered agent.
 
 /// The agent's card (A2A v1.0 AgentCard), signed by the registration’s out-of-band root.
 fn card() -> Value {

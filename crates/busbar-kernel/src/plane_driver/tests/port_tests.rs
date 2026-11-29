@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::{Caller, Incarnation};
-use busbar_plugin_abi::records::{tag as g, Records, U64Rec};
+use busbar_plugin_sdk::records::{tag as g, Records, U64Rec};
 use busbar_ports::plane::PlaneOut;
 
-use busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED;
+use busbar_plugin_sdk::fail::refused::R_AUTH_REQUIRED;
 use busbar_ports::plane::route_who::{OPTIONAL, PRINCIPAL, PUBLIC, TICKET};
 use busbar_ports::PortError;
 
@@ -265,7 +265,7 @@ fn a_port_failure_on_a_line_maps_to_core_s_refusal() {
 fn a_unit_its_output_gates_refused_ends_rejected_by_gate() {
     use crate::plane_driver::port_serve::Ran;
     use crate::plane_driver::timing::Reason;
-    use busbar_plugin_abi::fail::refused::R_POLICY;
+    use busbar_plugin_sdk::fail::refused::R_POLICY;
     let ending = super::session_ending(&Ok(Ran {
         member: Some("a".into()),
         attempts: 1,
@@ -295,7 +295,7 @@ fn an_answer_first_unit_states_the_delivered_answer_and_the_walks_outcome() {
     use crate::plane_driver::port_serve::Ran;
     use crate::plane_driver::port_session::ToClient;
     use crate::plane_driver::timing::Reason;
-    use busbar_plugin_abi::fail::{failed::F_TIMEOUT, refused::R_BUDGET};
+    use busbar_plugin_sdk::fail::{failed::F_TIMEOUT, refused::R_BUDGET};
     let answered = || {
         vec![
             ToClient::Head {
@@ -333,7 +333,7 @@ fn an_answer_first_unit_states_the_delivered_answer_and_the_walks_outcome() {
 fn a_walk_refusal_keeps_its_code_and_outcome() {
     use crate::plane_driver::port_serve::Ran;
     use crate::plane_driver::timing::Reason;
-    use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_RATE_LIMITED};
+    use busbar_plugin_sdk::fail::refused::{R_CONNECT_REQUIRED, R_RATE_LIMITED};
     for (code, exhausted, outcome) in [
         (R_RATE_LIMITED, true, "failed"),
         (R_CONNECT_REQUIRED, false, "refused"),

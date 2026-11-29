@@ -168,7 +168,7 @@ fn units_after(prev: &str, from: u64, count: u64) -> Vec<Line> {
                 cert: None,
             };
             line.hash = line.recompute();
-            previous = line.hash.clone();
+            previous.clone_from(&line.hash);
             line
         })
         .collect()

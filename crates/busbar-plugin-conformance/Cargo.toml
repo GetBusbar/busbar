@@ -1,0 +1,31 @@
+[package]
+name = "busbar-plugin-conformance"
+version = "1.6.0"
+publish = false            # engine-built tool; ships as a CI and release artifact, never to a registry
+edition = "2021"
+rust-version = "1.97"
+description = "The plugin conformance runner (SDK-CRATE-DESIGN s5): admits a plugin's built library through the engine's own loader and runs the engine's kind suites against it from a data-only cases file; writes a busbar.conformance.verdict/1 verdict. A separate binary: the busbar product never links it."
+license = "Apache-2.0"
+
+[[bin]]
+name = "busbar-plugin-conformance"
+path = "src/main.rs"
+
+[dependencies]
+busbar-contract = { path = "../busbar-contract" }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host"] }
+busbar-plugin-loader = { path = "../plugin-loader" }
+# The export port's answer type a `[[deliver]]` case compares.
+busbar-ports = { path = "../busbar-ports" }
+# The engine's kind suites, harness and FakeNeeds. `test-seal` opens the store adapter's test seal the store suite
+# opens through, `target-sockets` the loopback socket targets a cases file may state, `target-native-stream` the host target an `[[echo]]` case
+# serves the transport image on. This crate is a test tool like
+# the facade itself (crates/busbar-contract/tests/test_seal_is_dev_only.rs names both); the busbar product never
+# depends on it.
+busbar-plugin-test = { path = "../busbar-plugin-test", features = ["test-seal", "target-sockets", "target-native-stream"] }
+hex = { workspace = true }
+# The cases file reader (already locked through tools/ci-checks).
+toml_edit = { version = "0.22.27", default-features = false, features = ["parse"] }
+
+[lints]
+workspace = true

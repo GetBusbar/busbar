@@ -754,11 +754,11 @@ impl std::fmt::Debug for OwnedInput {
 }
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/process_admission_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[cfg(not(busbar_loom_models))]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "tests/process_admission_credit_tests.rs"]
 mod credit_tests;

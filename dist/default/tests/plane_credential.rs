@@ -41,7 +41,7 @@ impl Node {
         );
         let library = PathBuf::from(
             std::env::var_os("BUSBAR_TEST_PLANE_CREDENTIAL_CDYLIB")
-                .expect("scripts/test-libs.sh credential-plane"),
+                .expect("busbar-ci-checks test-libs credential-plane"),
         );
         let manifest =
             common::plugins::native_manifest("plane", &library, common::plugins::FIXTURE_PUBLISHER);
