@@ -25,6 +25,10 @@ fn opened(settings: &[u8]) -> Result<(), busbar_plugin_sdk::fail::Fail> {
     }
 }
 
+/// The log lines of the first deliver, and the one trace line of the last (typed consts, so they are `static`).
+const LOG_LINES: &[&[u8]] = &[b"{\"a\":1}", b"  ", b"{\"b\":2}"];
+const TRACE_LINES: &[&[u8]] = &[b"x"];
+
 /// The delivers both images get: the sink's stream with lines, with none, and another stream.
 fn delivers() -> Vec<Deliver<'static>> {
     vec![
@@ -32,7 +36,7 @@ fn delivers() -> Vec<Deliver<'static>> {
             stream: wire::STREAM_LOGS,
             delivery: 7,
             attempt: 1,
-            lines: &[&b"{\"a\":1}"[..], &b"  "[..], &b"{\"b\":2}"[..]],
+            lines: LOG_LINES,
         },
         Deliver {
             stream: wire::STREAM_LOGS,
@@ -44,7 +48,7 @@ fn delivers() -> Vec<Deliver<'static>> {
             stream: wire::STREAM_TRACES,
             delivery: 9,
             attempt: 1,
-            lines: &[&b"x"[..]],
+            lines: TRACE_LINES,
         },
     ]
 }
