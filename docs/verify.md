@@ -48,13 +48,13 @@ the admin API document `busbar-openapi-v<V>.json` and the per-crate unsafe-code 
 The Windows zip is not code-signed (no Authenticode). Install it with Scoop (see
 [getting started](getting-started.md)), and check it against the same cosign-signed `SHA256SUMS`.
 
-## A release candidate
+## An rc build
 
-A release candidate (`1.6.0-rc.N`) is published only on `https://getbusbar.qa/download/busbar/v<V>/`,
+An rc build (`1.6.0-rc.N`) is published only on `https://getbusbar.qa/download/busbar/v<V>/`,
 for Linux and Windows, and is signed with the Busbar **QA** key, never the release key above. Run the
 steps of [A binary](#a-binary) with `base=https://getbusbar.qa/download/busbar/v1.6.0-rc.1` and
 `release/engine-artifacts.qa.pub` (from the same tag; the release also lists it as
-`busbar-v1.6.0-rc.1.pub`) in place of `engine-artifacts.pub`. A release candidate signed by the release
+`busbar-v1.6.0-rc.1.pub`) in place of `engine-artifacts.pub`. An rc build signed by the release
 key, or a final release signed by the QA key, is not genuine.
 
 ## Build provenance
