@@ -313,3 +313,17 @@ macro_rules! typed_plugin {
         }
     };
 }
+
+/// The metric kinds `Describe::metric` takes (re-exported as `typed::metric_kind`).
+pub mod metric_kind {
+    pub use crate::records::metric::{
+        MX_COUNTER as COUNTER, MX_GAUGE as GAUGE, MX_SUMMARY as SUMMARY,
+    };
+}
+
+/// The TLS modes `Endpoints::open` takes for a dial (re-exported as `typed::tls_mode`).
+pub mod tls_mode {
+    pub use crate::need::need_flag::{
+        TLS_INBAND as INBAND, TLS_MUTUAL as MUTUAL, TLS_NONE as NONE, TLS_REQUIRED as REQUIRED,
+    };
+}
