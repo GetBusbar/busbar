@@ -106,7 +106,7 @@ pub trait Open: Sized + Send + Sync + 'static {
     /// written by `check` (no I/O) after its ENDPOINT records, through the same `abi::settled` writers. The
     /// default writes nothing. A plugin that overrides it states `FMT_CHECK_SETTLES` in its D_FORMATS; the
     /// loader refuses those records in a check answer from an image that does not.
-    fn check_settled(h: &Host, config: &[u8], w: &mut Out<'_>) -> Result<(), Full> {
+    fn check_settled(h: &'static Host, config: &[u8], w: &mut Out<'_>) -> Result<(), Full> {
         let _ = (h, config, w);
         Ok(())
     }
