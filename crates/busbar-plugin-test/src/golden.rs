@@ -4,12 +4,12 @@
 //! THE WIRE GOLDEN RECORDER: drives a linked image through its real entries (busbar-ffi's safe host API, the same
 //! crossings core makes) and records every answer byte for byte, one line per crossing: `<label> <status> <hex>`.
 //! Equal transcripts are identical wire bytes: a port records before and compares after, and a typed source is held
-//! to its hand-written twin. NEEDs are answered by the caller (`need_res` builds one answer); each step is recorded.
-
+//! to its hand-written twin. NEEDs are answered by the caller (`need_res` builds one answer); each step is recorded,
+//! an open that asks NEEDs (a licence, a credential proof, a dial) as `open.N` and `check.N`.
 use std::fmt::Write as _;
 
 use busbar_plugin_sdk::ffi::header::OPEN_DRY_RUN;
-use busbar_plugin_sdk::ffi::host::{ChainBufs, Instance, OpenAnswer, OutLease, Resumed, Started};
+use busbar_plugin_sdk::ffi::host::{ChainBufs, OpenAnswer, OutLease, Resumed, Started};
 use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::LinkedPlugin;
 use busbar_plugin_sdk::host::Host;
@@ -65,25 +65,42 @@ pub fn secret(
     let mut log = String::new();
     let image = Admitted::linked(plugin).expect("a linked image");
     cross(&mut log, "describe", |lease| image.describe(&HOST, lease));
-    let open =
-        |flags, lease: &mut OutLease, inst: &mut Option<Instance<wire::Marker>>| match image
-            .open::<wire::Marker>(
-            &HOST,
-            settings.to_vec(),
-            flags,
-            lease,
-        ) {
-            OpenAnswer::Done(status, opened) => {
-                *inst = opened;
-                status
+    let open = |label: &str, flags, log: &mut String, answer: &mut dyn FnMut(&[u8]) -> Vec<u8>| {
+        let (mut inst, mut chain) = (None, None);
+        let mut need = cross(log, label, |lease| {
+            match image.open::<wire::Marker>(&HOST, settings.to_vec(), flags, lease) {
+                OpenAnswer::Done(status, opened) => {
+                    inst = opened;
+                    status
+                }
+                OpenAnswer::Chain(c) => {
+                    chain = Some(c);
+                    Status::NEED
+                }
             }
-            OpenAnswer::Chain(_) => Status::FAULT,
-        };
-    let mut inst = None;
-    cross(&mut log, "check", |lease| {
-        open(OPEN_DRY_RUN, lease, &mut None)
-    });
-    cross(&mut log, "open", |lease| open(0, lease, &mut inst));
+        });
+        for step in 1..=16 {
+            let Some(c) = chain.as_mut() else { break };
+            let results = answer(&need);
+            let mut done = false;
+            need = cross(log, &format!("{label}.{step}"), |lease| {
+                match c.resume(results, lease) {
+                    Resumed::Need => Status::NEED,
+                    Resumed::Done(status, opened) => {
+                        done = true;
+                        inst = opened;
+                        status
+                    }
+                }
+            });
+            if done {
+                chain = None;
+            }
+        }
+        inst
+    };
+    open("check", OPEN_DRY_RUN, &mut log, &mut answer);
+    let inst = open("open", 0, &mut log, &mut answer);
     let Some(inst) = inst else { return log };
     for (n, reference) in refs.iter().enumerate() {
         let mut request = Reply::new();
