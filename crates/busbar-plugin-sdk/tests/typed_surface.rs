@@ -96,7 +96,7 @@ fn the_public_surface_is_exactly_this() {
         "src/typed/secret.rs: enum Role",
         "src/typed/secret.rs: struct Sugar",
         "src/typed/secret.rs: trait Secret",
-        "src/typed/secret.rs: use super::secret_adapter::Value",
+        "src/typed/secret.rs: use super::secret_adapter::{Value, ref_schema}",
     ];
     assert_eq!(items, expected);
 }

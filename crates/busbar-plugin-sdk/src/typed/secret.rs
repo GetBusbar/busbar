@@ -10,7 +10,8 @@ use super::{Ctx, Fail, Plugin};
 pub trait Secret: Plugin {
     /// What a resolve keeps across host I/O; `()` for a source that answers at once.
     type Pending: Send + 'static;
-    /// The JSON Schema of one reference's settings, judged by core before any resolve.
+    /// The JSON Schema of one reference's settings, judged by core before any resolve. Empty when the plugin writes it
+    /// itself with [`ref_schema`] from its `Plugin::describe`, to keep a legacy describe order.
     const REF_SCHEMA: &'static str;
     /// The shorthand this source answers to (`{ env: X }`), if any.
     const SUGAR: Option<Sugar> = None;
@@ -41,7 +42,7 @@ pub trait Secret: Plugin {
 }
 
 /// The resolved value's sink: `put` the secret bytes once, then `lease_s` if the backend leased it.
-pub use super::secret_adapter::Value;
+pub use super::secret_adapter::{Value, ref_schema};
 
 /// A secret-reference shorthand: `{ <word>: X }` means `{ module: <this>, settings: { <key>: X } }`.
 #[derive(Clone, Copy, Debug)]
