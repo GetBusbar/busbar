@@ -195,6 +195,13 @@ macro_rules! typed_plugin {
         $crate::__typed_store! { $T }
         $crate::plugin! { Store, $T $(, $($arm)*)? }
     };
+    (Transport, $T:ty $(, $($arm:tt)*)?) => {
+        $crate::typed_plugin! { @open $T
+            [$crate::typed::adapter::open::<$T>]
+            [$crate::typed::transport_adapter::describe::<$T>] }
+        $crate::__typed_transport! { $T }
+        $crate::plugin! { Transport, $T $(, $($arm)*)? }
+    };
     (@open $T:ty [$($open:tt)*] [$($describe:tt)*]) => {
         $crate::typed_plugin! { @open $T [$($open)*] [$($describe)*] [$crate::typed::adapter::settled] }
     };

@@ -9,14 +9,17 @@
 use std::fmt::Write as _;
 
 use busbar_plugin_sdk::ffi::header::OPEN_DRY_RUN;
-use busbar_plugin_sdk::ffi::host::{ChainBufs, Instance, OpenAnswer, OutLease, Resumed, Started};
+use busbar_plugin_sdk::ffi::host::{
+    ChainBufs, Instance, OpenAnswer, OutLease, Resumed, Session, Started,
+};
 use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::{Kind, LinkedPlugin};
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
 use busbar_plugin_sdk::records::{tag, Reply, Writer};
 use busbar_plugin_sdk::secret as wire;
-use busbar_plugin_sdk::types::{Bytes, Call, Status};
+use busbar_plugin_sdk::transport as tp;
+use busbar_plugin_sdk::types::{Bytes, Call, Slice, Status};
 
 /// Answers every crypto call "unsupported": a transcript never depends on keys or randomness.
 struct NoCrypto;
@@ -744,6 +747,142 @@ pub fn store(
                 chain = None;
             }
         }
+    }
+    log
+}
+
+/// The clock a transport transcript reads: fixed, so WAKE_AT and clock-derived bytes never vary between runs.
+extern "C" fn fixed_clock(_: busbar_plugin_sdk::ffi::Ctx<'_>) -> u64 {
+    1_000_000_000
+}
+
+/// The host a transport transcript runs on: `HOST`'s table with both clocks fixed.
+static FIXED: Host = {
+    let base = host::<NoCrypto>();
+    Host::new(
+        0,
+        busbar_plugin_sdk::ffi::HostFns {
+            now: Some(fixed_clock),
+            mono: Some(fixed_clock),
+            ..*base.fns()
+        },
+    )
+};
+
+/// One crossing of a transport transcript (the session ones go to the session the last `Begin` opened).
+pub enum Step<'a> {
+    Offer(u32),
+    Begin(tp::ConnInfo<'a>),
+    Ingest(&'a [u8]),
+    Emit {
+        stream: u64,
+        pieces: u32,
+        arg: u32,
+        credit: u64,
+        parts: &'a [&'a [u8]],
+    },
+    Timer,
+    Datagram {
+        path: u32,
+        flags: u32,
+        bytes: &'a [u8],
+    },
+    Event {
+        ev: u32,
+        arg: &'a [u8],
+    },
+    /// Drop the session (core's cancel), recorded as its own line.
+    Drop,
+}
+
+/// A transport image's transcript: describe; check, then open, with `settings`; then every step, one line each,
+/// on a fixed clock (`mono_ns` 1e9 in every call and from the host).
+pub fn transport(plugin: &'static LinkedPlugin, settings: &[u8], steps: &[Step<'_>]) -> String {
+    const NOW: u64 = 1_000_000_000;
+    let mut log = String::new();
+    let image = Admitted::linked(plugin).expect("a linked image");
+    cross(&mut log, "describe", |lease| image.describe(&FIXED, lease));
+    let open =
+        |flags, lease: &mut OutLease, inst: &mut Option<Instance<tp::Marker>>| match image
+            .open::<tp::Marker>(&FIXED, settings.to_vec(), flags, lease)
+        {
+            OpenAnswer::Done(status, opened) => {
+                *inst = opened;
+                status
+            }
+            OpenAnswer::Chain(_) => Status::FAULT,
+        };
+    cross(&mut log, "check", |lease| {
+        open(OPEN_DRY_RUN, lease, &mut None)
+    });
+    let mut inst = None;
+    cross(&mut log, "open", |lease| open(0, lease, &mut inst));
+    let Some(inst) = inst.map(std::sync::Arc::new) else {
+        return log;
+    };
+    let mut session: Option<Session<tp::Marker>> = None;
+    for (n, step) in steps.iter().enumerate() {
+        let on = |session: &mut Option<Session<tp::Marker>>,
+                  slot: usize,
+                  lease: &mut OutLease,
+                  call: &Call<'_>| match session.as_mut() {
+            Some(s) => s.call(slot, call, lease),
+            None => Status::FAULT,
+        };
+        match step {
+            Step::Offer(role) => cross(&mut log, &format!("{n}.offer"), |lease| {
+                tp::pack::offer(NOW, *role, |c| inst.call(tp::slot::offer, c, lease))
+            }),
+            Step::Begin(conn) => cross(&mut log, &format!("{n}.begin"), |lease| {
+                let (status, opened) =
+                    tp::pack::begin(NOW, conn, |c| inst.open_session(tp::slot::begin, c, lease));
+                session = opened;
+                status
+            }),
+            Step::Ingest(bytes) => cross(&mut log, &format!("{n}.ingest"), |lease| {
+                tp::pack::ingest(NOW, Bytes::new(bytes), |c| {
+                    on(&mut session, tp::slot::ingest, lease, c)
+                })
+            }),
+            Step::Emit {
+                stream,
+                pieces,
+                arg,
+                credit,
+                parts,
+            } => cross(&mut log, &format!("{n}.emit"), |lease| {
+                let blobs: Vec<Bytes<'_>> = parts.iter().map(|p| Bytes::new(p)).collect();
+                tp::pack::emit(
+                    NOW,
+                    *stream,
+                    *pieces,
+                    *arg,
+                    *credit,
+                    Slice::new(&blobs),
+                    |c| on(&mut session, tp::slot::emit, lease, c),
+                )
+            }),
+            Step::Timer => cross(&mut log, &format!("{n}.timer"), |lease| {
+                tp::pack::timer(NOW, |c| on(&mut session, tp::slot::timer, lease, c))
+            }),
+            Step::Datagram { path, flags, bytes } => {
+                cross(&mut log, &format!("{n}.datagram"), |lease| {
+                    tp::pack::datagram(NOW, *path, *flags, Bytes::new(bytes), |c| {
+                        on(&mut session, tp::slot::datagram, lease, c)
+                    })
+                })
+            }
+            Step::Event { ev, arg } => cross(&mut log, &format!("{n}.event"), |lease| {
+                tp::pack::event(NOW, *ev, Bytes::new(arg), |c| {
+                    on(&mut session, tp::slot::event, lease, c)
+                })
+            }),
+            Step::Drop => {
+                session = None;
+                let _ = writeln!(log, "{n}.drop");
+                Vec::new()
+            }
+        };
     }
     log
 }
