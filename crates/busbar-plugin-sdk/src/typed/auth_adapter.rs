@@ -668,115 +668,84 @@ pub fn verify<T: Auth>(p: &T, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) ->
 }
 
 /// The legacy async `Auth::verify_io`.
-pub fn verify_io<'p, T: Auth>(
-    p: &'p T,
-    h: &'static Host,
-    req: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'p {
-    async move {
-        let mut out = Reply::new();
-        let input = Input {
-            bytes: req,
-            _v: PhantomData,
-        };
-        let _: Answer<'_> = p
-            .verify_io(Ctx::new(h), input, Verdict { w: &mut out })
-            .await?;
-        Ok(out)
-    }
+pub async fn verify_io<T: Auth>(p: &T, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+    let mut out = Reply::new();
+    let input = Input {
+        bytes: req,
+        _v: PhantomData,
+    };
+    let _: Answer<'_> = p
+        .verify_io(Ctx::new(h), input, Verdict { w: &mut out })
+        .await?;
+    Ok(out)
 }
 
 /// The legacy async `Auth::login`. A step core does not define is refused.
-pub fn login<'p, T: Auth>(
-    p: &'p T,
+pub async fn login<T: Auth>(
+    p: &T,
     h: &'static Host,
     step: u32,
     input: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'p {
-    async move {
-        let step = match step {
-            wire::LOGIN_BEGIN => Step::Begin,
-            wire::LOGIN_COMPLETE => Step::Complete,
-            wire::LOGIN_CREDENTIAL => Step::Credential,
-            _ => return Err(Fail::unsupported()),
-        };
-        let mut out = Reply::new();
-        let input = Input {
-            bytes: input,
-            _v: PhantomData,
-        };
-        let _: Answer<'_> = p
-            .login(Ctx::new(h), step, input, Login { w: &mut out })
-            .await?;
-        Ok(out)
-    }
+) -> Result<Reply, Fail> {
+    let step = match step {
+        wire::LOGIN_BEGIN => Step::Begin,
+        wire::LOGIN_COMPLETE => Step::Complete,
+        wire::LOGIN_CREDENTIAL => Step::Credential,
+        _ => return Err(Fail::unsupported()),
+    };
+    let mut out = Reply::new();
+    let input = Input {
+        bytes: input,
+        _v: PhantomData,
+    };
+    let _: Answer<'_> = p
+        .login(Ctx::new(h), step, input, Login { w: &mut out })
+        .await?;
+    Ok(out)
 }
 
 /// The legacy async `Auth::outbound`.
-pub fn outbound<'p, T: Auth>(
-    p: &'p T,
-    h: &'static Host,
-    req: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'p {
-    async move {
-        let mut out = Reply::new();
-        let input = Input {
-            bytes: req,
-            _v: PhantomData,
-        };
-        p.outbound(Ctx::new(h), input, &mut Outbound { w: &mut out })
-            .await?;
-        Ok(out)
-    }
+pub async fn outbound<T: Auth>(p: &T, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+    let mut out = Reply::new();
+    let input = Input {
+        bytes: req,
+        _v: PhantomData,
+    };
+    p.outbound(Ctx::new(h), input, &mut Outbound { w: &mut out })
+        .await?;
+    Ok(out)
 }
 
 /// The legacy async `Auth::frame`.
-pub fn frame<'p, T: Auth>(
-    p: &'p T,
-    h: &'static Host,
-    req: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'p {
-    async move {
-        let mut out = Reply::new();
-        let input = Input {
-            bytes: req,
-            _v: PhantomData,
-        };
-        p.frame(Ctx::new(h), input, &mut Framed { w: &mut out })
-            .await?;
-        Ok(out)
-    }
+pub async fn frame<T: Auth>(p: &T, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+    let mut out = Reply::new();
+    let input = Input {
+        bytes: req,
+        _v: PhantomData,
+    };
+    p.frame(Ctx::new(h), input, &mut Framed { w: &mut out })
+        .await?;
+    Ok(out)
 }
 
 /// The legacy async `Auth::serve`.
-pub fn serve<'p, T: Auth>(
-    p: &'p T,
-    h: &'static Host,
-    req: ChainBytes,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'p {
-    async move {
-        let mut out = Reply::new();
-        let input = Input {
-            bytes: req,
-            _v: PhantomData,
-        };
-        p.serve(Ctx::new(h), input, &mut Served { w: &mut out })
-            .await?;
-        Ok(out)
-    }
+pub async fn serve<T: Auth>(p: &T, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+    let mut out = Reply::new();
+    let input = Input {
+        bytes: req,
+        _v: PhantomData,
+    };
+    p.serve(Ctx::new(h), input, &mut Served { w: &mut out })
+        .await?;
+    Ok(out)
 }
 
 /// The legacy async `Auth::refresh`.
-pub fn refresh<'p, T: Auth>(
-    p: &'p T,
-    h: &'static Host,
-) -> impl Future<Output = Result<Reply, Fail>> + Send + 'p {
-    async move {
-        let mut out = Reply::new();
-        p.refresh(Ctx::new(h), &mut Refreshed { w: &mut out })
-            .await?;
-        Ok(out)
-    }
+pub async fn refresh<T: Auth>(p: &T, h: &'static Host) -> Result<Reply, Fail> {
+    let mut out = Reply::new();
+    p.refresh(Ctx::new(h), &mut Refreshed { w: &mut out })
+        .await?;
+    Ok(out)
 }
 
 /// `typed_plugin!(Auth, T, ..)`'s kind arm: the legacy auth trait over the typed one.
