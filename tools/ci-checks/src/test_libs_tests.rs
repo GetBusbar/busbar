@@ -229,3 +229,73 @@ fn every_variable_a_test_reads_is_provisioned_by_a_row() {
         "a variable is provisioned twice"
     );
 }
+
+#[test]
+fn the_dll_suffix_follows_the_target_not_the_host() {
+    assert_eq!(
+        target_dll_suffix(Some("x86_64-unknown-linux-gnu")),
+        Ok(".so")
+    );
+    assert_eq!(
+        target_dll_suffix(Some("aarch64-unknown-linux-musl")),
+        Ok(".so")
+    );
+    assert_eq!(
+        target_dll_suffix(Some("aarch64-apple-darwin")),
+        Ok(".dylib")
+    );
+    assert_eq!(
+        target_dll_suffix(Some("x86_64-pc-windows-msvc")),
+        Ok(".dll")
+    );
+    assert_eq!(target_dll_suffix(None), Ok(std::env::consts::DLL_SUFFIX));
+    assert!(target_dll_suffix(Some("wasm32-unknown-unknown")).is_err());
+}
+
+#[test]
+fn images_sit_under_the_target_triple_only_when_one_is_set() {
+    let dir = Path::new("target/test-libs/sqlite");
+    assert_eq!(image_dir(dir, None), dir.join("debug"));
+    assert_eq!(
+        image_dir(dir, Some("x86_64-unknown-linux-gnu")),
+        dir.join("x86_64-unknown-linux-gnu/debug")
+    );
+}
+
+#[test]
+fn a_pinned_linux_image_is_renamed_for_the_target_and_unset_is_the_host() {
+    assert_eq!(
+        target_image(
+            "libbusbar_store_sqlite.so",
+            Some("x86_64-unknown-linux-gnu")
+        )
+        .as_deref(),
+        Ok("libbusbar_store_sqlite.so")
+    );
+    assert_eq!(
+        target_image("libx.so", Some("aarch64-apple-darwin")).as_deref(),
+        Ok("libx.dylib")
+    );
+    assert_eq!(
+        target_image("libx.so", None).as_deref(),
+        Ok(format!("libx{}", std::env::consts::DLL_SUFFIX).as_str())
+    );
+    assert_eq!(target_image("other.bin", None).as_deref(), Ok("other.bin"));
+}
+
+#[test]
+fn every_cargo_build_gets_the_target_flag_only_when_one_is_set() {
+    assert!(target_args(None).is_empty());
+    assert_eq!(
+        target_args(Some("x86_64-unknown-linux-gnu")),
+        ["--target", "x86_64-unknown-linux-gnu"]
+    );
+}
+
+#[test]
+fn the_cargo_override_may_be_a_program_or_a_subcommand() {
+    assert_eq!(cargo_words(None), ["cargo"]);
+    assert_eq!(cargo_words(Some("")), ["cargo"]);
+    assert_eq!(cargo_words(Some("cargo-zigbuild")), ["cargo-zigbuild"]);
+    assert_eq!(cargo_words(Some("cargo zigbuild")), ["cargo", "zigbuild"]);
+}
