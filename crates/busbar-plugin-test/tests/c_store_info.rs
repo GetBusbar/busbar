@@ -271,7 +271,7 @@ mod observation_fixture {
             Ok(Self(store))
         }
 
-        fn check(h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        fn check(h: &'static Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
             Fixture::<0>::check(h, config, ends)?;
             ends.open(
                 DEST,

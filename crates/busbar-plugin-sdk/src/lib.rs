@@ -37,6 +37,13 @@ macro_rules! mechanism {
     };
 }
 
+/// The wire modules, re-homed for the adapter macros (`$crate::__wire`). A plugin never names this path, and the
+/// lint fails one that names the old ones; they turn private after the last plugin is on `typed`.
+#[doc(hidden)]
+pub mod __wire {
+    pub use crate::{bridge, call, fail, ffi, host, need, plugin, records, types, wire};
+}
+
 /// The audit vocabulary (moved from busbar-contract `vocab`): the `outcome`/`reason` tokens a chained record carries.
 pub mod audit_vocab;
 /// The billable-item shapes a plane fills (moved from busbar-contract `billing`).
@@ -106,6 +113,7 @@ pub mod slots;
 #[cfg(feature = "json")]
 pub mod spans;
 pub mod stamp;
+pub mod typed;
 pub mod types;
 pub mod unit_sum;
 /// What an upstream's answer means: the status classes and their dispositions (moved from busbar-contract).
