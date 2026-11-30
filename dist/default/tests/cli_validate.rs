@@ -424,7 +424,7 @@ fn commands_after_boot_options_exit_without_starting_the_gateway() {
 
 /// The real image `variable` names (an admissible MIN-3 cdylib built by CI; unset fails, never skips).
 fn real_image(variable: &str) -> PathBuf {
-    busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
+    crate::common::needs_dropped_in_plugins(variable);
     let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
         panic!("{variable} is unset: it names the image under test (busbar-ci-checks test-libs); this test never skips")
     }));

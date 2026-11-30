@@ -31,17 +31,8 @@ fn recording_exit(code: i32) -> ! {
 #[test]
 fn ending_early_leaves_through_the_handed_in_exit() {
     let ended = std::panic::catch_unwind(|| {
-        crate::test_host::end_early("probe", Some(recording_exit));
+        crate::test_host::end_early("probe", recording_exit);
     });
     assert!(ended.is_err());
     assert_eq!(LEFT_WITH.load(std::sync::atomic::Ordering::SeqCst), 0);
-}
-
-/// With no exit handed in the test fails (it does not end the process by another way).
-#[test]
-fn ending_early_with_no_exit_handed_in_fails_the_test() {
-    let ended = std::panic::catch_unwind(|| {
-        crate::test_host::end_early("probe", None);
-    });
-    assert!(ended.is_err());
 }

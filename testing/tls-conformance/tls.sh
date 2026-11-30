@@ -22,8 +22,10 @@
 # `fail` (armed). Writes $CONFORMANCE_OUT/verdict.json and the assertion evidence beside it. Needs the native worker's read-only testssl instrument bundle, bash, python3 and OpenSSL 3.
 # Every server runs as a process inside the candidate network namespace; no Docker access.
 set -uo pipefail
-: "${CONFORMANCE_OUT:?}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Without a driver (the release engine job) the evidence lands under the checkout's target/conformance.
+CONFORMANCE_OUT="${CONFORMANCE_OUT:-$repo/target/conformance/${CONFORMANCE_SUITE:?}}"
+mkdir -p "$CONFORMANCE_OUT"
 H="$repo/testing/tls-conformance"
 say() { printf 'tls: %s\n' "$*" >&2; }
 

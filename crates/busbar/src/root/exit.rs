@@ -258,8 +258,7 @@ fn failed(writer: &str, reason: &str) {
 /// so the loader has no exit of its own.
 #[cfg(test)]
 pub(crate) fn needs_dropped_in_plugins(needs: &str) {
-    busbar_plugin_loader::test_host::hand_in_exit(exit);
-    busbar_plugin_loader::test_host::needs_dropped_in_plugins(needs);
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(needs, exit);
 }
 
 #[cfg(test)]

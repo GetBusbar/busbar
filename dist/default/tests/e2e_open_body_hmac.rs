@@ -203,7 +203,7 @@ fn node_with(
         ("auth", AUTH_IMAGE),
         ("transport", WS_TRANSPORT_IMAGE),
     ] {
-        busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
+        crate::common::needs_dropped_in_plugins(variable);
         std::env::var_os(variable)
             .unwrap_or_else(|| panic!("busbar-ci-checks test-libs must provide {variable}"));
         deployment = deployment.staged_image(kind, variable);

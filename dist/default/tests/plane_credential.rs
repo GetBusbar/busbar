@@ -36,9 +36,7 @@ impl Node {
             std::env::temp_dir().join(format!("plane-credential-{}-{data}", std::process::id()));
         let plugins = dir.join("plugins");
         std::fs::create_dir_all(&plugins).unwrap();
-        busbar_plugin_loader::test_host::needs_dropped_in_plugins(
-            "BUSBAR_TEST_PLANE_CREDENTIAL_CDYLIB",
-        );
+        crate::common::needs_dropped_in_plugins("BUSBAR_TEST_PLANE_CREDENTIAL_CDYLIB");
         let library = PathBuf::from(
             std::env::var_os("BUSBAR_TEST_PLANE_CREDENTIAL_CDYLIB")
                 .expect("busbar-ci-checks test-libs credential-plane"),
