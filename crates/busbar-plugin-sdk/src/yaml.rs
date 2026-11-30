@@ -1366,6 +1366,18 @@ pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
     Ok(serde_saphyr::to_string(&Tagging(value))?)
 }
 
+/// Write `value` as [`to_string`] does, except that a single-line string is never folded: one longer than
+/// the emitter's 80-column fold width (a long absolute path) stays one scalar on its line instead of a `>`
+/// block scalar. A string holding a newline is still a literal (`|`) block. For a writer that edits an
+/// operator's file line by line (the upgrade's patch writer).
+pub fn to_string_unfolded<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
+    let options = serde_saphyr::ser_options! { folded_wrap_chars: usize::MAX };
+    Ok(serde_saphyr::to_string_with_options(
+        &Tagging(value),
+        options,
+    )?)
+}
+
 /// Write `value` as a YAML document to `writer`, as [`to_string`] writes it.
 pub fn to_writer<W: std::io::Write, T: Serialize + ?Sized>(
     mut writer: W,

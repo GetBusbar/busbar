@@ -186,6 +186,34 @@ fn busbar_providers_selects_the_catalog_and_is_captured() {
     );
 }
 
+/// A captured `providers_file` longer than the YAML emitter's 80-column fold width (a deep checkout or a
+/// long TMPDIR, as on the protected push runner: pipeline 53360, macos-native 218608) is still written as
+/// one plain `providers_file: <absolute>` line, never folded into a `>-` block scalar.
+#[test]
+fn a_long_captured_providers_file_is_written_on_one_plain_line() {
+    const DEEP: &str = "a-checkout-directory-whose-name-alone-is-longer-than-the-fold-width/of-the-emitter/fleet-providers.yaml";
+    fn env(name: &str) -> Option<String> {
+        (name == "BUSBAR_PROVIDERS").then(|| DEEP.to_owned())
+    }
+    let scratch = Scratch::new();
+    scratch.file(DEEP, CATALOG_1_6);
+    scratch.file("providers.yaml", CATALOG);
+    let facts = Facts {
+        env,
+        cwd: scratch.dir().to_path_buf(),
+        ..facts()
+    };
+    let (_, handed) = upgrade(&scratch, "listen: x\nstore: {module: sqlite}\n", &facts);
+    assert_eq!(handed, None, "the selected catalog is unchanged");
+    let absolute = scratch.dir().join(DEEP);
+    assert!(absolute.display().to_string().len() > 80);
+    let written = std::fs::read_to_string(scratch.dir().join("config.yaml")).unwrap();
+    assert!(
+        written.contains(&format!("providers_file: {}\n", absolute.display())),
+        "{written}"
+    );
+}
+
 /// 1.5.5 refused to boot without its catalog: the same refusal, word for word; nothing written.
 #[test]
 fn a_missing_catalog_is_refused_as_1_5_5_refused_it() {

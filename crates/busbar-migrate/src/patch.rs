@@ -501,7 +501,8 @@ impl Writer<'_> {
         Ok(text.to_owned())
     }
 
-    /// `key: value` in block style at `indent` columns, ending in a newline.
+    /// `key: value` in block style at `indent` columns, ending in a newline. A long single-line string stays
+    /// one scalar on its line (`yaml::to_string_unfolded`), never a folded `>-` block (a long captured path).
     fn block_entry(
         &self,
         key: &Value,
@@ -509,7 +510,7 @@ impl Writer<'_> {
         indent: usize,
         at: &str,
     ) -> Result<String, Refusal> {
-        let emitted = yaml::to_string(&Value::Map(vec![(key.clone(), value.clone())]))
+        let emitted = yaml::to_string_unfolded(&Value::Map(vec![(key.clone(), value.clone())]))
             .map_err(|_| writer_refusal(self.shown, at))?;
         let pad = " ".repeat(indent);
         let mut out = String::with_capacity(emitted.len() + 8 * pad.len());
