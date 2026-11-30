@@ -1033,34 +1033,65 @@ busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk" }
 # Exact release-line fixes submitted upstream: h2 sensitive indexed fields and WebSocket 1014.
 [patch.crates-io]
 # Adopted funded TLS output/ticket storage and actual wire provenance.
+# upstream: pending write tracking, bounded output and ticket storage: issue proposals and the VecInput release PR prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md)
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d44178c1cdf68b7e856146d7cd9eef" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
+# upstream: pending HeaderMapPlan / try_from_plan and the shared name/method constructors, PRs prepared on MattJackson/http upstream/* branches (owner files them)
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
+# upstream: pending peer-byte wipe and serialization labels, PRs prepared on MattJackson/h2 upstream/* branches (owner files them)
 h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
+# upstream: pending h1 peer-byte wipe, serialization labels and Incoming wire stream, PRs prepared on MattJackson/hyper upstream/* branches (owner files them)
 hyper = { git = "https://github.com/MattJackson/hyper", rev = "9847bcc20dd22134cbc288d783ed4844b57a2078" }
+# upstream: https://github.com/snapview/tungstenite-rs/pull/580
+# upstream: https://github.com/snapview/tungstenite-rs/pull/579
+# upstream: https://github.com/snapview/tungstenite-rs/pull/574
+# release: 0.30.1
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
 # YAML: serde-saphyr and granit-parser carry busbar's opt-in serde_yaml-compatibility options
 # (null_scalars_as_text, lowercase_radix_prefixes_only, bom_inside_document_as_content), offered
 # upstream; forks of the exact published versions (2.2.0) plus those commits.
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/282
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/291
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/294
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/295
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/296
+# upstream: pending null_scalars_as_text is not proposed yet; busbar_contract::yaml moves to the 3.0 option set
+# release: 3.0.0
 serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "cda48920bb6a79b12fb9bc92164da5defe598782" }
+# upstream: https://github.com/bourumir-wyngs/granit-parser/pull/59
+# release: 3.0.0
 granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6597ae7f5622872c6e242af590342de05300d601" }
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
+# upstream: https://github.com/cloudwego/sonic-rs/pull/278
+# upstream: https://github.com/cloudwego/sonic-rs/pull/279
+# upstream: https://github.com/cloudwego/sonic-rs/pull/270
+# upstream: pending to_writer_io (prepared on MattJackson/sonic-rs upstream/to-writer-io; owner files it)
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
 # The webrtc image's media stack random source (IF §8.7 round 18, §15.4 rule 4): str0m-proto gains `set_fill`, which
 # the plugin points at the host in `open`, so every ICE credential is Host-random. One fork of the str0m workspace at
 # its 0.24.1 tag plus that commit and the busbar/sctp-fill branch (not yet proposed upstream to algesten/str0m); the same three rows and revision the
 # webrtc repository's own manifest carries. A patch applies only at the consuming workspace root.
+# upstream: https://github.com/algesten/str0m/pull/1170
+# upstream: https://github.com/algesten/str0m/pull/1180
+# upstream: pending str0m-proto set_fill (Host-random ICE credentials), DTLS provider values and key erasure (prepared on MattJackson/str0m upstream/* branches)
 str0m = { git = "https://github.com/MattJackson/str0m", rev = "245700604d971660eaa591a4e7ef5154aefc9801" }
+# upstream: pending see the str0m row
 str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "245700604d971660eaa591a4e7ef5154aefc9801" }
+# upstream: pending see the str0m row
 is = { git = "https://github.com/MattJackson/str0m", rev = "245700604d971660eaa591a4e7ef5154aefc9801" }
 # The data channel stack's random source (busbar-transport-webrtc#9): sctp-proto without its default `rand`, the
 # revision the webrtc repository's own manifest carries (crates.io 0.10.8 has no host fill: `set_fill`).
+# upstream: https://github.com/algesten/sctp-proto/pull/84
+# release: 0.11.0
 sctp-proto = { git = "https://github.com/MattJackson/sctp-proto", rev = "660c47ff8244567b0ea215feffe7a80b9b657987" }
 # DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus one change, every random byte (handshake
 # Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
 # SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
 # a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+# upstream: https://github.com/algesten/dimpl/pull/217
+# upstream: https://github.com/algesten/dimpl/pull/219
+# release: 0.9.1
 dimpl = { path = "../../third_party/dimpl" }
 
 [profile.dev]

@@ -43,4 +43,7 @@ missing_debug_implementations = "deny"
 
 # This crate is its own lock root: the same in-tree dimpl as the core roots patch in (third_party/dimpl, #288).
 [patch.crates-io]
+# upstream: https://github.com/algesten/dimpl/pull/217
+# upstream: https://github.com/algesten/dimpl/pull/219
+# release: 0.9.1
 dimpl = { path = "../../third_party/dimpl" }
