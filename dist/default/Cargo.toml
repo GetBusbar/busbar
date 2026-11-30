@@ -1036,8 +1036,8 @@ busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk" }
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d44178c1cdf68b7e856146d7cd9eef" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
-h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
-hyper = { git = "https://github.com/MattJackson/hyper", rev = "9847bcc20dd22134cbc288d783ed4844b57a2078" }
+h2 = { git = "https://github.com/MattJackson/h2", rev = "517716ab51dc0113e67d46496de1d622f8042b01" }
+hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f779892aa8544e997c243c9fb7d1" }
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
 # YAML: serde-saphyr and granit-parser carry busbar's opt-in serde_yaml-compatibility options
 # (null_scalars_as_text, lowercase_radix_prefixes_only, bom_inside_document_as_content), offered

@@ -96,8 +96,8 @@ busbar-crypto-backend = { path = "../crates/busbar-crypto-backend" }
 [patch.crates-io]
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d44178c1cdf68b7e856146d7cd9eef" }
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
-h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
-hyper = { git = "https://github.com/MattJackson/hyper", rev = "9847bcc20dd22134cbc288d783ed4844b57a2078" }
+h2 = { git = "https://github.com/MattJackson/h2", rev = "517716ab51dc0113e67d46496de1d622f8042b01" }
+hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f779892aa8544e997c243c9fb7d1" }
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
 serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "cda48920bb6a79b12fb9bc92164da5defe598782" }
 granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6597ae7f5622872c6e242af590342de05300d601" }
