@@ -10,9 +10,6 @@
       "crates/busbar-contract/src/plugin_settings.rs": ["Custody"],
       "crates/busbar-contract/src/secret.rs": ["SecretAxis", "SecretCalls", "SecretResolve"],
       "crates/busbar-contract/src/services.rs": ["CredentialRead"],
-      "crates/busbar-plugin-sdk/src/host_side/host_vt.rs": ["HostCrypto", "StreamDigest"],
-      "crates/busbar-plugin-sdk/src/host_side/lend.rs": ["Lendable"],
-      "crates/busbar-plugin-sdk/src/yaml.rs": ["MappingExt", "ValueExt"],
       "crates/busbar-core-admin/src/admin_state.rs": ["AppAdmin"],
       "crates/busbar-core-admin/src/governance.rs": ["Governance"],
       "crates/busbar-core-connector/src/need.rs": ["Admission", "NeedIo"],
@@ -44,7 +41,6 @@
       "crates/busbar-kernel/src/issued/mod.rs": ["IssuedCredentials"],
       "crates/busbar-kernel/src/media/mod.rs": ["DatagramCarrier", "DatagramLeg"],
       "crates/busbar-kernel/src/persistence/journal/runtime.rs": ["RecordIndex"],
-      "crates/busbar-kernel/src/persistence/recovery_api.rs": ["Store"],
       "crates/busbar-kernel/src/plane_driver/cancel.rs": ["MoneySeam"],
       "crates/busbar-kernel/src/plane_driver/hooks.rs": ["HookJournal"],
       "crates/busbar-kernel/src/plane_driver/host.rs": ["EngineHost"],
@@ -54,8 +50,8 @@
       "crates/busbar-kernel/src/plane_driver/port_probes.rs": ["ProbeFar"],
       "crates/busbar-kernel/src/plane_driver/port_session.rs": ["Calls"],
       "crates/busbar-kernel/src/plane_driver/registry.rs": ["PlaneBootCtx"],
-      "crates/busbar-kernel/src/plane_driver/route.rs": ["FarEnd"],
       "crates/busbar-kernel/src/plane_driver/route_tables.rs": ["EngineTablesView"],
+      "crates/busbar-kernel/src/plane_driver/route.rs": ["FarEnd"],
       "crates/busbar-kernel/src/plane_grants/mod.rs": ["ReplayGuard"],
       "crates/busbar-kernel/src/plugin_routes.rs": ["StatusResponseExt"],
       "crates/busbar-kernel/src/refresh.rs": ["Report"],
@@ -64,8 +60,13 @@
       "crates/busbar-kernel/src/store/vocab.rs": ["LaneRuntime"],
       "crates/busbar-kernel/src/teller.rs": ["UnitTaps"],
       "crates/busbar-kernel/src/tick.rs": ["ClockWork"],
-      "crates/busbar/src/root/boot/walk.rs": ["BootSteps"],
-      "crates/busbar/src/root/units_admin/mod.rs": ["AuditView"],
+      "crates/busbar-plugin-sdk/src/host_side/host_vt.rs": ["StreamDigest"],
+      "crates/busbar-plugin-sdk/src/host_side/lend.rs": ["Lendable"],
+      "crates/busbar-plugin-sdk/src/typed/auth_adapter.rs": ["DescribeAuth"],
+      "crates/busbar-plugin-sdk/src/typed/export_adapter.rs": ["ExportDescribe", "ExportSettled"],
+      "crates/busbar-plugin-sdk/src/typed/hook_adapter.rs": ["HookDescribe"],
+      "crates/busbar-plugin-sdk/src/typed/plane_adapter.rs": ["Items"],
+      "crates/busbar-plugin-sdk/src/yaml.rs": ["MappingExt", "ValueExt"],
       "crates/busbar-ports/src/auth.rs": ["AuthPort"],
       "crates/busbar-ports/src/export.rs": ["ExportPort"],
       "crates/busbar-ports/src/hook.rs": ["HookPort"],
@@ -73,6 +74,8 @@
       "crates/busbar-ports/src/plane.rs": ["PlanePort"],
       "crates/busbar-ports/src/secret.rs": ["SecretPort"],
       "crates/busbar-ports/src/transport.rs": ["TransportPort"],
+      "crates/busbar/src/root/boot/walk.rs": ["BootSteps"],
+      "crates/busbar/src/root/units_admin/mod.rs": ["AuditView"],
       "tools/ci-checks/src/ratchets/fleet_pins.rs": ["Fleet"]
     },
     "macro_implemented": {
@@ -85,14 +88,33 @@
       "crates/busbar-kernel-audit/src/record.rs": ["Sealed"],
       "crates/busbar-kernel-breaker/src/lib.rs": ["Sealed"],
       "crates/busbar-kernel/src/config/providers.rs": ["PlaneFields"],
-      "crates/busbar-plugin-sdk/src/plugin.rs": ["Glue"],
-      "crates/busbar-plugin-sdk/src/records.rs": ["Pod"]
+      "crates/busbar-kernel/src/persistence/recovery_api.rs": ["Store"],
+      "crates/busbar-plugin-sdk/src/plugin.rs": ["Glue", "Open"],
+      "crates/busbar-plugin-sdk/src/records.rs": ["Pod"],
+      "crates/busbar-plugin-sdk/src/typed.rs": ["Need"],
+      "crates/busbar-plugin-sdk/src/typed/auth_adapter.rs": ["Sealed"],
+      "crates/busbar-plugin-sdk/src/typed/auth.rs": ["Auth"],
+      "crates/busbar-plugin-sdk/src/typed/export.rs": ["Export"],
+      "crates/busbar-plugin-sdk/src/typed/hook.rs": ["Hook"],
+      "crates/busbar-plugin-sdk/src/typed/plane.rs": ["Plane"],
+      "crates/busbar-plugin-sdk/src/typed/secret.rs": ["Secret"],
+      "crates/busbar-plugin-sdk/src/typed/store.rs": ["Store"],
+      "crates/busbar-plugin-sdk/src/typed/transport.rs": ["Transport"]
     }
   },
   "a4_late_binding": {
-    "crates/busbar-kernel/src/admin/seam.rs": {"once_dyn": 1, "by": "W3.11 (judgement: once W3.7 folds admin in, the slot names its concrete type)"},
-    "crates/busbar-kernel/src/plane_driver/money/observations.rs": {"attach": 1, "by": "W6.6 (judgement: a domain re-bind of a unit's observation scope, not a seam; the unit rewrite folds it)"},
-    "crates/busbar-kernel/src/state.rs": {"attach": 1, "by": "W3.11"}
+    "crates/busbar-kernel/src/admin/seam.rs": {
+      "once_dyn": 1,
+      "by": "W3.11 (judgement: once W3.7 folds admin in, the slot names its concrete type)"
+    },
+    "crates/busbar-kernel/src/plane_driver/money/observations.rs": {
+      "attach": 1,
+      "by": "W6.6 (judgement: a domain re-bind of a unit's observation scope, not a seam; the unit rewrite folds it)"
+    },
+    "crates/busbar-kernel/src/state.rs": {
+      "attach": 1,
+      "by": "W3.11"
+    }
   },
   "a9_capability": {
     "mint_sites": {
@@ -103,5 +125,22 @@
       "crates/busbar-kernel/src/trust/validate.rs": "trust::validate::Grant is one scope or egress grant a visibility check needs (Copy by design), not the capability token"
     }
   },
-  "admitted": {}
+  "admitted": {
+    "crates/busbar-plugin-sdk/src/typed/auth_adapter.rs DescribeAuth": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The describe seam a kind adapter hands the plugin's describe(): its one production impl is the adapter's writer over Describe, and the trait keeps the wire's Describe out of the plugin-facing typed surface.",
+    "crates/busbar-plugin-sdk/src/typed/export_adapter.rs ExportDescribe": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The describe seam a kind adapter hands the plugin's describe(): its one production impl is the adapter's writer over Describe, and the trait keeps the wire's Describe out of the plugin-facing typed surface.",
+    "crates/busbar-plugin-sdk/src/typed/export_adapter.rs ExportSettled": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The describe seam a kind adapter hands the plugin's describe(): its one production impl is the adapter's writer over Describe, and the trait keeps the wire's Describe out of the plugin-facing typed surface.",
+    "crates/busbar-plugin-sdk/src/typed/hook_adapter.rs HookDescribe": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The describe seam a kind adapter hands the plugin's describe(): its one production impl is the adapter's writer over Describe, and the trait keeps the wire's Describe out of the plugin-facing typed surface.",
+    "crates/busbar-plugin-sdk/src/typed/plane_adapter.rs Items": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The describe seam a kind adapter hands the plugin's describe(): its one production impl is the adapter's writer over Describe, and the trait keeps the wire's Describe out of the plugin-facing typed surface.",
+    "crates/busbar-plugin-sdk/src/plugin.rs Open": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. sdk::plugin::Open is now also implemented by typed_plugin!'s generated legacy shim, beside the hand-written plugins.",
+    "crates/busbar-kernel/src/persistence/recovery_api.rs Store": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. typed_plugin!'s store arm emits impl Store for the plugin; the lint resolves that Store by name to the kernel's recovery_api Store, so the kernel trait is now listed as macro-implemented.",
+    "crates/busbar-plugin-sdk/src/typed.rs Need": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro.",
+    "crates/busbar-plugin-sdk/src/typed/auth_adapter.rs Sealed": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro.",
+    "crates/busbar-plugin-sdk/src/typed/auth.rs Auth": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro.",
+    "crates/busbar-plugin-sdk/src/typed/export.rs Export": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro.",
+    "crates/busbar-plugin-sdk/src/typed/hook.rs Hook": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro.",
+    "crates/busbar-plugin-sdk/src/typed/plane.rs Plane": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro.",
+    "crates/busbar-plugin-sdk/src/typed/secret.rs Secret": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro.",
+    "crates/busbar-plugin-sdk/src/typed/store.rs Store": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro.",
+    "crates/busbar-plugin-sdk/src/typed/transport.rs Transport": "owner ruling 28 Nov 2026 (PM ACK 30 Nov, !3376 typed SDK): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed. The typed kind trait is implemented by typed_plugin!, which emits the legacy shims per plugin (no hand-written impl), so its impls cannot be counted outside the macro."
+  }
 }
