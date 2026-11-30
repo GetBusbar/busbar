@@ -20,8 +20,8 @@
 //! before the reader awaits).
 //!
 //! Under the crate's loom feature (Cargo.toml) in tests the atomics are loom's, and
-//! `tests/head_cell_loom.rs` exhaustively checks every interleaving of both the torn-read
-//! freedom and the handshake (§9 test 17).
+//! `tests/head_cell_loom.rs` checks the interleavings of both the torn-read freedom (within the
+//! two preemptions every torn read needs) and the handshake (§9 test 17).
 
 #[cfg(not(test))]
 use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
