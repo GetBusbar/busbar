@@ -58,13 +58,15 @@ crate::kind! {
         extras {
             /// States D_RESOLVES_OFFLINE (empty body): this image resolves with no operator instance settings and
             /// no network, so core may resolve its references at `--validate` and config time. Only a compiled-in
-            /// image may state it; a dropped-in one is refused at admission.
+            /// image may state it; a dropped-in one is refused at admission. The legacy (untyped) secret
+            /// plugin's form; a typed one states `Secret::OFFLINE` and `typed::secret_adapter` encodes it.
             pub fn resolves_offline(d: &mut crate::plugin::Describe<'_>) {
                 d.item(tag::D_RESOLVES_OFFLINE, &[]);
             }
 
             /// Declares one secret-reference shorthand (D_SUGAR: SugarRec + word, key, shown, names), over
-            /// `Describe::item` (IF §8.2).
+            /// `Describe::item` (IF §8.2). The legacy (untyped) secret plugin's form; a typed one states
+            /// `Secret::SUGAR` and `typed::secret_adapter` encodes it.
             pub fn sugar(
                 d: &mut crate::plugin::Describe<'_>,
                 role: u32,
