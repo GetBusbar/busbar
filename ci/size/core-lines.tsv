@@ -1,3 +1,5 @@
+# PT2a !3376 typed SDK (busbar-plugin-sdk typed/: the typed kind traits and their adapters over the rc.2 wire): total 427400 -> 432197 (+4797),
+# CI measured 432184 at b9a32fd5a7 (pipeline 54953, core_lines_tests), plus the 13 counted lines of the IssuedCredential and surface fixes in this push. Owner ruling 28 Nov 2026 (PM ACK 30 Nov): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed.
 # SDKCRATE (mr/sdk-int b95f47f72a, the one-unsafe-crate ruling SDK-CRATE-DESIGN §10): busbar-ffi is a new core crate
 # row (5097), the designed single crate that holds `unsafe`, split back out of busbar-plugin-sdk's src/ffi, so its
 # lines were already in the sdk row and move between rows (the split itself is +3). Total 423483 -> 426974 (+3491):
@@ -129,4 +131,4 @@ busbar-plugin-sdk	32408
 busbar-ports	2417
 busbar-seal	41
 plugin-loader	21179
-total	427400
+total	432197
