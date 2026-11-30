@@ -1116,6 +1116,8 @@ async fn a_run_create_makes_no_store_call_on_its_request() {
 /// lands inside a request's counted window is timing alone (0 on 41023, 1 after the tokio 1.54
 /// bump). Here the pass runs INSIDE a counted window, every time, so the interleaving is forced:
 /// its store work is the node's upkeep and never the request's.
+/// Dev pipeline 60325: the audit notary's stamp commit (`commit slot 0`, driven alone on a fresh
+/// task while no request confirm carried it) landed in this window; the notary is upkeep too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn price_maintenance_beside_a_request_is_not_counted_as_its_work() {
     use crate::native_listener_fixture::{with_native_fixture, Deployment};
