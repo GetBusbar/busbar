@@ -2289,7 +2289,9 @@ pub fn audited(audit: &[Value], action: &str, unit: Option<&str>) -> bool {
 /// Every AUDIT_DEGRADED row of the unit `unit` on `node` (outcome `degraded`, newest first). The
 /// admin audit read filters by action, not verdict, so the page is read whole and filtered here.
 /// With `expect_rows` the read waits until a degraded row names the unit (or [`WAIT`]); without it
-/// the audit is read once, a unit's rows being written before its answer arrives.
+/// the audit is read once. A unit's rows stay in its custody until it retires and are queued then,
+/// after its answer and its sealed record: a read once may come before them, so a row whose
+/// presence varies with that race (the plane's own unread statement) is never a fault by itself.
 pub fn degraded_rows(node: &Node, expect_rows: bool, unit: Option<&str>) -> Vec<Value> {
     let deadline = Instant::now() + WAIT;
     loop {
@@ -2315,13 +2317,30 @@ pub fn degraded_rows(node: &Node, expect_rows: bool, unit: Option<&str>) -> Vec<
 /// The degraded row a plane's unreadable usage leaves (BUSBAR-5046).
 const PLANE_USAGE_UNREAD: &str = "plane-usage-unread";
 
+/// Whether `row` is a `plane-usage-unread` row stating only the plane's own USAGE_UNREAD word: its
+/// resource names the unit, lane and reason, then ` unread:<word>`, and neither the counts the money
+/// could not price (` stated:`) nor a refused report (` refused:`) (core's `port_money` `unread`).
+fn plane_stated_unread(row: &Value) -> bool {
+    row["action"].as_str() == Some(PLANE_USAGE_UNREAD)
+        && row["resource"].as_str().is_some_and(|resource| {
+            resource.contains(" unread:")
+                && !resource.contains(" stated:")
+                && !resource.contains(" refused:")
+        })
+}
+
 /// CHECK 4, exactness. The AUDIT_DEGRADED rows of a served unit are exactly the actions its case
 /// declares dropped for the pair: a declared drop with no row is reported by the fact check; here a
 /// row the case never declared (an undeclared drop, or a degraded row for a case that drops
 /// nothing) is a fault. The action spelling is the case's own (`dropped[].audit`). One row is no
 /// drop: `plane-usage-unread` (BUSBAR-5046) is the plane's statement that the far end's usage could
 /// not be read (SDK rc.2 LEDGER_UNREAD), expected of a case that bills no unit on this upstream (its
-/// far end states no readable usage); a case that bills units and carries it is still a fault.
+/// far end states no readable usage). On a case that bills units, the row stating only the plane's
+/// own USAGE_UNREAD word ([`plane_stated_unread`]) is no drop either: a plane states it when one
+/// count it reads is absent while the others bill (jev's decision count `/usage/units`, which no jev
+/// case's far end answers, so every served jev decision unit carries it), and check 6 holds the
+/// billed classes exactly. The row the money writes for a final report it could not price
+/// (` stated:`) or a report the session refused (` refused:`) is still a fault there.
 fn degraded_equal(
     case: &Case,
     caller: &str,
@@ -2341,7 +2360,7 @@ fn degraded_equal(
     // Each action seen, with its rows (printed with the fault: the row says what was dropped).
     let mut seen: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for row in audit {
-        if row["request_id"].as_str() == unit && unit.is_some() {
+        if row["request_id"].as_str() == unit && unit.is_some() && !plane_stated_unread(row) {
             if let Some(action) = row["action"].as_str() {
                 seen.entry(action).or_default().push(row);
             }
