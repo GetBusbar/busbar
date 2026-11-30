@@ -214,11 +214,10 @@ impl<'a> Snapshot<'a> {
     pub fn families(self) -> impl Iterator<Item = Result<Option<Family<'a>>, Malformed>> + Clone {
         Records::new(self.bytes).map(|rec| {
             let rec = rec?;
-            if rec.tag != etag::M_FAMILY {
-                return Ok(None);
-            }
-            let (head, parts) = rec.pod_tail::<wire::FamilyRec>()?;
-            Ok(Some(Family { head, parts }))
+            let family = (rec.tag == etag::M_FAMILY).then(|| rec.pod_tail::<wire::FamilyRec>());
+            Ok(family
+                .transpose()?
+                .map(|(head, parts)| Family { head, parts }))
         })
     }
 }
@@ -327,10 +326,7 @@ impl<'a> Sample<'a> {
     ) -> impl Iterator<Item = Result<Option<Label<'a>>, Malformed>> + Clone + use<'a> {
         Records::new(self.labels).map(|rec| {
             let rec = rec?;
-            if rec.tag != etag::M_LABEL {
-                return Ok(None);
-            }
-            Ok(Some(rec.pair()?))
+            Ok((rec.tag == etag::M_LABEL).then(|| rec.pair()).transpose()?)
         })
     }
 }
