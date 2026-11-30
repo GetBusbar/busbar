@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! `fork-pins`, the upstream half: the rows a manifest's comments cite, and the decision per row.
+
+use super::forks::fork_rows_tracked;
+use super::upstream::{
+    citation_findings, fork_rows, json_scalar, judge, pr_parts, pr_state, version_reaches, ForkRow,
+    PrState,
+};
+
+const MANIFEST: &str = r#"[workspace]
+members = ["a"]
+
+[dependencies]
+serde = { git = "https://github.com/someone/serde", rev = "1" }
+
+[patch.crates-io]
+# TLS output storage.
+# upstream: pending prepared on the fork's upstream/vec-input-release branch
+rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844" }
+# YAML options.
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/282
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/296
+# release: 3.0.0
+serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "cda4892" }
+granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6597ae7" }
+# No citation here.
+sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c12" }
+# upstream PR: https://github.com/tikv/jemallocator/pull/189
+tikv-jemalloc-ctl = { path = "third_party/tikv-jemalloc-ctl" }
+busbar-contract = { path = "crates/busbar-contract" }
+
+[patch.'https://github.com/GetBusbar/busbar']
+busbar-crypto-backend = { git = "https://git.getbusbar.dev/GetBusbar/busbar.git", rev = "9" }
+"#;
+
+fn row(name: &str) -> ForkRow {
+    fork_rows(MANIFEST, "Cargo.toml")
+        .into_iter()
+        .find(|row| row.name == name)
+        .expect("the row is read")
+}
+
+#[test]
+fn only_crates_io_patch_rows_from_a_fork_or_third_party_are_read() {
+    let names: Vec<String> = fork_rows(MANIFEST, "Cargo.toml")
+        .into_iter()
+        .map(|row| row.name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "rustls",
+            "serde-saphyr",
+            "granit-parser",
+            "sonic-rs",
+            "tikv-jemalloc-ctl"
+        ]
+    );
+}
+
+#[test]
+fn a_row_takes_the_comment_block_above_it() {
+    let saphyr = row("serde-saphyr");
+    assert_eq!(saphyr.prs.len(), 2);
+    assert_eq!(saphyr.release.as_deref(), Some("3.0.0"));
+    // granit-parser sits directly under serde-saphyr's block, with no comment of its own.
+    assert_eq!(row("granit-parser").prs, saphyr.prs);
+    let rustls = row("rustls");
+    assert!(rustls.prs.is_empty());
+    assert_eq!(
+        rustls.pending.as_deref(),
+        Some("prepared on the fork's upstream/vec-input-release branch")
+    );
+    assert_eq!(
+        row("tikv-jemalloc-ctl").prs,
+        ["https://github.com/tikv/jemallocator/pull/189"]
+    );
+    assert!(row("sonic-rs").prs.is_empty() && row("sonic-rs").pending.is_none());
+}
+
+#[test]
+fn a_row_citing_nothing_is_a_finding() {
+    let findings = citation_findings(&fork_rows(MANIFEST, "Cargo.toml"));
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("sonic-rs"), "{findings:?}");
+}
+
+#[test]
+fn the_decision_per_row() {
+    let saphyr = row("serde-saphyr");
+    let url = |n: u32| format!("https://github.com/bourumir-wyngs/serde-saphyr/pull/{n}");
+    let merged = [(url(282), PrState::Merged), (url(296), PrState::Merged)];
+    // One still open: wait.
+    assert_eq!(
+        judge(
+            &saphyr,
+            &[(url(282), PrState::Merged), (url(296), PrState::Open)],
+            Some("2.2.0")
+        ),
+        None
+    );
+    // All merged, the release not out: wait.
+    assert_eq!(judge(&saphyr, &merged, Some("3.0.0-rc.1")), None);
+    assert_eq!(judge(&saphyr, &merged, Some("2.2.0")), None);
+    // Released: drop the row.
+    assert!(judge(&saphyr, &merged, Some("3.0.0")).is_some_and(|f| f.contains("drop the row")));
+    assert!(judge(&saphyr, &merged, Some("3.1.2")).is_some_and(|f| f.contains("drop the row")));
+    // Merged with no release named: a finding.
+    let tikv = row("tikv-jemalloc-ctl");
+    let jemalloc = [(tikv.prs[0].clone(), PrState::Merged)];
+    assert!(judge(&tikv, &jemalloc, Some("0.7.0")).is_some_and(|f| f.contains("# release:")));
+    // Closed without a merge: a finding, whatever else.
+    assert!(judge(&saphyr, &[(url(282), PrState::ClosedUnmerged)], None)
+        .is_some_and(|f| f.contains("closed without a merge")));
+    // Pending (nothing asked): wait.
+    assert_eq!(judge(&row("rustls"), &[], None), None);
+}
+
+#[test]
+fn versions_compare_by_number_and_pre_releases_sort_below() {
+    assert!(version_reaches("0.11.0", "0.11.0"));
+    assert!(version_reaches("0.11.1", "0.11.0"));
+    assert!(version_reaches("1.0", "0.11.0"));
+    assert!(!version_reaches("0.10.9", "0.11.0"));
+    assert!(!version_reaches("3.0.0-rc.1", "3.0.0"));
+}
+
+#[test]
+fn pull_request_urls_and_github_answers() {
+    assert_eq!(
+        pr_parts("https://github.com/algesten/sctp-proto/pull/84"),
+        Some(("algesten", "sctp-proto", 84))
+    );
+    assert_eq!(
+        pr_parts("https://github.com/algesten/sctp-proto/issues/84"),
+        None
+    );
+    assert_eq!(
+        pr_parts("https://github.com/algesten/sctp-proto/pull/84/files"),
+        None
+    );
+    let merged = r#"{"url": "x", "state": "closed", "merged_at": "2026-11-22T09:53:29Z"}"#;
+    let open = r#"{"state":"open","merged_at":null}"#;
+    let closed = r#"{"state": "closed", "merged_at": null}"#;
+    assert_eq!(pr_state(merged), Some(PrState::Merged));
+    assert_eq!(pr_state(open), Some(PrState::Open));
+    assert_eq!(pr_state(closed), Some(PrState::ClosedUnmerged));
+    assert_eq!(
+        json_scalar(
+            r#"{"crate":{"max_stable_version":"0.11.0","max_version":"0.12.0-rc1"}}"#,
+            "max_stable_version"
+        ),
+        Some("0.11.0")
+    );
+}
+
+/// Core's own manifests: every fork row cites its upstream pull request, or says why none exists yet.
+#[test]
+fn every_fork_row_of_core_cites_its_upstream() {
+    let rows = fork_rows_tracked(&crate::repo_root()).expect("the tracked manifests are read");
+    assert!(!rows.is_empty(), "core patches crates from forks today");
+    let findings = citation_findings(&rows);
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
