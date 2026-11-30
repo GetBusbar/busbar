@@ -30,7 +30,7 @@ fn a_blocking_store_runs_on_the_lane() {
 
 /// On a 2-worker multi-thread runtime, two lane commits that each sleep 2 s in their first poll complete OK
 /// (the instance is not quarantined under its declared 60 s ceiling, with the watchdog running) while a no-op
-/// task spawned meanwhile runs within 5 ms (neither worker is blocked); each commit ran off the polling thread.
+/// task spawned meanwhile runs within 500 ms (a blocked worker costs it ~1.7 s); each commit ran off the polling thread.
 #[test]
 fn lane_commits_block_no_worker_and_pass_their_declared_ceiling() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -74,7 +74,7 @@ fn lane_commits_block_no_worker_and_pass_their_declared_ceiling() {
         tokio::spawn(async {}).await.expect("the no-op task ran");
         let waited = started.elapsed();
         assert!(
-            waited < Duration::from_millis(5),
+            waited < Duration::from_millis(500), // blocked: ~1.7 s; 5 ms tripped on load
             "a no-op task waited {waited:?}: a worker is blocked"
         );
         for done in [first, second] {
