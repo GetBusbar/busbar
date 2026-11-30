@@ -336,7 +336,10 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
     let mut history = ForkHistory::new(SONIC_FORK, SONIC_FIX, dir.clone());
     let findings = fork_findings(&files, &mut history);
     let _ = std::fs::remove_dir_all(&dir);
-    let findings = findings?;
+    let mut findings = findings?;
+    let rows = fork_rows_tracked(root)?;
+    findings.extend(super::upstream::upstream_findings(&rows)?);
+    println!("fork-pins: {} fork row(s) asked of upstream", rows.len());
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
     println!(
         "fork-pins: {} lockfile(s): {}",
@@ -348,4 +351,31 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
         history.asked
     );
     Ok(findings)
+}
+
+/// Every fork row of every tracked manifest's `[patch.crates-io]` (test fixtures aside).
+pub(crate) fn fork_rows_tracked(root: &Path) -> Result<Vec<super::upstream::ForkRow>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-files", "-z", "--", "Cargo.toml", "*/Cargo.toml"])
+        .output()
+        .map_err(|error| format!("git ls-files: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let listing = String::from_utf8_lossy(&output.stdout).into_owned();
+    let mut rows = Vec::new();
+    for path in listing.split('\0').filter(|path| !path.is_empty()) {
+        if is_fixture(path) {
+            continue;
+        }
+        let text =
+            std::fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))?;
+        rows.extend(super::upstream::fork_rows(&text, path));
+    }
+    Ok(rows)
 }
