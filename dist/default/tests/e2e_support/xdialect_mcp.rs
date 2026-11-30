@@ -2132,11 +2132,19 @@ impl Matrix {
         // leaves no AUDIT_DEGRADED row for its unit.
         if answer.get("error").is_none() {
             let unit = records.first().and_then(|r| r["unit"].as_str());
-            for row in super::xdialect::degraded_rows(&self.node, false, unit) {
-                faults.push(format!(
-                    "check 4: the served cell declares no dropped fact but its unit carries the AUDIT_DEGRADED row `{}`",
-                    row["action"].as_str().unwrap_or("?")
-                ));
+            // Read once the unit's sealed record was readable: its whole set of rows.
+            match super::xdialect::degraded_rows(&self.node, unit) {
+                Ok(rows) => {
+                    for row in rows {
+                        faults.push(format!(
+                            "check 4: the served cell declares no dropped fact but its unit carries the AUDIT_DEGRADED row `{}`",
+                            row["action"].as_str().unwrap_or("?")
+                        ));
+                    }
+                }
+                Err(why) => faults.push(format!(
+                    "check 4: the unit's AUDIT_DEGRADED rows could not be read: {why}"
+                )),
             }
         }
         if let Some(record) = records.first().filter(|_| answer.get("error").is_none()) {
