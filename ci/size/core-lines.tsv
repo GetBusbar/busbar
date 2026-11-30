@@ -115,17 +115,17 @@
 # auth native_data +15, ingress +18, governance mod +2), busbar-ports +32 (ledger preparing/adopt), busbar +4 (port_mount unpriced reason); counted
 # by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # crate	lines
-busbar	55368
+busbar	55403
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
-busbar-contract	19425
+busbar-contract	19430
 busbar-core-admin	22174
-busbar-core-connector	25906
+busbar-core-connector	25879
 busbar-core-oauth2	9301
 busbar-crypto	2718
 busbar-crypto-backend	1406
-busbar-ffi	5097
-busbar-kernel	197484
+busbar-ffi	5095
+busbar-kernel	197550
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -133,8 +133,8 @@ busbar-kernel-identity	505
 busbar-kernel-ledger	2507
 busbar-kernel-wal	713
 busbar-migrate	11260
-busbar-plugin-sdk	32408
-busbar-ports	2417
+busbar-plugin-sdk	37379
+busbar-ports	2561
 busbar-seal	41
-plugin-loader	21179
-total	432197
+plugin-loader	21217
+total	432204
