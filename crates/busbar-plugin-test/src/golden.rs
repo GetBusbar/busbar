@@ -5,7 +5,7 @@
 //! crossings core makes) and records every answer byte for byte, one line per crossing: `<label> <status> <hex>`.
 //! Equal transcripts are identical wire bytes: a port records before and compares after, and a typed source is held
 //! to its hand-written twin. NEEDs are answered by the caller (`need_res` builds one answer); each step is recorded,
-//! an open that asks NEEDs (a licence, a credential proof, a dial) as `open.N` and `check.N`.
+//! an open that asks NEEDs (a credential proof, a dial) as `open.N` and `check.N`.
 use std::fmt::Write as _;
 
 use busbar_plugin_sdk::ffi::header::OPEN_DRY_RUN;
@@ -44,13 +44,43 @@ static HOST: Host = host::<NoCrypto>();
 /// The answer block every crossing writes into (16 MiB, the reply cap).
 const MAX_OUT: usize = 16 << 20;
 
-/// One crossing, recorded as a line. Returns its answer bytes.
+/// The INSTANCE record (an open's answer): its 8-byte body is the opened instance's address in this process, which
+/// the shim patches in after the plugin wrote its answer. Two images never share it, so a transcript records it as
+/// zeros; every byte the plugin itself wrote is kept.
+const INSTANCE_TAG: u16 = 0x0009;
+
+/// `bytes` with every INSTANCE record's 8-byte body zeroed (records: tag u16, reserved u16, length u32, the body padded
+/// to 8). A malformed tail is kept as it is.
+fn transcript_bytes(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let mut at = 0usize;
+    while let Some(head) = out.get(at..at + 8) {
+        let tag = u16::from_ne_bytes([head[0], head[1]]);
+        let len = u32::from_ne_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let body = at + 8;
+        if tag == INSTANCE_TAG && len == 8 {
+            if let Some(b) = out.get_mut(body..body + 8) {
+                b.fill(0);
+            }
+        }
+        let Some(next) = len.checked_add(7).map(|l| body + (l & !7)) else {
+            break;
+        };
+        if next > out.len() {
+            break;
+        }
+        at = next;
+    }
+    out
+}
+
+/// One crossing, recorded as a line (an INSTANCE address as zeros, [`transcript_bytes`]). Returns its answer bytes.
 fn cross(log: &mut String, label: &str, f: impl FnOnce(&mut OutLease) -> Status) -> Vec<u8> {
     let mut lease = OutLease::new(vec![0; MAX_OUT], MAX_OUT).expect("an out lease");
     let status = f(&mut lease);
     let bytes = lease.with_answer(<[u8]>::to_vec);
     let _ = write!(log, "{label} {} ", status.0);
-    for b in &bytes {
+    for b in transcript_bytes(&bytes) {
         let _ = write!(log, "{b:02x}");
     }
     log.push('\n');
