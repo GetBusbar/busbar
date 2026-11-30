@@ -18,7 +18,7 @@
 //! - every cited one merged and no `# release:` line: a finding (name the release to wait for, or move);
 //! - every cited one merged and crates.io's newest version reaches `# release:`: a finding (the change is
 //!   released: drop the row and take the crate);
-//! - otherwise (one still open, or the release not out yet): clean.
+//! - otherwise (one still open, the release not out yet, or part of the change still `pending`): clean.
 //!
 //! The decision is [`judge`], a pure function of the row and the answers; [`ask_github`] and
 //! [`ask_crates_io`] fetch the answers with curl.
@@ -193,7 +193,11 @@ pub(crate) fn judge(
             "{at}: {url} was closed without a merge: re-propose the change or rework the row"
         ));
     }
-    if states.is_empty() || states.iter().any(|(_, s)| *s == PrState::Open) {
+    // Work still to propose (`pending`) keeps the row whatever the cited ones did; it is printed each night.
+    if row.pending.is_some()
+        || states.is_empty()
+        || states.iter().any(|(_, s)| *s == PrState::Open)
+    {
         return None;
     }
     match (&row.release, newest) {
