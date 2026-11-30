@@ -13,6 +13,8 @@
 pub use busbar_contract::canary_scan;
 pub mod errors;
 pub mod fake_needs;
+/// The wire golden recorder: an image's answers, byte for byte, over its real entries.
+pub mod golden;
 /// The cross-protocol table readers (DESIGN-REFINE §24.3): pinned documents, `cells.tsv`,
 /// `shapes.tsv` and the cases, which the engine's translation-matrix runner reads.
 pub mod spec;

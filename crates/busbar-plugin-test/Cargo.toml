@@ -170,6 +170,40 @@ path = "tests/crossing.rs"
 name = "cases"
 path = "tests/cases.rs"
 
+# The typed secret adapter against hand-written legacy twins, by golden transcript (its own binary: fresh slabs).
+[[test]]
+name = "typed_secret_twins"
+path = "tests/typed_secret_twins.rs"
+
+# The typed hook and export adapters against hand-written legacy twins, by golden transcript (own binaries).
+[[test]]
+name = "typed_hook_twins"
+path = "tests/typed_hook_twins.rs"
+
+[[test]]
+name = "typed_export_twins"
+path = "tests/typed_export_twins.rs"
+
+# The typed store adapter against a hand-written legacy twin, by golden transcript (its own binary: fresh slabs).
+[[test]]
+name = "typed_store_twins"
+path = "tests/typed_store_twins.rs"
+
+# The typed auth adapter against hand-written legacy twins, by golden transcript (its own binary: fresh slabs).
+[[test]]
+name = "typed_auth_twins"
+path = "tests/typed_auth_twins.rs"
+
+# The typed transport adapter against a hand-written legacy twin, by golden transcript (its own binary: fresh slabs).
+[[test]]
+name = "typed_transport_twins"
+path = "tests/typed_transport_twins.rs"
+
+# The typed plane adapter against a hand-written legacy twin, by golden transcript (its own binary: fresh slabs).
+[[test]]
+name = "typed_plane_twins"
+path = "tests/typed_plane_twins.rs"
+
 # C-ALLOC counts heap calls with its own global allocator, so it is its own binary (the cases keep theirs).
 [[test]]
 name = "c_alloc"
