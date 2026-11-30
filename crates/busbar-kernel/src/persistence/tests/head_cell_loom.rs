@@ -50,10 +50,25 @@ fn head_cell_park_handshake_loom() {
     });
 }
 
+/// The torn-read model's preemption bound: 2, one under the crate's 3 (`admission_gate_loom`, the
+/// loom job's `LOOM_MAX_PREEMPTIONS`). Every torn read needs at most two preemptions: the writer
+/// is switched in after the reader's opening `version` load and runs to any point of either
+/// publish (one), then the reader is switched back to load the fields and re-check (two); the
+/// writer's thread ending switches back without a preemption, and loom explores every value a
+/// `Relaxed` field load may return in each schedule whatever the bound. So each seqlock fault (no
+/// odd version before the field stores, no `Release` fence after it, a `Relaxed` closing store, no
+/// `Acquire` fence before the re-check, a parity-only re-check) still fails this model, as does a
+/// read spanning the end of one publish and the start of the next. At 3 the eight relaxed words of
+/// two publishes took 150 s on the macOS runner (pipeline 59394) and ran past its six-minute cap
+/// under load (pipeline 59601, job 244466): the third preemption adds schedules, not a fault.
+const TORN_READ_PREEMPTIONS: usize = 2;
+
 /// A read never mixes two publishes: every field comes from one head.
 #[test]
 fn head_cell_read_is_never_torn_loom() {
-    loom::model(|| {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(TORN_READ_PREEMPTIONS);
+    model.check(|| {
         let cell = Arc::new(HeadCell::new());
         let writer = {
             let cell = cell.clone();
