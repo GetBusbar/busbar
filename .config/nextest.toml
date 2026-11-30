@@ -74,15 +74,6 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 filter = 'test(=sigv4_is_verified_inbound_and_signed_outbound)'
 slow-timeout = { period = "60s", terminate-after = 20 }
 
-# The head cell's torn-read loom model checks every interleaving of two publishes against one read
-# (eight relaxed words each): 46.7 s on the Linux arm runner (job 171272). The macOS runner runs the
-# same models about 3.3x slower (loom_two_decisions_beside_a_publication_each_see_one_generation:
-# 0.31 s there, 1.02 s in job 211615), about 155 s, so the default 120 s cap killed it mid-model. It
-# keeps its whole state space and gets a six-minute cap instead.
-[[profile.ci.overrides]]
-filter = 'binary_id(=busbar-kernel) & test(=persistence::journal::head_cell_loom::head_cell_read_is_never_torn_loom)'
-slow-timeout = { period = "60s", terminate-after = 6 }
-
 # TEMPORARY (decision 315b, CDT-FLAKY-ADMIN-CUSTODY / CDT-FLAKY-MCP-STDIO): the admin_application
 # suite and mcp_stdio_serve share a resource across test processes; until the root cause is fixed
 # they run one at a time, each test with its own assertions. Delete with the root-cause fix.
