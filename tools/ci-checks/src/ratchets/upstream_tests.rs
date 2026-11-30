@@ -116,6 +116,10 @@ fn the_decision_per_row() {
         .is_some_and(|f| f.contains("closed without a merge")));
     // Pending (nothing asked): wait.
     assert_eq!(judge(&row("rustls"), &[], None), None);
+    // Part still pending: merged and released citations do not drop it yet.
+    let mut part = saphyr.clone();
+    part.pending = Some("one option not proposed yet".to_owned());
+    assert_eq!(judge(&part, &merged, Some("3.0.0")), None);
 }
 
 #[test]
