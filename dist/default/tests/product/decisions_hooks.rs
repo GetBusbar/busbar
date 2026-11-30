@@ -286,6 +286,7 @@ mod decisions_hooks {
     /// unset the distribution is taken to link the image: a node that neither links it nor is
     /// given it refuses to boot, and the case fails there.
     fn stage_webrequest(deployment: Deployment, plugins: &Path) -> Deployment {
+        common::needs_dropped_in_plugins(WEBREQUEST_HOOK_IMAGE);
         let Some(path) = std::env::var_os(WEBREQUEST_HOOK_IMAGE) else {
             return deployment;
         };

@@ -308,6 +308,10 @@ fn plan_text_as(
     match admit(version, migrated, providers_flag).map_err(text_of)? {
         Stamp::Current => Ok(None),
         Stamp::Older(_) => {
+            // A refused plugins directory is process start's refusal, said as start says it (boot's
+            // code and message, at boot and `--validate`), never as the plan's CONFIG refusal of
+            // the start grammar it could not read the document under.
+            crate::root::boot::start_refusal().map_or(Ok(()), Err)?;
             busbar_contract::upgrade::mark_unstamped();
             let mut facts = facts()?;
             if !probe {

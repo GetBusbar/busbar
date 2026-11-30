@@ -69,23 +69,39 @@ fn an_active_member_is_probed_once_per_tick() {
     while probes.load(Ordering::SeqCst) == 0 && Instant::now() < first {
         std::thread::sleep(Duration::from_millis(20));
     }
+    // The window is the time that actually elapsed between the two counts, not the time asked
+    // of `sleep`: a loaded host oversleeps, and the probes of those extra ticks are legitimate.
+    let opened = Instant::now();
     let at_open = probes.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_secs(INTERVAL_SECS * WINDOW_TICKS));
     let in_window = probes.load(Ordering::SeqCst) - at_open;
+    let window = opened.elapsed();
+    let window_ticks = window.as_secs() / INTERVAL_SECS;
+
+    // The prober skips the ticks it missed rather than bursting them, so a starved engine probes
+    // fewer times than the window has ticks; its per-tick cadence is proven on a paused clock in
+    // the kernel's probe tests. Here the member must keep being probed, one probe per further tick.
+    let wanted = at_open + WINDOW_TICKS as usize;
+    let live = Instant::now() + Duration::from_secs(30);
+    while probes.load(Ordering::SeqCst) < wanted && Instant::now() < live {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let reached = probes.load(Ordering::SeqCst);
 
     let _ = child.kill();
     let _ = child.wait();
 
     assert!(
-        at_open > 0 && in_window as u64 >= WINDOW_TICKS.saturating_sub(1),
-        "the active member was not probed: {at_open} before the window, {in_window} in it; log:\n{}",
+        at_open > 0 && reached >= wanted,
+        "the active member was not kept probed: {at_open} before the window, {reached} of the \
+         {wanted} wanted within 30s after it; log:\n{}",
         read_log(&log_path)
     );
 
     assert!(
-        in_window as u64 <= WINDOW_TICKS + 1,
-        "{in_window} probes in {WINDOW_TICKS} ticks: more than one prober runs for the member; \
-         log:\n{}",
+        in_window as u64 <= window_ticks + 1,
+        "{in_window} probes in {window:?} ({window_ticks} ticks): more than one prober runs for \
+         the member; log:\n{}",
         read_log(&log_path)
     );
 
