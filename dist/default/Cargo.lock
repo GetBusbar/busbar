@@ -1733,7 +1733,7 @@ dependencies = [
 [[package]]
 name = "h2"
 version = "0.4.21"
-source = "git+https://github.com/MattJackson/h2?rev=75ed0ba2c1012fd86b9ccab66003a40fd22728a6#75ed0ba2c1012fd86b9ccab66003a40fd22728a6"
+source = "git+https://github.com/MattJackson/h2?rev=517716ab51dc0113e67d46496de1d622f8042b01#517716ab51dc0113e67d46496de1d622f8042b01"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -1872,7 +1872,7 @@ dependencies = [
 [[package]]
 name = "hyper"
 version = "1.13.0"
-source = "git+https://github.com/MattJackson/hyper?rev=5be3af0d102509052fe8732fd80d787c308ce255#5be3af0d102509052fe8732fd80d787c308ce255"
+source = "git+https://github.com/MattJackson/hyper?rev=8ad13d0ffb92f779892aa8544e997c243c9fb7d1#8ad13d0ffb92f779892aa8544e997c243c9fb7d1"
 dependencies = [
  "atomic-waker",
  "bytes",

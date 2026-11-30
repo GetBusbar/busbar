@@ -470,7 +470,7 @@ fn the_table_attributes_crates_and_families() {
 // ---- fork-pins -------------------------------------------------------------------------------------
 
 const H2_FORK: &str = "https://github.com/MattJackson/h2";
-const H2_REV: &str = "75ed0ba2c1012fd86b9ccab66003a40fd22728a6";
+const H2_REV: &str = "517716ab51dc0113e67d46496de1d622f8042b01";
 /// The sonic-rs pin the parse tests read (no history is asked there).
 const SONIC_GOOD: &str = "1241c129cef83686109f820825206f56ff470f67";
 
