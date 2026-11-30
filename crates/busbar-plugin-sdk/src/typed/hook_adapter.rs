@@ -278,7 +278,7 @@ pub enum Part<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct Cost<'a> {
     pub class: &'a str,
-    /// The card price per unit; `None` for an unpriced term (never zero).
+    /// The rate per unit; `None` for an unpriced term (never zero).
     pub price_per_unit: Option<f64>,
     pub expected_units: f64,
 }

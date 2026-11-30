@@ -54,7 +54,7 @@ pub trait Plugin: Sized + Send + Sync + 'static {
     /// this call only.
     fn open(cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail>;
 
-    /// The host-I/O half of opening, run right after `open` in the same open (`cx.need(..)`: a licence, a credential
+    /// The host-I/O half of opening, run right after `open` in the same open (`cx.need(..)`: a credential
     /// proof, a dial or a migration; a store calls it its connect). Default: none.
     fn opened(self, cx: Ctx<'static>) -> impl Future<Output = Result<Self, Fail>> + Send {
         let _ = cx;
