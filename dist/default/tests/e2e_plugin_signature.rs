@@ -28,7 +28,7 @@
 
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use common::plugins;
 use std::path::{Path, PathBuf};

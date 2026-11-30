@@ -30,7 +30,7 @@
     linked_section_streams
 ))]
 
-mod common;
+use crate::common;
 #[path = "e2e_support/signed_card.rs"]
 mod signed_card;
 
