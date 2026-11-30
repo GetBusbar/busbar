@@ -4,7 +4,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_decisions)]
 
-mod common;
+use crate::common;
 
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};

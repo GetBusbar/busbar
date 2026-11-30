@@ -24,8 +24,6 @@
 
 #![cfg(unix)]
 
-mod common;
-
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

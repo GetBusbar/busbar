@@ -11,8 +11,7 @@
 
 #![cfg(unix)]
 
-mod common;
-mod e2e_support;
+use crate::e2e_support;
 
 use std::time::Instant;
 
