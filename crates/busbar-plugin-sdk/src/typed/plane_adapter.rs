@@ -397,6 +397,24 @@ impl Sink for Staged {
     }
 }
 
+/// The credential bytes of an [`Answer::Issued`], borrowed from core's answer. They read as a byte slice (`Deref`), but
+/// `Debug` shows only their length, so an `Answer` printed in a log or a test failure never shows a credential.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct IssuedCredential<'a>(pub &'a [u8]);
+
+impl core::ops::Deref for IssuedCredential<'_> {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl core::fmt::Debug for IssuedCredential<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "IssuedCredential({} bytes)", self.0.len())
+    }
+}
+
 /// One record of a core answer (a piece from core, a render argument, identity), typed.
 #[derive(Clone, Copy, Debug)]
 pub enum Answer<'a> {
@@ -485,7 +503,7 @@ pub enum Answer<'a> {
         check: u32,
         status: u32,
         expires_at_s: u64,
-        credential: &'a [u8],
+        credential: IssuedCredential<'a>,
     },
     /// One item's state inside a TRUST answer's nested tail.
     TrustItem {
@@ -656,7 +674,7 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
                 check: i.check,
                 status: i.status,
                 expires_at_s: i.expires_at_s,
-                credential,
+                credential: IssuedCredential(credential),
             }
         }
         tag::TR_ITEM_STATE => {
@@ -1130,11 +1148,11 @@ pub fn describe<T: Plane>(d: &mut Describe<'_>) {
 }
 
 /// What `typed::plane` re-exports: the views, sinks, reader, describe items and commit words a plane names.
-pub mod types {
+pub mod surface {
     pub use super::Screened;
     pub use super::{
-        APPLIED, Answer, Answers, Arg, Body, CONFLICT, Held, Items, Out, PRED_ABSENT, PRED_EQUALS,
-        PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
+        APPLIED, Answer, Answers, Arg, Body, CONFLICT, Held, IssuedCredential, Items, Out,
+        PRED_ABSENT, PRED_EQUALS, PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
     };
     pub use crate::fail::Fail;
     /// The most operations one COMMIT carries.

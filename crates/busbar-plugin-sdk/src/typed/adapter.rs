@@ -10,7 +10,7 @@
 //! A kind adapter supplies two functions to the `@open` arm: its open (normally [`open`]: the sync `open` over the
 //! borrowed settings, then the async `opened`) and its describe, which owns the WHOLE describe order (schema,
 //! plugin items, kind items in the kind's legacy order; [`describe_head`] is the common prefix). An optional third, its
-//! settled writer (default [`settled`]), lets a kind write records after the plugin's CONFIG (auth-oidc's endpoint).
+//! settled writer (default [`settled`]), lets a kind write records after the plugin's CONFIG (an identity provider's endpoint).
 
 use super::conn::{Close, Conn, Open, OpenParts, Opened, Read, ReadInto, StartTls, Tls, Write};
 use super::{
@@ -46,8 +46,8 @@ impl<'h> Ctx<'h> {
         self.host
     }
 
-    /// The host table, opaque, for an SDK-tier library that takes it (the licence gate: `busbar_plugin_license::verify(
-    /// cx.host(), ..)`). A plugin only passes it through and never names its type, so an ABI swap rebuilds the
+    /// The host table, opaque, for an SDK-tier library that takes it (for example a gate that verifies through `cx.host()`).
+    /// A plugin only passes it through and never names its type, so an ABI swap rebuilds the
     /// library and changes no plugin line.
     pub fn host(&self) -> &'h Host {
         self.host
@@ -109,7 +109,7 @@ impl<'h> Ctx<'h> {
         self.need(StartTls { conn, tls })
     }
 
-    /// Close `conn`; `reusable` hands it back to the host's pool.
+    /// Close `conn`; `reusable` hands it back to the host for reuse.
     pub fn close(
         &self,
         conn: Conn,

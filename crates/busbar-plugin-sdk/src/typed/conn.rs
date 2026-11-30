@@ -47,7 +47,7 @@ pub struct ReadInto<'a> {
     pub buf: &'a mut SecureVec,
 }
 
-/// Close `conn`; `reusable` hands it back to the host's pool.
+/// Close `conn`; `reusable` hands it back to the host for reuse.
 pub struct Close {
     pub conn: Conn,
     pub reusable: bool,

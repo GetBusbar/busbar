@@ -7,7 +7,7 @@
 //! `Items` are the adapter's (`plane_adapter`), re-exported here.
 
 use super::Ctx;
-pub use super::plane_adapter::types::*;
+pub use super::plane_adapter::surface::*;
 
 /// A plane. `Res` is `Result<_, Fail>`; `Out` is the call's answer buffer.
 pub trait Plane: super::Plugin {
