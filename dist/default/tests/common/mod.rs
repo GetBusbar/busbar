@@ -21,6 +21,24 @@ use std::path::Path;
 mod window;
 pub use window::loop_window_s;
 
+/// The first step of a fixture or test that needs the dropped-in plugin library `needs` names
+/// (`test_host::needs_dropped_in_plugins`): where the platform cannot load one, the test ends here and passes,
+/// through [`end_test`]. This module is shared by the distribution's test crates, which start `busbar` as a
+/// child and hold no first start of their own, and by the binary's own tests, which reach it from fixture
+/// set-up over scratch data directories that nothing starts again.
+pub fn needs_dropped_in_plugins(needs: &str) {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(needs, end_test);
+}
+
+/// End this test process with `code`.
+fn end_test(code: i32) -> ! {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test process over scratch data directories that nothing starts again: no first start to hand over"
+    )]
+    std::process::exit(code);
+}
+
 /// [`loop_window_s`] as a duration.
 #[allow(dead_code)]
 pub fn loop_window() -> std::time::Duration {

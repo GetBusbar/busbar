@@ -75,13 +75,13 @@ fn fixture_dir() -> PathBuf {
 }
 
 /// The variable a runner names the dropped-in prometheus export image by (the `export-prometheus`
-/// row of `busbar-ci-checks test-libs`). Stage it as a release-sealed archive under `dir/plugins` and
-/// return the `plugins:` document that admits it; the node refuses `export.metrics` without it.
+/// row of `busbar-ci-checks test-libs`). The node refuses `export.metrics` without it.
+const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
+
+/// Stage [`PROMETHEUS_IMAGE`] as a release-sealed archive under `dir/plugins` and return the `plugins:` document
+/// that admits it.
 fn stage_prometheus(dir: &Path) -> json::Value {
-    const PROMETHEUS_IMAGE: &str = "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB";
-    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE)
-        .filter(|_| busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS)
-    else {
+    let Some(path) = std::env::var_os(PROMETHEUS_IMAGE) else {
         return json::json!({});
     };
     let library = PathBuf::from(path);
@@ -227,6 +227,7 @@ fn wait_for(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn a_provider_key_never_appears_in_logs_errors_or_stats() {
+    common::needs_dropped_in_plugins(PROMETHEUS_IMAGE);
     let (ok, ok_received) = far_end(Some((200, served_answer())));
     let (refusing, refused_received) = far_end(Some((
         401,

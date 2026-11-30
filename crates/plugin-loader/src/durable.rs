@@ -127,12 +127,9 @@ pub fn create_dir_all(path: &Path) -> io::Result<()> {
     match std::fs::create_dir(path) {
         Ok(()) => sync_holding_dir(path),
         // A racing creator made it first; only its directory counts as created.
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            if path.is_dir() {
-                Ok(())
-            } else {
-                Err(crate::cold::durable::not_a_directory(path))
-            }
+            Err(crate::cold::durable::not_a_directory(path))
         }
         Err(e) => Err(e),
     }

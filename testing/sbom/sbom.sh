@@ -14,8 +14,10 @@
 #                        the crates `cargo metadata` resolves for the binary's closure (crosscheck.py).
 # All three always run. `pass` only when all three hold. Writes $CONFORMANCE_OUT/verdict.json.
 set -uo pipefail
-: "${CONFORMANCE_OUT:?}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Without a driver (the release engine job) the evidence lands under the checkout's target/conformance.
+CONFORMANCE_OUT="${CONFORMANCE_OUT:-$repo/target/conformance/${CONFORMANCE_SUITE:?}}"
+mkdir -p "$CONFORMANCE_OUT"
 H="$repo/testing/sbom"
 say() { printf 'sbom: %s\n' "$*" >&2; }
 
