@@ -60,7 +60,8 @@ fn random_0_and_65_537_fail_to_compile() {
     std::fs::copy(here.join("../../Cargo.lock"), dir.join("Cargo.lock")).unwrap();
     std::fs::write(dir.join("src/main.rs"), PROBE).unwrap();
     let build = |features: &[&str]| {
-        let mut command = Command::new(env!("CARGO"));
+        let mut command =
+            Command::new(std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into()));
         command
             .args(["build", "--offline", "--quiet", "--manifest-path"])
             .arg(dir.join("Cargo.toml"))

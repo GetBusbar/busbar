@@ -244,7 +244,8 @@ missing = []
         let dir = workspace();
         let nth = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let artifacts = dir.join(format!("run-{}-{nth}", std::process::id()));
-        let mut command = Command::new(env!("CARGO"));
+        let mut command =
+            Command::new(std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into()));
         command
             .args([
                 "run",
