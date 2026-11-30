@@ -4,7 +4,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

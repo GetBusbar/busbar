@@ -26,8 +26,8 @@
 #![cfg(unix)]
 #![cfg(linked_section_agents)]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use std::io::{Read as _, Write as _};
 use std::net::{Shutdown, TcpListener, TcpStream};

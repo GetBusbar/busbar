@@ -47,7 +47,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
-mod common;
+use crate::common;
 
 use base64::Engine as _;
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};

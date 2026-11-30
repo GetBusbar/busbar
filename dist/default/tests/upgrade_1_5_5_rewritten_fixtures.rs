@@ -16,7 +16,7 @@
 #![cfg(unix)]
 #![cfg(all(linked_section_pools, linked_section_tools))]
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

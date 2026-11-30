@@ -16,7 +16,7 @@
 //! Each test gets an isolated temp workspace (its own config/providers/plugins), so no test shares
 //! or mutates process-global state.
 
-mod common;
+use crate::common;
 
 /// The public benchmark's busbar deployment, byte for byte as the benchmarking repository ships it
 /// (`gateways/busbar/{config,providers}.gen.yaml.tmpl` at 725ded1e0d; it may not be changed): a catalog

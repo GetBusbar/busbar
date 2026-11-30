@@ -3,7 +3,7 @@
 
 #![cfg(all(unix, linked_section_pools))]
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::process::Command;
