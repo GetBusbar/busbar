@@ -127,7 +127,7 @@ fn the_public_surface_is_exactly_this() {
         "src/typed/hook.rs: trait Hook",
         "src/typed/hook.rs: use super::hook_adapter::{",
         "src/typed/plane.rs: trait Plane",
-        "src/typed/plane.rs: use super::plane_adapter::types::*",
+        "src/typed/plane.rs: use super::plane_adapter::surface::*",
         "src/typed/secret.rs: enum Role",
         "src/typed/secret.rs: struct Sugar",
         "src/typed/secret.rs: trait Secret",
