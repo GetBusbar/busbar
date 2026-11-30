@@ -17,7 +17,7 @@ use std::process::Command;
 #[test]
 fn release_build_has_no_test_support() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-    let output = Command::new(env!("CARGO"))
+    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into()))
         .args(["tree", "--manifest-path"])
         .arg(&manifest)
         .args([
