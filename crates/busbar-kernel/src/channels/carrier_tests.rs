@@ -874,6 +874,22 @@ async fn a_held_request_nothing_is_attached_to_closes_after_the_idle_time() {
 }
 
 #[tokio::test]
+async fn a_held_request_with_an_attachment_stays_open_past_the_idle_time() {
+    let up = Arc::new(upstream(1));
+    let mut f = fixture(up.clone()).await;
+    let mut r = req(&f.budget, &f.authority, 1, "k", 0);
+    r.carrier = core_carrier::HTTP;
+    let a = attach(&f, &up, r).await.unwrap();
+    let held = f.remotes.recv().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(
+        !held.gone.load(Ordering::SeqCst),
+        "an attached held request is not idle"
+    );
+    drop(a);
+}
+
+#[tokio::test]
 async fn a_per_caller_channel_is_one_generation_per_subject() {
     let up = Arc::new(upstream(300));
     let mut f = fixture(up.clone()).await;

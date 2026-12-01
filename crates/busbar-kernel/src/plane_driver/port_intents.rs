@@ -469,12 +469,55 @@ pub enum Intent {
     },
 }
 
-/// DETACH: the session outlives its client response until FINISH or `ttl_s` (clamped), registered under `key`.
+/// DETACH: the session outlives its client response until FINISH or `ttl_s` (clamped), registered under every
+/// key its DETACH records named (round 18: keys are not unique, and a listener may watch several). The first
+/// DETACH sets `ttl_s` and `flags`; each later one, in that answer or a later one, adds its key, up to
+/// [`Detach::MAX_KEYS`] distinct keys (a further key is ignored and logged).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detach {
     pub ttl_s: u64,
     pub flags: u32,
-    pub key: Box<[u8]>,
+    /// Distinct keys, in the order first stated.
+    pub keys: Vec<Box<[u8]>>,
+}
+
+impl Detach {
+    /// The most keys one session registers under.
+    pub const MAX_KEYS: usize = 64;
+
+    #[must_use]
+    pub fn new(ttl_s: u64, flags: u32, key: &[u8]) -> Self {
+        Self {
+            ttl_s,
+            flags,
+            keys: vec![key.into()],
+        }
+    }
+
+    /// Adds `key` (a key already held is not added twice). `false`: the session already holds
+    /// [`Self::MAX_KEYS`] keys and `key` is not one of them, so it is ignored.
+    pub fn add(&mut self, key: &[u8]) -> bool {
+        if self.keys.iter().any(|held| **held == *key) {
+            return true;
+        }
+        if self.keys.len() >= Self::MAX_KEYS {
+            return false;
+        }
+        self.keys.push(key.into());
+        true
+    }
+
+    /// Adds every key of a later DETACH; its `ttl_s` and `flags` do not move the first one's.
+    pub fn merge(&mut self, later: Detach) {
+        for key in later.keys {
+            if !self.add(&key) {
+                tracing::warn!(
+                    max = Self::MAX_KEYS,
+                    "a DETACH key past the session's limit was not registered"
+                );
+            }
+        }
+    }
 }
 
 /// A LOOKUP's result, read into the task's one read buffer: its hits in order, and for `LK_CHAIN` the
