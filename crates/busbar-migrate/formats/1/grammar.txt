@@ -9,6 +9,7 @@ tls: struct, closed
 tls.cert: any
 tls.key: any
 tls.client_ca: any
+tls.client_auth: one of required | optional
 listen_insecure_transport: any
 admin_listen: string
 config: struct, closed
@@ -20,6 +21,7 @@ admin_tls: struct, closed
 admin_tls.cert: any
 admin_tls.key: any
 admin_tls.client_ca: any
+admin_tls.client_auth: one of required | optional
 admin_listen_insecure_transport: any
 admin_require_mtls: bool
 auth: struct, closed
