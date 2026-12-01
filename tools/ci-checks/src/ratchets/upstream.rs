@@ -194,9 +194,7 @@ pub(crate) fn judge(
         ));
     }
     // Work still to propose (`pending`) keeps the row whatever the cited ones did; it is printed each night.
-    if row.pending.is_some()
-        || states.is_empty()
-        || states.iter().any(|(_, s)| *s == PrState::Open)
+    if row.pending.is_some() || states.is_empty() || states.iter().any(|(_, s)| *s == PrState::Open)
     {
         return None;
     }
