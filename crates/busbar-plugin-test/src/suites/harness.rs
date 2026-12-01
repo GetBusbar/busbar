@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use busbar_contract::json::{
     self as facade, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value,
 };
-use busbar_contract::secure::{push_json_string, SecureVec};
+use busbar_contract::secure::{decode_json_string, push_json_string, Overflow, SecureVec};
 use busbar_plugin_loader::admit::{admit_header, admit_linked, Admitted};
 use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{
@@ -74,6 +74,123 @@ struct Bound {
     refs: Vec<Ref>,
     /// The D_REF_PATH patterns the instance was bound under.
     ref_paths: Vec<String>,
+    /// The operator's string values, decoded into wiping owners: the tree above holds a `STRINGS` marker in
+    /// place of each (see [`lift`]).
+    strings: Vec<SecureVec>,
+}
+
+/// The tag of a marker for a string the operator wrote, kept in [`Bound::strings`].
+const STRINGS: &str = "string:";
+/// The tag of a marker for a string of a bag `resolve_refs` or `unbind_refs` was handed.
+const INPUT: &str = "input:";
+/// Every marker [`lift`] and `resolve_now` write starts with this (ASCII, never escaped); [`splice`] puts the
+/// real text back.
+const MARK: &str = "busbar-plugin-test:";
+
+/// Q24 for the settings bag: no serde tree, sonic buffer or plain `Vec` ever holds a string the operator
+/// wrote (a password inside a URL, a 1.x literal). `body` comes back as a skeleton with every string VALUE
+/// (object keys stay) replaced by the marker `"{MARK}{tag}{n}"`, and the `n`th string decoded into a wiping
+/// owner. The skeleton is what the binder parses and walks (it reads only node types); [`splice`] writes the
+/// decoded strings back into the bag it returns. A string that is not well-formed JSON text, or a key that
+/// spells a marker, is `NotAReference` at the top, as a document that does not parse.
+fn lift(body: &[u8], tag: &str) -> Result<(Vec<u8>, Vec<SecureVec>), BindError> {
+    let bad = || BindError::NotAReference { pointer: "".into() };
+    let mut skeleton = Vec::with_capacity(body.len());
+    let mut strings = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        if body[i] != b'"' {
+            skeleton.push(body[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        loop {
+            match body.get(i) {
+                None => return Err(bad()),
+                Some(b'\\') => i += 2,
+                Some(b'"') => break,
+                Some(_) => i += 1,
+            }
+        }
+        i += 1;
+        let raw = body.get(start..i).ok_or_else(bad)?;
+        let key = body[i..]
+            .iter()
+            .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+            == Some(&b':');
+        if key {
+            if raw.windows(MARK.len()).any(|w| w == MARK.as_bytes()) {
+                return Err(bad());
+            }
+            skeleton.extend_from_slice(raw);
+            continue;
+        }
+        let mut text = SecureVec::new();
+        decode_json_string(raw, &mut text).ok_or_else(bad)?;
+        std::str::from_utf8(&text).map_err(|_| bad())?;
+        skeleton.extend_from_slice(format!("\"{MARK}{tag}{}\"", strings.len()).as_bytes());
+        strings.push(text);
+    }
+    Ok((skeleton, strings))
+}
+
+/// The marker `node` is (its tag and number), if it is one.
+fn marker(node: &str) -> Option<(&str, usize)> {
+    let rest = node.strip_prefix(MARK)?;
+    let at = rest.find(':')? + 1;
+    Some((&rest[..at], rest[at..].parse().ok()?))
+}
+
+/// The decoded text of the string value `node`: a lifted string's from `strings` when `node` is its
+/// `tag` marker, else `node`'s own.
+fn text_of<'a>(node: &'a str, tag: &str, strings: &'a [SecureVec]) -> Option<&'a [u8]> {
+    match marker(node) {
+        Some((t, n)) if t == tag => strings.get(n).map(|s| s.as_slice()),
+        Some(_) => None,
+        None => Some(node.as_bytes()),
+    }
+}
+
+/// `serialized` (a skeleton the binder wrote) into a wiping owner, each marker string replaced by the JSON
+/// string `text` writes for its tag and number (false: no such string).
+fn splice(
+    serialized: &[u8],
+    text: &mut dyn FnMut(&str, usize, &mut SecureVec) -> Result<bool, Overflow>,
+) -> Result<SecureVec, BindError> {
+    let not_json = || BindError::NotAReference { pointer: "".into() };
+    let open = format!("\"{MARK}");
+    let mut out = SecureVec::new();
+    let mut rest = serialized;
+    while let Some(at) = rest.windows(open.len()).position(|w| w == open.as_bytes()) {
+        let tail = &rest[at + 1..];
+        let end = tail.iter().position(|&b| b == b'"').ok_or_else(not_json)?;
+        let (tag, n) = std::str::from_utf8(&tail[..end])
+            .ok()
+            .and_then(marker)
+            .ok_or_else(not_json)?;
+        out.extend(&rest[..at]).map_err(|_| BindError::TooMany)?;
+        if !text(tag, n, &mut out).map_err(|_| BindError::TooMany)? {
+            return Err(not_json());
+        }
+        rest = &tail[end + 1..];
+    }
+    out.extend(rest).map_err(|_| BindError::TooMany)?;
+    Ok(out)
+}
+
+/// Write the lifted string `n` of `strings` at `out` as a JSON string (false: there is none).
+fn put_string(strings: &[SecureVec], n: usize, out: &mut SecureVec) -> Result<bool, Overflow> {
+    let Some(text) = strings.get(n) else {
+        return Ok(false);
+    };
+    // UTF-8 was checked as it was lifted.
+    let Ok(text) = std::str::from_utf8(text) else {
+        return Ok(false);
+    };
+    push_json_string(out, text)?;
+    Ok(true)
 }
 
 /// One D_REF_PATH reference of a bound config.
@@ -102,6 +219,9 @@ struct Ref {
 /// operator's original node back for every handle, and for every resolved value at its pointer or at any
 /// D_REF_PATH pointer; a resolved value anywhere else is `NotAReference`. It parses no reference grammar (that is
 /// core's binder, covered by its own tests): `secret`, `trust`, `dest` answer None and `unix_path` is false.
+///
+/// No string the operator wrote is ever in a serde value or a plain buffer the binder frees (Q24): every bag it
+/// reads is lifted (`lift`) into wiping owners first and the bag it hands on is spliced straight into one.
 #[derive(Default)]
 pub struct MemBinder {
     bound: Mutex<HashMap<u64, Bound>>,
@@ -242,11 +362,11 @@ fn bad_reference(pointer: &str, why: &str) -> BindError {
 /// The operator's original node for the resolved value `s` found at `at`: the reference recorded at `at`, else
 /// (a field the conversion moved) the first reference resolved to `s` when a D_REF_PATH pattern names `at`. None
 /// when `s` is no resolved value; a resolved value anywhere else is `NotAReference` (never written back).
-fn ref_text(s: &str, at: &str, bound: &Bound) -> Result<Option<Value>, BindError> {
+fn ref_text(s: &[u8], at: &str, bound: &Bound) -> Result<Option<Value>, BindError> {
     let mut equal = bound
         .refs
         .iter()
-        .filter(|r| r.resolved.as_deref() == Some(s.as_bytes()));
+        .filter(|r| r.resolved.as_deref() == Some(s));
     let Some(first) = equal.next() else {
         return Ok(None);
     };
@@ -383,20 +503,28 @@ fn original(node: &Value, bound: &Bound, at: &str) -> Result<Option<Value>, Bind
     Ok(None)
 }
 
-fn restore(node: &mut Value, at: &str, bound: &Bound) -> Result<(), BindError> {
+/// `input` holds the strings [`lift`] took out of the bag being restored (tag `INPUT`).
+fn restore(
+    node: &mut Value,
+    at: &str,
+    bound: &Bound,
+    input: &[SecureVec],
+) -> Result<(), BindError> {
     if let Some(value) = original(node, bound, at)? {
         *node = value;
         return Ok(());
     }
     if let Some(members) = node.as_object_mut() {
         for (k, v) in members.iter_mut() {
-            restore(v, &format!("{at}/{}", escape(k)), bound)?;
+            restore(v, &format!("{at}/{}", escape(k)), bound, input)?;
         }
     } else if let Some(items) = node.as_array_mut() {
         for (i, v) in items.iter_mut().enumerate() {
-            restore(v, &format!("{at}/{i}"), bound)?;
+            restore(v, &format!("{at}/{i}"), bound, input)?;
         }
     } else if let Some(s) = node.as_str() {
+        let s = text_of(s, INPUT, input)
+            .ok_or_else(|| BindError::NotAReference { pointer: at.into() })?;
         if let Some(text) = ref_text(s, at, bound)? {
             *node = text;
         }
@@ -413,7 +541,8 @@ impl MemBinder {
         paths: [&[&str]; 4],
         any: bool,
     ) -> Result<Vec<u8>, BindError> {
-        let mut doc: Value = facade::parse_value(config)
+        let (skeleton, strings) = lift(config, STRINGS)?;
+        let mut doc: Value = facade::parse_value(&skeleton)
             .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
         if !any {
             if let Some(pointer) = stray(&doc, "") {
@@ -422,7 +551,10 @@ impl MemBinder {
                 });
             }
         }
-        let mut bound = Bound::default();
+        let mut bound = Bound {
+            strings,
+            ..Bound::default()
+        };
         replace(
             &mut doc,
             paths[0],
@@ -437,7 +569,10 @@ impl MemBinder {
         let socket_doc = doc.clone();
         // Last, as in core's binder: a dest at `""` is the whole bag.
         replace(&mut doc, paths[2], DEST, &mut bound.dests, &present)?;
-        let out = facade::to_vec(&doc).map_err(|_| BindError::TooMany)?;
+        let skeleton = facade::to_vec(&doc).map_err(|_| BindError::TooMany)?;
+        let out = splice(&skeleton, &mut |tag, n, out| {
+            Ok(tag == STRINGS && put_string(&bound.strings, n, out)?)
+        })?;
         #[cfg(feature = "target-sockets")]
         if let Some(needs) = &self.needs {
             if let Some(host) = needs.socket_report() {
@@ -452,23 +587,28 @@ impl MemBinder {
             }
         }
         self.table().insert(instance, bound);
-        Ok(out)
+        // A plain `Vec` only to hand it on: `resolve_refs` adopts it into a wiping owner without a copy.
+        Ok(out.into_vec())
     }
 
     /// `resolve_refs`, synchronously: every recorded reference's scripted value, as a JSON string, at its pointer.
-    /// The secret never enters a serde value or a plain buffer (Q24): each reference's node is first a marker
-    /// string, the document is serialised, and the bag is written into a [`SecureVec`] with each marker replaced
-    /// by its value, escaped straight from the wiping owner `Ref.resolved` keeps.
+    /// The secret never enters a serde value or a plain buffer (Q24): the bag is [`lift`]ed (the operator's strings
+    /// too stay out of every serde value and plain buffer), each reference's node is a marker string, the
+    /// skeleton is serialised, and the bag is written into a [`SecureVec`] with each marker replaced by its
+    /// string, escaped straight from its wiping owner (`Ref.resolved` for a reference's value).
     fn resolve_now(&self, instance: u64, bound: Vec<u8>) -> Result<SecureVec, BindError> {
+        let bound = SecureVec::from(bound);
         let mut table = self.table();
         let Some(entry) = table
             .get_mut(&instance)
             .filter(|entry| !entry.refs.is_empty())
         else {
-            return Ok(SecureVec::from(bound));
+            return Ok(bound);
         };
         let not_json = || BindError::NotAReference { pointer: "".into() };
-        let mut doc: Value = facade::parse_value(&bound).map_err(|_| not_json())?;
+        let (skeleton, input) = lift(&bound, INPUT)?;
+        drop(bound);
+        let mut doc: Value = facade::parse_value(&skeleton).map_err(|_| not_json())?;
         for (n, r) in entry.refs.iter_mut().enumerate() {
             let value = self
                 .needs
@@ -482,33 +622,31 @@ impl MemBinder {
                 ));
             }
             if let Some(slot) = facade::pointer_mut(&mut doc, &r.pointer) {
-                *slot = Value::from(format!("{REF_MARK}{n}").as_str());
+                *slot = Value::from(format!("{MARK}{REF}{n}").as_str());
             }
             r.resolved = Some(value);
         }
         let marked = facade::to_vec(&doc).map_err(|_| not_json())?;
-        let open = format!("\"{REF_MARK}");
-        let mut out = SecureVec::new();
-        let mut rest = marked.as_slice();
-        while let Some(at) = rest.windows(open.len()).position(|w| w == open.as_bytes()) {
-            let tail = &rest[at + open.len()..];
-            let end = tail.iter().position(|&b| b == b'"').ok_or_else(not_json)?;
-            let text = std::str::from_utf8(&tail[..end])
-                .ok()
-                .and_then(|n| entry.refs.get(n.parse::<usize>().ok()?))
-                .and_then(|r| std::str::from_utf8(r.resolved.as_deref()?).ok())
-                .ok_or_else(not_json)?;
-            out.extend(&rest[..at]).map_err(|_| BindError::TooMany)?;
-            push_json_string(&mut out, text).map_err(|_| BindError::TooMany)?;
-            rest = &tail[end + 1..];
-        }
-        out.extend(rest).map_err(|_| BindError::TooMany)?;
-        Ok(out)
+        splice(&marked, &mut |tag, n, out| match tag {
+            INPUT => put_string(&input, n, out),
+            REF => {
+                let Some(text) = entry
+                    .refs
+                    .get(n)
+                    .and_then(|r| std::str::from_utf8(r.resolved.as_deref()?).ok())
+                else {
+                    return Ok(false);
+                };
+                push_json_string(out, text)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        })
     }
 }
 
-/// The string `resolve_now` writes at a reference's node before it splices the value in (ASCII, never escaped).
-const REF_MARK: &str = "busbar-plugin-test:resolved-ref:";
+/// The tag of the marker `resolve_now` writes at a reference's node before it splices the value in.
+const REF: &str = "resolved-ref:";
 
 impl ConfigBinder for MemBinder {
     fn freeze_network(
@@ -578,17 +716,22 @@ impl ConfigBinder for MemBinder {
         )
     }
 
+    /// The bag is [`lift`]ed as `resolve_refs` does: no string of it, and no original the binder restores, is ever in a
+    /// serde value or a plain buffer (Q24).
     fn unbind_refs(&self, instance: u64, bound: &[u8]) -> Result<SecureVec, BindError> {
-        let mut doc: Value = facade::parse_value(bound)
+        let (skeleton, input) = lift(bound, INPUT)?;
+        let mut doc: Value = facade::parse_value(&skeleton)
             .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
-        {
-            let table = self.table();
-            let empty = Bound::default();
-            restore(&mut doc, "", table.get(&instance).unwrap_or(&empty))?;
-        }
-        facade::to_vec(&doc)
-            .map(SecureVec::from)
-            .map_err(|_| BindError::TooMany)
+        let table = self.table();
+        let empty = Bound::default();
+        let entry = table.get(&instance).unwrap_or(&empty);
+        restore(&mut doc, "", entry, &input)?;
+        let marked = facade::to_vec(&doc).map_err(|_| BindError::TooMany)?;
+        splice(&marked, &mut |tag, n, out| match tag {
+            INPUT => put_string(&input, n, out),
+            STRINGS => put_string(&entry.strings, n, out),
+            _ => Ok(false),
+        })
     }
 
     fn secret(
@@ -1250,10 +1393,13 @@ fn collect_socket_bindings(
                 .ok()
                 .and_then(|h| h.checked_sub(1))
                 .ok_or(BindError::TooMany)?;
+            // A trust anchor is public: its text leaves the lifted strings as a plain `String`.
             let pem = bound
                 .trust
                 .get(index)
                 .and_then(JsonValueTrait::as_str)
+                .and_then(|node| text_of(node, STRINGS, &bound.strings))
+                .and_then(|text| std::str::from_utf8(text).ok())
                 .ok_or_else(|| bad_reference(at, "socket trust must be PEM text"))?;
             out.trusts.push((
                 at.to_owned(),
