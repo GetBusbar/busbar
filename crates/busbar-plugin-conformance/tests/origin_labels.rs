@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
 //! Origin labels of the engine's conformance registry (owner scope, 30 Nov: our own tests are origin `ours`,
 //! never shown as third-party conformance). A suite whose judge or oracle is ours must say so in
 //! `conformance/registry.toml` and `conformance/ci-coverage.json`, and a check that is not conformance
