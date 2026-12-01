@@ -1711,21 +1711,35 @@ impl<'h> Resolver<'h> {
                     head,
                 } => {
                     let attach = ChannelAttach {
-                        exchange: *exchange, carrier: *carrier, flags: *flags, framing: *framing,
-                        key: lent.text(*key), subject: self.subject(), head: lent.bytes(*head),
+                        exchange: *exchange,
+                        carrier: *carrier,
+                        flags: *flags,
+                        framing: *framing,
+                        key: lent.text(*key),
+                        subject: self.subject(),
+                        head: lent.bytes(*head),
                     };
                     if flags & busbar_plugin_sdk::plane::CH_WATCH != 0 {
-                        // The held pump polls every pending open concurrently with signals and timers.
-                        let pending = self.channels.ok_or(RecordsDenied::Unavailable)
+                        // A hold never blocks the session (H4): its holder is kept under the exchange at once and
+                        // the held pump polls its open beside signals and timers; its CH_ATTACH or P_ERROR comes
+                        // later as that exchange's piece.
+                        let pending = self
+                            .channels
+                            .ok_or(RecordsDenied::Unavailable)
                             .and_then(|host| host.hold(&attach));
                         match pending {
-                            Ok(pending) if held.len() < 64 && !held.contains_key(exchange) => { held.insert(*exchange, pending); }
-                            _ => { channel_pieces.push(channel_ready_refused(*exchange, &RecordsDenied::Unavailable)); }
+                            Ok(pending) if held.len() < 64 && !held.contains_key(exchange) => {
+                                held.insert(*exchange, pending);
+                            }
+                            _ => channel_pieces.push(channel_ready_refused(
+                                *exchange,
+                                &RecordsDenied::Unavailable,
+                            )),
                         }
                     } else {
                         channel_pieces.push(self.channel(held, &attach).await);
                     }
-                },
+                }
                 Intent::ChReady { exchange, tail } => {
                     if let Some(channel) = held.get_mut(exchange) {
                         if let Err(denied) = channel.ready(lent.bytes(*tail)) {

@@ -288,6 +288,10 @@ pub const PLANE_CHANNEL_UNATTRIBUTED_TOTAL: &str = "busbar_plane_channel_unattri
 /// Channel messages dropped because the receiving slot's queue was full.
 pub const PLANE_CHANNEL_SLOT_FULL_TOTAL: &str = "busbar_plane_channel_slot_full_total";
 
+/// Holds (CH_WATCH) refused a per-member line, by reason: `member_cap` (the member's line holds) or
+/// `resource_cap` (its resource holds).
+pub const PLANE_WATCH_REFUSED_TOTAL: &str = "busbar_plane_watch_refused_total";
+
 /// Plane JUDGE lookups refused for being past a plane instance's lookup allowance (BUSBAR-7114; no labels).
 pub const PLANE_JUDGE_RATE_LIMITED_TOTAL: &str = "busbar_plane_judge_rate_limited_total";
 

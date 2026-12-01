@@ -1762,12 +1762,13 @@ impl PortEgress {
         Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call())
     }
 
-    /// Read-only admission for a held HTTP channel, against this generation's retained breaker.
+    /// Read-only admission for a held HTTP channel (a hold, MCP F2 §C.1): `destinations` are the seat's HTTP
+    /// registrations by name; one whose destination this generation's retained breaker suppresses is refused.
+    /// Built once per seat; the closure is asked once per hold opened.
     pub fn hold_admission(
         &self,
-        members: Vec<(String, DestinationId)>,
+        destinations: foldhash::HashMap<String, DestinationId>,
     ) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
-        let destinations: std::collections::HashMap<_, _> = members.into_iter().collect();
         let egress = self.egress.clone();
         Arc::new(move |name| {
             destinations.get(name).is_some_and(|destination| {

@@ -32,12 +32,15 @@ fn hold_upstream(mut head: Records<'_>) -> Option<&str> {
         .flatten()
 }
 
+/// One decoded channel: flags, key, the W_UPSTREAM its tail names, its head's record count.
+type SeenChannel = (u32, String, Option<String>, usize);
+
+/// One fault case: why, carrier, flags, the member named, the body.
+type FaultCase<'a> = (&'a str, u32, u32, Option<&'a str>, &'a [u8]);
+
 /// The channels a `request` answer decodes to (flags, key, the W_UPSTREAM its tail names, its head's record
 /// count), judged as the answer of an image built at plane `revision`, or the fault that refused it.
-fn decoded(
-    revision: u32,
-    write: impl FnOnce(&mut Reply),
-) -> Result<Vec<(u32, String, Option<String>, usize)>, FaultReason> {
+fn decoded(revision: u32, write: impl FnOnce(&mut Reply)) -> Result<Vec<SeenChannel>, FaultReason> {
     let mut reply = Reply::new();
     write(&mut reply);
     let declaration = Declaration::new(0, &[])
@@ -144,7 +147,7 @@ fn a_plane_built_below_revision_4_cannot_state_a_hold() {
 
 #[test]
 fn a_hold_on_stdio_or_its_items_without_the_hold_role_are_faults() {
-    let faults: [(&str, u32, u32, Option<&str>, &[u8]); 3] = [
+    let faults: [FaultCase<'_>; 3] = [
         ("stdio", p::CARRIER_STDIO, HOLD_FLAG, None, b""),
         ("member without hold", p::CARRIER_DEFAULT, 0, Some("m"), b""),
         ("body without hold", p::CARRIER_DEFAULT, 0, None, b"{}"),

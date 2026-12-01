@@ -710,10 +710,6 @@ fn held_head(
             sealed.join(",").into_bytes(),
         );
     }
-    head.push(
-        "content-length".to_owned(),
-        request.body.len().to_string().into_bytes(),
-    );
     (head, require_secure)
 }
 
@@ -784,6 +780,9 @@ impl HeldHttp for UpstreamHttp {
                         head_target: head_target(&target).as_bytes(),
                         member: &upstream.name,
                         plaintext_accepted: !names_tls(&target),
+                        // The body rides the opening; the framer states its length (a plane-stated
+                        // content-length or transfer-encoding line was dropped from the head).
+                        body: bytes::Bytes::copy_from_slice(request.body),
                         ..OpenDesc::default()
                     },
                     head,
@@ -799,33 +798,6 @@ impl HeldHttp for UpstreamHttp {
                 at: 0,
                 done: false,
             };
-            tokio::time::timeout(Duration::from_millis(HELD_OPEN_MS), async {
-                let (mut at, mut pause_ms) = (0, 1);
-                loop {
-                    match body
-                        .conns
-                        .write(body.owner, body.conn, &request.body[at..], true, false)
-                    {
-                        Ok(n) if n != 0 || request.body.is_empty() => {
-                            if n > request.body.len() - at {
-                                return Err(RecordsDenied::Invalid);
-                            }
-                            at += n;
-                            if at == request.body.len() {
-                                return Ok(());
-                            }
-                            pause_ms = 1;
-                        }
-                        Ok(_) | Err(busbar_contract::conn::ConnError::Pending) => {
-                            tokio::time::sleep(Duration::from_millis(pause_ms)).await;
-                            pause_ms = (pause_ms * 2).min(16);
-                        }
-                        Err(_) => return Err(RecordsDenied::Unavailable),
-                    }
-                }
-            })
-            .await
-            .map_err(|_| RecordsDenied::Unavailable)??;
             body.head().await?;
             Ok(Box::new(body) as Box<dyn AsyncRead + Send + Unpin>)
         })
@@ -2324,7 +2296,7 @@ pub(crate) fn compose(
                         .members
                         .iter()
                         .map(|member| (member.upstream.to_string(), member.destination))
-                        .collect(),
+                        .collect::<foldhash::HashMap<_, _>>(),
                 ),
             });
             let walk: Arc<dyn PortUpstream> = Arc::new(walk);
