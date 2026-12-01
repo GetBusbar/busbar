@@ -1,5 +1,5 @@
 {
-  "_comment": "OWNER SIGN-OFF of OIDF REVIEW modules. testing/oidf-conformance/oidf.py counts a REVIEW module as passed ONLY when it is listed here AND the error page this run's browser captured for it hashes to page_sha256 (sha256 of the page source, UTF-8). A changed page is back to awaiting review. WARNING is never signed off here.",
+  "_comment": "OWNER SIGN-OFF of OIDF REVIEW modules: an ANNOTATION only. testing/oidf-conformance/oidf.py names a REVIEW module owner-signed in the verdict's reason when it is listed here AND the error page this run's browser captured for it hashes to page_sha256 (sha256 of the page source, UTF-8). A REVIEW is never a pass, signed or not; the suite's REVIEW result is reported as the suite reports it. WARNING is never signed off here.",
   "signed": [
     {
       "module": "fapi2-security-profile-final-ensure-unsigned-authorization-request-without-using-par-fails",

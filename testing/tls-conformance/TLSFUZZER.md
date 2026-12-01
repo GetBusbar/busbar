@@ -33,16 +33,17 @@ the complete applicable roster is:
 - Three signature/envelope, message-hash and MGF1-hash mismatch cases.
 - Every single-bit malformed signature: 256 signature octets × eight bit flips.
 
-That is **2,068 executions on each of three endpoints**: a real Python/OpenSSL
+That is **2,069 executions on each of three endpoints**: a real Python/OpenSSL
 mandatory-client-auth control and the real Busbar data and admin TLS listeners.
 Another upstream sanity execution using the rogue-CA client must fail specifically
 with a fatal `unknown_ca` alert. This is a tool/fixture negative control, not a
 passing Busbar result.
 
-The sole configuration exclusion is `check sigalgs in cert request`: upstream
-sends an empty client certificate and expects HTTP data, which requires optional
-client authentication. The adapter never changes mandatory authentication to fit
-that test. It explicitly names all applicable cases rather than using `-e`,
+Nothing is excluded. `check sigalgs in cert request` (upstream sends an empty
+client certificate and expects HTTP data) runs like every other upstream case and
+its result is reported as upstream reports it; against mandatory client
+authentication upstream may fail it, and that failure is the result. The adapter
+names every upstream case (the same set upstream runs by default) and uses no `-e`,
 random sampling, expected failures or skips. Upstream's `-n 0` runs every selected
 malformed-signature case. Missing cases, zero cases, unexpected skips, XFAIL,
 XPASS, an incomplete summary or nonzero normal-leg exit all fail the profile.
