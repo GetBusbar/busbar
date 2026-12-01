@@ -187,7 +187,7 @@ the file's path and `{dir}` by the scratch directory. Files exist for every kind
 | `settings` | | the bag (default `{}`) |
 | `instance` | | instance name (default `conformance`) |
 | `call` | | `check` (DRY_RUN, `--validate`), `open`, or `both` (default: check, then open) |
-| `expect` | required | `ok`, `config` (the plugin refused the settings), `failed` (the plugin failed the open), `refused` (core refused: binder, schema, registry) |
+| `expect` | required | `ok`, `config` (the plugin refused the settings), `failed` (the plugin failed the open), `refused` (core refused: the registry or describe; a binder refusal of the settings is `config` with `code = "R_CONFIG"`) |
 | `code` | config/failed only | the plugin's code |
 | `text` | any but `ok` | a substring of the answer's text (for `refused`, of core's refusal text) |
 | `error` | config/failed only | the plugin's declared error code, `BUSBAR-<plugin>-<nnnn>` |

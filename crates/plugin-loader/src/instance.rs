@@ -945,8 +945,9 @@ impl Registry {
     /// of its previous owner is still running); describe; check against the kind (CapUnknown/DescribeInvalid);
     /// `binder.bind(id, config, D_SECRET_PATH*, D_TRUST_PATH*, D_DEST_PATH*, D_REF_PATH*)` then (round 13)
     /// `binder.resolve_refs(id, bound)` (§12.7); then (round 14) write `s.public_url` at each D_PUBLIC_URL_PATH
-    /// and (round 22) `s.caller_upstreams` at each D_CALLER_UPSTREAMS_PATH (§12.7 core values; refuse CONFIG if the operator's bag already held that position); validate the *bound* config against
-    /// D_SCHEMA; open (driving NEEDs); wrap the result in the kind's port. Any failure after bind calls
+    /// and (round 22) `s.caller_upstreams` at each D_CALLER_UPSTREAMS_PATH (§12.7 core values; refuse CONFIG if the operator's bag already held that position); open (driving NEEDs:
+    /// the plugin's own `open`/`check` validates the settings against its D_SCHEMA; core carries no JSON Schema
+    /// validator); wrap the result in the kind's port. Any failure after bind calls
     /// `binder.unbind(id)`. Reconfigure = open new, swap, drop old (R6); dropping the old instance unbinds it.
     /// Round 10: describe, migrate and open (every step of their chains), check and close run inline under
     /// `entry::guard` on the thread that drives them, exactly like request ops (I10, §10.7). No dropped-in image
