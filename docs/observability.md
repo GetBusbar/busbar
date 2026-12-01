@@ -402,7 +402,9 @@ unconditionally on stderr, so no filter masks them.
 budget downgrade), `key_id`, `governance` (`admitted`, `downgraded`, `no_key`, `not_admitted`,
 `refused`, `off`), `downgraded_to`, `route_policy`, `lane` and `provider` (the last attempt's),
 `attempts`, `tried` (every attempt as `lane(provider) status latency outcome[:failover reason]`),
-`walk` and `walk_detail` (how the walk ended), `outcome`, `step` and `reason` (a refusal's or
+`walk` and `walk_detail` (how the walk ended), `credential` (`none-unchallenged` when a caller-mode
+member served a caller with no connection on the uncredentialed first contact, without a challenge, IF
+§12.12 C1), `outcome`, `step` and `reason` (a refusal's or
 failure's reason code), `status`, `streamed`, `cut`, `latency_ms`, `latency_us`. Fields are native
 values; unknown facts are omitted. It never carries a body, a header, a credential or a hook's
 message text. `log: info,busbar::request=debug` turns on the summary alone.

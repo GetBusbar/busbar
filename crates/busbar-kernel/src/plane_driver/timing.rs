@@ -310,7 +310,14 @@ pub(crate) struct WalkNotes {
     attempts: Vec<AttemptNote>,
     pub(super) route_policy: Option<Arc<str>>,
     pub(super) walk_detail: Option<&'static str>,
+    /// The unit's credential attribute: [`CREDENTIAL_NONE_UNCHALLENGED`] when a caller-mode member served the
+    /// uncredentialed first contact without a challenge (IF §12.12 C1); `None` otherwise.
+    pub(super) credential: Option<&'static str>,
 }
+
+/// The `credential` summary value of a unit a STYLE_CHALLENGE caller-mode member served anonymously: the caller held
+/// no grant, core made the C1 first contact uncredentialed, and the member answered without a challenge.
+pub(crate) const CREDENTIAL_NONE_UNCHALLENGED: &str = "none-unchallenged";
 
 /// One send of the walk: its span, its boundaries, how it ended, and its summary note.
 pub(super) struct AttemptTiming {
@@ -757,6 +764,7 @@ impl UnitSummary {
             v(&tried),
             v(&end.walk),
             v(&notes.walk_detail),
+            v(&notes.credential),
             v(&end.outcome),
             v(&step),
             v(&reason),
@@ -773,7 +781,7 @@ impl UnitSummary {
 /// The summary's fields before the member set's, in order.
 const SUMMARY_HEAD: [&str; 5] = ["message", REQUEST_ID_FIELD, "unit_id", "plane", "requested"];
 /// The summary's fields after the member set's, in order.
-const SUMMARY_TAIL: [&str; 18] = [
+const SUMMARY_TAIL: [&str; 19] = [
     "key_id",
     "governance",
     "downgraded_to",
@@ -784,6 +792,7 @@ const SUMMARY_TAIL: [&str; 18] = [
     "tried",
     "walk",
     "walk_detail",
+    "credential",
     "outcome",
     "step",
     "reason",

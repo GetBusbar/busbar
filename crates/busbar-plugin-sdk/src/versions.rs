@@ -43,12 +43,14 @@ const TRANSPORT_MINOR: u32 = 0;
 /// The next addition moves its kind's number here to 2 and states `since = 2`; the fingerprint stays.
 pub const STORE_REVISION: u32 = 1;
 pub const SECRET_REVISION: u32 = 1;
-pub const AUTH_REVISION: u32 = 1;
+/// Auth revision 2: L_CHALLENGE, L_PRIOR_GRANT and STYLE_CHALLENGE (H-MCP-AUTHZ, the member-challenge seam, §12.12
+/// C1-C6).
+pub const AUTH_REVISION: u32 = 2;
 pub const HOOK_REVISION: u32 = 1;
 pub const EXPORT_REVISION: u32 = 1;
 /// Plane revision 2: UP_ORIGIN_PATH (2A-sec ruling), the first routine ADDED item. Plane revision 3:
-/// the want W_PROVIDER (2A-sec ruling, 25 Nov).
-pub const PLANE_REVISION: u32 = 3;
+/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_AUTH_CHALLENGE (H-MCP-AUTHZ).
+pub const PLANE_REVISION: u32 = 4;
 pub const TRANSPORT_REVISION: u32 = 1;
 
 /// The interface revision of `kind`'s contract this source speaks (`<kind>::REVISION`).
@@ -784,11 +786,10 @@ mod tests {
         assert_eq!(at_2.iter().collect::<Vec<_>>(), [TABLE[0]]);
         let at_3 = Additions::for_image(BASE, TABLE, 3);
         assert!(at_3.knows(0x0300) && at_3.knows(0x0301));
-        // Every kind but the plane is at revision 1 with every item BASE: no image is sent an addition.
+        // Every kind but the plane and auth is at revision 1 with every item BASE: no image is sent an addition.
         for kind in [
             KindCode::Store,
             KindCode::Secret,
-            KindCode::Auth,
             KindCode::Hook,
             KindCode::Export,
             KindCode::Transport,
@@ -797,22 +798,47 @@ mod tests {
             assert!(added_of(kind).is_empty(), "{}", kind.word());
             assert!(additions_of(kind, revision_of(kind)).is_empty());
         }
-        // The plane is at revision 3: its one ADDED tag, UP_ORIGIN_PATH (since 2, DESIGN-RULING XD-MCP-4), reaches an
-        // image built at 2 and never one built at 1, which is admitted all the same (floor 1); its one ADDED
-        // constant, the want W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH), is judged by the image's
-        // revision: an image built at 1 or 2 cannot state it, one at 3 can.
+        // The plane is at revision 4: its one ADDED tag, UP_ORIGIN_PATH (since 2, DESIGN-RULING XD-MCP-4), reaches an
+        // image built at 2 and never one built at 1, which is admitted all the same (floor 1); its ADDED
+        // constants, the want W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH) and the fact F_AUTH_CHALLENGE
+        // (since 4, H-MCP-AUTHZ), are judged by the image's revision.
         let origin = Added {
             tag: crate::plane::tag::UP_ORIGIN_PATH,
             since: 2,
             absent: Absent::NotStated,
         };
-        assert_eq!(revision_of(KindCode::Plane), 3);
+        assert_eq!(revision_of(KindCode::Plane), 4);
         assert_eq!(crate::plane::W_PROVIDER_SINCE, 3);
-        for (revision, states) in [(1, false), (2, false), (3, true)] {
+        assert_eq!(crate::plane::F_AUTH_CHALLENGE_SINCE, 4);
+        for (revision, states) in [(1, false), (2, false), (3, true), (4, true)] {
             let at = additions_of(KindCode::Plane, revision);
             assert_eq!(at.revision(), revision);
             assert_eq!(at.revision() >= crate::plane::W_PROVIDER_SINCE, states);
+            assert_eq!(
+                at.revision() >= crate::plane::F_AUTH_CHALLENGE_SINCE,
+                revision == 4
+            );
         }
+        // Auth is at revision 2 (H-MCP-AUTHZ): L_CHALLENGE and L_PRIOR_GRANT reach an image built at 2 and never
+        // one built at 1 (admitted all the same, floor 1); STYLE_CHALLENGE is stated only by an image at 2.
+        let challenge = Added {
+            tag: crate::auth::tag::L_CHALLENGE,
+            since: 2,
+            absent: Absent::NotStated,
+        };
+        let prior = Added {
+            tag: crate::auth::tag::L_PRIOR_GRANT,
+            since: 2,
+            absent: Absent::NotStated,
+        };
+        assert_eq!(revision_of(KindCode::Auth), 2);
+        assert_eq!(crate::auth::STYLE_CHALLENGE_SINCE, 2);
+        assert_eq!(added_of(KindCode::Auth), &[challenge, prior]);
+        let auth_1 = additions_of(KindCode::Auth, 1);
+        assert!(auth_1.is_empty() && !auth_1.knows(challenge.tag) && !auth_1.knows(prior.tag));
+        let auth_2 = additions_of(KindCode::Auth, 2);
+        assert_eq!(auth_2.iter().collect::<Vec<_>>(), [challenge, prior]);
+        assert_eq!(auth_2.strict_unknown().count(), 0);
         assert_eq!(Additions::NONE.revision(), 0);
         assert_eq!(added_of(KindCode::Plane), &[origin]);
         let at_1 = additions_of(KindCode::Plane, 1);
