@@ -80,6 +80,33 @@ fn write_canonical_text(root: &Path, dir: &Path) -> Result<(), String> {
 pub(crate) const PINS: &str = "scripts/ci-product-pins.json";
 const OUT: &str = "target/test-libs";
 pub(crate) const ENV: &str = "target/test-libs/env";
+/// A14 hermetic: the committed patched locks, one per product row: `<repo>.Cargo.lock` is the row's pinned lock
+/// with every busbar crate patched to this tree (the lock cargo wrote), `<repo>.base` the pinned lock's sha256 it
+/// was derived from. A lock whose base is the pin's and that `cargo metadata --locked` accepts is built from
+/// with `--locked`: nothing resolves against the live index. Otherwise (a repin, an engine dependency change)
+/// the row resolves live as before and the lock cargo wrote is left in [`STALE_LOCKS`] to commit; with
+/// `TEST_LIBS_LOCKS=strict` that is a finding instead.
+pub(crate) const LOCKS: &str = "ci/test-libs";
+pub(crate) const STALE_LOCKS: &str = "ci-reports/test-libs-locks";
+
+/// The committed patched lock of `repo` and its base file.
+pub(crate) fn committed_lock(root: &Path, repo: &str) -> (PathBuf, PathBuf) {
+    let dir = root.join(LOCKS);
+    (
+        dir.join(format!("{repo}.Cargo.lock")),
+        dir.join(format!("{repo}.base")),
+    )
+}
+
+/// Whether a committed lock was derived from the pinned lock `pin_lock_sha256` (its base file's text).
+pub(crate) fn lock_base_matches(base: &str, pin_lock_sha256: &str) -> bool {
+    !pin_lock_sha256.is_empty() && base.trim() == pin_lock_sha256
+}
+
+/// `TEST_LIBS_LOCKS=strict`: a stale or missing committed lock is a finding, not a live resolution.
+fn strict_locks() -> bool {
+    std::env::var("TEST_LIBS_LOCKS").is_ok_and(|mode| mode == "strict")
+}
 pub(crate) const FIXTURE_PUBLISHER: &str = "distribution-fixture";
 pub(crate) const NATIVE_LISTENER_VARIABLE: &str = "BUSBAR_NATIVE_LISTENER_FIXTURE";
 /// The fixture signing seed (test key; not shipping evidence).
@@ -540,9 +567,18 @@ fn build_product(
         std::fs::read_to_string(&lock).map_err(|error| format!("{}: {error}", lock.display()))?;
     let patches =
         contract_patches(members, &lock_text).map_err(|error| format!("{}: {error}", row.repo))?;
+    let locked = use_committed_lock(root, &source, row.repo, &pin.lock_sha256, &patches);
+    if !locked && strict_locks() {
+        restore_lock(&source)?;
+        return Err(format!(
+            "{} has no fresh committed patched lock in {LOCKS} (TEST_LIBS_LOCKS=strict)",
+            row.repo
+        ));
+    }
     let target = build_dir(root);
     let target_triple = test_target();
     let built = build_command(target_triple.as_deref())
+        .args(locked.then_some("--locked"))
         .arg("--manifest-path")
         .arg(source.join("Cargo.toml"))
         .args([
@@ -556,13 +592,10 @@ fn build_product(
         .arg(&target)
         .args(&patches)
         .status();
-    run(
-        Command::new("git")
-            .arg("-C")
-            .arg(&source)
-            .args(["checkout", "-q", "--", "Cargo.lock"]),
-        "restore the pinned lock",
-    )?;
+    if !locked {
+        keep_stale_lock(root, &source, row.repo, &pin.lock_sha256);
+    }
+    restore_lock(&source)?;
     let contract = git_out(root, &["rev-parse", "HEAD"]).unwrap_or_default();
     if !built.is_ok_and(|status| status.success()) {
         return Err(format!(
@@ -585,6 +618,83 @@ fn build_product(
         quote(&contract),
     ));
     Ok(image)
+}
+
+/// Puts the committed patched lock of `repo` in place of the pinned one when its base is the pin's and
+/// cargo accepts it unchanged (`cargo metadata --locked` with the same patches); otherwise leaves the
+/// pinned lock and says why. True when the build may run `--locked`.
+fn use_committed_lock(
+    root: &Path,
+    source: &Path,
+    repo: &str,
+    pin_lock_sha256: &str,
+    patches: &[String],
+) -> bool {
+    let (lock, base) = committed_lock(root, repo);
+    let base = std::fs::read_to_string(&base).unwrap_or_default();
+    if !lock.is_file() || !lock_base_matches(&base, pin_lock_sha256) {
+        println!("test-libs: {repo}: no committed patched lock for this pin, resolving live");
+        return false;
+    }
+    if std::fs::copy(&lock, source.join("Cargo.lock")).is_err() {
+        println!("test-libs: {repo}: the committed lock could not be copied, resolving live");
+        return false;
+    }
+    let accepted = Command::new("cargo")
+        .args([
+            "metadata",
+            "--locked",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
+        .arg(source.join("Cargo.toml"))
+        .args(patches)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !accepted {
+        println!(
+            "test-libs: {repo}: the committed patched lock is stale for this tree, resolving live"
+        );
+        let _ = restore_lock(source);
+    }
+    accepted
+}
+
+/// The lock cargo wrote for `repo` (resolved live) and its base, for a commit to `ci/test-libs/`.
+fn keep_stale_lock(root: &Path, source: &Path, repo: &str, pin_lock_sha256: &str) {
+    let dir = root.join(STALE_LOCKS);
+    let kept = std::fs::create_dir_all(&dir)
+        .and_then(|()| {
+            std::fs::copy(
+                source.join("Cargo.lock"),
+                dir.join(format!("{repo}.Cargo.lock")),
+            )
+        })
+        .and_then(|_| {
+            std::fs::write(
+                dir.join(format!("{repo}.base")),
+                format!("{pin_lock_sha256}\n"),
+            )
+        });
+    match kept {
+        Ok(()) => println!(
+            "test-libs: {repo}: STALE LOCK, resolved live; commit {STALE_LOCKS}/{repo}.* to {LOCKS}/"
+        ),
+        Err(error) => eprintln!("test-libs: {repo}: the resolved lock was not kept: {error}"),
+    }
+}
+
+/// The pinned lock back in the product source.
+fn restore_lock(source: &Path) -> Result<(), String> {
+    run(
+        Command::new("git")
+            .arg("-C")
+            .arg(source)
+            .args(["checkout", "-q", "--", "Cargo.lock"]),
+        "restore the pinned lock",
+    )
 }
 
 /// The sqlite image packed, signed with the fixture key, and the configuration that trusts it.
