@@ -47,12 +47,12 @@ fn the_engine_reading_leaves_the_shipped_workspace_to_the_bundle() {
 }
 
 /// The real tree: core's feature-resolved graph builds ring, sha2, ed25519-dalek and curve25519-dalek
-/// only beneath the seam, and curve25519-dalek only beneath the backend. The engine's own workspace (R5);
-/// dist/default's graph is the release candidate's (`crypto-graph --bundle` over the assembled lock).
+/// only beneath the seam, and curve25519-dalek only beneath the backend, in the root workspace and in the
+/// committed shipped workspace (dist/default) alike (`crypto-graph --bundle` reads the same two graphs).
 #[test]
 fn the_root_graph_builds_seam_only_crypto_beneath_busbar_crypto_alone() {
     let findings =
-        crypto_graph(&repo_root(), false).expect("cargo tree resolves the root workspace");
+        crypto_graph(&repo_root(), true).expect("cargo tree resolves the root workspace");
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }
 
