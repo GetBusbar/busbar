@@ -53,6 +53,48 @@ else
   judged sbom "$I" $?
 fi
 
+# 2b. the SBOM against the binary it describes (D7: the SBOM is held to the binary, not only to source metadata). The
+#     shipped distribution binary (`busbar` in the candidate's own Linux archive, the archive held to its signed
+#     SHA256SUMS line) carries its dependency list (cargo-auditable, embedded by `busbar-release build`); syft reads
+#     that list out of the bytes. Every crate the binary carries must be in the release SBOM, by name and version.
+#     A binary with no embedded list fails: the SBOM would then be checked against nothing but source metadata.
+I="syft v1.18.1 cargo-auditable-binary-cataloger reads the shipped busbar binary's embedded dependency list; the comparison with the release SBOM (purl name@version, binary within SBOM) is ours"
+SYFT_VER=1.18.1
+case "$(uname -s)-$arch" in
+  Linux-aarch64) SYFT_T=linux_arm64; SYFT_S=cd228306e5cb0654baecb454f76611606b84899d27fa9ceb7da4df46b94fe84e ;;
+  Linux-x86_64)  SYFT_T=linux_amd64; SYFT_S=066c251652221e4d44fcc4d115ce3df33a91769da38c830a8533199db2f65aab ;;
+  *) SYFT_T="" ;;
+esac
+tgz="$out/busbar-$arch-unknown-linux-gnu.tar.gz"
+tgz_want="$(awk -v f="busbar-$arch-unknown-linux-gnu.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "$sums" 2>/dev/null)"
+sb="$ev/sbom-binary"; mkdir -p "$sb"
+# purls() <cyclonedx json>: every pkg:cargo purl in it (metadata.component included), qualifiers dropped, sorted unique.
+purls() { jq -r '[.. | objects | select(has("purl")) | .purl | select(type == "string" and startswith("pkg:cargo/")) | sub("[?#].*$"; "")] | unique | .[]' "$1" | LC_ALL=C sort -u; }
+if [ -z "$sbom" ] || [ "$(printf '%s\n' "$sbom" | wc -l)" -ne 1 ]; then row sbom-binary not-run "$I" "the candidate holds not exactly one busbar-v*.cdx.json"
+elif [ ! -f "$tgz" ] || [ -L "$tgz" ] || [ ${#tgz_want} -ne 64 ]; then row sbom-binary not-run "$I" "no busbar-$arch-unknown-linux-gnu.tar.gz with a SHA256SUMS line in the candidate"
+elif [ "$(sha "$tgz")" != "$tgz_want" ]; then row sbom-binary fail "$I" "busbar-$arch-unknown-linux-gnu.tar.gz is not the bytes SHA256SUMS signs"
+elif [ -z "$SYFT_T" ]; then row sbom-binary not-run "$I" "no pinned syft for $(uname -s)-$arch"
+elif ! command -v jq >/dev/null 2>&1; then row sbom-binary not-run "$I" "jq is not on PATH"
+elif ! { curl -fsSL -m 600 --proto =https --retry 3 -o "$sb/syft.tgz" "https://github.com/anchore/syft/releases/download/v$SYFT_VER/syft_${SYFT_VER}_$SYFT_T.tar.gz" \
+          && [ "$(sha "$sb/syft.tgz")" = "$SYFT_S" ] && tar --no-same-owner -xzf "$sb/syft.tgz" -C "$sb" syft && rm -f "$sb/syft.tgz"; } >"$sb/log" 2>&1; then
+  row sbom-binary not-run "$I" "syft v$SYFT_VER could not be fetched at its pinned sha256"
+elif ! { mkdir -p "$sb/x" && tar --no-same-owner -xzf "$tgz" -C "$sb/x" busbar && [ -f "$sb/x/busbar" ] && [ ! -L "$sb/x/busbar" ]; } >>"$sb/log" 2>&1; then
+  row sbom-binary fail "$I" "the archive holds no regular file busbar"
+elif ! SYFT_CHECK_FOR_APP_UPDATE=false "$sb/syft" scan "file:$sb/x/busbar" --override-default-catalogers cargo-auditable-binary-cataloger \
+          -o "cyclonedx-json=$sb/binary.cdx.json" >>"$sb/log" 2>&1; then
+  row sbom-binary fail "$I" "syft refused the binary: $(tail -n 1 "$sb/log")"
+elif ! { purls "$sb/binary.cdx.json" >"$sb/binary.purls" && purls "$sbom" >"$sb/sbom.purls"; } 2>>"$sb/log"; then
+  row sbom-binary fail "$I" "a CycloneDX document could not be read: $(tail -n 1 "$sb/log")"
+elif [ ! -s "$sb/binary.purls" ]; then
+  row sbom-binary fail "$I" "the shipped busbar carries no cargo-auditable dependency list (built without cargo auditable), so the SBOM cannot be held to the binary"
+else
+  LC_ALL=C comm -23 "$sb/binary.purls" "$sb/sbom.purls" >"$sb/missing.purls"
+  n_bin=$(wc -l <"$sb/binary.purls" | tr -d ' '); n_miss=$(wc -l <"$sb/missing.purls" | tr -d ' ')
+  if [ "$n_miss" -eq 0 ]; then row sbom-binary pass "$I" ""
+  else row sbom-binary fail "$I" "$n_miss of the $n_bin crates in the binary are not in the release SBOM: $(head -n 5 "$sb/missing.purls" | tr '\n' ' ')"; fi
+fi
+rm -rf "$sb/x" "$sb/syft"
+
 # 3, 4. the audit trail and RBAC rigs against the package's own binary, never a build of it.
 for which in audit rbac; do
   if [ $which = audit ]; then id=evidence-audit-trail I="our independent chain verifier (chain.py, ed25519.py); no third-party instrument"
