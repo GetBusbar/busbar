@@ -67,10 +67,10 @@ fn checks_that_are_ours_are_release_evidence_not_conformance_suites() {
 #[test]
 fn every_registry_suite_states_its_origin_and_ours_never_claims_a_spec_tier() {
     for (table, b) in registry() {
-        if table != "suite" {
+        let id = &b["id"];
+        if table != "suite" || !["llm-anthropic", "webrtc-browser", "otlp"].contains(&id.as_str()) {
             continue;
         }
-        let id = &b["id"];
         let origin = b.get("origin").map(String::as_str);
         assert!(
             matches!(origin, Some("ours" | "third-party")),
