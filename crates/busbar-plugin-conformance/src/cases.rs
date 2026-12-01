@@ -270,7 +270,10 @@ pub struct Migrate {
 pub enum SuiteBody {
     Store,
     Hook,
-    Export,
+    /// `lines`: the batch the suite delivers; empty when the case states none (the suite's own line).
+    Export {
+        lines: Vec<Vec<u8>>,
+    },
     Secret {
         known: Vec<(Vec<u8>, Vec<u8>)>,
         absent: Vec<Vec<u8>>,
@@ -657,13 +660,34 @@ fn suite(n: &Node, at: &str, kind: &str) -> Result<Suite, Error> {
         "secret" => known.extend(["known", "absent"]),
         "auth" => known.extend(["cases", "migrate"]),
         "plane" | "transport" => known.push("cases"),
+        "export" => known.push("lines"),
         _ => {}
     }
     n.only(at, &known)?;
     let body = match kind {
         "store" => SuiteBody::Store,
         "hook" => SuiteBody::Hook,
-        "export" => SuiteBody::Export,
+        "export" => SuiteBody::Export {
+            lines: match n.get("lines") {
+                None => Vec::new(),
+                Some(l) => {
+                    let l_at = join(at, "lines");
+                    let lines = l
+                        .as_array(&l_at)?
+                        .iter()
+                        .enumerate()
+                        .map(|(i, line)| line.as_bytes(&index(&l_at, i)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if lines.is_empty() {
+                        return Err(error(
+                            &l_at,
+                            "state at least one line, or no `lines` for the suite's own",
+                        ));
+                    }
+                    lines
+                }
+            },
+        },
         "secret" => {
             let mut known = Vec::new();
             for (i, k) in tables(n, at, "known")?.iter().enumerate() {
@@ -1444,6 +1468,46 @@ needs.secrets = [{ pointer = "/token", value = "t" }]
             .err()
             .expect("refused");
         assert_eq!(e.at, "open[1].cal");
+    }
+
+    const EXPORT: &str = r#"
+format = "busbar.conformance.cases/1"
+kind = "export"
+
+[[export]]
+name = "a content-only sink"
+lines = ['{"schema":"busbar.content.v1"}', { json = { schema = "busbar.content.v1" } }]
+"#;
+
+    /// An `[[export]]` case may state the lines the export suite delivers (a content-only sink refuses the suite's
+    /// own `{"suite":"line"}`); stated, they are one or more byte strings, and only an export case takes them.
+    #[test]
+    fn an_export_case_states_the_suite_lines_strictly() {
+        let cases = parse(EXPORT, "export").expect("`lines` is an export case key");
+        let SuiteBody::Export { lines } = &cases.suites[0].body else {
+            panic!("an export suite");
+        };
+        assert_eq!(lines[0], br#"{"schema":"busbar.content.v1"}"#);
+        assert_eq!(lines[1], br#"{"schema":"busbar.content.v1"}"#);
+        let row = EXPORT
+            .lines()
+            .find(|l| l.starts_with("lines"))
+            .expect("the lines row");
+        let cases = parse(&EXPORT.replace(row, ""), "export").expect("parses");
+        assert!(matches!(&cases.suites[0].body, SuiteBody::Export { lines } if lines.is_empty()));
+        for (bad, at) in [
+            ("lines = []", "export[0].lines"),
+            ("lines = [1]", "export[0].lines[0]"),
+            ("lines = 'x'", "export[0].lines"),
+        ] {
+            let e = parse(&EXPORT.replace(row, bad), "export").err();
+            assert_eq!(e.expect(bad).at, at, "{bad}");
+        }
+        let secret = SECRET.replace("absent = [", "lines = ['x']\nabsent = [");
+        assert_eq!(
+            parse(&secret, "secret").err().expect("refused").at,
+            "secret[0].lines"
+        );
     }
 
     #[test]

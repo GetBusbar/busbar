@@ -13,7 +13,7 @@ use crate::host::Host;
 use crate::need::ChainBytes;
 use crate::plane::{self as wire, tag};
 use crate::plugin::Describe;
-use crate::records::{self, Full, Records, Reply, Writer, tag as rtag};
+use crate::records::{self, Full, RecErr, Records, Reply, Writer, tag as rtag};
 use crate::types::{Bytes, HeldBytes};
 use zerocopy::IntoBytes;
 
@@ -238,6 +238,11 @@ impl<'s> Screened<'s> {
     }
 }
 
+/// A length as the u32 a record states (Full past u32::MAX).
+fn len32(bytes: &[u8]) -> Result<u32, Full> {
+    u32::try_from(bytes.len()).map_err(|_| Full)
+}
+
 /// The plane vocabulary: one typed method per record a plane writes, on every sink.
 macro_rules! sink {
     ($($(#[$m:meta])* fn $name:ident($($a:ident: $t:ty),*) |$w:ident| $body:expr;)*) => {
@@ -289,27 +294,15 @@ sink! {
     /// The attempt verdict (ATT_*, FC_*) and its reason.
     fn attempt(verdict: u32, class: u32, retry_after_s: u64, reason: &str) |w| w.put_pod_tail(tag::ATTEMPT, &wire::AttemptRec { verdict, class, retry_after_s }, reason.as_bytes());
     /// One audit row (AUDIT_*): `action`, then `resource`.
-    fn audit(verdict: u32, action: &str, resource: &str) |w| {
-        let action_len = u32::try_from(action.len()).map_err(|_| Full)?;
-        w.put_parts(tag::AUDIT, &[wire::AuditRec { verdict, action_len }.as_bytes(), action.as_bytes(), resource.as_bytes()])
-    };
+    fn audit(verdict: u32, action: &str, resource: &str) |w| w.put_parts(tag::AUDIT, &[wire::AuditRec { verdict, action_len: len32(action.as_bytes())? }.as_bytes(), action.as_bytes(), resource.as_bytes()]);
     fn refusal(status: u32, code: u32, text: &str) |w| w.put_pod_tail(tag::REFUSAL, &wire::RefusalRec { status, code }, text.as_bytes());
     /// LOOKUP (LK_* flags) of `key` (an LK_CHAIN key carries its 8-byte `after`).
     fn lookup(flags: u32, limit: u32, key: &[u8]) |w| w.put_pod_tail(tag::LOOKUP, &wire::LookupRec { flags, limit }, key);
-    fn store(flags: u32, ttl_s: u64, key: &[u8], value: &[u8]) |w| {
-        let key_len = u32::try_from(key.len()).map_err(|_| Full)?;
-        w.put_parts(tag::STORE, &[wire::StoreRec { flags, key_len, ttl_s }.as_bytes(), key, value])
-    };
+    fn store(flags: u32, ttl_s: u64, key: &[u8], value: &[u8]) |w| w.put_parts(tag::STORE, &[wire::StoreRec { flags, key_len: len32(key)?, ttl_s }.as_bytes(), key, value]);
     /// COMMIT of the staged `rec_pred` / `rec_put` / `rec_del` operations.
     fn commit(check: u32, ops: &Staged) |w| w.put_pod_tail(tag::COMMIT, &wire::CommitRec { check, _r: 0 }, ops.0.as_bytes());
-    fn rec_pred(flags: u32, key: &[u8], value: &[u8]) |w| {
-        let key_len = u32::try_from(key.len()).map_err(|_| Full)?;
-        w.put_parts(rtag::REC_PRED, &[records::RecPredRec { flags, key_len }.as_bytes(), key, value])
-    };
-    fn rec_put(flags: u32, ttl_s: u64, key: &[u8], value: &[u8]) |w| {
-        let key_len = u32::try_from(key.len()).map_err(|_| Full)?;
-        w.put_parts(rtag::REC_PUT, &[records::RecPutRec { flags, key_len, ttl_s }.as_bytes(), key, value])
-    };
+    fn rec_pred(flags: u32, key: &[u8], value: &[u8]) |w| w.put_parts(rtag::REC_PRED, &[records::RecPredRec { flags, key_len: len32(key)? }.as_bytes(), key, value]);
+    fn rec_put(flags: u32, ttl_s: u64, key: &[u8], value: &[u8]) |w| w.put_parts(rtag::REC_PUT, &[records::RecPutRec { flags, key_len: len32(key)?, ttl_s }.as_bytes(), key, value]);
     /// WORK (WORK_* op) with its staged `wk_ref` / `wk_target` / `wk_lifetime`.
     fn work(check: u32, op: u32, tail: &Staged) |w| w.put_pod_tail(tag::WORK, &wire::WorkRec { check, op }, tail.0.as_bytes());
     fn wk_ref(reference: &str) |w| w.put_text(tag::WK_REF, reference);
@@ -522,6 +515,26 @@ pub enum Answer<'a> {
     Other,
 }
 
+/// A record [`Answers`] cannot read; it reads as R_INVALID (`Fail::from`), and none is skipped. `lookup` names the
+/// LOOKUP slot of a malformed CHAIN_STATE (the wrong size, or a nonzero reserved field) so a plane marks that slot
+/// unread; it is `None` for any other malformed record, a CHAIN_STATE too short to name its slot included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnswerErr {
+    pub lookup: Option<u32>,
+}
+
+impl From<RecErr> for AnswerErr {
+    fn from(_: RecErr) -> Self {
+        AnswerErr { lookup: None }
+    }
+}
+
+impl From<AnswerErr> for Fail {
+    fn from(_: AnswerErr) -> Self {
+        Fail::refused(crate::fail::refused::R_INVALID)
+    }
+}
+
 /// The typed records of a core answer, in order.
 #[derive(Clone, Copy, Debug)]
 pub struct Answers<'a>(&'a [u8]);
@@ -537,22 +550,22 @@ impl<'a> Answers<'a> {
 }
 
 impl<'a> Iterator for Answers<'a> {
-    type Item = Result<Answer<'a>, Fail>;
+    type Item = Result<Answer<'a>, AnswerErr>;
     fn next(&mut self) -> Option<Self::Item> {
         let mut records = Records::new(self.0);
-        let rec = match records.next()? {
-            Ok(rec) => rec,
-            Err(e) => {
-                self.0 = &[];
-                return Some(Err(e.into()));
-            }
-        };
-        self.0 = records.rest();
-        Some(answer(&rec).map_err(Fail::from))
+        let rec = records.next()?;
+        self.0 = if rec.is_ok() { records.rest() } else { &[] };
+        Some(rec.map_err(AnswerErr::from).and_then(|rec| answer(&rec)))
     }
 }
 
-fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
+/// `tail` split after its first `at` bytes.
+fn split(tail: &[u8], at: u32) -> Result<(&[u8], &[u8]), RecErr> {
+    let at = usize::try_from(at).map_err(|_| RecErr::Truncated)?;
+    tail.split_at_checked(at).ok_or(RecErr::Truncated)
+}
+
+fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, AnswerErr> {
     Ok(match rec.tag {
         rtag::H_STATUS => Answer::HeadStatus(rec.pod::<records::U32Rec>()?.value),
         rtag::PAIR => {
@@ -575,24 +588,24 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
         tag::CAT_MEMBER => Answer::CatMember(rec.text()?),
         tag::LOOKUP_HIT => {
             let (hit, tail) = rec.pod_tail::<wire::LookupHit>()?;
-            let at = usize::try_from(hit.key_len).map_err(|_| records::RecErr::Truncated)?;
-            let (key, value) = tail
-                .split_at_checked(at)
-                .ok_or(records::RecErr::Truncated)?;
+            let (key, value) = split(tail, hit.key_len)?;
             Answer::LookupHit {
                 lookup: hit.lookup,
                 key,
                 value,
             }
         }
-        tag::CHAIN_STATE => {
-            let c = rec.pod::<wire::ChainState>()?;
-            Answer::ChainState {
+        tag::CHAIN_STATE => match rec.pod::<wire::ChainState>() {
+            Ok(c) if c._r == 0 => Answer::ChainState {
                 lookup: c.lookup,
                 len: c.len,
                 broken_at: c.broken_at,
+            },
+            _ => {
+                let lookup = rec.body.first_chunk::<4>().map(|s| u32::from_le_bytes(*s));
+                return Err(AnswerErr { lookup });
             }
-        }
+        },
         tag::COMMITTED => {
             let c = rec.pod::<wire::CommittedRec>()?;
             Answer::Committed {
@@ -679,10 +692,7 @@ fn answer<'a>(rec: &records::Rec<'a>) -> Result<Answer<'a>, records::RecErr> {
         }
         tag::TR_ITEM_STATE => {
             let (s, tail) = rec.pod_tail::<wire::TrustItemState>()?;
-            let at = usize::try_from(s.name_len).map_err(|_| records::RecErr::Truncated)?;
-            let (name, digests) = tail
-                .split_at_checked(at)
-                .ok_or(records::RecErr::Truncated)?;
+            let (name, digests) = split(tail, s.name_len)?;
             Answer::TrustItem {
                 verdict: s.verdict,
                 flags: s.flags,
@@ -1151,8 +1161,8 @@ pub fn describe<T: Plane>(d: &mut Describe<'_>) {
 pub mod surface {
     pub use super::Screened;
     pub use super::{
-        APPLIED, Answer, Answers, Arg, Body, CONFLICT, Held, IssuedCredential, Items, Out,
-        PRED_ABSENT, PRED_EQUALS, PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
+        APPLIED, Answer, AnswerErr, Answers, Arg, Body, CONFLICT, Held, IssuedCredential, Items,
+        Out, PRED_ABSENT, PRED_EQUALS, PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
     };
     pub use crate::fail::Fail;
     /// The most operations one COMMIT carries.
@@ -1288,4 +1298,43 @@ macro_rules! __typed_plane {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod chain_state_tests {
+    use super::*;
+
+    /// A malformed CHAIN_STATE (the wrong size, or a nonzero reserved field) is an error naming the LOOKUP slot it
+    /// answers, never dropped, so a plane marks that slot unread. A record too short to name a slot is a record
+    /// error; the valid state after them still reads.
+    #[test]
+    fn a_malformed_chain_state_is_an_error_carrying_its_lookup() {
+        let state = |lookup, _r| wire::ChainState {
+            lookup,
+            _r,
+            len: 5,
+            broken_at: 0,
+        };
+        let mut ans = Reply::new();
+        ans.put(tag::CHAIN_STATE, &4u32.to_le_bytes())
+            .expect("fits");
+        ans.put_pod(tag::CHAIN_STATE, &state(7, 1)).expect("fits");
+        ans.put(tag::CHAIN_STATE, &[1, 2]).expect("fits");
+        ans.put_pod(tag::CHAIN_STATE, &state(2, 0)).expect("fits");
+        let got: Vec<_> = Answers::new(ans.as_bytes()).collect();
+        assert_eq!(got.len(), 4);
+        assert!(matches!(got[0], Err(AnswerErr { lookup: Some(4) })));
+        assert!(matches!(got[1], Err(AnswerErr { lookup: Some(7) })));
+        assert!(matches!(got[2], Err(AnswerErr { lookup: None })));
+        assert!(matches!(
+            got[3],
+            Ok(Answer::ChainState {
+                lookup: 2,
+                len: 5,
+                broken_at: 0
+            })
+        ));
+        let fail = Fail::from(AnswerErr { lookup: Some(4) });
+        assert_eq!(fail.code(), crate::fail::refused::R_INVALID);
+    }
 }

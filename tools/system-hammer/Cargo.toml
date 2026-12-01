@@ -61,4 +61,8 @@ debug = "line-tables-only"
 # JSON: the same MattJackson sonic-rs fork at the rev the root workspace pins (root [patch.crates-io]).
 # crates.io sonic-rs 0.5.10 recurses in skip and overflows the stack on deep input (#451).
 [patch.crates-io]
+# upstream: https://github.com/cloudwego/sonic-rs/pull/278
+# upstream: https://github.com/cloudwego/sonic-rs/pull/279
+# upstream: https://github.com/cloudwego/sonic-rs/pull/270
+# upstream: pending to_writer_io (prepared on MattJackson/sonic-rs upstream/to-writer-io; owner files it)
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
