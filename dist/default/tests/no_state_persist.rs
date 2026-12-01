@@ -4,7 +4,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::io::Read;

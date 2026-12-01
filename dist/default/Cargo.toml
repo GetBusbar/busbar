@@ -7,6 +7,7 @@ version = "1.6.0"
 repository = "https://github.com/GetBusbar/busbar"
 publish = false
 build = "../../crates/busbar/build.rs"
+autotests = false # the root tests are four binaries: the [[test]] list below
 edition = "2021"
 # `rust-version` rationale: see busbar-kernel/Cargo.toml — one pinned number, set to what CI verifies.
 rust-version = "1.97"
@@ -611,71 +612,76 @@ dimpl = { version = "=0.9.0", default-features = false }
 [target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
 stats_alloc = { workspace = true }
 
-# These three boot the real binary on a config that names an admin token (the 1.5.5 shape), answered
-# by the operator credential's always-linked row.
+# THE ROOT TESTS (CI-SLO, autotests = false above): every tests/*.rs is a module of one of four test binaries
+# (tests/root_N/main.rs), so the suite links four times instead of once per file (~190 links of the whole test
+# dependency graph were most of each macos-root shard's `cargo test --no-run`). A test's id is
+# busbar-default::root_N <file>::<test>. Separate binaries stay only where something names the binary or a
+# bare test name, or the process is the test's subject:
+# - freed_memory_holds_no_credential(_h2): each installs its own #[global_allocator];
+# - cap_perf_streams_2000, e2e_idle_connection_memory, e2e_keepalive_latency: ci/perf-cap-tests.txt and the
+#   .config/nextest.toml perf filters name busbar-default::<binary> and the bare test;
+# - e2e_load_smoke, e2e_xdialect, mcp_stdio_serve, sigv4_both_ways: .config/nextest.toml overrides name the
+#   binary or a bare test name (threads, test groups, slow timeouts, serial runs);
+# - default_config_no_outbound: busbar-ci engine-linux-only.yml runs it by --test name;
+# - e2e_no_phone_home: it sets TMPDIR for its own process and reads its own executable;
+# - decisions_hooks: a tests/product file, outside tests/.
 [[test]]
-name = "boot_lines_neutrality"
-path = "tests/boot_lines_neutrality.rs"
+name = "root_1"
+path = "tests/root_1/main.rs"
 
 [[test]]
-name = "no_data_dir_neutrality"
-path = "tests/no_data_dir_neutrality.rs"
+name = "root_2"
+path = "tests/root_2/main.rs"
 
 [[test]]
-name = "law7_direct_model_route"
-path = "tests/law7_direct_model_route.rs"
+name = "root_3"
+path = "tests/root_3/main.rs"
 
-# Boots the real binary on a config that names an admin token and one decisions model: it needs the
-# operator credential's linked row and the decisions plane's door.
 [[test]]
-name = "decisions_served"
-path = "tests/decisions_served.rs"
+name = "root_4"
+path = "tests/root_4/main.rs"
+
+[[test]]
+name = "freed_memory_holds_no_credential"
+path = "tests/freed_memory_holds_no_credential.rs"
+
+[[test]]
+name = "freed_memory_holds_no_credential_h2"
+path = "tests/freed_memory_holds_no_credential_h2.rs"
+
+[[test]]
+name = "cap_perf_streams_2000"
+path = "tests/cap_perf_streams_2000.rs"
+
+[[test]]
+name = "e2e_idle_connection_memory"
+path = "tests/e2e_idle_connection_memory.rs"
+
+[[test]]
+name = "e2e_keepalive_latency"
+path = "tests/e2e_keepalive_latency.rs"
+
+[[test]]
+name = "e2e_load_smoke"
+path = "tests/e2e_load_smoke.rs"
+
+[[test]]
+name = "e2e_xdialect"
+path = "tests/e2e_xdialect.rs"
+
+[[test]]
+name = "mcp_stdio_serve"
+path = "tests/mcp_stdio_serve.rs"
+
+[[test]]
+name = "sigv4_both_ways"
+path = "tests/sigv4_both_ways.rs"
 
 # Boots the real binary with the webrequest hook image dropped in and decisions hooks bound (the
 # native path of the cases 239c3bddf6 deleted with the door router).
 [[test]]
 name = "decisions_hooks"
 path = "tests/product/decisions_hooks.rs"
-
-[[test]]
-name = "root_listeners_are_the_connectors"
-path = "tests/root_listeners_are_the_connectors.rs"
-
-# Boots the real binary with the webhook sink at a target the host refuses, and reads the audit
-# chain through the admin API: it needs the operator credential's row and the webhook sink linked.
-[[test]]
-name = "bind_refusal_audited"
-path = "tests/bind_refusal_audited.rs"
-
-[[test]]
-name = "admin_bound_before_healthz"
-path = "tests/admin_bound_before_healthz.rs"
-
-[[test]]
-name = "admin_mtls_refuses_certless_client"
-path = "tests/admin_mtls_refuses_certless_client.rs"
-
-# Boots the real binary with an admin token and a Prometheus scrape, and reads both.
-[[test]]
-name = "provider_key_never_surfaces"
-path = "tests/provider_key_never_surfaces.rs"
-
-# Boots the real binary, then reloads onto another provider and pool (DIET-BUSBAR MR3).
-[[test]]
-name = "apply_serves_the_new_providers_and_pools"
-path = "tests/apply_serves_the_new_providers_and_pools.rs"
-
-# Boots the real binary on a 1.5.5 document with a per-request fee through the first boot's upgrade,
-# and reads one request's exact charge through the admin usage view.
-[[test]]
-name = "e2e_1_5_5_fee_migrates"
-path = "tests/e2e_1_5_5_fee_migrates.rs"
-
-# Boots the real binary on a 1.5.5 document with root `models:` and no `pools:`, and reads the
-# config.yaml the first boot's upgrade writes.
-[[test]]
-name = "a_1_5_5_root_models_upgrade_is_written"
-path = "tests/a_1_5_5_root_models_upgrade_is_written.rs"
 
 # Boots the image's shipped default, which names the operator credential (`admin-tokens`).
 [[test]]

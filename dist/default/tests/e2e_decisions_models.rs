@@ -16,8 +16,8 @@
 #![cfg(unix)]
 #![cfg(all(linked_section_pools, linked_section_decisions))]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{bearer, chat_answer, send, Deployment, Node, Reply, Scripted};

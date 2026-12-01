@@ -20,8 +20,8 @@
     linked_section_streams
 ))]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use std::io::{Read, Write};
 use std::sync::mpsc as std_mpsc;

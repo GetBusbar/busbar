@@ -19,9 +19,7 @@
 
 #![cfg(unix)]
 
-mod common;
-mod e2e_support;
-mod witness_support;
+use crate::witness_support;
 
 use std::net::TcpListener;
 use std::time::Duration;
