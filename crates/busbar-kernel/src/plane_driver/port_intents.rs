@@ -2385,7 +2385,9 @@ fn channel_ready_refused<'i>(exchange: u32, denied: &RecordsDenied) -> Piece<'i>
             R_RATE_LIMITED,
             "the channel ready tail limit is reached",
         ),
-        RecordsDenied::Unavailable => (502, F_UNAVAILABLE, "the channel ready tail was not kept"),
+        RecordsDenied::Unavailable | RecordsDenied::Refused => {
+            (502, F_UNAVAILABLE, "the channel ready tail was not kept")
+        }
     };
     let mut reply = Reply::new();
     let put = encode_refusal(&mut reply, status, code, text);
@@ -2444,7 +2446,9 @@ fn rv_failed<'i>(exchange: u32, denied: &RecordsDenied, text: Option<&str>) -> P
             (400, R_INVALID, "the media session description was refused")
         }
         RecordsDenied::Quota => (429, R_RATE_LIMITED, "the media session limit is reached"),
-        RecordsDenied::Unavailable => (502, F_UNAVAILABLE, "the media session is unavailable"),
+        RecordsDenied::Unavailable | RecordsDenied::Refused => {
+            (502, F_UNAVAILABLE, "the media session is unavailable")
+        }
     };
     let mut reply = Reply::new();
     let put = encode_refusal(&mut reply, status, code, text.unwrap_or(fixed));
@@ -2478,7 +2482,7 @@ fn denied_status(denied: &RecordsDenied) -> u32 {
     match denied {
         RecordsDenied::Quota => R_RATE_LIMITED,
         RecordsDenied::TooLarge | RecordsDenied::Invalid => R_INVALID,
-        RecordsDenied::Unavailable => R_UNSUPPORTED,
+        RecordsDenied::Unavailable | RecordsDenied::Refused => R_UNSUPPORTED,
     }
 }
 

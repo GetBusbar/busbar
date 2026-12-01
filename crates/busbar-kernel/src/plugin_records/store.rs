@@ -65,8 +65,10 @@ pub struct StoreRecords {
     /// `None`: the store's own clock (production). `Some`: a stated clock, for a single-clock rig.
     clock: Option<fn() -> u64>,
     in_doubt: InDoubt,
-    /// REC_SEALED's seal, from core's at-rest key; `None`: no key, every sealed Need is `Unavailable`.
+    /// REC_SEALED's seal, from core's at-rest key; `None`: no key, every sealed Need is `Refused`.
     seal: Option<RowSeal>,
+    /// The config names no `store:` (UD-09): this is core's process table, and every sealed Need is `Refused`.
+    storeless: bool,
 }
 
 impl StoreRecords {
@@ -80,6 +82,7 @@ impl StoreRecords {
             store,
             clock: None,
             seal: None,
+            storeless: false,
         }
     }
 
@@ -92,16 +95,34 @@ impl StoreRecords {
             store,
             clock: Some(clock),
             seal: None,
+            storeless: false,
         }
     }
 
     /// REC_SEALED records sealed under keys derived from `at_rest_key` (core's at-rest key: `auth.signing_key`,
     /// as caller connections). `None`, or a key shorter than 32 bytes: no seal, and every sealed Need answers
-    /// `Unavailable` and writes nothing. Every node sharing the store must state the same key.
+    /// `Refused` and writes nothing. Every node sharing the store must state the same key.
     #[must_use]
     pub fn with_at_rest_key(mut self, at_rest_key: Option<&[u8]>) -> Self {
         self.seal = at_rest_key.and_then(|key| RowSeal::new(SEALED_LABEL, key));
         self
+    }
+
+    /// `true`: the config names no `store:` (UD-09) and these records live on core's process table. Plain
+    /// records keep working for the life of the process; every REC_SEALED Need answers `Refused` (the plugin's
+    /// DENIED): a sealed record is kept for later, which a store-less deployment cannot do.
+    #[must_use]
+    pub fn with_storeless(mut self, storeless: bool) -> Self {
+        self.storeless = storeless;
+        self
+    }
+
+    /// REC_SEALED's seal; `Refused` (permanent) with no `store:` or no at-rest key, never `Unavailable`.
+    fn sealing(&self) -> Result<&RowSeal, RecordsDenied> {
+        if self.storeless {
+            return Err(RecordsDenied::Refused);
+        }
+        self.seal.as_ref().ok_or(RecordsDenied::Refused)
     }
 
     /// Collect a bounded pass of this owner's retained writes, including canceled
@@ -563,8 +584,7 @@ impl StoreRecords {
         self.run(who, &ops).await
     }
 
-    /// `value` sealed under REC_SEALED's seal, bound to (plugin, instance, scope, key). No seal (no at-rest
-    /// key) is `Unavailable`.
+    /// `value` sealed under REC_SEALED's seal, bound to (plugin, instance, scope, key) ([`Self::sealing`]).
     fn sealed_value(
         &self,
         who: &Caller<'_>,
@@ -572,7 +592,7 @@ impl StoreRecords {
         key: &[u8],
         value: &[u8],
     ) -> Result<Vec<u8>, RecordsDenied> {
-        let seal = self.seal.as_ref().ok_or(RecordsDenied::Unavailable)?;
+        let seal = self.sealing()?;
         let binding = sealed_binding(who, scope, key).ok_or(RecordsDenied::TooLarge)?;
         seal.seal(&binding, value).ok_or(RecordsDenied::Unavailable)
     }
@@ -631,7 +651,7 @@ impl StoreRecords {
         sink: &mut (dyn FnMut(&[u8]) + Send),
     ) -> Result<bool, RecordsDenied> {
         sized(key, &[])?;
-        let seal = self.seal.as_ref().ok_or(RecordsDenied::Unavailable)?;
+        let seal = self.sealing()?;
         let binding = sealed_binding(who, scope, key).ok_or(RecordsDenied::TooLarge)?;
         let records = self.scoped(who)?;
         let (found, at) = records
