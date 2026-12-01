@@ -443,6 +443,87 @@ fn a_settled_plane_bag_that_rewrites_a_core_word_is_refused() {
     assert_eq!(refused.word(), "CONFIG");
 }
 
+/// A plane section whose declared registrations (`/servers/*`) carry the operator's own `hooks:`
+/// attach lists (DESIGN-REVIEW M4): `s` names two hooks, `t` none.
+const REGISTERED_PLANE: &str = "config_version: 1\nplane:\n  old: true\n  servers:\n    s: { url: \"https://a.example/rpc\", hooks: [audit, redact] }\n    t: { url: \"https://b.example/rpc\" }\nstore: {module: m}\n";
+
+/// The plane's declared registration pointer.
+const SERVERS: &str = "/servers/*";
+
+/// The plane's settled answer for its block, filed as the boot files it.
+fn registered_plane(settings: &str) -> Settled {
+    plane_block(settings)
+}
+
+/// A stamped boot's write-back of a plane, step by step as core runs it: the read lifts each
+/// registration's `hooks:` off the block (`config::prepass`), the boot splits the registrations'
+/// core fields off the plane's bag (`declared_planes`), the plane settles its bag (here: drops
+/// `old`, adds `format`), core reattaches its fields (`Declared::reattach`) and the write-back files
+/// the result over the block (`settle_block`). Every registration keeps the operator's `hooks:` list.
+#[test]
+fn a_plane_write_back_keeps_each_registrations_hooks_list() {
+    let doc: Value = yaml::from_str(REGISTERED_PLANE).unwrap();
+    let mut section = doc.at("plane").clone();
+    let lifted = busbar_kernel::config::min3::lift_registration_hooks(
+        "plane",
+        &mut section,
+        &[SERVERS],
+        &[],
+    )
+    .expect("bare hook names");
+    assert_eq!(
+        lifted.get("plane/s").map(Vec::as_slice),
+        Some(&["audit".to_owned(), "redact".to_owned()][..])
+    );
+    let authored =
+        busbar_contract::json::parse_value(&busbar_contract::json::to_vec(&section).unwrap())
+            .unwrap();
+    let split = busbar_kernel::upstreams::declared(
+        "plane",
+        &authored,
+        &[SERVERS],
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .expect("the registrations split");
+    assert!(
+        busbar_contract::json::pointer(&split.visible_bag, "/servers/s/hooks").is_none(),
+        "the plane never reads a registration's `hooks:`"
+    );
+    let complete = split
+        .reattach(&busbar_contract::json::json!({"format": 2, "servers": {"s": {}, "t": {}}}))
+        .expect("core reattaches its fields");
+    let settled = busbar_contract::json::to_string(&complete).unwrap();
+    let applied = apply(REGISTERED_PLANE, &[registered_plane(&settled)], true).unwrap();
+    let doc = tree(&applied);
+    let written: Value = yaml::from_str(REGISTERED_PLANE).unwrap();
+    assert_eq!(doc.at("plane").get("format"), Some(&json("2")));
+    for member in ["s", "t"] {
+        let at = |tree: &Value| tree.at("plane").at("servers").at(member).clone();
+        assert_eq!(
+            at(&doc).get("hooks"),
+            at(&written).get("hooks"),
+            "`plane.servers.{member}.hooks` is core's and stays as written:\n{}",
+            applied.text()
+        );
+        assert_eq!(at(&doc).get("url"), at(&written).get("url"));
+    }
+}
+
+/// A plugin never authors a registration's `hooks:`: a settled bag stating one (another list for a
+/// registration that has one, or a list for one that has none) is refused, nothing written.
+#[test]
+fn a_settled_plane_bag_stating_a_registrations_hooks_is_refused() {
+    for bag in [
+        r#"{"format":2,"servers":{"s":{"url":"https://a.example/rpc","hooks":["audit"]},"t":{"url":"https://b.example/rpc"}}}"#,
+        r#"{"format":2,"servers":{"s":{"url":"https://a.example/rpc"},"t":{"url":"https://b.example/rpc","hooks":["audit"]}}}"#,
+    ] {
+        let refused = apply(REGISTERED_PLANE, &[registered_plane(bag)], true)
+            .expect_err("a plane never writes a registration's hooks");
+        assert_eq!(refused.word(), "CONFIG", "{bag}");
+        assert!(refused.to_string().contains("hooks"), "{refused}");
+    }
+}
+
 /// The settled LIMITS and ROUTE_MEDIA answers are never filed into config.yaml: the grammar has no `limits` or
 /// `routes` key, so writing one would break the next boot. The document comes out as it went in.
 #[test]
