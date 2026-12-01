@@ -2680,8 +2680,10 @@ fn delegated_mint_max_ttl_above_24h_is_refused() {
 
 #[test]
 fn watch_lines_enforce_the_approved_ceiling_and_memory_must_be_addressable() {
-    let mut limits = config::LimitsResolved::default();
-    limits.plane_watch_lines = 4096;
+    let mut limits = config::LimitsResolved {
+        plane_watch_lines: 4096,
+        ..Default::default()
+    };
     let mut errors = Vec::new();
     super::validate_limits(&limits, &mut errors);
     assert!(errors.is_empty());
