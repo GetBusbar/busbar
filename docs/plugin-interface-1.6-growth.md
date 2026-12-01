@@ -297,9 +297,9 @@ Rows 4 (`F_NAMED_UNIT`), 6 (`member_set`), 12 (`FB_ATOMIC_COMMIT`) and 18 (`TAKE
   `PUSH_TARGET` 0x0200 (`PushTargetRec { check, flags, ttl_s }`, flags 0 = SET or `PT_DELETE` 1, nested `PUSH_REF` =
   the task); core answers in the `P_PUSH` 0x8000_0000 piece with `PushAns { check, status }` (+ the target's reference
   after a SET). Without `D_HELD_PUSH` a PUSH_TARGET or held PUSH is answered R_UNSUPPORTED.
-- Row 10: `UsageClassRec { unit, flags, expected_units }`: `flags` replaces the reserved `_r`. 0 = price required (a lane
-  whose rate card does not price the class is refused at config apply); `UC_PRICE_OPTIONAL` 1 = unpriced costs
-  nothing; any other bit is DescribeInvalid.
+- Row 10 (superseded by SDK rc.2): the plane's usage-class flags left with its money records. A plane states
+  its ledger things with the generic `D_LEDGER` item, and every thing may stay unpriced: it is recorded, billed
+  nothing and never refuses a configuration.
 - Row 11: `USAGE_UNREAD` 0x0202, one reason byte `UR_UNREADABLE` 1 or `UR_TRUNCATED` 2 (any other is FAULT
   BadRecords), at most once per answer: the one form of "this usage could not be read".
 - Row 14: the FFI `Call` record is 72 bytes, the pair mask `pairs` last (bit i: blob i is a pair list the host built);

@@ -1167,3 +1167,7 @@ mod docs_terms;
 /// FINISH-g4-plugin-login T6: the docs say native hosted sign-in is served.
 #[path = "hosted_login_docs.rs"]
 mod hosted_login_docs;
+
+/// SDK rc.2 M2: the docs do not state the retired price-required refusal.
+#[path = "docs_unpriced_rule.rs"]
+mod docs_unpriced_rule;
