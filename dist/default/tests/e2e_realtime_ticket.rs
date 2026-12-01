@@ -18,9 +18,8 @@
     linked_section_streams
 ))]
 
-mod common;
-mod e2e_support;
-mod realtime_calls;
+use crate::e2e_support;
+use crate::realtime_calls;
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;

@@ -14,8 +14,8 @@
 #![cfg(unix)]
 #![cfg(linked_section_tools)]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use std::path::Path;
 

@@ -8,7 +8,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_decisions)]
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

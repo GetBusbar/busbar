@@ -13,8 +13,8 @@
 #![cfg(unix)]
 #![cfg(linked_section_agents)]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 use e2e_support::xdialect::signed_card;
 
 use std::net::TcpListener;

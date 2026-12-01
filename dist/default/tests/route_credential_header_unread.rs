@@ -11,7 +11,7 @@
 
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 use common::boot;
 
 use std::io::{Read, Write};
@@ -296,7 +296,7 @@ fn with_an_operator_but_no_twilio_instance_the_twilio_route_is_unmounted() {
     linked_section_decisions,
     linked_section_streams
 ))]
-mod e2e_support;
+use crate::e2e_support;
 
 #[cfg(all(
     linked_section_pools,
