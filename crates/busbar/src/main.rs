@@ -2218,7 +2218,7 @@ fn listener_tls(
             .unwrap_or_else(|error| die(error.to_string()));
     Some(ListenerTls {
         security,
-        mtls: tls.client_ca.is_some(),
+        mtls: tls.requires_client_cert(),
     })
 }
 

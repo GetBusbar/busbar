@@ -166,6 +166,15 @@
       "kind": "struct",
       "transparent": false
     },
+    "ClientAuth": {
+      "deny_unknown_fields": false,
+      "kind": "enum",
+      "transparent": false,
+      "variants": [
+        "optional",
+        "required"
+      ]
+    },
     "ConfigMgmtCfg": {
       "deny_unknown_fields": true,
       "fields": {
@@ -1548,6 +1557,10 @@
         "cert": {
           "optional": false,
           "type": "SecretRef"
+        },
+        "client_auth": {
+          "optional": true,
+          "type": "ClientAuth"
         },
         "client_ca": {
           "optional": true,
