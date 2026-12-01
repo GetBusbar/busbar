@@ -1,3 +1,6 @@
+# PT2a F2 C.2 (W-MCP-F2-DESIGN): the probe schedule sights members (PlaneTrust::due gets its caller, DX_RESIGHT runs a sighting):
+# busbar-kernel 197662 -> 197878 (+216), busbar 55424 -> 55478 (+54); total 432386 -> 432656 (+270).
+# Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec (28 Nov ruling).
 # PT2a F2 (W-MCP-F2-DESIGN, MR !3497): every DETACH key registers, held channels idle-close, one shared signal copy:
 # busbar-kernel 197595 -> 197662 (+67); dev drift re-taken (busbar 55429 -> 55424, busbar-core-admin 22175 -> 22174); total 432323 -> 432386 (+63).
 # Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec (28 Nov ruling).
@@ -125,7 +128,7 @@
 # by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # Dev skew since the !3421 re-take (dev f8207e309e, counted by core_lines.rs count_tree): total 432204 -> 432219, +15 = busbar-core-oauth2 +9 (1dc3ed2ac7, RFC 8414 document lists private_key_jwt and ES256/PS256, merge d3fbeda0a6), busbar-ffi +9 (3e6c4837a0, aikido mac_acl AclText owning type, merge 0aa0af8474), busbar-core-admin +1 (823347b276, xdialect check 4 handlers.rs), busbar -2, busbar-migrate -2. Each merged with no engine test shard run, so the gate never saw it (dev test 260200 red on this row). Rows re-taken at that tip. PM ACK pending under the 28 Nov ruling (CORE-SIZE-PLAN admissions).
 # crate	lines
-busbar	55424
+busbar	55478
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	19430
@@ -135,7 +138,7 @@ busbar-core-oauth2	9310
 busbar-crypto	2718
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	197662
+busbar-kernel	197878
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -147,4 +150,4 @@ busbar-plugin-sdk	37412
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21217
-total	432386
+total	432656

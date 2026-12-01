@@ -564,6 +564,13 @@ impl CoreTrustBook {
             .collect()
     }
 
+    /// Whether the one upstream `party` of this plane instance is due re-verification now: [`Self::due`] for one
+    /// member, read without listing the others (the probe service asks it per member on its tick).
+    #[must_use]
+    pub fn due_member(&self, plane: &Caller<'_>, party: &str) -> bool {
+        self.book.due_one(plane.name, party, (self.clock_ms)())
+    }
+
     /// Round 7. TRUST_VERIFY: verify `signatures` (JSON array of `{protected, signature}`; empty = none) over
     /// `payload` with the authenticity root configured for (`plane.name`, `party`) in TRUST_APPROVAL. The root's
     /// key selects the algorithm (through `busbar-crypto`'s JWS verify, I12); a header naming another algorithm
