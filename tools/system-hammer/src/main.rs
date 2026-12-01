@@ -641,4 +641,68 @@ mod tests {
         assert_eq!(std::fs::read_to_string(text).unwrap(), "previous table");
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    /// D9 `--pgo-tsv`: plane-requests.tsv counts the answered requests of the ok cases per plane: a `plane-<name>` scenario
+    /// in its plane, admin-ops in none, every other scenario in the request relay.
+    #[test]
+    fn requests_are_counted_per_plane_over_ok_cases() {
+        let case = |scenario: &str, status: &str, ok: u64| run::CaseResult {
+            scenario: scenario.into(),
+            status: status.into(),
+            ok,
+            ..Default::default()
+        };
+        let results = [
+            case("llm-core", "ok", 900),
+            case("store-postgres", "ok", 100),
+            case("plane-mcp", "ok", 300),
+            case("plane-decisions", "failed", 50),
+            case("admin-ops", "ok", 70),
+        ];
+        let planes = pgo_tsv::plane_requests(&results);
+        assert_eq!(planes.get("relay"), Some(&1000));
+        assert_eq!(planes.get("mcp"), Some(&300));
+        assert_eq!(planes.get("decisions"), None);
+        assert_eq!(pgo_tsv::render(&planes), "mcp\t300\nrelay\t1000\n");
+    }
+
+    /// D9 `--pgo-tsv`: slot-runs.tsv counts a plugin's scenario only when every case of it was ok.
+    #[test]
+    fn a_plugin_counts_only_scenarios_that_passed() {
+        let ran = vec![
+            (vec!["busbar-store-postgres".to_owned()], true),
+            (
+                vec![
+                    "busbar-store-postgres".to_owned(),
+                    "busbar-export-file".to_owned(),
+                ],
+                false,
+            ),
+        ];
+        let slots = pgo_tsv::slot_runs(&ran);
+        assert_eq!(slots.get("busbar-store-postgres"), Some(&1));
+        assert_eq!(slots.get("busbar-export-file"), Some(&0));
+    }
+
+    /// D9 `--pgo-tsv <dir>`: both tables are written into the dir (created if missing), as busbar-release pgo-mix check reads them.
+    #[test]
+    fn pgo_tsv_writes_both_tables_into_the_dir() {
+        let root = std::env::temp_dir().join(format!("hammer-pgo-tsv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("pgo");
+        let results = [run::CaseResult {
+            scenario: "plane-a2a".into(),
+            status: "ok".into(),
+            ok: 40,
+            ..Default::default()
+        }];
+        let ran = vec![(vec!["busbar-store-sqlite".to_owned()], true)];
+        let written = pgo_tsv::write(&dir, &results, &ran);
+        let planes = std::fs::read_to_string(dir.join("plane-requests.tsv"));
+        let slots = std::fs::read_to_string(dir.join("slot-runs.tsv"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(planes.unwrap(), "a2a\t40\n");
+        assert_eq!(slots.unwrap(), "busbar-store-sqlite\t1\n");
+    }
 }
