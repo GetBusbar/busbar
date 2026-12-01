@@ -147,9 +147,3 @@ retired_header = "x-admin-token"
 # presents a credential in: withheld from every plane, kept by no keep list, never a record label.
 [package.metadata.busbar.client-credentials]
 fields = "x-api-key api-key x-goog-api-key x-amz-security-token"
-
-# Change-based selection (busbar-ci-checks select.rs): build.rs reads this package's own files, the core dir
-# `[package.metadata.busbar.core]` names for the package that runs it (dist/default: crates/busbar, a unit it depends
-# on) and its dependencies' metadata. Each read prints a rerun-if-changed line, which `inputs --dep-info` checks.
-[package.metadata.busbar.select]
-build-reads = []
