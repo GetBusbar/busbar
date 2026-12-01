@@ -371,14 +371,19 @@ impl ChannelDriver {
             subject: key.subject,
         });
         state.live = Some(Arc::clone(&generation));
-        let idle = match (&upstream.command, stdio) {
-            (Some(command), true) => Some(Duration::from_secs(if command.idle_s == 0 {
-                DEFAULT_IDLE_S
-            } else {
-                command.idle_s
-            })),
-            _ => None,
-        };
+        // A generation nothing is attached to for the idle time is closed (not an end the respawn schedule
+        // counts): at the upstream's `command.idle_s` (0, or no command: the default). A stdio child has one only
+        // with a command; a held request always does, so a held stream never outlives its last attachment by more
+        // than that.
+        let idle_s =
+            upstream
+                .command
+                .as_ref()
+                .map_or(DEFAULT_IDLE_S, |command| match command.idle_s {
+                    0 => DEFAULT_IDLE_S,
+                    idle_s => idle_s,
+                });
+        let idle = (!stdio || upstream.command.is_some()).then(|| Duration::from_secs(idle_s));
         let run = Run {
             shared: Arc::clone(&self.shared),
             channel: Arc::clone(channel),

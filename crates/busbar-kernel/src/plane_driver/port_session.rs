@@ -2169,13 +2169,10 @@ impl Answer {
                 tail: self.lent.put(tail),
             }),
             PlaneOut::WakeAt(mono_ns) => self.wake_at = Some(mono_ns),
-            PlaneOut::Detach { ttl_s, flags, key } => {
-                self.detach = Some(Detach {
-                    ttl_s,
-                    flags,
-                    key: key.into(),
-                });
-            }
+            PlaneOut::Detach { ttl_s, flags, key } => match self.detach.as_mut() {
+                Some(detach) => detach.merge(Detach::new(ttl_s, flags, key)),
+                None => self.detach = Some(Detach::new(ttl_s, flags, key)),
+            },
             _ => self.later = true,
         }
         Ok(())
