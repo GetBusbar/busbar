@@ -748,6 +748,34 @@ where
                     .map_err(record_err)?;
                 res.set(u64::from(won), 0);
             }
+            RecordNeed::GetSealed(key) => {
+                let mut put = Ok(());
+                let found = self
+                    .records
+                    .get_sealed(cx, scope, key, &mut |v: &[u8]| {
+                        put = sized(v).and_then(|()| res.put0(v));
+                    })
+                    .await
+                    .map_err(record_err)?;
+                put?;
+                res.set(u64::from(found), 0);
+            }
+            RecordNeed::PutSealed(key, value, ttl) => {
+                sized(value)?;
+                self.records
+                    .put_sealed(cx, scope, key, value, ttl)
+                    .await
+                    .map_err(record_err)?;
+            }
+            RecordNeed::ClaimSealed(key, value, ttl) => {
+                sized(value)?;
+                let won = self
+                    .records
+                    .claim_sealed(cx, scope, key, value, ttl)
+                    .await
+                    .map_err(record_err)?;
+                res.set(u64::from(won), 0);
+            }
             RecordNeed::Del(key) => {
                 self.records.del(cx, scope, key).await.map_err(record_err)?;
             }

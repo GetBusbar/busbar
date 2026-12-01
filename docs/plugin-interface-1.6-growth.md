@@ -291,6 +291,26 @@ TIMEOUT, UNAVAILABLE; a second CHILD in one parent unit answers the first result
 (`ChildAnswer { status: u16, body: SecureVec }`). Host side: `Need::Child { payload }`, `Needs::child` (a host
 that serves no grant answers DENIED). In the `mechanism!` block: moves CORE_FP like APPEND did.
 
+`need::need_flag::REC_SEALED: u32 = 0x8` (H-MCP-AUTHZ N1; Owner-Ruling: ABI-CHANGE-IS-ROUTINE (additive); PT2b must
+carry it) — a generic, kind-generic RECORD bit: any kind whose row allows RECORD may set it. The RECORD flags word
+holds the sub-op in its low three bits (`need_flag::REC_OP_MASK` = 0x7, REC_GET 1 ..= REC_COMMIT 6); REC_SEALED is
+the lowest free bit above them. It is valid on REC_GET, REC_PUT and REC_CLAIM only, each otherwise exactly the plain
+op's shape (same `a`/`b`, same arguments); on REC_DEL, REC_LIST, REC_COMMIT, alone, or beside an unknown bit it is
+INVALID. Core seals the value at rest: AES-256-CTR, then HMAC-SHA256 over the binding, the IV and the ciphertext,
+both keys HKDF-SHA256-derived from core's at-rest key (`auth.signing_key`, as caller connections) under the label
+`busbar.records.sealed.v1`, all through the `busbar-crypto` facade (kernel `row_seal.rs`, the one construction caller
+connections also use). The MAC binds (plugin, instance, scope, key), so a row copied to another key, scope or instance,
+altered, or read under another at-rest key does not open (UNAVAILABLE, never data). A sealed GET of a plain record, and
+a plain GET, LIST or COMMIT EQUALS of a sealed one, is INVALID; ABSENT, PRESENT, CLAIM and DEL judge presence only and
+work on either form; a COMMIT PUT always writes a plain record (the nested REC_PUT's flags are a different word,
+`records::commit`, and do not carry the bit). The expiry stays in the clear (TTL and sweep work unchanged). A node with
+no at-rest key answers every sealed Need UNAVAILABLE and writes nothing; a deployment with no store refuses the RECORD
+Need as before. The plugin never holds the key. Plugin side: `need::Record::GetSealed { key }`,
+`Record::PutSealed { key, value, ttl_s }`, `Record::ClaimSealed { key, value, ttl_s }` (new variants; answers as
+`Get`/`Put`/`Claim`: `RecordOut::Value`/`Done`/`Won`). Host side: `RecordNeed::{GetSealed, PutSealed, ClaimSealed}`,
+`PluginRecords::{get_sealed, put_sealed, claim_sealed}` (default UNAVAILABLE). In the `mechanism!` block (with
+`REC_OP_MASK`): moves the generic FP.
+
 `need::op::CREDENTIAL` (12) is plane-only. The flags select `credential::MINT` (1) or
 `credential::REVOKE` (2). An async Need carries the argument in arg0, with args 1 through 3
 empty and `a`, `b`, `secret` and `trust` zero. It answers `DENIED` because the callback has

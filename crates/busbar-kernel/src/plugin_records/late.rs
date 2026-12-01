@@ -172,4 +172,42 @@ impl<R: PluginRecords> PluginRecords for LateRecords<R> {
             None => Err(RecordsDenied::Unavailable),
         }
     }
+    async fn put_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+    ) -> Result<(), RecordsDenied> {
+        match self.slot.get() {
+            Some(records) => records.put_sealed(who, scope, key, value, ttl_s).await,
+            None => Err(RecordsDenied::Unavailable),
+        }
+    }
+    async fn claim_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+    ) -> Result<bool, RecordsDenied> {
+        match self.slot.get() {
+            Some(records) => records.claim_sealed(who, scope, key, value, ttl_s).await,
+            None => Err(RecordsDenied::Unavailable),
+        }
+    }
+    async fn get_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        sink: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<bool, RecordsDenied> {
+        match self.slot.get() {
+            Some(records) => records.get_sealed(who, scope, key, sink).await,
+            None => Err(RecordsDenied::Unavailable),
+        }
+    }
 }
