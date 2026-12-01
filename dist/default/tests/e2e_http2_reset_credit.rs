@@ -14,8 +14,7 @@
     linked_section_streams
 ))]
 
-mod common;
-mod e2e_support;
+use crate::e2e_support;
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};

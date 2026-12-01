@@ -13,8 +13,8 @@
 
 #![cfg(unix)]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use std::time::{Duration, Instant};
 

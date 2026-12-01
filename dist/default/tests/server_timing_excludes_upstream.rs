@@ -10,7 +10,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
-mod common;
+use crate::common;
 
 use busbar_contract::json;
 use std::io::{Read, Write};

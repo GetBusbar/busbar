@@ -8,7 +8,7 @@
 //! the configuration is valid (upgrade-1-6 job 70588: five capture cells never booted on
 //! BUSBAR-3131 "unknown exporter").
 
-mod common;
+use crate::common;
 
 #[cfg(linked_section_pools)]
 mod upgrade {

@@ -3,7 +3,7 @@
 
 #![cfg(linked_section_tools)]
 
-mod common;
+use crate::common;
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
