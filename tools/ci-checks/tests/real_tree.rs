@@ -99,6 +99,59 @@ fn the_interface_move_leaves_no_finding_of_its_four_boundary_groups() {
     );
 }
 
+/// Core knows kinds (owner, 23 Nov: "any mention of or behaviour for a specific plugin is a major fail"): the
+/// real-tree scan above reads only `plugins.yaml`, so a plugin outside it (the enterprise images, which carry
+/// no `vocabulary:` here) is a word core could name unseen. This runs the same scan with their distinctive
+/// words as `--words` (the enterprise stamps' slot) and holds core's tree to no S2 or S3 finding of one.
+/// The list is the enterprise plugin repositories' own names, less the kind where the rest is a common word
+/// (`oracle`, `s3`); it lives here, in test code, never in core's product source.
+#[test]
+fn core_tree_names_no_enterprise_plugin() {
+    const ENTERPRISE: [&str; 14] = [
+        "active-directory",
+        "entra",
+        "google-workspace",
+        "scim",
+        "export-s3",
+        "splunk",
+        "aws-secrets-manager",
+        "azure-key-vault",
+        "cyberark",
+        "google-secret-manager",
+        "dynamodb",
+        "mongodb",
+        "mssql",
+        "store-oracle",
+    ];
+    let words = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("enterprise-words.txt");
+    std::fs::write(&words, ENTERPRISE.join("\n")).expect("write the enterprise words");
+    let output = Command::new(env!("CARGO_BIN_EXE_busbar-ci-checks"))
+        .arg("core-boundary")
+        .arg("--words")
+        .arg(&words)
+        .output()
+        .expect("run busbar-ci-checks core-boundary --words");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let named: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("(S2 concept-words)") || line.contains("(S3 "))
+        .filter(|line| {
+            ENTERPRISE
+                .iter()
+                .any(|word| line.contains(&format!("`{word}`")))
+        })
+        .collect();
+    assert!(
+        named.is_empty(),
+        "core names an enterprise plugin:\n{}",
+        named.join("\n")
+    );
+}
+
 /// The root of the engine tree this crate sits in (`tools/ci-checks/../..`).
 fn engine_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
