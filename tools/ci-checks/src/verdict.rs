@@ -96,12 +96,8 @@ pub(crate) fn verdict(args: &[String]) -> Outcome {
     judge_in(Path::new("."), &dirs, jobs, mode)
 }
 
-/// The findings that make the verdict red; an error when a report or the list's history cannot be read.
-pub(crate) fn judge(root: &Path, junit: &Path, jobs: &[String], mode: Mode) -> Outcome {
-    judge_in(root, &[junit], jobs, mode)
-}
-
-/// [`judge`] over the reports of several junit dirs (nextest stores) at once.
+/// The findings that make the verdict red, over the reports of one or more junit dirs (nextest stores) at
+/// once; an error when a report or the list's history cannot be read.
 pub(crate) fn judge_in(root: &Path, junit: &[&Path], jobs: &[String], mode: Mode) -> Outcome {
     if jobs.is_empty() || junit.is_empty() {
         return Err(USAGE.to_owned());

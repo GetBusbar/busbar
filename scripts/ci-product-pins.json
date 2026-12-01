@@ -128,12 +128,12 @@
     {
       "repo": "busbar-store-memory",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-store-memory",
-      "commit": "6fce051108f73399fac5856a6fdcf0cb9f412a6c",
+      "commit": "d58eabf6230f3d09a06d037f4e22254ce945563d",
       "package": "busbar-store-memory-plugin",
       "kind": "store",
       "alias": "memory",
       "image": "libbusbar_store_memory_plugin.so",
-      "lock_sha256": "7afc5246958efdde7d5884f86988d440820517e15698408f4c9b451730f63868",
+      "lock_sha256": "986d22b7050f3ecbe568d068c7676e919302260ad894c0d8cd984fa7fb4bd2b2",
       "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {

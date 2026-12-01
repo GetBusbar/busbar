@@ -18,7 +18,7 @@ impl<T: DoorSeats + UnitEnds + ?Sized> Units for T {
     fn govern<'a>(
         &'a self,
         ctx: &'a UnitCtx,
-        door: Door<'a>,
+        door: Door,
     ) -> impl Future<Output = Result<Governed, Refusal>> + Send + 'a {
         by_seats(self, ctx, door)
     }
@@ -65,9 +65,10 @@ pub trait DoorSeats: Sync {
 async fn by_seats<'a, U: DoorSeats + UnitEnds + ?Sized>(
     units: &'a U,
     ctx: &'a UnitCtx,
-    door: Door<'a>,
+    door: Door,
 ) -> Result<Governed, Refusal> {
-    let seal = door.seal;
+    let kernel_seal = crate::seal::acquire();
+    let seal = &kernel_seal;
     let authenticated = units
         .arrival(&Pass::<Arrival>::mint_bound(seal, ctx.call), ctx)
         .into_result(seal)
@@ -166,7 +167,7 @@ async fn by_seats<'a, U: DoorSeats + UnitEnds + ?Sized>(
 async fn screened_by<'d, U: UnitEnds + ?Sized>(
     approved: Result<Vec<VerifiedDestination>, Refusal>,
     units: &'d U,
-    door: &Door<'d>,
+    door: &Door,
     ctx: &'d UnitCtx,
     seal: &KernelSeal,
 ) -> Result<Vec<VerifiedDestination>, Refusal> {

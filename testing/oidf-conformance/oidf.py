@@ -43,7 +43,7 @@ THE RESOURCE OWNER. busbar's authorization server authenticates the resource own
 screen (`RouteAuth::Admin`: the operator, through the admin chain). 1.6.0 removed the open admin
 posture (`auth.admin_auth: []` is refused at boot, BUSBAR-3115), so the generated subject config
 names an admin-tokens admin chain over a per-run random BUSBAR_ADMIN_TOKEN (ADMIN_TOKEN, passed only
-in the subject's env), as testing/h2-conformance/h2spec.sh and evidence.py do. The suite's headless
+in the subject's env), as evidence.py does. The suite's headless
 browser (HtmlUnit, inside the suite server) presses Approve (Deny for user-rejects-authentication).
 This lives ONLY in the generated subject config here and changes no product default.
 
@@ -199,7 +199,7 @@ RESOURCE_PATH = "/stats"
 IDP = "fapi-as"
 AS_KID = "busbar-oidf-as"
 # The per-run operator credential: 1.6.0 refuses `auth.admin_auth: []` (BUSBAR-3115), so the subject's
-# admin chain is admin-tokens over this bearer token (the h2spec.sh / evidence.py shape). It reaches
+# admin chain is admin-tokens over this bearer token (the evidence.py shape). It reaches
 # busbar only through BUSBAR_ADMIN_TOKEN in the subject's env; it is never written to config or logs.
 ADMIN_TOKEN = secrets.token_hex(32)
 
