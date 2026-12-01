@@ -405,7 +405,7 @@ fn the_plain_refusal_is_a_head_the_text_and_an_end() {
     assert!(matches!(items[0], ToClient::Head { status: 401, .. }));
     assert_eq!(
         items[1],
-        ToClient::Body(b"authentication required".to_vec())
+        ToClient::Body(bytes::Bytes::from_static(b"authentication required"))
     );
     assert_eq!(items[2], ToClient::End);
 }
