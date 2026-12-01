@@ -541,8 +541,8 @@ fn build_product(
     let patches =
         contract_patches(members, &lock_text).map_err(|error| format!("{}: {error}", row.repo))?;
     let target = build_dir(root);
-    let built = Command::new("cargo")
-        .arg("build")
+    let target_triple = test_target();
+    let built = build_command(target_triple.as_deref())
         .arg("--manifest-path")
         .arg(source.join("Cargo.toml"))
         .args([
@@ -570,7 +570,8 @@ fn build_product(
             row.repo
         ));
     }
-    let image = target.join("debug").join(host_image(&pin.image));
+    let image = image_dir(&target, target_triple.as_deref())
+        .join(target_image(&pin.image, target_triple.as_deref())?);
     if !image.is_file() {
         return Err(format!("{} built no {}", pin.package, pin.image));
     }
@@ -655,9 +656,10 @@ fn build_native_listener(root: &Path, pins: &json::Value, store: &Path) -> Resul
 /// The in-tree example images (one cargo invocation) and the loader's examples.
 fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     let target = build_dir(root);
-    let mut command = Command::new("cargo");
+    let triple = test_target();
+    let mut command = build_command(triple.as_deref());
     command
-        .args(["build", "--locked", "--manifest-path"])
+        .args(["--locked", "--manifest-path"])
         .arg(root.join("Cargo.toml"))
         .args(["-p", "busbar-plugin-test"]);
     for set in &EXAMPLES {
@@ -668,18 +670,18 @@ fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         "build the busbar-plugin-test examples",
     )?;
     run(
-        Command::new("cargo")
-            .args(["build", "--locked", "--manifest-path"])
+        build_command(triple.as_deref())
+            .args(["--locked", "--manifest-path"])
             .arg(root.join("Cargo.toml"))
             .args(["-p", "busbar-plugin-loader", "--examples"]),
         "build the busbar-plugin-loader examples",
     )?;
     let mut images = Vec::new();
     for set in &EXAMPLES {
-        let image = target.join(format!(
-            "debug/examples/lib{}{}",
+        let image = image_dir(&target, triple.as_deref()).join(format!(
+            "examples/lib{}{}",
             set.example,
-            std::env::consts::DLL_SUFFIX
+            target_dll_suffix(triple.as_deref())?
         ));
         if !image.is_file() {
             return Err(format!("busbar-plugin-test built no {}", image.display()));
@@ -770,14 +772,82 @@ pub(crate) fn with_test_libs(args: &[String]) -> Result<i32, String> {
         .map_err(|error| format!("{program}: {error}"))?;
     Ok(status.code().unwrap_or(1))
 }
-
-/// The pins name the Linux image (`lib<name>.so`); cargo names the cdylib for the host it builds on
-/// (`lib<name>.dylib` on macOS, the native Mac CI lane).
-fn host_image(image: &str) -> String {
-    match image.strip_suffix(".so") {
-        Some(stem) => format!("{stem}{}", std::env::consts::DLL_SUFFIX),
-        None => image.to_owned(),
+/// The target's shared-library suffix: `.so` for linux, `.dylib` for apple, `.dll` for windows; the
+/// host's when unset.
+fn target_dll_suffix(target: Option<&str>) -> Result<&'static str, String> {
+    let Some(target) = target else {
+        return Ok(std::env::consts::DLL_SUFFIX);
+    };
+    if target.contains("-linux-") {
+        Ok(".so")
+    } else if target.contains("-apple-") {
+        Ok(".dylib")
+    } else if target.contains("-windows-") {
+        Ok(".dll")
+    } else {
+        Err(format!(
+            "TEST_LIBS_TARGET {target}: no known shared-library suffix"
+        ))
     }
+}
+
+/// Where cargo puts the debug images: `<target-dir>/debug`, or `<target-dir>/<triple>/debug` under
+/// `--target`.
+fn image_dir(target_dir: &Path, target: Option<&str>) -> PathBuf {
+    match target {
+        Some(triple) => target_dir.join(triple).join("debug"),
+        None => target_dir.join("debug"),
+    }
+}
+
+/// The pins name the Linux image (`lib<name>.so`); cargo names the cdylib for the target it builds for
+/// (the host when unset: `lib<name>.dylib` on macOS, the native Mac CI lane).
+fn target_image(image: &str, target: Option<&str>) -> Result<String, String> {
+    match image.strip_suffix(".so") {
+        Some(stem) => Ok(format!("{stem}{}", target_dll_suffix(target)?)),
+        None => Ok(image.to_owned()),
+    }
+}
+
+/// `--target <triple>` for every cargo build of a target image; nothing when unset.
+fn target_args(target: Option<&str>) -> Vec<String> {
+    target
+        .map(|triple| vec!["--target".to_owned(), triple.to_owned()])
+        .unwrap_or_default()
+}
+
+/// The words of the cargo that builds target images: `TEST_LIBS_CARGO` (a program such as
+/// `cargo-zigbuild`, or `cargo zigbuild`), else `cargo`.
+fn cargo_words(spec: Option<&str>) -> Vec<String> {
+    let words: Vec<String> = spec
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    if words.is_empty() {
+        vec!["cargo".to_owned()]
+    } else {
+        words
+    }
+}
+
+/// `TEST_LIBS_TARGET`, when set and not empty.
+fn test_target() -> Option<String> {
+    std::env::var("TEST_LIBS_TARGET")
+        .ok()
+        .filter(|triple| !triple.is_empty())
+}
+
+/// `cargo build [--target T]` for an image of the target (the `TEST_LIBS_CARGO` override applies).
+fn build_command(target: Option<&str>) -> Command {
+    let spec = std::env::var("TEST_LIBS_CARGO").ok();
+    let words = cargo_words(spec.as_deref());
+    let mut command = Command::new(&words[0]);
+    command
+        .args(&words[1..])
+        .arg("build")
+        .args(target_args(target));
+    command
 }
 
 #[cfg(test)]
