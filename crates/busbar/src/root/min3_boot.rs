@@ -3742,7 +3742,12 @@ pub(super) async fn finish_with_store(
         hooks.check_groups(&instances)?;
     }
     let specs = specifications(&instances, public_url.as_deref(), &plane_facts, converting);
-    let records = Arc::new(StoreRecords::new(Arc::clone(&core)));
+    // REC_SEALED records (H-MCP-AUTHZ N1) are sealed under keys derived from core's at-rest key, the node's
+    // `auth.signing_key` (as caller connections); without one every sealed Need answers UNAVAILABLE.
+    let records = Arc::new(
+        StoreRecords::new(Arc::clone(&core))
+            .with_at_rest_key(core_secrets.signing_key.as_ref().map(|key| key.as_slice())),
+    );
     let super::provisioning::PreparedProvisioning {
         directory,
         holds,

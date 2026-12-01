@@ -133,6 +133,7 @@ pub mod probe;
 )]
 pub mod pump;
 pub mod registry;
+pub(crate) mod row_seal;
 pub mod seal;
 // busbar:request-path
 #[cfg_attr(

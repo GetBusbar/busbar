@@ -184,6 +184,14 @@ pub mod need_flag {
     /// arg0 = nested REC_PRED*, REC_PUT*, REC_DEL* (generic tags, §3): one atomic commit (§12.5). Result a =
     /// commit::APPLIED or CONFLICT, b = 0-based index of the first failed predicate (CONFLICT only).
     pub const REC_COMMIT: u32 = 6;
+    /// RECORD: the sub-op (REC_GET ..= REC_COMMIT) is the flags word's low three bits.
+    pub const REC_OP_MASK: u32 = 0x7;
+    /// RECORD GET, PUT and CLAIM only (H-MCP-AUTHZ N1; additive, kind-generic): core seals the value at rest
+    /// (AES-256-CTR, then HMAC-SHA256 under keys HKDF-SHA256-derived from core's at-rest key, label
+    /// `busbar.records.sealed.v1`, the MAC bound to the instance's namespace, scope and key) and opens it on a
+    /// sealed GET. The plugin never holds the key. A sealed GET of a plain record, or a plain GET/LIST/EQUALS of a
+    /// sealed one, is INVALID; the bit on DEL, LIST or COMMIT is INVALID; without an at-rest key it is UNAVAILABLE.
+    pub const REC_SEALED: u32 = 0x8;
     /// OPEN/FETCH: the stated egress class lives in bits 16..=19 (`(class << EGRESS_SHIFT) & EGRESS_MASK`).
     pub const EGRESS_SHIFT: u32 = 16;
     pub const EGRESS_MASK: u32 = 0xF_0000;
@@ -365,6 +373,24 @@ pub mod api {
         },
         /// One atomic commit: every predicate holds, then every mutation applies; else nothing applies.
         Commit(&'a Commit<'a>),
+        /// `Get` of a record written with `PutSealed`/`ClaimSealed` (`need_flag::REC_SEALED`): core opens the
+        /// sealed value and answers it as `RecordOut::Value`. A plain record read this way is `NeedErr::Invalid`.
+        GetSealed {
+            key: &'a [u8],
+        },
+        /// `Put`, the value sealed at rest by core (`need_flag::REC_SEALED`). Answers `RecordOut::Done`.
+        PutSealed {
+            key: &'a [u8],
+            value: &'a [u8],
+            ttl_s: u64,
+        },
+        /// `Claim`, the value sealed at rest by core (`need_flag::REC_SEALED`). Answers `RecordOut::Won`; a live
+        /// record of either form under the key is taken.
+        ClaimSealed {
+            key: &'a [u8],
+            value: &'a [u8],
+            ttl_s: u64,
+        },
     }
     /// Predicates and mutations of one commit (≤ commit::MAX_OPS in total). Encoded by abi as the generic
     /// REC_PRED/REC_PUT/REC_DEL records (the same bytes a plane writes inside COMMIT, §8.6).
@@ -1321,6 +1347,18 @@ pub mod api {
                 rec(need_flag::REC_GET, 0, 0),
                 [Arg::Bytes(key), EMPTY, EMPTY, EMPTY],
             ),
+            Record::GetSealed { key } => pending(
+                rec(need_flag::REC_GET | need_flag::REC_SEALED, 0, 0),
+                [Arg::Bytes(key), EMPTY, EMPTY, EMPTY],
+            ),
+            Record::PutSealed { key, value, ttl_s } => pending(
+                rec(need_flag::REC_PUT | need_flag::REC_SEALED, ttl_s, 0),
+                [Arg::Bytes(key), Arg::Bytes(value), EMPTY, EMPTY],
+            ),
+            Record::ClaimSealed { key, value, ttl_s } => pending(
+                rec(need_flag::REC_CLAIM | need_flag::REC_SEALED, ttl_s, 0),
+                [Arg::Bytes(key), Arg::Bytes(value), EMPTY, EMPTY],
+            ),
             Record::Put { key, value, ttl_s } => pending(
                 rec(need_flag::REC_PUT, ttl_s, 0),
                 [Arg::Bytes(key), Arg::Bytes(value), EMPTY, EMPTY],
@@ -1631,9 +1669,11 @@ pub mod api {
     fn record_out(record: Record<'_>, results: &mut Results<'_>) -> Result<RecordOut, NeedErr> {
         let res = results.next(op::RECORD)?;
         Ok(match record {
-            Record::Get { .. } => RecordOut::Value((res.a == 1).then(|| res.data0.to_vec())),
-            Record::Put { .. } | Record::Del { .. } => RecordOut::Done,
-            Record::Claim { .. } => RecordOut::Won(res.a == 1),
+            Record::Get { .. } | Record::GetSealed { .. } => {
+                RecordOut::Value((res.a == 1).then(|| res.data0.to_vec()))
+            }
+            Record::Put { .. } | Record::PutSealed { .. } | Record::Del { .. } => RecordOut::Done,
+            Record::Claim { .. } | Record::ClaimSealed { .. } => RecordOut::Won(res.a == 1),
             Record::List { .. } => RecordOut::List(
                 pairs(res.data0)
                     .map(|(key, value)| (key.to_vec(), value.to_vec()))
