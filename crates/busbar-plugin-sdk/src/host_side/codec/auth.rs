@@ -40,6 +40,12 @@ pub enum LoginIn<'a> {
         nonce: &'a str,
         connect: Option<&'a str>,
         scope: Option<&'a str>,
+        /// Auth revision 2 (L_CHALLENGE, a STYLE_CHALLENGE connect login only): the member's `Bearer` challenge
+        /// the caller's connect URL was minted with (§12.12 C5).
+        challenge: Option<&'a str>,
+        /// Auth revision 2 (L_PRIOR_GRANT, a STYLE_CHALLENGE connect login only): the caller's stored grant
+        /// (the O_CALLER_GRANT bytes, opaque to core), when core holds one.
+        prior_grant: Option<&'a [u8]>,
     },
     Complete {
         callback_query: &'a str,
@@ -321,7 +327,9 @@ pub fn encode_verify_io(
     w.put_fact(abi::F_NOW_S, r.now_s)
 }
 
-/// login. BEGIN: L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?.
+/// login. BEGIN: L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?, L_CHALLENGE?,
+/// L_PRIOR_GRANT? (auth revision 2: core states the last two only to a STYLE_CHALLENGE style, which an image
+/// below revision 2 cannot declare).
 /// COMPLETE: L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_NONCE, L_CONNECT?. Core sends no PKCE value: a plugin
 /// that needs one mints its own and keeps it in its sealed STATE.
 /// CREDENTIAL: L_USERNAME, L_PASSWORD.
@@ -334,6 +342,8 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             nonce,
             connect,
             scope,
+            challenge,
+            prior_grant,
         } => {
             w.put_text(t::L_RETURN_TO, return_to)?;
             w.put_text(t::L_REDIRECT_URI, redirect_uri)?;
@@ -344,6 +354,12 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
             }
             if let Some(s) = scope {
                 w.put_text(t::L_SCOPE, s)?;
+            }
+            if let Some(c) = challenge {
+                w.put_text(t::L_CHALLENGE, c)?;
+            }
+            if let Some(g) = prior_grant {
+                w.put(t::L_PRIOR_GRANT, g)?;
             }
             Ok(())
         }

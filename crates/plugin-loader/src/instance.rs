@@ -395,6 +395,7 @@ impl Images {
                 (word == style.as_bytes()).then_some(mask.mask)
             })
             .unwrap_or(0)
+            & challenge_known(entry)
     }
 
     /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
@@ -571,6 +572,17 @@ pub(crate) struct ImageEntry {
     /// The ADDED items of its kind the image may state and receive (`Admitted::additions`, row 24 C), set by
     /// `admit` from its stamp's revision. An entry built without an admission (a unit test) states none.
     pub(crate) additions: busbar_plugin_sdk::versions::Additions,
+}
+
+/// The D_STYLE_FLAGS bits an auth image may state by its revision (row 24 C): STYLE_CHALLENGE (auth revision 2,
+/// H-MCP-AUTHZ) from an image built below it is a bit that image cannot know, so it reads as not stated and the
+/// binding keeps today's behaviour (connect before any dial); every other bit is BASE.
+fn challenge_known(entry: &ImageEntry) -> u64 {
+    if entry.additions.revision() >= busbar_plugin_sdk::auth::STYLE_CHALLENGE_SINCE {
+        u64::MAX
+    } else {
+        !busbar_plugin_sdk::auth::STYLE_CHALLENGE
+    }
 }
 
 /// The factory of the kernel seal the store adapter installs (one seal per `StoreAdapter::new`).
@@ -890,6 +902,7 @@ impl Registry {
                 (word == style.as_bytes()).then_some(mask.mask)
             })
             .unwrap_or(0)
+            & challenge_known(entry)
     }
 
     /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
