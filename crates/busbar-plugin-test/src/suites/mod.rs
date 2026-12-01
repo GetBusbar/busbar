@@ -115,8 +115,9 @@ pub mod on {
         super::hook::run(source, config, needs);
     }
 
-    pub fn export(source: &Source, config: &[u8], needs: FakeNeeds) {
-        super::export::run(source, config, needs);
+    /// `lines`: the batch the suite delivers (a content-only sink takes content lines only); empty: its own line.
+    pub fn export(source: &Source, config: &[u8], needs: FakeNeeds, lines: &[&[u8]]) {
+        super::export::run(source, config, needs, lines);
     }
 
     pub fn plane(source: &Source, config: &[u8], needs: FakeNeeds, cases: &[PlaneCase<'_>]) {
@@ -310,7 +311,7 @@ pub fn hook(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
 }
 
 pub fn export(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
-    export::run(&Source::Header(plugin), config, needs);
+    export::run(&Source::Header(plugin), config, needs, &[]);
 }
 
 pub fn plane(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds, cases: &[PlaneCase<'_>]) {

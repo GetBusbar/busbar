@@ -270,7 +270,10 @@ pub struct Migrate {
 pub enum SuiteBody {
     Store,
     Hook,
-    Export,
+    /// `lines`: the batch the suite delivers; empty when the case states none (the suite's own line).
+    Export {
+        lines: Vec<Vec<u8>>,
+    },
     Secret {
         known: Vec<(Vec<u8>, Vec<u8>)>,
         absent: Vec<Vec<u8>>,
@@ -657,13 +660,34 @@ fn suite(n: &Node, at: &str, kind: &str) -> Result<Suite, Error> {
         "secret" => known.extend(["known", "absent"]),
         "auth" => known.extend(["cases", "migrate"]),
         "plane" | "transport" => known.push("cases"),
+        "export" => known.push("lines"),
         _ => {}
     }
     n.only(at, &known)?;
     let body = match kind {
         "store" => SuiteBody::Store,
         "hook" => SuiteBody::Hook,
-        "export" => SuiteBody::Export,
+        "export" => SuiteBody::Export {
+            lines: match n.get("lines") {
+                None => Vec::new(),
+                Some(l) => {
+                    let l_at = join(at, "lines");
+                    let lines = l
+                        .as_array(&l_at)?
+                        .iter()
+                        .enumerate()
+                        .map(|(i, line)| line.as_bytes(&index(&l_at, i)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if lines.is_empty() {
+                        return Err(error(
+                            &l_at,
+                            "state at least one line, or no `lines` for the suite's own",
+                        ));
+                    }
+                    lines
+                }
+            },
+        },
         "secret" => {
             let mut known = Vec::new();
             for (i, k) in tables(n, at, "known")?.iter().enumerate() {
