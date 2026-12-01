@@ -624,7 +624,7 @@ fn hold_limits_are_core_owned_preserved_on_reattach_and_bounded_by_integer_stora
 
 #[test]
 fn current_hold_settings_preserve_authored_values_and_omitted_defaults() {
-    let fixture = busbar_contract::json::parse_str(include_str!(
+    let fixture: Value = busbar_contract::json::parse_str(include_str!(
         "../config/tests/fixtures/held-notifications.json"
     ))
     .unwrap();
