@@ -92,7 +92,21 @@ fi
 
 # ── the subject SBOM and the metadata it is judged against ──────────────────────────────────────────
 SBOM=""; META="$W/metadata.json"
-if [ -n "$CX" ]; then
+# Release evidence (testing/release-evidence/run.sh) names the SBOM the release ships: that is the subject, judged
+# here, never regenerated. In CI nothing else is: an SBOM generated from the source tree is not the shipped one.
+SUBJECT="${BUSBAR_SBOM_SUBJECT:-}"
+if [ -z "$SUBJECT" ] && [ -n "${CI:-}" ]; then
+  why+=("refused: in CI the subject is the release candidate's SBOM (BUSBAR_SBOM_SUBJECT), never one generated here"); CX=""
+fi
+if [ -n "$SUBJECT" ]; then
+  say "=== the subject: the release SBOM $(basename "$SUBJECT") (not generated here)"
+  manifest="$repo/dist/default/Cargo.toml"
+  target="${BUSBAR_SBOM_TARGET:-${SPEC_TRIPLE:-${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}}}"
+  (cd "$repo" && cargo metadata --format-version 1 --locked --filter-platform "$target" --manifest-path "$manifest") >"$META" 2>"$W/meta.err" \
+    || { why+=("cargo metadata failed: $(tail -1 "$W/meta.err")"); META=""; }
+  if [ -f "$SUBJECT" ] && [ ! -L "$SUBJECT" ]; then cp "$SUBJECT" "$W/busbar.cdx.json"; SBOM="$W/busbar.cdx.json"
+  else why+=("the release SBOM $SUBJECT is missing or a link"); fi
+elif [ -n "$CX" ]; then
   say "=== generating the SBOM (cargo-cyclonedx $CX_VER over dist/default, default shipped features)"
   manifest="$repo/dist/default/Cargo.toml"
   target="${BUSBAR_SBOM_TARGET:-${SPEC_TRIPLE:-${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}}}"
