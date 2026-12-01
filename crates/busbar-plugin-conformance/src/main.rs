@@ -1,4 +1,4 @@
-// SPDX-Lic    let mut command = Command::new(this_binary()?);nse-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE PLUGIN CONFORMANCE RUNNER (SDK-CRATE-DESIGN §5): the engine's kind suites, built from the same sha and the

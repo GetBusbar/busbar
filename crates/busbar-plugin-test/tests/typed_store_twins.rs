@@ -483,3 +483,23 @@ fn a_typed_store_is_the_legacy_wire_byte_for_byte() {
         transcript(&legacy::PLUGIN, br#"{"x":1}"#, &[], |_| Vec::new())
     );
 }
+
+/// The recorder runs every crossing inside the SDK entry guard, as core does: the deterministic host's digest
+/// answers there (outside an entry, host `crypto` and `random` answer RNG), so a commit's fingerprint is taken and
+/// the commit is answered, by both images alike.
+#[test]
+fn a_recorded_commit_reads_the_deterministic_hosts_digest() {
+    let candidate = commit(0, 1, &[(b"k", b"v")]);
+    let ops = [StoreOp::Commit(&candidate)];
+    for plugin in [&legacy::PLUGIN, &typed::PLUGIN] {
+        let log = transcript(plugin, b"{}", &ops, |_| Vec::new());
+        let line = log
+            .lines()
+            .find(|line| line.starts_with("commit.0 "))
+            .unwrap_or_else(|| panic!("a commit crossing: {log}"));
+        assert!(
+            line.starts_with("commit.0 0 "),
+            "the commit is answered: {log}"
+        );
+    }
+}

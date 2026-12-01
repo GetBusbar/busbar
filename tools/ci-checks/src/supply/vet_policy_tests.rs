@@ -30,9 +30,23 @@ fn grandfathered(history: &str, allowed: &[(&str, &str)]) -> String {
     expected
 }
 
-fn assert_store(path: &str, history: &str, allowed: &[(&str, &str)]) {
-    let actual =
-        std::fs::read_to_string(crate::repo_root().join(path)).expect("active audit store");
+fn assert_store(path: &str, history: &str, allowed: &[(&str, &str)], trusted: &[&str]) {
+    let full = std::fs::read_to_string(crate::repo_root().join(path)).expect("active audit store");
+    // Trusted-publisher records (DEP-5 permits them) are pinned by crate name below; everything
+    // before the first one must still be exactly the grandfathered local audits.
+    let (actual, trust_part) = match full.find("\n[[trusted.") {
+        Some(i) => full.split_at(i),
+        None => (full.as_str(), ""),
+    };
+    let names: Vec<&str> = trust_part
+        .lines()
+        .filter_map(|l| l.strip_prefix("[[trusted.")?.strip_suffix("]]"))
+        .collect();
+    assert_eq!(names, trusted, "{path}: trusted-publisher set changed");
+    assert!(
+        !trust_part.contains("[[audits.") && !trust_part.contains("[[wildcard"),
+        "{path}: only trusted-publisher records may follow the grandfathered audits"
+    );
     assert_eq!(
         actual.trim_end(),
         grandfathered(history, allowed).trim_end(),
@@ -47,6 +61,22 @@ fn core_vet_policy_retains_only_exact_grandfathered_audits() {
         "supply-chain/audits.toml",
         CORE_HISTORY,
         &[("aws-lc-rs", "1.19.0"), ("fastrand", "2.5.0")],
+        &[
+            "aho-corasick",
+            "bytes",
+            "log",
+            "loom",
+            "memchr",
+            "proc-macro2",
+            "rustls-pki-types",
+            "serde_json",
+            "socket2",
+            "syn",
+            "tokio",
+            "tokio-rustls",
+            "tokio-util",
+            "webpki-roots",
+        ],
     );
 }
 
@@ -56,6 +86,7 @@ fn default_vet_policy_retains_only_exact_grandfathered_audits() {
         "dist/default/supply-chain/audits.toml",
         DEFAULT_HISTORY,
         &[("aws-lc-rs", "1.19.0")],
+        &[],
     );
 }
 
