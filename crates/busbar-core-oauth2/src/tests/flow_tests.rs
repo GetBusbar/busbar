@@ -511,3 +511,130 @@ async fn issued_code_tokens_retain_their_live_private_records_for_each_default_s
         assert_eq!(record.scope.to_string(), default);
     }
 }
+
+/// The FAPI 2.0 posture's issuer (PAR required) with [`CLIENT_ID`] registered.
+async fn fapi2_issuer() -> crate::testkit::Serving {
+    let config = OauthAsCfg {
+        default_grant: vec![SCOPE.into()],
+        fapi2: true,
+        ..Default::default()
+    };
+    let issuer =
+        crate::testkit::Serving::over(Some(&config), crate::testkit::memory_store().await).await;
+    register_defaulting_to(&issuer, CLIENT_ID, &[SCOPE]).await;
+    issuer
+}
+
+/// RFC 6749 s4.1.2.1, which RFC 9126 s4 defers to: `refused` is an error redirect back to the
+/// validated [`REDIRECT_URI`] carrying `code`, `state` and `iss`, never a page.
+fn assert_redirected_to_the_client(
+    refused: Result<
+        oauth_as::authorization::ValidatedAuthorizationRequest,
+        oauth_as::authorization::AuthorizationError,
+    >,
+    code: &str,
+) {
+    match refused {
+        Err(oauth_as::authorization::AuthorizationError::Redirect(r)) => {
+            assert_eq!(r.redirect_uri, REDIRECT_URI, "{r:?}");
+            assert_eq!(r.error.error.as_str(), code, "{r:?}");
+            assert_eq!(r.state.as_deref(), Some("s1"), "{r:?}");
+            assert!(!r.iss.is_empty(), "{r:?}");
+        }
+        other => panic!("a refusal to a validated client is a redirect to it, got {other:?}"),
+    }
+}
+
+/// Under the PAR-only policy a query request from a known client naming its registered redirect
+/// URI is refused BACK TO THE CLIENT; with a redirect URI it never registered it stays a direct
+/// refusal (never an open redirect).
+#[tokio::test]
+async fn a_query_request_under_the_par_only_policy_is_refused_to_the_client() {
+    let issuer = fapi2_issuer().await;
+    let query = |redirect_uri: &'static str| {
+        oauth_as::authorization::AuthorizationRequest::from_pairs([
+            ("response_type", "code"),
+            ("client_id", CLIENT_ID),
+            ("redirect_uri", redirect_uri),
+            ("scope", SCOPE),
+            ("state", "s1"),
+            ("code_challenge", CHALLENGE),
+            ("code_challenge_method", "S256"),
+        ])
+    };
+    assert_redirected_to_the_client(
+        issuer
+            .server()
+            .validate_authorization_request(&query(REDIRECT_URI))
+            .await,
+        "invalid_request",
+    );
+    let stray = issuer
+        .server()
+        .validate_authorization_request(&query("https://attacker.example/cb"))
+        .await;
+    assert!(
+        matches!(
+            stray,
+            Err(oauth_as::authorization::AuthorizationError::Direct(_))
+        ),
+        "an unregistered redirect URI is never redirected to: {stray:?}"
+    );
+}
+
+/// A used `request_uri` is no pending request (so the consent gate offers no second consent
+/// screen for it), and presenting it again is refused BACK TO THE CLIENT that pushed it as
+/// `invalid_request_uri` (RFC 9126 s4, s7.3).
+#[tokio::test]
+async fn a_used_request_uri_is_not_pending_and_its_replay_is_refused_to_the_client() {
+    use oauth_as::store::Storage as _;
+    let issuer = fapi2_issuer().await;
+    let handle = "urn:ietf:params:oauth:request_uri:flow-replay";
+    let mut record = oauth_as::par::PushedAuthorizationRequest::new(
+        handle,
+        ClientId::new(CLIENT_ID),
+        std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+    );
+    record.pushed_at = std::time::SystemTime::now();
+    record.response_type = Some("code".into());
+    record.redirect_uri = Some(REDIRECT_URI.into());
+    record.scope = Some(SCOPE.into());
+    record.state = Some("s1".into());
+    record.code_challenge = Some(CHALLENGE.into());
+    record.code_challenge_method = Some("S256".into());
+    let stored = issuer
+        .server()
+        .store()
+        .put_pushed_authorization_request(record)
+        .await
+        .expect("the store takes the pushed request");
+    assert!(
+        matches!(stored, oauth_as::store::WriteOutcome::Applied),
+        "the pushed request is stored"
+    );
+    assert!(
+        issuer.pushed(handle).await.is_some(),
+        "a pushed request is pending until it is used"
+    );
+
+    issuer
+        .server()
+        .validate_pushed_authorization_request(CLIENT_ID, handle)
+        .await
+        .expect("the pushed request validates once");
+    assert!(
+        issuer.pushed(handle).await.is_none(),
+        "a used request_uri is no pending request: no second consent screen"
+    );
+
+    for _ in 0..2 {
+        assert_redirected_to_the_client(
+            issuer
+                .server()
+                .validate_pushed_authorization_request(CLIENT_ID, handle)
+                .await,
+            "invalid_request_uri",
+        );
+        assert!(issuer.pushed(handle).await.is_none());
+    }
+}
