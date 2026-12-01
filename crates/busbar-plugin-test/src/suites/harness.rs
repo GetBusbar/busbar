@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use busbar_contract::json::{
     self as facade, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value,
 };
-use busbar_contract::secure::SecureVec;
+use busbar_contract::secure::{push_json_string, SecureVec};
 use busbar_plugin_loader::admit::{admit_header, admit_linked, Admitted};
 use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{
@@ -82,8 +82,8 @@ struct Ref {
     pointer: String,
     /// The operator's original node.
     text: Value,
-    /// The value `resolve_refs` wrote in its place.
-    resolved: Option<String>,
+    /// The value `resolve_refs` wrote in its place, in a wiping owner.
+    resolved: Option<SecureVec>,
 }
 
 /// The suites' in-memory `ConfigBinder`. `bind` and `bind_any` replace the node at every declared
@@ -246,7 +246,7 @@ fn ref_text(s: &str, at: &str, bound: &Bound) -> Result<Option<Value>, BindError
     let mut equal = bound
         .refs
         .iter()
-        .filter(|r| r.resolved.as_deref() == Some(s));
+        .filter(|r| r.resolved.as_deref() == Some(s.as_bytes()));
     let Some(first) = equal.next() else {
         return Ok(None);
     };
@@ -456,6 +456,9 @@ impl MemBinder {
     }
 
     /// `resolve_refs`, synchronously: every recorded reference's scripted value, as a JSON string, at its pointer.
+    /// The secret never enters a serde value or a plain buffer (Q24): each reference's node is first a marker
+    /// string, the document is serialised, and the bag is written into a [`SecureVec`] with each marker replaced
+    /// by its value, escaped straight from the wiping owner `Ref.resolved` keeps.
     fn resolve_now(&self, instance: u64, bound: Vec<u8>) -> Result<SecureVec, BindError> {
         let mut table = self.table();
         let Some(entry) = table
@@ -464,27 +467,48 @@ impl MemBinder {
         else {
             return Ok(SecureVec::from(bound));
         };
-        let mut doc: Value = facade::parse_value(&bound)
-            .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
-        for r in &mut entry.refs {
+        let not_json = || BindError::NotAReference { pointer: "".into() };
+        let mut doc: Value = facade::parse_value(&bound).map_err(|_| not_json())?;
+        for (n, r) in entry.refs.iter_mut().enumerate() {
             let value = self
                 .needs
                 .as_ref()
                 .and_then(|needs| needs.secret_at(&r.pointer))
                 .ok_or_else(|| bad_reference(&r.pointer, "could not be resolved"))?;
-            let text = String::from_utf8(value).map_err(|_| {
-                bad_reference(&r.pointer, "resolved to a value that is not UTF-8 text")
-            })?;
-            if let Some(slot) = facade::pointer_mut(&mut doc, &r.pointer) {
-                *slot = Value::from(text.as_str());
+            if std::str::from_utf8(&value).is_err() {
+                return Err(bad_reference(
+                    &r.pointer,
+                    "resolved to a value that is not UTF-8 text",
+                ));
             }
-            r.resolved = Some(text);
+            if let Some(slot) = facade::pointer_mut(&mut doc, &r.pointer) {
+                *slot = Value::from(format!("{REF_MARK}{n}").as_str());
+            }
+            r.resolved = Some(value);
         }
-        facade::to_vec(&doc)
-            .map(SecureVec::from)
-            .map_err(|_| BindError::NotAReference { pointer: "".into() })
+        let marked = facade::to_vec(&doc).map_err(|_| not_json())?;
+        let open = format!("\"{REF_MARK}");
+        let mut out = SecureVec::new();
+        let mut rest = marked.as_slice();
+        while let Some(at) = rest.windows(open.len()).position(|w| w == open.as_bytes()) {
+            let tail = &rest[at + open.len()..];
+            let end = tail.iter().position(|&b| b == b'"').ok_or_else(not_json)?;
+            let text = std::str::from_utf8(&tail[..end])
+                .ok()
+                .and_then(|n| entry.refs.get(n.parse::<usize>().ok()?))
+                .and_then(|r| std::str::from_utf8(r.resolved.as_deref()?).ok())
+                .ok_or_else(not_json)?;
+            out.extend(&rest[..at]).map_err(|_| BindError::TooMany)?;
+            push_json_string(&mut out, text).map_err(|_| BindError::TooMany)?;
+            rest = &tail[end + 1..];
+        }
+        out.extend(rest).map_err(|_| BindError::TooMany)?;
+        Ok(out)
     }
 }
+
+/// The string `resolve_now` writes at a reference's node before it splices the value in (ASCII, never escaped).
+const REF_MARK: &str = "busbar-plugin-test:resolved-ref:";
 
 impl ConfigBinder for MemBinder {
     fn freeze_network(
@@ -1247,7 +1271,7 @@ fn collect_socket_bindings(
             out.clients.push((
                 at.to_owned(),
                 u32::try_from(handle).map_err(|_| BindError::TooMany)?,
-                SecureVec::from(pem),
+                pem,
             ));
         }
         return Ok(());

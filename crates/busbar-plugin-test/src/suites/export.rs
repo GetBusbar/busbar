@@ -98,7 +98,10 @@ fn check_optional_delivery(
     }
 }
 
-pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
+/// The suite's own batch when a case supplies no `lines`.
+const LINE: &[u8] = br#"{"suite":"line"}"#;
+
+pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds, lines: &[&[u8]]) {
     let h = match source.admit(needs) {
         Ok(h) => h,
         Err(refusal) => panic!("export suite: admission refused: {refusal:?}"),
@@ -196,24 +199,24 @@ pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
     }
 
     // C-EXPORT-DELIVERY (d): deliveries. The first declared record stream (any but STREAM_METRICS: core never
-    // pushes a metrics snapshot, and `deliver` is optional when every declared stream is metrics), one line, must
+    // pushes a metrics snapshot, and `deliver` is optional when every declared stream is metrics), the batch, must
     // be taken; a metrics-only exporter owes no delivery. Every declared stream, an empty batch and a resend (same
     // id, attempt + 1) may be refused or failed by what the suite's `needs` script but must never fault, and an
-    // answer must satisfy the invariants.
-    let line: &[u8] = br#"{"suite":"line"}"#;
-    let one: [&[u8]; 1] = [line];
+    // answer must satisfy the invariants. The batch is the case's `lines`, else the one line [`LINE`] (a
+    // content-only sink takes content lines only).
+    let batch: &[&[u8]] = if lines.is_empty() { &[LINE] } else { lines };
     let record_stream = declared.iter().copied().find(|&s| s != STREAM_METRICS);
     if let Some(first) = record_stream {
-        let got = deliver(&h, &*port, first, 1, 1, &one).unwrap_or_else(|e| {
+        let got = deliver(&h, &*port, first, 1, 1, batch).unwrap_or_else(|e| {
             panic!("export suite: first delivery on stream {first} failed: {e:?}")
         });
-        check_delivered("first delivery", &got, &one, ceiling);
+        check_delivered("first delivery", &got, batch, ceiling);
     }
     let first = record_stream.unwrap_or(declared[0]);
 
     let mut id = 2u64;
     for &stream in &declared {
-        for (attempt, lines) in [(1u32, &one[..]), (1, &[][..])] {
+        for (attempt, lines) in [(1u32, batch), (1, &[][..])] {
             let at = id;
             id += 1;
             match deliver(&h, &*port, stream, at, attempt, lines) {
@@ -229,12 +232,12 @@ pub(super) fn run(source: &Source, config: &[u8], needs: FakeNeeds) {
         id += 1;
         check_optional_delivery(
             &format!("stream {stream} before resend"),
-            deliver(&h, &*port, stream, at, 1, &one),
-            &one,
+            deliver(&h, &*port, stream, at, 1, batch),
+            batch,
             ceiling,
         );
-        match deliver(&h, &*port, stream, at, 2, &one) {
-            Ok(got) => check_delivered(&format!("stream {stream} resend"), &got, &one, ceiling),
+        match deliver(&h, &*port, stream, at, 2, batch) {
+            Ok(got) => check_delivered(&format!("stream {stream} resend"), &got, batch, ceiling),
             Err(PortError::Call(fault)) => {
                 panic!("export suite: stream {stream} resend faulted: {fault:?}")
             }
