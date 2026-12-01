@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
 //! The TLS and HTTP/2 suites belong to busbar-transport-http (owner rule R6: core owns listeners, TLS and
 //! ALPN, but the suites that test them run through that plugin, in its pipeline, against `engine-green`).
 //! The engine's catalog registers them under that repository, labels `tls-assert` as ours, and neither

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
 //! The engine holds no plane claims (owner ruling #14, 30 Nov: "each plane declares its own claims
 //! in its own repo"). What a plane supports is its own `features.toml` (busbar.plane.features/1) and
 //! the suites that judge it are its own `testing/conformance/suites.tsv`, both in the plane's
