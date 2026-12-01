@@ -33,7 +33,7 @@ use super::signer::{Live, SignFailure, SignerHandle, SIGN_DEADLINE};
 
 #[path = "original_notary.rs"]
 pub(crate) mod original;
-use busbar_contract::storage::StorageCredit;
+use busbar_contract::{storage::StorageCredit, work_count::upkeep};
 use original::{
     OriginalNotaryReady, OriginalPageCursor, OriginalPageReceipt, OriginalPageTarget, PageDelivery,
     PageFunding,
@@ -524,8 +524,11 @@ pub(crate) fn spawn_with_boot(
     let exited = Arc::new(AtomicBool::new(false));
     notary.feed.original.started(exited.clone());
     let flag = ExitFlag(Arc::clone(&exited));
+    // The notary is the node's own upkeep (`work_count::upkeep`), as are its cut and the stamp
+    // confirm it drives alone (below): no request waits for them, so their Store commits are never
+    // counted as the request they run beside (work_budget price_upkeep, dev pipeline 60325).
     NotaryTask {
-        join: tokio::spawn(async move {
+        join: tokio::spawn(upkeep(async move {
             let _flag = flag;
             if let Some(mut boot) = boot {
                 let preparation = boot.run();
@@ -562,7 +565,7 @@ pub(crate) fn spawn_with_boot(
                 notary.progress.boot_ready.store(true, Ordering::Release);
             }
             notary.run(stop_rx).await
-        }),
+        })),
         exited,
         stop,
         progress,
@@ -720,10 +723,10 @@ impl Notary {
         self.progress
             .journal_cut_retained
             .store(true, Ordering::Release);
-        self.cut = CutSeat::Running(tokio::spawn(async move {
+        self.cut = CutSeat::Running(tokio::spawn(upkeep(async move {
             let progress = cut.truncate_through(floor).await;
             (cut, progress)
-        }));
+        })));
     }
 
     /// The notary's part of the floor, in journal ordinals (§3.9): (a) the WAL position of the
@@ -941,10 +944,9 @@ impl Notary {
                         }
                     }
                 } else if now >= inflight.retry_at {
-                    let journal = Arc::clone(&self.journal);
-                    let run = Arc::clone(&inflight.run);
-                    inflight.driver =
-                        Some(tokio::spawn(async move { journal.confirm(&run).await }));
+                    let (journal, run) = (Arc::clone(&self.journal), Arc::clone(&inflight.run));
+                    let confirm = async move { journal.confirm(&run).await };
+                    inflight.driver = Some(tokio::spawn(upkeep(confirm)));
                 }
                 self.inflight = Some(inflight);
                 false
