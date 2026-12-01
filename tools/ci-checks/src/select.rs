@@ -157,11 +157,6 @@ impl Graph {
 
     /// The units a change to `changed` (repository-relative paths) reaches in `mode`.
     pub(crate) fn affected(&self, changed: &[String], mode: Mode) -> Selection {
-        if !changed.is_empty() || mode == Mode::Run {
-            return Selection::All(
-                "change-based selection is not built: every unit runs".to_owned(),
-            );
-        }
         let mut hit = BTreeSet::new();
         for path in changed {
             if let Some(global) = GLOBAL.iter().find(|global| covers(global, path)) {
@@ -232,9 +227,6 @@ impl Graph {
         tracked: &[String],
     ) -> Result<Vec<String>, String> {
         let closure = self.closure(roots)?;
-        if !closure.is_empty() || mode == Mode::Run {
-            return Ok(vec![".".to_owned()]);
-        }
         let mut paths: BTreeSet<String> = BTreeSet::new();
         for key in &closure {
             let unit = &self.units[key];
@@ -306,6 +298,10 @@ pub(crate) struct Package {
     pub(crate) build_reads: Option<Vec<String>>,
     /// Its target names, `-` as `_` (dep-info file stems).
     pub(crate) targets: Vec<String>,
+    /// Its build scripts (`custom-build` targets), repository-relative.
+    pub(crate) build_scripts: Vec<String>,
+    /// Its target sources outside its directory (`build = "../.."`, `[[bin]] path = "../.."`).
+    pub(crate) outside: Vec<String>,
 }
 
 /// The packages of a `cargo metadata --no-deps --format-version 1` document. `rel` maps an
@@ -350,15 +346,30 @@ pub(crate) fn packages(
             }
         }
         let select = &package["metadata"]["busbar"]["select"];
-        let mut targets: Vec<String> = package["targets"]
-            .as_array()
-            .map(|targets| {
-                targets
-                    .into_iter()
-                    .filter_map(|t| t["name"].as_str().map(|n| n.replace('-', "_")))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut targets = Vec::new();
+        let mut build_scripts = Vec::new();
+        let mut outside = Vec::new();
+        if let Some(list) = package["targets"].as_array() {
+            for target in list {
+                if let Some(name) = target["name"].as_str() {
+                    targets.push(name.replace('-', "_"));
+                }
+                let Some(src) = target["src_path"].as_str().and_then(rel) else {
+                    continue;
+                };
+                let build = target["kind"].as_array().is_some_and(|kinds| {
+                    kinds
+                        .into_iter()
+                        .any(|kind| kind.as_str() == Some("custom-build"))
+                });
+                if build {
+                    build_scripts.push(src.clone());
+                }
+                if !dir.is_empty() && !covers(&dir, &src) {
+                    outside.push(src);
+                }
+            }
+        }
         targets.push(name.replace('-', "_"));
         targets.sort();
         targets.dedup();
@@ -368,6 +379,8 @@ pub(crate) fn packages(
             reads: strings(&select["reads"]),
             build_reads: strings(&select["build-reads"]),
             targets,
+            build_scripts,
+            outside,
             name,
         });
     }
@@ -538,6 +551,25 @@ pub(crate) fn load(root: &Path) -> Result<Graph, String> {
             }
         }
     }
+    // A target whose source is another unit's file (dist/default builds crates/busbar's main.rs with
+    // its build script) depends on that unit; one in no unit is a compile read.
+    for (key, packages) in &members {
+        for src in packages.iter().flat_map(|p| p.outside.iter()) {
+            let owner = graph.owner(src).map(str::to_owned);
+            let Some(unit) = graph.units.get_mut(key) else {
+                continue;
+            };
+            match owner {
+                Some(owner) if owner != *key => {
+                    unit.deps.insert(owner);
+                }
+                Some(_) => {}
+                None => {
+                    unit.compile_reads.insert(src.clone());
+                }
+            }
+        }
+    }
     let unit_dirs: BTreeSet<String> = graph.units.values().map(|u| u.dir.clone()).collect();
     for (key, packages) in &members {
         let Some(unit) = graph.units.get_mut(key) else {
@@ -561,7 +593,11 @@ pub(crate) fn load(root: &Path) -> Result<Graph, String> {
                 files.push((file.clone(), text));
             }
         }
-        scan_unit(unit, &package_dirs, &files);
+        let build_scripts: Vec<&str> = packages
+            .iter()
+            .flat_map(|p| p.build_scripts.iter().map(String::as_str))
+            .collect();
+        scan_unit(unit, &package_dirs, &build_scripts, &files);
         declare(unit, packages);
     }
     Ok(graph)
@@ -876,10 +912,15 @@ pub(crate) fn scan_file(file: &str, package_dir: &str, src: &str) -> Reads {
     reads
 }
 
-/// Scans a unit's Rust files (`(path, text)`); `package_dirs` are its packages' directories. A
-/// build script (`build.rs` directly in a package directory) that walks out of its package leaves
-/// the unit compile-unbounded.
-pub(crate) fn scan_unit(unit: &mut Unit, package_dirs: &[&str], files: &[(String, String)]) {
+/// Scans a unit's Rust files (`(path, text)`); `package_dirs` are its packages' directories and
+/// `build_scripts` their build scripts. A build script that walks out of its package leaves the unit
+/// compile-unbounded.
+pub(crate) fn scan_unit(
+    unit: &mut Unit,
+    package_dirs: &[&str],
+    build_scripts: &[&str],
+    files: &[(String, String)],
+) {
     for (file, text) in files {
         let package_dir = package_dirs
             .iter()
@@ -888,14 +929,7 @@ pub(crate) fn scan_unit(unit: &mut Unit, package_dirs: &[&str], files: &[(String
             .copied()
             .unwrap_or(unit.dir.as_str());
         let reads = scan_file(file, package_dir, text);
-        let is_build = package_dirs.iter().any(|d| {
-            let build = if d.is_empty() {
-                "build.rs".to_owned()
-            } else {
-                format!("{d}/build.rs")
-            };
-            *file == build
-        });
+        let is_build = build_scripts.contains(&file.as_str());
         for path in reads.compile {
             if !covers(&unit.dir, &path) {
                 unit.compile_reads.insert(path);
