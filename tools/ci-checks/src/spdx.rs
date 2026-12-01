@@ -7,7 +7,7 @@
 //! LICENSE. In scope: every tracked `.rs` file, and the migration corpus (`tests/migration-corpus/`
 //! YAML snapshots, which once carried the pre-relicence AGPL header).
 //!
-//! No vendored upstream tree is exempt: the tree vendors none (forks live on GitHub under the owner's account,
+//! No vendored upstream tree is exempt: the tree vendors none (forks live on the owner's forge account,
 //! pinned by exact revision; tikv-jemalloc-ctl left third_party/ for the MattJackson/jemallocator fork).
 
 use std::path::Path;
