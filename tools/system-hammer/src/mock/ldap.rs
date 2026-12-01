@@ -222,14 +222,14 @@ impl Directory {
     ///
     /// For `busbar-auth-active-directory`: `adrian` and `beth` (`sAMAccountName`, and
     /// `userPrincipalName` `<name>@corp.example`), password `<name>-pw`, service account
-    /// `svc-busbar@corp.example` with `svc-pw`, groups under `OU=Groups`, `eng` nested in `staff`.
+    /// `svc-busbar@corp.example` with `svc-pw`, groups under `OU=Security`, `eng` nested in `staff`.
     pub fn corp() -> Directory {
         let alice = "uid=alice,ou=people,dc=corp,dc=example";
         let bob = "uid=bob,ou=people,dc=corp,dc=example";
         let adrian = "CN=Adrian Lee,OU=Users,DC=corp,DC=example";
         let beth = "CN=Beth Cole,OU=Users,DC=corp,DC=example";
-        let eng = "CN=eng,OU=Groups,DC=corp,DC=example";
-        let staff = "CN=staff,OU=Groups,DC=corp,DC=example";
+        let eng = "CN=eng,OU=Security,DC=corp,DC=example";
+        let staff = "CN=staff,OU=Security,DC=corp,DC=example";
         let ad_user = |dn: &str, sam: &str, display: &str, guid: [u8; 16]| {
             let upn = format!("{sam}@corp.example");
             let mut attrs = vec![
@@ -286,7 +286,7 @@ impl Directory {
             group("cn=eng,ou=groups,dc=corp,dc=example", "eng", &[alice, bob]),
             group("cn=ops,ou=groups,dc=corp,dc=example", "ops", &[bob]),
             group(eng, "eng", &[adrian, beth]),
-            group("CN=ops,OU=Groups,DC=corp,DC=example", "ops", &[beth]),
+            group("CN=ops,OU=Security,DC=corp,DC=example", "ops", &[beth]),
             group(staff, "staff", &[eng]),
         ];
         // `memberOf`: the groups that hold the entry directly.
@@ -1112,8 +1112,8 @@ mod tests {
         assert_eq!(
             dns(&whole),
             [
-                "CN=eng,OU=Groups,DC=corp,DC=example",
-                "CN=staff,OU=Groups,DC=corp,DC=example"
+                "CN=eng,OU=Security,DC=corp,DC=example",
+                "CN=staff,OU=Security,DC=corp,DC=example"
             ],
             "eng directly, staff through eng; not ops"
         );
@@ -1129,7 +1129,7 @@ mod tests {
                 Some(paged_control(1, b"").as_slice()),
             ),
         );
-        assert_eq!(dns(&first), ["CN=eng,OU=Groups,DC=corp,DC=example"]);
+        assert_eq!(dns(&first), ["CN=eng,OU=Security,DC=corp,DC=example"]);
         let done = first.last().expect("done");
         assert_eq!(done.1, SEARCH_DONE);
         let cookie = |controls: &[u8]| {
@@ -1153,7 +1153,7 @@ mod tests {
                 Some(paged_control(1, &next).as_slice()),
             ),
         );
-        assert_eq!(dns(&second), ["CN=staff,OU=Groups,DC=corp,DC=example"]);
+        assert_eq!(dns(&second), ["CN=staff,OU=Security,DC=corp,DC=example"]);
         assert!(cookie(&second.last().expect("done").3).is_empty());
     }
 
@@ -1172,8 +1172,8 @@ mod tests {
             ),
         );
         let body = text(&r[0].2);
-        assert!(body.contains("CN=eng,OU=Groups,DC=corp,DC=example"));
-        assert!(body.contains("CN=ops,OU=Groups,DC=corp,DC=example"));
+        assert!(body.contains("CN=eng,OU=Security,DC=corp,DC=example"));
+        assert!(body.contains("CN=ops,OU=Security,DC=corp,DC=example"));
         assert!(!body.contains("staff"), "direct groups only");
         let foreign = ask(
             &dir,
