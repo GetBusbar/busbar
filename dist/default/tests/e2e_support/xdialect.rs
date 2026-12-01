@@ -2288,28 +2288,37 @@ pub fn audited(audit: &[Value], action: &str, unit: Option<&str>) -> bool {
 
 /// Every AUDIT_DEGRADED row of the unit `unit` on `node` (outcome `degraded`, newest first). The
 /// admin audit read filters by action, not verdict, so the page is read whole and filtered here.
-/// With `expect_rows` the read waits until a degraded row names the unit (or [`WAIT`]); without it
-/// the audit is read once, a unit's rows being written before its answer arrives.
-pub fn degraded_rows(node: &Node, expect_rows: bool, unit: Option<&str>) -> Vec<Value> {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        let reply = node.operator("GET", "/api/v1/admin/audit?limit=1000", None);
-        let rows: Vec<Value> = json::parse_value(&reply.body)
-            .ok()
-            .and_then(|page| page["items"].as_array().map(|items| items.to_vec()))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|row| {
-                row["outcome"].as_str() == Some("degraded")
-                    && unit.is_some()
-                    && row["request_id"].as_str() == unit
-            })
-            .collect();
-        if !expect_rows || !rows.is_empty() || Instant::now() >= deadline {
-            return rows;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+///
+/// Read after the unit's sealed record is readable (the caller waited for it, up to [`WAIT`]),
+/// this is the unit's WHOLE set, so its exactness is judged on one read, never on a timing: the
+/// root hands a unit's audit rows to the admin audit queue as its line is first staged, before
+/// any reader can see its record (PERF-1-AUDIT C.2, "a unit's evidence precedes its record"), and
+/// `GET /audit` drains that queue before it reads. A read that fails is an error, never an empty
+/// set.
+pub fn degraded_rows(node: &Node, unit: Option<&str>) -> Result<Vec<Value>, String> {
+    const PATH: &str = "/api/v1/admin/audit?limit=1000";
+    let reply = node.operator("GET", PATH, None);
+    if reply.status != 200 {
+        return Err(format!(
+            "GET {PATH} answered {}: {}",
+            reply.status,
+            reply.text()
+        ));
     }
+    let page = json::parse_value(&reply.body)
+        .map_err(|_| format!("GET {PATH} is not JSON: {}", reply.text()))?;
+    let items = page["items"]
+        .as_array()
+        .ok_or_else(|| format!("GET {PATH} carries no `items`: {page}"))?;
+    Ok(items
+        .iter()
+        .filter(|row| {
+            row["outcome"].as_str() == Some("degraded")
+                && unit.is_some()
+                && row["request_id"].as_str() == unit
+        })
+        .cloned()
+        .collect())
 }
 
 /// The degraded row a plane's unreadable usage leaves (BUSBAR-5046).
@@ -5311,12 +5320,10 @@ impl<'t> Matrix<'t> {
         rows
     }
 
-    /// Every AUDIT_DEGRADED row of the unit `unit` (outcome `degraded`, newest first). The admin
-    /// read filters by action, not verdict, so the page is read whole and filtered here. A unit
-    /// whose case declares drops is waited for until a degraded row names it (or [`WAIT`]); a unit
-    /// that declares none is read once, its rows being written before the answer arrives.
-    fn degraded(&self, expect_rows: bool, unit: Option<&str>) -> Vec<Value> {
-        degraded_rows(&self.node, expect_rows, unit)
+    /// Every AUDIT_DEGRADED row of the unit `unit` (outcome `degraded`, newest first): its whole
+    /// set once its sealed record is readable ([`degraded_rows`]).
+    fn degraded(&self, unit: Option<&str>) -> Result<Vec<Value>, String> {
+        degraded_rows(&self.node, unit)
     }
 
     fn counts(&self) -> BTreeMap<String, usize> {
@@ -6421,11 +6428,17 @@ impl<'t> Matrix<'t> {
             let upstream_env = received_here
                 .first()
                 .and_then(|r| r.semantic_envelope(&route.template, shapes, cell));
-            let declared = case
-                .dropped
-                .iter()
-                .any(|d| d.caller == cell.caller && d.upstream == cell.upstream);
-            let audit = self.degraded(declared, unit.as_deref());
+            // Read once the cell's sealed record was readable: the unit's whole set of rows.
+            let audit = match self.degraded(unit.as_deref()) {
+                Ok(rows) => rows,
+                Err(why) => {
+                    faults.push(Fault::product(
+                        4,
+                        format!("the unit's AUDIT_DEGRADED rows could not be read: {why}"),
+                    ));
+                    Vec::new()
+                }
+            };
             faults.extend(semantics(
                 cell,
                 case,

@@ -55,8 +55,10 @@ pub(super) struct NativeUnit {
     // The request this unit answers: its flight ends (its place goes back) at physical
     // retirement with a terminal elected, while its bytes stay charged (PERF-1 B).
     request: RequestLease,
-    // The unit's own audit rows (PERF-1-AUDIT C.2): held here until the retirement join hands
-    // them to the admin audit queue (the fifth join); never dropped with the entry.
+    // The unit's own audit rows (PERF-1-AUDIT C.2): held here until its line is first staged
+    // (`stage_terminal` hands them to the admin audit queue, so they precede its record); a row
+    // the queue refused then, or written after, the retirement join hands over (the fifth join).
+    // Never dropped with the entry.
     audit_rows: busbar_kernel::audit::auditlog::UnitAuditRows,
 }
 
@@ -886,11 +888,12 @@ fn join_owner(book: &mut super::terminal_book::TerminalBook, item: Item) -> Opti
 
 impl Node {
     /// KEEP ONE AUDIT ROW IN ITS UNIT'S CUSTODY (PERF-1-AUDIT C.2): appended to the native entry
-    /// of `key`, handed to the queue by its retirement (the fifth join). `Err(row)` when no native
-    /// entry holds `key` (the unit already left the book, or is no native unit): the caller hands
-    /// it to the queue's own hold, so does a book lock already held (a row written under the
-    /// entry lock, on this thread or another): the row is never waited for and never dropped,
-    /// and no caller can deadlock on it. Never waits on the audit queue.
+    /// of `key`, handed to the queue when its line is first staged, else by its retirement (the
+    /// fifth join). `Err(row)` when no native entry holds `key` (the unit already left the book,
+    /// or is no native unit): the caller hands it to the queue's own hold, so does a book lock
+    /// already held (a row written under the entry lock, on this thread or another): the row is
+    /// never waited for and never dropped, and no caller can deadlock on it. Never waits on the
+    /// audit queue.
     pub(crate) fn hold_unit_row(
         &self,
         key: UnitKey,
@@ -1137,8 +1140,9 @@ impl Node {
             return Err(Unjoined::Held);
         }
         // THE FIFTH JOIN (PERF-1-AUDIT C.2): the unit's own audit rows reach the admin audit queue
-        // before it may leave the book. A full queue keeps the unit (and its rows) retained for the
-        // next tick; nothing waits and nothing is dropped.
+        // before it may leave the book (most went at its stage: these are the rows the queue
+        // refused then, or written after). A full queue keeps the unit (and its rows) retained for
+        // the next tick; nothing waits and nothing is dropped.
         if !native.audit_rows.transfer() {
             return Err(Unjoined::Held);
         }
@@ -1160,7 +1164,6 @@ impl Node {
         }) = removed
         {
             native.post.close(key);
-            drop(native);
         }
     }
 
@@ -1288,11 +1291,15 @@ impl Node {
         queue: &mut RetireQueue,
         item: Item,
     ) -> bool {
-        let key = item.key;
         let was_staged = native.staged.is_some();
         let Some(terminal) = native.terminal.as_ref() else {
             return false;
         };
+        // A UNIT'S EVIDENCE PRECEDES ITS RECORD (PERF-1-AUDIT C.2): the rows it holds go to the
+        // admin audit queue as its line is first staged, under the same entry lock, so no reader
+        // can see its record before them. A row the queue refuses, and any row written after,
+        // stays in its custody for the fifth join: never waited for, never dropped, in order.
+        let _ = was_staged || native.audit_rows.transfer();
         let admitted = terminal.admission().is_some();
         if admitted {
             // Lock order Node entry -> slot -> money -> checkpoint. Failure retains intent.
@@ -1303,7 +1310,7 @@ impl Node {
             let result = native.billing.drive_ordinary_terminal(&native.ordinary);
             crate::root::money_result::money_result(
                 &crate::root::money_result::SITE_NODE_STAGE,
-                key,
+                item.key,
                 native.ordinary.money_refusals_logged(),
                 &result,
             );
@@ -1323,8 +1330,8 @@ impl Node {
                 None
             };
             let delivery = native.delivery;
-            let facts = native.post.lock(key);
-            let Some(open) = facts.get(&key) else {
+            let facts = native.post.lock(item.key);
+            let Some(open) = facts.get(&item.key) else {
                 return false;
             };
             match crate::root::durability::FrozenNativeAudit::prepare(
@@ -1335,7 +1342,7 @@ impl Node {
             ) {
                 Ok((frozen, ())) => native.frozen = Some(frozen),
                 Err(refused) => {
-                    tracing::error!(unit = key.get(), why = ?refused.why,
+                    tracing::error!(unit = item.key.get(), why = ?refused.why,
                         "native audit input refused; original custody retained");
                     return false;
                 }
