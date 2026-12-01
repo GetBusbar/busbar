@@ -1168,6 +1168,7 @@ mod tests {
                 body: bytes::Bytes::new(),
                 expect_status: 200,
                 expect_contains: Some(b"marker".to_vec()),
+                form_begin: None,
                 weight: 1,
             };
             let p = plan(

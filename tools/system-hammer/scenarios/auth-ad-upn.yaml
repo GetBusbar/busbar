@@ -1,0 +1,72 @@
+name: auth-ad-upn
+group: auth
+description: "Hosted credential login through the active-directory auth plugin by userPrincipalName and `DOMAIN\\name`, with the user's direct groups (`memberOf`) instead of the nested search, against the hammer LDAP directory. Its arrivals are open-loop. The plugin needs its licence: `BUSBAR_PLUGIN_LICENSE` in the hammer's environment."
+plugins: [busbar-auth-active-directory]
+env:
+  HAMMER_LDAP_SERVICE_PW: svc-pw
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    corp-ad:
+      module: active-directory
+      browser_login: {}
+      insecure_transport: { accept: plaintext, reason: "loopback hammer directory" }
+      settings:
+        license_secret: { env: BUSBAR_PLUGIN_LICENSE }
+        domain_controllers: ["{LDAP_URL}"]
+        base_dn: "DC=corp,DC=example"
+        bind_service_dn: "svc-busbar@corp.example"
+        bind_service_password: { env: HAMMER_LDAP_SERVICE_PW }
+        netbios_domain: CORP
+        group_search: direct
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+    # Every login is a begin and a submission from one loopback source: the default 30 a minute
+    # per source would answer 429 within a second.
+    login_limits:
+      per_source: { max_submissions_per_minute: 1000000 }
+    role_bindings:
+      corp-ad:
+        eng: { group: team }
+  groups:
+    team:
+      child_default:
+        limits:
+          - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+cases:
+  - name: ad login (userPrincipalName and DOMAIN\name, direct groups), open loop
+    shape: { open: 40, connections: 16 }
+    requests:
+      - path: /auth/token
+        headers: { content-type: application/x-www-form-urlencoded }
+        body: "__state={STATE}&username=beth%40corp.example&password=beth-pw"
+        login_form: "/auth/token?method=corp-ad"
+        contains: "You're in"
+      - path: /auth/token
+        headers: { content-type: application/x-www-form-urlencoded }
+        body: "__state={STATE}&username=CORP%5Cadrian&password=adrian-pw"
+        login_form: "/auth/token?method=corp-ad"
+        contains: "You're in"

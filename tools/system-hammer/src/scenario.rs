@@ -208,6 +208,10 @@ pub struct ReqSpec {
     /// of a request started after the measured window, is only logged as an error.
     #[serde(default)]
     pub contains: Option<String>,
+    /// A hosted credential form to begin first (a path, placeholders filled): the request is one
+    /// login, its `{STATE}` the form's state (see `driver::Req::form_begin`).
+    #[serde(default)]
+    pub login_form: Option<String>,
     #[serde(default = "w1")]
     pub weight: u32,
 }
@@ -408,6 +412,14 @@ pub fn to_req(r: &ReqSpec, vars: &BTreeMap<String, String>) -> Result<Req, Strin
         body: Bytes::from(fill(&r.body, &v)),
         expect_status: r.expect,
         expect_contains: r.contains.as_ref().map(|c| fill(c, &v).into_bytes()),
+        form_begin: match &r.login_form {
+            Some(p) => {
+                let p = fill(p, &v);
+                crate::driver::check_path(&p)?;
+                Some(p)
+            }
+            None => None,
+        },
         weight: r.weight,
     })
 }
@@ -472,6 +484,7 @@ pub fn expand_matrix(m: &Matrix) -> Result<Vec<CaseSpec>, String> {
                             pad,
                             expect: 200,
                             contains: Some(contains.into()),
+                            login_form: None,
                             weight: 1,
                         };
                         let mut direct_headers = BTreeMap::new();
@@ -485,6 +498,7 @@ pub fn expand_matrix(m: &Matrix) -> Result<Vec<CaseSpec>, String> {
                             pad,
                             expect: 200,
                             contains: None,
+                            login_form: None,
                             weight: 1,
                         };
                         out.push(CaseSpec {
