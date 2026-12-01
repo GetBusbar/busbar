@@ -54,6 +54,9 @@
 //! - `size --baseline <tsv>`, `fork-pins`, `fleet-compile`: the nightly ratchets (`ratchets.rs`).
 //! - `test-libs`, `with-test-libs <command>...`: the plugin images the tests load by variable, built once
 //!   into `target/test-libs`, and a command run with their variables (`test_libs.rs`).
+//! - `affected --base <rev> [--head <rev>] [--mode compile|run]`, `inputs [--write] [--dep-info <target-dir>]`:
+//!   change-based selection, the units a change reaches and the paths each gate job reads (`ci/inputs.tsv`;
+//!   `select.rs`).
 //! - `verdict <junit-dir> <job>...`: the ONE verdict of a CI pipeline: every partition reported, and the
 //!   known-failures ratchet over their JUnit reports (`verdict.rs`).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
@@ -88,6 +91,7 @@ mod one_codec;
 mod openapi;
 mod ratchets;
 mod record_op_source;
+mod select;
 mod spdx;
 mod test_libs;
 mod uncompiled_tests;
@@ -120,7 +124,7 @@ const CHECKS: [&str; 23] = [
     "one-codec",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 19] = [
+const ARG_CHECKS: [&str; 20] = [
     "openapi-additive",
     "openapi-breaking",
     "size",
@@ -140,6 +144,7 @@ const ARG_CHECKS: [&str; 19] = [
     "plugin-boundary",
     "abi-frozen",
     "test-libs",
+    "inputs",
 ];
 
 /// A check's findings, or the error that stopped it.
@@ -197,6 +202,13 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(("affected", rest)) = args
+        .split_first()
+        .map(|(first, rest)| (first.as_str(), rest))
+    {
+        print!("{}", select::affected_cli(&root, rest));
+        return ExitCode::SUCCESS;
+    }
     // A check that takes arguments is named first and owns the rest of the command line.
     let (names, rest): (Vec<&str>, &[String]) = match args.split_first() {
         None => (CHECKS.to_vec(), &[]),
@@ -248,6 +260,7 @@ fn main() -> ExitCode {
             "verdict" => verdict::verdict(rest),
             "test-libs" => test_libs::test_libs(&root),
             "abi-frozen" => abi_frozen::abi_frozen(&root, rest),
+            "inputs" => select::inputs(&root, rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
                 CHECKS.join(", "),
@@ -931,3 +944,6 @@ mod core_bytes_tests;
 mod abi_frozen_tests;
 #[cfg(test)]
 mod verdict_tests;
+
+#[cfg(test)]
+mod select_tests;
