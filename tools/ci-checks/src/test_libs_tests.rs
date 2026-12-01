@@ -341,3 +341,19 @@ fn every_product_row_has_a_committed_patched_lock() {
          commit the ones the test-libs job left in ci-reports/test-libs-locks/"
     );
 }
+
+#[test]
+fn a_committed_lock_stands_in_only_for_the_pin_it_was_derived_from() {
+    let (lock, base) = committed_lock(Path::new("/r"), "busbar-store-sqlite");
+    assert_eq!(
+        lock,
+        Path::new("/r/ci/test-libs/busbar-store-sqlite.Cargo.lock")
+    );
+    assert_eq!(base, Path::new("/r/ci/test-libs/busbar-store-sqlite.base"));
+    assert!(lock_base_matches("ab12\n", "ab12"));
+    assert!(
+        !lock_base_matches("ab12\n", "cd34"),
+        "a repin makes the lock stale"
+    );
+    assert!(!lock_base_matches("", ""), "no base, no pin: never fresh");
+}
