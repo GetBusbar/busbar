@@ -140,8 +140,7 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
     assert_eq!(report.len(), 6, "{report:?}");
 }
 
-/// INTERFACE-MOVE row 10 (RULING, lane 1A money, 24 Nov 20:5x, item 3): 1.6.0 refuses a present card
-/// that leaves a price-required class unpriced, so the upgrade states an explicit 0 for each class a
+/// The upgrade states an explicit 0 for each class a
 /// 1.5.5 lane left unstated (1.5.5 billed it at nothing: the same money), ONE report line per class,
 /// naming the class and the lanes it was written on.
 #[test]

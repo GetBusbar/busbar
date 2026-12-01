@@ -526,14 +526,13 @@ fn move_rate_card(
              figure, by the classes the plane declares for its 1.5.5 names",
             escape_control(term)
         ));
-        // INTERFACE-MOVE row 10: 1.6.0 refuses a present card that leaves a price-required class
-        // unpriced, so each class a 1.5.5 lane left unstated is stated at 0 (what 1.5.5 billed it),
-        // one report line per class.
+        // Each class a 1.5.5 lane left unstated is stated at 0 (what 1.5.5 billed it), so the 1.6.0
+        // card says it on purpose: an unpriced class is recorded and billed nothing either way. One
+        // report line per class.
         for (class, lanes) in zeroed {
             report.push(format!(
                 "`{}.rate_card` units.{}: written at 0 on lane(s) {} (1.5.5 billed this class at \
-                 nothing where a lane left it unstated, so 0 keeps the same money; 1.6.0 refuses a \
-                 present rate card that leaves a price-required class unpriced)",
+                 nothing where a lane left it unstated, so 0 keeps the same money and states it on purpose)",
                 escape_control(term),
                 escape_control(&class),
                 lanes

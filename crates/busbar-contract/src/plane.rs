@@ -56,14 +56,14 @@ pub struct PlaneDeclaration {
     pub owned_config_sections: &'static [&'static str],
     /// The billable unit classes this plane ledgers, each with the unit family it counts in.
     /// Raw components are pairwise disjoint. `class_parents` derives reporting totals without
-    /// adding priced raw components. When the plane's section carries a rate card, the rate card must
-    /// configure every class listed here. `&[]` for a plane that bills nothing.
+    /// adding priced raw components. When the plane's section carries a rate card, a lane it names may
+    /// leave a class listed here unpriced: it is recorded and billed nothing. `&[]` for a plane that bills
+    /// nothing.
     pub billable_classes: &'static [BillableClass],
-    /// The classes of [`Self::billable_classes`] this plane declared price-optional
-    /// (`UC_PRICE_OPTIONAL`, INTERFACE-MOVE row 10): a present rate card may leave one unpriced on a
-    /// lane it names, and it then costs nothing. Every other class is price-required: a present rate card
-    /// that names a lane and leaves one unpriced is refused at config apply. `&[]`: every class is
-    /// price-required.
+    /// The classes of [`Self::billable_classes`] a present rate card may leave unpriced on a lane it
+    /// names: such a class is recorded, billed nothing and never refuses a configuration (SDK rc.2).
+    /// A plugin plane's every declared class is one. A class left out of this list that a lane leaves
+    /// unpriced is refused at config apply.
     pub price_optional: &'static [&'static str],
     /// Generic derived reporting/cap parent edges; raw counts and prices remain disjoint.
     pub class_parents: &'static [ClassParent],
