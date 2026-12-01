@@ -2187,8 +2187,9 @@ export:
   <instance-name>: { module: <export-plugin>, settings: { } }
 
 # ---------------------------------------------------------------------------
-# Response headers: every busbar-injected header is opt-in, default OFF (see
-# observability.md#response-headers). This example opts into it.
+# Response headers: the fingerprinting ones are opt-in, default OFF; the security
+# ones (HSTS over TLS, nosniff) are on by default (see
+# observability.md#response-headers). This example opts into Server-Timing.
 # ---------------------------------------------------------------------------
 telemetry:
   response_headers:
@@ -2487,14 +2488,38 @@ configuration document is reported under `/node/id` as pending restart.
 
 ### `telemetry.response_headers`
 
-Opt-in busbar-injected response headers, all off by default.
+The response headers Busbar adds itself. The fingerprinting headers (`server_timing`,
+`route_policy`) are opt-in, off by default. The standard security headers
+(`strict_transport_security`, `content_type_options`) are on by default. Every key is
+restart-to-apply, and no added header ever replaces one the answer already carries (an upstream's
+own, or one an engine page sets).
 
 ```yaml
 telemetry:
   response_headers:
     server_timing: true   # `Server-Timing: busbar;dur=<ms>`
     route_policy: true    # `x-busbar-route-policy` / `x-busbar-route-target`
+    strict_transport_security:   # these are the defaults
+      enabled: true
+      max_age: 31536000
+      include_subdomains: false
+      preload: false
+    content_type_options: true   # the default
 ```
+
+| Key | Type | Default | Header |
+|---|---|---|---|
+| `strict_transport_security.enabled` | bool | `true` | `Strict-Transport-Security` on every answer over a TLS listener, never over plaintext (RFC 6797 §7.2). `false` sends none. |
+| `strict_transport_security.max_age` | integer (seconds) | `31536000` | The `max-age` directive. `0` tells browsers to forget the policy. |
+| `strict_transport_security.include_subdomains` | bool | `false` | Adds `includeSubDomains`: every subdomain of the host becomes HTTPS-only in the browser too. |
+| `strict_transport_security.preload` | bool | `false` | Adds `preload`. Browser preload lists also require `include_subdomains` and a `max_age` of at least one year; Busbar sends what you set. |
+| `content_type_options` | bool | `true` | `X-Content-Type-Options: nosniff` on every answer, plaintext or TLS. |
+
+When to change them: turn on `include_subdomains` and `preload` only when every subdomain of the
+name callers use is served over HTTPS. Behind a TLS terminator Busbar's listener is plaintext, so it
+sends no HSTS there: set it on the terminator. Busbar adds no `X-Frame-Options` or `Referrer-Policy`:
+its answers are API answers, and the HTML pages it serves itself (the operator consent and login
+pages) set their own.
 
 `route_policy` adds `x-busbar-route-policy: <route id>` and `x-busbar-route-target: <member>` to a
 data-plane answer core routed (the 1.5.5 transparency headers).

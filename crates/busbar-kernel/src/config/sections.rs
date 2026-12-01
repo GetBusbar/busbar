@@ -645,10 +645,18 @@ impl AdvancedCfg {
     }
 }
 
-/// The `telemetry.response_headers:` block (formerly `advanced.response_headers:`): opt-in toggles for every busbar-INJECTED
-/// response header, unified in ONE place instead of each header having its own bespoke gate. Every field defaults `false`
-/// (invisible out of the box) — see each field's doc comment for the header it controls and why it
-/// defaults off.
+/// The `telemetry.response_headers:` block (formerly `advanced.response_headers:`): every
+/// busbar-INJECTED response header, unified in ONE place instead of each header having its own
+/// bespoke gate. Two classes, two defaults:
+///
+/// - the FINGERPRINTING headers (`server_timing`, `route_policy`) name the gateway or its routing
+///   to any caller, so each is an opt-in toggle, default `false`;
+/// - the standard SECURITY headers (`strict_transport_security`, `content_type_options`) are what
+///   any HTTPS origin is expected to send and name nothing about the gateway, so they are on by
+///   default; each can be tuned or switched off.
+///
+/// No injected header ever replaces one the answer already carries (an upstream's own, or one an
+/// engine page sets). Boot-time: restart to apply.
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseHeadersCfg {
@@ -673,6 +681,15 @@ pub struct ResponseHeadersCfg {
     /// the gateway's routing to any caller that is answered.
     #[serde(default = "default_response_headers_route_policy")]
     pub route_policy: bool,
+    /// `Strict-Transport-Security` (RFC 6797) on every answer over a TLS connection, never over
+    /// plaintext (RFC 6797 §7.2). Default on: `max-age=31536000`, no `includeSubDomains`, no
+    /// `preload` (both widen the pin beyond this host, so they are the operator's to opt into).
+    #[serde(default)]
+    pub strict_transport_security: StrictTransportSecurityCfg,
+    /// `X-Content-Type-Options: nosniff` on every answer (default `true`): a browser never sniffs
+    /// an answer into a type its `Content-Type` does not state. `false` sends nothing.
+    #[serde(default = "default_response_headers_content_type_options")]
+    pub content_type_options: bool,
 }
 
 impl Default for ResponseHeadersCfg {
@@ -680,8 +697,60 @@ impl Default for ResponseHeadersCfg {
         Self {
             server_timing: default_response_headers_server_timing(),
             route_policy: default_response_headers_route_policy(),
+            strict_transport_security: StrictTransportSecurityCfg::default(),
+            content_type_options: default_response_headers_content_type_options(),
         }
     }
+}
+
+/// `telemetry.response_headers.strict_transport_security`: the HSTS policy a TLS listener states.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StrictTransportSecurityCfg {
+    /// Send the header at all (default `true`). `false` sends no `Strict-Transport-Security`.
+    #[serde(default = "default_hsts_enabled")]
+    pub enabled: bool,
+    /// The `max-age` directive in seconds (default `31536000`, one year). `0` tells a browser to
+    /// forget the host's HSTS policy (RFC 6797 §6.1.1).
+    #[serde(default = "default_hsts_max_age")]
+    pub max_age: u64,
+    /// Add `includeSubDomains` (default `false`): every subdomain of the host is then HTTPS-only
+    /// in the browser too.
+    #[serde(default)]
+    pub include_subdomains: bool,
+    /// Add `preload` (default `false`): consent to browser preload lists. The lists also require
+    /// `include_subdomains` and a `max_age` of at least one year; the engine sends what is set.
+    #[serde(default)]
+    pub preload: bool,
+}
+
+impl Default for StrictTransportSecurityCfg {
+    fn default() -> Self {
+        Self {
+            enabled: default_hsts_enabled(),
+            max_age: default_hsts_max_age(),
+            include_subdomains: false,
+            preload: false,
+        }
+    }
+}
+
+/// HSTS is sent by default (testssl.sh rates its absence).
+const DEFAULT_HSTS_ENABLED: bool = true;
+fn default_hsts_enabled() -> bool {
+    DEFAULT_HSTS_ENABLED
+}
+
+/// One year, in seconds: the common `max-age` and the preload lists' floor.
+pub const DEFAULT_HSTS_MAX_AGE: u64 = 31_536_000;
+fn default_hsts_max_age() -> u64 {
+    DEFAULT_HSTS_MAX_AGE
+}
+
+/// `X-Content-Type-Options: nosniff` is sent by default.
+const DEFAULT_RESPONSE_HEADERS_CONTENT_TYPE_OPTIONS: bool = true;
+fn default_response_headers_content_type_options() -> bool {
+    DEFAULT_RESPONSE_HEADERS_CONTENT_TYPE_OPTIONS
 }
 
 pub const DEFAULT_RESPONSE_HEADERS_SERVER_TIMING: bool = false;
