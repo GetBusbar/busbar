@@ -488,6 +488,7 @@ pub(crate) fn decode_described(
         style_schemas(&items)?;
         judge_credentials(&items)?;
         frame_styles(&items, methods)?;
+        challenge_styles(&items)?;
     }
     if kind == KindCode::Transport {
         busbar_ports::codec::transport::decode_listener_slots(
@@ -591,6 +592,29 @@ fn frame_styles(items: &[(u16, Vec<u8>)], methods: u64) -> Result<(), Refusal> {
             || mask & a::STYLE_PER_REQUEST == 0
             || mask & a::STYLE_CALLER != 0
         {
+            return Err(invalid(
+                "describe.style_flags",
+                String::from_utf8_lossy(style).into_owned(),
+                want,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Auth revision 2 (H-MCP-AUTHZ): a D_STYLE_FLAGS item that states STYLE_CHALLENGE is admitted only when the same
+/// style also states STYLE_CALLER (connect after the member's challenge is a caller connection's rule, IF §12.12
+/// C1-C6). Anything else is DescribeInvalid (`describe.style_flags`), as `frame_styles` judges STYLE_FRAME.
+fn challenge_styles(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
+    use busbar_plugin_sdk::auth::{self as a, tag as at};
+    use busbar_plugin_sdk::records::{MaskRec, Rec};
+    let want = "STYLE_CHALLENGE with STYLE_CALLER";
+    for (t, body) in items.iter().filter(|(t, _)| *t == at::D_STYLE_FLAGS) {
+        let rec = Rec { tag: *t, body };
+        let Ok((flags, style)) = rec.pod_tail::<MaskRec>() else {
+            continue;
+        };
+        if flags.mask & a::STYLE_CHALLENGE != 0 && flags.mask & a::STYLE_CALLER == 0 {
             return Err(invalid(
                 "describe.style_flags",
                 String::from_utf8_lossy(style).into_owned(),
@@ -2157,6 +2181,31 @@ mod tests {
             frame_style(M_OUTBOUND, STYLE_FRAME | STYLE_PER_REQUEST),
             frame_style(methods, STYLE_FRAME),
             frame_style(methods, STYLE_FRAME | STYLE_PER_REQUEST | STYLE_CALLER),
+        ] {
+            let e = decode_described(KindCode::Auth, Records::new(bad.as_bytes()))
+                .err()
+                .expect("refused");
+            assert_eq!(
+                (e.code, e.field),
+                (RefusalCode::DescribeInvalid, "describe.style_flags")
+            );
+        }
+    }
+
+    /// H-MCP-AUTHZ (auth revision 2): STYLE_CHALLENGE is admitted only beside STYLE_CALLER on the same style.
+    #[test]
+    fn a_challenge_style_is_only_a_caller_style() {
+        use busbar_plugin_sdk::auth::{M_OUTBOUND, STYLE_CALLER, STYLE_CHALLENGE, STYLE_SCOPE};
+        let methods = M_OUTBOUND;
+        for ok in [
+            frame_style(methods, STYLE_CALLER | STYLE_CHALLENGE),
+            frame_style(methods, STYLE_CALLER),
+        ] {
+            decode_described(KindCode::Auth, Records::new(ok.as_bytes())).expect("admits");
+        }
+        for bad in [
+            frame_style(methods, STYLE_CHALLENGE),
+            frame_style(methods, STYLE_CHALLENGE | STYLE_SCOPE),
         ] {
             let e = decode_described(KindCode::Auth, Records::new(bad.as_bytes()))
                 .err()

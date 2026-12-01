@@ -33,6 +33,8 @@ use busbar_ports::{CallCx, PortError};
 use super::callback::CallbackAnswer;
 use super::pkce;
 
+#[path = "challenge.rs"]
+pub(super) mod challenge;
 #[path = "connect_url.rs"]
 pub(super) mod connect_url;
 #[path = "present.rs"]
@@ -146,7 +148,13 @@ fn framed(fields: &[&[u8]]) -> Option<Vec<u8>> {
 }
 
 /// The inverse of [`framed`] for exactly `N` fields.
-fn unframed<const N: usize>(mut bytes: &[u8]) -> Option<[Vec<u8>; N]> {
+fn unframed<const N: usize>(bytes: &[u8]) -> Option<[Vec<u8>; N]> {
+    let (out, rest) = unframed_prefix::<N>(bytes)?;
+    rest.is_empty().then_some(out)
+}
+
+/// The first `N` [`framed`] fields of `bytes`, and what follows them (a v2 connect row's TLV tail, C5).
+fn unframed_prefix<const N: usize>(mut bytes: &[u8]) -> Option<([Vec<u8>; N], &[u8])> {
     let mut out: [Vec<u8>; N] = std::array::from_fn(|_| Vec::new());
     for field in &mut out {
         let (len, rest) = bytes.split_at_checked(4)?;
@@ -155,7 +163,7 @@ fn unframed<const N: usize>(mut bytes: &[u8]) -> Option<[Vec<u8>; N]> {
         *field = text.to_vec();
         bytes = rest;
     }
-    bytes.is_empty().then_some(out)
+    Some((out, bytes))
 }
 
 fn grant_binding(plugin: &str, name: &str, subject: &str, upstream: &str) -> Option<Vec<u8>> {
@@ -526,9 +534,16 @@ impl<R: PluginRecords> StoreConnections<R> {
             .put_grant(&plane, &row.subject, &row.upstream, grant.as_slice())
             .await
         {
-            Ok(()) => CallbackAnswer::Connected {
-                location: row.return_to.into(),
-            },
+            Ok(()) => {
+                // IF §12.12 C2: a new grant gets its own one forced refresh on a member 401 (best effort: the row
+                // also expires on its own). The C3 counters are never reset by a grant.
+                let _ = self
+                    .clear_refreshed(&plane, &row.subject, &row.upstream)
+                    .await;
+                CallbackAnswer::Connected {
+                    location: row.return_to.into(),
+                }
+            }
             Err(_) => CallbackAnswer::Failed,
         }
     }
@@ -558,8 +573,28 @@ impl<R: PluginRecords> StoreConnections<R> {
         upstream: &'a str,
         return_to: Option<&'a str>,
     ) -> BoxFut<'a, Result<Box<str>, RecordsDenied>> {
+        self.begin_connect(who, subject, upstream, return_to, None)
+    }
+
+    /// BEGIN ([`Self::begin`]), from a connect row that may carry the member's `challenge` (IF §12.12 C5). A
+    /// binding whose style declared STYLE_CHALLENGE is handed the challenge (L_CHALLENGE) and the caller's stored
+    /// grant, when core holds one (L_PRIOR_GRANT, the O_CALLER_GRANT bytes); any other binding neither.
+    pub(super) fn begin_connect<'a>(
+        &'a self,
+        who: &'a Caller<'_>,
+        subject: &'a str,
+        upstream: &'a str,
+        return_to: Option<&'a str>,
+        challenge: Option<&'a str>,
+    ) -> BoxFut<'a, Result<Box<str>, RecordsDenied>> {
         Box::pin(async move {
             let (auth, port) = self.binding(upstream).ok_or(RecordsDenied::Invalid)?;
+            let prior = if auth.challenge {
+                self.read_grant(who, subject, upstream).await?
+            } else {
+                None
+            };
+            let challenge = challenge.filter(|_| auth.challenge);
             let callback = auth
                 .connect_callback
                 .as_deref()
@@ -588,6 +623,8 @@ impl<R: PluginRecords> StoreConnections<R> {
                         nonce: &nonce,
                         connect: Some(upstream),
                         scope: None,
+                        challenge,
+                        prior_grant: prior.as_ref().map(|grant| grant.as_slice()),
                     },
                 )
                 .await;
@@ -645,11 +682,25 @@ impl<R: PluginRecords> StoreConnections<R> {
         upstream: &'a str,
     ) -> BoxFut<'a, Result<(), RecordsDenied>> {
         Box::pin(async move {
-            if self.binding(upstream).is_none() {
-                return Err(RecordsDenied::Invalid);
-            }
-            self.delete_grant(who, subject, upstream).await
+            self.drop_grant(who, subject, upstream).await?;
+            // IF §12.12 C3: REVOKE clears the caller's challenged re-authorization counters (and the C2
+            // refreshed row) for the connection; nothing else does.
+            self.clear_challenged(who, subject, upstream).await
         })
+    }
+
+    /// The grant deletion REVOKE runs, without clearing the C3 counters: what an `outbound` R_CONNECT_REQUIRED
+    /// ([`settle_outbound`]) and a member 401 after a forced refresh (C2, N7) run.
+    async fn drop_grant(
+        &self,
+        who: &Caller<'_>,
+        subject: &str,
+        upstream: &str,
+    ) -> Result<(), RecordsDenied> {
+        if self.binding(upstream).is_none() {
+            return Err(RecordsDenied::Invalid);
+        }
+        self.delete_grant(who, subject, upstream).await
     }
 
     /// A caller-mode binding (round 22: `UpstreamAuth.caller`, STYLE_CALLER): the stored grant, passed to auth `outbound` as O_CALLER_GRANT; a GRANT_UPDATE in the
@@ -705,7 +756,7 @@ pub async fn settle_outbound<R: PluginRecords>(
                 .await
         }
         Err(PortError::Refused { code, .. }) if passed && *code == R_CONNECT_REQUIRED => {
-            connections.revoke(plane, subject, upstream).await
+            connections.drop_grant(plane, subject, upstream).await
         }
         _ => Ok(()),
     }

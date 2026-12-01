@@ -637,6 +637,8 @@ pub fn login(
                 nonce,
                 connect: connect.as_deref(),
                 scope: scope.as_deref(),
+                challenge: None,
+                prior_grant: None,
             },
             LoginAction::Complete {
                 callback_query,
