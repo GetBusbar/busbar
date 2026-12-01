@@ -674,6 +674,31 @@ async fn validate_read(
     }))
 }
 
+/// The `--validate` line naming every crypto feature the linked backend refuses (A8, the engine side
+/// of D8): each `alg::ALL` name `supports` answers false for, in that order, by the name the backend's
+/// own refusal carries (`<alg> is not available in crypto backend <backend>`). `EXTERNAL_PLUGINS` is
+/// not one (owner rule, 1 Dec): a FIPS build loads the third-party plugins `plugins.trust` admits and
+/// names each as not Busbar-FIPS-attested (BUSBAR-6022). A configured feature that needs one of them
+/// is refused when it is used, so the operator learns it here, before the deploy. `None`: the backend
+/// refuses nothing (the software backend), and `--validate` says nothing about crypto.
+pub(crate) fn refused_crypto_line(
+    backend: &str,
+    supports: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let refused: Vec<&str> = busbar_contract::crypto::alg::ALL
+        .iter()
+        .copied()
+        .filter(|name| !supports(*name))
+        .collect();
+    if refused.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "  crypto:    {backend} refuses {} (a configured feature that needs one is refused when it is used)",
+        refused.join(", ")
+    ))
+}
+
 pub(crate) async fn validate_config_command() -> i32 {
     for note in crate::root::retired_env::check_launch_env(|n| std::env::var_os(n)) {
         eprintln!("[warn] {note}");
@@ -801,6 +826,12 @@ pub(crate) async fn validate_config_command() -> i32 {
         config_path.display(),
         providers_path.display(),
     );
+    if let Some(line) = refused_crypto_line(
+        busbar_contract::crypto::BACKEND,
+        busbar_contract::crypto::supports,
+    ) {
+        println!("{line}");
+    }
     // R1-CHECK-ENDPOINTS points 1 and 4 (INTERFACE-MOVE row 17): per instance, which endpoint setting grants
     // private reach to which host, and what was left to the open.
     for note in busbar_plugin_loader::instance::operator_hosts::take_reach_notes() {
