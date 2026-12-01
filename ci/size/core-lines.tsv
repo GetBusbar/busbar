@@ -1,5 +1,5 @@
 # PT2a K-P-http-tls (!3520): opt-in optional client certificate mode on the TLS listeners (tls/admin_tls client_auth: optional),
-# total 432323 -> 432361 (+38, as CI measured in pipeline 68942). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# total 432323 -> 432361 (+38, as CI measured in pipeline 68942). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec.
 # PT2a A8 (!3464, --validate names the crypto features the linked backend refuses; D8 FIPS evidence): root::cli::refused_crypto_line,
 # busbar 55401 -> 55429, total 432297 -> 432323 (+26 net, as CI measured the train in 65026). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec.
 # PT2a A5 (W-ENGINE-FIX): sdk typed auth OutboundIn::records / OutboundRecord, the walk a plugin refuses a malformed outbound
