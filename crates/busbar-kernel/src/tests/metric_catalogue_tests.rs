@@ -97,6 +97,7 @@ busbar_plane_judge_rate_limited_total counter [] - -\n\
 busbar_plane_request_duration_seconds histogram [ingress_protocol,plane,pool] seconds -\n\
 busbar_plane_requests_total counter [ingress_protocol,outcome,plane,pool] - -\n\
 busbar_plane_retired_word_refusals_total counter [] - -\n\
+busbar_plane_watch_refused_total counter [reason] - -\n\
 busbar_plugin_breaker_state gauge [instance,kind] count -\n\
 busbar_plugin_breaker_trips_total counter [instance,kind] - -\n\
 busbar_plugin_inspect_cap_refusals_total counter [] - -\n\
