@@ -1296,11 +1296,13 @@ def main():
         why.extend(collect_diagnostics(work, out))
     v = {"suite": suite, "status": "fail" if why else "pass", "armed": True, "standard": standard, "plan": plan,
          "spec_version": "busbar dist/default from this checkout"}
+    if which in ("audit", "rbac"):
+        v["plan"] = "Busbar's own check, not third-party conformance: " + v["plan"]
     if which == "tls":
         v["plan"] += "; upstream TLSfuzzer mandatory-client-auth RSA-PSS CertificateVerify profile"
         v["spec_version"] += "; TLSfuzzer 5eebc4464e5197a7f7392fb9acda99cfc32441f7 application version 9"
     elif which == "rbac":
-        v["plan"] += "; upstream ZAP Access Control Testing complete operation/principal matrix"
+        v["plan"] += "; instrument: OWASP ZAP Access Control Testing (the expected access matrix is Busbar-authored)"
         v["spec_version"] += "; ZAP 2.17.0; AccessControl 13; zap-extensions e7aaf9014287478da76bdbd56316ea171ee840d3"
     if why:
         v["reason"] = "; ".join(why)[:4000]
