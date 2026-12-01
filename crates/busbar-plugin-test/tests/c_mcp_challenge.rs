@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-MCP-CHALLENGE (H-MCP-AUTHZ; IF §12.12 rules C1-C6, Owner-Ruling: ABI-CHANGE-IS-ROUTINE (additive tags)). Core
+//! C-MCP-CHALLENGE (H-MCP-AUTHZ; IF §12.12 rules C1-C6, PM ABI ruling: additive). Core
 //! agnostic: over the kernel's connection store and the K10 rig's fake connection plugin, so PT2b
 //! (busbar-core-tail) must carry every case. A caller-mode binding whose style states STYLE_CHALLENGE dials first
 //! (C1), connects after the member's challenge with it handed to BEGIN (C5), keeps its grant on a 403 step-up and

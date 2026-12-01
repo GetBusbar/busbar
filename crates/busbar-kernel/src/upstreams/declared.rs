@@ -117,18 +117,22 @@ impl Declared {
         operator: &[OperatorAuth<'_>],
         flags: &dyn Fn(&str, &str) -> u64,
     ) -> Result<Vec<DeclaredAuth>, Vec<String>> {
+        // Each registration's definition, held here: the table answers an owned `Arc`, and a view borrows its url.
+        let defs: Vec<_> = self
+            .parsed
+            .keys()
+            .map(|name| self.definitions.get(name))
+            .collect();
         let views: Vec<_> = self
             .parsed
             .iter()
-            .map(|(name, cfg)| UpstreamView {
+            .zip(&defs)
+            .map(|((name, cfg), def)| UpstreamView {
                 name,
                 auth: cfg.auth.as_ref(),
                 upstream_credentials: cfg.upstream_credentials,
-                stdio: self
-                    .definitions
-                    .get(name)
-                    .is_some_and(|d| d.command.is_some()),
-                url: self.definitions.get(name).and_then(|d| d.url.as_deref()),
+                stdio: def.as_ref().is_some_and(|d| d.command.is_some()),
+                url: def.as_ref().and_then(|d| d.url.as_deref()),
             })
             .collect();
         let bindings = bind_upstreams_for(&self.instance, &views, styles, operator, flags)?;

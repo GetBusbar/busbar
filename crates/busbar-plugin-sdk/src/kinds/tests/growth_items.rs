@@ -945,7 +945,7 @@ fn the_upstream_carrier_item_is_retired_and_never_reused() {
     assert!(!plane::tag::LIST.contains(&0x01CC));
 }
 
-/// H-MCP-AUTHZ (Owner-Ruling ABI-CHANGE-IS-ROUTINE): the member-challenge seam is ADDED, never BASE. Auth revision 2
+/// H-MCP-AUTHZ (PM ABI ruling: additive): the member-challenge seam is ADDED, never BASE. Auth revision 2
 /// adds the login records L_CHALLENGE 0x012C and L_PRIOR_GRANT 0x012D (call records, the next free numbers after
 /// L_NONCE 0x012A and the retired 0x012B) and the style flag STYLE_CHALLENGE 16 (the next free D_STYLE_FLAGS bit);
 /// plane revision 4 adds the protocol fact F_AUTH_CHALLENGE 0x20E (the next free fact number after
