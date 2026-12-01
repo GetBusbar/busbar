@@ -770,10 +770,11 @@ busbar-auth-sigv4 = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-sig
 busbar-hook-ranking = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-ranking", rev = "be512ecad2befab1bccce8fc47916f0526fc8b82" }
 busbar-hook-complexity = { git = "https://git.getbusbar.dev/GetBusbar/busbar-hook-complexity", rev = "8777e448a962f6929a7b46f7b3965d91e1bbb6e0" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
-# pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 1.0 head cb80ce3490 (line/all;
+# pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its dev head e186b43c68 (sctp-proto
+# 0.11.0, busbar-transport-webrtc!119: the crates.io sctp-proto this root names, one copy; line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
 # that repo's plugin CI. Its media stack (str0m, aes) is pinned in that repo's own manifest.
-busbar-transport-webrtc = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-webrtc", rev = "05a85d47084ea820006c42d3db4dc8bb3e502516" }
+busbar-transport-webrtc = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-webrtc", rev = "e186b43c68aecfd18f3072690a206c06a34a8fe7" }
 # THE MEMORY STORE (kind: store), pulled at a pinned rev: the logic crate the root links on its store
 # axis in every build (`[package.metadata.busbar.linked] store-memory`) and the plugin loader's `store`
 # both-ways fixture. The kernel names it under no name: its tests link the external testkit's R-FIX3
