@@ -258,7 +258,7 @@ complete recipe. In 1.6.0-rc.1 dropped-in plugins, durable stores included, load
 One container, no sidecar, nothing to run beside it. The 1.5.1 process idled at 7.3 MiB (see the comparison above; not re-measured for 1.6.0), so size requests and limits from your own measurements. The example below uses a 32Mi request and a 128Mi limit.
 
 ```bash
-helm repo add busbar https://getbusbar.github.io/busbar-deploy-helm
+helm repo add busbar https://getbusbar.com/helm
 helm install busbar busbar/busbar -f my-values.yaml
 ```
 
