@@ -147,7 +147,7 @@ pub trait Units: UnitEnds {
     fn govern<'a>(
         &'a self,
         ctx: &'a UnitCtx,
-        door: Door<'a>,
+        door: Door,
     ) -> impl Future<Output = Result<Governed, Refusal>> + Send + 'a;
 }
 
@@ -303,7 +303,7 @@ pub async fn run_unit_async<U: Units + ?Sized>(
     run.canary.draft_accepted();
 
     let pending = HoldCount(Some(run.canary));
-    let opened = open_to_door(seal, units, ctx, &run, true).await;
+    let opened = open_to_door(units, ctx, &run, true).await;
     pending.disarm();
     if !matches!(opened, Ok((Admission::Accrual(_), _))) {
         run.canary.hold_opened();
@@ -368,13 +368,12 @@ pub async fn run_unit_async<U: Units + ?Sized>(
     }
 }
 
-pub struct Door<'d> {
-    pub(crate) seal: &'d KernelSeal,
+pub struct Door {
     /// Whether the door asks the units' route screen ([`UnitEnds::screen`]) before Admit.
     pub(crate) screened: bool,
 }
 
-impl std::fmt::Debug for Door<'_> {
+impl std::fmt::Debug for Door {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Door")
             .field("screened", &self.screened)
@@ -394,13 +393,12 @@ pub struct Governed {
 }
 
 async fn open_to_door<U: Units + ?Sized>(
-    seal: &KernelSeal,
     units: &U,
     ctx: &UnitCtx,
     run: &Run<'_>,
     screened: bool,
 ) -> Result<(Admission, Vec<VerifiedDestination>), Refusal> {
-    let governed = units.govern(ctx, Door { seal, screened }).await;
+    let governed = units.govern(ctx, Door { screened }).await;
     governed.map(|governed| {
         if let Some(groups) = &governed.lease {
             draw_lease(ctx, run, groups);
@@ -528,7 +526,7 @@ async fn open_unit_with_screen<U: Units + ?Sized>(
     let seal = &kernel.seal;
     let bound_ctx = bound(kernel, ctx);
     let ctx = &bound_ctx;
-    match open_to_door(seal, units, ctx, &run, screened).await {
+    match open_to_door(units, ctx, &run, screened).await {
         Err(refusal) => {
             let outcome =
                 Outcome::Refused(refusal.step().unwrap_or(StepName::Admit), refusal.reason());

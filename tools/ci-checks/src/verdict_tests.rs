@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::verdict::{
-    cases, history, ids, judge, judge_in, partition, perf_ids, Mode, Status, FAILING, KNOWN, PERF,
+    cases, history, ids, judge_in, partition, perf_ids, Mode, Status, FAILING, KNOWN, PERF,
 };
 
 fn scratch(name: &str) -> PathBuf {
@@ -52,9 +52,9 @@ fn all_partitions(root: &Path) {
 }
 
 fn red(root: &Path, mode: Mode) -> Vec<String> {
-    judge(
+    judge_in(
         root,
-        &root.join("ci-reports/junit"),
+        &[&root.join("ci-reports/junit")],
         &jobs(&["test", "root-tests"]),
         mode,
     )
@@ -172,9 +172,9 @@ fn ratchet_names_new_fixed_and_not_run_and_writes_the_failing_ids() {
         "# list\ncore::a\ndist::c\ncore::d\njob:test 1/2\n",
     )
     .expect("list");
-    let got = judge(
+    let got = judge_in(
         &root,
-        &root.join("ci-reports/junit"),
+        &[&root.join("ci-reports/junit")],
         &jobs(&["test", "root-tests"]),
         Mode::Ratchet,
     );
