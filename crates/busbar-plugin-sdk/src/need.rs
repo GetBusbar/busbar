@@ -2274,6 +2274,111 @@ pub mod api {
             });
             assert!(polled.is_err());
         }
+
+        /// H-MCP-AUTHZ N1: `Record::GetSealed` / `PutSealed` / `ClaimSealed` write the plain sub-op with the one
+        /// added bit `REC_SEALED` and otherwise exactly the plain Need's fields and arguments; their answers read as
+        /// the plain op's.
+        #[test]
+        fn a_sealed_record_need_is_the_plain_one_plus_rec_sealed() {
+            assert_eq!(
+                need_flag::REC_SEALED,
+                0x8,
+                "the lowest bit above the sub-op"
+            );
+            for sub in [
+                need_flag::REC_GET,
+                need_flag::REC_PUT,
+                need_flag::REC_CLAIM,
+                need_flag::REC_DEL,
+                need_flag::REC_LIST,
+                need_flag::REC_COMMIT,
+            ] {
+                assert_eq!(
+                    sub & need_flag::REC_SEALED,
+                    0,
+                    "{sub}: no sub-op holds the bit"
+                );
+                assert_eq!(
+                    sub & !need_flag::REC_OP_MASK,
+                    0,
+                    "{sub}: in the sub-op mask"
+                );
+            }
+            let pairs: [(Record<'_>, Record<'_>, u32); 3] = [
+                (
+                    Record::GetSealed { key: b"reg/c1" },
+                    Record::Get { key: b"reg/c1" },
+                    need_flag::REC_GET,
+                ),
+                (
+                    Record::PutSealed {
+                        key: b"reg/c1",
+                        value: b"client-secret",
+                        ttl_s: 90,
+                    },
+                    Record::Put {
+                        key: b"reg/c1",
+                        value: b"client-secret",
+                        ttl_s: 90,
+                    },
+                    need_flag::REC_PUT,
+                ),
+                (
+                    Record::ClaimSealed {
+                        key: b"reg/c1",
+                        value: b"client-secret",
+                        ttl_s: 600,
+                    },
+                    Record::Claim {
+                        key: b"reg/c1",
+                        value: b"client-secret",
+                        ttl_s: 600,
+                    },
+                    need_flag::REC_CLAIM,
+                ),
+            ];
+            for (sealed, plain, sub) in pairs {
+                let (rec, args) = written(&Req::Record(sealed));
+                let (plain_rec, plain_args) = written(&Req::Record(plain));
+                assert_eq!(rec.op, op::RECORD);
+                assert_eq!(rec.flags, sub | need_flag::REC_SEALED);
+                assert_eq!(plain_rec.flags, sub, "the plain Need is unchanged");
+                assert_eq!(
+                    (rec.a, rec.b, rec.secret, rec.trust),
+                    (plain_rec.a, plain_rec.b, plain_rec.secret, plain_rec.trust)
+                );
+                assert_eq!(args, plain_args);
+            }
+
+            let mut w = Reply::new();
+            result(&mut w, op::RECORD, 0, 1, 0, b"client-secret", b"");
+            result(&mut w, op::RECORD, 0, 1, 0, b"", b"");
+            result(&mut w, op::RECORD, 0, 0, 0, b"", b"");
+            let bytes = w.as_bytes();
+            let mut req = Req::Record(Record::GetSealed { key: b"reg/c1" });
+            assert!(matches!(
+                record_answer(&mut req, &mut Results::at(bytes, 0, 9)),
+                Ok(RecordOut::Value(Some(ref v))) if v == b"client-secret"
+            ));
+            let mut req = Req::Record(Record::PutSealed {
+                key: b"reg/c1",
+                value: b"s",
+                ttl_s: 0,
+            });
+            assert!(matches!(
+                record_answer(&mut req, &mut Results::at(bytes, 1, 9)),
+                Ok(RecordOut::Done)
+            ));
+            let mut req = Req::Record(Record::ClaimSealed {
+                key: b"regfloor/h",
+                value: b"1",
+                ttl_s: 600,
+            });
+            assert!(matches!(
+                record_answer(&mut req, &mut Results::at(bytes, 2, 9)),
+                Ok(RecordOut::Won(false))
+            ));
+        }
     }
 }
 
