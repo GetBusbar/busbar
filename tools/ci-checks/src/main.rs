@@ -895,6 +895,9 @@ mod migrate_size_tests;
 mod checks_tests;
 
 #[cfg(test)]
+mod conformance_pristine_tests;
+
+#[cfg(test)]
 mod spdx_tests;
 
 #[cfg(test)]
