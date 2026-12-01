@@ -1230,10 +1230,9 @@ body bytes an A2A hop relayed both ways), and
 its plugin declares the units it measures, and the host checks its configured lanes against
 those declarations. A present card must carry an entry for every configured
 lane (for example every agent under `agents:`); one silent about a lane fails boot and every apply
-with a paste-ready stub. A named lane must also price every unit the plane requires: one that leaves a
-price-required unit unpriced fails boot, every apply and every reload with BUSBAR-3118, naming the
-lane and the units (the running configuration keeps serving). A unit the plane declares
-price-optional (`UC_PRICE_OPTIONAL`) may stay unpriced on a named lane and costs nothing. A missing
+with a paste-ready stub. A named lane may leave any unit the plane declares unpriced: that unit is still recorded and can
+be limited and budgeted by count, it is billed nothing, and it never refuses the configuration
+(write an explicit `0` to say it is free on purpose, or a rate to bill it). A missing
 card disables usage-based pricing for that plane (a BUSBAR-3026 warning per lane); recorded
 quantities are never discarded. An explicit zero rate makes a unit free. Spend-budget admission
 and complete cost calculations still require the relevant rates; nothing treats an unknown cost
@@ -1257,9 +1256,9 @@ internal`; no figure moves, only the status and code the caller sees change.
 > `text_tokens_out`, `audio_seconds_in`, `tool_calls`, `image_tokens_in`, `video_tokens_in`,
 > `session_ms` (the session's duration in whole milliseconds from the far end's acceptance),
 > `unitemized_tokens` (the part of a stated Gemini Live total the itemized counts do not reach;
-> price-required like every other streams class, so a `streams.rate_card` lane that does not
-> price it is refused) and `tool_use_prompt_tokens` (Gemini Live's tool-use prompt count;
-> price-optional: always recorded, and a lane that leaves it out prices it at nothing). Neither
+> a `streams.rate_card` lane that does not price it bills it nothing) and
+> `tool_use_prompt_tokens` (Gemini Live's tool-use prompt count; always recorded, and a lane that
+> leaves it out bills it nothing). Neither
 > of the last two counts toward the `tokens` sum (see
 > [the 1.6 migration guide](migration-1.6.md#streams-plane-gemini-live-counts-outside-the-token-classes)).
 > (`cached_tokens` is reported by both duplex dialects but is

@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-3026
 
 ## What it means
 
-A plugin declares billable classes for a configured lane, but the plane has no rate card, so usage-based pricing is disabled for it. Startup continues and raw counts remain available. A present rate card is judged instead: a lane it names that leaves a price-required class unpriced refuses startup (BUSBAR-3118), and a class the plane declares price-optional may stay unpriced and costs nothing. An explicit zero rate is a configured free class, not a missing rate. Class-parent relationships are reporting and cap projections, not inherited prices.
+A plugin declares billable classes for a configured lane, but the plane has no rate card, so usage-based pricing is disabled for it. Startup continues and raw counts remain available. A present rate card is judged instead: a lane it names may leave any declared class unpriced, which is recorded, not billed, and costs nothing, while a configured lane it has no entry for refuses startup (BUSBAR-3118). An explicit zero rate is a configured free class, not a missing rate. Class-parent relationships are reporting and cap projections, not inherited prices.
 
 ## How to fix it
 
