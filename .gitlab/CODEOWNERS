@@ -10,3 +10,5 @@
 /crates/busbar-kernel/tests/arch/scan.rs @Matthew-Jackson
 /crates/busbar-kernel/tests/arch/mod.rs @Matthew-Jackson
 /.gitlab/CODEOWNERS @Matthew-Jackson
+# The PGO waiver for one named release candidate (owner ruling 2 Dec 2026: 1.6.0-rc.1 without PGO); rc2 deletes it.
+/release/pgo-waiver.json @Matthew-Jackson
