@@ -1501,7 +1501,7 @@ crate::kind! {
                 /// RV_ACCEPT, twice, as a FACT number, or from an image built below revision 3 it is FAULT
                 /// BadRecords. Absent = no constraint: the walk is the one it always was.
                 W_PROVIDER: u32 = 0x10A, since = 3;
-                /// Plane revision 4 (MCP F2 §C.1, Owner-Ruling ABI-CHANGE-IS-ROUTINE), a ChanRec.flags bit: this
+                /// Plane revision 4 (F2 §C.1, Owner-Ruling ABI-CHANGE-IS-ROUTINE), a ChanRec.flags bit: this
                 /// attachment is a HOLD. A hold keeps the held request of a CARRIER_DEFAULT channel open while it
                 /// lives; it takes no slot, never greets, never writes (an EX_MSG on its exchange is FAULT
                 /// BadRecords) and is never delivered a slot's message: what the member says on that stream goes

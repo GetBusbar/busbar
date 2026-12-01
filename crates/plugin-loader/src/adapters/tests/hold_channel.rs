@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! MCP F2 §C.1 (plane revision 4, CH_WATCH): a hold is a held request's CHANNEL with the hold role. Its tail may
+//! F2 §C.1 (plane revision 4, CH_WATCH): a hold is a held request's CHANNEL with the hold role. Its tail may
 //! name the member (FACT_TEXT W_UPSTREAM) before the head and carry the held request's body (UP_BODY*, at most
 //! CH_BODY_MAX). An image built below revision 4 cannot state any of it; CH_WATCH on stdio, a
 //! W_UPSTREAM or UP_BODY without CH_WATCH, and an over-long body are faults.
