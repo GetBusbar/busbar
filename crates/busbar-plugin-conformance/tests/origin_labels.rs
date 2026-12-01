@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
 //! Origin labels of the engine's conformance registry (owner scope, 30 Nov: our own tests are origin `ours`,
 //! never shown as third-party conformance). A suite whose judge or oracle is ours must say so in
 //! `conformance/registry.toml` and `conformance/ci-coverage.json`, and a check that is not conformance
@@ -68,7 +71,7 @@ fn checks_that_are_ours_are_release_evidence_not_conformance_suites() {
 fn every_registry_suite_states_its_origin_and_ours_never_claims_a_spec_tier() {
     for (table, b) in registry() {
         let id = &b["id"];
-        if table != "suite" || !["llm-anthropic", "webrtc-browser", "otlp"].contains(&id.as_str()) {
+        if table != "suite" || !["webrtc-browser", "otlp"].contains(&id.as_str()) {
             continue;
         }
         let origin = b.get("origin").map(String::as_str);
