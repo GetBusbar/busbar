@@ -409,6 +409,7 @@ fn a_stamped_boot_writes_the_settled_answer_back_once() {
         placement: busbar_migrate::BagPlacement::Settings,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         index: 0,
         path: vec!["store".to_owned()],
         settings: Some(busbar_contract::secure::SecureString::from(
@@ -466,6 +467,7 @@ fn a_stamped_boot_writes_a_lifted_secret_to_its_file_before_naming_it() {
         placement: busbar_migrate::BagPlacement::Settings,
         allowed_lifts: std::iter::once("/password".to_owned()).collect(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         index: 0,
         path: vec!["store".to_owned()],
         settings: Some(busbar_contract::secure::SecureString::from(
@@ -524,6 +526,7 @@ fn a_stamped_boot_keeps_config_yaml_when_its_secret_file_holds_other_bytes() {
         placement: busbar_migrate::BagPlacement::Settings,
         allowed_lifts: std::iter::once("/password".to_owned()).collect(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         index: 0,
         path: vec!["store".to_owned()],
         settings: Some(busbar_contract::secure::SecureString::from(
@@ -1114,6 +1117,7 @@ store: {module: memory}
             core_cfg: Vec::new(),
             allowed_lifts: Default::default(),
             known_secrets: Vec::new(),
+            registrations: Vec::new(),
             placement: busbar_migrate::BagPlacement::Block,
         }
     }
