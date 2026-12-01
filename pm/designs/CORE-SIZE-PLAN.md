@@ -24,6 +24,7 @@ recorded, not reclaimed. The PM ACKs each raise under this ruling and the raise 
 | 1 Dec 2026 | Kickoff row A5: sdk typed auth `OutboundIn::records` and `OutboundRecord` (an auth plugin walks an outbound request as sent and refuses a framing fault or a non-UTF-8 scope, as `LoginIn::records` lets it for a login). | 432219 -> 432252 | +33 | PM ACK under the 28 Nov ruling (kickoff row A5) |
 | 1 Dec 2026 | Kickoff row A5: core config binder custody (Q24): `bind_mode` wipes the tree it reads the operator's bag into and every node it replaces, encodes the bound bag into custody, and an instance's kept reference, trust and dest text is wiped with it (a password inside a settings URL was left in freed memory). | 432252 -> 432297 | +45 | PM ACK under the 28 Nov ruling (kickoff row A5) |
 | 1 Dec 2026 | Kickoff row A8 (!3464): `busbar --validate` names the crypto features the linked backend refuses (`root::cli::refused_crypto_line`), closing the gap busbar-engine-fips FIPS-EVIDENCE §4 states (D8). | 432297 -> 432323 | +26 | PM ACK 2 Dec (28 Nov ruling) |
+| 2 Dec 2026 | PT2a H-engine-loader-wipe, refusal-text leak (W-ADV-WIPE H1): the #430 settle check builds its pointer in custody (`SecureString`, which gains a wiping `truncate`) and a refusal prints a pointer only through `shown` (a token holding a resolved value is `***`), so a member name that holds the value is never echoed. busbar-contract +11, plugin-loader +30. | 432323 -> 432364 | +41 | PM ACK pending (28 Nov ruling) |
 
 ### core-bytes (the minimal-core download budget)
 
