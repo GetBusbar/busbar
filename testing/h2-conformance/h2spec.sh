@@ -6,11 +6,11 @@
 # tester, RFC 7540 + RFC 7541) over TLS with ALPN h2 against busbar's `tls:` listener, in three legs
 # and one verdict:
 #   1. CONTROL           a known-good third-party HTTP/2 server: Caddy (Go's x/net/http2), digest-pinned.
-#                        No production server passes all 146 h2spec tests (measured 2026-10-29: nginx
-#                        1.28 fails 28, Apache mod_http2 8-9, nghttpd 1, Caddy 4-6), so the control is
-#                        held to Caddy's KNOWN deviations at this pin (CONTROL_KNOWN, each one may pass
-#                        or fail: two of them are timing races) and to nothing else: any other failing
-#                        test, or fewer than CONTROL_MIN_PASSED passes, fails the control.
+#                        h2spec runs its full default case set with its own default timeout. No
+#                        production server passes all 146 h2spec tests (measured 2026-10-29: nginx
+#                        1.28 fails 28, Apache mod_http2 8-9, nghttpd 1, Caddy 4-6), and there is NO
+#                        allow-list: every control failure or skip is reported, named, as a finding
+#                        and fails the verdict.
 #   2. NEGATIVE CONTROL  the same Caddy with HTTP/2 off (`protocols h1`, ALPN http/1.1 only) MUST be
 #                        graded red: h2spec must fail there, or it cannot tell h2 from not-h2.
 #   3. SUBJECT           busbar, the shipped binary (dist/default, built `--locked` from this checkout),
@@ -40,15 +40,6 @@ H2SPEC_SHA_darwin_amd64=981cb9f90a6f5e36300063022bd4eb7438d3dcf66d63a146a8541359
 # caddy:2-alpine (v2.11.7), the multi-arch index, by digest.
 CADDY_IMAGE='caddy@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f'
 MIN_TESTS=146   # h2spec v2.6.0 runs 146 (generic, http2, hpack)
-CONTROL_MIN_PASSED=138
-# Caddy v2.11.7's known h2spec deviations (package | test), measured over repeated runs.
-CONTROL_KNOWN='http2/4.2 | Sends a large size HEADERS frame that exceeds the SETTINGS_MAX_FRAME_SIZE
-http2/6.5.3 | Sends multiple values of SETTINGS_INITIAL_WINDOW_SIZE
-http2/6.9.1 | Sends multiple WINDOW_UPDATE frames increasing the flow control window to above 2^31-1 on a stream
-http2/8.1.2.2 | Sends a HEADERS frame that contains the connection-specific header field
-http2/8.1.2.2 | Sends a HEADERS frame that contains the TE header field with any value other than "trailers"
-http2/8.1.2.6 | Sends a HEADERS frame with the "content-length" header field which does not equal the DATA frame payload length'
-export CONTROL_KNOWN
 # debian bookworm-slim, the linux/amd64 platform manifest by digest: h2spec's (glibc) carrier on Linux.
 CARRIER_IMAGE='debian@sha256:a3bba7dc7dbcc1f37c2856c51fc9a7fac96608f50cb87b1b4e4d8b8c85ae988e'
 
@@ -156,19 +147,17 @@ h2spec_run() {
   if [ "$plat" = linux_amd64 ]; then
     docker run --pull=never --rm --platform linux/amd64 --network host --user "$(id -u):$(id -g)" \
       -v "$W/h2spec:/h2:ro" -v "$W:/out" --entrypoint /h2/h2spec "$CARRIER_IMAGE" \
-      -t -k -h 127.0.0.1 -p "$2" --timeout 5 -j "/out/$1.xml" >"$W/$1.log" 2>&1
+      -t -k -h 127.0.0.1 -p "$2" -j "/out/$1.xml" >"$W/$1.log" 2>&1
   else
-    "$H2SPEC" -t -k -h 127.0.0.1 -p "$2" --timeout 5 -j "$W/$1.xml" >"$W/$1.log" 2>&1
+    "$H2SPEC" -t -k -h 127.0.0.1 -p "$2" -j "$W/$1.xml" >"$W/$1.log" 2>&1
   fi
   return 0
 }
-# grade <name> [known]: "<tests> <passed> <failed> <skipped> <unknown failures>" from the JUnit
-# report; with `known`, a failure CONTROL_KNOWN lists is not counted in <failed>. A failure is named
-# `<package> | <test>`, the report's own identity of a test.
+# grade <name>: "<tests> <passed> <failed> <skipped> <failures and skips>" from the JUnit report,
+# as h2spec reports it. A failure is named `<package> | <test>`, the report's own identity of a test.
 grade() {
-  python3 -I - "$W/$1.xml" "${2:-}" <<'PY'
-import os, sys, xml.etree.ElementTree as ET
-known = set(os.environ.get("CONTROL_KNOWN", "").splitlines()) if sys.argv[2] == "known" else set()
+  python3 -I - "$W/$1.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
 try:
     root = ET.parse(sys.argv[1]).getroot()
 except (OSError, ET.ParseError) as e:
@@ -178,8 +167,7 @@ for c in root.iter("testcase"):
     n += 1
     tid = f"{c.get('package', '')} | {c.get('classname', '')}"
     if c.find("failure") is not None or c.find("error") is not None:
-        if tid not in known:
-            f += 1; bad.append(tid)
+        f += 1; bad.append(tid)
     elif c.find("skipped") is not None:
         s += 1; bad.append("skipped: " + tid)
     else:
@@ -238,10 +226,10 @@ CONF
 # ── leg 1: CONTROL ──────────────────────────────────────────────────────────────────────────────────
 say "=== leg 1: control (Caddy, h1 + h2)"
 if caddy_leg control "h1 h2"; then
-  read -r n p f s bad <<<"$(grade control known)"
-  say "control: $n tests, $p passed, $f failed beyond its known deviations, $s skipped"
-  { [ "$n" -ge "$MIN_TESTS" ] && [ "$f" = 0 ] && [ "$s" = 0 ] && [ "$p" -ge "$CONTROL_MIN_PASSED" ]; } \
-    || why+=("the control leg failed: Caddy ($n tests, $p passed, $f failed beyond its known deviations, $s skipped: $bad; $(tail -2 "$W/control.log" | tr '\n' ' '))")
+  read -r n p f s bad <<<"$(grade control)"
+  say "control: $n tests, $p passed, $f failed, $s skipped"
+  { [ "$n" -ge "$MIN_TESTS" ] && [ "$f" = 0 ] && [ "$s" = 0 ]; } \
+    || why+=("the control leg (Caddy v2.11.7) has h2spec findings: $n tests, $p passed, $f failed, $s skipped: $bad; $(tail -2 "$W/control.log" | tr '\n' ' '))")
 else why+=("the control server (Caddy, h2) could not be started: $(tail -3 "$W/control-caddy.log" 2>/dev/null | tr '\n' ' ')"); fi
 
 # ── leg 2: NEGATIVE CONTROL ─────────────────────────────────────────────────────────────────────────
