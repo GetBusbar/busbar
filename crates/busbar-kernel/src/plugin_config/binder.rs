@@ -56,6 +56,17 @@ struct Entry {
     ref_paths: Vec<Box<str>>,
 }
 
+/// The operator's text an entry keeps (references, trust anchors, dest definitions) is wiped when the last holder
+/// lets it go (Q24).
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.secret_text.iter_mut().for_each(wipe_text);
+        self.trust_text.iter_mut().for_each(wipe_text);
+        self.dest_text.iter_mut().for_each(wipe_text);
+        self.refs.iter_mut().for_each(|r| wipe_text(&mut r.text));
+    }
+}
+
 /// One `Bindings.refs` entry.
 struct RefEntry {
     pointer: Box<str>,
@@ -95,8 +106,12 @@ impl Binder {
         any: bool,
     ) -> Result<Vec<u8>, BindError> {
         let sugars = Arc::clone(&self.sugars);
-        let mut doc: Value = crate::json::parse(config)
-            .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
+        // Q24: the operator's text (a password inside a URL, a 1.x literal) is in this tree; every string of it is
+        // wiped when it drops, on every path out.
+        let mut doc = Wiped(
+            crate::json::parse(config)
+                .map_err(|_| BindError::NotAReference { pointer: "".into() })?,
+        );
 
         let secret_at = concrete(&doc, paths.secret);
         let trust_at = concrete(&doc, paths.trust);
@@ -226,8 +241,12 @@ impl Binder {
             replace(&mut doc, at, DEST, handle);
         }
 
-        let bound = serde_json::to_vec(&doc)
+        // Encoded straight into custody: growth moves into a new block and wipes the old one. The plain `Vec` only
+        // hands it on; `resolve_refs` adopts it into a wiping owner again without a copy.
+        let mut bound = SecureVec::new();
+        serde_json::to_writer(&mut bound, &*doc)
             .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
+        let bound = bound.into_vec();
         let mut instances = self
             .instances
             .write()
@@ -439,7 +458,46 @@ fn marker(key: &str, handle: usize) -> Value {
 
 fn replace(doc: &mut Value, at: &str, key: &str, handle: usize) {
     if let Some(slot) = doc.pointer_mut(at) {
-        *slot = marker(key, handle);
+        let mut operator = std::mem::replace(slot, marker(key, handle));
+        wipe_text(&mut operator);
+    }
+}
+
+/// Volatile-zero every string of `v`, object keys included (Q24).
+fn wipe_text(v: &mut Value) {
+    use zeroize::Zeroize as _;
+    match v {
+        Value::String(s) => s.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(wipe_text),
+        Value::Object(map) => {
+            for (mut key, mut value) in std::mem::take(map) {
+                key.zeroize();
+                wipe_text(&mut value);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A tree of the operator's text whose every string is wiped when it drops.
+struct Wiped(Value);
+
+impl std::ops::Deref for Wiped {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Wiped {
+    fn deref_mut(&mut self) -> &mut Value {
+        &mut self.0
+    }
+}
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        wipe_text(&mut self.0);
     }
 }
 
@@ -802,8 +860,10 @@ impl ConfigBinder for Binder {
         source: &'a dyn RefSource,
     ) -> BoxFut<'a, Result<SecureVec, BindError>> {
         Box::pin(async move {
+            // Adopted at once (no copy): the bag holds the operator's text, so it is wiped on every path out.
+            let bound = SecureVec::from(bound);
             let Some(entry) = self.entry(instance).filter(|e| !e.refs.is_empty()) else {
-                return Ok(SecureVec::from(bound));
+                return Ok(bound);
             };
             // RESOLVE INTO CUSTODY (#436): `bound` holds references only, so it is located, never copied into a
             // tree; each resolved value is escaped straight into wiped custody (no encoder stages it) and the
