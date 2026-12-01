@@ -391,3 +391,45 @@ fn vendored_trees_ship_no_nested_cargo_directory() {
         "nested .cargo directories under third_party: {found:?}"
     );
 }
+
+/// Forks live only on GitHub under the owner's account, never as a vendored copy in this tree (forks rule,
+/// 1 Dec). The DTLS crate's Busbar change (every random byte through the provider's `SecureRandom`, upstream
+/// algesten/dimpl#219, merged after 0.9.0 and unreleased) is taken from the MattJackson/dimpl fork at an
+/// exact revision by every lock root's `[patch.crates-io]`, and no `third_party/dimpl` copy is left.
+#[test]
+fn the_dtls_crate_is_a_fork_pin_not_a_vendored_copy() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    if root.join("third_party/dimpl").exists() {
+        found.push("third_party/dimpl is still a vendored copy".to_string());
+    }
+    for manifest in [
+        "Cargo.toml",
+        "dist/default/Cargo.toml",
+        "crates/busbar-crypto-backend/Cargo.toml",
+    ] {
+        let text = std::fs::read_to_string(root.join(manifest)).expect("read manifest");
+        let Some((_, patch)) = text.split_once("[patch.crates-io]") else {
+            found.push(format!("{manifest}: no [patch.crates-io]"));
+            continue;
+        };
+        let patch = patch.split("\n[").next().unwrap_or_default();
+        let rows: Vec<&str> = patch
+            .lines()
+            .filter(|l| l.trim_start().starts_with("dimpl ="))
+            .collect();
+        let pinned = |row: &&str| {
+            row.contains("git = \"https://github.com/MattJackson/dimpl\"")
+                && row.contains("rev = \"")
+                && !row.contains("path =")
+        };
+        if rows.len() != 1 || !rows.iter().all(pinned) {
+            found.push(format!("{manifest}: dimpl patch row(s) {rows:?}; want one git row at an exact rev of the MattJackson/dimpl fork"));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the DTLS crate is not a fork pin:\n{}",
+        found.join("\n")
+    );
+}
