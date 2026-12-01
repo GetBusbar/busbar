@@ -1216,3 +1216,20 @@ async fn a_fetch_url_with_userinfo_or_a_later_at_is_refused_before_any_lookup() 
         assert_eq!(h.fetch(&cx, url, OPERATOR).await, Ok(()), "{url}");
     }
 }
+
+/// H-MCP-AUTHZ N1 (no store vs an outage): a records owner's permanent refusal (`RecordsDenied::Refused`: the
+/// deployment names no `store:`, or has no at-rest key, for a REC_SEALED Need) answers the plugin DENIED, and
+/// nothing an outage or a bound produces ever answers DENIED, so a plugin can tell "never here" from "not now".
+#[test]
+fn a_records_refusal_answers_denied_and_no_outage_does() {
+    assert_eq!(record_err(RecordsDenied::Refused), NeedErr::Denied);
+    for other in [
+        RecordsDenied::Unavailable,
+        RecordsDenied::Quota,
+        RecordsDenied::TooLarge,
+        RecordsDenied::Invalid,
+    ] {
+        assert_ne!(record_err(other.clone()), NeedErr::Denied, "{other:?}");
+    }
+    assert_eq!(record_err(RecordsDenied::Unavailable), NeedErr::Unavailable);
+}

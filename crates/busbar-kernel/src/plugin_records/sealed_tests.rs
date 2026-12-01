@@ -262,6 +262,7 @@ async fn sealed_and_plain_reads_never_cross() {
     assert_eq!(get_sealed(&r, &who, s, b"sealed").await, Ok(None));
 }
 
+/// No at-rest key is a permanent refusal (`Refused`, the plugin's DENIED), never `Unavailable` (an outage).
 #[tokio::test]
 async fn without_an_at_rest_key_a_sealed_need_is_refused_and_nothing_is_written() {
     set_now(START);
@@ -270,15 +271,15 @@ async fn without_an_at_rest_key_a_sealed_need_is_refused_and_nothing_is_written(
     let s = Scope::default();
     assert_eq!(
         r.put_sealed(&who, s, b"reg/c1", SECRET, 0).await,
-        Err(RecordsDenied::Unavailable)
+        Err(RecordsDenied::Refused)
     );
     assert_eq!(
         r.claim_sealed(&who, s, b"reg/c1", SECRET, 0).await,
-        Err(RecordsDenied::Unavailable)
+        Err(RecordsDenied::Refused)
     );
     assert_eq!(
         get_sealed(&r, &who, s, b"reg/c1").await,
-        Err(RecordsDenied::Unavailable)
+        Err(RecordsDenied::Refused)
     );
     assert_eq!(stored(&r, &who, s, b"reg/c1").await, None, "nothing stored");
     // A key shorter than 32 bytes seals nothing either.
@@ -286,6 +287,43 @@ async fn without_an_at_rest_key_a_sealed_need_is_refused_and_nothing_is_written(
         .with_at_rest_key(Some(&[1; 16]));
     assert_eq!(
         short.put_sealed(&who, s, b"reg/c1", SECRET, 0).await,
-        Err(RecordsDenied::Unavailable)
+        Err(RecordsDenied::Refused)
+    );
+}
+
+/// A config that names no `store:` (UD-09: core runs on its process table) refuses every sealed Need
+/// (`Refused`, the plugin's DENIED) even with an at-rest key, and writes nothing; its plain records keep
+/// working for the life of the process, as before.
+#[tokio::test]
+async fn a_storeless_deployment_refuses_sealed_needs_and_keeps_plain_ones() {
+    set_now(START);
+    let r = sealed_records().await.with_storeless(true);
+    let who = caller("auth-oauth", "mcp");
+    let s = Scope::default();
+    assert_eq!(
+        r.put_sealed(&who, s, b"reg/c1", SECRET, 0).await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(
+        r.claim_sealed(&who, s, b"regfloor/h", b"1", 600).await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c1").await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(stored(&r, &who, s, b"reg/c1").await, None, "nothing stored");
+    r.put(&who, s, b"plain", b"value", 0)
+        .await
+        .expect("plain put");
+    assert_eq!(
+        get(&r, &who, s, b"plain").await.as_deref(),
+        Some(&b"value"[..])
+    );
+    // A named store (`with_storeless(false)`) with a key seals as usual.
+    let named = sealed_records().await.with_storeless(false);
+    assert_eq!(
+        named.put_sealed(&who, s, b"reg/c1", SECRET, 0).await,
+        Ok(())
     );
 }
