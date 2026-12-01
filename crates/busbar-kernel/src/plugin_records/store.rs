@@ -8,7 +8,11 @@
 //! order of LK_RETAIN records (retain.rs). Every key starts with its [`Scope`]: `0` for the instance's own
 //! records, `1 ‖ subject` for one caller's, so a caller-bound record is never reachable from another subject
 //! or from the unscoped namespace. A record's stored value is `1 ‖ expires_at (u64 BE, UNIX seconds, 0 =
-//! never) ‖ value`.
+//! never) ‖ value`, or for a REC_SEALED record (H-MCP-AUTHZ N1) `2 ‖ expires_at ‖ sealed`, `sealed` being
+//! [`crate::row_seal::RowSeal`]'s `iv ‖ AES-256-CTR(value) ‖ HMAC-SHA256` under keys derived from core's at-rest
+//! key (label [`SEALED_LABEL`]) and bound to (plugin, instance, scope, key). The expiry stays in the clear so
+//! every read and the sweep judge liveness without the key. A sealed read of a plain record, or a plain read
+//! (GET, LIST, EQUALS) of a sealed one, is `Invalid`; ABSENT, PRESENT, CLAIM and DEL judge presence only.
 //!
 //! Time. `ttl_s` 0 = no expiry; a non-zero TTL is clamped to `1..=MAX_TTL_S` (round 12). A record is live
 //! while `expires_at == 0 || now < expires_at`, `now` and every stamp read from the store's clock, the
@@ -31,6 +35,7 @@ use busbar_plugin_sdk::records::commit::MAX_OPS;
 
 use crate::persistence::facade::{CoreStore, DomainOwner, SETTLE_PER_TICK};
 use crate::persistence::scoped::{self, Expected, Mutation, Predicate, Request, ScopedStore};
+use crate::row_seal::{framed, RowSeal};
 
 use super::{
     ChainRead, CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope, MAX_KEY, MAX_TTL_S,
@@ -49,6 +54,10 @@ const SWEEP_BATCH: usize = 32;
 const SWEEP_PAGES: usize = 64;
 /// The stored-value version byte.
 const ENVELOPE: u8 = 1;
+/// The stored-value version byte of a REC_SEALED record.
+const SEALED_ENVELOPE: u8 = 2;
+/// The HKDF label a REC_SEALED record's keys are derived under from core's at-rest key.
+pub(crate) const SEALED_LABEL: &[u8] = b"busbar.records.sealed.v1";
 
 /// The plugin-records namespace over CoreStore. One per process, shared (`Arc`) by every consumer.
 pub struct StoreRecords {
@@ -56,6 +65,8 @@ pub struct StoreRecords {
     /// `None`: the store's own clock (production). `Some`: a stated clock, for a single-clock rig.
     clock: Option<fn() -> u64>,
     in_doubt: InDoubt,
+    /// REC_SEALED's seal, from core's at-rest key; `None`: no key, every sealed Need is `Unavailable`.
+    seal: Option<RowSeal>,
 }
 
 impl StoreRecords {
@@ -68,6 +79,7 @@ impl StoreRecords {
             in_doubt: InDoubt::new(Arc::clone(&store)),
             store,
             clock: None,
+            seal: None,
         }
     }
 
@@ -79,7 +91,17 @@ impl StoreRecords {
             in_doubt: InDoubt::new(Arc::clone(&store)),
             store,
             clock: Some(clock),
+            seal: None,
         }
+    }
+
+    /// REC_SEALED records sealed under keys derived from `at_rest_key` (core's at-rest key: `auth.signing_key`,
+    /// as caller connections). `None`, or a key shorter than 32 bytes: no seal, and every sealed Need answers
+    /// `Unavailable` and writes nothing. Every node sharing the store must state the same key.
+    #[must_use]
+    pub fn with_at_rest_key(mut self, at_rest_key: Option<&[u8]>) -> Self {
+        self.seal = at_rest_key.and_then(|key| RowSeal::new(SEALED_LABEL, key));
+        self
     }
 
     /// Collect a bounded pass of this owner's retained writes, including canceled
@@ -246,11 +268,16 @@ impl StoreRecords {
                     let raw = observed[*at]
                         .as_ref()
                         .map(|raw| raw.expose(&seal).as_slice());
-                    let value = live_value(raw, now)?;
+                    let record = live_record(raw, now)?;
                     let holds = match op.kind {
-                        Kind::Absent => value.is_none(),
-                        Kind::Present => value.is_some(),
-                        Kind::Equals(expected) => value == Some(expected),
+                        Kind::Absent => record.is_none(),
+                        Kind::Present => record.is_some(),
+                        // An EQUALS reads the value: never a sealed one.
+                        Kind::Equals(expected) => match record {
+                            Some((true, _)) => return Err(RecordsDenied::Invalid),
+                            Some((false, value)) => value == expected,
+                            None => false,
+                        },
                         Kind::Put(..) | Kind::PutUntil(..) | Kind::Del => true,
                     };
                     if !holds {
@@ -270,7 +297,7 @@ impl StoreRecords {
                 let stamp = if !seen.is_empty()
                     && ops
                         .iter()
-                        .any(|op| matches!(op.kind, Kind::Put(_, ttl_s) if ttl_s != 0))
+                        .any(|op| matches!(op.kind, Kind::Put(_, ttl_s, _) if ttl_s != 0))
                 {
                     self.now().await?
                 } else {
@@ -290,10 +317,14 @@ impl StoreRecords {
                     mutations: ops
                         .iter()
                         .filter_map(|op| match op.kind {
-                            Kind::Put(value, ttl_s) => Some(Mutation::Put {
+                            Kind::Put(value, ttl_s, sealed) => Some(Mutation::Put {
                                 schema: RECORDS.to_string(),
                                 key: op.key.clone(),
-                                value: envelope(expiry(stamp, ttl_s), value),
+                                value: if sealed {
+                                    sealed_envelope(expiry(stamp, ttl_s), value)
+                                } else {
+                                    envelope(expiry(stamp, ttl_s), value)
+                                },
                             }),
                             Kind::PutUntil(value, until) => Some(Mutation::Put {
                                 schema: RECORDS.to_string(),
@@ -394,7 +425,7 @@ impl StoreRecords {
                 key: at.clone(),
             },
             Op {
-                kind: Kind::Put(value, ttl_s),
+                kind: Kind::Put(value, ttl_s, false),
                 key: at,
             },
         ];
@@ -531,6 +562,98 @@ impl StoreRecords {
         self.collect_one().await;
         self.run(who, &ops).await
     }
+
+    /// `value` sealed under REC_SEALED's seal, bound to (plugin, instance, scope, key). No seal (no at-rest
+    /// key) is `Unavailable`.
+    fn sealed_value(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<Vec<u8>, RecordsDenied> {
+        let seal = self.seal.as_ref().ok_or(RecordsDenied::Unavailable)?;
+        let binding = sealed_binding(who, scope, key).ok_or(RecordsDenied::TooLarge)?;
+        seal.seal(&binding, value).ok_or(RecordsDenied::Unavailable)
+    }
+
+    async fn put_sealed_one(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+    ) -> Result<(), RecordsDenied> {
+        sized(key, value)?;
+        let sealed = self.sealed_value(who, scope, key, value)?;
+        let records = self.scoped(who)?;
+        self.collect_one().await;
+        let stored = sealed_envelope(expiry(self.now().await?, ttl_s), &sealed);
+        let first = records.put(RECORDS, &scoped_key(scope, key), stored).await;
+        if self.decided(&records, first).await? {
+            Ok(())
+        } else {
+            Err(RecordsDenied::Unavailable)
+        }
+    }
+
+    async fn claim_sealed_one(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+    ) -> Result<bool, RecordsDenied> {
+        sized(key, value)?;
+        let sealed = self.sealed_value(who, scope, key, value)?;
+        self.collect_one().await;
+        let at = scoped_key(scope, key);
+        let ops = [
+            Op {
+                kind: Kind::Absent,
+                key: at.clone(),
+            },
+            Op {
+                kind: Kind::Put(&sealed, ttl_s, true),
+                key: at,
+            },
+        ];
+        Ok(self.run(who, &ops).await? == CommitOutcome::Applied)
+    }
+
+    async fn get_sealed_one(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        sink: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<bool, RecordsDenied> {
+        sized(key, &[])?;
+        let seal = self.seal.as_ref().ok_or(RecordsDenied::Unavailable)?;
+        let binding = sealed_binding(who, scope, key).ok_or(RecordsDenied::TooLarge)?;
+        let records = self.scoped(who)?;
+        let (found, at) = records
+            .get_at(RECORDS, &scoped_key(scope, key))
+            .await
+            .map_err(denied)?;
+        let now = self.judged(at);
+        let plain = {
+            let lent = crate::seal::lend();
+            match live_record(found.as_ref().map(|raw| raw.expose(&lent).as_slice()), now)? {
+                None => return Ok(false),
+                // A sealed read of a plain record.
+                Some((false, _)) => return Err(RecordsDenied::Invalid),
+                // A row that does not open here (copied, altered, another key) is a store fault, never data.
+                Some((true, body)) => seal
+                    .open(&binding, body)
+                    .ok_or(RecordsDenied::Unavailable)?,
+            }
+        };
+        sink(plain.as_slice());
+        Ok(true)
+    }
 }
 
 impl PluginRecords for StoreRecords {
@@ -638,6 +761,38 @@ impl PluginRecords for StoreRecords {
     ) -> impl Future<Output = Result<ChainRead, RecordsDenied>> + Send {
         self.read_chain(who, scope, chain, after, limit, sink)
     }
+
+    fn put_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+    ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
+        self.put_sealed_one(who, scope, key, value, ttl_s)
+    }
+
+    fn claim_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+    ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
+        self.claim_sealed_one(who, scope, key, value, ttl_s)
+    }
+
+    fn get_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        sink: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
+        self.get_sealed_one(who, scope, key, sink)
+    }
 }
 
 /// One commit op with its key in its scope.
@@ -651,7 +806,8 @@ enum Kind<'a> {
     Absent,
     Present,
     Equals(&'a [u8]),
-    Put(&'a [u8], u64),
+    /// (value, ttl_s, sealed): `sealed` = the value is already [`RowSeal`]-sealed; stored as [`sealed_envelope`].
+    Put(&'a [u8], u64, bool),
     PutUntil(&'a [u8], u64),
     Del,
 }
@@ -679,11 +835,11 @@ fn resolve<'a>(scope: Scope, ops: &[CommitOp<'a>]) -> Result<Vec<Op<'a>>, Record
                 value,
                 ttl_s,
                 caller,
-            } => (Kind::Put(value, ttl_s), key, caller),
+            } => (Kind::Put(value, ttl_s, false), key, caller),
             CommitOp::Del { key, caller } => (Kind::Del, key, caller),
         };
         let value = match kind {
-            Kind::Equals(value) | Kind::Put(value, _) | Kind::PutUntil(value, _) => value,
+            Kind::Equals(value) | Kind::Put(value, _, _) | Kind::PutUntil(value, _) => value,
             Kind::Absent | Kind::Present | Kind::Del => &[],
         };
         sized(key, value)?;
@@ -746,29 +902,69 @@ pub(crate) fn live(expires_at: u64, now: u64) -> bool {
 
 /// The stored form: `1 ‖ expires_at (u64 BE) ‖ value`.
 pub(crate) fn envelope(expires_at: u64, value: &[u8]) -> Secret<Vec<u8>> {
-    let mut out = Vec::with_capacity(9 + value.len());
-    out.push(ENVELOPE);
+    stored_form(ENVELOPE, expires_at, value)
+}
+
+/// The stored form of a REC_SEALED record: `2 ‖ expires_at (u64 BE) ‖ sealed` (`sealed` from [`RowSeal::seal`]).
+fn sealed_envelope(expires_at: u64, sealed: &[u8]) -> Secret<Vec<u8>> {
+    stored_form(SEALED_ENVELOPE, expires_at, sealed)
+}
+
+fn stored_form(version: u8, expires_at: u64, body: &[u8]) -> Secret<Vec<u8>> {
+    let mut out = Vec::with_capacity(9 + body.len());
+    out.push(version);
     out.extend_from_slice(&expires_at.to_be_bytes());
-    out.extend_from_slice(value);
+    out.extend_from_slice(body);
     Secret::new(out)
 }
 
-/// `(expires_at, value)` of a stored record; None = bytes this owner never wrote.
-pub(crate) fn opened(raw: &[u8]) -> Option<(u64, &[u8])> {
+/// `(expires_at, sealed, body)` of a stored record (`sealed`: a REC_SEALED record, `body` its sealed bytes);
+/// None = bytes this owner never wrote.
+pub(crate) fn opened(raw: &[u8]) -> Option<(u64, bool, &[u8])> {
     let (&version, rest) = raw.split_first()?;
-    if version != ENVELOPE || rest.len() < 8 {
+    let sealed = match version {
+        ENVELOPE => false,
+        SEALED_ENVELOPE => true,
+        _ => return None,
+    };
+    if rest.len() < 8 {
         return None;
     }
-    let (expires_at, value) = rest.split_at(8);
-    Some((u64::from_be_bytes(expires_at.try_into().ok()?), value))
+    let (expires_at, body) = rest.split_at(8);
+    Some((
+        u64::from_be_bytes(expires_at.try_into().ok()?),
+        sealed,
+        body,
+    ))
 }
 
-/// The live value of a stored record at `now`: Ok(None) = absent or expired; a value this owner never wrote
-/// is a store fault, never read as data.
-fn live_value(raw: Option<&[u8]>, now: u64) -> Result<Option<&[u8]>, RecordsDenied> {
+/// The live record at `now`, `(sealed, body)`: Ok(None) = absent or expired; bytes this owner never wrote are a
+/// store fault, never read as data.
+fn live_record(raw: Option<&[u8]>, now: u64) -> Result<Option<(bool, &[u8])>, RecordsDenied> {
     let Some(raw) = raw else { return Ok(None) };
-    let (expires_at, value) = opened(raw).ok_or(RecordsDenied::Unavailable)?;
-    Ok(live(expires_at, now).then_some(value))
+    let (expires_at, sealed, body) = opened(raw).ok_or(RecordsDenied::Unavailable)?;
+    Ok(live(expires_at, now).then_some((sealed, body)))
+}
+
+/// The live plain value at `now` (GET, LIST): a sealed record is never read as plain data (`Invalid`).
+fn live_value(raw: Option<&[u8]>, now: u64) -> Result<Option<&[u8]>, RecordsDenied> {
+    match live_record(raw, now)? {
+        Some((true, _)) => Err(RecordsDenied::Invalid),
+        Some((false, value)) => Ok(Some(value)),
+        None => Ok(None),
+    }
+}
+
+/// What a REC_SEALED record's MAC binds: (plugin, instance, scope, key), length-framed. The scope is its key
+/// prefix (`0`, or `1 ‖ subject`), so a row copied to another scope, key or namespace does not open.
+fn sealed_binding(who: &Caller<'_>, scope: Scope, key: &[u8]) -> Option<Vec<u8>> {
+    framed(&[
+        b"record".as_slice(),
+        who.plugin.as_bytes(),
+        who.name.as_bytes(),
+        &scoped_key(scope, &[]),
+        key,
+    ])
 }
 
 pub(crate) fn denied(error: scoped::Error) -> RecordsDenied {
@@ -810,7 +1006,7 @@ pub(crate) async fn sweep(
                 if expired.len() == SWEEP_BATCH {
                     break;
                 }
-                if opened(raw.expose(&seal)).is_some_and(|(at, _)| !live(at, now)) {
+                if opened(raw.expose(&seal)).is_some_and(|(at, _, _)| !live(at, now)) {
                     expired.push((key, raw));
                 }
             }

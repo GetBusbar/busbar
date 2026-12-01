@@ -1317,6 +1317,24 @@ pub fn decode_need(body: &[u8]) -> Result<Need<'_>, NeedErr> {
 fn decode_record<'a>(rec: &NeedRec, args: [&'a [u8]; 4]) -> Result<RecordNeed<'a>, NeedErr> {
     let [key, value, a2, a3] = args;
     ensure(rec.secret == 0 && rec.trust == 0 && a2.is_empty() && a3.is_empty())?;
+    // H-MCP-AUTHZ N1: REC_SEALED on GET, PUT or CLAIM, each otherwise exactly its plain op's shape.
+    if rec.flags & need_flag::REC_SEALED != 0 {
+        return match rec.flags & !need_flag::REC_SEALED {
+            need_flag::REC_GET => {
+                ensure(rec.a == 0 && rec.b == 0 && value.is_empty())?;
+                Ok(RecordNeed::GetSealed(key))
+            }
+            need_flag::REC_PUT => {
+                ensure(rec.b == 0)?;
+                Ok(RecordNeed::PutSealed(key, value, rec.a))
+            }
+            need_flag::REC_CLAIM => {
+                ensure(rec.b == 0)?;
+                Ok(RecordNeed::ClaimSealed(key, value, rec.a))
+            }
+            _ => Err(INVALID),
+        };
+    }
     match rec.flags {
         need_flag::REC_GET | need_flag::REC_DEL => {
             ensure(rec.a == 0 && rec.b == 0 && value.is_empty())?;

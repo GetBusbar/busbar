@@ -41,6 +41,7 @@ pub(super) mod connect_url;
 pub(super) mod present;
 use crate::plane_grants::{core_caller, core_name};
 use crate::plugin_records::{CommitOp, CommitOutcome, PluginRecords, RecordsDenied, Scope};
+use crate::row_seal::{framed, unframed, unframed_prefix, RowSeal};
 use crate::upstreams::{UpstreamAuth, Upstreams};
 
 /// A caller connection's state as [`StoreConnections::status`] answers it. Kernel-internal: no plane reads it (the
@@ -66,8 +67,6 @@ pub const LOGIN_TTL_S: u64 = 600;
 /// The callback's own deadline for the store and the plugin's COMPLETE (the browser request has none of core's).
 const CALLBACK_DEADLINE: Duration = Duration::from_secs(30);
 const SEAL_INFO: &[u8] = b"busbar.connections.v1";
-const IV: usize = 16;
-const MAC: usize = 32;
 const GRANT_KEY: &[u8] = b"grant/";
 
 /// The opened auth instances a caller connection can run its login through, by configured instance name. The
@@ -91,79 +90,6 @@ impl ConnectLogins {
     pub fn port(&self, instance: &str) -> Option<Arc<dyn AuthPort>> {
         self.0.get(instance).cloned()
     }
-}
-
-/// AES-256-CTR + HMAC-SHA256 under keys derived from core's at-rest key.
-struct Seal {
-    enc: SecureVec,
-    mac: SecureVec,
-}
-
-impl Seal {
-    fn new(at_rest_key: &[u8]) -> Option<Self> {
-        if at_rest_key.len() < 32 {
-            return None;
-        }
-        let mut enc = SecureVec::zeroed(32);
-        let mut mac = SecureVec::zeroed(32);
-        crypto::hkdf_sha256(SEAL_INFO, at_rest_key, b"enc", &mut enc[..]).ok()?;
-        crypto::hkdf_sha256(SEAL_INFO, at_rest_key, b"mac", &mut mac[..]).ok()?;
-        Some(Self { enc, mac })
-    }
-
-    /// `iv ‖ ciphertext ‖ HMAC(binding ‖ iv ‖ ciphertext)`.
-    fn seal(&self, binding: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
-        let iv: [u8; IV] = crypto::random::<IV>().ok()?;
-        let mut out = Vec::with_capacity(IV + plain.len() + MAC);
-        out.extend_from_slice(&iv);
-        out.resize(IV + plain.len(), 0);
-        crypto::aes_ctr::apply(self.enc.as_slice(), &iv, plain, &mut out[IV..]).ok()?;
-        let tag =
-            crypto::hmac_sha256(self.mac.as_slice(), &[binding, out.as_slice()].concat()).ok()?;
-        out.extend_from_slice(&tag);
-        Some(out)
-    }
-
-    fn open(&self, binding: &[u8], sealed: &[u8]) -> Option<SecureVec> {
-        if sealed.len() < IV + MAC {
-            return None;
-        }
-        let (body, tag) = sealed.split_at(sealed.len() - MAC);
-        crypto::hmac_sha256_verify(self.mac.as_slice(), &[binding, body].concat(), tag).ok()?;
-        let iv: [u8; IV] = body[..IV].try_into().ok()?;
-        let mut plain = SecureVec::zeroed(body.len() - IV);
-        crypto::aes_ctr::apply(self.enc.as_slice(), &iv, &body[IV..], &mut plain[..]).ok()?;
-        Some(plain)
-    }
-}
-
-/// Length-framed fields (u32 BE length, then the bytes).
-fn framed(fields: &[&[u8]]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(fields.iter().map(|f| 4 + f.len()).sum());
-    for field in fields {
-        out.extend_from_slice(&u32::try_from(field.len()).ok()?.to_be_bytes());
-        out.extend_from_slice(field);
-    }
-    Some(out)
-}
-
-/// The inverse of [`framed`] for exactly `N` fields.
-fn unframed<const N: usize>(bytes: &[u8]) -> Option<[Vec<u8>; N]> {
-    let (out, rest) = unframed_prefix::<N>(bytes)?;
-    rest.is_empty().then_some(out)
-}
-
-/// The first `N` [`framed`] fields of `bytes`, and what follows them (a v2 connect row's TLV tail, C5).
-fn unframed_prefix<const N: usize>(mut bytes: &[u8]) -> Option<([Vec<u8>; N], &[u8])> {
-    let mut out: [Vec<u8>; N] = std::array::from_fn(|_| Vec::new());
-    for field in &mut out {
-        let (len, rest) = bytes.split_at_checked(4)?;
-        let len = usize::try_from(u32::from_be_bytes(len.try_into().ok()?)).ok()?;
-        let (text, rest) = rest.split_at_checked(len)?;
-        *field = text.to_vec();
-        bytes = rest;
-    }
-    Some((out, bytes))
 }
 
 fn grant_binding(plugin: &str, name: &str, subject: &str, upstream: &str) -> Option<Vec<u8>> {
@@ -272,7 +198,7 @@ impl LoginRow {
 /// Caller connections over the plugin-records store `R`.
 pub struct StoreConnections<R> {
     records: R,
-    seal: Seal,
+    seal: RowSeal,
     upstreams: Arc<dyn Upstreams>,
     logins: Arc<ConnectLogins>,
     /// `server.public_url`, without a trailing `/`: the origin BEGIN's `redirect_uri` and `return_to` are judged on.
@@ -292,7 +218,7 @@ impl<R: PluginRecords> StoreConnections<R> {
     ) -> Option<Self> {
         Some(Self {
             records,
-            seal: Seal::new(at_rest_key)?,
+            seal: RowSeal::new(SEAL_INFO, at_rest_key)?,
             upstreams,
             logins,
             public_url: public_url.trim_end_matches('/').into(),
@@ -770,7 +696,7 @@ pub async fn settle_outbound<R: PluginRecords>(
 mod login_seal_separation_tests {
     use base64::Engine as _;
 
-    use super::Seal;
+    use super::{RowSeal, SEAL_INFO};
     use crate::auth::login_seal::{binding, LoginSeal};
 
     const B64: base64::engine::general_purpose::GeneralPurpose =
@@ -781,7 +707,7 @@ mod login_seal_separation_tests {
     #[test]
     fn a_connection_row_and_a_login_state_never_open_as_each_other() {
         let material = [0x42u8; 32];
-        let connections = Seal::new(&material).expect("the connections seal derives");
+        let connections = RowSeal::new(SEAL_INFO, &material).expect("the connections seal derives");
         let login = LoginSeal::derive(&material).expect("the login seal derives");
         let bound = binding("corp-sso", "state-key-1");
         let plain = b"pkce-verifier=v3ry-s3cret";
