@@ -441,6 +441,39 @@ fn log_ready(
     Ok(all.matches(needle).count() >= count)
 }
 
+/// The entries of the plugin tarball directory `dir`.
+fn tarballs(dir: &Path) -> Result<Vec<std::fs::DirEntry>, String> {
+    std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// The tarball of plugin `want` among `entries`: `<want>*.tar.gz`.
+fn tarball_of<'e>(entries: &'e [std::fs::DirEntry], want: &str) -> Option<&'e std::fs::DirEntry> {
+    entries.iter().find(|e| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        n.starts_with(want) && n.ends_with(".tar.gz")
+    })
+}
+
+/// Why a scenario loading the dynamic plugins `plugins` is skipped, if it is: a missing input, never a failure.
+/// No `--plugins-dir` at all, or a plugin whose tarball is not in it (an H-bundle run packs only some plugins).
+/// An unreadable `--plugins-dir` is an error.
+fn plugins_skip(plugins: &[String], plugins_dir: Option<&Path>) -> Result<Option<String>, String> {
+    if plugins.is_empty() {
+        return Ok(None);
+    }
+    let Some(dir) = plugins_dir else {
+        return Ok(Some("needs --plugins-dir for dynamic plugins".to_owned()));
+    };
+    let entries = tarballs(dir)?;
+    Ok(plugins
+        .iter()
+        .find(|want| tarball_of(&entries, want).is_none())
+        .map(|want| format!("plugin {want} not in --plugins-dir")))
+}
+
 fn stage_plugins(s: &Scenario, env: &Env, work: &Path) -> Result<(), String> {
     if s.plugins.is_empty() {
         return Ok(());
@@ -453,15 +486,9 @@ fn stage_plugins(s: &Scenario, env: &Env, work: &Path) -> Result<(), String> {
     })?;
     let dest = work.join("plugins");
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    let entries: Vec<_> = std::fs::read_dir(dir)
-        .map_err(|e| format!("{}: {e}", dir.display()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let entries = tarballs(dir)?;
     for want in &s.plugins {
-        let hit = entries.iter().find(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with(want.as_str()) && n.ends_with(".tar.gz")
-        });
+        let hit = tarball_of(&entries, want);
         let hit = hit.ok_or(format!("plugin {want}*.tar.gz not in {}", dir.display()))?;
         std::fs::copy(hit.path(), dest.join(hit.file_name())).map_err(|e| e.to_string())?;
     }
@@ -998,8 +1025,10 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     if cases.is_empty() {
         return vec![failed(s, "-", "scenario defines no cases".into())];
     }
-    if !s.plugins.is_empty() && env.plugins_dir.is_none() {
-        return vec![skipped(s, "needs --plugins-dir for dynamic plugins".into())];
+    match plugins_skip(&s.plugins, env.plugins_dir.as_deref()) {
+        Ok(Some(why)) => return vec![skipped(s, why)],
+        Ok(None) => {}
+        Err(e) => return vec![failed(s, "-", e)],
     }
     let work = env.work_root.join(&s.name);
     if let Err(e) = std::fs::create_dir(&work) {
