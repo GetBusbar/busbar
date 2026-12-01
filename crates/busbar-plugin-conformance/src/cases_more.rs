@@ -959,9 +959,9 @@ name = "frames"
 [[echo]]
 name = "text and binary"
 settings = { "limits.request_body_max_bytes" = 1048576 }
-upgrade_head = ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13"]
+upgrade_head = ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==", "Sec-WebSocket-Version: 13"]
 accept_header = "Sec-WebSocket-Accept"
-accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+accept = "ICX+Yqv66kxgM0FcWaLWlFLwTAI="
 messages = [{ text = "hello" }, { binary = { hex = "00ff" } }]
 connections = 2
 "#;
@@ -1062,10 +1062,10 @@ expect = { subject = "ada" }
         assert_eq!(echo.upgrade_head.len(), 4);
         assert_eq!(
             echo.upgrade_head[2],
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="
+            "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA=="
         );
         assert_eq!(echo.accept_header, "Sec-WebSocket-Accept");
-        assert_eq!(echo.accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        assert_eq!(echo.accept, "ICX+Yqv66kxgM0FcWaLWlFLwTAI=");
         let as_plane = ECHO
             .replace("kind = \"transport\"", "kind = \"plane\"")
             .replace("[[transport]]", "[[plane]]");
@@ -1120,7 +1120,7 @@ expect = { subject = "ada" }
                 "echo[0].accept_header",
             ),
             (
-                swap("accept = \"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\"", "accept = \"\""),
+                swap("accept = \"ICX+Yqv66kxgM0FcWaLWlFLwTAI=\"", "accept = \"\""),
                 "echo[0].accept",
             ),
         ];

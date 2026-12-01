@@ -4,8 +4,7 @@
 //! The shipped binary carries a caller's WebSocket messages on a signed, open HTTP/2 request.
 //! The TLS peer verifies the chain with its own key and controls when the caller can upgrade.
 
-mod common;
-mod e2e_support;
+use crate::e2e_support;
 #[path = "fixtures/open_body_tls.rs"]
 mod open_body_tls;
 

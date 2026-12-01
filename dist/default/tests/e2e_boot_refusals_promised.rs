@@ -34,8 +34,8 @@
 
 #![cfg(all(unix, feature = "test-harness"))]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use busbar_plugin_loader::sign::{seal_test_artifact, Manifest, FIRST_PARTY_PUBLISHER};

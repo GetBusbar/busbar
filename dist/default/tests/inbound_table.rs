@@ -28,7 +28,7 @@
     linked_section_streams
 ))]
 
-mod common;
+use crate::common;
 /// The operator's root and the card it signs, shared with the A2A end-to-end tests.
 #[path = "e2e_support/signed_card.rs"]
 mod signed_card;

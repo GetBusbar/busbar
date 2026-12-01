@@ -13,8 +13,8 @@
 #![cfg(unix)]
 #![cfg(all(linked_section_pools, linked_section_tools, linked_section_agents))]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

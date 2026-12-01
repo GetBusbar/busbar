@@ -4,7 +4,7 @@
 //! Load a signed plane archive and exercise delegation over the real data listener.
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 

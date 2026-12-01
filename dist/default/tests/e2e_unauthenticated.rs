@@ -14,8 +14,7 @@
     linked_section_streams
 ))]
 
-mod common;
-mod e2e_support;
+use crate::e2e_support;
 
 use e2e_support::{
     bearer, chat_answer, llm, realtime, send, streams_section, Reply, Scripted, BODY_CAP,

@@ -1967,7 +1967,7 @@ checksum = "d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2"
 [[package]]
 name = "is"
 version = "0.11.1"
-source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
+source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
 dependencies = [
  "crc",
  "serde",
@@ -3160,8 +3160,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sctp-proto"
-version = "0.10.8"
-source = "git+https://github.com/MattJackson/sctp-proto?rev=660c47ff8244567b0ea215feffe7a80b9b657987#660c47ff8244567b0ea215feffe7a80b9b657987"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a1c9e22bf34eb861a63efbfedc352ec067e388658681750c458818797feee30"
 dependencies = [
  "bytes",
  "crc",
@@ -3430,7 +3431,7 @@ checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
 [[package]]
 name = "str0m"
 version = "0.24.1"
-source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
+source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
 dependencies = [
  "arrayvec",
  "base64ct",
@@ -3447,7 +3448,7 @@ dependencies = [
 [[package]]
 name = "str0m-proto"
 version = "0.7.0"
-source = "git+https://github.com/MattJackson/str0m?rev=245700604d971660eaa591a4e7ef5154aefc9801#245700604d971660eaa591a4e7ef5154aefc9801"
+source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
 dependencies = [
  "base64ct",
  "serde",

@@ -17,8 +17,7 @@
     linked_section_streams
 ))]
 
-mod common;
-mod e2e_support;
+use crate::e2e_support;
 
 use base64::Engine as _;
 use e2e_support::{chat_answer, llm_with, send, Node, Reply, Scripted, WEBHOOK_SIGNATURE_IMAGE};
