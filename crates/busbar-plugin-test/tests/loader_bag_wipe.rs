@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The settings-bag custody of a whole check + open (PT2a H-engine-loader-wipe, W-ADV-WIPE B1/H3): a password the
+//! operator wrote inside a settings URL rides through core's REAL config binder (busbar-kernel `Binder`), the
+//! loader's check (the operator-reach judgement reads the URL's host at a `fetch` position) and open, and after the
+//! instance, the registry and the binder are gone no block freed in the scope holds it, in any of the forms a copy
+//! could take (as written, a 12-byte fragment, hex, base64, and for an escaped bag the escaped spelling too).
+//!
+//! - The fixture never reads its config: its check states a hardcoded `https://hooks.example/in` FETCH endpoint,
+//!   so a copy the plugin makes cannot be counted as core's (H3a).
+//! - Every block the scope allocated is also freed and scanned in it (H3b): the flow runs once unarmed first, so
+//!   process-wide statics exist before the armed run, and the armed run asserts no net live bytes.
+//! - Stack cells (a parser's chunk buffer, a UTF-8 encoding cell) are not observable by an allocation watch; that
+//!   gap is stated, not tested (H3d).
+//!
+//! Its own binary: the allocation watch is its global allocator. No `unsafe`.
+#![forbid(unsafe_code)]
+
+use std::sync::Arc;
+
+use busbar_contract::plugin_settings::sugar_words::REWRITE_SUGAR;
+use busbar_contract::secret_ref::Sugars;
+use busbar_contract::secure::SecureVec;
+use busbar_kernel::plugin_config::Binder;
+use busbar_plugin_sdk::ffi::test_watch::{Freed, Watch};
+use busbar_plugin_test::fake_needs::FakeNeeds;
+use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::binder::ConfigBinder;
+
+#[global_allocator]
+static WATCH: Watch = Watch::new();
+
+/// The password the operator wrote; only this test's wiping buffers spell it on the heap.
+const CANARY: &[u8] = b"loader-bag-canary-6d2f80b4a19e7c53";
+/// The same password as an escaped bag spells it (`c` is `c`).
+const ESCAPED: &[u8] = b"loader-bag-\\u0063anary-6d2f80b4a19e7c53";
+/// Its forms a transformed copy would hold.
+const FRAGMENT: &[u8] = b"canary-6d2f8";
+const HEX: &[u8] = b"6c6f616465722d6261672d63616e6172792d36643266383062346131396537633533";
+const BASE64: &[u8] = b"bG9hZGVyLWJhZy1jYW5hcnktNmQyZjgwYjRhMTllN2M1Mw";
+
+mod fixture {
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints};
+
+    /// A hook whose settings carry a webhook URL at `/url` (a declared `fetch` position) and whose check states that
+    /// endpoint from a constant: it never reads the config bytes it is handed.
+    pub struct UrlHook;
+
+    impl busbar_plugin_sdk::plugin::Open for UrlHook {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(UrlHook)
+        }
+
+        fn check(_h: &Host, _config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            ends.fetch(
+                "https://hooks.example/in",
+                busbar_plugin_sdk::need::egress::LOOPBACK_ALLOWED,
+            );
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#).endpoint_path(
+                busbar_plugin_sdk::records::endpoint_purpose::FETCH,
+                "/url",
+            );
+        }
+    }
+
+    impl busbar_plugin_sdk::Hook for UrlHook {}
+
+    busbar_plugin_sdk::plugin!(Hook, UrlHook, name: "fixture-url-hook");
+}
+
+fn binder() -> Arc<dyn ConfigBinder> {
+    let mut sugars = Sugars::default();
+    sugars
+        .declare(
+            "busbar-secret-env",
+            &[(REWRITE_SUGAR, "env".into(), "name".into())],
+        )
+        .expect("one shorthand");
+    Arc::new(Binder::new(Arc::new(sugars), Vec::new()))
+}
+
+/// `head`, the password, `tail`, in a wiping owner.
+fn bag(head: &[u8], password: &[u8], tail: &[u8]) -> SecureVec {
+    let mut out = SecureVec::new();
+    for part in [head, password, tail] {
+        out.extend(part).expect("the bag fits");
+    }
+    out
+}
+
+/// Check, then open, the instance whose settings are `config`, through the real binder; everything dropped.
+fn check_and_open(password: &[u8]) {
+    let h = Harness::admit_with_binder(fixture::PLUGIN.plugin(), FakeNeeds::new(), binder())
+        .unwrap_or_else(|refusal| panic!("the fixture is admitted: {refusal}"));
+    let config = bag(
+        br#"{"url":"https://user:"#,
+        password,
+        br#"@hooks.example/in","label":"x"}"#,
+    );
+    let spec = h.spec("hooks.web", &config);
+    h.check_spec(&spec)
+        .unwrap_or_else(|refused| panic!("checks: {refused:?}"));
+    drop(
+        h.open_spec(&spec)
+            .unwrap_or_else(|refused| panic!("opens: {refused:?}")),
+    );
+    drop(h);
+    drop(config);
+}
+
+fn assert_clean(freed: Freed, needle: &[u8]) {
+    assert_eq!(
+        freed.blocks_containing_canary,
+        0,
+        "a block freed through check + open still held `{}`: {freed:?}",
+        String::from_utf8_lossy(needle)
+    );
+    assert_eq!(
+        freed.alloc_bytes.saturating_sub(freed.bytes),
+        0,
+        "the scope left blocks it allocated live, unscanned: {freed:?}"
+    );
+}
+
+#[test]
+fn a_password_in_a_settings_url_is_in_no_freed_block_after_check_and_open() {
+    check_and_open(CANARY);
+    for needle in [CANARY, FRAGMENT, HEX, BASE64] {
+        let freed = WATCH.armed(needle, || check_and_open(CANARY));
+        assert_clean(freed, needle);
+    }
+}
+
+#[test]
+fn an_escaped_password_in_a_settings_url_is_in_no_freed_block_after_check_and_open() {
+    check_and_open(ESCAPED);
+    for needle in [CANARY, ESCAPED, FRAGMENT] {
+        let freed = WATCH.armed(needle, || check_and_open(ESCAPED));
+        assert_clean(freed, needle);
+    }
+}
