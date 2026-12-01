@@ -705,4 +705,71 @@ mod tests {
         assert_eq!(planes.unwrap(), "a2a\t40\n");
         assert_eq!(slots.unwrap(), "busbar-store-sqlite\t1\n");
     }
+
+    /// D9 `--pgo-tsv <dir>`: skipped.tsv (every scenario the run skipped, and why) and boots.tsv (each boot: the
+    /// scenario, its plugin set, when it started in the run, its spawn-to-ready time and its outcome), so the PGO
+    /// check can judge what the training covered. Each starts with its header row.
+    #[test]
+    fn pgo_tsv_writes_the_skipped_and_boots_tables() {
+        let root = std::env::temp_dir().join(format!("hammer-pgo-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("pgo");
+        let result =
+            |scenario: &str, status: &str, boot_ms: f64, note: Option<&str>| run::CaseResult {
+                scenario: scenario.into(),
+                case: if boot_ms > 0.0 { "c1" } else { "-" }.into(),
+                status: status.into(),
+                boot_ms,
+                note: note.map(str::to_owned),
+                ..Default::default()
+            };
+        let results = [
+            result("llm-core", "ok", 412.4, None),
+            result("store-postgres", "ok", 980.0, None),
+            result(
+                "store-postgres",
+                "failed",
+                980.0,
+                Some("lost\tanswers\nsecond line"),
+            ),
+            result("hooks", "failed", 0.0, Some("boot: exited 1")),
+            result(
+                "export-file",
+                "skipped",
+                0.0,
+                Some("needs --plugins-dir for dynamic plugins"),
+            ),
+        ];
+        let boot = |scenario: &str, plugins: &[&str], start_ms: u64| pgo_tsv::Boot {
+            scenario: scenario.into(),
+            plugins: plugins.iter().map(|p| (*p).to_owned()).collect(),
+            start_ms,
+        };
+        let boots = [
+            boot("llm-core", &[], 0),
+            boot(
+                "store-postgres",
+                &["busbar-store-postgres", "busbar-export-file"],
+                5100,
+            ),
+            boot("hooks", &[], 9000),
+            boot("export-file", &["busbar-export-file"], 9500),
+        ];
+        let written = pgo_tsv::write_runs(&dir, &results, &boots);
+        let skipped = std::fs::read_to_string(dir.join("skipped.tsv"));
+        let booted = std::fs::read_to_string(dir.join("boots.tsv"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(
+            skipped.unwrap(),
+            "scenario\twhy\nexport-file\tneeds --plugins-dir for dynamic plugins\n"
+        );
+        assert_eq!(
+            booted.unwrap(),
+            "scenario\tplugins\tstart_ms\tboot_ms\toutcome\tnote\n\
+             llm-core\t-\t0\t412\tok\t-\n\
+             store-postgres\tbusbar-store-postgres,busbar-export-file\t5100\t980\tfailed\tlost answers\n\
+             hooks\t-\t9000\t-\tboot-failed\tboot: exited 1\n"
+        );
+    }
 }
