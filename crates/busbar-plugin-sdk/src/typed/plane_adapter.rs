@@ -1289,3 +1289,42 @@ macro_rules! __typed_plane {
         }
     };
 }
+
+#[cfg(test)]
+mod chain_state_tests {
+    use super::*;
+
+    /// A malformed CHAIN_STATE (the wrong size, or a nonzero reserved field) is an error naming the LOOKUP slot it
+    /// answers, never dropped, so a plane marks that slot unread. A record too short to name a slot is a record
+    /// error; the valid state after them still reads.
+    #[test]
+    fn a_malformed_chain_state_is_an_error_carrying_its_lookup() {
+        let state = |lookup, _r| wire::ChainState {
+            lookup,
+            _r,
+            len: 5,
+            broken_at: 0,
+        };
+        let mut ans = Reply::new();
+        ans.put(tag::CHAIN_STATE, &4u32.to_le_bytes())
+            .expect("fits");
+        ans.put_pod(tag::CHAIN_STATE, &state(7, 1)).expect("fits");
+        ans.put(tag::CHAIN_STATE, &[1, 2]).expect("fits");
+        ans.put_pod(tag::CHAIN_STATE, &state(2, 0)).expect("fits");
+        let got: Vec<_> = Answers::new(ans.as_bytes()).collect();
+        assert_eq!(got.len(), 4);
+        assert!(matches!(got[0], Err(AnswerErr::ChainState { lookup: 4 })));
+        assert!(matches!(got[1], Err(AnswerErr::ChainState { lookup: 7 })));
+        assert!(matches!(got[2], Err(AnswerErr::Record(_))));
+        assert!(matches!(
+            got[3],
+            Ok(Answer::ChainState {
+                lookup: 2,
+                len: 5,
+                broken_at: 0
+            })
+        ));
+        let fail = Fail::from(AnswerErr::ChainState { lookup: 4 });
+        assert_eq!(fail.code(), crate::fail::refused::R_INVALID);
+    }
+}
