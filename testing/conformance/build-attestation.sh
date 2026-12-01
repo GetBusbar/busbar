@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Suite `slsa-verifier` (registry id kept; the site matches on it): the signed build attestation of
+# Release evidence `build-attestation` (origin ours; was `slsa-verifier`, which this never ran): cosign verification of a ModernCI attestation of
 # each DEV build, verified by cosign (pinned release asset, sha256-checked).
 #
 # WHY NOT slsa-verifier: it accepts provenance only from slsa-github-generator's reusable workflows,
@@ -50,16 +50,16 @@ NOTRUN="dev builds' provenance moves from GitHub to ModernCI-signed attestations
 EXPECTED_HEAD="${CONF_HEAD:-${MODERNCI_COMMIT:-$(git -C "$here" rev-parse HEAD)}}"
 W="$(mktemp -d)"
 trap 'rm -rf "$W"' EXIT
-say() { printf 'slsa-verifier: %s\n' "$*" >&2; }
+say() { printf 'build-attestation: %s\n' "$*" >&2; }
 
 verdict() { # <status> <armed true|false> <reason>
   python3 -I - "$CONFORMANCE_OUT/verdict.json" "$1" "$2" "$3" "$EXPECTED_HEAD" <<'PY'
 import json, sys
 out, status, armed, reason, head = sys.argv[1:6]
-json.dump({"suite": "slsa-verifier", "status": status, "armed": armed == "true",
+json.dump({"suite": "build-attestation", "status": status, "armed": armed == "true",
            "repo": "GetBusbar/busbar", "commit": head, "core_pin": head,
            "standard": "Signed build attestation (in-toto, ModernCI check output)",
-           "plan": "cosign verify-blob-attestation of the dev build binaries against ModernCI's builder key",
+           "plan": "Busbar's own check, not third-party conformance: cosign verify-blob-attestation of the dev build binaries against ModernCI's builder key",
            "spec_version": "cosign v2.6.5; " + "https://modernci.dev/attestation/check-output/v1",
            "reason": reason}, open(out, "w"), indent=1)
 PY
