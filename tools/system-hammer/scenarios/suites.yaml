@@ -81,3 +81,34 @@ pgo:
   - secrets
   - admin-ops
   - production-mix
+# The D9 mixed PGO run (busbar-release PGO-DESIGN v2 §3(2); qa candidate only): the `pgo` mix plus every scenario that
+# loads a dynamic plugin (--plugins-dir: the instrumented .so of every plugin) or a docker backend, so the core is
+# profiled with its plugins loaded. Run with --pgo-tsv <dir> for the plane-requests and slot-runs tables
+# `busbar-release pgo-mix check` gates on.
+pgo-mix:
+  - stub-plugins
+  - llm-openai-openai
+  - llm-core
+  - llm-bodies
+  - llm-tools
+  - plane-mcp
+  - plane-a2a
+  - plane-streams
+  - plane-decisions
+  - auth
+  - hooks
+  - secrets
+  - admin-ops
+  - production-mix
+  - store-memory
+  - store-sqlite
+  - store-postgres
+  - store-valkey
+  - store-mysql
+  - export-file
+  - export-otlp
+  - export-prometheus
+  - export-webhook
+  - hooks-complexity
+  - hooks-webrequest
+  - secrets-vault
