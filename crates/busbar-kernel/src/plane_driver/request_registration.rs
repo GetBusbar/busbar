@@ -46,6 +46,11 @@ impl RequestRoutes {
         Ok(self)
     }
 
+    pub(super) fn hold_member(&self, name: &str) -> Option<Arc<UpstreamDef>> {
+        let definition = self.registrations.as_ref()?.get(name)?;
+        (definition.url.is_some() && definition.command.is_none()).then_some(definition)
+    }
+
     /// Read-only route classification. This definition is not an invocation or spawn authority.
     pub fn command_registration(&self, upstream: &str) -> Option<Arc<UpstreamDef>> {
         let definition = self.registrations.as_ref()?.get(upstream)?;

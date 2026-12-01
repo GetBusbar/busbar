@@ -13,7 +13,7 @@ fn consumed_core_prefixes_exclude_plugin_lift_authority() {
     let paths = core_field_paths(&config, &["/a~1b/*"]).unwrap();
     // Every core-owned registration key, `base_url` (the library grammar's second spelling of `url`) among them:
     // core reads it as the connection's url, so a plugin may not lift it any more than `url`.
-    assert_eq!(paths.len(), 10);
+    assert_eq!(paths.len(), 12);
     for key in [
         "provider",
         "url",
@@ -24,6 +24,8 @@ fn consumed_core_prefixes_exclude_plugin_lift_authority() {
         "upstream_credentials",
         "allow_private",
         "resource",
+        "max_watch_lines",
+        "max_resource_holds",
         "insecure_transport",
     ] {
         assert!(paths.contains(&format!("/a~1b/s/{key}")));
@@ -599,4 +601,56 @@ fn an_inline_protocol_reaches_only_a_plane_that_lends_it_and_core_keeps_it() {
             "registration_default {registration_default:?}"
         );
     }
+}
+
+#[test]
+fn hold_limits_are_core_owned_preserved_on_reattach_and_bounded_by_integer_storage() {
+    let anchor = |_: &str| Err("no anchor".to_owned());
+    let authored = json!({"servers":{"member":{"url":"https://member.example/mcp","max_concurrent":2,"max_watch_lines":1,"max_resource_holds":7}}});
+    let split = declared("plane", &authored, &["/servers/*"], &anchor).unwrap();
+    assert!(split.visible_bag["servers"]["member"]
+        .get("max_watch_lines")
+        .is_none());
+    assert!(split.visible_bag["servers"]["member"]
+        .get("max_resource_holds")
+        .is_none());
+    let limits = split.definitions.watch_limits();
+    assert_eq!(limits["member"].lists, 1);
+    assert_eq!(limits["member"].resources, 7);
+    assert_eq!(split.reattach(&split.visible_bag).unwrap(), authored);
+    let bad = json!({"servers":{"member":{"url":"https://member.example","max_watch_lines":-1}}});
+    assert!(declared("plane", &bad, &["/servers/*"], &anchor).is_err());
+}
+
+#[test]
+fn current_hold_settings_preserve_authored_values_and_omitted_defaults() {
+    let fixture = busbar_contract::json::parse_str(include_str!(
+        "../config/tests/fixtures/held-notifications.json"
+    ))
+    .unwrap();
+    let limits: crate::config::LimitsCfg = busbar_contract::yaml::from_value(
+        busbar_contract::json::to_yaml(&fixture["limits"]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (limits.plane_watch_lines, limits.watch_memory_bytes),
+        (300, 20 << 20)
+    );
+    let defaults: crate::config::LimitsCfg = busbar_contract::yaml::from_str("{}").unwrap();
+    assert_eq!(
+        (defaults.plane_watch_lines, defaults.watch_memory_bytes),
+        (256, 16 << 20)
+    );
+    let anchor = |_: &str| Err("no anchor".to_owned());
+    let split = declared("plane", &fixture, &["/servers/*"], &anchor).unwrap();
+    let watches = split.definitions.watch_limits();
+    assert_eq!(
+        (watches["member"].lists, watches["member"].resources),
+        (1, 7)
+    );
+    assert_eq!(
+        (watches["defaults"].lists, watches["defaults"].resources),
+        (3, 32)
+    );
+    assert_eq!(split.reattach(&split.visible_bag).unwrap(), fixture);
 }

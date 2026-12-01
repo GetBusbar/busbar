@@ -559,6 +559,7 @@ pub(crate) struct UpstreamHttp {
     /// destination it is selected under and the binding. A registration whose `auth:` binds a
     /// credential and has none here is never sent bare.
     bound: BTreeMap<Box<str>, HeldAuth>,
+    available: Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 /// One registration's auth binding on a held request: its destination and the binding itself.
@@ -569,6 +570,9 @@ type HeldAuth = (
 
 /// `path` joined onto `base` (one `/` between them).
 fn joined(base: &str, path: &str) -> String {
+    if path.is_empty() {
+        return base.to_owned();
+    }
     let base = base.trim_end_matches('/');
     if path.starts_with('/') {
         format!("{base}{path}")
@@ -642,14 +646,14 @@ impl UpstreamHttp {
             defaults: &[],
             owned,
         };
-        // A held request carries no body.
+        // Sign the exact body the held request sends.
         let input = busbar_ports::auth::UpstreamIn {
             method: request.method,
             url: target,
             headers: busbar_ports::auth::Head::Lent(&head),
             body_sha256: binding
                 .needs_body_hash()
-                .then(|| busbar_contract::crypto::sha256(&[])),
+                .then(|| busbar_contract::crypto::sha256(request.body)),
             caller_cred: &[],
             scope: None,
             caller_grant: None,
@@ -690,7 +694,9 @@ fn held_head(
         found.append_to(&mut head);
     }
     for (name, value) in &request.headers {
-        let dropped = is_sealed_fields_field(name.as_bytes())
+        let dropped = name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+            || is_sealed_fields_field(name.as_bytes())
             || (bound
                 && (busbar_kernel::auth::upstream_binding::framer_owned(owned, name)
                     || sealed.iter().any(|own| own.eq_ignore_ascii_case(name))));
@@ -704,16 +710,26 @@ fn held_head(
             sealed.join(",").into_bytes(),
         );
     }
+    head.push(
+        "content-length".to_owned(),
+        request.body.len().to_string().into_bytes(),
+    );
     (head, require_secure)
 }
 
 impl HeldHttp for UpstreamHttp {
+    fn available(&self, upstream: &UpstreamDef) -> bool {
+        (self.available)(&upstream.name)
+    }
     fn open<'a>(
         &'a self,
         upstream: &'a UpstreamDef,
         mut request: HeldRequest<'a>,
     ) -> BoxFut<'a, Result<Box<dyn AsyncRead + Send + Unpin>, RecordsDenied>> {
         Box::pin(async move {
+            if !self.available(upstream) {
+                return Err(RecordsDenied::Unavailable);
+            }
             // The hop-by-hop lines the walked route strips (far_end `strip_re_derived`) are never signed nor sent
             // from a held head either: dropped before the credential and the head are built.
             request.headers.retain(|(n, _)| {
@@ -750,6 +766,11 @@ impl HeldHttp for UpstreamHttp {
                 .credential(upstream, &request, &target, &located.owned)
                 .await?;
             let (head, require_secure) = held_head(&request, &located.owned, credential);
+            let buffer = busbar_kernel::limits::output::OutputBuffer::with_source(
+                &request.storage,
+                HELD_BUF,
+            )
+            .map_err(|_| RecordsDenied::Unavailable)?;
             let conn = self
                 .table
                 .conns
@@ -774,11 +795,37 @@ impl HeldHttp for UpstreamHttp {
                 conns: Arc::clone(&self.table.conns),
                 owner: self.owner,
                 conn,
-                buf: vec![0; HELD_BUF],
-                pending: Vec::new(),
+                buf: buffer,
                 at: 0,
                 done: false,
             };
+            tokio::time::timeout(Duration::from_millis(HELD_OPEN_MS), async {
+                let (mut at, mut pause_ms) = (0, 1);
+                loop {
+                    match body
+                        .conns
+                        .write(body.owner, body.conn, &request.body[at..], true, false)
+                    {
+                        Ok(n) if n != 0 || request.body.is_empty() => {
+                            if n > request.body.len() - at {
+                                return Err(RecordsDenied::Invalid);
+                            }
+                            at += n;
+                            if at == request.body.len() {
+                                return Ok(());
+                            }
+                            pause_ms = 1;
+                        }
+                        Ok(_) | Err(busbar_contract::conn::ConnError::Pending) => {
+                            tokio::time::sleep(Duration::from_millis(pause_ms)).await;
+                            pause_ms = (pause_ms * 2).min(16);
+                        }
+                        Err(_) => return Err(RecordsDenied::Unavailable),
+                    }
+                }
+            })
+            .await
+            .map_err(|_| RecordsDenied::Unavailable)??;
             body.head().await?;
             Ok(Box::new(body) as Box<dyn AsyncRead + Send + Unpin>)
         })
@@ -790,8 +837,7 @@ struct HeldBody {
     conns: Arc<EgressConns>,
     owner: InstanceId,
     conn: ConnId,
-    buf: Vec<u8>,
-    pending: Vec<u8>,
+    buf: busbar_kernel::limits::output::OutputBuffer,
     at: usize,
     done: bool,
 }
@@ -803,11 +849,16 @@ impl HeldBody {
         // dropped with this buffer.
         let mut fields = SecureVec::new();
         let piece = std::future::poll_fn(|cx| {
+            let buffer = match self.buf.read_loan() {
+                Ok(buffer) => buffer,
+                Err(_) => return Poll::Ready(Err(busbar_contract::conn::ConnError::Refused)),
+            };
             self.conns
-                .poll_read_fields(self.owner, self.conn, cx, &mut self.buf, &mut fields)
+                .poll_read_fields(self.owner, self.conn, cx, buffer, &mut fields)
         })
         .await
         .map_err(|_| RecordsDenied::Unavailable)?;
+        self.buf.clear();
         match piece.kind {
             // The far end's head is the answer's first piece (`PieceKind::Fields`), status and all.
             PieceKind::Fields | PieceKind::HookReply => {
@@ -835,9 +886,9 @@ impl AsyncRead for HeldBody {
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
         loop {
-            if this.at < this.pending.len() {
-                let n = (this.pending.len() - this.at).min(out.remaining());
-                out.put_slice(&this.pending[this.at..this.at + n]);
+            if this.at < this.buf.as_ref().len() {
+                let n = (this.buf.as_ref().len() - this.at).min(out.remaining());
+                out.put_slice(&this.buf.as_ref()[this.at..this.at + n]);
                 this.at += n;
                 return Poll::Ready(Ok(()));
             }
@@ -847,28 +898,43 @@ impl AsyncRead for HeldBody {
             // Only body bytes stream out; a field block (head or trailers) is not, and each piece
             // reads into a fresh field buffer.
             let mut fields = SecureVec::new();
-            let piece = match this.conns.poll_read_fields(
-                this.owner,
-                this.conn,
-                cx,
-                &mut this.buf,
-                &mut fields,
-            ) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Ok(piece)) => piece,
-                Poll::Ready(Err(_)) => {
-                    this.done = true;
-                    return Poll::Ready(Err(io::Error::other("the held upstream request failed")));
+            let buffer = match this.buf.read_loan() {
+                Ok(buffer) => buffer,
+                Err(_) => {
+                    return Poll::Ready(Err(io::Error::other("hold buffer budget exhausted")))
                 }
             };
+            let piece =
+                match this
+                    .conns
+                    .poll_read_fields(this.owner, this.conn, cx, buffer, &mut fields)
+                {
+                    Poll::Pending => {
+                        this.buf.clear();
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Ok(piece)) => piece,
+                    Poll::Ready(Err(_)) => {
+                        this.buf.clear();
+                        this.done = true;
+                        return Poll::Ready(Err(io::Error::other(
+                            "the held upstream request failed",
+                        )));
+                    }
+                };
             match piece.kind {
                 PieceKind::Body => {
-                    this.pending.clear();
-                    this.pending.extend_from_slice(&this.buf[..piece.len]);
+                    this.buf.truncate(piece.len);
                     this.at = 0;
                 }
-                PieceKind::Completion => this.done = true,
-                PieceKind::Fields | PieceKind::HookReply => {}
+                PieceKind::Completion => {
+                    this.buf.clear();
+                    this.done = true;
+                }
+                PieceKind::Fields | PieceKind::HookReply => {
+                    this.buf.clear();
+                    this.at = 0;
+                }
             }
         }
     }
@@ -2253,6 +2319,13 @@ pub(crate) fn compose(
                 needs: registration_needs,
                 accept,
                 bound: held_auth,
+                available: walk.hold_admission(
+                    registration
+                        .members
+                        .iter()
+                        .map(|member| (member.upstream.to_string(), member.destination))
+                        .collect(),
+                ),
             });
             let walk: Arc<dyn PortUpstream> = Arc::new(walk);
             (Some(walk), Some(held), probes)
@@ -2267,7 +2340,8 @@ pub(crate) fn compose(
         port,
         held,
         sight_asks,
-    );
+    )
+    .with_watch_limits(upstreams.watch_limits());
     let clock: Arc<dyn Fn() -> u64 + Send + Sync> =
         Arc::new(busbar_plugin_sdk::host_side::host_vt::vt::mono);
     let carrier = PortCarrier::new(

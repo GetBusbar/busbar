@@ -110,6 +110,19 @@ impl Respawn {
         }
     }
 
+    /// HTTP failures hold off only for the rolling window; they never permanently trip.
+    pub fn next_held(&mut self, now: Instant) -> Spawn {
+        while self
+            .ends
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= WINDOW)
+        {
+            self.ends.pop_front();
+        }
+        self.tripped = self.ends.len() >= TRIP_AT;
+        self.next(now)
+    }
+
     /// The upstream was declared anew (config reload or admin reconfigure): the trip and the counted
     /// ends are cleared.
     pub fn redeclared(&mut self) {
@@ -120,5 +133,32 @@ impl Respawn {
     #[must_use]
     pub fn is_tripped(&self) -> bool {
         self.tripped
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod held_tests {
+    use super::*;
+    #[test]
+    fn five_http_failures_hold_off_only_until_the_window_expires() {
+        let start = Instant::now();
+        let mut schedule = Respawn::new();
+        for n in 0..TRIP_AT {
+            schedule.ended(start + Duration::from_millis(n as u64));
+        }
+        assert_eq!(
+            schedule.next_held(start + Duration::from_secs(1)),
+            Spawn::Tripped
+        );
+        assert_eq!(
+            schedule.next_held(start + WINDOW + Duration::from_secs(1)),
+            Spawn::Now
+        );
+        schedule.ended(start + WINDOW + Duration::from_secs(2));
+        assert!(matches!(
+            schedule.next_held(start + WINDOW + Duration::from_secs(2)),
+            Spawn::After(_)
+        ));
     }
 }
