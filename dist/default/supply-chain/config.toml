@@ -855,9 +855,9 @@ version = "1.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.46@git:2530617844d44178c1cdf68b7e856146d7cd9eef"
+version = "0.23.46@git:5c5fe5313e53ceed420b7cb85fc32df65cc8c16c"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the adopted fork successor 25306178 (engine 32b2b2c7ed), replacing the exemption for 02181ad5 it is exactly 1 commit ahead of: ConnectionCommon::release_idle_storage frees empty deframer, plaintext, sendable-TLS and write-tracking backing at an established idle point (rustls/src/conn.rs, msgs/deframer/buffers.rs, vecbuf.rs, write_tracking.rs; +54 -0), zeroizing the in-place decryption buffer before release and re-reserving slot arrays fallibly within the original storage plan; no unsafe, no build script, manifest unchanged. Same TLS-OUTPUT-STORAGE-392-r2 / TLS-TICKET-STORAGE-392-r2 source record as a33d40bc; remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the fork successor 5c5fe531 (branch busbar/pin-tlsfuzzer-alerts), replacing the exemption for 25306178 it is exactly 2 commits ahead of: fatal unexpected_message on all-zero TLS 1.3 inner plaintext, records interleaved with a fragmented handshake message and runs of empty fragments (rustls/src/conn.rs); decode_error for a Finished of the wrong length before the constant-time compare (check.rs, client/server tls12/tls13); RFC 7507 TLS_FALLBACK_SCSV refusal (server/hs.rs, enums.rs, error.rs); tests in tests/api.rs. No unsafe, no build script, manifest unchanged; output and ticket storage untouched. Remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.rustls-pki-types]]
 version = "1.15.1"
