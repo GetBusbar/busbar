@@ -85,7 +85,7 @@ fn a_file_over_the_committed_row_fails_and_under_it_passes() {
         .into_iter()
         .find(|row| row.0 == "aarch64-unknown-linux-gnu" && row.1 == "thin-cgu16")
         .expect("seed row");
-    assert_eq!(seed.2, 86_822_536);
+    assert_eq!(seed.2, 90_184_920);
     let over = temp_binary("over", usize::try_from(seed.2).expect("fits") + 1);
     let findings = core_bytes(&repo_root(), &args(&over, "thin-cgu16")).expect("runs");
     assert_eq!(findings.len(), 1, "{findings:?}");
