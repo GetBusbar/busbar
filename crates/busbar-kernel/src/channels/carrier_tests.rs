@@ -1135,3 +1135,7 @@ async fn exhausted_watch_storage_refuses_only_the_new_hold_and_promotion_is_stic
     assert_eq!(held.generation, participant.generation);
     assert_eq!(f.wires.opened.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(not(target_env = "msvc"))]
+#[path = "carrier_perf_tests.rs"]
+mod perf;
