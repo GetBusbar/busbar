@@ -724,12 +724,14 @@ tls:
 | `cert` | secret reference | (required when `tls` is set) |
 | `key` | secret reference | (required when `tls` is set) |
 | `client_ca` | secret reference | unset (no client-cert requirement) |
+| `client_auth` | `required` or `optional` | `required` (meaningful only with `client_ca`) |
 
 Each value is a secret REFERENCE (the canonical `{ module: <secret-plugin>, settings: {...} }`, or a
 shorthand such as `{ file: ... }` that an admitted secret module declares)
 resolving to PEM bytes. The same shape configures the admin listener under `admin_tls:` (with
 `client_ca` gating admin mTLS; a network-exposed `admin_listen` without `admin_tls.client_ca`
-refuses to boot unless `admin_require_mtls: false` is set deliberately).
+refuses to boot unless `admin_require_mtls: false` is set deliberately). `client_auth: optional` does
+not count as admin mTLS, so an exposed admin listener with it is refused the same way.
 
 Certs/keys are loaded once at startup; any missing or unparseable file is a fatal
 startup error naming the file. ALPN offers `h2, http/1.1`: a client that offers h2 speaks

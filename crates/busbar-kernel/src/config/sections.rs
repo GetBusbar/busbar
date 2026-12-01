@@ -7,7 +7,7 @@ use busbar_kernel_ledger::cost::UnitRate;
 
 use super::limits::default_usage_flush_interval_ms;
 
-pub use busbar_contract::conn::inbound::TlsCfg;
+pub use busbar_contract::conn::inbound::{ClientAuth, TlsCfg};
 
 pub const DEFAULT_LISTEN_ADDR: &str = "0.0.0.0:8080";
 
