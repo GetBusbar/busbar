@@ -1,7 +1,7 @@
 # PT2a H-engine-loader-wipe (W-ADV-WIPE design B r2, PM rulings 1-7): one custody JSON tree (busbar-contract secure::SecureJson) holds every
 # settings bag on the check+open path (kernel binder, document patches, Declared, root boot and settle, loader), the YAML guard moves to
-# contract (SecureYaml), the binder port hands SecureVec: busbar-contract +957, busbar-kernel +266, busbar +79, plugin-loader +71,
-# busbar-core-admin +15, busbar-plugin-sdk +1; total 432323 -> 433712 (+1389, count2 rule). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# contract (SecureYaml), the binder port hands SecureVec: busbar-contract +962, busbar-kernel +266, busbar +79, plugin-loader +71,
+# busbar-core-admin +15, busbar-plugin-sdk +1; total 432323 -> 433717 (+1394, count2 rule). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
 # PT2a A8 (!3464, --validate names the crypto features the linked backend refuses; D8 FIPS evidence): root::cli::refused_crypto_line,
 # busbar 55401 -> 55429, total 432297 -> 432323 (+26 net, as CI measured the train in 65026). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec.
 # PT2a A5 (W-ENGINE-FIX): sdk typed auth OutboundIn::records / OutboundRecord, the walk a plugin refuses a malformed outbound
@@ -129,7 +129,7 @@
 busbar	55508
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
-busbar-contract	20387
+busbar-contract	20392
 busbar-core-admin	22190
 busbar-core-connector	25879
 busbar-core-oauth2	9310
@@ -148,4 +148,4 @@ busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21288
-total	433712
+total	433717
