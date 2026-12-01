@@ -327,4 +327,31 @@ mod cases {
         ));
         assert_eq!(value(b, at(b"gone")).await, None);
     }
+
+    #[cfg(test)]
+    mod config_tests {
+        use super::config_for;
+
+        /// `{instance_index}` is the instance's number in the suite's open order (0 for the DRY_RUN check),
+        /// so a store whose instances share one server isolates each case by number (a database index, a
+        /// schema suffix); `{instance}` still becomes the name.
+        #[test]
+        fn instance_index_is_the_number_of_the_instance_in_open_order() {
+            assert_eq!(
+                config_for(
+                    b"url = \"redis://h/{instance_index}\", tag = \"{instance}\"",
+                    "store-c13"
+                ),
+                b"url = \"redis://h/8\", tag = \"store-c13\"".to_vec()
+            );
+            assert_eq!(
+                config_for(b"{instance_index}", "store-check"),
+                b"0".to_vec()
+            );
+            assert_eq!(
+                config_for(b"{instance_index}", "store-atomic"),
+                b"10".to_vec()
+            );
+        }
+    }
 }
