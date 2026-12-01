@@ -22,6 +22,10 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [imports.zcash]
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
+[policy.dimpl]
+audit-as-crates-io = true
+notes = "MattJackson/dimpl fork at d9acece (branch busbar/0.9.0-provider-random): dimpl 0.9.0 (tag c17b3b8) plus one change, every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng (and the rust-crypto provider, whose SecureRandom is rand's SysRng), neither of which Busbar enables (core #288, DATAGRAM-CARRIER D3); upstream as algesten/dimpl#219 (merged, unreleased). See the dimpl exemption."
+
 [policy.granit-parser]
 audit-as-crates-io = true
 notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
@@ -276,8 +280,9 @@ criteria = "safe-to-deploy"
 notes = "ed25519-dalek 3 line (busbar's ONE Ed25519; deny.toml [bans]): replaces the exempted ed25519-dalek 2 stack to drop der 0.7/pkcs8 0.10; no imported audit covers this version yet."
 
 [[exemptions.dimpl]]
-version = "0.9.0"
+version = "0.9.0@git:d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6"
 criteria = "safe-to-deploy"
+notes = "Allow-listed MattJackson/dimpl fork revision d9acece: dimpl 0.9.0 plus the provider-random change (algesten/dimpl#219, merged after 0.9.0, unreleased). No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases the change (0.9.1) or an imported audit covers it."
 
 [[exemptions.displaydoc]]
 version = "0.2.6"

@@ -121,8 +121,8 @@ crate::kind! {
             /// FACT(F_NOW_S). Q_METHOD, Q_PATH, Q_QUERY, PAIR* and Q_BODY are also `serve` request records.
             /// D-AUTH-VERIFY-IO: `verify_io` and the four records only its request uses are back at their
             /// pre-removal numbers (0x0113 Q_PEER, 0x0114 Q_TLS_CERT, 0x0116 Q_ISSUED, 0x0117 Q_AUTHORITY).
-            /// Shipping enterprise images implement it (auth-scim, auth-entra, auth-google-workspace), so it is
-            /// never "named by no image": tests/fleet_consumers.rs holds every fleet consumer to the contract.
+            /// Shipping images outside this tree implement it, so it is never "named by no image":
+            /// tests/fleet_consumers.rs holds every fleet consumer to the contract.
             Q_METHOD = 0x0110;
             Q_PATH = 0x0111;
             Q_QUERY = 0x0112;
@@ -300,7 +300,7 @@ crate::kind! {
         /// Round 29 (auth v4, dev's CAP_PROVISION): the image serves `serve` under core's provisioning mount
         /// and may use the DIRECTORY Need (§6.1) from `serve` and `refresh`. Requires `serve` (DescribeInvalid
         /// otherwise, and `serve` without it).
-        /// E.9: keep, implemented by the enterprise SCIM plugin (auth-scim): FB_PROVISION, `serve`, the SV_*
+        /// E.9: keep, implemented by a provisioning image outside this tree: FB_PROVISION, `serve`, the SV_*
         /// answers and the DIRECTORY step. If that image does not implement them by the lock they are cut
         /// and return as auth 3.1.
             FB_PROVISION: u64 = 64;
@@ -377,7 +377,7 @@ crate::kind! {
         /// Round 29 (auth v4 provisioning; FB_PROVISION only). One HTTP request core routed to this instance's
         /// provisioning mount `/provision/<instance>/*`, from a client core already authenticated (§12.29). req =
         /// Q_METHOD, Q_PATH (the path below the mount), Q_QUERY, PAIR* headers (never `authorization`, a cookie or
-        /// any header the instance reads credentials from), Q_BODY, Q_CLIENT. The plugin maps its protocol (SCIM)
+        /// any header the instance reads credentials from), Q_BODY, Q_CLIENT. The plugin maps its provisioning protocol
         /// onto DIRECTORY Needs and answers SV_STATUS, SV_HEADER*, SV_BODY?; it never authenticates the client, never
         /// decides a deprovision limit and never touches a principal (core's, §12.29).
         async fn serve(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }

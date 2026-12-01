@@ -224,7 +224,7 @@ pub fn rfc3339(secs: i64) -> String {
 }
 
 /// Append Unix milliseconds `millis` as RFC 3339 UTC with three fraction digits:
-/// `YYYY-MM-DD'T'HH:MM:SS.mmm'Z'` (busbar-export-splunk's event `ts` when given whole seconds × 1000).
+/// `YYYY-MM-DD'T'HH:MM:SS.mmm'Z'`, as an event timestamp in milliseconds.
 pub fn push_rfc3339_millis(out: &mut String, millis: i64) {
     let t = DateTime::from_unix(millis.div_euclid(1_000));
     let _ = write!(
