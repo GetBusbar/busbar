@@ -232,7 +232,7 @@ busbar-crypto-backend = { path = "crates/busbar-crypto-backend" }
 [patch.crates-io]
 # Adopted funded TLS output/ticket storage and actual wire provenance.
 # upstream: pending write tracking, bounded output and ticket storage: issue proposals and the VecInput release PR prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md)
-rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d44178c1cdf68b7e856146d7cd9eef" }
+rustls = { git = "https://github.com/MattJackson/rustls", rev = "5c5fe5313e53ceed420b7cb85fc32df65cc8c16c" }
 # Dependency patches are effective only at the consuming workspace root.
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 # upstream: pending HeaderMapPlan / try_from_plan and the shared name/method constructors, PRs prepared on MattJackson/http upstream/* branches (owner files them)
