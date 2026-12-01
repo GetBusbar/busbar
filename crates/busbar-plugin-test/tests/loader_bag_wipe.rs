@@ -64,10 +64,8 @@ mod fixture {
         }
 
         fn describe(d: &mut Describe<'_>) {
-            d.schema(r#"{"type":"object"}"#).endpoint_path(
-                busbar_plugin_sdk::records::endpoint_purpose::FETCH,
-                "/url",
-            );
+            d.schema(r#"{"type":"object"}"#)
+                .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/url");
         }
     }
 

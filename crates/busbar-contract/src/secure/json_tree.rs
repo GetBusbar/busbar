@@ -51,11 +51,17 @@ pub enum Duplicates {
 /// The kind of a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// `null`.
     Null,
+    /// `true` or `false`.
     Bool,
+    /// A number (its lexeme is kept).
     Number,
+    /// A string.
     String,
+    /// An array.
     Array,
+    /// An object.
     Object,
 }
 
@@ -746,21 +752,25 @@ impl<'t> View<'t> {
         }
     }
 
+    /// Whether the node is `null`.
     #[must_use]
     pub fn is_null(self) -> bool {
         matches!(self.node, Node::Null)
     }
 
+    /// Whether the node is an object.
     #[must_use]
     pub fn is_object(self) -> bool {
         matches!(self.node, Node::Object(_))
     }
 
+    /// Whether the node is an array.
     #[must_use]
     pub fn is_array(self) -> bool {
         matches!(self.node, Node::Array(_))
     }
 
+    /// Whether the node is a string.
     #[must_use]
     pub fn is_string(self) -> bool {
         matches!(self.node, Node::String(_))
@@ -784,6 +794,7 @@ impl<'t> View<'t> {
         }
     }
 
+    /// The boolean, when the node is one.
     #[must_use]
     pub fn as_bool(self) -> Option<bool> {
         match self.node {
@@ -841,6 +852,7 @@ impl<'t> View<'t> {
         }
     }
 
+    /// Whether the node has no members or elements.
     #[must_use]
     pub fn is_empty(self) -> bool {
         self.len() == 0
@@ -992,6 +1004,12 @@ fn same_node(a_arena: &[u8], a: &Node, b_arena: &[u8], b: &Node) -> bool {
 pub struct Slot<'t> {
     arena: &'t mut SecureVec,
     node: &'t mut Node,
+}
+
+impl fmt::Debug for Slot<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Slot({:?})", self.view().kind())
+    }
 }
 
 impl Slot<'_> {
