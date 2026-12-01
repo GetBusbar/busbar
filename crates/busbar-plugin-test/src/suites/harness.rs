@@ -482,7 +482,7 @@ impl MemBinder {
                 ));
             }
             if let Some(slot) = facade::pointer_mut(&mut doc, &r.pointer) {
-                *slot = Value::from(format!("{REF_MARK}{n}"));
+                *slot = Value::from(format!("{REF_MARK}{n}").as_str());
             }
             r.resolved = Some(value);
         }
