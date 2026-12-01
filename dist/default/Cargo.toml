@@ -706,7 +706,9 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
 # the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "f1b143c5795edb8634bd4ee66fffcf60fe5bcbab" }
+# 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
+# `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "7dc2da9e4c218b9963552c79db2fc84de6a2a98b" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "d11168c3a599e9a03e26fa1e142be33494451d74" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "d11168c3a599e9a03e26fa1e142be33494451d74" }
@@ -790,7 +792,8 @@ busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", re
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
 # route's dialect (D311).
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "e1e97b753da5e485c4435df69ec1f8ef3914803f" }
+# 37eb0d3 (decisions !142, on 005aba50, fixtures only): the jev cases declare plane-usage-unread (D330).
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "905d2834bf024bf1fcfa79e3d03597ef32cd3bd1" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
