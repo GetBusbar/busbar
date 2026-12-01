@@ -317,7 +317,7 @@ fn admin_openapi_source(manifest: &str) -> String {
 fn core_dir(manifest: &str) -> std::path::PathBuf {
     let here = std::path::PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     match metadata_value(manifest, "package.metadata.busbar.core", "dir") {
-        Some(dir) => here.join(dir).canonicalize().expect("core dir"),
+        Some(dir) => here.join(dir),
         None => here,
     }
 }
