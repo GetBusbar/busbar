@@ -272,16 +272,19 @@ impl ChannelHost for UpstreamHost {
             attach.framing,
             attach.subject,
         );
-        let key = attach.key.to_owned();
-        let head = attach.head.to_vec();
+        // The hold outlives the answer that stated it: its key and tail are copied once, when it is stated
+        // (at most 64 holds a session, each key at most 128 bytes, each tail at most the 64 KiB body plus its head).
+        let key = bytes::Bytes::copy_from_slice(attach.key.as_bytes());
+        let head = bytes::Bytes::copy_from_slice(attach.head);
         let opening = Box::pin(async move {
+            let key = std::str::from_utf8(&key).map_err(|_| RecordsDenied::Invalid)?;
             let attach = ChannelAttach {
                 exchange,
                 carrier,
                 flags,
                 framing,
                 subject,
-                key: &key,
+                key,
                 head: &head,
             };
             match tokio::time::timeout(std::time::Duration::from_secs(30), host.attached(&attach))

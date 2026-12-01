@@ -3290,6 +3290,8 @@ mod held_http_credential {
     #[derive(Default)]
     struct HeldTable {
         opened: Mutex<Vec<Opened>>,
+        /// Each open's body, as the opening carries it.
+        bodies: Mutex<Vec<Vec<u8>>>,
     }
 
     impl Conns for HeldTable {
@@ -3314,6 +3316,7 @@ mod held_http_credential {
                 .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
                 .collect();
             self.opened.lock().unwrap().push((fields, require_secure));
+            self.bodies.lock().unwrap().push(desc.body.to_vec());
             Err(ConnError::Refused)
         }
         fn write(
@@ -3584,7 +3587,7 @@ mod held_http_credential {
     /// before any dial, never sent bare. A registration with no `auth:` is sent as the plane wrote
     /// it, but never with a sealed-fields line the plane forged.
     #[tokio::test]
-    async fn held_post_signs_its_real_body_and_core_sets_its_length() {
+    async fn held_post_signs_its_real_body_and_sends_it_with_the_opening() {
         let split = split();
         let set = SeatMemberSet::of("mcp", &split.definitions).unwrap();
         let port = Arc::new(Minting::default());
@@ -3605,9 +3608,14 @@ mod held_http_credential {
             ))]
         );
         let opened = table.opened.lock().unwrap();
+        assert!(
+            values(&opened[0].0, "content-length").is_empty(),
+            "the plane's length line is dropped: the framer states the body's own"
+        );
         assert_eq!(
-            values(&opened[0].0, "content-length"),
-            vec![b"33".as_slice()]
+            table.bodies.lock().unwrap().as_slice(),
+            &[b"{\"method\":\"subscriptions/listen\"}".to_vec()],
+            "the body rides the opening, exactly as signed"
         );
     }
 
