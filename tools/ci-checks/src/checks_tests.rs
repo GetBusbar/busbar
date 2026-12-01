@@ -1185,3 +1185,79 @@ fn a_suite_script_assigning_conformance_out_is_not_a_reader() {
         "${CONFORMANCE_OUT:?"
     ));
 }
+
+/// Release evidence (owner ruling #16: sbom, the build provenance and its Sigstore bundles, the audit trail and
+/// RBAC are release evidence on the qa build, not conformance) judges the release candidate's own `out/` (the
+/// package bytes, their SBOM and signatures) through testing/release-evidence/run.sh, never a build of its own.
+/// With nothing to judge, every row is red: the job exits non-zero, the record still says why, and no row
+/// falls back to building a subject (no cargo on PATH, so a fallback build would show as a failed command).
+#[test]
+fn release_evidence_judges_the_candidate_out_and_red_fails() {
+    let root = repo_root();
+    let run = root.join("testing/release-evidence/run.sh");
+    let work = std::env::temp_dir().join(format!("release-evidence-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    let (out, evidence, bin) = (work.join("out"), work.join("evidence"), work.join("bin"));
+    std::fs::create_dir_all(&out).expect("out");
+    std::fs::create_dir_all(&bin).expect("bin");
+    for tool in ["cargo", "rustc"] {
+        let shim = bin.join(tool);
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\necho \"$0 was run: release evidence built a subject\" >&2\nexit 97\n",
+        )
+        .expect("shim");
+        let mode = <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755);
+        std::fs::set_permissions(&shim, mode).expect("chmod");
+    }
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let result = std::process::Command::new("bash")
+        .arg(&run)
+        .arg(&out)
+        .arg(&evidence)
+        .current_dir(&root)
+        .env("PATH", path)
+        .env("CI", "true")
+        .env("BUSBAR_RELEASE", "false")
+        .env("TIER", "qa")
+        .env("CI_COMMIT_SHA", "0".repeat(40))
+        .output()
+        .expect("bash runs testing/release-evidence/run.sh");
+    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+    let record = std::fs::read_to_string(evidence.join("record.json")).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(
+        !result.status.success(),
+        "an empty candidate exited 0: {record}"
+    );
+    assert!(
+        !stderr.contains("was run: release evidence built a subject"),
+        "{stderr}"
+    );
+    for id in [
+        "release-provenance",
+        "sbom",
+        "evidence-audit-trail",
+        "evidence-rbac",
+    ] {
+        assert!(
+            record.contains(&format!("\"id\": \"{id}\"")),
+            "{id} missing from {record}"
+        );
+    }
+    assert!(
+        record.contains("\"kind\": \"release-evidence\""),
+        "{record}"
+    );
+    assert!(record.contains("\"origin\": \"ours\""), "{record}");
+    assert!(record.contains("\"pass\": 0"), "{record}");
+    let sbom = std::fs::read_to_string(root.join("testing/sbom/sbom.sh")).expect("sbom.sh");
+    assert!(
+        sbom.contains("BUSBAR_SBOM_SUBJECT"),
+        "sbom.sh judges no release SBOM"
+    );
+}
