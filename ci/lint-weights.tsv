@@ -1,0 +1,42 @@
+# The lint units' clippy seconds (unit<TAB>seconds), read by busbar-ci templates/engine.yml .lint-cross to deal the units over
+# the lint and lint-x86 shards: longest first, each to the least-loaded shard, each unit linted in exactly one shard (clippy
+# --no-deps). A unit is a root workspace member (package name) or one of the two other manifests (dist/default,
+# tools/system-hammer); busbar-ci-checks test lint_weights_name_exactly_the_lint_units keeps this list equal to them.
+# Source, 30 Nov (MR pipelines 3426/3433/3434, jobs 252580-252583, 252702-252705, 252931, 252941; aarch64 lint):
+#   dist/default alone 150-274 s and tools/system-hammer alone 15-47 s (their own cargo invocations, measured directly);
+#   shard 1's workspace run (busbar-kernel and 15 more) 543-694 s, shard 2's (busbar and 14 more, plus a re-lint of the
+#   busbar-kernel and busbar-core-admin libs as dependencies) 111-131 s; the split inside a run follows each crate's start
+#   times in the traces (busbar-kernel lib, then its test targets under the heavy-crate lock, then busbar-core-admin).
+# Refresh: the lint jobs keep target/cargo-timings/ (per-unit seconds); sum a package's units, round up.
+busbar-kernel	480
+dist/default	220
+busbar-core-admin	60
+busbar	45
+busbar-plugin-loader	25
+tools/system-hammer	20
+busbar-contract	20
+busbar-core-connector	20
+busbar-plugin-sdk	15
+busbar-plugin-test	15
+busbar-migrate	12
+busbar-core-oauth2	10
+busbar-ci-checks	8
+busbar-openapi-gen	6
+busbar-kernel-audit	5
+busbar-plugin-conformance	5
+busbar-crypto	4
+busbar-ffi	4
+busbar-kernel-ledger	4
+busbar-artifact-verifier	3
+busbar-kernel-breaker	3
+busbar-kernel-egress	3
+busbar-ports	3
+busbar-abi-canon	2
+busbar-artifact-metadata	2
+busbar-kernel-identity	2
+busbar-kernel-wal	2
+busbar-ci-hop	1
+busbar-openapi-diff	1
+busbar-plugin-bench	1
+busbar-release-tools	1
+busbar-seal	1
