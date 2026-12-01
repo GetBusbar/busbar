@@ -193,6 +193,14 @@ Ed25519 key, named `ed25519:<first 16 hex>`). A P-256 key must be named; ids are
 `[a-z0-9-]+`; a repeated id or key, or a retired root, is refused. The id names the root in
 refusals; signatures find a root by key id.
 
+**The 1.6.0 roots.** A 1.6.0 release build trusts exactly two roots, in this order:
+`busbar-offline-root-a` and `busbar-offline-root-b`, two P-256 keys held offline on separate
+hardware security keys. Either one alone can sign a keys document, so losing one key loses no
+plugin trust. No online or service-held key is a root: `busbar-root-2026` is retired and no
+1.6.0 build trusts it. The release build's `BUSBAR_RELEASE_PUBKEY` is exactly
+`busbar-offline-root-a:p256:<130 hex>,busbar-offline-root-b:p256:<130 hex>`, and `busbar-release
+trust-check --release` refuses a binary that embeds any other list.
+
 ## 4. Release flow
 
 1. Build every plugin **unsigned**: `busbar-plugin-pack pack ... --allow-unsigned`. Nothing is
