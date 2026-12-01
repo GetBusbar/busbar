@@ -1044,7 +1044,7 @@ busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk" }
 [patch.crates-io]
 # Adopted funded TLS output/ticket storage and actual wire provenance.
 # upstream: pending write tracking, bounded output and ticket storage: issue proposals and the VecInput release PR prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md)
-rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d44178c1cdf68b7e856146d7cd9eef" }
+rustls = { git = "https://github.com/MattJackson/rustls", rev = "5c5fe5313e53ceed420b7cb85fc32df65cc8c16c" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 # upstream: pending HeaderMapPlan / try_from_plan and the shared name/method constructors, PRs prepared on MattJackson/http upstream/* branches (owner files them)
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
