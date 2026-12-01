@@ -440,7 +440,7 @@ class InstrumentFailure(unittest.TestCase):
 
 class AdminAuth(unittest.TestCase):
     """1.6.0 refuses `auth.admin_auth: []` at boot (BUSBAR-3115): the subject boots with an
-    admin-tokens admin chain over a per-run random BUSBAR_ADMIN_TOKEN, as h2spec.sh and evidence.py do."""
+    admin-tokens admin chain over a per-run random BUSBAR_ADMIN_TOKEN, as evidence.py does."""
 
     def config(self, directory):
         return oidf.subject_config(fapi2=False, data=1234, admin=1235, issuer="https://issuer.example",

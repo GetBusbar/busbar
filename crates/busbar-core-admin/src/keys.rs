@@ -1778,8 +1778,8 @@ async fn create_key_owned(
             (key, token, None)
         }
         MintOutcome::Issued(b) => {
-            let (key, token, access_key_id, secret_access_key) = *b;
-            (key, token, Some((access_key_id, secret_access_key)))
+            let (key, token, public_id, secret) = *b;
+            (key, token, Some((public_id, secret)))
         }
     };
     // BYOK K5: the row states the grants the key was minted with, its `allow_caller_credential` list
