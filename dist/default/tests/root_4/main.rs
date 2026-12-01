@@ -132,9 +132,6 @@ mod upgrade_1_5_5_rewritten_fixtures;
 #[path = "../upgrade_corpus.rs"]
 mod upgrade_corpus;
 
-#[path = "../release_engine_feature.rs"]
-mod release_engine_feature;
-
 #[path = "../upgrade_former_exporters_1_5_5.rs"]
 mod upgrade_former_exporters_1_5_5;
 
