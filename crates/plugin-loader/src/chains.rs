@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use busbar_contract::json::{
     self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _,
 };
-use busbar_contract::secure::SecureVec;
+use busbar_contract::secure::{SecureString, SecureVec};
 use busbar_plugin_sdk::fail::refused::R_CONFIG;
 use busbar_plugin_sdk::fail::{CallError, FaultReason};
 use busbar_plugin_sdk::ffi::image::Admitted as Header;
@@ -658,17 +658,18 @@ pub(crate) fn plan_error(text: String) -> OpenError {
 
 /// #430: the first pointer under `at` of a settled answer whose string holds a value resolved for its
 /// instance (`scrub`), outside the image's D_SECRET_PATH `secret_paths` and other than the string the
-/// operator wrote at that pointer (`operator`, the bag as written).
+/// operator wrote at that pointer (`operator`, the bag as written), as the refusal may print it ([`shown`]).
+/// `at` is built in custody: a member name on the way may itself hold the resolved value.
 fn resolved_secret_at(
     node: &json::Value,
-    at: &mut String,
+    at: &mut SecureString,
     operator: Option<&json::Value>,
     secret_paths: &[&str],
     scrub: &Scrub,
 ) -> Option<String> {
     if secret_paths
         .iter()
-        .any(|pattern| under_pattern(pattern, at))
+        .any(|pattern| under_pattern(pattern, at.as_str()))
     {
         return None;
     }
@@ -677,17 +678,17 @@ fn resolved_secret_at(
         let written = operator
             .and_then(|bag| json::pointer(bag, at.as_str()))
             .and_then(|value| value.as_str());
-        return (written != Some(text) && scrub.holds(text)).then(|| at.clone());
+        return (written != Some(text) && scrub.holds(text)).then(|| shown(at.as_str(), scrub));
     }
     if let Some(object) = node.as_object() {
         for (key, child) in object.iter() {
             at.push('/');
-            at.push_str(&key.replace('~', "~0").replace('/', "~1"));
+            push_token(at, key);
             // A key is written back too: it may hold no resolved value either.
             let found = if scrub.holds(key)
                 && !operator.is_some_and(|bag| json::pointer(bag, at.as_str()).is_some())
             {
-                Some(at.clone())
+                Some(shown(at.as_str(), scrub))
             } else {
                 resolved_secret_at(child, at, operator, secret_paths, scrub)
             };
@@ -708,6 +709,43 @@ fn resolved_secret_at(
         }
     }
     None
+}
+
+/// `key` appended to `at` as one JSON-pointer token (`~` as `~0`, `/` as `~1`), character by character, so no
+/// unwiped copy of the member name is made on the way.
+fn push_token(at: &mut SecureString, key: &str) {
+    for c in key.chars() {
+        match c {
+            '~' => at.push_str("~0"),
+            '/' => at.push_str("~1"),
+            c => at.push(c),
+        }
+    }
+}
+
+/// `pointer` as a refusal may print it: each token that holds a value of `scrub` (as written or decoded) is
+/// `***`, and the rest passes through the scrub text masking. A settled member name may be the resolved value
+/// itself (#430), so the pointer the settle check found is never printed as built.
+fn shown(pointer: &str, scrub: &Scrub) -> String {
+    let mut out = String::with_capacity(pointer.len());
+    let mut decoded = SecureString::new();
+    for token in pointer.split('/').skip(1) {
+        decoded.truncate(0);
+        let mut rest = token;
+        while let Some((plain, tail)) = rest.split_once('~') {
+            decoded.push_str(plain);
+            decoded.push_str(if tail.starts_with('1') { "/" } else { "~" });
+            rest = tail.strip_prefix(['0', '1']).unwrap_or(tail);
+        }
+        decoded.push_str(rest);
+        out.push('/');
+        if scrub.holds(token) || scrub.holds(decoded.as_str()) {
+            out.push_str("***");
+        } else {
+            out.push_str(&scrub.text(token));
+        }
+    }
+    out
 }
 
 /// R1-CHECK-ENDPOINTS 3a: settled write-backs refused because they named a host the operator's bag did not write.
@@ -1692,7 +1730,7 @@ impl Registry {
         };
         let operator = json::parse_value(s.config_json).ok();
         let secret_paths: Vec<&str> = described.paths(tag::D_SECRET_PATH).collect();
-        let mut at = String::new();
+        let mut at = SecureString::new();
         if let Some(pointer) =
             resolved_secret_at(&settled, &mut at, operator.as_ref(), &secret_paths, scrub)
         {
@@ -1724,7 +1762,7 @@ impl Registry {
             described.endpoint_paths(),
             &secret_paths,
         ) {
-            return Err(introduced_host_refused(s.name, &pointer));
+            return Err(introduced_host_refused(s.name, &shown(&pointer, scrub)));
         }
         // INTERFACE-MOVE row 26 (2A R1): the same rule at the browser-redirect positions, where a value pins the
         // instance's login origin on the next boot: moved from the operator's bag, never new.
@@ -1733,7 +1771,7 @@ impl Registry {
             &settled,
             described.endpoint_paths(),
         ) {
-            return Err(introduced_host_refused(s.name, &pointer));
+            return Err(introduced_host_refused(s.name, &shown(&pointer, scrub)));
         }
         let mut core_cfg = Vec::new();
         for rec in out.core_cfg {
@@ -1743,7 +1781,7 @@ impl Registry {
                 Ok(value_json) => {
                     let held = match json::parse_value(value_json.as_slice()) {
                         Ok(value) => {
-                            let mut at = String::new();
+                            let mut at = SecureString::new();
                             resolved_secret_at(&value, &mut at, None, &[], scrub)
                         }
                         Err(_) => scrub
@@ -2224,6 +2262,46 @@ mod tests {
 
     fn json(bytes: &[u8]) -> busbar_contract::json::Value {
         busbar_contract::json::parse_value(bytes).unwrap()
+    }
+
+    /// A resolved value a plugin wrote back in a settled bag (#430); only the scrub set and these tests spell it.
+    const LEAK_CANARY: &str = "refusal-canary-5c1e9a7b20d4f863";
+
+    /// The pointer the #430 refusal of `settled` names (`operator`: the bag as written).
+    fn refusal_pointer(settled: &str, operator: Option<&str>, scrub: &Scrub) -> Option<String> {
+        let operator = operator.map(|bag| json(bag.as_bytes()));
+        let mut at = SecureString::new();
+        resolved_secret_at(
+            &json(settled.as_bytes()),
+            &mut at,
+            operator.as_ref(),
+            &[],
+            scrub,
+        )
+    }
+
+    #[test]
+    fn a_settled_member_name_holding_a_resolved_secret_is_not_echoed_in_the_refusal() {
+        let scrub = Scrub::from_needles([LEAK_CANARY.as_bytes()]);
+        let named = |settled: &str, operator: Option<&str>| {
+            let pointer = refusal_pointer(settled, operator, &scrub).expect("the leak is found");
+            assert!(pointer.starts_with("/outer"), "{pointer}");
+            assert!(
+                !pointer.contains(&LEAK_CANARY[..12]),
+                "the refusal text names the resolved value: {pointer}"
+            );
+        };
+        // The member name itself, plain and with the characters a JSON pointer escapes.
+        named(&format!(r#"{{"outer":{{"{LEAK_CANARY}":1}}}}"#), None);
+        named(
+            &format!(r#"{{"outer":{{"a/{LEAK_CANARY}~b":true}}}}"#),
+            None,
+        );
+        // A member name the operator wrote, above the value the plugin wrote back.
+        named(
+            &format!(r#"{{"outer":{{"{LEAK_CANARY}":{{"x":"{LEAK_CANARY}"}}}}}}"#),
+            Some(&format!(r#"{{"outer":{{"{LEAK_CANARY}":{{}}}}}}"#)),
+        );
     }
 
     #[test]

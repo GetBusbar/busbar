@@ -26,6 +26,7 @@ recorded, not reclaimed. The PM ACKs each raise under this ruling and the raise 
 | 1 Dec 2026 | Kickoff row A8 (!3464): `busbar --validate` names the crypto features the linked backend refuses (`root::cli::refused_crypto_line`), closing the gap busbar-engine-fips FIPS-EVIDENCE §4 states (D8). | 432297 -> 432323 | +26 | PM ACK 2 Dec (28 Nov ruling) |
 | 2 Dec 2026 | K-P-http-tls (!3520): opt-in optional client certificate mode, `tls.client_auth` / `admin_tls.client_auth: optional` (the TLS listener asks for a client certificate without requiring one; the QA TLS suite needs it). | 432323 -> 432361 | +38 | PM ACK 2 Dec (28 Nov ruling) |
 | 2 Dec 2026 | K-P-http-tls (!3521): `Strict-Transport-Security` over TLS and `X-Content-Type-Options: nosniff` on every answer by default (`telemetry.response_headers`), values built once at boot (`security_headers.rs`). | 432323 -> 432443 | +120 | PM ACK pending (28 Nov ruling) |
+| 2 Dec 2026 | PT2a H-engine-loader-wipe, refusal-text leak (W-ADV-WIPE H1): the #430 settle check builds its pointer in custody (`SecureString`, which gains a wiping `truncate`) and a refusal prints a pointer only through `shown` (a token holding a resolved value is `***`), so a member name that holds the value is never echoed. busbar-contract +11, plugin-loader +30. | 432323 -> 432364 | +41 | PM ACK pending (28 Nov ruling) |
 
 ### core-bytes (the minimal-core download budget)
 
