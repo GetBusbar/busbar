@@ -1822,4 +1822,46 @@ mod tests {
             .unwrap()
             .contains("issue"));
     }
+
+    /// A scenario that loads a plugin whose tarball is not in `--plugins-dir` (an H-bundle run packs only some) is
+    /// SKIPPED with that reason, like a missing `--plugins-dir`: it is written to skipped.tsv and the run does not
+    /// fail on it. A scenario whose plugins are all packed, or that loads none, is not skipped.
+    #[test]
+    fn a_scenario_naming_an_unpacked_plugin_is_skipped_with_its_reason() {
+        let dir = std::env::temp_dir().join(format!("hammer-packs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("busbar-store-sqlite-1.6.0-x86_64.tar.gz"), b"").unwrap();
+        let wants = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let unpacked = plugins_skip(
+            &wants(&["busbar-store-sqlite", "busbar-store-postgres"]),
+            Some(dir.as_path()),
+        );
+        let packed = plugins_skip(&wants(&["busbar-store-sqlite"]), Some(dir.as_path()));
+        let none = plugins_skip(&[], None);
+        let no_dir = plugins_skip(&wants(&["busbar-store-sqlite"]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        let why = unpacked
+            .unwrap()
+            .expect("an unpacked plugin skips the scenario");
+        assert_eq!(why, "plugin busbar-store-postgres not in --plugins-dir");
+        assert_eq!(packed, Ok(None));
+        assert_eq!(none, Ok(None));
+        assert_eq!(
+            no_dir,
+            Ok(Some("needs --plugins-dir for dynamic plugins".to_owned()))
+        );
+        let results = [CaseResult {
+            scenario: "store-postgres".into(),
+            case: "-".into(),
+            status: "skipped".into(),
+            note: Some(why),
+            ..Default::default()
+        }];
+        assert_eq!(
+            crate::pgo_tsv::skipped(&results),
+            "scenario\twhy\nstore-postgres\tplugin busbar-store-postgres not in --plugins-dir\n"
+        );
+        assert!(crate::failed_cases(&results).is_empty());
+    }
 }
