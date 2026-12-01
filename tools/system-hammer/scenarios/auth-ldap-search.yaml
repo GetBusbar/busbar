@@ -22,7 +22,7 @@ config: |
       # The directory is a plaintext loopback mock: its acceptance is the entry's own.
       insecure_transport: { accept: plaintext, reason: "loopback hammer directory" }
       settings:
-        url: "{LDAP_URL}"
+        url: "ldap://{DIRECTORY_ADDR}"
         bind_dn_template: "uid={username},ou=people,dc=corp,dc=example"
         base_dn: "dc=corp,dc=example"
         user_search_filter: "(uid={username})"

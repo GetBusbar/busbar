@@ -14,8 +14,8 @@
 //! JSON-RPC id, a route's running count and the stats snapshot, which are spliced or serialized
 //! per request.
 
+pub mod directory;
 pub mod far_end;
-pub mod ldap;
 pub mod shaped;
 
 use bytes::Bytes;
@@ -135,8 +135,6 @@ pub struct Mock {
     pub addr: SocketAddr,
     /// The same far ends over TLS (a fresh self-signed cert for 127.0.0.1 and localhost).
     pub tls_addr: SocketAddr,
-    /// The LDAP directory (`ldap`), plain TCP on 127.0.0.1: the directory auth plugins dial it.
-    pub ldap_addr: SocketAddr,
     /// `sha256/<base64>` of the TLS certificate's SubjectPublicKeyInfo (a `cert_spki` pin).
     pub spki_pin: String,
     /// The certificate, PEM (a `ca_cert_pem` trust root).
@@ -161,22 +159,21 @@ impl Mock {
         let tls_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         tls_listener.set_nonblocking(true)?;
         let tls_addr = tls_listener.local_addr()?;
-        let ldap_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        ldap_listener.set_nonblocking(true)?;
-        let ldap_addr = ldap_listener.local_addr()?;
+        let directory_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        directory_listener.set_nonblocking(true)?;
+        let directory_addr = directory_listener.local_addr()?;
         // Each prepared body names the listener that serves it, port included.
         let mut far_ends =
             FarEnds::load([&format!("http://{addr}"), &format!("https://{tls_addr}")])
                 .map_err(std::io::Error::other)?;
         let stats = Arc::new(Stats::new(&far_ends.names));
         let mut vars = far_ends.vars.clone();
-        vars.push(("LDAP_ADDR".into(), ldap_addr.to_string()));
-        vars.push(("LDAP_URL".into(), format!("ldap://{ldap_addr}")));
-        let ldap_slot = far_ends
+        vars.push(("DIRECTORY_ADDR".into(), directory_addr.to_string()));
+        let directory_slot = far_ends
             .names
             .iter()
-            .position(|n| n == "ldap")
-            .ok_or_else(|| std::io::Error::other("far-ends.yaml: no `ldap` far end"))?;
+            .position(|n| n == "directory")
+            .ok_or_else(|| std::io::Error::other("far-ends.yaml: no `directory` far end"))?;
         let shaped = match far_ends.shaped.take() {
             Some((slot, spec)) => Some((
                 slot,
@@ -193,7 +190,7 @@ impl Mock {
         });
         let (acceptor, spki_pin, cert_pem) = tls_acceptor()?;
         let st_tls = Arc::clone(&state);
-        let ldap_stats = Arc::clone(&stats);
+        let directory_stats = Arc::clone(&stats);
         rt.spawn(async move {
             let listener = tokio::net::TcpListener::from_std(std_listener).expect("listener");
             loop {
@@ -222,25 +219,25 @@ impl Mock {
             }
         });
         rt.spawn(async move {
-            let listener = tokio::net::TcpListener::from_std(ldap_listener).expect("listener");
-            let dir = Arc::new(ldap::Directory::corp());
+            let listener = tokio::net::TcpListener::from_std(directory_listener).expect("listener");
+            let dir = Arc::new(directory::Directory::corp());
             loop {
-                let Some((stream, _)) = accepted(listener.accept().await, &ldap_stats).await else {
+                let Some((stream, _)) = accepted(listener.accept().await, &directory_stats).await
+                else {
                     continue;
                 };
                 let _ = stream.set_nodelay(true);
-                tokio::spawn(ldap::connection(
+                tokio::spawn(directory::connection(
                     stream,
                     Arc::clone(&dir),
-                    Arc::clone(&ldap_stats),
-                    ldap_slot,
+                    Arc::clone(&directory_stats),
+                    directory_slot,
                 ));
             }
         });
         Ok(Mock {
             addr,
             tls_addr,
-            ldap_addr,
             spki_pin,
             cert_pem,
             stats,
