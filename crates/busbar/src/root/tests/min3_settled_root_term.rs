@@ -15,7 +15,7 @@ fn plane(items: Vec<(u16, Vec<u8>)>) -> (Configured, Described) {
         kind: KindCode::Plane,
         identity: "busbar-plane-mcp".to_owned(),
         name: "mcp".to_owned(),
-        config: b"{}".to_vec(),
+        config: b"{}".to_vec().into(),
         limits: Default::default(),
     };
     let described = Described {

@@ -560,7 +560,10 @@ upstreams:
 fn a_bad_upstream_entry_refuses_the_config_at_load() {
     let refused = crate::upstreams::declared(
         "plane",
-        &busbar_contract::json::json!({"servers":{"nowhere":{}}}),
+        &busbar_contract::secure::SecureJson::from_value(&busbar_contract::json::json!({
+            "servers": {"nowhere": {}}
+        }))
+        .unwrap(),
         &["/servers/*"],
         &crate::plugin_config::upstream_anchor,
     )
@@ -612,7 +615,10 @@ fn a_secret_pasted_as_its_reference_is_never_echoed_in_the_refusal() {
             );
             let doc: busbar_contract::yaml::Value =
                 busbar_contract::yaml::from_str(&yaml).expect("the operator's YAML parses");
-            let authored = busbar_contract::json::to_value(&doc).expect("as JSON");
+            let authored = busbar_contract::secure::SecureJson::from_value(
+                &busbar_contract::json::to_value(&doc).expect("as JSON"),
+            )
+            .expect("in custody");
             let refused = crate::upstreams::declared(
                 "plane",
                 &authored,

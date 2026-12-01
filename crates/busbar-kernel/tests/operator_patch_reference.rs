@@ -60,7 +60,10 @@ fn patch(set: &str, value: &str) -> DocumentPatch {
     edits.insert(set.to_owned(), serde_json::Value::String(value.to_owned()));
     let mut body = serde_json::Map::new();
     body.insert("set".to_owned(), serde_json::Value::Object(edits));
-    DocumentPatch::from_value(serde_json::Value::Object(body)).expect("a well-formed patch")
+    DocumentPatch::parse(
+        &serde_json::to_vec(&serde_json::Value::Object(body)).expect("a JSON patch"),
+    )
+    .expect("a well-formed patch")
 }
 
 fn load(dir: &Path, stored: &DocumentPatch) -> LoadedConfig {

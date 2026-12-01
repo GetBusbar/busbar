@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use busbar_contract::json::{json, Value};
 use busbar_contract::secret_ref::Sugars;
+use busbar_contract::secure::SecureVec;
 
 use crate::plugin_config::{BindError, Binder, ConfigBinder};
 
@@ -71,11 +72,11 @@ fn bytes(v: &Value) -> Vec<u8> {
     busbar_contract::json::to_vec(v).expect("json")
 }
 
-fn bind(b: &Binder, instance: u64, cfg: &Value, trust: &[&str]) -> Result<Vec<u8>, BindError> {
+fn bind(b: &Binder, instance: u64, cfg: &Value, trust: &[&str]) -> Result<SecureVec, BindError> {
     b.bind(instance, &bytes(cfg), &[], trust, &[], &[])
 }
 
-fn refused_at(result: Result<Vec<u8>, BindError>, want: &str, what: &str) {
+fn refused_at(result: Result<SecureVec, BindError>, want: &str, what: &str) {
     match result {
         Err(BindError::BadPem { pointer }) => {
             assert_eq!(&*pointer, want, "{what}: the refusal names the position");
