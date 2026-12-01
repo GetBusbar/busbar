@@ -56,7 +56,7 @@ pub use tls::{
 pub const API: u32 = 5;
 
 /// The DTLS growth beside the backend contract (not part of [`API`]): this backend's
-/// [`dtls_provider`], [`dtls_self_signed`] and [`DtlsCert`], on third_party/dimpl, whose every random
+/// [`dtls_provider`], [`dtls_self_signed`] and [`DtlsCert`], on forked dimpl, whose every random
 /// byte is drawn through the provider's `SecureRandom`, which this backend backs with its DRBG
 /// (core #288). Only the facade's `dtls` feature reads it (its own pinned contract block); a backend
 /// without DTLS states nothing and builds the facade without that feature.

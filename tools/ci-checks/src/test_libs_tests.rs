@@ -357,3 +357,61 @@ fn a_committed_lock_stands_in_only_for_the_pin_it_was_derived_from() {
     );
     assert!(!lock_base_matches("", ""), "no base, no pin: never fresh");
 }
+
+/// OWNER R5 (#14, #18): engine-green is the engine solo. An engine dev, MR or train pipeline builds only the in-tree
+/// kind fixtures (`busbar-plugin-test` and loader examples); no companion product plugin is fetched or compiled, and
+/// no native-listener fixture is packed from one. Only the crate busbar's bin tests and dist/default's tests read the
+/// product rows, and both compile only in the release candidate's bundle (`.bundle-tests`: SIGN_ENV and a tag).
+#[test]
+fn an_engine_pipeline_provisions_no_companion_plugin() {
+    let env = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    };
+    assert!(!provisions_bundle(env(&[])), "a bare run");
+    assert!(
+        !provisions_bundle(env(&[
+            ("CI_PIPELINE_SOURCE", "merge_request_event"),
+            ("CI_COMMIT_REF_NAME", "mr/x")
+        ])),
+        "an MR or train pipeline"
+    );
+    assert!(
+        !provisions_bundle(env(&[
+            ("CI_PIPELINE_SOURCE", "push"),
+            ("CI_COMMIT_BRANCH", "dev")
+        ])),
+        "a dev push pipeline"
+    );
+    assert!(
+        !provisions_bundle(env(&[("SIGN_ENV", "rehearsal")])),
+        "the dev release rehearsal only builds the bundle; it runs no bundle test"
+    );
+    assert!(
+        !provisions_bundle(env(&[("CI_COMMIT_TAG", "x"), ("SIGN_ENV", "")])),
+        "a tag with no signing environment is not a release candidate"
+    );
+}
+
+#[test]
+fn the_release_candidate_provisions_the_bundle_rows() {
+    let rc = |name: &str| match name {
+        "SIGN_ENV" => Some("qa".to_owned()),
+        "CI_COMMIT_TAG" => Some("v1.6.0-rc.3".to_owned()),
+        _ => None,
+    };
+    assert!(
+        provisions_bundle(rc),
+        "an rc tag runs the bundle's root tests"
+    );
+    let finals = |name: &str| match name {
+        "SIGN_ENV" => Some("prod".to_owned()),
+        "CI_COMMIT_TAG" => Some("v1.6.0".to_owned()),
+        _ => None,
+    };
+    assert!(provisions_bundle(finals), "a final tag runs them too");
+}
