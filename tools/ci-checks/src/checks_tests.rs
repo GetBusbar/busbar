@@ -1152,20 +1152,22 @@ fn engine_suite_scripts_do_not_require_the_drivers_output_directory() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// A not-run verdict is red (owner, 30 Nov: a not-run is a failure, never "success"). slsa-verifier
-/// with no supplied subject writes `not-run` and must exit non-zero, so a driver that judges exit codes
-/// (busbar-release `core_release`) or a job running it never reads the not-run as green.
+/// A not-run verdict is red (owner, 30 Nov: a not-run is a failure, never "success"). The
+/// build-attestation release evidence (was `slsa-verifier`, renamed by 11f52d5629) with no supplied
+/// subject writes `not-run` and must exit non-zero, so a driver that judges exit codes (busbar-release
+/// `core_release`) or a job running it never reads the not-run as green.
 #[test]
-fn slsa_verifier_not_run_exits_non_zero() {
+fn build_attestation_not_run_exits_non_zero() {
     let root = repo_root();
-    let out = std::env::temp_dir().join(format!("slsa-verifier-not-run-{}", std::process::id()));
+    let out =
+        std::env::temp_dir().join(format!("build-attestation-not-run-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let status = std::process::Command::new("bash")
-        .arg(root.join("testing/conformance/slsa-verifier.sh"))
+        .arg(root.join("testing/conformance/build-attestation.sh"))
         .current_dir(&root)
         .env_remove("BUSBAR_DEV_PROVENANCE_DIR")
         .env_remove("BUSBAR_BUILDER_PUB")
-        .env("CONFORMANCE_SUITE", "slsa-verifier")
+        .env("CONFORMANCE_SUITE", "build-attestation")
         .env("CONFORMANCE_OUT", &out)
         .env("CONF_HEAD", "0".repeat(40))
         .status()
