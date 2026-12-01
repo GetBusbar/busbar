@@ -929,10 +929,11 @@ async fn a_seat_with_configured_upstreams_is_composed_with_its_walk_and_its_carr
 fn each_registration_carries_only_its_own_private_reach_into_the_seat() {
     let split = busbar_kernel::upstreams::declared(
         "p",
-        &json!({"members": {
+        &busbar_contract::secure::SecureJson::from_value(&json!({"members": {
             "allowed": {"url":"https://shared.internal", "allow_private":true},
             "denied": {"url":"https://shared.internal"}
-        }}),
+        }}))
+        .unwrap(),
         &["/members/*"],
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -951,10 +952,10 @@ fn each_registration_carries_only_its_own_private_reach_into_the_seat() {
 fn a_registration_members_anchors_reach_and_binding_hold_on_every_need_it_rides() {
     let split = busbar_kernel::upstreams::declared(
         "p",
-        &json!({"members": {
+        &busbar_contract::secure::SecureJson::from_value(&json!({"members": {
             "pinned": {"url":"https://pinned.internal/v1", "allow_private":true, "tls": {"pin_spki": [PIN_HEX]}},
             "open": {"url":"http://open.internal:8080"}
-        }}),
+        }})).unwrap(),
         &["/members/*"],
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -3141,13 +3142,14 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
     use busbar_kernel::auth_bindings::OperatorAuth;
     let mut split = busbar_kernel::upstreams::declared(
         "mcp",
-        &json!({"servers": {
+        &busbar_contract::secure::SecureJson::from_value(&json!({"servers": {
             "keyed": {"url": "https://keyed.internal/plane-a",
                       "auth": {"bearer": {"module": "env", "settings": {"key": "KEYED_TOKEN"}}}},
             "named": {"url": "https://named.internal/plane-a", "auth": "named-auth"},
             "mine": {"url": "https://mine.internal/plane-a", "auth": "caller-auth"},
             "open": {"url": "https://open.internal/plane-a"}
-        }}),
+        }}))
+        .unwrap(),
         &["/servers/*"],
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -3440,11 +3442,12 @@ mod held_http_credential {
     fn split() -> busbar_kernel::upstreams::Declared {
         let mut split = busbar_kernel::upstreams::declared(
             "mcp",
-            &json!({"servers": {
+            &busbar_contract::secure::SecureJson::from_value(&json!({"servers": {
                 "named": {"url": "https://named.internal/plane-a", "auth": "named-auth"},
                 "mine": {"url": "https://mine.internal/plane-a", "auth": "caller-auth"},
                 "open": {"url": "https://open.internal/plane-a"}
-            }}),
+            }}))
+            .unwrap(),
             &["/servers/*"],
             &busbar_kernel::plugin_config::upstream_anchor,
         )

@@ -10,6 +10,7 @@ use axum::response::Response;
 use axum::Extension;
 use busbar_contract::json::{JsonValueTrait as _, Value as WireValue};
 use busbar_contract::plugin::Kind;
+use busbar_contract::secure::{SecureJson, SecureVec};
 use busbar_kernel::config::document_patch::DocumentPatch;
 use busbar_kernel::state::{App, AppHandle};
 use serde_json::{json, Value};
@@ -158,24 +159,43 @@ fn plan(app: &App, edit: Edit) -> Result<DocumentRequest, AdminError> {
 
 fn patch(pointer: &str, edit: SettingsEdit) -> Result<DocumentPatch, AdminError> {
     edit.validate()?;
-    let Value::Object(values) =
-        serde_json::to_value(edit.set.authoring(&busbar_kernel::seal::acquire()))
-            .map_err(|_| AdminError::Internal)?
-    else {
+    // The settings are written straight into custody and read back as a custody tree: no
+    // general JSON tree holds them, and every exit wipes them with their tree.
+    let mut written = SecureVec::new();
+    serde_json::to_writer(
+        &mut written,
+        &edit.set.authoring(&busbar_kernel::seal::acquire()),
+    )
+    .map_err(|_| AdminError::Internal)?;
+    let values = SecureJson::parse(&written).map_err(|_| AdminError::Internal)?;
+    drop(written);
+    if !values.view().is_object() {
         return Err(AdminError::Internal);
-    };
-    let set: serde_json::Map<_, _> = values
-        .into_iter()
-        .map(|(name, value)| (format!("{pointer}/{}", escaped(&name)), value))
-        .collect();
+    }
     let remove: Vec<_> = edit
         .remove
-        .into_iter()
-        .map(|name| format!("{pointer}/{}", escaped(&name)))
+        .iter()
+        .map(|name| format!("{pointer}/{}", escaped(name)))
         .collect();
+    let remove = busbar_contract::json::to_value(&remove).map_err(|_| AdminError::Internal)?;
+    let mut tree = SecureJson::object();
+    {
+        let mut root = tree.root_mut();
+        let mut set = root
+            .entry("set")
+            .map_err(|_| AdminError::Internal)?
+            .ok_or(AdminError::Internal)?;
+        set.make_object();
+        for (name, value) in values.view().members() {
+            set.insert(&format!("{pointer}/{}", escaped(name.expose())), value)
+                .map_err(|_| AdminError::Internal)?;
+        }
+    }
+    tree.root_mut()
+        .insert_value("remove", &remove)
+        .map_err(|_| AdminError::Internal)?;
     // DocumentPatch takes custody before validation and wipes private values on every exit.
-    DocumentPatch::from_value(json!({"set":set,"remove":remove}))
-        .map_err(|error| AdminError::Validation(error.to_string()))
+    DocumentPatch::from_secure(tree).map_err(|error| AdminError::Validation(error.to_string()))
 }
 
 pub(super) async fn put(
