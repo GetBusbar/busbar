@@ -20,7 +20,7 @@
 //! an attachment reads as [`ChannelMsg::Ended`]). A generation nothing is attached to for the upstream's idle time
 //! is closed without counting as an end.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -147,12 +147,56 @@ impl ChannelEntry {
     }
 }
 
+/// The channel table and what lives under its one lock: the entries by key, each member's hold quotas (C.4 N2),
+/// and the held channels kept alive for their retry window after a failed open or a wire that failed.
+#[derive(Default)]
+struct Table {
+    entries: HashMap<ChanKey, ChannelEntry>,
+    quotas: super::watch::Budget,
+    /// (until, channel): a failed held channel's respawn history outlives its last holder for the window.
+    cooling: VecDeque<(Instant, Arc<Channel>)>,
+}
+
+/// The one lock over the [`Table`].
+type Tables = Mutex<Table>;
+
+impl Table {
+    /// Takes out the cooled channels whose window passed, for the caller to drop once the table is unlocked (a
+    /// channel's drop locks the table).
+    fn expired(&mut self, now: Instant) -> Vec<Arc<Channel>> {
+        let mut gone = Vec::new();
+        while self.cooling.front().is_some_and(|(until, _)| *until <= now) {
+            if let Some((_, channel)) = self.cooling.pop_front() {
+                gone.push(channel);
+            }
+        }
+        gone
+    }
+}
+
+/// One hold line's place in its member's quota (C.4 N2): released when the channel that reserved it is dropped.
+pub(super) struct Lease {
+    table: std::sync::Weak<Tables>,
+    member: Box<str>,
+    resource: usize,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(table) = self.table.upgrade() {
+            table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .quotas
+                .release(&self.member, self.resource);
+        }
+    }
+}
+
 struct Channel {
     state: tokio::sync::Mutex<ChanState>,
-    participant: Mutex<Option<Charge>>,
-    watch: Mutex<Option<(Charge, super::watch::Lease)>>,
     policy: JoinPolicy,
-    table: std::sync::Weak<Mutex<HashMap<ChanKey, ChannelEntry>>>,
+    table: std::sync::Weak<Tables>,
     identity: ChanKey,
 }
 
@@ -165,9 +209,9 @@ impl Drop for Channel {
         }
         if let Some(table) = self.table.upgrade() {
             let mut table = table.lock().unwrap_or_else(PoisonError::into_inner);
-            if matches!(table.get(&self.identity), Some(ChannelEntry::Held(weak)) if std::ptr::eq(weak.as_ptr(), self))
+            if matches!(table.entries.get(&self.identity), Some(ChannelEntry::Held(weak)) if std::ptr::eq(weak.as_ptr(), self))
             {
-                table.remove(&self.identity);
+                table.entries.remove(&self.identity);
             }
         }
     }
@@ -185,6 +229,10 @@ struct ChanState {
     respawn: Respawn,
     live: Option<Arc<Generation>>,
     generations: u64,
+    /// The channel key a participant's unit funds (its first participant reserves it).
+    participant: Option<Charge>,
+    /// A hold's line: the instance watch account's key and the member's quota (the first hold reserves it).
+    watch: Option<(Charge, Lease)>,
 }
 
 /// One incarnation of a channel: a child or a request, until it ends.
@@ -193,7 +241,6 @@ struct Generation {
     number: u64,
     link: Arc<Link>,
     slots: Mutex<HashMap<u64, mpsc::Sender<ChannelMsg>>>,
-    holds: Mutex<Vec<mpsc::Sender<ChannelMsg>>>,
     read_account: Option<Arc<super::budget::ChannelReadAccount>>,
     watched: AtomicBool,
     first_message: AtomicBool,
@@ -219,9 +266,8 @@ impl Generation {
 pub struct ChannelDriver {
     shared: Arc<Shared>,
     wires: Arc<dyn Wires>,
-    channels: Arc<Mutex<HashMap<ChanKey, ChannelEntry>>>,
+    channels: Arc<Tables>,
     held_generations: AtomicU64,
-    watch: Arc<super::watch::Budget>,
 }
 
 impl ChannelDriver {
@@ -246,14 +292,16 @@ impl ChannelDriver {
                 events,
             }),
             wires,
-            channels: Arc::new(Mutex::new(HashMap::new())),
+            channels: Arc::new(Mutex::new(Table::default())),
             held_generations: AtomicU64::new(0),
-            watch: Arc::new(super::watch::Budget::default()),
         }
     }
 
-    pub fn with_watch_limits(mut self, limits: HashMap<Box<str>, super::watch::Limits>) -> Self {
-        self.watch = Arc::new(super::watch::Budget::new(limits));
+    pub fn with_watch_limits(self, limits: HashMap<Box<str>, super::watch::Limits>) -> Self {
+        self.channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .quotas = super::watch::Budget::new(limits);
         self
     }
 
@@ -280,6 +328,7 @@ impl ChannelDriver {
             .channels
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .entries
             .iter()
             .filter(|(key, _)| &*key.upstream == upstream)
             .filter_map(|(_, entry)| entry.get())
@@ -296,33 +345,45 @@ impl ChannelDriver {
         policy: JoinPolicy,
         watch: bool,
     ) -> Result<Arc<Channel>, RecordsDenied> {
-        let mut channels = self.channels.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(channel) = channels.get(&key).and_then(ChannelEntry::get) {
-            drop(channels);
-            return if channel.policy == policy {
+        let mut table = self.channels.lock().unwrap_or_else(PoisonError::into_inner);
+        let expired = table.expired(Instant::now());
+        if let Some(channel) = table.entries.get(&key).and_then(ChannelEntry::get) {
+            drop(table);
+            drop(expired);
+            // H2: a hold's role is outside the channel's identity, and it takes the channel's CH_SERIAL as it is.
+            let joins = if watch {
+                channel.policy.carrier == policy.carrier
+                    && channel.policy.framing == policy.framing
+                    && channel.policy.flags & CH_PER_CALLER == policy.flags & CH_PER_CALLER
+            } else {
+                channel.policy == policy
+            };
+            return if joins {
                 Ok(channel)
             } else {
                 Err(RecordsDenied::Invalid)
             };
         }
-        channels.remove(&key);
+        // A replaced command entry holds its channel, whose drop may lock the table: dropped once it is unlocked.
+        let replaced = table.entries.remove(&key);
         let claim = BudgetClaim {
             keys: 1,
             ..BudgetClaim::default()
         };
         let charge = if watch {
             None
+        } else if let Ok(charge) = budget.reserve(claim, None) {
+            Some(charge)
         } else {
-            Some(
-                budget
-                    .reserve(claim, None)
-                    .map_err(|_| RecordsDenied::Unavailable)?,
-            )
+            drop(table);
+            drop((replaced, expired));
+            return Err(RecordsDenied::Unavailable);
         };
         let channel = Arc::new(Channel {
-            state: tokio::sync::Mutex::new(ChanState::default()),
-            participant: Mutex::new(charge),
-            watch: Mutex::new(None),
+            state: tokio::sync::Mutex::new(ChanState {
+                participant: charge,
+                ..ChanState::default()
+            }),
             policy,
             table: Arc::downgrade(&self.channels),
             identity: key.clone(),
@@ -332,19 +393,25 @@ impl ChannelDriver {
         } else {
             ChannelEntry::Held(Arc::downgrade(&channel))
         };
-        channels.insert(key, entry);
+        table.entries.insert(key, entry);
+        drop(table);
+        drop((replaced, expired));
         Ok(channel)
     }
 
-    fn reserve_watch(
-        &self,
-        upstream: &str,
-        key: &str,
-    ) -> Result<(Charge, super::watch::Lease), RecordsDenied> {
-        let member = self
-            .watch
+    fn reserve_watch(&self, upstream: &str, key: &str) -> Result<(Charge, Lease), RecordsDenied> {
+        let resource = self
+            .channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .quotas
             .reserve(upstream, key)
             .ok_or(RecordsDenied::Unavailable)?;
+        let member = Lease {
+            table: Arc::downgrade(&self.channels),
+            member: upstream.into(),
+            resource,
+        };
         let charge = self
             .shared
             .budget
@@ -395,11 +462,8 @@ impl ChannelDriver {
         self.check_command(req, upstream)?;
         // An existing participant generation keeps its original account until a hold can fund
         // promotion. A new hold reserves its separate line quota before any wire opens.
-        if req.flags & CH_WATCH != 0 {
-            let mut reservation = channel.watch.lock().unwrap_or_else(PoisonError::into_inner);
-            if reservation.is_none() {
-                *reservation = Some(self.reserve_watch(&upstream.name, req.key)?);
-            }
+        if req.flags & CH_WATCH != 0 && state.watch.is_none() {
+            state.watch = Some(self.reserve_watch(&upstream.name, req.key)?);
         }
         let read_account = (!stdio)
             .then(|| super::budget::ChannelReadAccount::new(req.budget, &self.shared.budget));
@@ -438,7 +502,7 @@ impl ChannelDriver {
                         self.shared.events.tripped(&upstream.name);
                     }
                     if !stdio {
-                        retain_failure(channel.clone());
+                        cool(&channel.table, Arc::clone(channel));
                     }
                 }
                 return Err(denied);
@@ -468,7 +532,6 @@ impl ChannelDriver {
             number,
             link,
             slots: Mutex::new(HashMap::new()),
-            holds: Mutex::new(Vec::new()),
             read_account,
             watched: AtomicBool::new(req.flags & CH_WATCH != 0),
             first_message: AtomicBool::new(false),
@@ -527,12 +590,9 @@ impl ChannelDriver {
         key: &ChanKey,
     ) -> Result<Attachment, RecordsDenied> {
         if req.flags & CH_WATCH == 0 {
-            let mut participant = channel
-                .participant
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if participant.is_none() {
-                *participant = Some(
+            let mut state = channel.state.lock().await;
+            if state.participant.is_none() {
+                state.participant = Some(
                     req.budget
                         .reserve(
                             BudgetClaim {
@@ -562,8 +622,8 @@ impl ChannelDriver {
                 .generation(channel, upstream, req, framing, key)
                 .await?;
             {
-                let mut reservation = channel.watch.lock().unwrap_or_else(PoisonError::into_inner);
-                let new = if reservation.is_none() {
+                let mut state = channel.state.lock().await;
+                let new = if state.watch.is_none() {
                     Some(self.reserve_watch(&upstream.name, req.key)?)
                 } else {
                     None
@@ -577,7 +637,7 @@ impl ChannelDriver {
                     .promote()
                     .map_err(|_| RecordsDenied::Unavailable)?;
                 if let Some(new) = new {
-                    *reservation = Some(new);
+                    state.watch = Some(new);
                 }
             }
             generation.watched.store(true, Ordering::Release);
@@ -594,16 +654,9 @@ impl ChannelDriver {
                 bytes::Bytes::new(),
                 rx,
             )?;
-            {
-                let mut holds = generation
-                    .holds
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                holds.retain(|tx| !tx.is_closed());
-                if holds.len() >= 4096 || !generation.alive.load(Ordering::Acquire) {
-                    return Err(RecordsDenied::Unavailable);
-                }
-                holds.push(tx);
+            // The hold's receiver ends with the generation (or when it can no longer be held: past MAX_FANOUT).
+            if !generation.alive.load(Ordering::Acquire) || !generation.link.keep(tx) {
+                return Err(RecordsDenied::Unavailable);
             }
             loop {
                 // Register before testing the condition so the first frame cannot race this waiter.
@@ -749,12 +802,18 @@ impl UpstreamChannels for ChannelDriver {
     }
 }
 
-/// Keep the weak table entry's retry history for its bounded window without scanning the table.
-fn retain_failure(channel: Arc<Channel>) {
-    tokio::spawn(async move {
-        tokio::time::sleep(super::respawn::WINDOW).await;
-        drop(channel);
-    });
+/// A failed held channel keeps its retry history for the window (H8 hold-off): the table holds it until then.
+fn cool(table: &std::sync::Weak<Tables>, channel: Arc<Channel>) {
+    let Some(table) = table.upgrade() else {
+        return;
+    };
+    let now = Instant::now();
+    let mut held = table.lock().unwrap_or_else(PoisonError::into_inner);
+    held.cooling
+        .push_back((now + super::respawn::WINDOW, channel));
+    let expired = held.expired(now);
+    drop(held);
+    drop(expired);
 }
 
 /// How a generation's reader stopped.
@@ -879,13 +938,7 @@ impl Run {
                     self.deliver(last, &mut tail).await;
                 }
             }
-            let has_holders = self
-                .generation
-                .holds
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .any(|tx| !tx.is_closed());
+            let has_holders = self.generation.link.holders();
             if end == End::Eof && has_holders {
                 if let Some(reopen) = &self.reopen {
                     // Close the previous wire before opening its replacement.
@@ -923,7 +976,7 @@ impl Run {
             if state.respawn.ended(Instant::now()) {
                 self.shared.events.tripped(&self.generation.upstream);
             }
-            retain_failure(self.channel.clone());
+            cool(&self.channel.table, Arc::clone(&self.channel));
         }
         self.generation.alive.store(false, Ordering::Release);
         self.generation.stopping.store(true, Ordering::Release);
@@ -933,11 +986,6 @@ impl Run {
         // actual future has dropped every queued/in-progress payload and its account guards.
         let _ = writer.await;
         self.generation.slots().clear();
-        self.generation
-            .holds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
         self.generation.first.notify_waiters();
         self.generation.link.pass_on();
         if state
@@ -958,8 +1006,13 @@ impl Run {
         if generation.stopping.load(Ordering::Acquire) {
             return;
         }
-        generation.first_message.store(true, Ordering::Release);
-        generation.first.notify_waiters();
+        // Once per generation: its first message releases the holds waiting for it (M2). Every later message pays
+        // one relaxed load.
+        if !generation.first_message.load(Ordering::Relaxed)
+            && !generation.first_message.swap(true, Ordering::AcqRel)
+        {
+            generation.first.notify_waiters();
+        }
         // The plane's `demux` is one direct entry on this task (a panic answers FAULT, a stuck entry is the
         // watchdog's).
         let routed = match self.shared.demuxer.demux(&generation.key, &message, tail) {
