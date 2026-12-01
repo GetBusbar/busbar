@@ -366,6 +366,49 @@ providers:
     auth: gh
 ```
 
+### A registration's own `auth` form
+
+A registration (an MCP server, an A2A agent) may state its binding inline, as `auth:` with exactly one form and
+an optional `cache_max_s`. Core turns the form into an implicit auth instance private to the registration, owned by
+the one admitted auth plugin that offers the form's style.
+
+| Form | Style | Keys |
+|---|---|---|
+| `bearer: <secret ref>` | `bearer` | The secret reference only. |
+| `api_key: { header, secret }` | `api-key` | `header` (where the key goes) and `secret` (a secret reference). |
+| `token_exchange: { token_url, resource, subject_token, subject_token_type? }` | `token-exchange` | RFC 8693; `subject_token` is a secret reference. |
+| `connection: { redirect_uri, credential?, ... }` | `caller-connection` | Each caller presents their own grant (`upstream_credentials: connection`). |
+
+The `connection` form's keys split in two:
+
+- **Core owns three things:**
+  - `redirect_uri` (required). Its path is the connect callback core serves.
+  - `credential` (optional), a secret reference. It reaches the plugin as its instance credential, through the
+    same secret seam as the other forms. It is never a setting, and a pasted secret is refused.
+  - The `resource` default. When the form states no `resource`, core passes the registration's own `url`.
+- **Every other key belongs to the plugin.** Core forwards it to the plugin's settings verbatim and reads none of
+  it: `issuer`, `issuers`, `client_id`, `authorization_endpoint`, `token_endpoint`, `client_metadata_url`,
+  `client_name`, `scopes`, and any key a newer plugin adds. The plugin's own schema judges them when the instance
+  opens. Which of them are required, and what discovered mode needs, is in the auth plugin's documentation.
+
+A 1.6.0 form that states all seven keys (`issuer`, `resource`, `client_id`, `redirect_uri`,
+`authorization_endpoint`, `token_endpoint`, `scopes`) means what it meant before.
+
+```yaml
+tools:
+  servers:
+    docs:
+      url: https://docs.example/mcp
+      upstream_credentials: connection
+      auth:
+        connection:
+          redirect_uri: https://busbar.example/connect/docs/callback
+          issuers: [https://login.example]
+          client_metadata_url: https://busbar.example/oauth/client.json
+          scopes: [docs:read]
+          # resource: defaults to https://docs.example/mcp
+```
+
 ### Consent: `allow_private` and `insecure_transport`
 
 Consent is the operator's and is written under `providers.<name>` in `config.yaml` only. A catalog file that

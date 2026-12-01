@@ -419,13 +419,9 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
             "docs",
             &UpstreamAuthCfg {
                 form: UpstreamAuthForm::Connection {
-                    issuer: "https://idp.example".into(),
-                    resource: "https://docs.example/rpc".into(),
-                    client_id: "busbar".into(),
                     redirect_uri: redirect_uri.into(),
-                    authorization_endpoint: "https://idp.example/authorize".into(),
-                    token_endpoint: "https://idp.example/token".into(),
-                    scopes: None,
+                    credential: None,
+                    settings: "{}".into(),
                 },
                 cache_max_s: None,
             },
