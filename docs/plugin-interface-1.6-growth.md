@@ -73,7 +73,7 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 - Carriers (E01-C12): kept core carriers DEFAULT 0, `CARRIER_DATAGRAM: u32 = 4` (formerly `CARRIER_RTC`), STDIO 5. `CARRIER_HTTP` 1, `CARRIER_GRPC` 2 and `CARRIER_WEBSOCKET` 3 are retired: a plane states `T_PROTOCOL` with CARRIER_DEFAULT.
 - Target.flags (DESIGN-REFINE section 13): `TGT_CALLER_OWNED: u32 = 2` beside `TGT_SIGHT` 1: core set it because this attempt presents the caller's own credential (upstream credentials passthrough, or an outbound binding in caller mode).
 
-### ADDED items, plane revision 4 (H-MCP-AUTHZ; Owner-Ruling: ABI-CHANGE-IS-ROUTINE (additive tags))
+### ADDED items, plane revision 4 (H-MCP-AUTHZ; PM ABI ruling: additive)
 - `F_AUTH_CHALLENGE: u32 = 0x20E` (`since = 4`; a protocol fact, FACT_TEXT 1..=1024 bytes, `plane::AUTH_CHALLENGE_MAX`):
   the member's `Bearer` challenge, stated in a `piece(FROM_UPSTREAM)` answer beside `ATTEMPT(…, FC_AUTH)` on a member
   401/403, at most once. Repeated `WWW-Authenticate` headers are joined and the `Bearer` challenge chosen; a challenge
@@ -143,7 +143,7 @@ async `frame` method, slot 5), `FRAME_LAST: u32 = 1`. Core never requires a cust
 through custody per call as `outbound` does. Until core frames held streams (A1-CORE-FRAME) the kernel refuses at boot any binding
 of a STYLE_FRAME style.
 
-### ADDED items, auth revision 2 (H-MCP-AUTHZ; Owner-Ruling: ABI-CHANGE-IS-ROUTINE (additive tags))
+### ADDED items, auth revision 2 (H-MCP-AUTHZ; PM ABI ruling: additive)
 Routine ADDED items (`added {}` in `kinds/auth.rs`): hashed into `auth::ADDITIONS_FP`, never `auth::FP`, so an
 image built at revision 1 keeps loading, is never sent them and cannot state them (floor 1).
 
@@ -291,10 +291,10 @@ TIMEOUT, UNAVAILABLE; a second CHILD in one parent unit answers the first result
 (`ChildAnswer { status: u16, body: SecureVec }`). Host side: `Need::Child { payload }`, `Needs::child` (a host
 that serves no grant answers DENIED). In the `mechanism!` block: moves CORE_FP like APPEND did.
 
-`need::need_flag::REC_SEALED: u32 = 0x8` (H-MCP-AUTHZ N1; Owner-Ruling: ABI-CHANGE-IS-ROUTINE (additive); PT2b must
+`need::need_flag::REC_SEALED: u32 = 0x8` (H-MCP-AUTHZ N1; PM ABI ruling: additive, core 2.1; PT2b must
 carry it) — a generic, kind-generic RECORD bit: any kind whose row allows RECORD may set it. The RECORD flags word
-holds the sub-op in its low three bits (`need_flag::REC_OP_MASK` = 0x7, REC_GET 1 ..= REC_COMMIT 6); REC_SEALED is
-the lowest free bit above them. It is valid on REC_GET, REC_PUT and REC_CLAIM only, each otherwise exactly the plain
+holds the sub-op in its low three bits (REC_GET 1 ..= REC_COMMIT 6; no mask constant is a contract item); REC_SEALED
+is the lowest free bit above them. It is valid on REC_GET, REC_PUT and REC_CLAIM only, each otherwise exactly the plain
 op's shape (same `a`/`b`, same arguments); on REC_DEL, REC_LIST, REC_COMMIT, alone, or beside an unknown bit it is
 INVALID. Core seals the value at rest: AES-256-CTR, then HMAC-SHA256 over the binding, the IV and the ciphertext,
 both keys HKDF-SHA256-derived from core's at-rest key (`auth.signing_key`, as caller connections) under the label
@@ -317,8 +317,12 @@ not) = available; UNAVAILABLE or TIMEOUT = transient (the store is down now): do
 RECORD Need cannot tell a store-less config apart (it succeeds on the process table). The plugin never holds the key. Plugin side: `need::Record::GetSealed { key }`,
 `Record::PutSealed { key, value, ttl_s }`, `Record::ClaimSealed { key, value, ttl_s }` (new variants; answers as
 `Get`/`Put`/`Claim`: `RecordOut::Value`/`Done`/`Won`). Host side: `RecordNeed::{GetSealed, PutSealed, ClaimSealed}`,
-`PluginRecords::{get_sealed, put_sealed, claim_sealed}` (default `RecordsDenied::Refused`). In the `mechanism!` block (with
-`REC_OP_MASK`): moves the generic FP.
+`PluginRecords::{get_sealed, put_sealed, claim_sealed}` (default `RecordsDenied::Refused`). In the `mechanism!` block, as **core
+2.1**: `CORE_MINOR` moves 0 to 1 and the generic section gains exactly two changed lines (REC_SEALED and
+`BBC_GENERIC_CORE_MINOR`), so GENERIC_FP moves to the 2.1 fingerprint `0xf437a64c212d7a55`, pinned on abi.pin's
+`generic.minor 1` revision line, while the frozen `generic 2 0xb80fd7004d6ec6ba` line and the released
+`pins/core.pin` `2.0` line stay: a 2.0 image keeps loading, a 2.1 image stamps the 2.1 fingerprint
+(`tests/abi_1_6_0_growth.rs`).
 
 `need::op::CREDENTIAL` (12) is plane-only. The flags select `credential::MINT` (1) or
 `credential::REVOKE` (2). An async Need carries the argument in arg0, with args 1 through 3
