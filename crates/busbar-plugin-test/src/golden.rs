@@ -15,6 +15,7 @@ use busbar_plugin_sdk::ffi::host::{
 use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::{Kind, LinkedPlugin};
 use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::host_side::entry;
 use busbar_plugin_sdk::host_side::host_vt::{host, CryptoOut, HostCrypto, Req, StreamDigest};
 use busbar_plugin_sdk::records::{tag, Reply, Writer};
 use busbar_plugin_sdk::secret as wire;
@@ -74,11 +75,21 @@ fn transcript_bytes(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The slot and entry every recorded crossing runs as, inside the SDK entry guard.
+const GOLDEN_SLOT: u32 = 0x00D1_0601;
+const GOLDEN_ENTRY: u8 = 1;
+
 /// One crossing, recorded as a line (an INSTANCE address as zeros, [`transcript_bytes`]). Returns its answer bytes.
+/// It runs inside the SDK entry guard (`entry::guard_fixed`), as core runs every entry: host `crypto` and `random`
+/// answer only there (outside an entry they answer RNG), log lines are attributed, and the outermost exit wipes the
+/// thread's crypto arena.
 fn cross(log: &mut String, label: &str, f: impl FnOnce(&mut OutLease) -> Status) -> Vec<u8> {
-    let mut lease = OutLease::new(vec![0; MAX_OUT], MAX_OUT).expect("an out lease");
-    let status = f(&mut lease);
-    let bytes = lease.with_answer(<[u8]>::to_vec);
+    let mut out = vec![0; MAX_OUT];
+    let (status, bytes) = entry::guard_fixed(GOLDEN_SLOT, GOLDEN_ENTRY, &mut out, |lease| {
+        let status = f(lease);
+        (status, lease.with_answer(<[u8]>::to_vec))
+    })
+    .expect("the entry guard runs the crossing");
     let _ = write!(log, "{label} {} ", status.0);
     for b in transcript_bytes(&bytes) {
         let _ = write!(log, "{b:02x}");
