@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! H-MCP-AUTHZ (IF §12.12 C1-C6; Owner-Ruling: ABI-CHANGE-IS-ROUTINE (additive tags)): a plane states the member's
+//! H-MCP-AUTHZ (IF §12.12 C1-C6; PM ABI ruling: additive): a plane states the member's
 //! `Bearer` challenge as the fact F_AUTH_CHALLENGE (0x20E, FACT_TEXT ≤ 1 KiB), an ADDED item of plane revision 4,
 //! in a `piece(FROM_UPSTREAM)` answer beside its FC_AUTH verdict, once. As a number, empty, over the bound, twice,
 //! in any other answer, or from an image built below revision 4 it is a plane fault. Core reads it as a fact.

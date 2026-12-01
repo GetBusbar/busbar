@@ -184,14 +184,13 @@ pub mod need_flag {
     /// arg0 = nested REC_PRED*, REC_PUT*, REC_DEL* (generic tags, §3): one atomic commit (§12.5). Result a =
     /// commit::APPLIED or CONFLICT, b = 0-based index of the first failed predicate (CONFLICT only).
     pub const REC_COMMIT: u32 = 6;
-    /// RECORD: the sub-op (REC_GET ..= REC_COMMIT) is the flags word's low three bits.
-    pub const REC_OP_MASK: u32 = 0x7;
-    /// RECORD GET, PUT and CLAIM only (H-MCP-AUTHZ N1; additive, kind-generic): core seals the value at rest
-    /// (AES-256-CTR, then HMAC-SHA256 under keys HKDF-SHA256-derived from core's at-rest key, label
-    /// `busbar.records.sealed.v1`, the MAC bound to the instance's namespace, scope and key) and opens it on a
-    /// sealed GET. The plugin never holds the key. A sealed GET of a plain record, or a plain GET/LIST/EQUALS of a
-    /// sealed one, is INVALID; the bit on DEL, LIST or COMMIT is INVALID. DENIED (permanent, never an outage) when
-    /// the config names no `store:` or the node has no at-rest key; UNAVAILABLE / TIMEOUT are transient.
+    /// Core 2.1 (the core contract's second number 1; H-MCP-AUTHZ N1, kind-generic; a 2.0 image never states it).
+    /// RECORD GET, PUT and CLAIM only: core seals the value at rest (AES-256-CTR, then HMAC-SHA256 under keys
+    /// HKDF-SHA256-derived from core's at-rest key, label `busbar.records.sealed.v1`, the MAC bound to the
+    /// instance's namespace, scope and key) and opens it on a sealed GET. The plugin never holds the key. A sealed
+    /// GET of a plain record, or a plain GET/LIST/EQUALS of a sealed one, is INVALID; the bit on DEL, LIST or
+    /// COMMIT is INVALID. DENIED (permanent, never an outage) when the config names no `store:` or the node has no
+    /// at-rest key; UNAVAILABLE / TIMEOUT are transient.
     pub const REC_SEALED: u32 = 0x8;
     /// OPEN/FETCH: the stated egress class lives in bits 16..=19 (`(class << EGRESS_SHIFT) & EGRESS_MASK`).
     pub const EGRESS_SHIFT: u32 = 16;
@@ -2340,9 +2339,9 @@ pub mod api {
                     "{sub}: no sub-op holds the bit"
                 );
                 assert_eq!(
-                    sub & !need_flag::REC_OP_MASK,
+                    sub & !0x7,
                     0,
-                    "{sub}: in the sub-op mask"
+                    "{sub}: the sub-op is the flags word's low three bits"
                 );
             }
             let pairs: [(Record<'_>, Record<'_>, u32); 3] = [

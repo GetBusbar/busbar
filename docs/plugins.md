@@ -415,7 +415,7 @@ is a fault (BadRecords). Absent, the walk is the one it always was.
 
 ### Connect after the member's challenge (auth `STYLE_CHALLENGE`, plane fact `F_AUTH_CHALLENGE`)
 
-Owner-Ruling: ABI-CHANGE-IS-ROUTINE (additive tags). Normative core rules C1-C6 of IF §12.12 (caller connections)
+PM ABI ruling: additive. Normative core rules C1-C6 of IF §12.12 (caller connections)
 and §12.18 (bindings), H-MCP-AUTHZ. **PT2b (busbar-core-tail) must carry C1-C6**: the
 `busbar-plugin-test` cases `c_mcp_challenge` (core-agnostic, over the connection store) are their gate.
 
