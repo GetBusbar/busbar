@@ -52,16 +52,6 @@ verdict = "conformance-verdict-fapi2"
 public = "true"
 
 [[suite]]
-id = "h2"
-repo = "GetBusbar/busbar"
-standard = "HTTP/2 (RFC 7540) and HPACK (RFC 7541)"
-plan = "Full h2spec v2.6.0 case set over TLS (ALPN h2) against the shipped listener; RFC 7540/7541 coverage, not a complete RFC 9113 assessment"
-tier = "conformant"
-label = "HTTP/2"
-verdict = "conformance-verdict-h2"
-public = "true"
-
-[[suite]]
 id = "oidf-oauth2"
 repo = "GetBusbar/busbar"
 standard = "OIDF FAPI 2.0 Security Profile Final OP plan, openid=plain_oauth variant (the same run and result as fapi2; the suite has no plain OAuth2 server plan)"
@@ -69,16 +59,6 @@ plan = "self-hosted OIDF fapi2-security-profile-final-test-plan[openid=plain_oau
 tier = "conformant"
 label = "OIDF FAPI2 (plain_oauth)"
 verdict = "conformance-verdict-oidf-oauth2"
-public = "true"
-
-[[suite]]
-id = "tls"
-repo = "GetBusbar/busbar"
-standard = "TLS (rustls, no OpenSSL)"
-plan = "testssl.sh default full check set against a loopback subject; verdict: testssl's own severity counts (Busbar's tls-assert.json assertions are a separate origin-ours result)"
-tier = "conformant"
-label = "TLS"
-verdict = "conformance-verdict-tls"
 public = "true"
 
 [[suite]]
@@ -123,14 +103,56 @@ label = "OpenTelemetry"
 verdict = "conformance-verdict-otel-semconv-weaver"
 public = "true"
 
+# TLS AND HTTP/2 (owner rule R6): core owns listeners, TLS and ALPN, but the suites that test them run through
+# busbar-transport-http, in its own pipeline against `engine-green`; the engine runs none of them (the verdict is
+# fetched from that repository's check). tls-assert is OUR check, labelled so.
+
 [[suite]]
-id = "evidence-tls"
-repo = "GetBusbar/busbar"
-standard = "TLS / mutual TLS: native termination, client-certificate enforcement, admin plane isolation"
-plan = "the testssl subject (the tls suite) plus certless and rogue-CA clients refused on an mTLS data listener and on admin_tls with client_ca"
-tier = "evidence-only"
-label = "TLS / mTLS"
-verdict = "conformance-verdict-evidence-tls"
+id = "tls"
+repo = "GetBusbar/busbar-transport-http"
+standard = "TLS (rustls, no OpenSSL)"
+plan = "testssl.sh default full check set against the engine's TLS terminated through busbar-transport-http; verdict: testssl's own severity counts (Busbar's tls-assert is a separate origin-ours result)"
+tier = "conformant"
+origin = "third-party"
+instrument = "testssl.sh, run as its authors ship it"
+label = "TLS"
+verdict = "conformance-verdict-tls"
+public = "true"
+
+[[suite]]
+id = "tlsfuzzer"
+repo = "GetBusbar/busbar-transport-http"
+standard = "TLS 1.2/1.3 protocol behaviour (tlsfuzzer)"
+plan = "upstream tlsfuzzer scripts run as provided against the engine's TLS through busbar-transport-http"
+tier = "conformant"
+origin = "third-party"
+instrument = "tlsfuzzer, run as its authors ship it"
+label = "tlsfuzzer"
+verdict = "conformance-verdict-tlsfuzzer"
+public = "true"
+
+[[suite]]
+id = "tls-assert"
+repo = "GetBusbar/busbar-transport-http"
+standard = "Busbar TLS assertions (protocol floor, cipher policy, mTLS client-certificate enforcement)"
+plan = "Busbar's own check, not third-party conformance: our assertions against the same subject the tls suite scans, with a known-good control"
+tier = "capable"
+origin = "ours"
+instrument = "testssl.sh output as input; the pass/fail oracle is our tls-assert assertions"
+label = "TLS assertions (ours)"
+verdict = "conformance-verdict-tls-assert"
+public = "true"
+
+[[suite]]
+id = "h2"
+repo = "GetBusbar/busbar-transport-http"
+standard = "HTTP/2 (RFC 7540) and HPACK (RFC 7541)"
+plan = "Full h2spec case set over TLS (ALPN h2) against busbar-transport-http's HTTP/2 framing; RFC 7540/7541 coverage, not a complete RFC 9113 assessment"
+tier = "conformant"
+origin = "third-party"
+instrument = "h2spec, run as its authors ship it"
+label = "HTTP/2"
+verdict = "conformance-verdict-h2"
 public = "true"
 
 # RELEASE EVIDENCE (owner ruling 16, 30 Nov): checks of OUR OWN that run on the qa build and publish with the release. They
@@ -160,3 +182,4 @@ id = "evidence-rbac"
 origin = "ours"
 instrument = "OWASP ZAP 2.17.0 with the AccessControl add-on as the driver; the expected access matrix is Busbar-authored"
 standard = "Scope-based RBAC: least-privilege admin scopes, per-verb grants, admin/data-plane separation"
+
