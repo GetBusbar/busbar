@@ -547,7 +547,10 @@ fn suite(source: &Source, suite: &Suite, ctx: &Ctx<'_>) -> Result<Vec<String>, S
     match &suite.body {
         SuiteBody::Store => on::store(source, settings, needs),
         SuiteBody::Hook => on::hook(source, settings, needs),
-        SuiteBody::Export => on::export(source, settings, needs),
+        SuiteBody::Export { lines } => {
+            let lines: Vec<&[u8]> = lines.iter().map(Vec::as_slice).collect();
+            on::export(source, settings, needs, &lines);
+        }
         SuiteBody::Secret { known, absent } => {
             let known: Vec<(&[u8], &[u8])> = known
                 .iter()
