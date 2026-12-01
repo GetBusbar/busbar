@@ -478,8 +478,11 @@ pub(super) fn absorb(
         if answer.wake_at.is_some() {
             ran.wake_at = answer.wake_at;
         }
-        if answer.detach.is_some() {
-            ran.detach = answer.detach;
+        if let Some(detach) = answer.detach {
+            match ran.detach.as_mut() {
+                Some(held) => held.merge(detach),
+                None => ran.detach = Some(detach),
+            }
         }
         ran.finished |= answer.finish;
     }
