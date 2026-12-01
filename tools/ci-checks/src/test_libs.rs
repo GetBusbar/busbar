@@ -7,6 +7,12 @@
 //! `test-libs` builds every image once, in the debug profile, and writes `target/test-libs/env`, one
 //! `VARIABLE=tree-relative path` line each. A miss is a finding (the CI job fails), never a skipped test.
 //!
+//! OWNER R5 (#14, #18): engine-green is the engine solo. An engine dev, MR or train pipeline builds the in-tree
+//! rows only (the kind fixtures: one minimal image per plugin kind's ABI, from this tree). The product rows and the
+//! native-listener fixture are the BUNDLE's ([`provisions_bundle`]): only the crate busbar's own tests (its bin is
+//! `test = false` in this workspace; dist/default compiles them) and dist/default's tests read them, and both run
+//! only in the release candidate (`.bundle-tests`, an rc or final tag), on the assembled bundle.
+//!
 //! - The product rows are each product's own plugin crate at its pin in `scripts/ci-product-pins.json`:
 //!   the lock is checked against the pin, the source's `.busbar-ref` against the cohort SDK, and the
 //!   crate is built `--features dropped-in` with every busbar crate its lock reaches patched to THIS
@@ -351,6 +357,10 @@ fn is_busbar_source(source: &str) -> bool {
 fn members(root: &Path) -> Result<Vec<(String, String)>, String> {
     let mut members = Vec::new();
     for parent in ["crates", "third_party"] {
+        // third_party/ exists only while a crate is vendored there (none today).
+        if !root.join(parent).is_dir() {
+            continue;
+        }
         for dir in crate::sorted_entries(&root.join(parent))? {
             let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
                 continue;
@@ -801,17 +811,28 @@ fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
     Ok(images)
 }
 
-/// `test-libs`: build every image and write the env file; each miss is one finding.
-pub(crate) fn test_libs(root: &Path) -> Outcome {
-    keep_canonical_text(root);
+/// Whether this run provisions the bundle's rows (the companion product images and the native-listener fixture):
+/// only the release candidate, as `.bundle-tests` (busbar-ci templates/bundle.yml) runs the bundle's tests, that is a
+/// signing environment AND a tag. Every engine dev, MR and train pipeline builds the in-tree kind fixtures alone
+/// (OWNER R5); the dev release rehearsal (a signing environment, no tag) runs no bundle test.
+pub(crate) fn provisions_bundle(var: impl Fn(&str) -> Option<String>) -> bool {
+    let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
+    set("SIGN_ENV") && set("CI_COMMIT_TAG")
+}
+
+/// The bundle's rows: each product image at its pin, built against this tree, and the native-listener fixture packed
+/// from the sqlite one. Release candidate only ([`provisions_bundle`]).
+fn bundle_rows(
+    root: &Path,
+    entries: &mut Vec<(String, PathBuf)>,
+    house: &mut Vec<String>,
+    findings: &mut Vec<String>,
+) -> Result<(), String> {
     let pins = std::fs::read(root.join(PINS)).map_err(|error| format!("{PINS}: {error}"))?;
     let pins = json::parse_value(&pins).map_err(|error| format!("{PINS}: {error}"))?;
     let members = members(root)?;
-    let mut findings = Vec::new();
-    let mut entries: Vec<(String, PathBuf)> = Vec::new();
-    let mut house = Vec::new();
     for row in &PRODUCTS {
-        match build_product(root, &pins, &members, row, &mut house) {
+        match build_product(root, &pins, &members, row, house) {
             Ok(image) => entries.push((row.variable.to_owned(), image)),
             Err(error) => findings.push(format!(
                 "test-libs: {} ({}) NOT provisioned: {error}",
@@ -831,6 +852,23 @@ pub(crate) fn test_libs(root: &Path) -> Outcome {
             )),
         },
         None => findings.push("test-libs: native-listener-fixture needs the sqlite row".to_owned()),
+    }
+    Ok(())
+}
+
+/// `test-libs`: build every image this pipeline's tests read and write the env file; each miss is one finding.
+pub(crate) fn test_libs(root: &Path) -> Outcome {
+    keep_canonical_text(root);
+    let mut findings = Vec::new();
+    let mut entries: Vec<(String, PathBuf)> = Vec::new();
+    let mut house = Vec::new();
+    if provisions_bundle(|name| std::env::var(name).ok()) {
+        bundle_rows(root, &mut entries, &mut house, &mut findings)?;
+    } else {
+        println!(
+            "test-libs: engine pipeline: the in-tree kind fixtures only; no companion plugin is built \
+             (OWNER R5: the product rows and the native-listener fixture are the release candidate's bundle tests)"
+        );
     }
     match build_examples(root) {
         Ok(images) => entries.extend(images),

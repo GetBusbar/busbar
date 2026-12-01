@@ -493,7 +493,7 @@ impl HmacProvider for Hmacs {
 }
 
 /// dimpl's only random source (handshake Random, cookie secret, GCM explicit nonce, timer jitter;
-/// third_party/dimpl draws every byte here): this backend's DRBG, [`crate::rand::fill`].
+/// forked dimpl draws every byte here): this backend's DRBG, [`crate::rand::fill`].
 #[derive(Debug)]
 struct Rng;
 
