@@ -72,10 +72,6 @@ audit-as-crates-io = true
 version = "0.8.12"
 criteria = "safe-to-deploy"
 
-[[exemptions.aho-corasick]]
-version = "1.1.4"
-criteria = "safe-to-deploy"
-
 [[exemptions.annotate-snippets]]
 version = "0.12.18"
 criteria = "safe-to-deploy"
@@ -87,8 +83,9 @@ criteria = "safe-to-deploy"
 notes = "ANSI style constants under annotate-snippets (serde-saphyr's error rendering); no imported audit from the trusted registries covers it."
 
 [[exemptions.arc-swap]]
-version = "1.9.2"
+version = "1.9.5"
 criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.9.5; exemption version follows Cargo.lock (was 1.9.2). No self-audit is claimed."
 
 [[exemptions.arrayvec]]
 version = "0.7.8"
@@ -143,10 +140,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.bytecount]]
 version = "0.6.9"
-criteria = "safe-to-deploy"
-
-[[exemptions.bytes]]
-version = "1.12.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.bytes-utils]]
@@ -285,8 +278,9 @@ criteria = "safe-to-deploy"
 notes = "Bit-flag sets under der (x509-cert's KeyUsage); no imported audit from the trusted registries covers it."
 
 [[exemptions.flate2]]
-version = "1.1.10"
+version = "1.1.11"
 criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.1.11; exemption version follows Cargo.lock (was 1.1.10). No self-audit is claimed."
 
 [[exemptions.fluent-uri]]
 version = "0.4.1"
@@ -438,6 +432,11 @@ notes = "DEP-5 coordinator exemption: command-line argument parsing for busbar a
 version = "0.2.191"
 criteria = "safe-to-deploy"
 
+[[exemptions.libloading]]
+version = "0.9.1"
+criteria = "safe-to-deploy"
+notes = "Unaudited: imported audits cover 0.9.0 only; no audit or trusted publisher covers 0.9.1. No self-audit is claimed."
+
 [[exemptions.linux-raw-sys]]
 version = "0.12.1"
 criteria = "safe-to-deploy"
@@ -446,24 +445,12 @@ criteria = "safe-to-deploy"
 version = "0.4.14"
 criteria = "safe-to-deploy"
 
-[[exemptions.log]]
-version = "0.4.30"
-criteria = "safe-to-deploy"
-
-[[exemptions.loom]]
-version = "0.7.2"
-criteria = "safe-to-deploy"
-
 [[exemptions.matchit]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.md-5]]
 version = "0.11.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.memchr]]
-version = "2.8.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.metrics]]
@@ -689,25 +676,24 @@ version = "0.23.46@git:2530617844d44178c1cdf68b7e856146d7cd9eef"
 criteria = "safe-to-deploy"
 notes = "DEP-5 coordinator exemption for the adopted fork successor 25306178 (engine 32b2b2c7ed), replacing the exemption for 02181ad5 it is exactly 1 commit ahead of: ConnectionCommon::release_idle_storage frees empty deframer, plaintext, sendable-TLS and write-tracking backing at an established idle point (rustls/src/conn.rs, msgs/deframer/buffers.rs, vecbuf.rs, write_tracking.rs; +54 -0), zeroizing the in-place decryption buffer before release and re-reserving slot arrays fallibly within the original storage plan; no unsafe, no build script, manifest unchanged. Same TLS-OUTPUT-STORAGE-392-r2 / TLS-TICKET-STORAGE-392-r2 source record as a33d40bc; remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
-[[exemptions.rustls-pki-types]]
-version = "1.15.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.rustls-webpki]]
-version = "0.103.16"
+version = "0.103.17"
 criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 0.103.17; exemption version follows Cargo.lock (was 0.103.16). No self-audit is claimed."
 
 [[exemptions.ryu]]
 version = "1.0.23"
 criteria = "safe-to-deploy"
 
 [[exemptions.schemars]]
-version = "1.2.2"
+version = "1.2.3"
 criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.2.3; exemption version follows Cargo.lock (was 1.2.2). No self-audit is claimed."
 
 [[exemptions.schemars_derive]]
-version = "1.2.2"
+version = "1.2.3"
 criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.2.3; exemption version follows Cargo.lock (was 1.2.2). No self-audit is claimed."
 
 [[exemptions.scoped-tls]]
 version = "1.0.1"
@@ -746,10 +732,6 @@ criteria = "safe-to-deploy"
 version = "0.30.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.serde_json]]
-version = "1.0.151"
-criteria = "safe-to-deploy"
-
 [[exemptions.serde_path_to_error]]
 version = "0.1.20"
 criteria = "safe-to-deploy"
@@ -775,12 +757,9 @@ version = "0.4.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.smallvec]]
-version = "1.16.1"
+version = "1.16.6"
 criteria = "safe-to-deploy"
-
-[[exemptions.socket2]]
-version = "0.6.4"
-criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.16.6; exemption version follows Cargo.lock (was 1.16.1). No self-audit is claimed."
 
 [[exemptions.sonic-number]]
 version = "0.1.3@git:10b80cdcbfb07c0edc6535df28f7b248dc4f5223"
@@ -832,14 +811,6 @@ criteria = "safe-to-deploy"
 version = "0.28.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.syn]]
-version = "2.0.117"
-criteria = "safe-to-deploy"
-
-[[exemptions.syn]]
-version = "3.0.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.tar]]
 version = "0.4.46"
 criteria = "safe-to-deploy"
@@ -875,27 +846,17 @@ version = "0.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.time]]
-version = "0.3.49"
+version = "0.3.55"
 criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 0.3.55; exemption version follows Cargo.lock (was 0.3.49). No self-audit is claimed."
 
 [[exemptions.time-macros]]
-version = "0.2.29"
+version = "0.2.32"
 criteria = "safe-to-deploy"
-
-[[exemptions.tokio]]
-version = "1.53.3"
-criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 0.2.32; exemption version follows Cargo.lock (was 0.2.29). No self-audit is claimed."
 
 [[exemptions.tokio-macros]]
 version = "2.7.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.tokio-rustls]]
-version = "0.26.5"
-criteria = "safe-to-deploy"
-
-[[exemptions.tokio-util]]
-version = "0.7.18"
 criteria = "safe-to-deploy"
 
 [[exemptions.toml_datetime]]
@@ -1026,10 +987,6 @@ criteria = "safe-to-run"
 version = "0.3.107"
 criteria = "safe-to-deploy"
 
-[[exemptions.webpki-roots]]
-version = "1.0.10"
-criteria = "safe-to-deploy"
-
 [[exemptions.winapi]]
 version = "0.3.9"
 criteria = "safe-to-deploy"
@@ -1109,5 +1066,6 @@ version = "0.8.63"
 criteria = "safe-to-deploy"
 
 [[exemptions.zeroize]]
-version = "1.9.0"
+version = "1.9.2"
 criteria = "safe-to-deploy"
+notes = "Unaudited: no imported audit or trusted publisher covers 1.9.2; exemption version follows Cargo.lock (was 1.9.0). No self-audit is claimed."
