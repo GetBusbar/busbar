@@ -1003,5 +1003,12 @@ pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
 }
 
 #[cfg(test)]
+thread_local! {
+    /// Test seam: the next secret write on this thread fails after its bytes are written and
+    /// fsynced and before they are put in place (a crash or an error between the two).
+    pub(crate) static FAIL_BEFORE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
 #[path = "tests/settle_tests.rs"]
 mod tests;
