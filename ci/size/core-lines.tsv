@@ -1,5 +1,7 @@
 # PT2a A5 (W-ENGINE-FIX): sdk typed auth OutboundIn::records / OutboundRecord, the walk a plugin refuses a malformed outbound
 # request with (as LoginIn::records): busbar-plugin-sdk 37379 -> 37412, total 432219 -> 432252 (+33, count2 rule; after the dev re-take of !3483). Recorded in CORE-SIZE-PLAN Admissions.
+# PT2a A5 (W-ENGINE-FIX): core config binder custody (Q24): bind_mode wipes the tree of the operator's text, encodes into custody,
+# and Entry wipes its kept text: busbar-kernel 197550 -> 197595, total 432252 -> 432297 (+45, count2 rule; after the OutboundIn row). Recorded in CORE-SIZE-PLAN Admissions.
 # PT2a !3376 typed SDK (busbar-plugin-sdk typed/: the typed kind traits and their adapters over the rc.2 wire): total 427400 -> 432197 (+4797),
 # CI measured 432184 at b9a32fd5a7 (pipeline 54953, core_lines_tests), plus the 13 counted lines of the IssuedCredential and surface fixes in this push. Owner ruling 28 Nov 2026 (PM ACK 30 Nov): 2a = fat and slow core accepted, size is 2b; growth recorded, not reclaimed.
 # PT1 englic (RC1LEAD): the Store bootstrap carries the backend and outbound sections (Store-open connections honour the
@@ -128,7 +130,7 @@ busbar-core-oauth2	9310
 busbar-crypto	2718
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	197550
+busbar-kernel	197595
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -140,4 +142,4 @@ busbar-plugin-sdk	37412
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21217
-total	432252
+total	432297
