@@ -6,12 +6,12 @@
 //! `third_party/` copy names, in the comment block above it, where its change went upstream:
 //!
 //! ```toml
-//! # upstream: https://github.com/<owner>/<repo>/pull/<n>     (one line per pull request)
+//! # upstream: <the pull request URL, PR_HOST/<owner>/<repo>/pull/<n>>  (one line per pull request)
 //! # release: 0.11.0                                           (optional: the release that will carry it)
 //! # upstream: pending <why: what is prepared, who files it>   (no pull request yet)
 //! ```
 //!
-//! A row with neither is a finding. Then each cited pull request is asked of GitHub, and the crate of
+//! A row with neither is a finding. Then each cited pull request is asked of its forge, and the crate of
 //! crates.io:
 //!
 //! - closed without a merge: a finding (re-propose it or rework the row);
@@ -20,12 +20,18 @@
 //!   released: drop the row and take the crate);
 //! - otherwise (one still open, the release not out yet, or part of the change still `pending`): clean.
 //!
-//! The decision is [`judge`], a pure function of the row and the answers; [`ask_github`] and
+//! The decision is [`judge`], a pure function of the row and the answers; [`ask_forge`] and
 //! [`ask_crates_io`] fetch the answers with curl.
 
 use std::process::Command;
 
-/// A pull request's state as GitHub reports it.
+/// Where every cited pull request lives: the URL prefix a `# upstream:` line names (a URL literal, whose host
+/// is the forge's name, not core's).
+const PR_HOST: &str = "https://github.com/";
+/// The forge's pulls API, asked for each cited pull request's state.
+const PULLS_API: &str = "https://api.github.com/repos";
+
+/// A pull request's state as its forge reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrState {
     Open,
@@ -71,9 +77,9 @@ fn citations(block: &[String]) -> (Vec<String>, Option<String>, Option<String>) 
     (prs, pending, release)
 }
 
-/// The `(owner, repo, number)` of a `https://github.com/<owner>/<repo>/pull/<n>` URL.
+/// The `(owner, repo, number)` of a pull request URL, [`PR_HOST`]`<owner>/<repo>/pull/<n>`.
 pub(crate) fn pr_parts(url: &str) -> Option<(&str, &str, u64)> {
-    let rest = url.strip_prefix("https://github.com/")?;
+    let rest = url.strip_prefix(PR_HOST)?;
     let mut parts = rest.trim_end_matches('/').split('/');
     let owner = parts.next()?;
     let repo = parts.next()?;
@@ -248,7 +254,7 @@ pub(crate) fn json_scalar<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
-/// A pull request's state, from GitHub's pulls API answer.
+/// A pull request's state, from the forge's pulls API answer ([`PULLS_API`]).
 pub(crate) fn pr_state(json: &str) -> Option<PrState> {
     let merged = json_scalar(json, "merged_at")?;
     if merged != "null" {
@@ -261,13 +267,11 @@ pub(crate) fn pr_state(json: &str) -> Option<PrState> {
     }
 }
 
-pub(crate) fn ask_github(url: &str) -> Result<PrState, String> {
+pub(crate) fn ask_forge(url: &str) -> Result<PrState, String> {
     let (owner, repo, number) =
         pr_parts(url).ok_or_else(|| format!("{url}: not a pull request URL"))?;
-    let answer = curl(&format!(
-        "https://api.github.com/repos/{owner}/{repo}/pulls/{number}"
-    ))?;
-    pr_state(&answer).ok_or_else(|| format!("{url}: no state in GitHub's answer"))
+    let answer = curl(&format!("{PULLS_API}/{owner}/{repo}/pulls/{number}"))?;
+    pr_state(&answer).ok_or_else(|| format!("{url}: no state in the forge's answer"))
 }
 
 pub(crate) fn ask_crates_io(name: &str) -> Result<Option<String>, String> {
@@ -287,7 +291,7 @@ pub(crate) fn upstream_findings(rows: &[ForkRow]) -> Result<Vec<String>, String>
         let mut states = Vec::new();
         for url in &row.prs {
             if !prs.contains_key(url) {
-                prs.insert(url.clone(), ask_github(url)?);
+                prs.insert(url.clone(), ask_forge(url)?);
             }
             states.push((url.clone(), prs[url]));
         }
