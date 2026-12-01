@@ -38,7 +38,7 @@ use busbar_contract::net::{IpAddr, Ipv6Addr};
 use busbar_contract::secure::{
     decode_json_string, JsonKind, SecureJson, SecureJsonView, SecureString, SecureVec,
 };
-use busbar_contract::spans::{resolve_pointer, Resolved};
+use busbar_contract::spans::{self, resolve_pointer, Resolved};
 use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::need::egress;
 use busbar_plugin_sdk::records::tag;
@@ -390,6 +390,67 @@ pub(crate) fn settled_unwritten_host(
         .into_iter()
         .find(|(_, node)| node.is_object() && !references.iter().any(|held| held.same(*node)))
         .map(|(at, _)| pointer_of(&at))
+}
+
+/// PT2b, the settle check's first step: the pointer of the first member any object of the settled bytes states
+/// twice (the second occurrence), None when no key repeats. The settle check reads the bag keeping the last of a
+/// repeated member while another reader of the written-back bytes may keep the first, so a repeated key is
+/// refused before either reads it and no two readers can disagree. Bytes the span reader cannot walk are refused
+/// at the top (`""`): the check never passes what it could not read.
+pub(crate) fn settled_repeated_member(settled: &[u8]) -> Option<String> {
+    repeated_under(settled, 0)
+}
+
+fn repeated_under(b: &[u8], start: usize) -> Option<String> {
+    let skip = |i: usize| {
+        i + b
+            .get(i..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
+            .count()
+    };
+    let i = skip(start);
+    match b.get(i) {
+        Some(b'{') => {
+            let Some(object) = spans::members(b, i) else {
+                return Some(String::new());
+            };
+            for (n, member) in object.members.iter().enumerate() {
+                let step = || pointer_of(core::slice::from_ref(&member.key));
+                if object.members[..n].iter().any(|m| m.key == member.key) {
+                    return Some(step());
+                }
+                if let Some(rest) = repeated_under(b, member.value_start) {
+                    return Some(step() + &rest);
+                }
+            }
+            None
+        }
+        Some(b'[') => {
+            let mut at = skip(i + 1);
+            if b.get(at) == Some(&b']') {
+                return None;
+            }
+            let mut n = 0usize;
+            loop {
+                let Some(end) = spans::value_end(b, at) else {
+                    return Some(String::new());
+                };
+                if let Some(rest) = repeated_under(b, at) {
+                    return Some(format!("/{n}{rest}"));
+                }
+                at = skip(end);
+                match b.get(at) {
+                    Some(b',') => at = skip(at + 1),
+                    Some(b']') => return None,
+                    _ => return Some(String::new()),
+                }
+                n += 1;
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Drop from `open` every endpoint (`host`, `port`) names; the `host:port` of each one dropped.
