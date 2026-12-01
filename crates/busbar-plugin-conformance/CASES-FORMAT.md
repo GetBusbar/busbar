@@ -400,10 +400,13 @@ former_names = ["ref-export"]
 
 [[export]]
 name = "the reference sink"
+# optional: lines = [<bytes>, ...] (at least one): the batch the suite delivers
 ```
 
 The export suite: junk settings refused, never faulted; every declared stream delivered and counted; confirm and
-render where declared.
+render where declared. Its batch is the one line `{"suite":"line"}` unless the case states `lines`; the first record
+stream must take it. A sink that takes only some lines states them: a content-only sink (STREAM_CONTENT alone) refuses
+any line that is not a `busbar.content.v1` line, so its case supplies content lines.
 
 ### plane
 
