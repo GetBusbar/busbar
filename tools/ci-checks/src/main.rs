@@ -935,6 +935,9 @@ mod uncompiled_tests_tests;
 mod perf_cap_tests_tests;
 
 #[cfg(test)]
+mod lint_weights_tests;
+
+#[cfg(test)]
 mod core_lines_tests;
 
 #[cfg(test)]
