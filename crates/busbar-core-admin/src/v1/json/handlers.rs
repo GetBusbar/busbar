@@ -1989,7 +1989,7 @@ async fn get_audit_as(
     header_cursor: Option<&str>,
     log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
 ) -> Response {
-    use busbar_kernel::audit::auditlog::{AuditQuery, AuditReadError};
+    use busbar_kernel::audit::auditlog::{flush_pending, AuditQuery, AuditReadError};
     use busbar_kernel::audit_ring::AuditPosition;
     let filter = cursor::filter_digest(
         &q,
@@ -2106,6 +2106,11 @@ async fn get_audit_as(
         instance: q.get("instance").map(String::as_str),
         chain,
     };
+    // READ YOUR EVIDENCE (PERF-1-AUDIT C.2): the rows the node accepted before this read reach the
+    // log first, by the drain an admin write's publication runs, so a unit whose record can be
+    // read has every row it left (its rows precede its record). Bounded: a busy or absent Store
+    // serves what is written, as before.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), flush_pending()).await;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     let page = loop {
         // Armed before the read, so an append between the read and the await still wakes it.
