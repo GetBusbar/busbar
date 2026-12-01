@@ -688,7 +688,7 @@ pub(crate) fn refused_crypto_line(
     let refused: Vec<&str> = busbar_contract::crypto::alg::ALL
         .iter()
         .copied()
-        .filter(|name| !supports(*name))
+        .filter(|name| !supports(name))
         .collect();
     if refused.is_empty() {
         return None;
