@@ -404,3 +404,34 @@ fn the_conformance_runner_is_a_leaf() {
         dependents.join("\n  ")
     );
 }
+
+#[test]
+fn test_target_feature_requirements_are_constraints_not_enabling_edges() {
+    for target in ["test", "bench"] {
+        let manifest = format!(
+            "[[{target}]]\nname = \"fixture\"\nrequired-features = [\"test-support\", \"test-seal\"]\n"
+        );
+        for feature in ["test-support", "test-seal"] {
+            let (offenders, dev_edges) = offenders_in(feature, &manifest, "fixture/Cargo.toml");
+            assert!(
+                offenders.is_empty(),
+                "target constraints enable nothing: {offenders:?}"
+            );
+            assert_eq!(dev_edges, 0, "a constraint is not a dependency edge either");
+        }
+        let misleading = format!("[[{target}]]\nfeatures = [\"test-support\"]\n");
+        assert_eq!(
+            offenders_in("test-support", &misleading, "fixture").0.len(),
+            1
+        );
+    }
+    for manifest in [
+        "[dependencies]\nsdk = { version = \"1\", features = [\"test-support\"] }\n",
+        "[features]\ndefault = [\"test-support\"]\n",
+        "[[bin]]\nrequired-features = [\"test-support\"]\n",
+        "[test]\nrequired-features = [\"test-support\"]\n",
+        "[[test]]\nrequired-features = [\"test-support\"]\n[dependencies]\nsdk = { version = \"1\", features = [\"test-support\"] }\n",
+    ] {
+        assert_eq!(offenders_in("test-support", manifest, "fixture").0.len(), 1, "production edges and non-test tables stay guarded: {manifest}");
+    }
+}
