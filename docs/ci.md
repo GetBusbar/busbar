@@ -84,3 +84,5 @@ Its scope is execution coverage, not passing verdicts or certification. Core's j
 registered `dev` suites; plugins run their own suites against a published core pin. A suite's
 presence in the catalog does not establish that the latest core and plugin revisions passed.
 Each entry's `origin` says whether its judge is `third-party` (an outside project, run as provided) or `ours` (our own battery or evidence check, a test and not a certification); suites whose script no longer exists are not listed.
+No plane suite is listed: each plane declares its own claims (`features.toml`) and suites
+(`testing/conformance/suites.tsv`) in its own repository and runs them against `engine-green` (owner ruling #14).
