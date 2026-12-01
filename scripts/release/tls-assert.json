@@ -2,7 +2,9 @@
   "_comment": [
     "The TLS assessment's assertions (docs/design: PUBLISH-PIPELINE section 7). Judged by",
     "scripts/release/tls_assess.py judge over testssl.sh's flat JSON. Never a letter grade.",
-    "A change to this file is a change to a public claim: it lands through review like code."
+    "A change to this file is a change to a public claim: it lands through review like code.",
+    "Origin: OURS. These assertions are Busbar's own policy over testssl.sh's output, published as a separate",
+    "origin-ours result. The third-party tls verdict is testssl.sh's own severity counts (testing/tls-conformance/tls.sh)."
   ],
   "min_protocol": "TLS1_2",
   "require_protocols": ["TLS1_3"],

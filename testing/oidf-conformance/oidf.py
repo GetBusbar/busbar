@@ -29,14 +29,12 @@ THE THREE LEGS, all in one run:
   subject   busbar in the FAPI 2.0 posture, the WHOLE plan.
 
 THE VERDICT: `pass` only when the control passed, the negative control failed exactly where it must,
-and every module of the subject's plan FINISHED with result PASSED (a SKIPPED module only with the
-suite's own reason, which `reason` carries). REVIEW (a module awaiting a human's sign-off on its
-screenshot) and WARNING are NOT a pass (orchestrator ruling 2026-10-26), with ONE exception: a
-REVIEW module the owner signed off in the committed `signoff.json` counts as passed, and only while
-the error page this run's browser captured for it hashes to the page the owner signed (a changed
-page is back to awaiting review; the owner ruling of 2026-10-27). FAILED, INTERRUPTED,
-UNKNOWN or an unfinished module is `fail`, named. `reason` opens with
-`<passed>/<total> pass (<n> owner-reviewed: <modules>), <n> awaiting review: <modules>`. Every module that did not pass has its
+and every module of the subject's plan FINISHED with result PASSED. Results are reported exactly as
+the suite reports them: SKIPPED, REVIEW and WARNING are NOT passes, and neither are FAILED,
+INTERRUPTED, UNKNOWN or an unfinished module; each is named. The owner sign-off in `signoff.json`
+(a REVIEW module whose captured error page hashes to the page the owner signed) is an ANNOTATION
+in `reason` only, never a pass. `reason` opens with
+`<passed>/<total> PASSED, <n> REVIEW: <modules> (annotation, not a pass: <n> owner-signed: <modules>)`. Every module that did not pass has its
 suite log, its screenshots and its test id kept under `$CONFORMANCE_OUT/review/` for that sign-off.
 The results are read from the suite's own plan export (`--export-dir`), held to the plan's own
 module list.
@@ -184,12 +182,12 @@ NEGATIVE_MUST_FAIL = [
     "fapi2-security-profile-final-happy-flow",
 ]
 
-# What the CONTROL (the suite judging its own mock) may finish with. The subject is held stricter
-# (`decide`): PASSED only.
-GOOD = ("PASSED", "WARNING", "REVIEW", "SKIPPED")
+# What the CONTROL (the suite judging its own mock) and the subject may finish with: PASSED only.
+# WARNING, REVIEW and SKIPPED are reported as the suite reports them and are not passes.
+GOOD = ("PASSED",)
 
 STANDARD = {
-    "oidf-oauth2": "OpenID Foundation OAuth2 conformance suite",
+    "oidf-oauth2": "OIDF FAPI 2.0 Security Profile Final OP plan, openid=plain_oauth variant (the same run as fapi2)",
     "fapi2": "FAPI 2.0 Security Profile",
 }
 
@@ -1367,8 +1365,8 @@ def leg_control(suite, work):
         # attempt's runner log while starting the same instrument again.
         raise Refused(f"control runner exited {rc}; module results unavailable: {error}; "
                       f"see {d}/runner.log", instrument=True) from error
-    # Held to the subject's rule: every module FINISHED, nothing FAILED. (The runner exits 1 on any
-    # WARNING not in an expected-failures file; this rig keeps no such file, and lists warnings.)
+    # Held to the subject's rule: every module FINISHED with PASSED. (The runner exits 1 on any
+    # WARNING not in an expected-failures file; this rig keeps no such file.)
     bad = [f"{m} {s}/{r}" for m, s, r, _ in rows if s != "FINISHED" or r not in GOOD]
     return {"leg": "control", "exit": rc, "modules": rows, "ok": not bad, "why": "; ".join(bad)}
 
@@ -1504,11 +1502,10 @@ def run_all(work):
 def decide(record, signoff=None):
     """(status, armed, reason) from one run's record.
 
-    `pass` only when EVERY module of the subject's plan FINISHED with result PASSED (orchestrator
-    ruling 2026-10-26): a REVIEW is a module awaiting a human's sign-off on its screenshot, and a
-    WARNING is the suite naming a shortfall, so neither is a pass. A SKIPPED module is a pass only
-    with the suite's own reason, which `reason` carries. The reason opens with the count:
-    `<passed>/<total> pass (<n> owner-reviewed: <modules>), <n> awaiting review: <modules>`."""
+    `pass` only when EVERY module of the subject's plan FINISHED with result PASSED. SKIPPED, REVIEW
+    and WARNING are reported as the suite reports them and are not passes; an owner sign-off of a
+    REVIEW is an annotation only. The reason opens with the count:
+    `<passed>/<total> PASSED, <n> REVIEW: <modules> (annotation, not a pass: <n> owner-signed: ...)`."""
     if "instrument_error" in record:
         return "not-run", False, "the OIDF suite could not be run: " + record["instrument_error"]
     control = record.get("control") or {}
@@ -1528,26 +1525,24 @@ def decide(record, signoff=None):
     signoff = signed_off() if signoff is None else signoff
     pages = sub.get("review_pages") or {}
     owner_ok = [m for m, r, _ in done if r == "REVIEW" and m in signoff and pages.get(m) == [signoff[m]]]
-    review = [m for m, r, _ in done if r == "REVIEW" and m not in owner_ok]
+    review = [m for m, r, _ in done if r == "REVIEW"]
     warned = [f"{m} ({why})" if why else m for m, r, why in done if r == "WARNING"]
-    skipped = [f"{m} ({why})" for m, r, why in done if r == "SKIPPED" and why.strip()]
+    skipped = [f"{m} ({why})" if why.strip() else m for m, r, why in done if r == "SKIPPED"]
     red = [f"{m} {s}/{r}" + (f" ({why})" if why else "") for m, s, r, why in rows
            if s != "FINISHED" or r not in ("PASSED", "REVIEW", "WARNING", "SKIPPED")]
-    red += [f"{m} FINISHED/SKIPPED (the suite supplied no skip reason)"
-            for m, r, why in done if r == "SKIPPED" and not why.strip()]
-    head = f"{len(passed) + len(skipped) + len(owner_ok)}/{len(rows)} pass"
-    if owner_ok:
-        head += f" ({len(owner_ok)} owner-reviewed: " + ", ".join(owner_ok) + ")"
+    head = f"{len(passed)}/{len(rows)} PASSED"
     if review:
-        head += f", {len(review)} awaiting review: " + ", ".join(review)
+        head += f", {len(review)} REVIEW: " + ", ".join(review)
+    if owner_ok:
+        head += f" (annotation, not a pass: {len(owner_ok)} owner-signed: " + ", ".join(owner_ok) + ")"
     notes = [head]
     if warned:
-        notes.append(f"{len(warned)} warning: " + "; ".join(warned))
+        notes.append(f"{len(warned)} WARNING: " + "; ".join(warned))
     if red:
         notes.append(f"{len(red)} failed: " + "; ".join(red))
     if skipped:
-        notes.append("skipped by the suite: " + "; ".join(skipped))
-    status = "fail" if (review or warned or red or not rows) else "pass"
+        notes.append(f"{len(skipped)} SKIPPED: " + "; ".join(skipped))
+    status = "fail" if (review or warned or red or skipped or not rows) else "pass"
     neg = record.get("negative")
     if not neg:
         status = "fail"

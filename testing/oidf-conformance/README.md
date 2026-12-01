@@ -10,7 +10,9 @@ The core suite list invokes `python3 -I testing/oidf-conformance/oidf.py` for
 `oidf-oauth2` and `fapi2`. Both identifiers report the same complete
 `fapi2-security-profile-final-test-plan` execution with `openid=plain_oauth`,
 `client_auth_type=private_key_jwt`, `sender_constrain=dpop`, and
-`fapi_profile=plain_fapi`. This is OAuth authorization-server qualification;
+`fapi_profile=plain_fapi`. `oidf-oauth2` is therefore a duplicate label of the
+`fapi2` result (the suite has no plain OAuth2 server plan), and the registry says so.
+This is OAuth authorization-server qualification;
 it does not claim OpenID-provider certification. The rig shares the record only
 when subject revision, tracked changes, rig bytes, pinned suite revision and
 plan and mounted instrument manifest match. The driver clears its output before each invocation.
@@ -65,10 +67,12 @@ an explicit creation receipt, then initializes and serves in one process/open.
 An inspection's empty state does not establish freshness. Inspection output,
 creation evidence and the receipt remain beside the generated subject config.
 
-A clean subject pass requires every module's exported terminal result. Warnings,
-missing exports and unexplained skips fail. A REVIEW passes only for the exact
-page hash already signed by the owner in `signoff.json`. Changed pages need a
-new owner review; the rig never changes sign-offs itself. Raw exports, logs and
+A clean subject pass requires every module to finish PASSED. Results are reported
+exactly as the suite reports them: SKIPPED, REVIEW, WARNING, FAILED, INTERRUPTED and
+missing exports are not passes, and the control (the suite's self-test) is held to the
+same rule. An owner sign-off in `signoff.json` (the exact page hash of a REVIEW) is
+an annotation in the verdict's reason only, never a pass; the rig never changes
+sign-offs itself. Raw exports, logs and
 review pages remain in the conformance output for diagnosis.
 
 Targeted rig checks (no official suite execution):

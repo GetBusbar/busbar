@@ -87,13 +87,13 @@ class AdapterChecks(unittest.TestCase):
             self.assertEqual(files[adapter.ENTRY], files["scripts/_stub.py"])
             self.assertFalse((root / "unpacked" / adapter.ENTRY).is_symlink())
 
-    def test_entire_applicable_rsa_2048_roster_is_2068_executions(self):
+    def test_entire_upstream_rsa_2048_roster_is_2069_executions(self):
         roster = adapter.expected_cases(256, ALGORITHMS)
-        self.assertEqual(len(roster), 2068)
+        self.assertEqual(len(roster), 2069)
         self.assertEqual(collections.Counter(roster)["sanity"], 2)
         self.assertEqual(sum("Malformed rsa - xor" in name for name in roster), 2048)
-        self.assertFalse(set(roster) & set(adapter.EXCLUDED))
-        self.assertEqual(adapter.judge(transcript(roster), 0, roster)["PASS"], 2068)
+        self.assertIn("check sigalgs in cert request", roster)
+        self.assertEqual(adapter.judge(transcript(roster), 0, roster)["PASS"], 2069)
 
     def test_skipped_failed_xfailed_or_missing_cases_cannot_pass(self):
         roster = adapter.expected_cases(256, ALGORITHMS)
