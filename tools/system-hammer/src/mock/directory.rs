@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
-//! A small LDAPv3 directory for the directory auth plugins (`busbar-auth-ldap`,
-//! `busbar-auth-active-directory`): BER over a plain TCP listener, one fixed corporate directory.
+//! A small version-3 directory server for the two directory auth plugins: BER over a plain TCP
+//! listener, one fixed corporate directory.
 //!
 //! It answers what those two plugins send and nothing more: simple BIND (the service accounts and
 //! the users, by password), SEARCH (base, one-level and subtree scope; a filter of AND, OR, NOT,
-//! equality, presence and the two Active Directory extensible rules; an attribute list; the
+//! equality, presence and the two domain-controller extensible rules; an attribute list; the
 //! simple paged results control) and UNBIND. The RootDSE is a base read of the empty DN. Anything
 //! else closes the connection. The directory is the shape of a real one, not a script: a login
 //! reads it, it does not replay a recording.
 //!
-//! The model is `busbar-auth-active-directory`'s `tests/support/scripted_ad.rs` and
-//! `busbar-auth-ldap`'s `src/tests/conversation_tests.rs`, which are scripted servers of the same
-//! wire messages.
+//! It follows the two plugins' own scripted test servers of the same wire messages.
 
 use super::Stats;
 use std::collections::HashSet;
@@ -25,9 +23,9 @@ pub const BASE: &str = "dc=corp,dc=example";
 /// A message larger than this closes the connection.
 const MAX_MESSAGE: usize = 1 << 20;
 
-/// `LDAP_MATCHING_RULE_BIT_AND`.
+/// The bitwise-AND extensible matching rule.
 const BIT_AND: &str = "1.2.840.113556.1.4.803";
-/// `LDAP_MATCHING_RULE_IN_CHAIN`.
+/// The transitive (in-chain) extensible matching rule.
 const IN_CHAIN: &str = "1.2.840.113556.1.4.1941";
 /// The simple paged results control.
 const PAGED: &[u8] = b"1.2.840.113556.1.4.319";
@@ -63,7 +61,7 @@ struct Tlv<'a> {
     content: &'a [u8],
 }
 
-/// BER that is not an LDAP message this server reads.
+/// BER that is not a directory protocol message this server reads.
 struct Malformed;
 
 /// The first element of `buf`: `Ok(None)` while it is incomplete.
@@ -215,12 +213,12 @@ pub struct Directory {
 impl Directory {
     /// The corporate directory both plugins are trained against.
     ///
-    /// For `busbar-auth-ldap` (search-then-bind `(uid={username})`, or the direct bind of
+    /// For the uid directory plugin (search-then-bind `(uid={username})`, or the direct bind of
     /// `uid={username},ou=people,dc=corp,dc=example`): `alice` and `bob`, password `<name>-pw`,
     /// service account `cn=svc,dc=corp,dc=example` with `svc-pw`, groups `eng` and `ops` under
     /// `ou=groups`.
     ///
-    /// For `busbar-auth-active-directory`: `adrian` and `beth` (`sAMAccountName`, and
+    /// For the domain-controller plugin: `adrian` and `beth` (`sAMAccountName`, and
     /// `userPrincipalName` `<name>@corp.example`), password `<name>-pw`, service account
     /// `svc-busbar@corp.example` with `svc-pw`, groups under `OU=Security`, `eng` nested in `staff`.
     pub fn corp() -> Directory {
@@ -241,7 +239,7 @@ impl Directory {
             attrs.push(("objectGUID".to_string(), vec![guid.to_vec()]));
             user(dn, &format!("{sam}-pw"), attrs)
         };
-        let ldap_user = |dn: &str, uid: &str, cn: &str, uuid: &str| {
+        let uid_user = |dn: &str, uid: &str, cn: &str, uuid: &str| {
             user(
                 dn,
                 &format!("{uid}-pw"),
@@ -253,13 +251,13 @@ impl Directory {
             )
         };
         let mut entries = vec![
-            ldap_user(
+            uid_user(
                 alice,
                 "alice",
                 "Alice Adams",
                 "0b5c1d2e-3f40-4a5b-8c6d-7e8f90a1b2c3",
             ),
-            ldap_user(
+            uid_user(
                 bob,
                 "bob",
                 "Bob Brown",
@@ -541,7 +539,6 @@ impl Directory {
                 attrs: vec![
                     attr("namingContexts", &[BASE]),
                     attr("defaultNamingContext", &[BASE]),
-                    attr("supportedLDAPVersion", &["3"]),
                 ],
             };
             reply(out, id, SEARCH_ENTRY, &entry_body(&e, &wanted));
@@ -595,7 +592,7 @@ impl Directory {
     }
 }
 
-/// An LDAPResult: code, matched DN, diagnostic.
+/// A result message: code, matched DN, diagnostic.
 fn result(rc: i64, diag: &str) -> Vec<u8> {
     let mut c = Vec::new();
     put_int(&mut c, ENUMERATED, rc);
