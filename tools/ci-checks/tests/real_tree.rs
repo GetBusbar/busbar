@@ -99,6 +99,59 @@ fn the_interface_move_leaves_no_finding_of_its_four_boundary_groups() {
     );
 }
 
+/// Core knows kinds (owner, 23 Nov: "any mention of or behaviour for a specific plugin is a major fail"): the
+/// real-tree scan above reads only `plugins.yaml`, so a plugin outside it (the enterprise images, which carry
+/// no `vocabulary:` here) is a word core could name unseen. This runs the same scan with their distinctive
+/// words as `--words` (the enterprise stamps' slot) and holds core's tree to no S2 or S3 finding of one.
+/// The list is the enterprise plugin repositories' own names, less the kind where the rest is a common word
+/// (`oracle`, `s3`); it lives here, in test code, never in core's product source.
+#[test]
+fn core_tree_names_no_enterprise_plugin() {
+    const ENTERPRISE: [&str; 14] = [
+        "active-directory",
+        "entra",
+        "google-workspace",
+        "scim",
+        "export-s3",
+        "splunk",
+        "aws-secrets-manager",
+        "azure-key-vault",
+        "cyberark",
+        "google-secret-manager",
+        "dynamodb",
+        "mongodb",
+        "mssql",
+        "store-oracle",
+    ];
+    let words = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("enterprise-words.txt");
+    std::fs::write(&words, ENTERPRISE.join("\n")).expect("write the enterprise words");
+    let output = Command::new(env!("CARGO_BIN_EXE_busbar-ci-checks"))
+        .arg("core-boundary")
+        .arg("--words")
+        .arg(&words)
+        .output()
+        .expect("run busbar-ci-checks core-boundary --words");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let named: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("(S2 concept-words)") || line.contains("(S3 "))
+        .filter(|line| {
+            ENTERPRISE
+                .iter()
+                .any(|word| line.contains(&format!("`{word}`")))
+        })
+        .collect();
+    assert!(
+        named.is_empty(),
+        "core names an enterprise plugin:\n{}",
+        named.join("\n")
+    );
+}
+
 /// The root of the engine tree this crate sits in (`tools/ci-checks/../..`).
 fn engine_root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -332,9 +385,90 @@ fn vendored_trees_ship_no_nested_cargo_directory() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party");
     let mut found = Vec::new();
-    find(&root, &mut found);
+    // The tree vendors no crate today (forks are GitHub pins); the rule holds for any that arrives.
+    if root.is_dir() {
+        find(&root, &mut found);
+    }
     assert!(
         found.is_empty(),
         "nested .cargo directories under third_party: {found:?}"
+    );
+}
+
+/// Forks live only on GitHub under the owner's account, never as a vendored copy in this tree (forks rule,
+/// 1 Dec). The DTLS crate's Busbar change (every random byte through the provider's `SecureRandom`, upstream
+/// algesten/dimpl#219, merged after 0.9.0 and unreleased) is taken from the MattJackson/dimpl fork at an
+/// exact revision by every lock root's `[patch.crates-io]`, and no `third_party/dimpl` copy is left.
+#[test]
+fn the_dtls_crate_is_a_fork_pin_not_a_vendored_copy() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    if root.join("third_party/dimpl").exists() {
+        found.push("third_party/dimpl is still a vendored copy".to_string());
+    }
+    for manifest in [
+        "Cargo.toml",
+        "dist/default/Cargo.toml",
+        "crates/busbar-crypto-backend/Cargo.toml",
+    ] {
+        let text = std::fs::read_to_string(root.join(manifest)).expect("read manifest");
+        let Some((_, patch)) = text.split_once("\n[patch.crates-io]") else {
+            found.push(format!("{manifest}: no [patch.crates-io]"));
+            continue;
+        };
+        let patch = patch.split("\n[").next().unwrap_or_default();
+        let rows: Vec<&str> = patch
+            .lines()
+            .filter(|l| l.trim_start().starts_with("dimpl ="))
+            .collect();
+        let pinned = |row: &&str| {
+            row.contains("git = \"https://github.com/MattJackson/dimpl\"")
+                && row.contains("rev = \"")
+                && !row.contains("path =")
+        };
+        if rows.len() != 1 || !rows.iter().all(pinned) {
+            found.push(format!("{manifest}: dimpl patch row(s) {rows:?}; want one git row at an exact rev of the MattJackson/dimpl fork"));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the DTLS crate is not a fork pin:\n{}",
+        found.join("\n")
+    );
+}
+
+/// Forks live only on GitHub under the owner's account, never as a vendored copy in this tree (forks rule,
+/// 1 Dec). tikv-jemalloc-ctl's Busbar change (its `paste` dependency is the maintained drop-in pastey;
+/// upstream removed paste in tikv/jemallocator#189, merged after 0.7.0 and unreleased) is taken from the
+/// MattJackson/jemallocator fork at an exact revision by the root `[patch.crates-io]`, and no
+/// `third_party/tikv-jemalloc-ctl` copy is left.
+#[test]
+fn the_jemalloc_ctl_crate_is_a_fork_pin_not_a_vendored_copy() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    if root.join("third_party/tikv-jemalloc-ctl").exists() {
+        found.push("third_party/tikv-jemalloc-ctl is still a vendored copy".to_string());
+    }
+    let text = std::fs::read_to_string(root.join("Cargo.toml")).expect("read manifest");
+    let patch = text
+        .split_once("\n[patch.crates-io]")
+        .map(|(_, patch)| patch.split("\n[").next().unwrap_or_default())
+        .unwrap_or_default();
+    let rows: Vec<&str> = patch
+        .lines()
+        .filter(|l| l.trim_start().starts_with("tikv-jemalloc-ctl ="))
+        .collect();
+    let pinned = |row: &&str| {
+        row.contains("git = \"https://github.com/MattJackson/jemallocator\"")
+            && row.contains("rev = \"")
+            && !row.contains("path =")
+    };
+    if rows.len() != 1 || !rows.iter().all(pinned) {
+        found.push(format!("Cargo.toml: tikv-jemalloc-ctl patch row(s) {rows:?}; want one git row at an exact rev of the MattJackson/jemallocator fork"));
+    }
+    assert!(
+        found.is_empty(),
+        "tikv-jemalloc-ctl is not a fork pin:\n{}",
+        found.join("\n")
     );
 }

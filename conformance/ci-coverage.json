@@ -1,107 +1,8 @@
 {
-  "registry_sha256": "a3f4dd25f13b9795ec810e466b15c03a6a17f110220dcab153cc4867e5e3ee25",
+  "registry_sha256": "386968f7d64cc91c2736bb9e92f9ce650390dc87824b1e7cb747b400dc5e8901",
   "schema": "busbar.conformance.ci-coverage/1",
   "scope": "Execution coverage only; suite verdicts and issued certifications are separate. Each suite carries origin: third-party (an outside project supplies the judge, run as provided) or ours (our own spec battery or evidence check: a test, never a certification)",
   "suites": {
-    "a2a": {
-      "check": "conformance",
-      "command": "cargo run --locked --all-features -p busbar-plane-a2a-plugin --example a2a_conformance",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "third-party",
-      "repo": "GetBusbar/busbar-plane-a2a",
-      "script": "plane-a2a-plugin/examples/a2a_conformance/main.rs",
-      "script_sha256": "2c79fcdf1323b88f483dcb30b1c48fa44fc78e7076d062895ec075c116e668f6",
-      "source_commit": "166c432c16e39f802e4994c1173bdb6610b6f1ed",
-      "stage": "qa"
-    },
-    "jev": {
-      "check": "conformance",
-      "command": "bash testing/conformance/external-jev.sh",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "third-party",
-      "repo": "GetBusbar/busbar-plane-decisions",
-      "script": "testing/conformance/external-jev.sh",
-      "script_sha256": "0370878581349ecef4a2d1413252f0838645b05ad6930435e0940a416f9bec21",
-      "source_commit": "7916ba8555b52669715a4700cf95ea017836f4d7",
-      "stage": "qa"
-    },
-    "llm-anthropic": {
-      "check": "conformance",
-      "command": "bash testing/conformance/llm.sh",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "ours",
-      "repo": "GetBusbar/busbar-plane-llm",
-      "script": "testing/conformance/llm.sh",
-      "script_sha256": "aac4ee2b2d912e0c19a83f4a5c781a1a3cb0412dc1e7e6f014910cb619ede801",
-      "source_commit": "6cc1480d34393293a1b8c4908f81c8112e05a008",
-      "stage": "qa"
-    },
-    "llm-bedrock": {
-      "check": "conformance",
-      "command": "bash testing/conformance/llm.sh",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "ours",
-      "repo": "GetBusbar/busbar-plane-llm",
-      "script": "testing/conformance/llm.sh",
-      "script_sha256": "aac4ee2b2d912e0c19a83f4a5c781a1a3cb0412dc1e7e6f014910cb619ede801",
-      "source_commit": "6cc1480d34393293a1b8c4908f81c8112e05a008",
-      "stage": "qa"
-    },
-    "llm-cohere": {
-      "check": "conformance",
-      "command": "bash testing/conformance/llm.sh",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "ours",
-      "repo": "GetBusbar/busbar-plane-llm",
-      "script": "testing/conformance/llm.sh",
-      "script_sha256": "aac4ee2b2d912e0c19a83f4a5c781a1a3cb0412dc1e7e6f014910cb619ede801",
-      "source_commit": "6cc1480d34393293a1b8c4908f81c8112e05a008",
-      "stage": "qa"
-    },
-    "llm-gemini": {
-      "check": "conformance",
-      "command": "bash testing/conformance/llm.sh",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "ours",
-      "repo": "GetBusbar/busbar-plane-llm",
-      "script": "testing/conformance/llm.sh",
-      "script_sha256": "aac4ee2b2d912e0c19a83f4a5c781a1a3cb0412dc1e7e6f014910cb619ede801",
-      "source_commit": "6cc1480d34393293a1b8c4908f81c8112e05a008",
-      "stage": "qa"
-    },
-    "llm-openai": {
-      "check": "conformance",
-      "command": "bash testing/conformance/llm.sh",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "ours",
-      "repo": "GetBusbar/busbar-plane-llm",
-      "script": "testing/conformance/llm.sh",
-      "script_sha256": "aac4ee2b2d912e0c19a83f4a5c781a1a3cb0412dc1e7e6f014910cb619ede801",
-      "source_commit": "6cc1480d34393293a1b8c4908f81c8112e05a008",
-      "stage": "qa"
-    },
-    "llm-responses": {
-      "check": "conformance",
-      "command": "bash testing/conformance/llm.sh",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "ours",
-      "repo": "GetBusbar/busbar-plane-llm",
-      "script": "testing/conformance/llm.sh",
-      "script_sha256": "aac4ee2b2d912e0c19a83f4a5c781a1a3cb0412dc1e7e6f014910cb619ede801",
-      "source_commit": "6cc1480d34393293a1b8c4908f81c8112e05a008",
-      "stage": "qa"
-    },
-    "mcp": {
-      "check": "conformance",
-      "command": "bash testing/conformance/mcp.sh",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "third-party",
-      "repo": "GetBusbar/busbar-plane-mcp",
-      "script": "testing/conformance/mcp.sh",
-      "script_sha256": "0487bb5ae418b146cedb934abf1a91f6870556ca8bd5e6365d91148950f4115a",
-      "source_commit": "ff9f19d7b053fe67ee556ca5db8d45cb13320740",
-      "stage": "qa"
-    },
     "otel-semconv-weaver": {
       "check": "conformance",
       "command": "bash testing/weaver-conformance/run.sh",
@@ -148,28 +49,6 @@
       "script_sha256": "719dd993b2a2c5510f0e1b93b3678d3a912a6102df1b97beb0e477244d202c18",
       "source_commit": "checkout",
       "stage": "main"
-    },
-    "voice-transcribe": {
-      "check": "conformance",
-      "command": "bash testing/conformance/audio.sh transcribe",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "ours",
-      "repo": "GetBusbar/busbar-plane-llm",
-      "script": "testing/conformance/audio.sh",
-      "script_sha256": "a24b2cdf2d2a9cfad757854caabfeb8ed94cd79634afe92c01ccd8cf8506c751",
-      "source_commit": "6cc1480d34393293a1b8c4908f81c8112e05a008",
-      "stage": "qa"
-    },
-    "voice-tts": {
-      "check": "conformance",
-      "command": "bash testing/conformance/audio.sh tts",
-      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
-      "origin": "ours",
-      "repo": "GetBusbar/busbar-plane-llm",
-      "script": "testing/conformance/audio.sh",
-      "script_sha256": "a24b2cdf2d2a9cfad757854caabfeb8ed94cd79634afe92c01ccd8cf8506c751",
-      "source_commit": "6cc1480d34393293a1b8c4908f81c8112e05a008",
-      "stage": "qa"
     },
     "webrtc-browser": {
       "check": "conformance",

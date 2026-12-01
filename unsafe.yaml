@@ -85,15 +85,6 @@ interim_roots: {}
 # PM decision (owner rule "1 crate with all unsafe code"): a vendored package is a third-party DEPENDENCY, like a
 # crates.io crate, so escapes.rs `only_busbar_ffi_holds_unsafe` leaves third_party/ out of the per-crate count;
 # its files stay pinned here exactly.
-vendored:
-  third_party/tikv-jemalloc-ctl:
-    upstream: "tikv-jemalloc-ctl 0.6.1 (crates.io, checksum 661f1f6a), src byte-identical"
-    files:
-      src/error.rs: 1
-      src/keys.rs: 22
-      src/macros.rs: 1
-      src/raw.rs: 15
-      src/stats_print.rs: 2
-      src/thread.rs: 5
-    reason: "test-only jemalloc per-thread counters of busbar and busbar-kernel (the unsafe is upstream's mallctl FFI); vendored only to rename paste (RUSTSEC-2024-0436, unmaintained) to pastey, which a [patch] cannot do (7ca96c4983, busbar#474). Before it was a crates.io dependency outside this scan."
-    by: "the first tikv-jemalloc-ctl release without paste (tikv/jemallocator#189): drop third_party/tikv-jemalloc-ctl and this row"
+# No row: tikv-jemalloc-ctl, the one vendored package, is a pin of the MattJackson/jemallocator fork now
+# (a crates.io-style dependency outside this scan, busbar#474).
+vendored: {}
