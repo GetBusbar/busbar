@@ -2226,6 +2226,46 @@ mod tests {
         busbar_contract::json::parse_value(bytes).unwrap()
     }
 
+    /// A resolved value a plugin wrote back in a settled bag (#430); only the scrub set and these tests spell it.
+    const LEAK_CANARY: &str = "refusal-canary-5c1e9a7b20d4f863";
+
+    /// The pointer the #430 refusal of `settled` names (`operator`: the bag as written).
+    fn refusal_pointer(settled: &str, operator: Option<&str>, scrub: &Scrub) -> Option<String> {
+        let operator = operator.map(|bag| json(bag.as_bytes()));
+        let mut at = String::new();
+        resolved_secret_at(
+            &json(settled.as_bytes()),
+            &mut at,
+            operator.as_ref(),
+            &[],
+            scrub,
+        )
+    }
+
+    #[test]
+    fn a_settled_member_name_holding_a_resolved_secret_is_not_echoed_in_the_refusal() {
+        let scrub = Scrub::from_needles([LEAK_CANARY.as_bytes()]);
+        let named = |settled: &str, operator: Option<&str>| {
+            let pointer = refusal_pointer(settled, operator, &scrub).expect("the leak is found");
+            assert!(pointer.starts_with("/outer"), "{pointer}");
+            assert!(
+                !pointer.contains(&LEAK_CANARY[..12]),
+                "the refusal text names the resolved value: {pointer}"
+            );
+        };
+        // The member name itself, plain and with the characters a JSON pointer escapes.
+        named(&format!(r#"{{"outer":{{"{LEAK_CANARY}":1}}}}"#), None);
+        named(
+            &format!(r#"{{"outer":{{"a/{LEAK_CANARY}~b":true}}}}"#),
+            None,
+        );
+        // A member name the operator wrote, above the value the plugin wrote back.
+        named(
+            &format!(r#"{{"outer":{{"{LEAK_CANARY}":{{"x":"{LEAK_CANARY}"}}}}}}"#),
+            Some(&format!(r#"{{"outer":{{"{LEAK_CANARY}":{{}}}}}}"#)),
+        );
+    }
+
     #[test]
     fn a_patch_keeps_absent_fields_merges_objects_and_null_removes() {
         let out = merge_patch(
