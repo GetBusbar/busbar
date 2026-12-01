@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Unmodified upstream TLSfuzzer mandatory-client-auth CertificateVerify profile.
+"""Unmodified upstream TLSfuzzer test-tls13-certificate-verify script.
 
-Every generated RSA algorithm and signature bit-flip case runs. The sole
-inapplicable case sends an empty certificate then expects HTTP application data;
-it tests optional client authentication, unlike these required-mTLS endpoints.
-Explicit case selection avoids even reporting that case as a passing skip.
+Every case the upstream script defines runs, with every generated RSA algorithm
+and signature bit-flip case (`-n 0`). Nothing is excluded: `check sigalgs in cert
+request` (an empty client certificate, then HTTP application data) runs and its
+upstream result is reported as upstream reports it.
 """
 import collections
 import hashlib
@@ -28,8 +28,6 @@ ENTRY_SHA256 = "cc9a921f259b02c36b80c83b8647ac37bbf6c9729d776646e94e8985b1841fec
 LOCK = Path(__file__).with_name("tlsfuzzer-requirements.lock")
 INSTRUMENT = Path("/opt/busbar-conformance/tlsfuzzer")
 SOURCE_SHA256 = "6c3e3cf1fe904196b8b5add996345b4e4fe22c0cdbaec8ba2fba9f315cc02ff2"
-EXCLUDED = {"check sigalgs in cert request":
-            "Upstream sends no client certificate but expects HTTP; optional client authentication only."}
 PROFILE = "TLS 1.3 mandatory client authentication / RSA-PSS CertificateVerify profile"
 LEG_TIMEOUT = 900
 NEGATIVE_TIMEOUT = 120
@@ -142,7 +140,7 @@ def expected_cases(octets, algorithms):
     """Expected roster only; all handshake/signature judgments remain upstream."""
     if not isinstance(octets, int) or octets < 256 or not algorithms:
         raise Refused("the profile requires an RSA client key of at least 2048 bits")
-    cases = ["sanity"]
+    cases = ["sanity", "check sigalgs in cert request"]
     for name in algorithms:
         result = "works" if name in (
             "rsa_pss_rsae_sha256", "rsa_pss_rsae_sha384", "rsa_pss_rsae_sha512") else "is refused"
@@ -195,7 +193,7 @@ class Profile:
         self.record = {"profile": PROFILE, "source": head, "binary_sha256": digest(self.binary),
                        "upstream": REPOSITORY, "revision": REVISION,
                        "application_sha256": APPLICATION_SHA256, "entry_sha256": ENTRY_SHA256,
-                       "dependency_lock_sha256": digest(LOCK), "excluded_configuration": EXCLUDED,
+                       "dependency_lock_sha256": digest(LOCK),
                        "installer": PIP_WHEEL, "source_archive_sha256": SOURCE_SHA256,
                        "upstream_socket_timeout_seconds": 5, "leg_timeout_seconds": LEG_TIMEOUT,
                        "negative_timeout_seconds": NEGATIVE_TIMEOUT,
