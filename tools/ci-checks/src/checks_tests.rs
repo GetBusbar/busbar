@@ -1185,3 +1185,72 @@ fn a_suite_script_assigning_conformance_out_is_not_a_reader() {
         "${CONFORMANCE_OUT:?"
     ));
 }
+
+// ---- the engine conformance set and its subject (owner rulings, W-CONF-FIX family 1) -----------------------------
+
+/// The engine's conformance suites are exactly the third-party suites that judge engine code alone:
+/// testssl (`tls`), TLSfuzzer (`evidence-tls`) and the OIDF FAPI 2.0 OP plan (`fapi2`). Release
+/// evidence (sbom, slsa-verifier, evidence-audit-trail, evidence-rbac) is not conformance, and h2spec
+/// judges the http transport plugin, so none of them is an engine conformance row.
+#[test]
+fn the_engine_conformance_set_is_testssl_tlsfuzzer_and_oidf_fapi2() {
+    let rows = std::fs::read_to_string(repo_root().join("testing/conformance/suites.tsv"))
+        .expect("suites.tsv");
+    let ids: Vec<&str> = rows
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+        .map(|l| l.split('\t').next().unwrap_or_default())
+        .collect();
+    assert_eq!(ids, ["tls", "evidence-tls", "fapi2"], "suites.tsv rows");
+}
+
+/// In CI the subject is the shipped build the tool stages (BUSBAR_CONFORMANCE_SUBJECT and its
+/// sha256). Without one, subject_build.py refuses: it never compiles a debug binary of its own.
+#[test]
+fn subject_build_refuses_a_local_build_in_ci() {
+    let root = repo_root();
+    let dir = std::env::temp_dir().join(format!("subject-build-ci-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch");
+    let marker = dir.join("cargo-ran");
+    let cargo = dir.join("cargo");
+    std::fs::write(
+        &cargo,
+        format!("#!/bin/sh\n: > '{}'\nexit 0\n", marker.display()),
+    )
+    .expect("stand-in cargo");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let path = format!(
+        "{}:{}",
+        dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(root.join("testing/conformance/subject_build.py"))
+        .arg("busbar")
+        .current_dir(&root)
+        .env("PATH", path)
+        .env("CI", "true")
+        .env("CARGO_TARGET_DIR", dir.join("target"))
+        .env_remove("BUSBAR_CONFORMANCE_SUBJECT")
+        .env_remove("BUSBAR_CONFORMANCE_SUBJECT_SHA256")
+        .output()
+        .expect("python3 runs subject_build.py");
+    let ran = marker.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !out.status.success(),
+        "subject_build.py succeeded in CI without a staged subject: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!ran, "subject_build.py ran cargo in CI");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("BUSBAR_CONFORMANCE_SUBJECT"),
+        "the refusal names the missing subject: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
