@@ -116,6 +116,15 @@ fn offenders_in(feature: &str, text: &str, label: &str) -> (Vec<String>, usize) 
             continue;
         }
         let section = section_of(&lines, n);
+        // Cargo only builds these non-production targets when the named features are already
+        // enabled. This key does not enable features or introduce a dependency edge.
+        if matches!(section.as_str(), "[[test]]" | "[[bench]]")
+            && trimmed
+                .split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "required-features")
+        {
+            continue;
+        }
         if section == "[features]" {
             let key = trimmed.split('=').next().unwrap_or_default().trim();
             let value = trimmed.split_once('=').map(|(_, v)| v).unwrap_or_default();
