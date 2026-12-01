@@ -733,6 +733,27 @@ fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
     )
 }
 
+/// BUSBAR-6020, PT2b: the refusal of a settled answer stating a member twice (`pointer`, the second occurrence):
+/// a reader keeping the first and one keeping the last would take different values. Core text naming the
+/// instance and the pointer, never a value; counted with the host refusals.
+fn repeated_member_refused(name: &str, pointer: &str) -> OpenError {
+    SETTLED_HOSTS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    let diag = busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED;
+    busbar_contract::diag_warn!(
+        diag,
+        instance = name,
+        pointer,
+        "settled configuration states a member twice; nothing is written back"
+    );
+    plan_error(
+        diag.coded(format!(
+            "{name}: the settled configuration states the member at {pointer:?} twice, so its readers could take \
+             different values; a settled answer may not grant its plugin private reach, so nothing is written back"
+        ))
+        .to_string(),
+    )
+}
+
 impl Registry {
     /// How many settled write-backs this process refused for naming a host the operator's bag did not write
     /// (BUSBAR-6020).
@@ -1683,6 +1704,12 @@ impl Registry {
             .map_err(|e| bind_error(s.name, e))?;
         let mut settled = json::parse_value(config_json.as_slice())
             .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
+        // PT2b: a member the plugin's answer states twice is refused before any check reads the bag (every reader
+        // here keeps the last), so no later reader of the written-back bytes can take a value never judged.
+        if let Some(pointer) = crate::instance::operator_hosts::settled_repeated_member(out.config)
+        {
+            return Err(repeated_member_refused(s.name, &pointer));
+        }
         let leaked = |at: &str| {
             plan_error(format!(
                 "{}: the settled configuration holds a secret value resolved for this instance at \
