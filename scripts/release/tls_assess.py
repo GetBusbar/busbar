@@ -10,7 +10,8 @@ assertion from scripts/release/tls-assert.json.
 
   tls_assess.py run   --host H --version V --image-digest sha256:… --variant ecdsa|rsa --out DIR
       runs the pinned testssl.sh (TESTSSL=<path>; version measured from its scan banner) with
-        --wide -p -E -S -P -h -U --ip one --warnings off --color 0 --jsonfile DIR/testssl-<variant>.json
+        --wide --ip one --warnings off --color 0 --jsonfile DIR/testssl-<variant>.json
+      (testssl.sh's default full check set: no check-selecting option; --wide only widens the output)
       and then `judge`.
   tls_assess.py judge --testssl FILE [--scan-log LOG] --version V --image-digest D --host H --variant X --out DIR
       writes DIR/assertions-<variant>.json and exits 1 if any assertion fails.
@@ -81,7 +82,7 @@ def judge(rows: list, policy: dict, now: dt.datetime) -> list:
         bad = [p for p in policy["forbid_protocols"] if offered.get(p) is not False]
         add("forbidden_protocols_absent", not bad, f"not proven absent: {bad or 'none'}")
 
-    # Ciphers, per protocol (-E rows: id `cipher-<proto>_x<hex>` or `cipher_x<hex>`).
+    # Ciphers, per protocol (the default scan's --wide server-preference rows: id `cipher-<proto>_x<hex>`, or `cipher_x<hex>`).
     seen, disallowed = [], []
     for rid, rs in by_id.items():
         m = re.match(r"^cipher[-_](?:[a-z0-9_]+_)?(x[0-9a-f]+)$", rid)
@@ -95,7 +96,7 @@ def judge(rows: list, policy: dict, now: dt.datetime) -> list:
             if m.group(1) not in policy["allowed_ciphers"]:
                 disallowed.append(f"{m.group(1)} ({r.get('finding', '').split()[2] if len(r.get('finding', '').split()) > 2 else '?'})")
     if not seen:
-        add("ciphers_allowed", False, "no per-cipher rows in the scan (-E did not run or the format changed)")
+        add("ciphers_allowed", False, "no per-cipher rows in the scan (the --wide server-preference rows are absent or the format changed)")
     else:
         add("ciphers_allowed", not disallowed, f"{len(set(seen))} offered; outside the allow-list: {sorted(set(disallowed)) or 'none'}")
 
@@ -216,7 +217,7 @@ def cmd_run(a: dict) -> int:
     js.unlink(missing_ok=True)
     scan_log = out / f"testssl-{a['variant']}.log"
     with scan_log.open("wb") as output:
-        subprocess.run([testssl, "--wide", "-p", "-E", "-S", "-P", "-h", "-U", "--ip", "one", "--warnings", "off",
+        subprocess.run([testssl, "--wide", "--ip", "one", "--warnings", "off",
                         "--color", "0", "--jsonfile", str(js), f"https://{a['host']}"],
                        stdout=output, stderr=subprocess.STDOUT)
     print(scan_log.read_text(errors="replace"), end="")
