@@ -945,3 +945,112 @@ pub(crate) fn pools_model(
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// `telemetry.response_headers`' security headers on one answer's head: HSTS only over TLS
+/// (RFC 6797 §7.2) with the configured directives, `nosniff` on every answer, neither replacing a
+/// header the answer already carries, each switchable off, and a `101` handover left alone.
+#[cfg(busbar_unit_tests = "c")]
+#[test]
+fn security_headers_stamp_hsts_over_tls_only_and_never_replace_an_answers_own() {
+    use crate::config::ResponseHeadersCfg;
+    use crate::router::SecurityHeaders;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+
+    let stamped = |policy: &SecurityHeaders, status: StatusCode, tls: bool, given: HeaderMap| {
+        let mut headers = given;
+        policy.stamp(status, &mut headers, tls);
+        headers
+    };
+    let defaults = SecurityHeaders::of(&ResponseHeadersCfg::default());
+
+    let tls = stamped(&defaults, StatusCode::NOT_FOUND, true, HeaderMap::new());
+    assert_eq!(tls["strict-transport-security"], "max-age=31536000");
+    assert_eq!(tls["x-content-type-options"], "nosniff");
+    assert_eq!(tls.len(), 2, "{tls:?}");
+
+    let plain = stamped(&defaults, StatusCode::OK, false, HeaderMap::new());
+    assert!(
+        plain.get("strict-transport-security").is_none(),
+        "{plain:?}"
+    );
+    assert_eq!(plain["x-content-type-options"], "nosniff");
+
+    let mut own = HeaderMap::new();
+    own.insert(
+        "strict-transport-security",
+        HeaderValue::from_static("max-age=5"),
+    );
+    own.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("upstream"),
+    );
+    let kept = stamped(&defaults, StatusCode::OK, true, own);
+    assert_eq!(kept["strict-transport-security"], "max-age=5");
+    assert_eq!(kept["x-content-type-options"], "upstream");
+    assert_eq!(
+        kept.len(),
+        2,
+        "nothing is appended beside an answer's own: {kept:?}"
+    );
+
+    let upgrade = stamped(
+        &defaults,
+        StatusCode::SWITCHING_PROTOCOLS,
+        true,
+        HeaderMap::new(),
+    );
+    assert!(upgrade.is_empty(), "{upgrade:?}");
+
+    let cfg: ResponseHeadersCfg = busbar_contract::yaml::from_str(
+        "strict_transport_security: { max_age: 63072000, include_subdomains: true, preload: true }",
+    )
+    .unwrap();
+    let tuned = stamped(
+        &SecurityHeaders::of(&cfg),
+        StatusCode::OK,
+        true,
+        HeaderMap::new(),
+    );
+    assert_eq!(
+        tuned["strict-transport-security"],
+        "max-age=63072000; includeSubDomains; preload"
+    );
+    let cfg: ResponseHeadersCfg =
+        busbar_contract::yaml::from_str("strict_transport_security: { max_age: 0, preload: true }")
+            .unwrap();
+    let forget = stamped(
+        &SecurityHeaders::of(&cfg),
+        StatusCode::OK,
+        true,
+        HeaderMap::new(),
+    );
+    assert_eq!(forget["strict-transport-security"], "max-age=0; preload");
+    let cfg: ResponseHeadersCfg = busbar_contract::yaml::from_str(&format!(
+        "strict_transport_security: {{ max_age: {}, include_subdomains: true, preload: true }}",
+        u64::MAX
+    ))
+    .unwrap();
+    let widest = stamped(
+        &SecurityHeaders::of(&cfg),
+        StatusCode::OK,
+        true,
+        HeaderMap::new(),
+    );
+    assert_eq!(
+        widest["strict-transport-security"],
+        format!("max-age={}; includeSubDomains; preload", u64::MAX).as_str(),
+        "the longest value fits the fixed buffer"
+    );
+
+    let cfg: ResponseHeadersCfg = busbar_contract::yaml::from_str(
+        "strict_transport_security: { enabled: false }\ncontent_type_options: false",
+    )
+    .unwrap();
+    let off = stamped(
+        &SecurityHeaders::of(&cfg),
+        StatusCode::OK,
+        true,
+        HeaderMap::new(),
+    );
+    assert!(off.is_empty(), "both switched off send nothing: {off:?}");
+}

@@ -25,6 +25,7 @@ recorded, not reclaimed. The PM ACKs each raise under this ruling and the raise 
 | 1 Dec 2026 | Kickoff row A5: core config binder custody (Q24): `bind_mode` wipes the tree it reads the operator's bag into and every node it replaces, encodes the bound bag into custody, and an instance's kept reference, trust and dest text is wiped with it (a password inside a settings URL was left in freed memory). | 432252 -> 432297 | +45 | PM ACK under the 28 Nov ruling (kickoff row A5) |
 | 1 Dec 2026 | Kickoff row A8 (!3464): `busbar --validate` names the crypto features the linked backend refuses (`root::cli::refused_crypto_line`), closing the gap busbar-engine-fips FIPS-EVIDENCE §4 states (D8). | 432297 -> 432323 | +26 | PM ACK 2 Dec (28 Nov ruling) |
 | 2 Dec 2026 | K-P-http-tls (!3520): opt-in optional client certificate mode, `tls.client_auth` / `admin_tls.client_auth: optional` (the TLS listener asks for a client certificate without requiring one; the QA TLS suite needs it). | 432323 -> 432361 | +38 | PM ACK 2 Dec (28 Nov ruling) |
+| 2 Dec 2026 | K-P-http-tls (!3521): `Strict-Transport-Security` over TLS and `X-Content-Type-Options: nosniff` on every answer by default (`telemetry.response_headers`), values built once at boot (`security_headers.rs`). | 432323 -> 432443 | +120 | PM ACK pending (28 Nov ruling) |
 
 ### core-bytes (the minimal-core download budget)
 

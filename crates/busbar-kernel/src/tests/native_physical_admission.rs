@@ -264,6 +264,39 @@ fn accepted_metadata_credit_follows_the_last_real_request_binding() {
     assert_eq!(budget.used(), (0, 0));
 }
 
+/// The socket's own facts say whether it is TLS: a captured handshake (with or without SNI) is,
+/// a plain capture is not. The security headers state HSTS only on the first.
+#[cfg(busbar_unit_tests = "d")]
+#[test]
+fn accepted_facts_say_whether_the_socket_is_tls() {
+    let source = crate::limits::process_admission::ProcessAdmission::new(1)
+        .connection_storage(AdmissionClass::Data);
+    assert!(!accepted().tls(), "a plain capture is not TLS");
+    for sni in [None, Some("api.example")] {
+        let handshake =
+            busbar_contract::transport::wire::HandshakeInfo::capture(&source, Some(b"h2"), sni)
+                .unwrap();
+        let facts = AcceptedConnection::capture_secured(
+            Some(&handshake),
+            busbar_contract::transport::wire::PeerCertificate::default(),
+            &source,
+            "192.0.2.1",
+            "192.0.2.2",
+        )
+        .unwrap();
+        assert!(facts.tls(), "a captured handshake is TLS (sni {sni:?})");
+    }
+    let plain = AcceptedConnection::capture_secured(
+        None,
+        busbar_contract::transport::wire::PeerCertificate::default(),
+        &source,
+        "192.0.2.1",
+        "192.0.2.2",
+    )
+    .unwrap();
+    assert!(!plain.tls(), "no handshake is not TLS");
+}
+
 #[cfg(busbar_unit_tests = "d")]
 #[test]
 fn accepted_metadata_denial_precedes_copy_and_leaves_no_credit() {

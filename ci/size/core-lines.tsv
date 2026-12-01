@@ -1,3 +1,5 @@
+# PT2a K-P-http-tls (!3521): HSTS over TLS and nosniff on every answer by default (telemetry/advanced response_headers),
+# total 432323 -> 432443 (+120, as CI measured in pipeline 68945). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
 # PT2a K-P-http-tls (!3520): opt-in optional client certificate mode on the TLS listeners (tls/admin_tls client_auth: optional),
 # total 432323 -> 432361 (+38, as CI measured in pipeline 68942). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec.
 # PT2a A8 (!3464, --validate names the crypto features the linked backend refuses; D8 FIPS evidence): root::cli::refused_crypto_line,
@@ -146,4 +148,4 @@ busbar-plugin-sdk	37412
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21217
-total	432361
+total	432481
