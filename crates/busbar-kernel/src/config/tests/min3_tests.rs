@@ -1574,6 +1574,7 @@ upstreams:
         auth: Some(auth),
         upstream_credentials: None,
         stdio: false,
+        url: None,
     }];
     let styles = [("oauth", vec!["caller-connection"])];
     let flags = |_: &str, _: &str| busbar_plugin_sdk::auth::STYLE_CALLER;
@@ -1613,4 +1614,33 @@ upstreams:
             .any(|r| r.starts_with("BUSBAR-3166: upstreams.mcp.auth.connection.private_reach[0]")),
         "{refused:?}"
     );
+}
+
+/// Guard (PM ruling, 2 Dec): the MCP conformance rig's posture (`admit_issuer: same-host`, a loopback any-port
+/// `private_reach`) belongs to the rig's generated config only. The configs Busbar ships state neither, so the
+/// product defaults stay `private_reach: []` (no lift) and the exact `issuers` allow-list.
+#[test]
+fn the_shipped_configs_never_carry_the_conformance_rigs_reach_posture() {
+    let shipped = [
+        ("config.yaml", include_str!("../../../../../config.yaml")),
+        (
+            "providers.yaml",
+            include_str!("../../../../../providers.yaml"),
+        ),
+        ("plugins.yaml", include_str!("../../../../../plugins.yaml")),
+    ];
+    for (file, text) in shipped {
+        for posture in [
+            "private_reach",
+            "admit_issuer",
+            "same-host",
+            "localhost:*",
+            "127.0.0.1:*",
+        ] {
+            assert!(
+                !text.contains(posture),
+                "{file} ships `{posture}`: the rig's reach posture never enters a shipped default"
+            );
+        }
+    }
 }
