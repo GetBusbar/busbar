@@ -229,3 +229,24 @@ fn every_variable_a_test_reads_is_provisioned_by_a_row() {
         "a variable is provisioned twice"
     );
 }
+
+/// Every image build shares one cargo target directory, so a crate the twelve product images, the pack
+/// tool and the in-tree examples have in common (busbar-ffi, serde, zerocopy, ...) compiles once per
+/// job, not once per build: one target directory per build compiled 1145 crates for 331 distinct ones
+/// (macos-native job 211615, 889 s of test-libs). Each image keeps its own file: the product images
+/// are distinct names (asserted here), the examples land under `examples/`.
+#[test]
+fn every_image_build_shares_one_cargo_target_dir() {
+    let root = Path::new("/tree");
+    assert_eq!(build_dir(root), root.join("target/test-libs/build"));
+    let pins = std::fs::read(crate::repo_root().join(PINS)).expect("read the product vector");
+    let pins = json::parse_value(&pins).expect("the product vector is JSON");
+    let mut images: Vec<String> = PRODUCTS
+        .iter()
+        .map(|row| product_pin(&pins, row.repo).expect(row.repo).image)
+        .collect();
+    images.sort();
+    let count = images.len();
+    images.dedup();
+    assert_eq!(images.len(), count, "two product images share a file name");
+}
