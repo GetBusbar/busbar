@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! RELEASE-ENGINE (designer 2B-console 15:51: the rc is built as the final is built): core alone (`busbar`,
-//! crates/busbar) has an opt-in `release-engine` feature that reaches the loader's release mode
-//! (`busbar-plugin-loader/release-engine`), and does not turn it on by default. Asked of Cargo's own resolution of
-//! the engine's manifest (`cargo tree`), with and without the feature. The default distribution's half
-//! (`busbar-default`, dist/default) is a root test, dist/default/tests/release_engine_feature.rs: it runs in the
-//! release candidate over the bundle's assembled lock (OWNER RULINGS R5, #25: the engine is green solo and its
-//! pipeline never resolves dist/default).
+//! RELEASE-ENGINE (designer 2B-console 15:51: the rc is built as the final is built): both shipped binaries,
+//! core alone (`busbar`, crates/busbar) and the default distribution (`busbar-default`, dist/default), have an
+//! opt-in `release-engine` feature that reaches the loader's release mode (`busbar-plugin-loader/release-engine`),
+//! and neither turns it on by default. Asked of Cargo's own resolution of each manifest (`cargo tree`), with
+//! and without the feature.
 
 use std::path::Path;
 use std::process::Command;
@@ -60,16 +58,20 @@ fn release_mode(tree: &str) -> bool {
 }
 
 #[test]
-fn the_engine_reaches_the_loader_s_release_mode_only_when_asked() {
-    let (manifest, package) = ("Cargo.toml", "busbar");
-    assert!(
-        !release_mode(&loader_features(manifest, package, &[])),
-        "{package}: a default build is a dev engine"
-    );
-    assert!(
-        release_mode(&loader_features(manifest, package, &["release-engine"])),
-        "{package} --features release-engine builds the loader in release mode"
-    );
+fn both_binaries_reach_the_loader_s_release_mode_only_when_asked() {
+    for (manifest, package) in [
+        ("Cargo.toml", "busbar"),
+        ("../../dist/default/Cargo.toml", "busbar-default"),
+    ] {
+        assert!(
+            !release_mode(&loader_features(manifest, package, &[])),
+            "{package}: a default build is a dev engine"
+        );
+        assert!(
+            release_mode(&loader_features(manifest, package, &["release-engine"])),
+            "{package} --features release-engine builds the loader in release mode"
+        );
+    }
 }
 
 /// The mode this test binary's own loader was built in is the one its feature asked for.
