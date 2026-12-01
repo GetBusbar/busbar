@@ -1590,6 +1590,8 @@ async fn serve_ws(
         });
         all.len() - 1
     };
+    // Hold the accepted session before the first step: its measured duration is at least that.
+    tokio::time::sleep(SESSION_HOLD).await;
     let record = |frame: Vec<u8>| {
         received.lock().expect("the far end's requests")[slot]
             .frames
@@ -2335,6 +2337,7 @@ fn degraded_equal(
     case: &Case,
     caller: &str,
     upstream: &str,
+    scripted_env: &Value,
     audit: &[Value],
     unit: Option<&str>,
 ) -> Vec<Fault> {
@@ -2356,7 +2359,21 @@ fn degraded_equal(
             }
         }
     }
-    seen.iter()
+    // A case that bills no unit on this upstream, whose far end states a usage count the plane cannot
+    // read (below zero), REQUIRES the row: allowing it alone cannot tell a count stated unread from one
+    // billed as nothing, silently (the gemini-decisions `openai-unreadable` cell).
+    let mut faults = Vec::new();
+    let stated = &scripted_env["body"]["usage"];
+    if case.units_for(upstream).is_empty()
+        && unreadable_count(stated)
+        && !seen.contains_key(PLANE_USAGE_UNREAD)
+    {
+        faults.push(Fault::product(
+            4,
+            format!("{upstream}'s answer states an unreadable usage count ({stated}) and the case bills no unit, but the unit carries no AUDIT_DEGRADED row `{PLANE_USAGE_UNREAD}`: the count was billed as nothing, not stated unread"),
+        ));
+    }
+    faults.extend(seen.iter()
         .filter(|(action, _)| !declared.contains(**action))
         .map(|(action, rows)| {
             let rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
@@ -2372,8 +2389,19 @@ fn degraded_equal(
                     rows.join(" ; ")
                 ),
             )
-        })
-        .collect()
+        }));
+    faults
+}
+
+/// Whether a far end's stated `usage` holds a count no plane can read: a number below zero.
+fn unreadable_count(usage: &Value) -> bool {
+    if let Some(object) = usage.as_object() {
+        object.iter().any(|(_, member)| unreadable_count(member))
+    } else if let Some(items) = usage.as_array() {
+        items.iter().any(unreadable_count)
+    } else {
+        usage.as_f64().is_some_and(|n| n < 0.0)
+    }
 }
 
 fn fact_value<'v>(env: &'v Value, pointer: &str) -> Option<&'v Value> {
@@ -2563,7 +2591,7 @@ pub fn semantics(cell: &Cell, case: &Case, seen: &Exchange<'_>) -> Vec<Fault> {
             }
         }
     }
-    faults.extend(degraded_equal(case, c, u, audit, unit));
+    faults.extend(degraded_equal(case, c, u, scripted_env, audit, unit));
     faults
 }
 
@@ -3585,6 +3613,12 @@ fn stream_decoded_holds(
 /// family no longer tells a measured class apart. Listed once, here, never per cell or case.
 const MEASURED: &[&str] = &["session_ms"];
 
+/// How long a scripted session far end holds every session after it accepts the upgrade, before its
+/// first step. The host measures a session from that acceptance (`session_ms`, busbar-plane-streaming
+/// docs/voice.md), so a held session measures at least one whole millisecond: a [`MEASURED`] class
+/// absent or 0 on a held session is a host that never measured it, not a sub-millisecond session.
+pub const SESSION_HOLD: Duration = Duration::from_millis(5);
+
 /// How a plane's units are billed, read once from the plane's own declaration on the node (its
 /// `/kinds` instance's `runtime.plane.facts`): the fee units core counts in a record's
 /// `usage.fee_count` (never as a class) and the [`MEASURED`] classes it declares.
@@ -3758,6 +3792,39 @@ fn whole_count(count: &Value) -> Option<u64> {
             .filter(|f| f.fract() == 0.0 && *f >= 0.0)
             .map(|f| f as u64)
     })
+}
+
+/// CHECK 6, the floor of a measured class. `held` is how long the far end held the session open
+/// after it accepted ([`SESSION_HOLD`] for a scripted session, zero for every other call): the
+/// host's measure of that session is at least one whole millisecond, so each [`MEASURED`] class the
+/// plane declares must be stated above 0. [`bill_holds`] alone accepts an absent or 0 count (a
+/// sub-millisecond session states no LEDGER row under SDK rc.2), which a host that never measures
+/// the class also passes. With one record not sealed, [`bill_holds`] reports the count instead.
+pub fn measured_held(records: &[Value], billing: &PlaneBilling, held: Duration) -> Vec<Fault> {
+    let ([record], true) = (records, held >= Duration::from_millis(1)) else {
+        return Vec::new();
+    };
+    let got = classes(record);
+    billing
+        .measured
+        .iter()
+        .filter_map(|class| {
+            let count = got.get(class);
+            match count.map(|text| text.parse::<u64>()) {
+                Some(Ok(n)) if n > 0 => None,
+                // Not whole milliseconds: bill_holds reports it.
+                Some(Err(_)) => None,
+                _ => Some(Fault::product(
+                    6,
+                    format!(
+                        "the unit billed `{class}` {}; the far end held the session {} ms after it accepted, so the host measures it above 0",
+                        count.map_or("absent", String::as_str),
+                        held.as_millis()
+                    ),
+                )),
+            }
+        })
+        .collect()
 }
 
 /// How the payer's bill stands against a run's one bill ([`run_bill_holds`]).
@@ -5842,6 +5909,8 @@ impl<'t> Matrix<'t> {
         let mut scripted_kind = MessageKind::Answer;
         let mut scripted_env = Value::new_null();
         let mut upstream_content: Option<String> = None;
+        // How long the far end holds the session after it accepts ([`SESSION_HOLD`]; check 6).
+        let mut held = Duration::ZERO;
         // A served row the plane answers itself (`local: true`): its far end is never dialled.
         let local = run != Run::Refused && up["local"].as_bool() == Some(true);
         let route = if run == Run::Refused || local {
@@ -5892,6 +5961,7 @@ impl<'t> Matrix<'t> {
                         scripted_kind = MessageKind::Event;
                         scripted_env = json!({ "frames": sends });
                         far.set(Script::Session(plan));
+                        held = SESSION_HOLD;
                     }
                     Err(why) => return [faults, vec![Fault::case(3, why)]].concat(),
                 },
@@ -6512,6 +6582,7 @@ impl<'t> Matrix<'t> {
             match billing {
                 Ok(billing) => {
                     faults.extend(bill_holds(cell, case, &records, &billing, observed));
+                    faults.extend(measured_held(&records, &billing, held));
                     if let Some(record) = one {
                         let label = match run {
                             Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),

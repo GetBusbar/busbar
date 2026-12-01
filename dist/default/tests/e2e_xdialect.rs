@@ -28,9 +28,10 @@ use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
     self, aip193_refusal_holds, answer_valid, bare_refusal_holds, bill_holds, billing_identity,
     bind_call_id, caller_request_valid, carriers_declared, cell_line, crc32, door_entries,
-    ends_failed, ends_whole, run_bill_holds, semantics, stream_holds, tool_call_id,
+    ends_failed, ends_whole, measured_held, run_bill_holds, semantics, stream_holds, tool_call_id,
     unheld_admitted, Aftermath, AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing,
     Messages, PlaneBilling, Rule, Run, RunBill, StreamEvent, StreamExpect,
+    SESSION_HOLD,
 };
 
 /// A plane's table as several tests: part `n` of `of` runs the cells of its share of the table's
@@ -325,6 +326,49 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         &["egress.undeclared_unrepresentable", "does not declare"],
     );
 
+    // A far end that states an unreadable usage count (here a negative one), on a case that bills
+    // no unit on that upstream, must leave the plane's `plane-usage-unread` row (BUSBAR-5046): the
+    // unit billed nothing because the count could not be read, never silently. Without the row it
+    // is a fault; with it, or with no unreadable count stated, it holds.
+    let unbilled = xdialect::case_of(
+        "unbilled",
+        &DOCUMENTED.replace(r#""units":{"input":2,"output":1}"#, r#""units":{}"#),
+    );
+    let unreadable_env = tree(r#"{"body":{"output":"ok","usage":{"input_tokens":-1,"total_tokens":-1}}}"#);
+    let unread_row = tree(&format!(
+        r#"{{"action":"plane-usage-unread","request_id":"{UNIT}"}}"#
+    ));
+    let judged = |scripted: &Value, audit: &[Value]| -> Vec<Fault> {
+        semantics(
+            &cell,
+            &unbilled,
+            &Exchange {
+                caller_env: &caller_env,
+                upstream_env: Some(&carried),
+                scripted_env: scripted,
+                answer_env: Some(&answer_env),
+                audit,
+                unit: Some(UNIT),
+            },
+        )
+    };
+    reported(
+        &cell,
+        &judged(&unreadable_env, &audit),
+        4,
+        &["plane-usage-unread", "unreadable"],
+    );
+    let mut marked = audit.clone();
+    marked.push(unread_row);
+    assert!(
+        judged(&unreadable_env, &marked).is_empty(),
+        "an unreadable count the plane states unread holds"
+    );
+    assert!(
+        judged(&scripted_env, &audit).is_empty(),
+        "a case billing nothing on an answer stating no unreadable count needs no unread row"
+    );
+
     // 2. An invented member: beta was sent a `seed` nothing in the caller's request or the
     //    configuration explains.
     let invented = exchange(
@@ -475,6 +519,30 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             "a sub-millisecond session holds: {sub_ms}"
         );
     }
+    // A held session (the scripted far end holds each session SESSION_HOLD after it accepts) is
+    // never under one whole millisecond, so a measured class absent or 0 on it is a host that
+    // never measured it: reported. Above 0 holds; an unheld call, or a plane that does not declare
+    // the class, is judged by bill_holds alone.
+    for unmeasured in [r#""input":"2""#, r#""input":"2","session_ms":"0""#] {
+        reported(
+            &cell,
+            &measured_held(&[session(unmeasured, 1)], &billing, SESSION_HOLD),
+            6,
+            &["session_ms", "held"],
+        );
+        assert!(
+            measured_held(&[session(unmeasured, 1)], &billing, Duration::ZERO).is_empty(),
+            "an unheld call may be under one millisecond: {unmeasured}"
+        );
+        assert!(
+            measured_held(&[session(unmeasured, 1)], &undeclared, SESSION_HOLD).is_empty(),
+            "a plane that does not declare session_ms measures nothing: {unmeasured}"
+        );
+    }
+    assert!(
+        measured_held(std::slice::from_ref(&held), &billing, SESSION_HOLD).is_empty(),
+        "a held session measured above 0 holds"
+    );
     reported(
         &cell,
         &bill_holds(
