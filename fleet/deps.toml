@@ -129,8 +129,8 @@ reason = "the ONE wire-compatible hasher (PLANE-LLM-SYNTH-ID, drop-in): SipHashe
 # outside repository, revision or consumer scope refuses the render. The fleet tool's `plugin sync` renders each row into the listed repos only: its
 # `git` joins deny.toml's [sources] allow-git, and `name = { git, rev }` joins Cargo.toml's
 # [patch.crates-io]. busbar's `cargo xtask plugin-gates gitsources` validates the rows.
-# The str0m and sctp-proto forks are pinned in core (dist/default) and the webrtc plugin through
-# their own [patch] rows until a str0m release carries algesten/str0m#1170 and #1180.
+# The str0m fork is pinned in core (dist/default) and the webrtc plugin through its
+# own [patch] rows until a str0m release carries algesten/str0m#1170 and #1180 (sctp-proto is crates.io 0.11.0).
 # This row declares the already-pinned WS fork; it adds no new dependency.
 [git-sources.tungstenite]
 git = "https://github.com/MattJackson/tungstenite-rs"
