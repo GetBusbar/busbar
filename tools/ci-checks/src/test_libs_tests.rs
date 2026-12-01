@@ -320,3 +320,40 @@ fn the_cargo_override_may_be_a_program_or_a_subcommand() {
     assert_eq!(cargo_words(Some("cargo-zigbuild")), ["cargo-zigbuild"]);
     assert_eq!(cargo_words(Some("cargo zigbuild")), ["cargo", "zigbuild"]);
 }
+
+/// A14 hermetic: test-libs builds each product image from a committed patched lock
+/// (`ci/test-libs/<repo>.Cargo.lock`), so a run of one tree resolves nothing against the live
+/// crates.io index (it "Locked 128 packages to latest compatible versions" in job 255092).
+#[test]
+fn every_product_row_has_a_committed_patched_lock() {
+    let dir = crate::repo_root().join("ci/test-libs");
+    let missing: Vec<&str> = PRODUCTS
+        .iter()
+        .filter(|row| {
+            !dir.join(format!("{}.Cargo.lock", row.repo)).is_file()
+                || !dir.join(format!("{}.base", row.repo)).is_file()
+        })
+        .map(|row| row.repo)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "no committed patched lock (ci/test-libs/<repo>.Cargo.lock and .base) for {missing:?}: \
+         commit the ones the test-libs job left in ci-reports/test-libs-locks/"
+    );
+}
+
+#[test]
+fn a_committed_lock_stands_in_only_for_the_pin_it_was_derived_from() {
+    let (lock, base) = committed_lock(Path::new("/r"), "busbar-store-sqlite");
+    assert_eq!(
+        lock,
+        Path::new("/r/ci/test-libs/busbar-store-sqlite.Cargo.lock")
+    );
+    assert_eq!(base, Path::new("/r/ci/test-libs/busbar-store-sqlite.base"));
+    assert!(lock_base_matches("ab12\n", "ab12"));
+    assert!(
+        !lock_base_matches("ab12\n", "cd34"),
+        "a repin makes the lock stale"
+    );
+    assert!(!lock_base_matches("", ""), "no base, no pin: never fresh");
+}
