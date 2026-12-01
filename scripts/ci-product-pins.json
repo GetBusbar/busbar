@@ -95,13 +95,13 @@
     {
       "repo": "busbar-plane-llm",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm",
-      "commit": "8dcc6eb3c045bfb86c2f3f958e9fd543142b8bc6",
+      "commit": "e4c97cbc5c9fb350effec468fe7f9210078af37a",
       "package": "busbar-plane-models-plugin",
       "kind": "plane",
       "alias": "llm",
       "image": "libbusbar_plane_models_plugin.so",
-      "lock_sha256": "59878990f4a437dd9f7042348b68fd907f814740599787a82504b64ae6a1c38a",
-      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+      "lock_sha256": "b4da3a098dd3fa0a4818e07345d0acb20072671f694e3e48b620d86619cffd05",
+      "sdk": "4f84456fcaac7a6583edad70b5ac2a84757f90b5"
     },
     {
       "repo": "busbar-secret-env",
@@ -272,7 +272,7 @@
     {
       "repo": "busbar-plane-a2a",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a",
-      "commit": "3c1cb82c75c0005ea18ae7f88773f6c60e068d78",
+      "commit": "e883e2625095d619d2fa8ee9e015214eee9aea4a",
       "package": "busbar-plane-agents-plugin",
       "kind": "plane",
       "alias": "a2a",
@@ -283,24 +283,24 @@
     {
       "repo": "busbar-plane-decisions",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions",
-      "commit": "b3a8c5ff197de282e9eb780b0356fd7400860579",
+      "commit": "401e2406202c934436ad4c2b68ba18fb153cd5b7",
       "package": "busbar-plane-decisions-plugin",
       "kind": "plane",
       "alias": "decisions",
       "image": "libbusbar_plane_decisions_plugin.so",
-      "lock_sha256": "536f048c178d880ccb26a1bc0453184609c0a060a7a67a97d1b2a7abc3b33f14",
-      "sdk": "e94a9cf2e6e09ac2c9c295547648ac9016c7d908"
+      "lock_sha256": "4067f5e211b4b877983c8173462698ffe74387cd5376f8b793381b16a5288d24",
+      "sdk": "407f4613352ef2960984e4876fde31ce5a633e15"
     },
     {
       "repo": "busbar-plane-mcp",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp",
-      "commit": "0d3c6f6093d2cec7f22517c624967bfb444ec49c",
+      "commit": "eaa254738976b696b0e56e48ecb80eed20603f7f",
       "package": "busbar-plane-tools-plugin",
       "kind": "plane",
       "alias": "mcp",
       "image": "libbusbar_plane_tools_plugin.so",
-      "lock_sha256": "b99999438de308cdf6b8da105e58c58b832f53a622f0a19d691426706fd6333f",
-      "sdk": "cf519db360d3c706c9ca966e43b2c809e639f739"
+      "lock_sha256": "89b9e12c064441bdb5793532204d271ff52d37ae3e4bdfacabc9745e93c15172",
+      "sdk": "4f84456fcaac7a6583edad70b5ac2a84757f90b5"
     },
     {
       "repo": "busbar-plane-streaming",
