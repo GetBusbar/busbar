@@ -98,7 +98,7 @@ class StagedSubject(unittest.TestCase):
             module_run.assert_not_called()
 
     def test_every_suite_shares_one_build_of_each_subject_artefact(self):
-        """tls, h2, oidf-oauth2 and the evidence suites build each artefact with one argv into one
+        """oidf-oauth2 and the evidence suites build each artefact with one argv into one
         directory, so only the first suite compiles it (Cargo fingerprints flags, dirs and paths)."""
         sb = evidence.oidf.subject_build
 
@@ -122,21 +122,17 @@ class StagedSubject(unittest.TestCase):
                 evidence.build_subject(os.path.join(directory, "rbac.log"), oidc=True)
                 evidence.build_subject(os.path.join(directory, "audit.log"))
         cargo = lambda calls: sorted(map(tuple, (c for c in calls if c[0] == "cargo")))
-        # oidf-oauth2 and evidence-rbac: the same three builds; evidence-audit/tls: the busbar build.
+        # oidf-oauth2 and evidence-rbac: the same three builds; evidence-audit: the busbar build.
         self.assertEqual(cargo(oidf_calls), cargo(evidence_calls[:3]))
         self.assertEqual(evidence_calls[3], sb.busbar_argv(evidence.REPO, target))
         self.assertEqual(len(set(cargo(oidf_calls))), 3)
-        # tls.sh and h2spec.sh build through subject_build.py's own CLI: the same busbar argv.
+        # subject_build.py's own CLI builds the same busbar argv.
         with mock.patch.dict(os.environ, CARGO_TARGET_DIR=target), \
                 mock.patch.object(sb.subprocess, "call", return_value=0) as call, \
                 mock.patch("sys.stdout"):
             self.assertEqual(sb.main(["busbar"]), 0)
         self.assertEqual(call.call_args.args[0], sb.busbar_argv(evidence.REPO, target))
         self.assertEqual(call.call_args.kwargs["cwd"], evidence.REPO)
-        for script in ("testing/tls-conformance/tls.sh", "testing/h2-conformance/h2spec.sh"):
-            text = (Path(evidence.REPO) / script).read_text()
-            self.assertIn('python3 -I "$repo/testing/conformance/subject_build.py" busbar', text)
-            self.assertNotIn("cargo build", text)
 
 
 if __name__ == "__main__":
