@@ -170,7 +170,7 @@ impl ConfigBinder for Custody {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         if let Some(pointer) = trust_paths.iter().chain(dest_paths).next() {
             return Err(BindError::NotAReference {
                 pointer: (*pointer).into(),
@@ -180,18 +180,20 @@ impl ConfigBinder for Custody {
         let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         if secret_paths.contains(&"/credential") {
             asked.push("secret");
-            return Ok(text.replace(REFERENCE, r#"{"$secret":1}"#).into_bytes());
+            return Ok(SecureVec::from(
+                text.replace(REFERENCE, r#"{"$secret":1}"#).into_bytes(),
+            ));
         }
         if ref_paths.contains(&"/credential") {
             asked.push("reference");
         }
-        Ok(text.into_bytes())
+        Ok(SecureVec::from(text.into_bytes()))
     }
     fn resolve_refs<'a>(
         &'a self,
         _instance: u64,
         _slot: u32,
-        bound: Vec<u8>,
+        bound: SecureVec,
         _source: &'a dyn RefSource,
     ) -> BoxFut<'a, Result<SecureVec, BindError>> {
         let text = String::from_utf8_lossy(&bound).into_owned();
@@ -207,7 +209,7 @@ impl ConfigBinder for Custody {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         self.bind(
             instance,
             config,

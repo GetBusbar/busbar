@@ -17,7 +17,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arc_swap::ArcSwapOption;
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::json;
+use busbar_contract::secure::{JsonKind, SecureJson, SecureJsonView, SecureVec};
 use busbar_plugin_sdk::fail::{refused, CallError};
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::host_side::answer::Answer;
@@ -583,7 +584,7 @@ struct Applied {
     refs: Arc<dyn RefSource>,
     opener: crate::reopen::Reopen,
     identity: Box<str>,
-    config: Vec<u8>,
+    config: SecureVec,
     limits: InstanceLimits,
     public_url: Option<String>,
     caller_upstreams: Vec<Box<str>>,
@@ -1661,7 +1662,7 @@ impl Registry {
         patch: &[u8],
         version: u64,
     ) -> BoxFut<'_, Result<Reconfigured, OpenError>> {
-        let (name, patch) = (name.to_owned(), patch.to_vec());
+        let (name, patch) = (name.to_owned(), SecureVec::from(patch));
         Box::pin(async move {
             let stored = self
                 .applied
@@ -1750,7 +1751,7 @@ impl Registry {
                 refs: Arc::clone(refs),
                 opener: crate::reopen::bound(Arc::clone(needs), Arc::clone(refs), seal),
                 identity: Box::from(s.identity),
-                config: s.config_json.to_vec(),
+                config: SecureVec::from(s.config_json),
                 limits: s.limits,
                 public_url: s.public_url.map(str::to_owned),
                 caller_upstreams: s.caller_upstreams.to_vec(),
@@ -1806,9 +1807,9 @@ impl Registry {
                 error: None,
             })?;
         let _unbound = chains::Unbind::new(Arc::clone(&self.binder), id);
-        let config: json::Value = json::parse_value(&bound).unwrap_or_default();
+        let config = SecureJson::parse(&bound).unwrap_or_default();
         let mut handles = Vec::new();
-        secret_handles(&config, &mut handles);
+        secret_handles(config.view(), &mut handles);
         let mut out = Vec::new();
         for handle in handles {
             let Some(module) = self
@@ -2009,7 +2010,7 @@ impl Described {
     /// settled. A position the operator's config already holds is accepted only when it holds the identical value.
     pub fn write_core_values(
         &self,
-        v: &mut json::Value,
+        v: &mut SecureJson,
         public_url: Option<&str>,
         caller_upstreams: &[Box<str>],
         token_exchange_upstreams: &[Box<str>],
@@ -2022,11 +2023,12 @@ impl Described {
             };
             // F4: the operator's own differing public_url there is a second answer to one fact.
             if value == CoreValue::PublicUrl
-                && json::pointer(v, p).is_some_and(|held| !held.is_null() && *held != core)
+                && v.pointer(p)
+                    .is_some_and(|held| !held.is_null() && !held.same_value(&core))
             {
                 return Err(chains::public_url_differs(name, p));
             }
-            chains::set_at(v, p, core, name, None)?;
+            chains::set_at(v, p, &core, name, None)?;
         }
         if self.kind != KindCode::Plane {
             return Ok(());
@@ -2034,7 +2036,7 @@ impl Described {
         for p in self.paths(busbar_plugin_sdk::plane::tag::D_CALLER_UPSTREAMS_PATH) {
             let facts = self.upstream_binding_facts(caller_upstreams, token_exchange_upstreams);
             // Accept the older array only when it still matches the resolved callers.
-            chains::set_at(v, p, facts, name, Some("caller_upstreams"))?;
+            chains::set_at(v, p, &facts, name, Some("caller_upstreams"))?;
         }
         Ok(())
     }
@@ -2074,32 +2076,39 @@ impl Described {
     /// out.) Whether `settled` changed.
     pub(crate) fn restore_core_values(
         &self,
-        settled: &mut json::Value,
-        operator: Option<&json::Value>,
+        settled: &mut SecureJson,
+        operator: Option<&SecureJson>,
         public_url: Option<&str>,
         route_auth: Option<&json::Value>,
         name: &str,
     ) -> Result<bool, OpenError> {
         let mut restored = false;
         for (pointer, what, _, core) in self.core_written(public_url, route_auth) {
-            let original = operator.and_then(|bag| json::pointer(bag, pointer));
-            let held = core.as_ref().or(original);
-            let Ok((parent, key)) = chains::core_value_slot(settled, pointer, name) else {
+            let original = operator.and_then(|bag| bag.pointer(pointer));
+            let Ok((mut parent, key)) = chains::core_value_slot(settled, pointer, name) else {
                 continue;
             };
-            let answer = parent.get(&key);
-            if !answer.is_none_or(|answer| answer.is_null() || Some(answer) == held) {
+            let answer = parent.view().get(&key);
+            // The value the open held there: core's, else the operator's own.
+            let held = |answer: SecureJsonView<'_>| match (&core, original) {
+                (Some(core), _) => answer.same_value(core),
+                (None, Some(original)) => answer.same(original),
+                (None, None) => false,
+            };
+            if !answer.is_none_or(|answer| answer.is_null() || held(answer)) {
                 // N1: with no core value there, the value the open held is the operator's own.
                 return Err(chains::plan_error(match core {
                     Some(_) => format!("{name}: open CONFIG changed core's {what} at {pointer}"),
                     None => format!("{name}: open CONFIG changed the value at {pointer}"),
                 }));
             }
-            if answer == original {
+            if chains::unchanged(answer, original) {
                 continue;
             }
             if let Some(original) = original {
-                parent.insert(&key, original.clone());
+                parent.insert(&key, original).map_err(|_| {
+                    chains::plan_error(format!("{name}: open CONFIG cannot be re-encoded"))
+                })?;
             } else {
                 parent.remove(&key);
             }
@@ -3597,21 +3606,16 @@ fn metric_sink(
 }
 
 /// Every `{"$secret": n}` handle in a bound config.
-fn secret_handles(v: &json::Value, out: &mut Vec<u32>) {
-    match v.get_type() {
-        json::JsonType::Object => {
-            let Some(map) = v.as_object() else { return };
-            if let Some(n) = map.get(&"$secret").and_then(json::Value::as_u64) {
+fn secret_handles(v: SecureJsonView<'_>, out: &mut Vec<u32>) {
+    match v.kind() {
+        JsonKind::Object => {
+            if let Some(n) = v.get("$secret").and_then(SecureJsonView::as_u64) {
                 out.extend(u32::try_from(n));
             } else {
-                map.iter().for_each(|(_, v)| secret_handles(v, out));
+                v.members().for_each(|(_, v)| secret_handles(v, out));
             }
         }
-        json::JsonType::Array => {
-            if let Some(items) = v.as_array() {
-                items.iter().for_each(|v| secret_handles(v, out));
-            }
-        }
+        JsonKind::Array => v.items().for_each(|v| secret_handles(v, out)),
         _ => {}
     }
 }

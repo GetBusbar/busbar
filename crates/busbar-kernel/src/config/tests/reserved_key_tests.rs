@@ -27,10 +27,8 @@ fn plugins_trust_operator_in_config_yaml_is_refused_by_code() {
 
 #[test]
 fn plugins_trust_operator_in_a_document_patch_is_refused_by_code() {
-    let patch = DocumentPatch::from_value(
-        serde_json::json!({"set": {"/plugins/trust/operator": "anything"}}),
-    )
-    .unwrap();
+    let patch =
+        DocumentPatch::parse(br#"{"set": {"/plugins/trust/operator": "anything"}}"#).unwrap();
     let error = patch
         .patched_text(BASE, |_| Ok(()))
         .expect_err("admin publication refuses the reserved key");

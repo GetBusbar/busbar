@@ -12,10 +12,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{
-    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _,
+use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::secure::{
+    JsonKind, SecureJson, SecureJsonSlot, SecureJsonView, SecureString, SecureVec,
 };
-use busbar_contract::secure::{SecureString, SecureVec};
 use busbar_plugin_sdk::fail::refused::R_CONFIG;
 use busbar_plugin_sdk::fail::{CallError, FaultReason};
 use busbar_plugin_sdk::ffi::image::Admitted as Header;
@@ -611,38 +611,21 @@ pub(crate) fn frame(items: &[(u16, Vec<u8>)]) -> Vec<u8> {
     out.as_bytes().to_vec()
 }
 
-fn merge(base: &mut json::Value, patch: &json::Value) {
-    match patch.as_object() {
-        Some(fields) => {
-            if !base.is_object() {
-                *base = json::Value::from(json::Map::new());
-            }
-            if let Some(target) = base.as_object_mut() {
-                for (key, value) in fields {
-                    if value.is_null() {
-                        target.remove(&key);
-                    } else {
-                        merge(target.entry(&key).or_insert(json::Value::new()), value);
-                    }
-                }
-            }
-        }
-        None => *base = patch.clone(),
-    }
-}
-
 /// RFC 7386 merge of `patch` (a JSON object) into `base` (the stored config of an instance): absent fields keep
-/// their values, a `null` removes one, objects merge recursively. A patch that is not an object is refused.
-pub(crate) fn merge_patch(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> {
-    let mut config: json::Value =
-        json::parse_value(base).map_err(|e| format!("the stored config is not JSON: {e}"))?;
-    let patch: json::Value =
-        json::parse_value(patch).map_err(|e| format!("the pushed patch is not JSON: {e}"))?;
-    if !patch.is_object() {
+/// their values, a `null` removes one, objects merge recursively. A patch that is not an object is refused. Both
+/// bags and the merged one are held in custody ([`SecureJson`]).
+pub(crate) fn merge_patch(base: &[u8], patch: &[u8]) -> Result<SecureVec, String> {
+    let mut config =
+        SecureJson::parse(base).map_err(|e| format!("the stored config is not JSON: {e}"))?;
+    let patch =
+        SecureJson::parse(patch).map_err(|e| format!("the pushed patch is not JSON: {e}"))?;
+    if !patch.view().is_object() {
         return Err("the pushed patch is not a JSON object".to_owned());
     }
-    merge(&mut config, &patch);
-    json::to_vec(&config).map_err(|e| e.to_string())
+    config
+        .merge_patch(patch.view())
+        .map_err(|e| e.to_string())?;
+    config.to_secure_vec().map_err(|e| e.to_string())
 }
 
 /// The depth of the secret-instance chain a store's open may need (r6 §3 step 2a).
@@ -659,11 +642,12 @@ pub(crate) fn plan_error(text: String) -> OpenError {
 /// #430: the first pointer under `at` of a settled answer whose string holds a value resolved for its
 /// instance (`scrub`), outside the image's D_SECRET_PATH `secret_paths` and other than the string the
 /// operator wrote at that pointer (`operator`, the bag as written), as the refusal may print it ([`shown`]).
-/// `at` is built in custody: a member name on the way may itself hold the resolved value.
+/// `at` is built in custody: a member name on the way may itself hold the resolved value. Each child's pointer
+/// is built fresh from its parent's, so no pointer text is cut and left behind.
 fn resolved_secret_at(
-    node: &json::Value,
-    at: &mut SecureString,
-    operator: Option<&json::Value>,
+    node: SecureJsonView<'_>,
+    at: &SecureString,
+    operator: Option<&SecureJson>,
     secret_paths: &[&str],
     scrub: &Scrub,
 ) -> Option<String> {
@@ -673,36 +657,41 @@ fn resolved_secret_at(
     {
         return None;
     }
-    let mark = at.len();
-    if let Some(text) = node.as_str() {
+    if let Some(text) = node.as_text() {
+        let text = text.expose();
         let written = operator
-            .and_then(|bag| json::pointer(bag, at.as_str()))
-            .and_then(|value| value.as_str());
-        return (written != Some(text) && scrub.holds(text)).then(|| shown(at.as_str(), scrub));
+            .and_then(|bag| bag.pointer(at.as_str()))
+            .and_then(|value| value.as_text());
+        let rewritten = !written.is_some_and(|written| written.eq_str(text));
+        return (rewritten && scrub.holds(text)).then(|| shown(at.as_str(), scrub));
     }
-    if let Some(object) = node.as_object() {
-        for (key, child) in object.iter() {
-            at.push('/');
-            push_token(at, key);
+    if node.is_object() {
+        for (key, child) in node.members() {
+            let key = key.expose();
+            let mut child_at =
+                SecureString::with_capacity(at.len().saturating_add(1 + 2 * key.len()));
+            child_at.push_str(at.as_str());
+            child_at.push('/');
+            push_token(&mut child_at, key);
             // A key is written back too: it may hold no resolved value either.
             let found = if scrub.holds(key)
-                && !operator.is_some_and(|bag| json::pointer(bag, at.as_str()).is_some())
+                && !operator.is_some_and(|bag| bag.pointer(child_at.as_str()).is_some())
             {
-                Some(shown(at.as_str(), scrub))
+                Some(shown(child_at.as_str(), scrub))
             } else {
-                resolved_secret_at(child, at, operator, secret_paths, scrub)
+                resolved_secret_at(child, &child_at, operator, secret_paths, scrub)
             };
-            at.truncate(mark);
             if found.is_some() {
                 return found;
             }
         }
-    } else if let Some(items) = node.as_array() {
-        for (index, child) in items.iter().enumerate() {
-            at.push('/');
-            at.push_str(&index.to_string());
-            let found = resolved_secret_at(child, at, operator, secret_paths, scrub);
-            at.truncate(mark);
+    } else if node.is_array() {
+        for (index, child) in node.items().enumerate() {
+            let mut child_at = SecureString::with_capacity(at.len().saturating_add(21));
+            child_at.push_str(at.as_str());
+            child_at.push('/');
+            child_at.push_str(&index.to_string());
+            let found = resolved_secret_at(child, &child_at, operator, secret_paths, scrub);
             if found.is_some() {
                 return found;
             }
@@ -728,9 +717,9 @@ fn push_token(at: &mut SecureString, key: &str) {
 /// itself (#430), so the pointer the settle check found is never printed as built.
 fn shown(pointer: &str, scrub: &Scrub) -> String {
     let mut out = String::with_capacity(pointer.len());
-    let mut decoded = SecureString::new();
     for token in pointer.split('/').skip(1) {
-        decoded.truncate(0);
+        // Each token decoded into its own custody buffer, wiped when the next one replaces it.
+        let mut decoded = SecureString::with_capacity(token.len());
         let mut rest = token;
         while let Some((plain, tail)) = rest.split_once('~') {
             decoded.push_str(plain);
@@ -994,22 +983,29 @@ pub(crate) fn bind_error(name: &str, e: BindError) -> OpenError {
 /// `legacy_member` names the field of a structured value whose exact prior representation an
 /// older host could have written at this same slot. A differing held value is refused.
 pub(crate) fn set_at(
-    v: &mut json::Value,
+    v: &mut SecureJson,
     pointer: &str,
-    value: json::Value,
+    value: &json::Value,
     name: &str,
     legacy_member: Option<&str>,
 ) -> Result<(), OpenError> {
-    let (object, key) = core_value_slot(v, pointer, name)?;
-    match object.get(&key) {
-        Some(held) if *held == value => return Ok(()),
-        Some(held) if legacy_member.and_then(|field| value.get(field)) == Some(held) => {}
-        Some(held) if !held.is_null() => {
+    let (mut object, key) = core_value_slot(v, pointer, name)?;
+    if let Some(held) = object.view().get(&key) {
+        if held.same_value(value) {
+            return Ok(());
+        }
+        let legacy = legacy_member
+            .and_then(|field| value.get(field))
+            .is_some_and(|older| held.same_value(older));
+        if !legacy && !held.is_null() {
             return Err(plan_error(format!("{name}: core cannot write {pointer}: the operator's config already holds that position")));
         }
-        _ => {}
     }
-    object.insert(&key, value);
+    object.insert_value(&key, value).map_err(|_| {
+        plan_error(format!(
+            "{name}: core cannot write {pointer}: the config does not fit"
+        ))
+    })?;
     Ok(())
 }
 
@@ -1023,28 +1019,44 @@ pub(crate) fn public_url_differs(name: &str, pointer: &str) -> OpenError {
     ))
 }
 
+/// The object `pointer`'s parent names in `v`, for editing, and the last token (decoded): the slot a core value
+/// is written to or restored at.
 pub(crate) fn core_value_slot<'v>(
-    v: &'v mut json::Value,
+    v: &'v mut SecureJson,
     pointer: &str,
     name: &str,
-) -> Result<(&'v mut json::Map, String), OpenError> {
+) -> Result<(SecureJsonSlot<'v>, String), OpenError> {
     let refuse = |why: &str| plan_error(format!("{name}: core cannot write {pointer}: {why}"));
     let (parent, key) = pointer
         .rsplit_once('/')
         .ok_or_else(|| refuse("not a JSON pointer"))?;
     let key = key.replace("~1", "/").replace("~0", "~");
-    let parent = json::pointer_mut(v, parent).ok_or_else(|| refuse("no such parent"))?;
-    let object = parent
-        .as_object_mut()
-        .ok_or_else(|| refuse("the parent is not an object"))?;
-    Ok((object, key))
+    let parent = v
+        .pointer_mut(parent)
+        .ok_or_else(|| refuse("no such parent"))?;
+    if !parent.view().is_object() {
+        return Err(refuse("the parent is not an object"));
+    }
+    Ok((parent, key))
+}
+
+/// Whether the member `key` of `answer` is unchanged from `original` (both absent, or the same value).
+pub(crate) fn unchanged(
+    answer: Option<SecureJsonView<'_>>,
+    original: Option<SecureJsonView<'_>>,
+) -> bool {
+    match (answer, original) {
+        (None, None) => true,
+        (Some(answer), Some(original)) => answer.same(original),
+        _ => false,
+    }
 }
 
 /// Project the plane's settled registration facts back to the author's bag. A null is an
 /// unfilled slot, just as it is at open. The enclosing object may contain plane-owned settings.
 fn restore_upstream_facts(
-    settled: &mut json::Value,
-    operator: Option<&json::Value>,
+    settled: &mut SecureJson,
+    operator: Option<&SecureJson>,
     described: &Described,
     s: &InstanceSpec<'_>,
 ) -> Result<Option<SecureVec>, OpenError> {
@@ -1055,31 +1067,33 @@ fn restore_upstream_facts(
     else {
         return Ok(None);
     };
-    let (parent, key) = core_value_slot(settled, pointer, s.name)?;
-    let answer = parent.get(&key);
-    if !answer.is_none_or(|answer| {
-        answer.is_null()
-            || *answer
-                == described.upstream_binding_facts(s.caller_upstreams, s.token_exchange_upstreams)
-    }) {
-        return Err(plan_error(format!(
-            "{}: open CONFIG changed core's caller upstreams at {pointer}",
-            s.name
-        )));
+    let reencode = || plan_error(format!("{}: open CONFIG cannot be re-encoded", s.name));
+    let original = operator.and_then(|bag| bag.pointer(pointer));
+    {
+        let (mut parent, key) = core_value_slot(settled, pointer, s.name)?;
+        let answer = parent.view().get(&key);
+        if !answer.is_none_or(|answer| {
+            answer.is_null()
+                || answer.same_value(
+                    &described
+                        .upstream_binding_facts(s.caller_upstreams, s.token_exchange_upstreams),
+                )
+        }) {
+            return Err(plan_error(format!(
+                "{}: open CONFIG changed core's caller upstreams at {pointer}",
+                s.name
+            )));
+        }
+        if unchanged(answer, original) {
+            return Ok(None);
+        }
+        if let Some(original) = original {
+            parent.insert(&key, original).map_err(|_| reencode())?;
+        } else {
+            parent.remove(&key);
+        }
     }
-    let original = operator.and_then(|bag| json::pointer(bag, pointer));
-    if original == answer {
-        return Ok(None);
-    }
-    if let Some(original) = original {
-        parent.insert(&key, original.clone());
-    } else {
-        parent.remove(&key);
-    }
-    json::to_vec(settled)
-        .map(SecureVec::from)
-        .map(Some)
-        .map_err(|_| plan_error(format!("{}: open CONFIG cannot be re-encoded", s.name)))
+    settled.to_secure_vec().map(Some).map_err(|_| reencode())
 }
 
 /// LEGACY-KEYFILE-MARKER r2 (IF r35 M-1): core migration vocabulary, written by core alone.
@@ -1096,9 +1110,9 @@ fn refuse_operator_marker(s: &InstanceSpec<'_>) -> Result<(), OpenError> {
     if !mentions_marker(s.config_json) {
         return Ok(());
     }
-    let held = json::parse_value(s.config_json)
+    let held = SecureJson::parse(s.config_json)
         .ok()
-        .is_some_and(|v| v.as_object().is_some_and(|m| m.contains_key(&MIGRATED)));
+        .is_some_and(|bag| bag.view().get(MIGRATED).is_some());
     if held {
         return Err(plan_error(format!(
             "{}: `{MIGRATED}` is core migration vocabulary and cannot appear in a configuration",
@@ -1133,10 +1147,10 @@ fn check_marks(s: &InstanceSpec<'_>, marks: &[Box<str>], secret: &[&str]) -> Res
             s.name
         )));
     }
-    let doc = json::parse_value(s.config_json)
+    let doc = SecureJson::parse(s.config_json)
         .map_err(|_| plan_error(format!("{}: the config is not JSON", s.name)))?;
     for mark in marks {
-        let present = json::pointer(&doc, mark).is_some_and(|v| !v.is_null());
+        let present = doc.pointer(mark).is_some_and(|v| !v.is_null());
         if !present || !secret.iter().any(|p| declares(p, mark)) {
             return Err(plan_error(format!(
                 "{}: {mark} is not a secret position of module {}",
@@ -1147,54 +1161,73 @@ fn check_marks(s: &InstanceSpec<'_>, marks: &[Box<str>], secret: &[&str]) -> Res
     Ok(())
 }
 
-/// r2 §2: `"$migrated": {"legacy": [..]}` at the top of the bound bag, the marks deduplicated in order.
-fn insert_marker(v: &mut json::Value, marks: &[Box<str>], name: &str) -> Result<(), OpenError> {
-    let mut legacy: Vec<&str> = Vec::with_capacity(marks.len());
+/// r2 §2: `"$migrated": {"legacy": [..]}` at the top of the bound bag, the marks deduplicated in order. The
+/// marker is core text (declared pointers), entered as a core-built value.
+fn insert_marker(v: &mut SecureJson, marks: &[Box<str>], name: &str) -> Result<(), OpenError> {
+    let mut legacy: Vec<json::Value> = Vec::with_capacity(marks.len());
     for mark in marks {
-        if !legacy.contains(&&**mark) {
-            legacy.push(mark);
+        if !legacy.iter().any(|held| held.as_str() == Some(&**mark)) {
+            legacy.push(json::Value::from(&**mark));
         }
     }
-    let text = json::to_string(&legacy).unwrap_or_default();
-    let marker = json::parse_value(format!(r#"{{"legacy":{text}}}"#).as_bytes())
+    let mut marker = json::Map::new();
+    marker.insert("legacy", json::Value::from(legacy));
+    let inserted = v
+        .root_mut()
+        .insert_value(MIGRATED, &json::Value::from(marker))
         .map_err(|_| plan_error(format!("{name}: core cannot write `{MIGRATED}`")))?;
-    v.as_object_mut()
-        .ok_or_else(|| plan_error(format!("{name}: a marked config is not a JSON object")))?
-        .insert(MIGRATED, marker);
+    if !inserted {
+        return Err(plan_error(format!(
+            "{name}: a marked config is not a JSON object"
+        )));
+    }
     Ok(())
 }
 
+/// A settled answer (open CONFIG, `what`) the custody tree does not read. An object that repeats a member name is
+/// its own refusal (a plugin's settled answer is read fail-closed: nothing hides behind a later member). Core
+/// text naming the instance, never a value.
+fn settled_unreadable(name: &str, what: &str, bytes: &[u8]) -> OpenError {
+    if SecureJson::parse(bytes).is_ok() {
+        plan_error(format!(
+            "{name}: {what} repeats a member name in one object; nothing is written back"
+        ))
+    } else {
+        plan_error(format!("{name}: {what} is not valid JSON"))
+    }
+}
+
 /// r2 §4: a settled CONFIG with `$migrated` at its top level, re-encoded without it (None = nothing to strip).
-fn strip_marker(config: &[u8], name: &str) -> Result<Option<Vec<u8>>, OpenError> {
+fn strip_marker(config: &[u8], name: &str) -> Result<Option<SecureVec>, OpenError> {
     if !mentions_marker(config) {
         return Ok(None);
     }
-    let mut v = json::parse_value(config)
-        .map_err(|_| plan_error(format!("{name}: open CONFIG is not valid JSON")))?;
-    let Some(map) = v.as_object_mut() else {
-        return Ok(None);
-    };
-    if map.remove(&MIGRATED).is_none() {
+    let mut v = SecureJson::parse_settled(config)
+        .map_err(|_| settled_unreadable(name, "open CONFIG", config))?;
+    if !v.root_mut().remove(MIGRATED) {
         return Ok(None);
     }
-    json::to_vec(&v)
+    v.to_secure_vec()
         .map(Some)
         .map_err(|_| plan_error(format!("{name}: open CONFIG cannot be re-encoded")))
 }
 
 /// How many `{"$dest": n}` handles the bound config holds.
-fn count_dests(v: &json::Value) -> u32 {
-    match v.get_type() {
-        json::JsonType::Object => match v.as_object() {
-            Some(map) if map.contains_key(&"$dest") => 1,
-            Some(map) => map.iter().map(|(_, v)| count_dests(v)).sum(),
-            None => 0,
-        },
-        json::JsonType::Array => v
-            .as_array()
-            .map_or(0, |items| items.iter().map(count_dests).sum()),
+fn count_dests(v: SecureJsonView<'_>) -> u32 {
+    match v.kind() {
+        JsonKind::Object if v.get("$dest").is_some() => 1,
+        JsonKind::Object => v.members().map(|(_, v)| count_dests(v)).sum(),
+        JsonKind::Array => v.items().map(count_dests).sum(),
         _ => 0,
     }
+}
+
+/// The bound bag as the open chain keeps it (H-engine-loader-wipe L5): a zeroed buffer the bag is copied into
+/// byte by byte (`secure::copy_bytes`), never by `memcpy`, so no copy of it is left in a vector register.
+fn chain_config(bound: &[u8]) -> Vec<u8> {
+    let mut config = vec![0; bound.len()];
+    busbar_plugin_sdk::secure::copy_bytes(&mut config, bound);
+    config
 }
 
 /// An image and the config bound for one instance-to-be, before any plugin entry of that instance runs.
@@ -1369,7 +1402,7 @@ impl Registry {
         let marked = !marks.is_empty();
         let rewrite = writes_core || !ups.is_empty() || marked;
         let (bound, dests) = if rewrite || !dest_paths.is_empty() {
-            let mut v: json::Value = json::parse_value(resolved.as_slice()).map_err(|e| {
+            let mut v = SecureJson::parse(resolved.as_slice()).map_err(|e| {
                 plan_error(format!("{}: the bound config is not JSON: {e}", s.name))
             })?;
             if marked {
@@ -1383,9 +1416,12 @@ impl Registry {
                 s.route_auth,
                 s.name,
             )?;
-            let dests = count_dests(&v);
+            let dests = count_dests(v.view());
             if rewrite {
-                (SecureVec::from(json::to_vec(&v).unwrap_or_default()), dests)
+                let bound = v.to_secure_vec().map_err(|_| {
+                    plan_error(format!("{}: the bound config cannot be re-encoded", s.name))
+                })?;
+                (bound, dests)
             } else {
                 (resolved, dests)
             }
@@ -1490,7 +1526,7 @@ impl Registry {
         drv.run::<K, _>(ENTRY_OPEN, max_out, req, move |req, out| {
             if flags & busbar_plugin_sdk::plugin::OPEN_DRY_RUN != 0 {
                 let (answer, attempted) = check_host::run(|host| {
-                    header.open::<K>(host, req.bytes().to_vec(), flags, out)
+                    header.open::<K>(host, chain_config(req.bytes()), flags, out)
                 });
                 if attempted {
                     drop(answer);
@@ -1500,7 +1536,7 @@ impl Registry {
                 answer.into()
             } else {
                 header
-                    .open::<K>(host, req.bytes().to_vec(), flags, out)
+                    .open::<K>(host, chain_config(req.bytes()), flags, out)
                     .into()
             }
         })
@@ -1706,7 +1742,7 @@ impl Registry {
                 self.keep_settled(
                     s.name,
                     Settled {
-                        config_json: SecureVec::from(s.config_json.to_vec()),
+                        config_json: SecureVec::from(s.config_json),
                         core_cfg: Vec::new(),
                         answered: false,
                     },
@@ -1719,8 +1755,9 @@ impl Registry {
             .binder
             .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
             .map_err(|e| bind_error(s.name, e))?;
-        let mut settled = json::parse_value(config_json.as_slice())
-            .map_err(|_| plan_error(format!("{}: open CONFIG is not valid JSON", s.name)))?;
+        // A plugin's settled answer is read fail-closed: a repeated member name refuses it (`parse_settled`).
+        let mut settled = SecureJson::parse_settled(config_json.as_slice())
+            .map_err(|_| settled_unreadable(s.name, "open CONFIG", config_json.as_slice()))?;
         let leaked = |at: &str| {
             plan_error(format!(
                 "{}: the settled configuration holds a secret value resolved for this instance at \
@@ -1728,12 +1765,15 @@ impl Registry {
                 s.name
             ))
         };
-        let operator = json::parse_value(s.config_json).ok();
+        let operator = SecureJson::parse(s.config_json).ok();
         let secret_paths: Vec<&str> = described.paths(tag::D_SECRET_PATH).collect();
-        let mut at = SecureString::new();
-        if let Some(pointer) =
-            resolved_secret_at(&settled, &mut at, operator.as_ref(), &secret_paths, scrub)
-        {
+        if let Some(pointer) = resolved_secret_at(
+            settled.view(),
+            &SecureString::new(),
+            operator.as_ref(),
+            &secret_paths,
+            scrub,
+        ) {
             return Err(leaked(&pointer));
         }
         let restored = described.restore_core_values(
@@ -1746,7 +1786,7 @@ impl Registry {
         let config_json =
             match restore_upstream_facts(&mut settled, operator.as_ref(), described, s)? {
                 Some(bytes) => bytes,
-                None if restored => json::to_vec(&settled).map(SecureVec::from).map_err(|_| {
+                None if restored => settled.to_secure_vec().map_err(|_| {
                     plan_error(format!("{}: open CONFIG cannot be re-encoded", s.name))
                 })?,
                 None => config_json,
@@ -1779,14 +1819,33 @@ impl Registry {
             let (section, name, value) = core_cfg_record(&rec).map_err(fault)?;
             match self.binder.unbind_refs(id, value) {
                 Ok(value_json) => {
-                    let held = match json::parse_value(value_json.as_slice()) {
-                        Ok(value) => {
-                            let mut at = SecureString::new();
-                            resolved_secret_at(&value, &mut at, None, &[], scrub)
+                    let what = || format!("open CORE_CFG section {section}");
+                    let held = match SecureJson::parse_settled(value_json.as_slice()) {
+                        Ok(value) => resolved_secret_at(
+                            value.view(),
+                            &SecureString::new(),
+                            None,
+                            &[],
+                            scrub,
+                        ),
+                        Err(_) if SecureJson::parse(value_json.as_slice()).is_ok() => {
+                            return Err(settled_unreadable(
+                                s.name,
+                                &what(),
+                                value_json.as_slice(),
+                            ));
                         }
-                        Err(_) => scrub
-                            .holds(&String::from_utf8_lossy(value_json.as_slice()))
-                            .then(String::new),
+                        // Not JSON: the text itself, read in place (no copy of it is made).
+                        Err(_) => match core::str::from_utf8(value_json.as_slice()) {
+                            Ok(text) => scrub.holds(text).then(String::new),
+                            Err(_) => {
+                                return Err(plan_error(format!(
+                                    "{}: {} is neither JSON nor UTF-8 text; nothing is written back",
+                                    s.name,
+                                    what()
+                                )));
+                            }
+                        },
                     }
                     .or_else(|| {
                         scrub
@@ -2269,11 +2328,11 @@ mod tests {
 
     /// The pointer the #430 refusal of `settled` names (`operator`: the bag as written).
     fn refusal_pointer(settled: &str, operator: Option<&str>, scrub: &Scrub) -> Option<String> {
-        let operator = operator.map(|bag| json(bag.as_bytes()));
-        let mut at = SecureString::new();
+        let operator = operator.map(|bag| SecureJson::parse(bag.as_bytes()).unwrap());
+        let settled = SecureJson::parse_settled(settled.as_bytes()).unwrap();
         resolved_secret_at(
-            &json(settled.as_bytes()),
-            &mut at,
+            settled.view(),
+            &SecureString::new(),
             operator.as_ref(),
             &[],
             scrub,
@@ -2302,6 +2361,33 @@ mod tests {
             &format!(r#"{{"outer":{{"{LEAK_CANARY}":{{"x":"{LEAK_CANARY}"}}}}}}"#),
             Some(&format!(r#"{{"outer":{{"{LEAK_CANARY}":{{}}}}}}"#)),
         );
+    }
+
+    #[test]
+    fn a_settled_bag_repeating_a_member_name_is_refused_naming_the_instance_only() {
+        let bag = br#"{"a":"first","a":"second"}"#;
+        let e = strip_marker(br#"{"$migrated":1,"a":"x","a":"y"}"#, "inst")
+            .err()
+            .expect("a repeated member refuses the settled bag");
+        let OpenError::Config { text, .. } = e else {
+            panic!("CONFIG");
+        };
+        assert!(
+            text.starts_with("inst: open CONFIG repeats a member name"),
+            "{text}"
+        );
+        let OpenError::Config { text, .. } = settled_unreadable("inst", "open CONFIG", bag) else {
+            panic!("CONFIG");
+        };
+        assert!(
+            !text.contains("first") && !text.contains("second"),
+            "{text}"
+        );
+        let OpenError::Config { text, .. } = settled_unreadable("inst", "open CONFIG", b"{nope")
+        else {
+            panic!("CONFIG");
+        };
+        assert!(text.ends_with("is not valid JSON"), "{text}");
     }
 
     #[test]

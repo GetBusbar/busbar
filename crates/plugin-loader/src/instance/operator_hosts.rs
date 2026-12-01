@@ -33,9 +33,11 @@
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonType, JsonValueTrait as _, Value};
+use busbar_contract::json;
 use busbar_contract::net::{IpAddr, Ipv6Addr};
-use busbar_contract::secure::{decode_json_string, SecureString, SecureVec};
+use busbar_contract::secure::{
+    decode_json_string, JsonKind, SecureJson, SecureJsonView, SecureString, SecureVec,
+};
 use busbar_contract::spans::{resolve_pointer, Resolved};
 use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::need::egress;
@@ -191,9 +193,9 @@ pub(super) fn judge_operator_hosts(
     if open.is_empty() {
         return Ok(());
     }
-    let doc = json::parse_value(config).ok();
+    let doc = SecureJson::parse(config).ok();
     if let Some(doc) = &doc {
-        plain(doc, paths, &secret, &mut open, &mut Vec::new())
+        plain(doc.view(), paths, &secret, &mut open, &mut Vec::new())
             .map_err(|setting| refusal(name, module, Some(&setting)))?;
     }
     if open.is_empty() {
@@ -227,44 +229,32 @@ fn fetch_tokens(paths: &[EndpointPath]) -> Vec<Vec<String>> {
 }
 
 /// Every concrete position of `doc` a `fetch` path of `paths` names, with its node, in document order.
-fn at_fetch_positions<'v>(doc: &'v Value, paths: &[EndpointPath]) -> Vec<(Vec<String>, &'v Value)> {
+fn at_fetch_positions<'v>(
+    doc: SecureJsonView<'v>,
+    paths: &[EndpointPath],
+) -> Vec<(Vec<String>, SecureJsonView<'v>)> {
     let mut out = Vec::new();
     for pattern in fetch_tokens(paths) {
-        walk(doc, &pattern, &mut Vec::new(), &mut out, false);
+        walk(doc, &pattern, &mut Vec::new(), &mut out);
     }
     out
 }
 
 /// INTERFACE-MOVE row 26: every concrete position of `doc` a `browser-redirect` path of `paths` names, with its
-/// node, in document order, as (concrete pointer, node): the same walk the `fetch` reading uses.
+/// node, in document order, as (concrete pointer, node): the same walk the `fetch` reading uses. Designer 2A R11
+/// (every value the next reader might take) holds by the reading itself: a settled bag that repeats a member
+/// name is refused before it is walked (`SecureJson::parse_settled`), so each position holds one value.
 pub(crate) fn at_browser_redirect_positions<'v>(
-    doc: &'v Value,
+    doc: SecureJsonView<'v>,
     paths: &[EndpointPath],
-) -> Vec<(String, &'v Value)> {
-    browser_redirect_values(doc, paths, false)
-}
-
-/// Designer 2A R11: [`at_browser_redirect_positions`] keeping EVERY occurrence, a member a JSON object repeats
-/// included, so a check over a bag that will be written back judges each value the next reader might take.
-pub(crate) fn every_browser_redirect_value<'v>(
-    doc: &'v Value,
-    paths: &[EndpointPath],
-) -> Vec<(String, &'v Value)> {
-    browser_redirect_values(doc, paths, true)
-}
-
-fn browser_redirect_values<'v>(
-    doc: &'v Value,
-    paths: &[EndpointPath],
-    every: bool,
-) -> Vec<(String, &'v Value)> {
+) -> Vec<(String, SecureJsonView<'v>)> {
     let mut out = Vec::new();
     for path in paths
         .iter()
         .filter(|p| p.purpose == Purpose::BrowserRedirect)
     {
         let pattern: Vec<String> = path.tokens.iter().map(|t| t.to_string()).collect();
-        walk(doc, &pattern, &mut Vec::new(), &mut out, every);
+        walk(doc, &pattern, &mut Vec::new(), &mut out);
     }
     out.into_iter()
         .map(|(at, node)| (pointer_of(&at), node))
@@ -272,40 +262,35 @@ fn browser_redirect_values<'v>(
 }
 
 /// The nodes under `node` the rest of `pattern` names (`*` = every member or element); a position reached twice
-/// is kept once unless `every`.
+/// is kept once.
 fn walk<'v>(
-    node: &'v Value,
+    node: SecureJsonView<'v>,
     pattern: &[String],
     at: &mut Vec<String>,
-    out: &mut Vec<(Vec<String>, &'v Value)>,
-    every: bool,
+    out: &mut Vec<(Vec<String>, SecureJsonView<'v>)>,
 ) {
     let Some((head, rest)) = pattern.split_first() else {
-        if every || !out.iter().any(|(p, _)| p == at) {
+        if !out.iter().any(|(p, _)| p == at) {
             out.push((at.clone(), node));
         }
         return;
     };
-    match node.get_type() {
-        JsonType::Object => {
-            if let Some(map) = node.as_object() {
-                for (key, child) in map.iter() {
-                    if head == "*" || head == key {
-                        at.push(key.to_owned());
-                        walk(child, rest, at, out, every);
-                        at.pop();
-                    }
+    match node.kind() {
+        JsonKind::Object => {
+            for (key, child) in node.members() {
+                if head == "*" || key.eq_str(head) {
+                    at.push(key.expose().to_owned());
+                    walk(child, rest, at, out);
+                    at.pop();
                 }
             }
         }
-        JsonType::Array => {
-            if let Some(items) = node.as_array() {
-                for (i, child) in items.iter().enumerate() {
-                    if head == "*" || *head == i.to_string() {
-                        at.push(i.to_string());
-                        walk(child, rest, at, out, every);
-                        at.pop();
-                    }
+        JsonKind::Array => {
+            for (i, child) in node.items().enumerate() {
+                if head == "*" || *head == i.to_string() {
+                    at.push(i.to_string());
+                    walk(child, rest, at, out);
+                    at.pop();
                 }
             }
         }
@@ -317,7 +302,7 @@ fn walk<'v>(
 /// strikes the endpoints it names; each strike is pushed to `grants` as (setting, `host:port`). Err(setting): a
 /// value there names a host without a port (point 2).
 fn plain(
-    doc: &Value,
+    doc: SecureJsonView<'_>,
     paths: &[EndpointPath],
     secret: &[Vec<String>],
     open: &mut Vec<(Host, u16)>,
@@ -339,7 +324,7 @@ fn plain(
 /// (outside a secret position) that names a host, as (concrete pointer, host, port as stated): one entry per host
 /// a URL's comma host list names ([`authority_of`]), each at the same pointer.
 fn fetch_values(
-    doc: &Value,
+    doc: SecureJsonView<'_>,
     paths: &[EndpointPath],
     secret: &[Vec<String>],
 ) -> Vec<(String, Host, Option<u16>)> {
@@ -348,7 +333,10 @@ fn fetch_values(
         if secret.iter().any(|p| names(p, &at)) {
             continue;
         }
-        let Some(listed) = node.as_str().and_then(written_authority) else {
+        let Some(listed) = node
+            .as_text()
+            .and_then(|text| written_authority(text.expose()))
+        else {
             continue;
         };
         let pointer = pointer_of(&at);
@@ -372,36 +360,35 @@ fn fetch_values(
 /// so the settled bag may hold one there only when the operator's own bag holds that same reference at one of
 /// the image's `fetch` positions (moved, never new and never another): the pointer of the first one that is not.
 pub(crate) fn settled_unwritten_host(
-    operator: Option<&Value>,
-    settled: &Value,
+    operator: Option<&SecureJson>,
+    settled: &SecureJson,
     paths: &[EndpointPath],
     secret: &[&str],
 ) -> Option<String> {
     let secret: Vec<Vec<String>> = secret.iter().filter_map(|p| tokens(p)).collect();
     let written: Vec<(Host, Option<u16>)> = operator
-        .map(|doc| fetch_values(doc, paths, &secret))
+        .map(|doc| fetch_values(doc.view(), paths, &secret))
         .unwrap_or_default()
         .into_iter()
         .map(|(_, host, port)| (host, port))
         .collect();
-    if let Some(at) = fetch_values(settled, paths, &secret)
+    if let Some(at) = fetch_values(settled.view(), paths, &secret)
         .into_iter()
         .find(|(_, host, port)| !written.iter().any(|(h, p)| h == host && p == port))
         .map(|(at, _, _)| at)
     {
         return Some(at);
     }
-    let is_reference = |node: &Value| matches!(node.get_type(), JsonType::Object);
-    let references: Vec<&Value> = operator
-        .map(|doc| at_fetch_positions(doc, paths))
+    let references: Vec<SecureJsonView<'_>> = operator
+        .map(|doc| at_fetch_positions(doc.view(), paths))
         .unwrap_or_default()
         .into_iter()
         .map(|(_, node)| node)
-        .filter(|node| is_reference(node))
+        .filter(|node| node.is_object())
         .collect();
-    at_fetch_positions(settled, paths)
+    at_fetch_positions(settled.view(), paths)
         .into_iter()
-        .find(|(_, node)| is_reference(node) && !references.contains(node))
+        .find(|(_, node)| node.is_object() && !references.iter().any(|held| held.same(*node)))
         .map(|(at, _)| pointer_of(&at))
 }
 
@@ -521,10 +508,10 @@ impl Registry {
             .map(|d| d.paths(tag::D_REF_PATH).filter_map(tokens).collect())
             .unwrap_or_default();
         // A bag that is not JSON names no host: every gated endpoint stays unnamed.
-        let doc = json::parse_value(s.config_json).ok();
+        let doc = SecureJson::parse(s.config_json).ok();
         let mut grants = Vec::new();
         if let Some(doc) = &doc {
-            plain(doc, paths, &secret, &mut open, &mut grants)
+            plain(doc.view(), paths, &secret, &mut open, &mut grants)
                 .map_err(|setting| refused_reach(s.name, module, Some(&setting)))?;
         }
         let deferring = unresolved == Unresolved::Defer;
@@ -545,8 +532,8 @@ impl Registry {
         // resolved for the comparison).
         let mut written: Vec<(String, Written)> = Vec::new();
         if let Some(doc) = &doc {
-            for (at, node) in at_fetch_positions(doc, paths) {
-                if !matches!(node.get_type(), JsonType::Object) {
+            for (at, node) in at_fetch_positions(doc.view(), paths) {
+                if !node.is_object() {
                     continue;
                 }
                 let pointer = pointer_of(&at);

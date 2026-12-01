@@ -34,6 +34,15 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub use busbar_plugin_sdk::secure::{moved_bytes, refuse_growth, wipe_counts};
 pub use busbar_plugin_sdk::secure::{Overflow, SecureVec, Tail};
 
+// The custody JSON tree: every settings bag core holds (DES-SECURE-JSON).
+mod json_tree;
+pub use json_tree::{
+    Duplicates, JsonRefused, Kind as JsonKind, SecretText, SecureJson, Slot as SecureJsonSlot,
+    View as SecureJsonView,
+};
+mod yaml_guard;
+pub use yaml_guard::SecureYaml;
+
 /// Secret text: a `String` that never hands out `&mut String`, so it grows only through
 /// [`SecureString::push_str`], which moves the text into a fresh block and wipes the old one.
 /// Drop wipes the live text (adoption scrubbed the spare). `Debug` prints the length; there is no `Display`. Equality is

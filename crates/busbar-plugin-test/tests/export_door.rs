@@ -238,14 +238,14 @@ impl ConfigBinder for Dests {
         _: &[&str],
         _: &[&str],
         _: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         unreachable!("the export pump binds no config")
     }
     fn resolve_refs<'a>(
         &'a self,
         _: u64,
         _: u32,
-        _: Vec<u8>,
+        _: SecureVec,
         _: &'a dyn RefSource,
     ) -> BoxFut<'a, Result<SecureVec, BindError>> {
         unreachable!("the export pump resolves no reference")
@@ -259,7 +259,7 @@ impl ConfigBinder for Dests {
         _: &[&str],
         _: &[&str],
         _: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         unreachable!("the export pump binds no config")
     }
     fn unbind_refs(&self, _: u64, _: &[u8]) -> Result<SecureVec, BindError> {

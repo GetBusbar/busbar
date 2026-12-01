@@ -4,8 +4,8 @@
 //! Core-owned mapping of admitted instances' actual CONFIG answers into the migration writer.
 
 use super::Configured;
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-use busbar_contract::secure::SecureString;
+use busbar_contract::json;
+use busbar_contract::secure::{SecureJson, SecureJsonView as View, SecureString, SecureVec};
 use busbar_plugin_loader::instance::{Described, Settled};
 use busbar_plugin_sdk::{records::tag, types::KindCode};
 
@@ -15,7 +15,7 @@ pub(super) fn answer(
     described: &Described,
     settled: Settled,
 ) -> Result<busbar_migrate::Settled, String> {
-    let config = json::parse_value(settled.config_json.as_slice())
+    let config = SecureJson::parse_settled(settled.config_json.as_slice())
         .map_err(|_| format!("CONFIG: instance {index} returned invalid CONFIG"))?;
     let registrations: Vec<_> = described.registration_paths().collect();
     let core = busbar_kernel::upstreams::core_secret_paths(&config, &registrations)
@@ -24,7 +24,7 @@ pub(super) fn answer(
         .map_err(|errors| format!("CONFIG: instance {index}: {}", errors.join("; ")))?;
     let mut allowed_lifts = std::collections::BTreeSet::new();
     for path in described.paths(tag::D_SECRET_PATH) {
-        expand(&config, path, &mut allowed_lifts)?;
+        expand(config.view(), path, &mut allowed_lifts)?;
     }
     allowed_lifts.retain(|path| {
         !consumed.iter().any(|prefix| {
@@ -37,18 +37,18 @@ pub(super) fn answer(
     allowed_lifts.extend(core);
     // The literals this instance was handed at its declared secret positions (#441): the settled
     // document may hold none of them in plaintext.
-    let known_secrets = json::parse_value(&instance.config)
+    let known_secrets = SecureJson::parse(&instance.config)
         .map(|input| {
             let mut positions = std::collections::BTreeSet::new();
             for path in described.paths(tag::D_SECRET_PATH) {
-                let _ = expand(&input, path, &mut positions);
+                let _ = expand(input.view(), path, &mut positions);
             }
             positions
                 .iter()
-                .filter_map(|position| json::pointer(&input, position))
-                .filter_map(|value| value.as_str())
+                .filter_map(|position| input.pointer(position))
+                .filter_map(|value| value.as_text())
                 .filter(|text| !text.is_empty())
-                .map(SecureString::from)
+                .map(|text| SecureString::from(text.expose()))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -99,9 +99,9 @@ pub(super) fn answer(
         .core_cfg
         .into_iter()
         .map(|fragment| {
-            let value = json::parse_value(fragment.value_json.as_slice())
+            let value = SecureJson::parse_settled(fragment.value_json.as_slice())
                 .map_err(|_| "invalid JSON".to_owned())
-                .and_then(|value| json::to_yaml(&value))
+                .and_then(|value| to_yaml(value.view()))
                 .map_err(|_| format!("CONFIG: instance {index} returned invalid CORE_CFG"))?;
             Ok(busbar_migrate::CoreCfg {
                 section: fragment.section,
@@ -149,8 +149,41 @@ pub(super) fn provider_credential(
     })
 }
 
+/// A plugin's settled CORE_CFG value as YAML (the migration writer's tree): numbers through the facade's one
+/// conversion ([`json::to_yaml`] of the number alone, a core-built value), text and names as the writer needs them.
+fn to_yaml(value: View<'_>) -> Result<busbar_contract::yaml::Value, String> {
+    use busbar_contract::json::JsonValueTrait as _;
+    use busbar_contract::secure::JsonKind;
+    use busbar_contract::yaml::Value as Yaml;
+    Ok(match value.kind() {
+        JsonKind::Null => Yaml::Null,
+        JsonKind::Bool => Yaml::Bool(value.as_bool().unwrap_or_default()),
+        JsonKind::String => Yaml::Text(
+            value
+                .as_text()
+                .map(|text| text.expose().to_owned())
+                .unwrap_or_default(),
+        ),
+        JsonKind::Number => {
+            let lexeme = value.number_text().map(|text| text.expose()).unwrap_or("0");
+            let number = json::parse_value(lexeme.as_bytes()).map_err(|_| "invalid JSON")?;
+            if !number.is_number() {
+                return Err("invalid JSON".to_owned());
+            }
+            json::to_yaml(&number)?
+        }
+        JsonKind::Array => Yaml::Array(value.items().map(to_yaml).collect::<Result<_, _>>()?),
+        JsonKind::Object => Yaml::Map(
+            value
+                .members()
+                .map(|(key, member)| Ok((Yaml::Text(key.expose().to_owned()), to_yaml(member)?)))
+                .collect::<Result<_, String>>()?,
+        ),
+    })
+}
+
 fn expand(
-    config: &json::Value,
+    config: View<'_>,
     pattern: &str,
     out: &mut std::collections::BTreeSet<String>,
 ) -> Result<(), String> {
@@ -181,7 +214,7 @@ fn expand(
             .collect::<Result<Vec<_>, String>>()?
     };
     fn walk(
-        node: &json::Value,
+        node: View<'_>,
         tokens: &[String],
         path: String,
         out: &mut std::collections::BTreeSet<String>,
@@ -190,16 +223,15 @@ fn expand(
             out.insert(path);
             return;
         };
-        if let Some(items) = node.as_array() {
+        if node.is_array() {
             if head == "*" {
-                for (index, child) in items.iter().enumerate() {
+                for (index, child) in node.items().enumerate() {
                     walk(child, rest, format!("{path}/{index}"), out);
                 }
-            } else if let Some(child) = json::pointer_index(head).and_then(|index| items.get(index))
-            {
+            } else if let Some(child) = json::pointer_index(head).and_then(|index| node.at(index)) {
                 walk(child, rest, format!("{path}/{head}"), out);
             }
-        } else if let Some(child) = node.get(head.as_str()) {
+        } else if let Some(child) = node.get(head) {
             let escaped = head.replace('~', "~0").replace('/', "~1");
             walk(child, rest, format!("{path}/{escaped}"), out);
         }
@@ -223,8 +255,13 @@ pub(super) fn candidate(
     for (name, pointers) in planes {
         let empty = busbar_contract::yaml::Value::Map(Vec::new());
         let bag = doc.get(name.as_str()).unwrap_or(&empty);
-        let authored =
-            json::to_value(bag).map_err(|_| format!("CONFIG: {name}: settled bag is not JSON"))?;
+        // The bag is written straight into custody and read into the custody tree: no sonic tree holds it.
+        let mut written = SecureVec::new();
+        json::to_writer(&mut written, bag)
+            .map_err(|_| format!("CONFIG: {name}: settled bag is not JSON"))?;
+        let authored = SecureJson::parse(&written)
+            .map_err(|_| format!("CONFIG: {name}: settled bag is not JSON"))?;
+        drop(written);
         let pointers: Vec<_> = pointers.iter().map(String::as_str).collect();
         library
             .declared(name, name, &authored, &pointers)
@@ -241,8 +278,8 @@ pub(super) fn candidate(
 /// directory). Refusals name the instance and pointer only, never a value.
 pub(super) fn guard_marked(
     shown: &str,
-    bound: &json::Value,
-    settled: &json::Value,
+    bound: View<'_>,
+    settled: View<'_>,
     secret_patterns: &[&str],
     marked: &[String],
     original: &dyn Fn(&str) -> Option<busbar_contract::secure::SecureString>,
@@ -257,7 +294,12 @@ pub(super) fn guard_marked(
     for pointer in &slots {
         let before = at(bound, pointer);
         let after = at(settled, pointer);
-        if before == after {
+        let unchanged = match (before, after) {
+            (None, None) => true,
+            (Some(before), Some(after)) => before.same(after),
+            _ => false,
+        };
+        if unchanged {
             continue;
         }
         let is_marked = marked.contains(pointer);
@@ -288,12 +330,11 @@ pub(super) fn guard_marked(
 }
 
 /// `{file: F}` exactly: one key, a string.
-fn file_target(value: &json::Value) -> Option<&str> {
-    let object = value.as_object()?;
-    if object.len() != 1 {
+fn file_target(value: View<'_>) -> Option<&str> {
+    if !value.is_object() || value.len() != 1 {
         return None;
     }
-    object.get(&"file")?.as_str()
+    value.get("file")?.as_text().map(|file| file.expose())
 }
 
 /// A key-file name core may write: non-empty, at most 4096 bytes, no C0, DEL or C1 character.
@@ -302,42 +343,44 @@ fn key_file_name(file: &str) -> bool {
 }
 
 /// B-S2: `a` and `b` are equal everywhere except at (and under) the `marked` pointers.
-fn equal_except(a: &json::Value, b: &json::Value, path: &str, marked: &[String]) -> bool {
+fn equal_except(a: View<'_>, b: View<'_>, path: &str, marked: &[String]) -> bool {
     if marked.iter().any(|pointer| pointer == path) {
         return true;
     }
-    if let (Some(x), Some(y)) = (a.as_object(), b.as_object()) {
-        return x.len() == y.len()
-            && x.iter().all(|(key, left)| {
-                y.get(&key).is_some_and(|right| {
+    if a.is_object() && b.is_object() {
+        return a.len() == b.len()
+            && a.members().all(|(key, left)| {
+                let key = key.expose();
+                b.get(key).is_some_and(|right| {
                     let escaped = key.replace('~', "~0").replace('/', "~1");
                     equal_except(left, right, &format!("{path}/{escaped}"), marked)
                 })
             });
     }
-    if let (Some(x), Some(y)) = (a.as_array(), b.as_array()) {
-        return x.len() == y.len()
-            && x.iter()
-                .zip(y.iter())
+    if a.is_array() && b.is_array() {
+        return a.len() == b.len()
+            && a.items()
+                .zip(b.items())
                 .enumerate()
                 .all(|(index, (left, right))| {
                     equal_except(left, right, &format!("{path}/{index}"), marked)
                 });
     }
-    a == b
+    a.same(b)
 }
 
 /// The value at an RFC 6901 `pointer` of `value`, if present.
-pub(super) fn at<'v>(value: &'v json::Value, pointer: &str) -> Option<&'v json::Value> {
+pub(super) fn at<'v>(value: View<'v>, pointer: &str) -> Option<View<'v>> {
     if pointer.is_empty() {
         return Some(value);
     }
     let mut node = value;
     for token in pointer.strip_prefix('/')?.split('/') {
         let token = token.replace("~1", "/").replace("~0", "~");
-        node = match node.as_array() {
-            Some(items) => items.get(token.parse::<usize>().ok()?)?,
-            None => node.get(token.as_str())?,
+        node = if node.is_array() {
+            node.at(token.parse::<usize>().ok()?)?
+        } else {
+            node.get(&token)?
         };
     }
     Some(node)
@@ -349,7 +392,7 @@ mod expansion_tests {
 
     #[test]
     fn array_positions_use_canonical_indexes_and_wildcards() {
-        let input = json::parse_value(br#"["a","b"]"#).unwrap();
+        let input = SecureJson::parse(br#"["a","b"]"#).unwrap();
         for (pattern, expected) in [
             ("/1", vec!["/1"]),
             ("/01", vec![]),
@@ -358,7 +401,7 @@ mod expansion_tests {
             ("/*", vec!["/0", "/1"]),
         ] {
             let mut paths = std::collections::BTreeSet::new();
-            expand(&input, pattern, &mut paths).unwrap();
+            expand(input.view(), pattern, &mut paths).unwrap();
             assert_eq!(
                 paths.iter().map(String::as_str).collect::<Vec<_>>(),
                 expected
