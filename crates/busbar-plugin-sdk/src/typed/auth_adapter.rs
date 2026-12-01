@@ -965,3 +965,85 @@ fn frame_record(t: u16, b: &[u8]) -> Option<FrameRecord<'_>> {
         _ => FrameRecord::Other,
     })
 }
+
+#[cfg(test)]
+mod outbound_records_tests {
+    use super::*;
+    use crate::records::{PairRec, RecHead};
+    use zerocopy::IntoBytes as _;
+
+    /// One framed record: head, body, zero padding to 8.
+    fn rec(out: &mut Vec<u8>, tag: u16, body: &[u8]) {
+        let len = u32::try_from(body.len()).expect("a short body");
+        out.extend_from_slice(RecHead { tag, _r: 0, len }.as_bytes());
+        out.extend_from_slice(body);
+        out.resize(out.len().next_multiple_of(8), 0);
+    }
+
+    #[test]
+    fn an_outbound_request_surfaces_a_non_utf8_scope_and_a_framing_fault() {
+        let mut bytes = Vec::new();
+        rec(&mut bytes, atag::O_METHOD, b"POST");
+        rec(&mut bytes, atag::O_URL, b"https://up.example/t");
+        rec(&mut bytes, atag::O_SCOPE, b"read \xff");
+        rec(&mut bytes, atag::O_CALLER_GRANT, b"grant");
+        // A head that runs past the bytes: the request's framing is broken here.
+        bytes.extend_from_slice(
+            RecHead {
+                tag: atag::O_BODY_SHA256,
+                _r: 0,
+                len: 32,
+            }
+            .as_bytes(),
+        );
+        let view = OutboundIn::at(&bytes);
+        // The typed accessors answer what they can (a non-UTF-8 scope reads as absent) ...
+        assert_eq!(view.method(), "POST");
+        assert_eq!(view.scope(), None);
+        // ... and the walk shows the plugin every record as sent, then where the framing broke.
+        let walked: Vec<_> = view.records().collect();
+        assert_eq!(
+            walked,
+            [
+                OutboundRecord::Method(b"POST"),
+                OutboundRecord::Url(b"https://up.example/t"),
+                OutboundRecord::Scope(b"read \xff"),
+                OutboundRecord::CallerGrant(b"grant"),
+                OutboundRecord::Malformed,
+            ]
+        );
+    }
+
+    #[test]
+    fn an_outbound_walk_names_every_record_and_keeps_duplicates() {
+        let mut bytes = Vec::new();
+        let mut pair = Vec::new();
+        pair.extend_from_slice(PairRec { name_len: 1, _r: 0 }.as_bytes());
+        pair.extend_from_slice(b"ab");
+        let fact = FactRec {
+            key: wire::F_NOW_S,
+            _r: 0,
+            value: 7,
+        };
+        rec(&mut bytes, tag::PAIR, &pair);
+        rec(&mut bytes, atag::O_CALLER_CRED, &pair);
+        rec(&mut bytes, atag::O_BODY_SHA256, &[9; 32]);
+        rec(&mut bytes, atag::O_SCOPE, b"a");
+        rec(&mut bytes, atag::O_SCOPE, b"b");
+        rec(&mut bytes, tag::FACT, fact.as_bytes());
+        rec(&mut bytes, atag::L_USERNAME, b"not an outbound record");
+        let walked: Vec<_> = OutboundIn::at(&bytes).records().collect();
+        assert_eq!(
+            walked,
+            [
+                OutboundRecord::Header(&pair),
+                OutboundRecord::CallerCred(&pair),
+                OutboundRecord::BodySha256(&[9; 32]),
+                OutboundRecord::Scope(b"a"),
+                OutboundRecord::Scope(b"b"),
+                OutboundRecord::Fact(fact.as_bytes()),
+                OutboundRecord::Other,
+            ]
+        );
+    }
+}
