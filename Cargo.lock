@@ -2963,6 +2963,7 @@ dependencies = [
 [[package]]
 name = "tikv-jemalloc-ctl"
 version = "0.6.1"
+source = "git+https://github.com/MattJackson/jemallocator?rev=e4192f28934715ffc931ec012a91c782d8f66293#e4192f28934715ffc931ec012a91c782d8f66293"
 dependencies = [
  "libc",
  "pastey",
