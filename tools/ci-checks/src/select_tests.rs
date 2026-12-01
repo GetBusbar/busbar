@@ -308,6 +308,7 @@ fn a_build_script_that_walks_out_leaves_its_unit_compile_unbounded() {
     scan_unit(
         &mut walks,
         &["crates/b"],
+        &["crates/b/build.rs"],
         &[(
             "crates/b/build.rs".to_owned(),
             r#"fn main() { read("../../x"); }"#.to_owned(),
@@ -318,6 +319,7 @@ fn a_build_script_that_walks_out_leaves_its_unit_compile_unbounded() {
     scan_unit(
         &mut test_walks,
         &["crates/b"],
+        &["crates/b/build.rs"],
         &[(
             "crates/b/tests/t.rs".to_owned(),
             r#"fn t() { read("../../x"); }"#.to_owned(),
@@ -366,7 +368,9 @@ fn packages_reads_path_dependencies_declarations_and_targets() {
                         {"name":"serde","kind":null},
                         {"name":"busbar-plugin-loader","path":"/r/crates/plugin-loader","kind":"dev"},
                         {"name":"outside","path":"/elsewhere/outside","kind":"build"}],
-        "targets":[{"name":"busbar_kernel"},{"name":"b-record-write"}],
+        "targets":[{"name":"busbar_kernel","kind":["lib"],"src_path":"/r/crates/busbar-kernel/src/lib.rs"},
+                   {"name":"build-script-build","kind":["custom-build"],"src_path":"/r/crates/busbar/build.rs"},
+                   {"name":"b-record-write","kind":["bench"],"src_path":"/r/crates/busbar-kernel/benches/b.rs"}],
         "metadata":{"busbar":{"select":{"reads":["docs","CHANGELOG.md"]}}}}]}"#;
     let rel = |abs: &str| abs.strip_prefix("/r/").map(str::to_owned);
     let got = packages(doc, &rel).expect("packages");
@@ -380,7 +384,13 @@ fn packages_reads_path_dependencies_declarations_and_targets() {
     assert_eq!(got[0].build_reads, None);
     assert_eq!(
         got[0].targets,
-        strings(&["b_record_write", "busbar_kernel"])
+        strings(&["b_record_write", "build_script_build", "busbar_kernel"])
+    );
+    assert_eq!(got[0].build_scripts, strings(&["crates/busbar/build.rs"]));
+    assert_eq!(
+        got[0].outside,
+        strings(&["crates/busbar/build.rs"]),
+        "a build script that is another package's file"
     );
 }
 
