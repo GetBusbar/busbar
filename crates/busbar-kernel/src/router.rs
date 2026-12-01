@@ -67,6 +67,106 @@ pub(crate) fn server_timing_on() -> bool {
     SERVER_TIMING_ENABLED.get().copied().unwrap_or(false)
 }
 
+const HEADER_STRICT_TRANSPORT_SECURITY: &str = "strict-transport-security";
+const HEADER_X_CONTENT_TYPE_OPTIONS: &str = "x-content-type-options";
+
+/// The standard security headers of `telemetry.response_headers` (`strict_transport_security`,
+/// `content_type_options`), their values made once at boot so an answer only refers to them.
+///
+/// Stamped on EVERY answer the native listener hands its transport, whatever produced it (a
+/// plane's or an upstream's answer, core's refusal, an admin answer), at the one place each
+/// answer's head is composed (`send_http` in the binary's native listener). A header the answer
+/// already carries is never replaced. `Strict-Transport-Security` only goes out over TLS
+/// (RFC 6797 §7.2); a `101` handover's head is left as it is.
+#[derive(Debug, Clone)]
+pub struct SecurityHeaders {
+    /// The whole `Strict-Transport-Security` value; `None` = not sent.
+    hsts: Option<axum::http::HeaderValue>,
+    nosniff: bool,
+}
+
+impl SecurityHeaders {
+    /// The policy `cfg` states. Boot-time: its HSTS value is written here, once.
+    #[must_use]
+    pub fn of(cfg: &crate::config::ResponseHeadersCfg) -> Self {
+        Self {
+            hsts: hsts_value(&cfg.strict_transport_security),
+            nosniff: cfg.content_type_options,
+        }
+    }
+
+    /// Stamp the headers this policy sends on one answer's head: `tls` = the answer goes out on a
+    /// TLS connection. Only names the head does not already carry are added.
+    pub fn stamp(
+        &self,
+        status: axum::http::StatusCode,
+        headers: &mut axum::http::HeaderMap,
+        tls: bool,
+    ) {
+        if status == axum::http::StatusCode::SWITCHING_PROTOCOLS {
+            return;
+        }
+        if let (true, Some(hsts)) = (tls, self.hsts.as_ref()) {
+            if let axum::http::header::Entry::Vacant(slot) = headers.entry(
+                axum::http::HeaderName::from_static(HEADER_STRICT_TRANSPORT_SECURITY),
+            ) {
+                slot.insert(hsts.clone());
+            }
+        }
+        if self.nosniff {
+            if let axum::http::header::Entry::Vacant(slot) = headers.entry(
+                axum::http::HeaderName::from_static(HEADER_X_CONTENT_TYPE_OPTIONS),
+            ) {
+                slot.insert(axum::http::HeaderValue::from_static("nosniff"));
+            }
+        }
+    }
+}
+
+/// The `Strict-Transport-Security` value `sts` states, `None` when it is switched off. `max-age=`
+/// plus at most 20 digits, `; includeSubDomains` and `; preload` fit the fixed buffer.
+fn hsts_value(sts: &crate::config::StrictTransportSecurityCfg) -> Option<axum::http::HeaderValue> {
+    if !sts.enabled {
+        return None;
+    }
+    let mut value = HeaderText::default();
+    std::fmt::Write::write_fmt(
+        &mut value,
+        format_args!(
+            "max-age={}{}{}",
+            sts.max_age,
+            if sts.include_subdomains {
+                "; includeSubDomains"
+            } else {
+                ""
+            },
+            if sts.preload { "; preload" } else { "" }
+        ),
+    )
+    .ok()?;
+    axum::http::HeaderValue::from_str(value.as_str()).ok()
+}
+
+static SECURITY_HEADERS: std::sync::OnceLock<SecurityHeaders> = std::sync::OnceLock::new();
+
+/// Set once at boot from `telemetry.response_headers` (restart-to-apply), before any listener
+/// serves: the policy [`stamp_security_headers`] applies for the life of the process.
+pub fn configure_security_headers(cfg: &crate::config::ResponseHeadersCfg) {
+    let _ = SECURITY_HEADERS.set(SecurityHeaders::of(cfg));
+}
+
+/// Stamp the process's security headers ([`configure_security_headers`]; never configured = the
+/// defaults: HSTS `max-age=31536000` over TLS, `nosniff`) on one answer's head.
+pub fn stamp_security_headers(
+    status: axum::http::StatusCode,
+    headers: &mut axum::http::HeaderMap,
+    tls: bool,
+) {
+    SECURITY_HEADERS
+        .get_or_init(|| SecurityHeaders::of(&crate::config::ResponseHeadersCfg::default()))
+        .stamp(status, headers, tls);
+}
+
 /// One request's `Server-Timing: busbar;dur=<ms>` measurement: Busbar's OWN added latency, the
 /// request's wall-clock MINUS the upstream round trip the forward path recorded while it ran
 /// [`ServerTiming::measure`] (`PlaneUnits::attempts`). A request that dispatched no upstream call
@@ -116,10 +216,10 @@ impl ServerTiming {
 
     /// The header's value as of now: `busbar;dur=<ms>`, written on the stack.
     #[must_use]
-    pub(crate) fn value(&self) -> ServerTimingValue {
+    pub(crate) fn value(&self) -> HeaderText {
         let total_us = crate::store::monotonic_ns().saturating_sub(self.start_ns) / 1000;
         let upstream_us = self.upstream_us.load(std::sync::atomic::Ordering::Relaxed);
-        let mut value = ServerTimingValue::default();
+        let mut value = HeaderText::default();
         // `busbar;dur=` plus at most 20 integer digits and `.NNN` fits the buffer.
         let _ = std::fmt::Write::write_fmt(
             &mut value,
@@ -132,15 +232,15 @@ impl ServerTiming {
     }
 }
 
-/// A `Server-Timing` header value, written into a fixed stack buffer so a measured response
-/// allocates no string for it.
+/// A response header value (`Server-Timing` per measured response, the HSTS value once at boot),
+/// written into a fixed stack buffer so it allocates no string.
 #[derive(Clone, Copy)]
-pub(crate) struct ServerTimingValue {
+pub(crate) struct HeaderText {
     bytes: [u8; 64],
     len: usize,
 }
 
-impl Default for ServerTimingValue {
+impl Default for HeaderText {
     fn default() -> Self {
         Self {
             bytes: [0; 64],
@@ -149,7 +249,7 @@ impl Default for ServerTimingValue {
     }
 }
 
-impl ServerTimingValue {
+impl HeaderText {
     /// The value's text.
     #[must_use]
     pub(crate) fn as_str(&self) -> &str {
@@ -157,7 +257,7 @@ impl ServerTimingValue {
     }
 }
 
-impl std::fmt::Write for ServerTimingValue {
+impl std::fmt::Write for HeaderText {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         let end = self.len + s.len();
         let dst = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;

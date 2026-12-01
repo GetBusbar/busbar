@@ -1309,6 +1309,10 @@
     "ResponseHeadersCfg": {
       "deny_unknown_fields": true,
       "fields": {
+        "content_type_options": {
+          "optional": true,
+          "type": "bool"
+        },
         "route_policy": {
           "optional": true,
           "type": "bool"
@@ -1316,6 +1320,10 @@
         "server_timing": {
           "optional": true,
           "type": "bool"
+        },
+        "strict_transport_security": {
+          "optional": true,
+          "type": "StrictTransportSecurityCfg"
         }
       },
       "kind": "struct",
@@ -1537,6 +1545,29 @@
         "settings": {
           "optional": true,
           "type": "serde_json::Map<String, serde_json::Value>"
+        }
+      },
+      "kind": "struct",
+      "transparent": false
+    },
+    "StrictTransportSecurityCfg": {
+      "deny_unknown_fields": true,
+      "fields": {
+        "enabled": {
+          "optional": true,
+          "type": "bool"
+        },
+        "include_subdomains": {
+          "optional": true,
+          "type": "bool"
+        },
+        "max_age": {
+          "optional": true,
+          "type": "u64"
+        },
+        "preload": {
+          "optional": true,
+          "type": "bool"
         }
       },
       "kind": "struct",
