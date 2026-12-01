@@ -382,10 +382,15 @@ async fn the_consent_screen_names_a_requested_scope_and_an_empty_grant() {
 }
 
 async fn public_client_code(origin: &str, client_id: &str) -> String {
+    public_client_code_with(origin, client_id, "").await
+}
+
+/// A code for `client_id`, its authorization request carrying `extra` (already encoded, `&`-led).
+async fn public_client_code_with(origin: &str, client_id: &str, extra: &str) -> String {
     let client = super::client();
     let mut jar = Jar::operator(true, OPERATOR);
     let authorize = format!(
-        "{origin}/authorize?response_type=code&client_id={client_id}&redirect_uri={}&scope={SCOPE}&code_challenge={CHALLENGE}&code_challenge_method=S256",
+        "{origin}/authorize?response_type=code&client_id={client_id}&redirect_uri={}&scope={SCOPE}&code_challenge={CHALLENGE}&code_challenge_method=S256{extra}",
         encode_component(REDIRECT_URI),
     );
     let (status, headers, body) =
@@ -528,4 +533,186 @@ async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
         401,
         "the token the reused code minted is revoked at the resource"
     );
+}
+
+/// RFC 7591 against the default ceiling, on the wire: with no `issuer.default_grant` written the
+/// ceiling is EMPTY, so a registration that names any scope is refused `invalid_client_metadata`
+/// (refused, never narrowed), while one naming no scope registers and its tokens grant nothing.
+#[tokio::test]
+async fn with_an_empty_default_grant_a_registration_naming_a_scope_is_refused() {
+    let (origin, app) = serve_with_scopes(&[]).await;
+    let response = super::client()
+        .post(format!("{origin}/register"))
+        .json(&json::json!({
+            "redirect_uris": [REDIRECT_URI],
+            "token_endpoint_auth_method": "none",
+            "response_types": ["code"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "client_name": "an agent",
+            "scope": SCOPE,
+        }))
+        .send()
+        .await
+        .expect("register");
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap();
+    assert_eq!(
+        status, 400,
+        "RFC 7591 s3.2.2: a scope past the empty ceiling is refused: {body}"
+    );
+    let error = json::parse_value(body.as_bytes()).expect("a registration error is JSON");
+    assert_eq!(
+        error["error"].as_str(),
+        Some("invalid_client_metadata"),
+        "{body}"
+    );
+
+    let response = super::client()
+        .post(format!("{origin}/register"))
+        .json(&json::json!({
+            "redirect_uris": [REDIRECT_URI],
+            "token_endpoint_auth_method": "none",
+            "response_types": ["code"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "client_name": "an agent",
+        }))
+        .send()
+        .await
+        .expect("register");
+    let status = response.status().as_u16();
+    let body = response.text().await.unwrap();
+    assert_eq!(
+        status, 201,
+        "a registration naming no scope is admitted: {body}"
+    );
+    let client_id = json::parse_value(body.as_bytes()).unwrap()["client_id"]
+        .as_str()
+        .expect("client_id")
+        .to_owned();
+    let (shown, granted) = shown_and_granted(&origin, &app, &client_id, "").await;
+    assert_eq!(granted, "", "an empty ceiling grants nothing");
+    assert_eq!(shown, "no scopes", "and the consent screen says so");
+}
+
+/// The plain posture's refresh grant (OAuth 2.1 s4.3, RFC 9700 s4.14.2): a public client's refresh
+/// token mints a new access token the protected resource admits, the refresh token is ROTATED, and
+/// presenting the spent one again is reuse: refused, and the rotated one dies with it.
+#[tokio::test]
+async fn a_refresh_token_is_rotated_and_its_reuse_revokes_the_family() {
+    let (origin, issuer) = serve().await;
+    let client_id = register_client(&origin).await;
+    let code = public_client_code(&origin, &client_id).await;
+    let client = super::client();
+    let token = |form: Vec<(&'static str, String)>| {
+        let client = client.clone();
+        let url = format!("{origin}/token");
+        async move {
+            let response = client.post(url).form(&form).send().await.unwrap();
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap();
+            let value = json::parse_value(body.as_bytes()).unwrap_or_default();
+            (status, value, body)
+        }
+    };
+    let (status, first, body) = token(vec![
+        ("grant_type", "authorization_code".into()),
+        ("code", code),
+        ("client_id", client_id.clone()),
+        ("redirect_uri", REDIRECT_URI.into()),
+        ("code_verifier", VERIFIER.into()),
+    ])
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let spent = first["refresh_token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a public client holding refresh_token gets one: {body}"))
+        .to_owned();
+    let refresh = |refresh_token: String| {
+        vec![
+            ("grant_type", "refresh_token".into()),
+            ("refresh_token", refresh_token),
+            ("client_id", client_id.clone()),
+        ]
+    };
+
+    let (status, second, body) = token(refresh(spent.clone())).await;
+    assert_eq!(status, 200, "the refresh token is redeemable: {body}");
+    let access = second["access_token"].as_str().expect("access_token");
+    let record = verified_claims(&issuer, access).await;
+    assert_eq!(record["scope"].as_str(), Some(SCOPE));
+    assert_eq!(
+        busbar_kernel::auth::audience::inspect_bearer(access, &origin),
+        busbar_kernel::auth::audience::Binding::Bound,
+        "a refreshed token carries the same audience"
+    );
+    let rotated = second["refresh_token"]
+        .as_str()
+        .expect("a rotated refresh token")
+        .to_owned();
+    assert_ne!(
+        rotated, spent,
+        "OAuth 2.1 s4.3.1: a public client's refresh token rotates"
+    );
+
+    let (status, reused, body) = token(refresh(spent)).await;
+    assert_eq!(status, 400, "a spent refresh token is refused: {body}");
+    assert_eq!(reused["error"].as_str(), Some("invalid_grant"), "{body}");
+    let (status, _, body) = token(refresh(rotated)).await;
+    assert_eq!(
+        status, 400,
+        "RFC 9700 s4.14.2: reuse revokes the family, the rotated token too: {body}"
+    );
+}
+
+/// The /mcp audience binding (RFC 8707): a grant made for the /mcp resource is redeemed only for
+/// it (another resource is `invalid_target`), and the token names that resource exactly, so the /mcp route (bound to
+/// it) admits the token.
+#[tokio::test]
+async fn a_token_is_minted_only_for_the_protected_mcp_resource() {
+    let (origin, issuer) = serve().await;
+    let client_id = register_client(&origin).await;
+    let exchange = |code: String, resource: String| {
+        let client_id = client_id.clone();
+        let url = format!("{origin}/token");
+        async move {
+            let response = super::client()
+                .post(url)
+                .form(&[
+                    ("grant_type", "authorization_code".to_owned()),
+                    ("code", code),
+                    ("client_id", client_id),
+                    ("redirect_uri", REDIRECT_URI.to_owned()),
+                    ("code_verifier", VERIFIER.to_owned()),
+                    ("resource", resource),
+                ])
+                .send()
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap();
+            (status, body)
+        }
+    };
+
+    let named = format!("&resource={}", encode_component(&origin));
+    let code = public_client_code_with(&origin, &client_id, &named).await;
+    let (status, body) = exchange(code, "https://elsewhere.example/mcp".to_owned()).await;
+    assert_eq!(
+        status, 400,
+        "a resource this deployment does not protect: {body}"
+    );
+    let error = json::parse_value(body.as_bytes()).unwrap();
+    assert_eq!(error["error"].as_str(), Some("invalid_target"), "{body}");
+
+    let code = public_client_code_with(&origin, &client_id, &named).await;
+    let (status, body) = exchange(code, origin.clone()).await;
+    assert_eq!(status, 200, "the protected resource itself: {body}");
+    let token = json::parse_value(body.as_bytes()).unwrap();
+    let access = token["access_token"].as_str().expect("access_token");
+    assert_eq!(
+        busbar_kernel::auth::audience::inspect_bearer(access, &origin),
+        busbar_kernel::auth::audience::Binding::Bound,
+        "the token names exactly the /mcp route's audience"
+    );
+    verified_claims(&issuer, access).await;
 }
