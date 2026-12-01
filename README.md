@@ -251,6 +251,10 @@ just a mounted volume — see [Durable store: giving persistence a writable
 volume](https://getbusbar.com/getting-started/) for the
 complete recipe. In 1.6.0-rc.1 dropped-in plugins, durable stores included, load on Linux only: macOS and Windows run the bundled plugins, with `memory` the only Store, until 1.6.0-rc.2 ([plugins](docs/plugins.md#plugins)).
 
+Plugin repositories build against this engine through one tag, `engine-green`, which CI moves only when the
+engine's full dev pipeline is green; every move retests each plugin, and plugins never repin (CI contract:
+GetBusbar/busbar-ci `docs/PLUGIN-PINNING.md`).
+
 ---
 
 ## Kubernetes
