@@ -404,6 +404,64 @@ fn test_response_headers_cfg_defaults_and_parses() {
     assert!(err.to_string().contains("unknown field"));
 }
 
+/// The standard security headers (testssl.sh: `HSTS not offered`, `security_headers --`) are ON by
+/// default, unlike the fingerprinting toggles: HSTS `max-age=31536000` with neither
+/// `includeSubDomains` nor `preload`, and `X-Content-Type-Options: nosniff`. Every part is the
+/// operator's to change, and each header can be switched off.
+#[test]
+fn security_response_headers_default_on_and_are_configurable() {
+    let default = serde_json::to_value(ResponseHeadersCfg::default()).expect("serializes");
+    assert_eq!(
+        default["strict_transport_security"],
+        serde_json::json!({
+            "enabled": true,
+            "max_age": 31_536_000_u64,
+            "include_subdomains": false,
+            "preload": false,
+        }),
+        "{default}"
+    );
+    assert_eq!(default["content_type_options"], serde_json::json!(true));
+
+    let cfg: ResponseHeadersCfg = busbar_contract::yaml::from_str(
+        "strict_transport_security:\n  max_age: 600\n  include_subdomains: true\n  preload: true\n\
+         content_type_options: false\n",
+    )
+    .expect("the security header keys parse");
+    let cfg = serde_json::to_value(cfg).expect("serializes");
+    assert_eq!(
+        cfg["strict_transport_security"],
+        serde_json::json!({
+            "enabled": true,
+            "max_age": 600,
+            "include_subdomains": true,
+            "preload": true,
+        }),
+        "{cfg}"
+    );
+    assert_eq!(cfg["content_type_options"], serde_json::json!(false));
+
+    let off: ResponseHeadersCfg =
+        busbar_contract::yaml::from_str("strict_transport_security: { enabled: false }")
+            .expect("HSTS can be switched off");
+    let off = serde_json::to_value(off).expect("serializes");
+    assert_eq!(
+        off["strict_transport_security"]["enabled"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        off["strict_transport_security"]["max_age"],
+        serde_json::json!(31_536_000_u64),
+        "an unstated part keeps its default"
+    );
+
+    let err = busbar_contract::yaml::from_str::<ResponseHeadersCfg>(
+        "strict_transport_security: { max_age: 1, typo: true }",
+    )
+    .expect_err("a typo'd HSTS key is refused");
+    assert!(err.to_string().contains("unknown field"), "{err}");
+}
+
 #[test]
 fn test_config_without_pools_parses() {
     let yaml = r#"
