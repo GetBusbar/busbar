@@ -24,7 +24,9 @@
 //!   only beneath `busbar-crypto-backend`, never by the facade itself: a FIPS build swaps the
 //!   backend and keeps the facade, and admits no unvalidated crypto crate (QE-BOOT-KEYCHECK). And
 //!   the seam itself links no third-party random source (`rand`, `rand_core`, `rand_chacha`,
-//!   `chacha20`, `getrandom`): its randomness is the backend's DRBG (#288).
+//!   `chacha20`, `getrandom`): its randomness is the backend's DRBG (#288). The engine's own workspace
+//!   alone (R5: green solo); `crypto-graph --bundle` also reads dist/default's graph, over the release
+//!   candidate's assembled manifest and lock.
 //! - `migrate-flag-text`, `migrate-retired-words`, `migrate-anchors`: the migrate-on-boot checks
 //!   (`migrate.rs`).
 //! - `migrate-overlay-separation`, `migrate-overlay-keys`, `migrate-overlay-docs`: the 1.5.5
@@ -120,8 +122,9 @@ const CHECKS: [&str; 23] = [
     "one-codec",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 19] = [
+const ARG_CHECKS: [&str; 20] = [
     "openapi-additive",
+    "crypto-graph",
     "openapi-breaking",
     "size",
     "fork-pins",
@@ -211,7 +214,7 @@ fn main() -> ExitCode {
             "no-stubs" => no_stubs::no_stubs(&root),
             "spdx-headers" => spdx::spdx_headers(&root),
             "no-serde-json" => no_serde_json::no_serde_json(&root),
-            "crypto-graph" => crypto_graph(&root),
+            "crypto-graph" => crypto_graph_cli(&root, rest),
             "migrate-flag-text" => migrate::flag_text(&root),
             "migrate-retired-words" => migrate::retired_words(&root),
             "migrate-anchors" => migrate::anchors(&root),
@@ -645,10 +648,10 @@ fn rel(root: &Path, file: &Path) -> String {
 
 // ---- crypto-graph -------------------------------------------------------------------------------
 
-/// Both the root and shipped workspace's feature-resolved graphs (every feature, target and edge kind), outside the
-/// seam: cargo's own resolver decides what builds. `Cargo.lock` alone over-reports: it also records
-/// an optional dependency that only a weak feature names (rustls-webpki's `alloc = ["ring?/alloc"]`
-/// keeps a `ring` entry that no build compiles). Then the facade's own graph without the backend:
+/// The root workspace's feature-resolved graph (every feature, target and edge kind) outside the seam and, when
+/// `bundle` is asked, the shipped workspace's (dist/default): cargo's own resolver decides what builds. `Cargo.lock`
+/// alone over-reports: it also records an optional dependency that only a weak feature names (rustls-webpki's
+/// `alloc = ["ring?/alloc"]` keeps a `ring` entry that no build compiles). Then the facade's own graph without the backend:
 /// a private (FIPS) build swaps the backend and keeps the facade, so a backend-only crate reached
 /// from the facade would enter that build too.
 ///
@@ -660,25 +663,37 @@ fn rel(root: &Path, file: &Path) -> String {
 /// The recorded exceptions are the one list in `deny.toml` (see `recorded_exceptions`): a seam-only
 /// crate built by a recorded parent is printed as a tracked exception with its issue and does not
 /// fail; anything else fails.
-fn crypto_graph(root: &Path) -> Result<Vec<String>, String> {
-    let (findings, tracked) = crypto_graph_report(root)?;
+///
+/// The engine judges its own workspace alone (OWNER RULINGS R5, #25: the engine is green solo; its pipeline neither
+/// resolves nor builds dist/default, whose lock is the release candidate's `bundle` job's to assemble). The shipped
+/// graph is read only when asked, over that assembled manifest and lock: `crypto-graph --bundle`.
+fn crypto_graph(root: &Path, bundle: bool) -> Result<Vec<String>, String> {
+    let (findings, tracked) = crypto_graph_report(root, bundle)?;
     for line in tracked {
         println!("tracked exception: {line}");
     }
     Ok(findings)
 }
 
+/// `crypto-graph`: the engine's own workspace; `crypto-graph --bundle`: dist/default's graph too (the assembled bundle).
+fn crypto_graph_cli(root: &Path, args: &[String]) -> Outcome {
+    match args {
+        [] => crypto_graph(root, false),
+        [flag] if flag == "--bundle" => crypto_graph(root, true),
+        _ => Err(format!("usage: crypto-graph [--bundle], not {args:?}")),
+    }
+}
+
 /// The failing findings and the tracked exceptions of `crypto_graph`.
-fn crypto_graph_report(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+fn crypto_graph_report(root: &Path, bundle: bool) -> Result<(Vec<String>, Vec<String>), String> {
     let deny = std::fs::read_to_string(root.join("deny.toml")).unwrap_or_default();
     let recorded = recorded_exceptions(&deny);
     let (mut findings, mut tracked) = seam_outside_graph(root, &recorded)?;
     let facade = cargo_tree(root, &["--package", SEAM, "--prune", BACKEND])?;
     findings.extend(backend_only_reached(&facade));
     findings.extend(seam_rng(root)?);
-    let shipped = root.join("dist/default");
-    if shipped.join("Cargo.toml").is_file() {
-        let (fail, note) = seam_outside_graph(&shipped, &recorded)?;
+    if bundle {
+        let (fail, note) = seam_outside_graph(&root.join("dist/default"), &recorded)?;
         findings.extend(fail.into_iter().map(|f| format!("dist/default: {f}")));
         tracked.extend(note.into_iter().map(|n| format!("dist/default: {n}")));
     }

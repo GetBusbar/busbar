@@ -23,7 +23,7 @@ fn seam_only_reached(tree: &str) -> Vec<String> {
 #[test]
 fn shipped_graph_cannot_hide_crypto_outside_the_root_workspace() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crypto-graph");
-    let findings = crypto_graph(&root).expect("local resolver fixture");
+    let findings = crypto_graph(&root, true).expect("local resolver fixture");
     assert!(
         findings
             .iter()
@@ -32,11 +32,27 @@ fn shipped_graph_cannot_hide_crypto_outside_the_root_workspace() {
     );
 }
 
+/// R5 (the engine is green solo): without `--bundle` the check judges the root workspace alone and never resolves
+/// dist/default, whose lock only the release candidate assembles.
+#[test]
+fn the_engine_reading_leaves_the_shipped_workspace_to_the_bundle() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crypto-graph");
+    let findings = crypto_graph(&root, false).expect("local resolver fixture");
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding.starts_with("dist/default") || finding.contains("ring v0.1.0")),
+        "the engine reading reads no shipped graph: {findings:?}"
+    );
+}
+
 /// The real tree: core's feature-resolved graph builds ring, sha2, ed25519-dalek and curve25519-dalek
-/// only beneath the seam, and curve25519-dalek only beneath the backend.
+/// only beneath the seam, and curve25519-dalek only beneath the backend. The engine's own workspace (R5);
+/// dist/default's graph is the release candidate's (`crypto-graph --bundle` over the assembled lock).
 #[test]
 fn the_root_graph_builds_seam_only_crypto_beneath_busbar_crypto_alone() {
-    let findings = crypto_graph(&repo_root()).expect("cargo tree resolves the root workspace");
+    let findings =
+        crypto_graph(&repo_root(), false).expect("cargo tree resolves the root workspace");
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }
 
