@@ -4,9 +4,9 @@
 //! THE EXPORT ADAPTER: `typed::export::Export` on the rc.2 export kind (`kinds::export`, abi 3). It alone knows the
 //! export vocabulary on the wire: the batch as one TEXT record per line, the snapshot's M_FAMILY / M_NAME / M_HELP /
 //! M_SAMPLE / M_LABEL records, the ACK, APPEND, CUSTODY, CONTENT_TYPE and BODY records an answer is, and the
-//! D_STREAMS, D_DEST_PATH, D_RECORDER and D_SCOPE describe items. Every read is a borrowed walk over core's bytes;
-//! every write goes straight into the answer. Swapping the export wire means rewriting this file; no plugin source
-//! changes.
+//! D_STREAMS, D_DEST_PATH, D_RECORDER, D_SCOPE and D_DELIVERY describe items. Every read is a borrowed walk over
+//! core's bytes; every write goes straight into the answer. Swapping the export wire means rewriting this file; no
+//! plugin source changes.
 
 use super::export::{Confirmed, Delivery, Export};
 use super::{Ctx, Fail, Settled};
@@ -214,11 +214,10 @@ impl<'a> Snapshot<'a> {
     pub fn families(self) -> impl Iterator<Item = Result<Option<Family<'a>>, Malformed>> + Clone {
         Records::new(self.bytes).map(|rec| {
             let rec = rec?;
-            if rec.tag != etag::M_FAMILY {
-                return Ok(None);
-            }
-            let (head, parts) = rec.pod_tail::<wire::FamilyRec>()?;
-            Ok(Some(Family { head, parts }))
+            let family = (rec.tag == etag::M_FAMILY).then(|| rec.pod_tail::<wire::FamilyRec>());
+            Ok(family
+                .transpose()?
+                .map(|(head, parts)| Family { head, parts }))
         })
     }
 }
@@ -327,10 +326,7 @@ impl<'a> Sample<'a> {
     ) -> impl Iterator<Item = Result<Option<Label<'a>>, Malformed>> + Clone + use<'a> {
         Records::new(self.labels).map(|rec| {
             let rec = rec?;
-            if rec.tag != etag::M_LABEL {
-                return Ok(None);
-            }
-            Ok(Some(rec.pair()?))
+            Ok((rec.tag == etag::M_LABEL).then(|| rec.pair()).transpose()?)
         })
     }
 }
@@ -345,6 +341,10 @@ pub trait ExportDescribe {
     fn recorder(&mut self, retention_s: u64, key_gauge_limit: u64) -> &mut Self;
     /// One scope the sink renders and the path core mounts it at.
     fn scope(&mut self, scope: Scope, path: &str) -> &mut Self;
+    /// How many deliveries this instance holds pending custody at most (D_DELIVERY), 1 to 4096. A sink that
+    /// sets `CONFIRMS` states it exactly once, with `Stream::CONTENT` among its streams and no `dest_path`;
+    /// core refuses any other shape, and a capacity above 4096, at admit.
+    fn delivery(&mut self, pending_capacity: u64) -> &mut Self;
 }
 
 impl ExportDescribe for Describe<'_> {
@@ -370,6 +370,9 @@ impl ExportDescribe for Describe<'_> {
             etag::D_SCOPE,
             &[&scope.0.to_le_bytes(), &[0; 4], path.as_bytes()],
         )
+    }
+    fn delivery(&mut self, pending_capacity: u64) -> &mut Self {
+        self.item(etag::D_DELIVERY, &pending_capacity.to_le_bytes())
     }
 }
 

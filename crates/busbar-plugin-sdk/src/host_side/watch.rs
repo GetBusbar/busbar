@@ -566,8 +566,33 @@ mod tests {
         .expect("thread");
     }
 
+    /// `cargo test` (ci/sdk/standalone.sh) runs this crate's tests as threads of one process, and
+    /// every entry outside this module (the driver, host_vt and digest_streams tests) claims a
+    /// word on its own thread without `serial()`: a word freed here could be claimed again before
+    /// it is read (dev pipeline 60557, "the claim bit is cleared at thread exit", left 1). So the
+    /// release is checked in a child process running this test alone, where no other thread
+    /// claims a word; the child must report exactly this one test passed.
     #[test]
     fn a_thread_exit_releases_its_word_and_keeps_the_sequence_with_the_index() {
+        const ALONE: &str = "BUSBAR_SDK_WATCH_EXIT_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let name = module_path!().split_once("::").map_or("", |(_, path)| path);
+            let name = format!(
+                "{name}::a_thread_exit_releases_its_word_and_keeps_the_sequence_with_the_index"
+            );
+            let out = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args(["--exact", &name, "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("run this test alone in a child process");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "the release check failed alone: {stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
         let _serial = serial();
         init();
         let (idx, seq) = std::thread::spawn(|| {

@@ -187,7 +187,7 @@ the file's path and `{dir}` by the scratch directory. Files exist for every kind
 | `settings` | | the bag (default `{}`) |
 | `instance` | | instance name (default `conformance`) |
 | `call` | | `check` (DRY_RUN, `--validate`), `open`, or `both` (default: check, then open) |
-| `expect` | required | `ok`, `config` (the plugin refused the settings), `failed` (the plugin failed the open), `refused` (core refused: binder, schema, registry) |
+| `expect` | required | `ok`, `config` (the plugin refused the settings), `failed` (the plugin failed the open), `refused` (core refused: the registry or describe; a binder refusal of the settings is `config` with `code = "R_CONFIG"`) |
 | `code` | config/failed only | the plugin's code |
 | `text` | any but `ok` | a substring of the answer's text (for `refused`, of core's refusal text) |
 | `error` | config/failed only | the plugin's declared error code, `BUSBAR-<plugin>-<nnnn>` |
@@ -400,10 +400,13 @@ former_names = ["ref-export"]
 
 [[export]]
 name = "the reference sink"
+# optional: lines = [<bytes>, ...] (at least one): the batch the suite delivers
 ```
 
 The export suite: junk settings refused, never faulted; every declared stream delivered and counted; confirm and
-render where declared.
+render where declared. Its batch is the one line `{"suite":"line"}` unless the case states `lines`; the first record
+stream must take it. A sink that takes only some lines states them: a content-only sink (STREAM_CONTENT alone) refuses
+any line that is not a `busbar.content.v1` line, so its case supplies content lines.
 
 ### plane
 
