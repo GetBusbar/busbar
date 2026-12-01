@@ -249,7 +249,7 @@ A `store:` block is optional (1.6.0): with none, nothing is kept past the proces
 keys, usage counters, ledgers, the audit trail and rate-card history all reset on restart (one WARN at boot says so). The admin-API config overlay is anchored in the base configuration's Store, so it also resets with a memory Store. There is no independent writable overlay file. Durable keys/usage/ledgers/audit, card history and admin config edits need a durable store plugin (a `kind: store` plugin, released and signed on its own) wired up with the `plugins:` and `store:` config keys, not
 just a mounted volume — see [Durable store: giving persistence a writable
 volume](https://getbusbar.com/getting-started/) for the
-complete recipe. In 1.6.0-rc.1 dropped-in plugins, durable stores included, load on Linux only: macOS and Windows run the bundled plugins, with `memory` the only Store, until 1.6.0-rc.2 ([plugins](docs/plugins.md#plugins)).
+complete recipe. Dropped-in plugins, durable stores included, load on Linux, macOS and Windows ([plugins](docs/plugins.md#plugins)).
 
 ---
 
