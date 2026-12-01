@@ -380,3 +380,39 @@ fn the_dtls_crate_is_a_fork_pin_not_a_vendored_copy() {
         found.join("\n")
     );
 }
+
+/// Forks live only on GitHub under the owner's account, never as a vendored copy in this tree (forks rule,
+/// 1 Dec). tikv-jemalloc-ctl's Busbar change (its `paste` dependency is the maintained drop-in pastey;
+/// upstream removed paste in tikv/jemallocator#189, merged after 0.7.0 and unreleased) is taken from the
+/// MattJackson/jemallocator fork at an exact revision by the root `[patch.crates-io]`, and no
+/// `third_party/tikv-jemalloc-ctl` copy is left.
+#[test]
+fn the_jemalloc_ctl_crate_is_a_fork_pin_not_a_vendored_copy() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut found = Vec::new();
+    if root.join("third_party/tikv-jemalloc-ctl").exists() {
+        found.push("third_party/tikv-jemalloc-ctl is still a vendored copy".to_string());
+    }
+    let text = std::fs::read_to_string(root.join("Cargo.toml")).expect("read manifest");
+    let patch = text
+        .split_once("[patch.crates-io]")
+        .map(|(_, patch)| patch.split("\n[").next().unwrap_or_default())
+        .unwrap_or_default();
+    let rows: Vec<&str> = patch
+        .lines()
+        .filter(|l| l.trim_start().starts_with("tikv-jemalloc-ctl ="))
+        .collect();
+    let pinned = |row: &&str| {
+        row.contains("git = \"https://github.com/MattJackson/jemallocator\"")
+            && row.contains("rev = \"")
+            && !row.contains("path =")
+    };
+    if rows.len() != 1 || !rows.iter().all(pinned) {
+        found.push(format!("Cargo.toml: tikv-jemalloc-ctl patch row(s) {rows:?}; want one git row at an exact rev of the MattJackson/jemallocator fork"));
+    }
+    assert!(
+        found.is_empty(),
+        "tikv-jemalloc-ctl is not a fork pin:\n{}",
+        found.join("\n")
+    );
+}
