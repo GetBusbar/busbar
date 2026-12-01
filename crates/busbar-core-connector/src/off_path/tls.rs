@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use busbar_contract::crypto::tls as crypto_tls;
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_kernel::config::secret::SecretResolver;
-use busbar_kernel::config::sections::TlsCfg;
+use busbar_kernel::config::sections::{ClientAuth, TlsCfg};
 use busbar_kernel::config::tls::{OutboundTlsCfg, TlsRoots, TlsSource};
 use busbar_kernel::config::SecretRef;
 use busbar_kernel::diagnostics as diag;
@@ -177,18 +177,24 @@ pub(crate) fn build_server_config_for_alpn(
     resolver: &SecretResolver,
     alpn: &[&[u8]],
 ) -> Result<Arc<ServerConfig>, String> {
+    tls.check()?;
     let certs = load_cert_chain(resolver, &tls.cert)?;
     let key = load_private_key(resolver, &tls.key)?;
 
     let verifier = match &tls.client_ca {
         Some(ca) => {
             let roots = load_client_roots(resolver, ca)?;
-            let verifier = crypto_tls::client_verifier(Arc::new(roots), |b| b).map_err(|e| {
-                format!(
-                    "cannot build client-cert verifier from TLS client_ca ({}): {e}",
-                    ca.describe()
-                )
-            })?;
+            let verifier =
+                crypto_tls::client_verifier(Arc::new(roots), |b| match tls.client_auth {
+                    ClientAuth::Required => b,
+                    ClientAuth::Optional => b.allow_unauthenticated(),
+                })
+                .map_err(|e| {
+                    format!(
+                        "cannot build client-cert verifier from TLS client_ca ({}): {e}",
+                        ca.describe()
+                    )
+                })?;
             Some(verifier)
         }
         None => None,
