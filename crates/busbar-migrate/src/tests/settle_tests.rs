@@ -37,6 +37,7 @@ fn store(index: u32, settings: Option<&str>, core_cfg: Vec<CoreCfg>) -> Settled 
         placement: crate::settle::BagPlacement::Settings,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
     }
 }
 
@@ -140,6 +141,7 @@ fn retired_named_filings_leave_equal_different_and_operator_values_unchanged() {
         placement: crate::settle::BagPlacement::Settings,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         index,
         path: vec!["auth".to_owned(), "ldap".to_owned()],
         settings: None,
@@ -204,6 +206,7 @@ fn a_lifted_literal_becomes_a_secret_file_reference_and_never_a_report_line() {
         placement: crate::settle::BagPlacement::Settings,
         allowed_lifts: ["/bind_service_password".to_owned()].into_iter().collect(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         index: 2,
         path: vec!["auth".to_owned(), "ldap".to_owned()],
         settings: Some(busbar_contract::secure::SecureString::from(
@@ -452,7 +455,9 @@ const SERVERS: &str = "/servers/*";
 
 /// The plane's settled answer for its block, filed as the boot files it.
 fn registered_plane(settings: &str) -> Settled {
-    plane_block(settings)
+    let mut answer = plane_block(settings);
+    answer.registrations = vec![SERVERS.to_owned()];
+    answer
 }
 
 /// A stamped boot's write-back of a plane, step by step as core runs it: the read lifts each
@@ -727,6 +732,7 @@ fn ldap(settings: &str, lifts: &[&str], known: &[&str]) -> Settled {
             .iter()
             .map(|s| busbar_contract::secure::SecureString::from(*s))
             .collect(),
+        registrations: Vec::new(),
         index: 2,
         path: vec!["auth".to_owned(), "ldap".to_owned()],
         settings: Some(busbar_contract::secure::SecureString::from(settings)),
@@ -824,6 +830,7 @@ fn provider_credential(settings: &str) -> Settled {
         placement: crate::settle::BagPlacement::ProviderCredential,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
     }
 }
 
@@ -904,6 +911,7 @@ fn pools_answer(bag: &str) -> Settled {
         placement: crate::settle::BagPlacement::Block,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
     }
 }
 

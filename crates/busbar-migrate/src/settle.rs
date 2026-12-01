@@ -61,6 +61,9 @@ pub struct Settled {
     /// The 1.5.5 literal secrets the plugin was handed at its declared secret positions, as they stood
     /// before its `open`. The settled document may hold none of them in plaintext (#441).
     pub known_secrets: Vec<SecureString>,
+    /// A plane's declared registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`):
+    /// where the read lifted each registration's own `hooks:` from, so the write-back keeps them.
+    pub registrations: Vec<String>,
     pub placement: BagPlacement,
 }
 
@@ -225,6 +228,63 @@ fn pointer_mut<'v>(root: &'v mut Value, pointer: &str) -> Option<&'v mut Value> 
     Some(at)
 }
 
+/// Each registration's own `hooks:` list is core's (DESIGN-REVIEW M4): the read lifts it off at
+/// the plane's declared registration pointers, so the plane never reads it and its settled bag
+/// never states it. The settled bag keeps the operator's list at every member it holds; a bag
+/// stating one is a plane writing core's configuration: refused, nothing written.
+fn keep_registration_hooks(
+    answer: &Settled,
+    block: &Pairs,
+    settled: Pairs,
+) -> Result<Pairs, Refusal> {
+    use busbar_contract::section::REGISTRATION_HOOKS_KEY as HOOKS;
+    let mut written = Value::Map(block.clone());
+    let mut settled = Value::Map(settled);
+    for pointer in &answer.registrations {
+        let parent = pointer.strip_suffix("/*").ok_or_else(|| {
+            refuse(
+                answer.index,
+                "a registration path is not a pointer ending in `/*`",
+            )
+        })?;
+        let held = match pointer_mut(&mut written, parent) {
+            Some(Value::Map(held)) => Some(&*held),
+            _ => None,
+        };
+        let Some(Value::Map(members)) = pointer_mut(&mut settled, parent) else {
+            continue;
+        };
+        for (member, entry) in members.iter_mut() {
+            let Value::Map(entry) = entry else {
+                continue;
+            };
+            if entry.contains_key(HOOKS) {
+                return Err(refuse(
+                    answer.index,
+                    &format!(
+                        "the settled settings state a registration's `{HOOKS}`, which is core's \
+                         in a plane section; a plane never writes it"
+                    ),
+                ));
+            }
+            let kept = member
+                .as_text()
+                .and_then(|name| held?.get_key(name))
+                .and_then(|written| written.as_map()?.get_key(HOOKS));
+            if let Some(list) = kept {
+                entry.insert_key(HOOKS, list.clone());
+            }
+        }
+    }
+    match settled {
+        Value::Map(settled) => Ok(settled),
+        _ => Err(refuse(
+            answer.index,
+            "a whole-block CONFIG must be an object",
+        )),
+    }
+}
+
 /// The directory beside `config` (config.yaml) that lifted secrets are written in, absolute.
 fn lift_dir(config: &Path) -> PathBuf {
     match config.parent() {
@@ -324,7 +384,7 @@ fn settle_block(
                 settled.insert_key(key, written.clone());
             }
         }
-        block.clone_from(&settled);
+        block.clone_from(&keep_registration_hooks(answer, block, settled)?);
         if let Some(limits) = wrapped.get_key("limits") {
             block.insert_key("limits", limits.clone());
         }
