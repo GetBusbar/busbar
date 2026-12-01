@@ -11,3 +11,100 @@ criteria = "safe-to-deploy"
 version = "2.5.0"
 notes = "Agent full source review of the published crate (decision 284), not human owner approval or executed tests. Archive SHA256 da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223 matches the crates.io index checksum. All 970 src lines read (lib.rs 736, global_rng.rs 234); tests and benches skimmed. #![forbid(unsafe_code)], #![no_std] core with optional alloc/std; build = false (no build script), no proc macro, no FFI. No filesystem, network, process or environment access: the std thread-local seed hashes Instant::now() and the thread id through DefaultHasher; getrandom is used only on wasm32/wasm64-unknown with the js feature. WyRand state update, Lemire bounded sampling, f32/f64 conversion, char range with surrogate gap, shuffle, fill and reservoir choose_multiple are plain safe arithmetic; panics only on documented empty ranges and invalid digit bases. Not a cryptographic RNG and does not claim to be one. Also cross-checked against the imported 2.3.0 chain: the 2.3.0 -> 2.5.0 delta adds f32/f64_inclusive, const with_seed, getrandom 0.4, MSRV 1.63 and test/bench updates only. No serious security issue found."
 
+[[trusted.aho-corasick]]
+criteria = "safe-to-deploy"
+user-id = 189 # Andrew Gallant (BurntSushi)
+start = "2019-03-28"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.bytes]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2021-01-11"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.log]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:rust-lang/log"
+start = "2026-10-30"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.loom]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2021-04-12"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.memchr]]
+criteria = "safe-to-deploy"
+user-id = 189 # Andrew Gallant (BurntSushi)
+start = "2019-07-07"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.proc-macro2]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-04-23"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.rustls-pki-types]]
+criteria = "safe-to-deploy"
+user-id = 2751 # Joe Birr-Pixton (ctz)
+start = "2023-09-07"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.serde_json]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-02-28"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.socket2]]
+criteria = "safe-to-deploy"
+user-id = 6025 # Thomas de Zeeuw (Thomasdezeeuw)
+start = "2020-09-09"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.syn]]
+criteria = "safe-to-deploy"
+user-id = 3618 # David Tolnay (dtolnay)
+start = "2019-03-01"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.tokio]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2020-12-25"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.tokio-rustls]]
+criteria = "safe-to-deploy"
+user-id = 4556 # Dirkjan Ochtman (djc)
+start = "2023-06-09"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.tokio-util]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2021-01-12"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
+
+[[trusted.webpki-roots]]
+criteria = "safe-to-deploy"
+user-id = 2751 # Joe Birr-Pixton (ctz)
+start = "2019-07-21"
+end = "2027-12-01"
+notes = "Trusted publisher recognised by imported audit sets (DEP-5); not a Busbar audit."
