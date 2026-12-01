@@ -28,9 +28,10 @@ use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
     self, aip193_refusal_holds, answer_valid, bare_refusal_holds, bill_holds, billing_identity,
     bind_call_id, caller_request_valid, carriers_declared, cell_line, crc32, door_entries,
-    ends_failed, ends_whole, run_bill_holds, semantics, stream_holds, tool_call_id,
+    ends_failed, ends_whole, measured_held, run_bill_holds, semantics, stream_holds, tool_call_id,
     unheld_admitted, Aftermath, AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing,
     Messages, PlaneBilling, Rule, Run, RunBill, StreamEvent, StreamExpect,
+    SESSION_HOLD,
 };
 
 /// A plane's table as several tests: part `n` of `of` runs the cells of its share of the table's
@@ -475,6 +476,30 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             "a sub-millisecond session holds: {sub_ms}"
         );
     }
+    // A held session (the scripted far end holds each session SESSION_HOLD after it accepts) is
+    // never under one whole millisecond, so a measured class absent or 0 on it is a host that
+    // never measured it: reported. Above 0 holds; an unheld call, or a plane that does not declare
+    // the class, is judged by bill_holds alone.
+    for unmeasured in [r#""input":"2""#, r#""input":"2","session_ms":"0""#] {
+        reported(
+            &cell,
+            &measured_held(&[session(unmeasured, 1)], &billing, SESSION_HOLD),
+            6,
+            &["session_ms", "held"],
+        );
+        assert!(
+            measured_held(&[session(unmeasured, 1)], &billing, Duration::ZERO).is_empty(),
+            "an unheld call may be under one millisecond: {unmeasured}"
+        );
+        assert!(
+            measured_held(&[session(unmeasured, 1)], &undeclared, SESSION_HOLD).is_empty(),
+            "a plane that does not declare session_ms measures nothing: {unmeasured}"
+        );
+    }
+    assert!(
+        measured_held(std::slice::from_ref(&held), &billing, SESSION_HOLD).is_empty(),
+        "a held session measured above 0 holds"
+    );
     reported(
         &cell,
         &bill_holds(
