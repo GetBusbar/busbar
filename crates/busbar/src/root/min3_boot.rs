@@ -685,7 +685,7 @@ impl ChannelAccounts {
         &self,
         registry: &MinRegistry,
         configured: &[Configured],
-        limits: &busbar_kernel::config::LimitsCfg,
+        limits: &busbar_kernel::config::LimitsResolved,
     ) -> Result<
         std::collections::BTreeMap<String, busbar_kernel::channels::budget::InstanceBudget>,
         String,
@@ -2845,7 +2845,7 @@ pub(crate) struct ServingReady {
     fixed_transports: Option<TransportSources>,
     images: Arc<super::boot::images::FileImages>,
     channel_accounts: Arc<ChannelAccounts>,
-    channel_limits: busbar_kernel::config::LimitsCfg,
+    channel_limits: busbar_kernel::config::LimitsResolved,
     hook_plan: hooks::Plan,
     provider_plan: super::min3_provider_plan::Plan,
     provider_catalogs: busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs,
