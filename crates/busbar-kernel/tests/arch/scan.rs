@@ -107,7 +107,7 @@ pub struct GeneratedSite {
 /// `cargo metadata --no-deps` for the workspace that contains this crate.
 pub fn load() -> Workspace {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
-    let output = Command::new(env!("CARGO"))
+    let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into()))
         .args([
             "metadata",
             "--no-deps",
