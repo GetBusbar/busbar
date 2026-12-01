@@ -357,6 +357,10 @@ fn is_busbar_source(source: &str) -> bool {
 fn members(root: &Path) -> Result<Vec<(String, String)>, String> {
     let mut members = Vec::new();
     for parent in ["crates", "third_party"] {
+        // third_party/ exists only while a crate is vendored there (none today).
+        if !root.join(parent).is_dir() {
+            continue;
+        }
         for dir in crate::sorted_entries(&root.join(parent))? {
             let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
                 continue;
