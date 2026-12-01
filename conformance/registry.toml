@@ -1,7 +1,7 @@
 # THE CONFORMANCE SUITE REGISTRY: the one hand-authored input, and it holds NO status.
 #
 # This file lists WHICH suites exist and their claim TYPE (`tier`), the ceiling a suite may ever
-# claim. Fields: `id`, `repo`, `standard`, `plan`, `tier`, `label`, `verdict`, `public`, `plane`. It
+# claim. Fields: `id`, `repo`, `standard`, `plan`, `tier`, `label`, `verdict`, `public`. It
 # does NOT record whether a suite ran or passed. `repo` (required) is the repo whose ModernCI
 # `conformance` check runs the suite (its testing/conformance/suites.tsv lists the id); the release
 # fetches the suite's verdict from that repo's check only (docs/design/conformance-release.md).
@@ -22,153 +22,12 @@
 # `origin` (ours or third-party) and, for an own check, `instrument` (the third-party tool it uses) are stated for the suites
 # whose label was audited; an `ours` suite never holds a tier above `capable`.
 #
-# `plane` names the shipped plane a suite judges; a suite that judges no plane (a transport, the auth
-# server, the supply chain) carries none. A green suite renders only AT OR BELOW its ceiling.
-
-[[suite]]
-id = "a2a"
-repo = "GetBusbar/busbar-plane-a2a"
-standard = "Agent2Agent (A2A) Protocol"
-plan = "official a2aproject/a2a-tck + a2a-harness + a2a-go reference peer"
-tier = "conformant"
-label = "A2A"
-verdict = "conformance-verdict-a2a"
-plane = "a2a"
-public = "true"
-
-[[suite]]
-id = "llm-anthropic"
-repo = "GetBusbar/busbar-plane-llm"
-standard = "Anthropic Messages API"
-plan = "Busbar's own check, not third-party conformance: a spec battery vs the pinned vendor OpenAPI"
-tier = "capable"
-origin = "ours"
-instrument = "anthropic-sdk-python unit tests (SDK tests used as a server judge; Busbar-chosen selection)"
-label = "LLM Anthropic"
-verdict = "conformance-verdict-llm-anthropic"
-plane = "llm"
-public = "true"
-
-[[suite]]
-id = "llm-bedrock"
-repo = "GetBusbar/busbar-plane-llm"
-standard = "Amazon Bedrock Runtime API"
-plan = "spec battery vs pinned botocore models"
-tier = "spec-conformant"
-label = "LLM Bedrock"
-verdict = "conformance-verdict-llm-bedrock"
-plane = "llm"
-public = "true"
-
-[[suite]]
-id = "llm-cohere"
-repo = "GetBusbar/busbar-plane-llm"
-standard = "Cohere Chat API"
-plan = "spec battery vs pinned vendor OpenAPI"
-tier = "spec-conformant"
-label = "LLM Cohere"
-verdict = "conformance-verdict-llm-cohere"
-plane = "llm"
-public = "true"
-
-[[suite]]
-id = "llm-gemini"
-repo = "GetBusbar/busbar-plane-llm"
-standard = "Google Gemini API"
-plan = "spec battery vs pinned discovery document"
-tier = "spec-conformant"
-label = "LLM Gemini"
-verdict = "conformance-verdict-llm-gemini"
-plane = "llm"
-public = "true"
-
-[[suite]]
-id = "llm-openai"
-repo = "GetBusbar/busbar-plane-llm"
-standard = "OpenAI Chat Completions API"
-plan = "spec battery vs pinned vendor OpenAPI"
-tier = "spec-conformant"
-label = "LLM OpenAI"
-verdict = "conformance-verdict-llm-openai"
-plane = "llm"
-public = "true"
-
-[[suite]]
-id = "llm-responses"
-repo = "GetBusbar/busbar-plane-llm"
-standard = "OpenAI Responses API"
-plan = "spec battery vs pinned vendor OpenAPI"
-tier = "spec-conformant"
-label = "LLM Responses"
-verdict = "conformance-verdict-llm-responses"
-plane = "llm"
-public = "true"
-
-[[suite]]
-id = "mcp"
-repo = "GetBusbar/busbar-plane-mcp"
-standard = "Model Context Protocol"
-plan = "official modelcontextprotocol TCK + in-house battery"
-tier = "conformant"
-label = "MCP"
-verdict = "conformance-verdict-mcp"
-plane = "mcp"
-public = "true"
-
-[[suite]]
-id = "voice-gemini-live"
-repo = "GetBusbar/busbar-plane-streaming"
-standard = "Google Gemini Live API"
-plan = "spec battery + replay"
-tier = "spec-conformant"
-label = "Voice Gemini Live"
-verdict = "conformance-verdict-voice-gemini-live"
-plane = "streaming"
-public = "true"
-
-[[suite]]
-id = "voice-openai-realtime"
-repo = "GetBusbar/busbar-plane-streaming"
-standard = "OpenAI Realtime API"
-plan = "spec battery + replay"
-tier = "spec-conformant"
-label = "Voice OpenAI Realtime"
-verdict = "conformance-verdict-voice-openai-realtime"
-plane = "streaming"
-public = "true"
-
-[[suite]]
-id = "voice-transcribe"
-repo = "GetBusbar/busbar-plane-llm"
-standard = "OpenAI Audio API: POST /v1/audio/transcriptions"
-plan = "busbar's request to the provider and answer to the caller held to the openai-openapi document; control: known-good captures; negative control: planted defects refused"
-tier = "spec-conformant"
-label = "One-shot speech-to-text"
-verdict = "conformance-verdict-voice-transcribe"
-plane = "llm"
-public = "true"
-
-[[suite]]
-id = "voice-tts"
-repo = "GetBusbar/busbar-plane-llm"
-standard = "OpenAI Audio API: POST /v1/audio/speech"
-plan = "busbar's request to the provider and answer to the caller held to the openai-openapi document; control: known-good captures; negative control: planted defects refused"
-tier = "spec-conformant"
-label = "One-shot text-to-speech"
-verdict = "conformance-verdict-voice-tts"
-plane = "llm"
-public = "true"
-
-[[suite]]
-id = "voice-twilio"
-repo = "GetBusbar/busbar-plane-streaming"
-standard = "Twilio Media Streams"
-plan = "spec battery + replay"
-tier = "spec-conformant"
-label = "Voice Twilio"
-verdict = "conformance-verdict-voice-twilio"
-plane = "streaming"
-public = "true"
+# A green suite renders only AT OR BELOW its ceiling.
+#
+# NO PLANE CLAIMS (owner ruling #14): a plane declares what it supports in its own repository
+# (`features.toml`, busbar.plane.features/1) and lists the suites that judge it in its own
+# `testing/conformance/suites.tsv`; its pipeline runs them against `engine-green`. The engine names no
+# plane, plane suite or plane repository here (crates/busbar-plugin-conformance/tests/no_plane_claims.rs).
 
 [[suite]]
 id = "webrtc-browser"
@@ -180,7 +39,6 @@ origin = "ours"
 instrument = "Playwright 1.64.0 (browser driver only; the harness and its checks are Busbar-written)"
 label = "WebRTC browsers"
 verdict = "conformance-verdict-webrtc-browser"
-plane = "streaming"
 public = "true"
 
 [[suite]]
@@ -201,17 +59,6 @@ plan = "Full h2spec v2.6.0 case set over TLS (ALPN h2) against the shipped liste
 tier = "conformant"
 label = "HTTP/2"
 verdict = "conformance-verdict-h2"
-public = "true"
-
-[[suite]]
-id = "jev"
-repo = "GetBusbar/busbar-plane-decisions"
-standard = "jev decision plane"
-plan = "plane battery + served POST /v1/systemone (one model; two models with upstream_model) and POST /api/evaluate (nanojev) on booted busbars; GET /v1/models keeps its 1.5.5 bytes"
-tier = "spec-conformant"
-label = "jev"
-verdict = "conformance-verdict-jev"
-plane = "decisions"
 public = "true"
 
 [[suite]]
