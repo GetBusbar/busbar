@@ -587,6 +587,67 @@ mod typed_render {
     busbar_plugin_sdk::typed_plugin!(Export, S, name: "twin-render");
 }
 
+/// A confirming sink: its D_DELIVERY (the pending-custody capacity core requires beside M_CONFIRM, with
+/// STREAM_CONTENT declared and no D_DEST_PATH) written as the raw item, and through `ExportDescribe::delivery`.
+const PENDING_CAPACITY: u64 = 64;
+
+mod legacy_custody {
+    use busbar_plugin_sdk::export;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+
+    pub struct S;
+    impl Open for S {
+        async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            config.with(super::opened)?;
+            Ok(S)
+        }
+        fn check(_h: &'static Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            super::opened(config)
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(export::M_DELIVER | export::M_CONFIRM)
+                .schema(super::SCHEMA)
+                .item(
+                    export::tag::D_STREAMS,
+                    &[export::STREAM_LOGS as u8, export::STREAM_CONTENT as u8],
+                )
+                .item(
+                    export::tag::D_DELIVERY,
+                    &super::PENDING_CAPACITY.to_le_bytes(),
+                )
+                .errors(super::ERRORS);
+        }
+    }
+    impl busbar_plugin_sdk::Export for S {}
+    busbar_plugin_sdk::plugin!(Export, S, name: "twin-custody");
+}
+
+mod typed_custody {
+    use busbar_plugin_sdk::typed::export::{Export, ExportDescribe, Stream};
+    use busbar_plugin_sdk::typed::{Ctx, Describe, Fail, Plugin};
+
+    pub struct S;
+    impl Plugin for S {
+        const SCHEMA: &'static str = super::SCHEMA;
+        fn open(_cx: Ctx<'static>, settings: &[u8]) -> Result<Self, Fail> {
+            super::opened(settings).map(|()| S)
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.streams(&[Stream::LOGS, Stream::CONTENT])
+                .delivery(super::PENDING_CAPACITY)
+                .errors(super::ERRORS);
+        }
+    }
+    impl Export for S {
+        const DELIVERS: bool = true;
+        const CONFIRMS: bool = true;
+    }
+    busbar_plugin_sdk::typed_plugin!(Export, S, name: "twin-custody");
+}
+
 fn answers() -> impl FnMut(&[u8]) -> Vec<u8> {
     let mut canned = vec![
         need_res(op::FETCH, 0, 500, b"", &[]),
@@ -651,4 +712,59 @@ fn a_typed_renderer_is_the_legacy_wire_byte_for_byte() {
         "the snapshot renders:\n{legacy}"
     );
     assert_eq!(typed, legacy);
+}
+
+static NO_HOST: busbar_plugin_sdk::host::Host = busbar_plugin_sdk::host::Host::new(
+    0,
+    busbar_plugin_sdk::host::HostFns {
+        now: None,
+        mono: None,
+        random: None,
+        crypto: None,
+        log: None,
+        log_level: None,
+        grow: None,
+        deployment: None,
+        service: None,
+    },
+);
+
+#[test]
+fn a_typed_confirming_sink_declares_its_delivery_capacity() {
+    use busbar_plugin_sdk::ffi::host::OutLease;
+    use busbar_plugin_sdk::ffi::image::Admitted;
+    use busbar_plugin_sdk::records::Records;
+    use busbar_plugin_sdk::types::Status;
+    use busbar_ports::codec::export::decode_delivery;
+
+    let legacy = transcript(&legacy_custody::PLUGIN, b"{}", &[], &[], &[], |_| {
+        Vec::new()
+    });
+    let typed = transcript(&typed_custody::PLUGIN, b"{}", &[], &[], &[], |_| Vec::new());
+    assert_eq!(typed, legacy);
+
+    // The typed describe holds exactly one D_DELIVERY, a DeliveryRec of the declared capacity, and core's
+    // describe rules (M_CONFIRM with D_DELIVERY, STREAM_CONTENT, no D_DEST_PATH) admit it.
+    let image = Admitted::linked(&typed_custody::PLUGIN).expect("a linked image");
+    let mut lease = OutLease::new(vec![0; 4096], 4096).expect("an out lease");
+    assert_eq!(image.describe(&NO_HOST, &mut lease), Status::OK);
+    lease.with_answer(|bytes| {
+        let delivery = Records::new(bytes)
+            .map(Result::unwrap)
+            .filter(|r| r.tag == etag::D_DELIVERY)
+            .collect::<Vec<_>>();
+        assert_eq!(delivery.len(), 1);
+        assert_eq!(delivery[0].body, &PENDING_CAPACITY.to_le_bytes()[..]);
+        assert_eq!(
+            delivery[0]
+                .pod::<wire::DeliveryRec>()
+                .unwrap()
+                .pending_capacity,
+            PENDING_CAPACITY
+        );
+        assert_eq!(
+            decode_delivery(Records::new(bytes), wire::M_DELIVER | wire::M_CONFIRM).unwrap(),
+            Some(PENDING_CAPACITY)
+        );
+    });
 }
