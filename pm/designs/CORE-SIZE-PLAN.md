@@ -24,6 +24,7 @@ recorded, not reclaimed. The PM ACKs each raise under this ruling and the raise 
 | 1 Dec 2026 | Kickoff row A5: sdk typed auth `OutboundIn::records` and `OutboundRecord` (an auth plugin walks an outbound request as sent and refuses a framing fault or a non-UTF-8 scope, as `LoginIn::records` lets it for a login). | 432219 -> 432252 | +33 | PM ACK under the 28 Nov ruling (kickoff row A5) |
 | 1 Dec 2026 | Kickoff row A5: core config binder custody (Q24): `bind_mode` wipes the tree it reads the operator's bag into and every node it replaces, encodes the bound bag into custody, and an instance's kept reference, trust and dest text is wiped with it (a password inside a settings URL was left in freed memory). | 432252 -> 432297 | +45 | PM ACK under the 28 Nov ruling (kickoff row A5) |
 | 1 Dec 2026 | Kickoff row A8 (!3464): `busbar --validate` names the crypto features the linked backend refuses (`root::cli::refused_crypto_line`), closing the gap busbar-engine-fips FIPS-EVIDENCE §4 states (D8). | 432297 -> 432323 | +26 | PM ACK 2 Dec (28 Nov ruling) |
+| 2 Dec 2026 | rc1 security fix H-engine-secret-atomic (mr/secret-file-atomic-write): busbar-migrate `write_secrets` writes each lifted `.secret` file atomically (O_EXCL 0600 temporary beside it, fsync, rename over the file, directory fsync; the temporary removed on failure), so a crash mid-write never leaves a partial or exposed secret file (as corev2). busbar-migrate 11258 -> 11264. | 432323 -> 432329 | +6 | PM ACK pending |
 
 ### core-bytes (the minimal-core download budget)
 
