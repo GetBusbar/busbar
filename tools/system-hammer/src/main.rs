@@ -70,7 +70,7 @@ USAGE:
   --out          where the JSON report goes (default: ./hammer-reports)
   --plugins-dir  plugin tarballs for scenarios that load dynamic plugins (else they are skipped)
   --busbar-sha   the busbar source commit, when the binary's build-info cannot say
-  --pgo-tsv      D9 mixed PGO run: write plane-requests.tsv and slot-runs.tsv there (busbar-release pgo-mix check)
+  --pgo-tsv      D9 mixed PGO run: write plane-requests.tsv, slot-runs.tsv, skipped.tsv and boots.tsv there (busbar-release pgo-mix check)
 ";
 
 struct Args {
@@ -438,6 +438,7 @@ fn main() {
     };
     let mut results = Vec::new();
     let mut ran: Vec<(Vec<String>, bool)> = Vec::new();
+    let mut boots: Vec<pgo_tsv::Boot> = Vec::new();
     for n in &names {
         eprintln!("scenario {n}");
         let s = match scenario::load(&a.scenarios_dir, n) {
@@ -454,6 +455,11 @@ fn main() {
                 continue;
             }
         };
+        boots.push(pgo_tsv::Boot {
+            scenario: s.name.clone(),
+            plugins: s.plugins.clone(),
+            start_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
         let rs = run::run_scenario(&env, &s, &mut |m| eprintln!("{m}"));
         ran.push((
             s.plugins.clone(),
@@ -542,12 +548,14 @@ fn main() {
         }
     }
     if let Some(dir) = &a.pgo_tsv {
-        if let Err(e) = pgo_tsv::write(dir, &rep.results, &ran) {
+        if let Err(e) = pgo_tsv::write(dir, &rep.results, &ran)
+            .and_then(|()| pgo_tsv::write_runs(dir, &rep.results, &boots))
+        {
             eprintln!("pgo-tsv: {e}");
             std::process::exit(1);
         }
         eprintln!(
-            "pgo-tsv: {}/plane-requests.tsv and slot-runs.tsv",
+            "pgo-tsv: {}/plane-requests.tsv, slot-runs.tsv, skipped.tsv and boots.tsv",
             dir.display()
         );
     }
