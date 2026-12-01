@@ -1180,6 +1180,7 @@ async fn run(
 
     busbar_kernel::router::configure_server_timing(response_headers_cfg.server_timing);
     root::port_mount::configure_route_headers(response_headers_cfg.route_policy);
+    busbar_kernel::router::configure_security_headers(&response_headers_cfg);
 
     let resolved_export = config::resolve_export_in(
         &deploy.export,
