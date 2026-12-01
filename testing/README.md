@@ -13,6 +13,7 @@ and what CI runs, is in [docs/testing.md](../docs/testing.md) and [docs/ci.md](.
 | `oidf-conformance/` | The OpenID Foundation OAuth and FAPI conformance suite, run through native CI. See its README. |
 | `evidence-conformance/` | The audit-trail, RBAC and TLS evidence rigs. Busbar supplies evidence; these rigs never issue a certificate of their own. |
 | `sbom/` | The CycloneDX SBOM of the shipped binary, generated and validated against a third-party control. |
+| `release-evidence/` | Release evidence on the release candidate (owner ruling 16, not conformance): `run.sh` judges the candidate's own `out/` (provenance and Sigstore bundles, the shipped SBOM, the audit-trail and RBAC rigs against the shipped binary) and writes the release-evidence record. Run by busbar-ci `release.yml`. |
 | `fleet-fixtures/` | Shared container fixtures (service images and their identity checks) for the rigs that need a backing service. |
 
 The protocol batteries for MCP, A2A and the other planes live with each plane in its own repository,
