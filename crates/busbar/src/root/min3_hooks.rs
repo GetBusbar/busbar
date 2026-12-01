@@ -144,7 +144,7 @@ impl Plan {
                 identity: image,
                 limits: busbar_kernel::appbuild::instance_limits(cfg, "hooks", &word),
                 name: word,
-                config: b"{}".to_vec(),
+                config: b"{}".to_vec().into(),
             })
             .collect()
     }
@@ -300,7 +300,8 @@ pub(super) fn configured(cfg: &RootCfg) -> Result<Vec<Configured>, String> {
                     .settings
                     .encode()
                     .map_err(|why| format!("hooks.{name}: {why}"))?
-                    .into_exposed(&seal),
+                    .into_exposed(&seal)
+                    .into(),
                 limits: busbar_kernel::appbuild::instance_limits(cfg, "hooks", name),
             })
         })

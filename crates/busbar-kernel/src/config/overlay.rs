@@ -579,15 +579,26 @@ pub fn classify_bytes(bytes: Option<Vec<u8>>) -> OverlayReadState {
     let Some(bytes) = bytes else {
         return OverlayReadState::Absent;
     };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    // The version alone first, every other member skipped unread (no tree of the document is built:
+    // the document patches in it are secret-bearing and read only as borrowed raw JSON).
+    #[derive(Deserialize)]
+    struct Version {
+        #[serde(default)]
+        version: Option<serde_json::Value>,
+    }
+    // Only an object is an overlay (a struct reader would also take an array).
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return OverlayReadState::Unreadable;
+    }
+    let Ok(Version { version }) = serde_json::from_slice::<Version>(&bytes) else {
         return OverlayReadState::Unreadable;
     };
-    if let Some(version) = value.get("version").and_then(serde_json::Value::as_u64) {
+    if let Some(version) = version.as_ref().and_then(serde_json::Value::as_u64) {
         if version > u64::from(OVERLAY_VERSION) {
             return OverlayReadState::VersionTooNew(u32::try_from(version).unwrap_or(u32::MAX));
         }
     }
-    match serde_json::from_value(value) {
+    match serde_json::from_slice::<OverlayDoc>(&bytes) {
         Ok(doc) => OverlayReadState::Loaded(Box::new(doc)),
         Err(_) => OverlayReadState::Unreadable,
     }

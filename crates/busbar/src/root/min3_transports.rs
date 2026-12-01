@@ -107,7 +107,7 @@ pub(super) fn configured(
                 kind: KindCode::Transport,
                 identity: identity.clone(),
                 name: identity.clone(),
-                config,
+                config: config.into(),
                 limits: busbar_kernel::appbuild::instance_limits(cfg, SECTION, identity),
             })
         })

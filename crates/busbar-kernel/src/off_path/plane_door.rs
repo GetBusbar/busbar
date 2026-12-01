@@ -302,7 +302,7 @@ impl PlaneCfg for DoorSection {
         };
         (fold.reg.validate)(&dealt(
             self.section,
-            settings_of(self.section, &self.value)?,
+            &settings_of(self.section, &self.value)?,
         )?)
     }
 
@@ -529,12 +529,12 @@ pub(crate) fn canonical_at(
     Ok(())
 }
 
-pub(crate) fn dealt(section: &str, settings: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn dealt(section: &str, settings: &[u8]) -> Result<Vec<u8>, String> {
     if settings.is_empty() {
-        return Ok(settings);
+        return Ok(Vec::new());
     }
     let value: serde_json::Value =
-        serde_json::from_slice(&settings).map_err(|e| format!("the section is not JSON: {e}"))?;
+        serde_json::from_slice(settings).map_err(|e| format!("the section is not JSON: {e}"))?;
 
     let value = crate::config_validate::deal::strip(section, value, &mut Vec::new());
     serde_json::to_vec(&OneEntry(section, &value)).map_err(|e| e.to_string())
@@ -543,7 +543,7 @@ pub(crate) fn dealt(section: &str, settings: Vec<u8>) -> Result<Vec<u8>, String>
 pub(crate) fn settings_of(
     key: &str,
     value: &busbar_contract::yaml::Value,
-) -> Result<Vec<u8>, String> {
+) -> Result<busbar_contract::secure::SecureVec, String> {
     crate::config::filled::plane_bound_bytes(&[key], value)
 }
 
@@ -647,7 +647,9 @@ pub(crate) fn build(
     });
     let (facing, opened, refused_ms) =
         match settings_of(section.section, &section.value).and_then(|bytes| {
-            owned.and_then(|owned| (d.reg.facing)(&bytes, &owned, ctx.public_url, &formats))
+            owned.and_then(|owned| {
+                (d.reg.facing)(bytes.as_slice(), &owned, ctx.public_url, &formats)
+            })
         }) {
             Ok(f) => (f, true, 0),
             Err(refusal) => {
@@ -776,7 +778,7 @@ pub(crate) fn config_validate(
     };
     let section = d.reg.section;
     let bytes = serde_json::to_vec(&OneEntry(name, def)).map_err(|e| e.to_string())?;
-    (d.reg.validate)(&dealt(section, bytes)?).map_err(|e| {
+    (d.reg.validate)(&dealt(section, &bytes)?).map_err(|e| {
         if names_definition(&e, section, name) {
             e
         } else {
@@ -849,7 +851,7 @@ pub(crate) fn parse_section(
     let Some(d) = row(decl) else {
         return Err("a door plane's section was parsed before its door was folded".to_string());
     };
-    (d.reg.validate)(&dealt(d.reg.section, settings_of(d.reg.section, value)?)?)?;
+    (d.reg.validate)(&dealt(d.reg.section, &settings_of(d.reg.section, value)?)?)?;
     let section = DoorSection::new(Some(d), d.reg.section, value.clone());
     Ok(Box::new(section))
 }
