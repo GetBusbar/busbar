@@ -22,7 +22,7 @@ config: |
       insecure_transport: { accept: plaintext, reason: "loopback hammer directory" }
       settings:
         license_secret: { env: BUSBAR_PLUGIN_LICENSE }
-        domain_controllers: ["{LDAP_URL}"]
+        domain_controllers: ["ldap://{DIRECTORY_ADDR}"]
         base_dn: "DC=corp,DC=example"
         bind_service_dn: "svc-busbar@corp.example"
         bind_service_password: { env: HAMMER_LDAP_SERVICE_PW }
