@@ -41,6 +41,32 @@ impl Drop for Owned {
     }
 }
 
+impl Owned {
+    /// The text form of this ACL (acl_to_text), or the OS error.
+    fn text(&self) -> io::Result<AclText> {
+        let mut len = 0;
+        // SAFETY: `self.0` is a live ACL (an Owned is never null and is freed only on drop); `len` is a writable
+        // ssize_t for the call.
+        let text = unsafe { acl_to_text(self.0, &mut len) };
+        if text.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(AclText(Owned(text.cast())))
+    }
+}
+
+/// An ACL's text (acl_to_text): by construction a non-null, NUL-terminated native allocation, freed once on drop.
+struct AclText(Owned);
+
+impl AclText {
+    /// The text's bytes, without the NUL, borrowed for as long as the text lives.
+    fn as_bytes(&self) -> &[u8] {
+        // SAFETY: an AclText is made only from a non-null acl_to_text answer, a NUL-terminated allocation that stays
+        // valid until this AclText drops, which the returned borrow cannot outlive.
+        unsafe { CStr::from_ptr(self.0.0.cast()) }.to_bytes()
+    }
+}
+
 /// Runs `f` over the file's extended ACL text (an empty slice when it has none) and answers what it returns.
 pub fn read_extended<R>(file: &File, f: impl FnOnce(&[u8]) -> R) -> io::Result<R> {
     // SAFETY: the descriptor is the live one `file` owns for the call; ACL_TYPE_EXTENDED is the platform value.
@@ -53,18 +79,8 @@ pub fn read_extended<R>(file: &File, f: impl FnOnce(&[u8]) -> R) -> io::Result<R
         }
         return Err(error);
     }
-    let acl = Owned(acl);
-    let mut len = 0;
-    // SAFETY: `acl.0` is the live ACL just read; `len` is a writable ssize_t for the call.
-    let text = unsafe { acl_to_text(acl.0, &mut len) };
-    if text.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    let text = Owned(text.cast());
-    // SAFETY: acl_to_text answered a non-null, NUL-terminated allocated text, valid until `text` drops, which
-    // outlives this borrow.
-    let bytes = unsafe { CStr::from_ptr(text.0.cast()) };
-    Ok(f(bytes.to_bytes()))
+    let text = Owned(acl).text()?;
+    Ok(f(text.as_bytes()))
 }
 
 /// Sets the file's extended ACL from its text (`bytes` empty: no extended entries).
