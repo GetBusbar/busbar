@@ -241,7 +241,7 @@ docker run --rm -p 127.0.0.1:8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SH
 
 `busbar --validate` checks the selected config and provider catalog, plugin declarations and local artifacts, and built-in `env:` / `file:` secret references without starting the server or opening a Store. It makes no network calls and does not read the Store-backed admin overlay. A pass checks those operator inputs; boot separately recovers and validates the effective configuration and opens its runtime dependencies. Full walkthrough: [Getting started](https://getbusbar.com/docs/getting-started/).
 
-Runs on x86_64 and 64-bit ARM Linux, macOS (Apple silicon and x86_64), Windows (x86_64 only), and Docker. On ARM Linux the unsuffixed archive runs on ARMv8.0 and newer, including Raspberry Pi 4. The installer selects the optional `-armv8.1` archive when the CPU reports LSE atomics and the release includes it.
+Runs on x86_64 and 64-bit ARM Linux, macOS (Apple silicon and x86_64), Windows (x86_64 only), and Docker. On ARM Linux the unsuffixed archive runs on ARMv8.0 and newer, including Raspberry Pi 4. The installer selects the optional `-armv8.1` archive when the CPU reports LSE atomics and the release includes it. The Busbar Enterprise FIPS edition is available for Linux only (x86_64 and aarch64) and uses the validated AWS-LC FIPS 3.1.0 module (CMVP #5314); the macOS and Windows builds are standard, non-FIPS.
 
 ### Persistence
 
