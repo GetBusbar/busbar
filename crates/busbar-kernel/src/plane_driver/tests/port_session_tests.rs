@@ -2130,3 +2130,47 @@ fn a_data_unit_issues_once_after_a_successful_walk_for_its_own_verified_caller_o
         assert_eq!(rows.taken(), [refused_row], "{what}: audited");
     }
 }
+
+#[test]
+fn client_body_clone_shares_payload_storage() {
+    let body = ToClient::Body(vec![42_u8; 4096].into());
+    let shared = body.clone();
+    let (ToClient::Body(first), ToClient::Body(second)) = (&body, &shared) else {
+        panic!("body");
+    };
+    assert_eq!(
+        first.as_ptr(),
+        second.as_ptr(),
+        "a response tee must retain the same allocation"
+    );
+    drop(body);
+    let ToClient::Body(second) = shared else {
+        panic!("body");
+    };
+    assert_eq!(&second[..], &[42_u8; 4096]);
+}
+
+#[test]
+fn client_message_clone_shares_payload_storage() {
+    let body = ToClient::Msg {
+        flags: 7,
+        bytes: vec![43_u8; 4096].into(),
+    };
+    let shared = body.clone();
+    let (
+        ToClient::Msg { bytes: first, .. },
+        ToClient::Msg {
+            bytes: second,
+            flags,
+        },
+    ) = (&body, &shared)
+    else {
+        panic!("message");
+    };
+    assert_eq!(
+        first.as_ptr(),
+        second.as_ptr(),
+        "a message tee must retain the same allocation"
+    );
+    assert_eq!(*flags, 7);
+}
