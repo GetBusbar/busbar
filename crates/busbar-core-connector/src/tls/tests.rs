@@ -465,6 +465,116 @@ fn only_the_mutual_tls_config_refuses_a_client_that_offers_no_certificate() {
     );
 }
 
+/// The fixture `fixture` with the `client_auth` mode `mode` written into its `tls:` block, parsed
+/// from YAML exactly as an operator's file is. `mode: None` writes no `client_auth` key at all.
+fn with_client_auth(fixture: TlsFixture, mode: Option<&str>) -> TlsFixture {
+    let reference = |module: &str| {
+        format!("{{ module: {module}, settings: {{ descriptor: PRIVATE_FIXTURE_DESCRIPTOR }} }}")
+    };
+    let mut yaml = format!(
+        "cert: {}\nkey: {}\n",
+        reference(&fixture.bindings[0].0),
+        reference(&fixture.bindings[1].0)
+    );
+    if let Some(ca) = fixture.bindings.get(2) {
+        yaml.push_str(&format!("client_ca: {}\n", reference(&ca.0)));
+    }
+    if let Some(mode) = mode {
+        yaml.push_str(&format!("client_auth: {mode}\n"));
+    }
+    let config = busbar_contract::yaml::from_str::<TlsCfg>(&yaml)
+        .unwrap_or_else(|e| panic!("the tls block parses: {e}\n{yaml}"));
+    TlsFixture {
+        config,
+        bindings: fixture.bindings,
+    }
+}
+
+/// `client_auth: optional` asks for a client certificate and verifies one that is offered, but lets
+/// a client with none complete the handshake. A presented certificate is still checked against the
+/// `client_ca`: one from another CA is refused.
+#[test]
+fn optional_client_auth_admits_an_anonymous_client_and_still_verifies_a_presented_certificate() {
+    let (server_ca_pem, server_cert_pem, server_key_pem) =
+        gen_ca_and_leaf(vec!["localhost".into()]);
+    let (client_ca_pem, client_leaf_pem, client_key_pem) =
+        gen_ca_and_leaf(vec!["busbar-client".into()]);
+    let (_other_ca_pem, stranger_leaf_pem, stranger_key_pem) =
+        gen_ca_and_leaf(vec!["busbar-client".into()]);
+    let localhost = || rustls::pki_types::ServerName::try_from("localhost").unwrap();
+
+    let tls = with_client_auth(
+        tls_cfg_from(&server_cert_pem, &server_key_pem, Some(&client_ca_pem)),
+        Some("optional"),
+    );
+    let config = build_server_config(&tls, &fixture_resolver(&tls)).unwrap();
+
+    handshake(
+        config.clone(),
+        anonymous_client(&server_ca_pem),
+        localhost(),
+    )
+    .expect("optional client auth admits a client that offers no certificate");
+    let (_, server) = handshake(
+        config.clone(),
+        mtls_client(&server_ca_pem, &client_leaf_pem, &client_key_pem),
+        localhost(),
+    )
+    .expect("optional client auth admits a certificate that chains to the client CA");
+    assert_eq!(
+        server.peer_certificates().map(|chain| chain.len()),
+        Some(1),
+        "the verified certificate is kept"
+    );
+    handshake(
+        config,
+        mtls_client(&server_ca_pem, &stranger_leaf_pem, &stranger_key_pem),
+        localhost(),
+    )
+    .map(|_| ())
+    .expect_err("a presented certificate that does not chain to the client CA is refused");
+}
+
+/// Required is the mode a `client_ca` gives when nothing else is said, and the one `client_auth:
+/// required` names: both refuse a client that offers no certificate.
+#[test]
+fn required_client_auth_is_the_default_and_refuses_an_anonymous_client() {
+    let (server_ca_pem, server_cert_pem, server_key_pem) =
+        gen_ca_and_leaf(vec!["localhost".into()]);
+    let (client_ca_pem, _client_leaf_pem, _client_key_pem) =
+        gen_ca_and_leaf(vec!["busbar-client".into()]);
+    let localhost = || rustls::pki_types::ServerName::try_from("localhost").unwrap();
+
+    for mode in [None, Some("required")] {
+        let tls = with_client_auth(
+            tls_cfg_from(&server_cert_pem, &server_key_pem, Some(&client_ca_pem)),
+            mode,
+        );
+        let config = build_server_config(&tls, &fixture_resolver(&tls)).unwrap();
+        let err = handshake(config, anonymous_client(&server_ca_pem), localhost())
+            .map(|_| ())
+            .expect_err(
+                "a client_ca without `optional` means the client MUST present a certificate",
+            );
+        assert!(
+            matches!(err, rustls::Error::NoCertificatesPresented),
+            "{mode:?}: the handshake failed for the wrong reason: {err:?}"
+        );
+    }
+}
+
+/// `optional` softens a client-certificate check, so without a `client_ca` there is no check to
+/// soften: the block is refused, naming both keys, rather than quietly serving server-only TLS.
+#[test]
+fn optional_client_auth_without_a_client_ca_is_refused() {
+    let (cert_pem, key_pem) = gen_self_signed();
+    let tls = with_client_auth(tls_cfg_from(&cert_pem, &key_pem, None), Some("optional"));
+    let err = build_server_config(&tls, &fixture_resolver(&tls))
+        .expect_err("optional client auth with no client_ca is refused");
+    assert!(err.contains("client_auth"), "{err}");
+    assert!(err.contains("client_ca"), "{err}");
+}
+
 /// The mutual-TLS listener THROUGH THE WRAP: `prepare` hands back the `Tls` wrap for a `tls:` block
 #[tokio::test]
 async fn the_tls_wrap_serves_a_client_whose_certificate_chains_to_the_client_ca() {
