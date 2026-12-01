@@ -1,3 +1,6 @@
+# PT2a rc1 security (H-engine-template-slots, mr/writeback-keeps-template-slots): a stamped-boot write-back keeps a `${VAR}` slot
+# (busbar-migrate templates::keep_slots, settle lifts skip a slot, proof two refuses a changed slot): busbar-migrate 11258 -> 11311 (+53),
+# total 432323 -> 432371 (+48: the exact count at dev 64b59aaf60 was 432318). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
 # PT2a H-engine-secret-atomic (rc1 security fix): busbar-migrate write_secrets writes each .secret file atomically (temp, fsync, rename, dir fsync):
 # busbar-migrate 11258 -> 11264, total 432323 -> 432329 (+6). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
 # PT2a H-engine-hooks-writeback: a plane write-back keeps each registration's own `hooks:` list (settle.rs keep_registration_hooks,
@@ -153,9 +156,9 @@ busbar-kernel-egress	2377
 busbar-kernel-identity	505
 busbar-kernel-ledger	2507
 busbar-kernel-wal	713
-busbar-migrate	11317
+busbar-migrate	11370
 busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21318
-total	433977
+total	434025
