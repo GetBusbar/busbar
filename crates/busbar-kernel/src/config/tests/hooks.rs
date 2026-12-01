@@ -51,6 +51,7 @@ fn a_prompt_rw_hook_that_names_no_on_error_rejects() {
             user: None,
             priority: None,
             insecure_transport: None,
+            private_reach: None,
             child_dispatch: None,
             expose_message: false,
         };
