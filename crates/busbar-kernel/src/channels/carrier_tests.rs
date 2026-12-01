@@ -225,6 +225,7 @@ impl Events for Told {
 }
 
 struct Fixture {
+    account: super::budget::InstanceBudget,
     authority: super::authority::ChannelAuthority,
     _admission: crate::plane_driver::request_admission::CommandAdmissionFixture,
     budget: super::budget::UnitBudget,
@@ -253,13 +254,14 @@ async fn fixture(upstream: Arc<UpstreamDef>) -> Fixture {
     let driver = ChannelDriver::new(
         INSTANCE,
         admission.caller.clone(),
-        budget,
+        budget.clone(),
         Arc::clone(&wires) as Arc<dyn Wires>,
         Arc::new(Script),
         Arc::clone(&signals) as Arc<dyn SessionSignals>,
         Arc::clone(&told) as Arc<dyn Events>,
     );
     Fixture {
+        account: budget,
         authority,
         _admission: admission,
         budget: unit,
@@ -1096,4 +1098,40 @@ async fn participant_and_hold_share_serial_policy_in_both_orders() {
         assert_ne!(second.slot, 0);
         assert!(second.greet);
     }
+}
+
+#[tokio::test]
+async fn exhausted_watch_storage_refuses_only_the_new_hold_and_promotion_is_sticky() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    f.account.watch_limits(8, 0);
+    let caller = f.who.caller();
+    let mut request = req(&f.budget, &f.authority, 1, "member", 0);
+    request.carrier = core_carrier::HTTP;
+    let mut participant = f.driver.attach(&caller, &up, request).await.unwrap();
+    participant.ready(&[]).unwrap();
+    let mut remote = f.remotes.recv().await.unwrap();
+    remote.says("ack").await;
+    let mut request = req(&f.budget, &f.authority, 2, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    assert!(f.driver.attach(&caller, &up, request).await.is_err());
+    remote
+        .says(&format!("r{}|still-live", participant.slot))
+        .await;
+    assert!(matches!(
+        timeout(WAIT, participant.recv()).await.unwrap(),
+        Some(ChannelMsg::Message(_))
+    ));
+    f.account.watch_limits(8, 16 << 20);
+    let mut request = req(&f.budget, &f.authority, 2, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let held = f.driver.attach(&caller, &up, request).await.unwrap();
+    assert_eq!(held.generation, participant.generation);
+    drop(held);
+    // Rejoin spends no second line or promotion charge; the participant keeps the promoted generation.
+    let mut request = req(&f.budget, &f.authority, 3, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let held = f.driver.attach(&caller, &up, request).await.unwrap();
+    assert_eq!(held.generation, participant.generation);
+    assert_eq!(f.wires.opened.load(Ordering::SeqCst), 1);
 }

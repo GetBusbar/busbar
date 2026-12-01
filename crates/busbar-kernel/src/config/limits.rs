@@ -130,11 +130,22 @@ pub fn default_probe_timeout_secs() -> u64 {
     DEFAULT_PROBE_TIMEOUT_SECS
 }
 
+pub fn default_plane_watch_lines() -> usize {
+    256
+}
+pub fn default_watch_memory_bytes() -> usize {
+    16 << 20
+}
+
 /// The `limits:` block — global operational caps. Each field defaults to its historical behavior,
 /// so an absent field (or an absent block) changes nothing. Optional opt-in caps default to unset.
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct LimitsCfg {
+    #[serde(default = "default_plane_watch_lines")]
+    pub plane_watch_lines: usize,
+    #[serde(default = "default_watch_memory_bytes")]
+    pub watch_memory_bytes: usize,
     #[serde(default = "default_upstream_request_timeout_secs")]
     pub upstream_request_timeout_secs: u64,
     /// Max accepted inbound body (bytes). COUPLED: also drives the egress translate-body cap
@@ -188,6 +199,8 @@ pub struct LimitsCfg {
 impl Default for LimitsCfg {
     fn default() -> Self {
         Self {
+            plane_watch_lines: default_plane_watch_lines(),
+            watch_memory_bytes: default_watch_memory_bytes(),
             upstream_request_timeout_secs: default_upstream_request_timeout_secs(),
             request_body_max_bytes: default_request_body_max_bytes(),
             idle_conns_per_host: default_idle_conns_per_host(),
@@ -311,6 +324,8 @@ impl Default for ExportLimits {
 /// struct rather than re-walking optional config sections.
 #[derive(Debug, Clone)]
 pub struct LimitsResolved {
+    pub plane_watch_lines: usize,
+    pub watch_memory_bytes: usize,
     pub upstream_request_timeout_secs: u64,
     pub request_body_max_bytes: usize,
     pub idle_conns_per_host: usize,
@@ -365,6 +380,8 @@ impl LimitsResolved {
         let ExportLimits { key_gauge_limit } = export.into();
         Self {
             upstream_request_timeout_secs: limits.upstream_request_timeout_secs,
+            plane_watch_lines: limits.plane_watch_lines,
+            watch_memory_bytes: limits.watch_memory_bytes,
             request_body_max_bytes: limits.request_body_max_bytes,
             idle_conns_per_host: limits.idle_conns_per_host,
             idle_conn_timeout_secs: limits.idle_conn_timeout_secs,

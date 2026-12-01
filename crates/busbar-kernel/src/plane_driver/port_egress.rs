@@ -1762,6 +1762,21 @@ impl PortEgress {
         Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call())
     }
 
+    /// Read-only admission for a held HTTP channel, against this generation's retained breaker.
+    pub fn hold_admission(
+        &self,
+        members: Vec<(String, DestinationId)>,
+    ) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
+        let destinations: std::collections::HashMap<_, _> = members.into_iter().collect();
+        let egress = self.egress.clone();
+        Arc::new(move |name| {
+            destinations.get(name).is_some_and(|destination| {
+                !(egress.breaker)()
+                    .suppressing(*destination, egress.clock.now().wall_ns / 1_000_000_000)
+            })
+        })
+    }
+
     /// The probe service's side of this walk over `members` (member index, its destination and configured name).
     #[must_use]
     pub fn probes(&self, members: Vec<ProbeTarget>) -> EgressProbes {

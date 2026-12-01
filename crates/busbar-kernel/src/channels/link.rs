@@ -230,6 +230,22 @@ impl Link {
         true
     }
 
+    /// Holds keep the generation alive without allocating a slot or joining the ask line.
+    pub(super) fn hold(&self) -> bool {
+        let state = self.lock();
+        if state.ended {
+            return false;
+        }
+        self.attached.fetch_add(1, Ordering::AcqRel);
+        self.touch();
+        true
+    }
+
+    pub(super) fn unhold(&self) {
+        self.touch();
+        self.attached.fetch_sub(1, Ordering::AcqRel);
+    }
+
     /// How many attachments hold this generation.
     #[must_use]
     pub fn attached(&self) -> usize {

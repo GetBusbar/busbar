@@ -324,6 +324,9 @@ fn unavailable() -> Reply {
 /// Whether an EX_MSG with `flags` on `stream` may go to what its exchange holds (`held`): MSG_FLUSH and MSG_PACED
 /// only to a held rendezvous on a stream whose head stated SK_MEDIA, MSG_ASK never to a rendezvous.
 fn carried(held: Option<&dyn super::port_channels::Held>, stream: u64, flags: u32) -> bool {
+    if held.is_some_and(|held| held.read_only()) {
+        return false;
+    }
     let rendezvous = held.filter(|held| held.rendezvous());
     if flags & (MSG_FLUSH | MSG_PACED) != 0
         && rendezvous.and_then(|held| held.stream_kind(stream)) != Some(SK_MEDIA)
@@ -965,7 +968,7 @@ impl CarrierSession {
                     // MEDIA-ANSWER-FIRST R2, the inert window: until a walk admitted a member, only the
                     // core-written stream heads of an accepted rendezvous exchange reach the plane; the
                     // caller's payloads are dropped and counted.
-                    if task.inert(exchange) && flags & P_HEAD == 0 {
+                    if task.inert(exchange) && from != FROM_CORE && flags & P_HEAD == 0 {
                         ran.inert_dropped += 1;
                         tracing::debug!(
                             exchange,
@@ -973,6 +976,9 @@ impl CarrierSession {
                             "a caller piece in the inert window was not delivered"
                         );
                         continue;
+                    }
+                    if from == FROM_CORE && flags & P_ERROR != 0 {
+                        task.held.remove(&exchange);
                     }
                     task.piece(from, exchange, flags, &bytes, effects)?
                 }

@@ -128,6 +128,41 @@ fn a_revision_4_plane_states_a_hold_with_its_member_and_body() {
 }
 
 #[test]
+fn a_plane_built_below_revision_4_cannot_state_a_hold() {
+    for revision in [1, 2, 3] {
+        assert!(
+            decoded(revision, |r| {
+                channel(r, p::CARRIER_DEFAULT, HOLD_FLAG, |n| {
+                    listen(n, Some("member-a"), b"{}")
+                })
+            })
+            .is_err(),
+            "revision {revision}"
+        );
+    }
+}
+
+#[test]
+fn a_hold_on_stdio_or_its_items_without_the_hold_role_are_faults() {
+    let faults: [(&str, u32, u32, Option<&str>, &[u8]); 3] = [
+        ("stdio", p::CARRIER_STDIO, HOLD_FLAG, None, b""),
+        ("member without hold", p::CARRIER_DEFAULT, 0, Some("m"), b""),
+        ("body without hold", p::CARRIER_DEFAULT, 0, None, b"{}"),
+    ];
+    for (why, carrier, flags, member, body) in faults {
+        let got = decoded(4, |r| {
+            channel(r, carrier, flags, |n| {
+                if carrier == p::CARRIER_STDIO {
+                    return;
+                }
+                listen(n, member, body)
+            })
+        });
+        assert!(got.is_err(), "{why}: {got:?}");
+    }
+}
+
+#[test]
 fn a_hold_body_is_at_most_64_kib_and_its_member_names_w_upstream() {
     let whole = vec![b'x'; BODY_MAX];
     assert!(
