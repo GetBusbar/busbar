@@ -602,6 +602,7 @@ struct Applied {
     token_exchange_upstreams: Vec<Box<str>>,
     route_auth: Option<json::Value>,
     expected_units: Option<std::collections::BTreeMap<String, f64>>,
+    private_reach: Box<[busbar_ports::binder::ReachOrigin]>,
     version: u64,
 }
 
@@ -673,6 +674,11 @@ pub struct InstanceSpec<'a> {
     /// reserve with. Never written into the plugin's settings. None for every other kind and for a plane block
     /// that writes none.
     pub expected_units: Option<&'a std::collections::BTreeMap<String, f64>>,
+    /// H-MCP-AUTHZ §3.10: the instance's core-owned `private_reach`, parsed by the kernel from the key beside
+    /// `module` (the instance-scoped analogue of a registration's `allow_private`); `config_json` never
+    /// contains it. Empty (the default): no lift. Each entry must be a FETCH or OPEN origin the instance
+    /// declares at `check` ([`judge_private_reach`]); the binder then lifts exactly those origins.
+    pub private_reach: &'a [busbar_ports::binder::ReachOrigin],
 }
 
 #[derive(Clone)]
@@ -852,6 +858,7 @@ impl Registry {
             refuse_unstated_narration(answer, s.name)?;
         }
         judge_endpoints(s.name, module, s.limits.accept, &declared)?;
+        judge_private_reach(s.name, module, s.private_reach, &declared)?;
         // OPERATOR-INFRASTRUCTURE R1 (a private-reach endpoint must be named by the settings the operator wrote)
         // needs the bind's reference resolution: the caller runs `judge_operator_reach` next, before the freeze.
         Ok(declared)
@@ -1708,6 +1715,7 @@ impl Registry {
                 token_exchange_upstreams: &stored.token_exchange_upstreams,
                 route_auth: stored.route_auth.as_ref(),
                 expected_units: stored.expected_units.as_ref(),
+                private_reach: &stored.private_reach,
             };
             self.check_endpoints_with_refs(&spec, &stored.refs).await?;
             let port =
@@ -1770,6 +1778,7 @@ impl Registry {
                 token_exchange_upstreams: s.token_exchange_upstreams.to_vec(),
                 route_auth: s.route_auth.cloned(),
                 expected_units: s.expected_units.cloned(),
+                private_reach: s.private_reach.into(),
                 version,
             },
         );
@@ -2626,6 +2635,41 @@ fn judge_endpoints(
         )));
     }
     Ok(())
+}
+
+/// H-MCP-AUTHZ §3.10: every `private_reach` entry of the instance must be the origin of a FETCH or OPEN endpoint
+/// it declares at `check` (its exact authority and secure flag, as the dial locates it), else the configuration
+/// is refused (BUSBAR-3166) naming the instance, its module and the entry, before any open. An entry is the
+/// operator's own word, so it is printed; a declared destination is not.
+pub(crate) fn judge_private_reach(
+    name: &str,
+    module: &str,
+    reach: &[busbar_ports::binder::ReachOrigin],
+    declared: &[DeclaredEndpoint],
+) -> Result<(), OpenError> {
+    use busbar_ports::binder::{NetworkEndpoint, ReachOrigin};
+    let origins: Vec<ReachOrigin> = declared
+        .iter()
+        .filter_map(|ep| NetworkEndpoint::new(ep.op, ep.flags, &ep.dest))
+        .filter_map(|ep| ReachOrigin::of_endpoint(&ep))
+        .collect();
+    match reach
+        .iter()
+        .find(|entry| !origins.iter().any(|declared| entry.covers(declared)))
+    {
+        None => Ok(()),
+        Some(entry) => Err(OpenError::Config {
+            code: refused::R_CONFIG,
+            text: format!(
+                "BUSBAR-3166: {name} (module {module}) sets private_reach entry `{entry}`, which is not an origin \
+                 the instance declares at check; private_reach lifts only a declared FETCH or OPEN origin, so \
+                 remove the entry or configure the instance so it declares that origin",
+                name = name.escape_debug(),
+                module = module.escape_debug(),
+            ),
+            error: None,
+        }),
+    }
 }
 
 /// Round 14: one slot's state word and §10.6 ceiling row are `busbar_plugin_sdk`'s `SlotCell` (the abi crate

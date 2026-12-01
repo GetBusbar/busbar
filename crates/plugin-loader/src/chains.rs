@@ -875,6 +875,7 @@ pub(crate) struct OwnedSpec {
     token_exchange_upstreams: Vec<Box<str>>,
     route_auth: Option<json::Value>,
     expected_units: Option<std::collections::BTreeMap<String, f64>>,
+    private_reach: Box<[busbar_ports::binder::ReachOrigin]>,
 }
 
 impl OwnedSpec {
@@ -897,6 +898,7 @@ impl OwnedSpec {
             token_exchange_upstreams: s.token_exchange_upstreams.to_vec(),
             route_auth: s.route_auth.cloned(),
             expected_units: s.expected_units.cloned(),
+            private_reach: s.private_reach.into(),
         }
     }
 
@@ -913,6 +915,7 @@ impl OwnedSpec {
             token_exchange_upstreams: &self.token_exchange_upstreams,
             route_auth: self.route_auth.as_ref(),
             expected_units: self.expected_units.as_ref(),
+            private_reach: &self.private_reach,
         }
     }
 }
@@ -1246,6 +1249,11 @@ impl Registry {
             .collect::<Result<_, _>>()?;
         self.binder
             .freeze_network(id, &endpoints)
+            .map_err(|e| bind_error(s.name, e))?;
+        // H-MCP-AUTHZ §3.10: the operator's `private_reach`, every entry already judged a declared origin
+        // (`judge_private_reach`), handed to the binder that marks each permit to one of them `lifted`.
+        self.binder
+            .lift_network(id, s.private_reach)
             .map_err(|e| bind_error(s.name, e))?;
         Ok(declared)
     }

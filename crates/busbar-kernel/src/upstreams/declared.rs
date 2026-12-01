@@ -92,9 +92,24 @@ pub struct DeclaredAuth {
     pub upstream: Box<str>,
     pub spec: ImplicitInstance,
     pub credential: Option<busbar_contract::secret_ref::SecretRef>,
+    /// H-MCP-AUTHZ §3.10: the implicit instance's own `private_reach` and `insecure_transport`, taken off its
+    /// `connection` form by core; empty for every other form.
+    pub implicit: crate::config::min3::ImplicitKeys,
 }
 
 impl Declared {
+    /// H-MCP-AUTHZ §3.10: each registration whose `connection` form carries its implicit instance's core keys
+    /// (`private_reach`, `insecure_transport`), as `<plane instance>.<registration>` and the keys.
+    pub fn implicit_keys(
+        &self,
+    ) -> impl Iterator<Item = (String, &crate::config::min3::ImplicitKeys)> + '_ {
+        self.parsed.iter().filter_map(move |(name, cfg)| {
+            let keys = &cfg.auth.as_ref()?.implicit;
+            (!keys.private_reach.is_empty() || keys.insecure_transport.is_some())
+                .then(|| (format!("{}.{name}", self.instance), keys))
+        })
+    }
+
     /// Resolve binding owners and mode flags against admitted descriptions before this generation opens.
     pub fn resolve_bindings(
         &mut self,
@@ -149,6 +164,12 @@ impl Declared {
                     upstream: binding.name.clone(),
                     spec,
                     credential,
+                    implicit: self
+                        .parsed
+                        .get(&binding.name)
+                        .and_then(|cfg| cfg.auth.as_ref())
+                        .map(|auth| auth.implicit.clone())
+                        .unwrap_or_default(),
                 });
             }
             definitions.insert(binding.name, Arc::new(definition), protocol.map(Box::from));

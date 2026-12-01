@@ -221,6 +221,7 @@ fn connection_form() -> UpstreamAuthCfg {
                 .into(),
         },
         cache_max_s: Some(300),
+        implicit: Default::default(),
     }
 }
 
@@ -292,6 +293,7 @@ fn the_operator_form_reads_its_instances_style_flags() {
     let cfg = UpstreamAuthCfg {
         form: UpstreamAuthForm::Instance("x".into()),
         cache_max_s: None,
+        implicit: Default::default(),
     };
     let view = [UpstreamView {
         name: "u",
@@ -367,6 +369,7 @@ fn scoped_bindings_preserve_explicit_own_bindings_and_do_not_reserve_legacy_name
     let explicit = UpstreamAuthCfg {
         form: UpstreamAuthForm::Instance("upstream-c-outbound".into()),
         cache_max_s: Some(17),
+        implicit: Default::default(),
     };
     let op = [OperatorAuth {
         name: "upstream-c-outbound",

@@ -69,6 +69,7 @@ fn bearer() -> UpstreamCfg {
         auth: Some(UpstreamAuthCfg {
             form: UpstreamAuthForm::Bearer(SecretRef::None),
             cache_max_s: None,
+            implicit: Default::default(),
         }),
         upstream_credentials: None,
         resource: None,
@@ -386,6 +387,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
         &UpstreamAuthCfg {
             form: UpstreamAuthForm::Instance("corp-oauth".into()),
             cache_max_s: None,
+            implicit: Default::default(),
         },
     );
     assert_eq!(
@@ -407,6 +409,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
         &UpstreamAuthCfg {
             form: UpstreamAuthForm::Bearer(SecretRef::None),
             cache_max_s: Some(300),
+            implicit: Default::default(),
         },
     );
     assert_eq!(&*implicit.instance, "upstream-planner-outbound");
@@ -424,6 +427,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
                     settings: "{}".into(),
                 },
                 cache_max_s: None,
+                implicit: Default::default(),
             },
         )
     };

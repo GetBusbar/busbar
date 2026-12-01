@@ -32,6 +32,7 @@ fn store_with(settings: serde_json::Value) -> crate::config::RootCfg {
         module: "fixture-owner".into(),
         settings: serde_json::from_value(settings).expect("object settings"),
         insecure_transport: None,
+        private_reach: None,
     });
     cfg.grammar = crate::config::GrammarField::bound(crate::config::Grammar::empty());
     cfg
@@ -90,6 +91,7 @@ fn identity_provider_reference_fields_require_the_owners_declaration() {
             }))
             .unwrap(),
             insecure_transport: None,
+            private_reach: None,
             provisioning: None,
             issued_kinds: None,
         },

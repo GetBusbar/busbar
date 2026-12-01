@@ -5,7 +5,7 @@
 //! names it; `busbar_kernel::plugin_config` re-exports it and W1-K7 implements `ConfigBinder` there. `Bindings`
 //! stays in the kernel. Every path and signature is the §12.7 text; only the home moved.
 
-pub use crate::network::{NetworkEndpoint, NetworkLease, NetworkPermit};
+pub use crate::network::{NetworkEndpoint, NetworkLease, NetworkPermit, ReachOrigin};
 use busbar_contract::secret_ref::SecretRef;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_sdk::host_side::caller::BoxFut;
@@ -76,6 +76,18 @@ pub trait ConfigBinder: Send + Sync + 'static {
         _endpoints: &[NetworkEndpoint],
     ) -> Result<(), BindError> {
         Err(BindError::BadNetwork)
+    }
+    /// The instance's operator-written `private_reach` (H-MCP-AUTHZ §3.10), set once after
+    /// [`ConfigBinder::freeze_network`] and before live open, every entry already judged a declared FETCH or OPEN
+    /// origin of the frozen check. [`ConfigBinder::admit_network`] marks a permit whose origin it names `lifted`.
+    /// A binder that cannot carry a lift refuses any entry, so an instance never runs without the reach its
+    /// operator granted being judged the way it was granted.
+    fn lift_network(&self, _instance: u64, origins: &[ReachOrigin]) -> Result<(), BindError> {
+        if origins.is_empty() {
+            Ok(())
+        } else {
+            Err(BindError::BadNetwork)
+        }
     }
     /// Exact instance/operation/transport admission, before any credential, connection reuse or network use.
     fn admit_network(&self, _instance: u64, _endpoint: &NetworkEndpoint) -> Option<NetworkPermit> {

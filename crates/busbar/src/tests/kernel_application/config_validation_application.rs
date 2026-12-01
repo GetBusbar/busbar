@@ -130,6 +130,7 @@ pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> 
             },
             settings: Default::default(),
             insecure_transport: None,
+            private_reach: None,
         }),
         secrets: std::collections::BTreeMap::new(),
         global_hooks: Vec::new(),
@@ -3623,6 +3624,7 @@ fn test_validate_rejects_empty_store_module() {
         module: "   ".to_string(),
         settings: Default::default(),
         insecure_transport: None,
+        private_reach: None,
     });
     let errs = validate(&cfg).expect_err("an empty store.module must fail validation");
     assert!(
