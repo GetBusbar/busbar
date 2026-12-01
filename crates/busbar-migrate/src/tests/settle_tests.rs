@@ -883,3 +883,128 @@ fn an_uncertain_rename_rewrites_no_binding() {
     assert_eq!(grant(&applied, "dev"), ["webhooks", "fast"]);
     assert_eq!(grant(&applied, "qa"), ["webhooks_pool_2", "*"]);
 }
+
+/// The environment the boot interpolated: two secrets an operator keeps out of config.yaml.
+fn slot_env(name: &str) -> Option<String> {
+    match name {
+        "DB_URL" => Some("postgres://u:Zx9-db-s3cret@db/x".to_owned()),
+        "PW" => Some("Zx9-ldap-s3cret".to_owned()),
+        _ => None,
+    }
+}
+
+fn apply_env(text: &str, settled: &[Settled], stamped: bool) -> Result<Applied, Refusal> {
+    let scratch = Scratch::new();
+    let path = scratch.config(text);
+    apply_settled(text, &path, settled, stamped, slot_env)
+}
+
+/// 1t on a stamped write-back: the instance read its bag interpolated, so it hands back the resolved
+/// value of a `${VAR}` slot. The block changed (another key moved), and the write-back keeps the
+/// slot: the resolved environment value is never written into config.yaml.
+#[test]
+fn a_settled_bag_keeps_a_template_slot_and_never_writes_its_resolved_value() {
+    let source = "config_version: 1\nstore: {module: m, settings: {url: '${DB_URL}', pool: 1}}\n";
+    let applied = apply_env(
+        source,
+        &[store(
+            0,
+            Some(r#"{"url": "postgres://u:Zx9-db-s3cret@db/x", "pool": 2}"#),
+            vec![],
+        )],
+        true,
+    )
+    .expect("the write-back applies");
+    assert!(
+        !applied.text().contains("s3cret"),
+        "a resolved environment value was written:\n{}",
+        applied.text()
+    );
+    assert!(applied.text().contains("${DB_URL}"), "{}", applied.text());
+    assert_eq!(
+        tree(&applied).at("store").at("settings").get("pool"),
+        Some(&json("2"))
+    );
+}
+
+/// The same for a plane's whole block, whose registrations carry the core fields the kernel retained
+/// from the interpolated document and reattached to the plane's answer.
+#[test]
+fn a_settled_plane_block_keeps_a_template_slot_and_never_writes_its_resolved_value() {
+    let source =
+        "config_version: 1\nplane:\n  old: true\n  members:\n    a: {url: '${DB_URL}'}\nstore: {module: m}\n";
+    let applied = apply_env(
+        source,
+        &[plane_block(
+            r#"{"format": 2, "members": {"a": {"url": "postgres://u:Zx9-db-s3cret@db/x"}}}"#,
+        )],
+        true,
+    )
+    .expect("the write-back applies");
+    assert!(
+        !applied.text().contains("s3cret"),
+        "a resolved environment value was written:\n{}",
+        applied.text()
+    );
+    assert!(applied.text().contains("${DB_URL}"), "{}", applied.text());
+    assert_eq!(tree(&applied).at("plane").get("format"), Some(&json("2")));
+}
+
+/// A `${VAR}` at a declared secret position is an environment reference, not a literal: neither the
+/// instance's LIFT nor core's own (#441) moves its resolved value into a secret file.
+#[test]
+fn a_template_slot_at_a_secret_position_is_never_lifted_to_a_file() {
+    let source = "config_version: 1\nstore: {module: m}\nauth:\n  ldap: {module: l, settings: {bind_service_password: '${PW}', url: ldaps://dc}}\n";
+    for explicit in [false, true] {
+        let settled = Settled {
+            placement: crate::settle::BagPlacement::Settings,
+            allowed_lifts: ["/bind_service_password".to_owned()].into_iter().collect(),
+            known_secrets: Vec::new(),
+            index: 2,
+            path: vec!["auth".to_owned(), "ldap".to_owned()],
+            settings: Some(busbar_contract::secure::SecureString::from(
+                r#"{"bind_service_password": "Zx9-ldap-s3cret", "url": "ldaps://dc2"}"#,
+            )),
+            core_cfg: if explicit {
+                vec![cfg(section::LIFT, "", "\"/bind_service_password\"")]
+            } else {
+                Vec::new()
+            },
+        };
+        let applied = apply_env(source, &[settled], false).expect("the write-back applies");
+        assert!(
+            applied.secrets().is_empty(),
+            "explicit {explicit}: a resolved environment value was planned into a secret file"
+        );
+        assert!(!applied.text().contains("s3cret"), "{}", applied.text());
+        assert!(applied.text().contains("${PW}"), "{}", applied.text());
+    }
+}
+
+/// A settled value under a `${VAR}` slot that is not the slot's reading (here computed from the
+/// resolved value) is never silently written: the write-back refuses and nothing is written.
+#[test]
+fn a_changed_scalar_under_a_template_slot_is_refused() {
+    let source = "config_version: 1\nstore: {module: m, settings: {url: '${DB_URL}', pool: 1}}\n";
+    let result = apply_env(
+        source,
+        &[store(
+            0,
+            Some(r#"{"url": "postgres://u:Zx9-db-s3cret@db/x2", "pool": 2}"#),
+            vec![],
+        )],
+        true,
+    );
+    let refused = match result {
+        Ok(applied) => panic!(
+            "a changed value under a slot was accepted:\n{}",
+            applied.text()
+        ),
+        Err(refused) => refused,
+    };
+    assert!(
+        refused.to_string().contains("store.settings.url"),
+        "{refused}"
+    );
+    assert!(!refused.to_string().contains("s3cret"), "{refused}");
+}
