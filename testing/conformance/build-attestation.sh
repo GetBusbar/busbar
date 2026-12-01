@@ -64,8 +64,8 @@ json.dump({"suite": "build-attestation", "status": status, "armed": armed == "tr
            "reason": reason}, open(out, "w"), indent=1)
 PY
 }
-fail() { say "FAIL: $*"; verdict fail true "$*" || exit 1; exit 0; }
-notrun() { say "not-run: $*"; verdict not-run false "$*" || exit 1; exit 0; }
+fail() { say "FAIL: $*"; verdict fail true "$*" || exit 1; exit 1; }
+notrun() { say "not-run: $*"; verdict not-run false "$*" || exit 1; exit 3; }
 
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 fetch() { # <url> <sha256> <dest>
@@ -75,7 +75,7 @@ fetch() { # <url> <sha256> <dest>
 
 # Artifact readiness is QA-stage (conformance/ci-coverage.json). Native dev runs
 # the protected release-engineering controls separately; do not download public
-# fixtures when no release subject has been supplied. This remains NOT RUN and
+# fixtures when no release subject has been supplied. This remains NOT RUN (exit 3) and
 # the shared driver still exits nonzero. Only the core controller can classify
 # this exact missing-subject result against a fresh required engineering report.
 if [ -z "${BUSBAR_DEV_PROVENANCE_DIR+x}" ] && [ -z "${BUSBAR_BUILDER_PUB+x}" ]; then
