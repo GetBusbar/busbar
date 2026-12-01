@@ -23,8 +23,8 @@
 #![cfg(unix)]
 #![cfg(feature = "test-harness")]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use std::io::Read as _;
 use std::net::{TcpListener, TcpStream};

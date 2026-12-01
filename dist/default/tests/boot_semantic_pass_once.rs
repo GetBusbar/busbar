@@ -12,7 +12,7 @@
 
 #![cfg(all(unix, linked_section_pools))]
 
-mod common;
+use crate::common;
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

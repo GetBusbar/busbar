@@ -17,8 +17,8 @@
 #![cfg(unix)]
 #![cfg(linked_section_agents)]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};

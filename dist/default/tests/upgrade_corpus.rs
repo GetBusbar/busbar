@@ -15,7 +15,7 @@
 
 #![cfg(unix)]
 
-mod common;
+use crate::common;
 
 #[cfg(linked_section_pools)]
 mod corpus {

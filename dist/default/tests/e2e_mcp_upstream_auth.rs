@@ -16,7 +16,7 @@
 
 #![cfg(linked_section_tools)]
 
-mod common;
+use crate::common;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

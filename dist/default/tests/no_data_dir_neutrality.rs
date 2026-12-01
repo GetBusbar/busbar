@@ -4,8 +4,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
-mod common;
-mod e2e_support;
+use crate::e2e_support;
 
 use busbar_contract::json::{json, Value};
 use e2e_support::{bearer, send, Deployment, Scripted, ADMIN_TOKEN, WAIT};

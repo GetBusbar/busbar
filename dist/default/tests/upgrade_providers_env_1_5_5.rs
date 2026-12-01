@@ -5,7 +5,7 @@
 //! `--providers` flag). An unstamped config on that launcher is migrated, never refused: the refusal
 //! (BUSBAR-3015 under `--validate`) is for `--providers` actually given on the command line.
 
-mod common;
+use crate::common;
 
 #[cfg(linked_section_pools)]
 mod upgrade {

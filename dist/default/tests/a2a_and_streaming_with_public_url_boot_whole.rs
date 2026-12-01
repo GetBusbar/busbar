@@ -11,7 +11,7 @@
 #![cfg(unix)]
 #![cfg(all(linked_section_agents, linked_section_streams))]
 
-mod common;
+use crate::common;
 
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
