@@ -302,16 +302,15 @@ pub enum UpstreamAuthForm {
         subject_token: SecretRef,
         subject_token_type: Option<Box<str>>,
     },
-    /// `auth: {connection: {issuer, resource, client_id, redirect_uri, authorization_endpoint, token_endpoint,
-    /// scopes?}}`.
+    /// `auth: {connection: {redirect_uri, credential?, <the connection style's keys>..}}`. Core owns
+    /// `redirect_uri` (its path is the connect callback), `credential` (the secret seam) and the `resource`
+    /// default (the registration's URL, added at binding); every other key (`issuer`, `issuers`, `client_id`,
+    /// `authorization_endpoint`, `scopes`, ..) is the auth image's, forwarded verbatim and never read here.
     Connection {
-        issuer: Box<str>,
-        resource: Box<str>,
-        client_id: Box<str>,
         redirect_uri: Box<str>,
-        authorization_endpoint: Box<str>,
-        token_endpoint: Box<str>,
-        scopes: Option<Vec<Box<str>>>,
+        credential: Option<SecretRef>,
+        /// Every key but `credential` (and but a `null` value), as one JSON object text.
+        settings: Box<str>,
     },
 }
 
@@ -686,60 +685,37 @@ fn upstream_auth(at: &str, value: &JsonValue, sugars: &Sugars) -> Result<Upstrea
             }
         }
         _ => {
-            let m = form_map(
-                at,
-                word,
-                form,
-                &[
-                    "issuer",
-                    "resource",
-                    "client_id",
-                    "redirect_uri",
-                    "authorization_endpoint",
-                    "token_endpoint",
-                    "scopes",
-                ],
-            )?;
-            let scopes = match m.get(&"scopes") {
+            // Core owns `redirect_uri`, `credential` and the `resource` default; every other key is the
+            // connection style's, forwarded verbatim (F13: core types none of them).
+            let Some(m) = form.as_object() else {
+                return Err(format!(
+                    "`{at}.auth.connection` must be a map of `redirect_uri`, an optional `credential` and the \
+                     connection style's settings"
+                ));
+            };
+            let redirect_uri = auth_text(at, "connection.redirect_uri", m.get(&"redirect_uri"))?;
+            let credential = match m.get(&"credential") {
                 None => None,
                 Some(value) if value.is_null() => None,
-                Some(value) if value.is_array() => Some(
-                    value
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|item| {
-                            item.as_str()
-                                .filter(|scope| !scope.is_empty())
-                                .map(Box::<str>::from)
-                        })
-                        .collect::<Option<Vec<Box<str>>>>()
-                        .ok_or_else(|| {
-                            format!("`{at}.auth.connection.scopes` must be a list of scope names")
-                        })?,
-                ),
-                Some(_) => {
-                    return Err(format!(
-                        "`{at}.auth.connection.scopes` must be a list of scope names"
-                    ))
-                }
+                some => Some(auth_secret(at, "connection.credential", some, sugars)?),
             };
+            let mut entries = Vec::new();
+            for (key, value) in m {
+                if key == "credential" || value.is_null() {
+                    continue;
+                }
+                let (Ok(key_text), Ok(value_text)) = (json::to_string(key), json::to_string(value))
+                else {
+                    return Err(format!(
+                        "`{at}.auth.connection.{key}` cannot be written as a setting"
+                    ));
+                };
+                entries.push(format!("{key_text}:{value_text}"));
+            }
             UpstreamAuthForm::Connection {
-                issuer: auth_text(at, "connection.issuer", m.get(&"issuer"))?,
-                resource: auth_text(at, "connection.resource", m.get(&"resource"))?,
-                client_id: auth_text(at, "connection.client_id", m.get(&"client_id"))?,
-                redirect_uri: auth_text(at, "connection.redirect_uri", m.get(&"redirect_uri"))?,
-                authorization_endpoint: auth_text(
-                    at,
-                    "connection.authorization_endpoint",
-                    m.get(&"authorization_endpoint"),
-                )?,
-                token_endpoint: auth_text(
-                    at,
-                    "connection.token_endpoint",
-                    m.get(&"token_endpoint"),
-                )?,
-                scopes,
+                redirect_uri,
+                credential,
+                settings: format!("{{{}}}", entries.join(",")).into(),
             }
         }
     };

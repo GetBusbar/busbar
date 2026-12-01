@@ -113,6 +113,7 @@ impl Declared {
                     .definitions
                     .get(name)
                     .is_some_and(|d| d.command.is_some()),
+                url: self.definitions.get(name).and_then(|d| d.url.as_deref()),
             })
             .collect();
         let bindings = bind_upstreams_for(&self.instance, &views, styles, operator, flags)?;
@@ -141,6 +142,7 @@ impl Declared {
                         UpstreamAuthForm::TokenExchange { subject_token, .. } => {
                             Some(subject_token.clone())
                         }
+                        UpstreamAuthForm::Connection { credential, .. } => credential.clone(),
                         _ => None,
                     });
                 implicit.push(DeclaredAuth {
@@ -157,8 +159,8 @@ impl Declared {
     }
 
     /// Every secret reference the declared registrations state, by config position: each form's credential
-    /// (`bearer`, `api_key.secret`, `token_exchange.subject_token`), each stdio `command.env` value and each
-    /// `tls.client_identity`. The same parse boot opens them from, so `--validate` judges what boot resolves.
+    /// (`bearer`, `api_key.secret`, `token_exchange.subject_token`, `connection.credential`), each stdio
+    /// `command.env` value and each `tls.client_identity`. The same parse boot opens them from, so `--validate` judges what boot resolves.
     pub fn secret_refs(&self) -> Vec<(String, busbar_contract::secret_ref::SecretRef)> {
         let mut refs = Vec::new();
         for (name, cfg) in &self.parsed {
@@ -175,6 +177,15 @@ impl Declared {
                         refs.push((
                             format!("{at}.auth.token_exchange.subject_token"),
                             subject_token.clone(),
+                        ));
+                    }
+                    UpstreamAuthForm::Connection {
+                        credential: Some(credential),
+                        ..
+                    } => {
+                        refs.push((
+                            format!("{at}.auth.connection.credential"),
+                            credential.clone(),
                         ));
                     }
                     UpstreamAuthForm::Instance(_) | UpstreamAuthForm::Connection { .. } => {}
@@ -770,7 +781,7 @@ pub fn core_secret_paths(
                 "bearer" => Some(""),
                 "api_key" => Some("secret"),
                 "token_exchange" => Some("subject_token"),
-                "connection" => None,
+                "connection" => Some("credential"),
                 _ => return Err(vec![format!("{path}/auth has an unknown auth form")]),
             };
             forms += 1;
