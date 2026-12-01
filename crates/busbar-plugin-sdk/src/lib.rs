@@ -46,8 +46,9 @@ pub mod __wire {
 
 /// The audit vocabulary (moved from busbar-contract `vocab`): the `outcome`/`reason` tokens a chained record carries.
 pub mod audit_vocab;
-/// The billable-item shapes a plane fills (moved from busbar-contract `billing`).
-#[cfg(feature = "count")]
+/// The billable-item shapes a plane fills (moved from busbar-contract `billing`). Feature `billing`; still under `count`
+/// until every billing plane names `billing` (W-ABI-LOCK D4, step 1 of 2).
+#[cfg(any(feature = "billing", feature = "count"))]
 pub mod billing;
 /// The one owning byte handle on the plugin surface (`SlabBytes`, moved from busbar-contract `bounded`).
 pub mod bounded;
