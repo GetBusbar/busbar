@@ -19,6 +19,7 @@ mod driver;
 mod gateway;
 mod idp_tokens;
 mod mock;
+mod pgo_tsv;
 mod procstat;
 mod report;
 mod run;
@@ -58,6 +59,7 @@ USAGE:
                        [--long] [--out <dir>] [--label <text>] [--busbar-sha <sha>]
                        [--plugins-dir <dir>] [--scenarios <dir>] [--work <dir>] [--keep-work]
                        [--driver-threads N] [--mock-threads N] [--no-ceiling]
+                       [--pgo-tsv <dir>]
   busbar-system-hammer selftest [--seconds N] [--concurrency N] [--proto h1|h2c]
                        [--driver-threads N] [--mock-threads N]
   busbar-system-hammer --list
@@ -68,6 +70,7 @@ USAGE:
   --out          where the JSON report goes (default: ./hammer-reports)
   --plugins-dir  plugin tarballs for scenarios that load dynamic plugins (else they are skipped)
   --busbar-sha   the busbar source commit, when the binary's build-info cannot say
+  --pgo-tsv      D9 mixed PGO run: write plane-requests.tsv and slot-runs.tsv there (busbar-release pgo-mix check)
 ";
 
 struct Args {
@@ -79,6 +82,7 @@ struct Args {
     label: String,
     sha: Option<String>,
     plugins_dir: Option<PathBuf>,
+    pgo_tsv: Option<PathBuf>,
     scenarios_dir: PathBuf,
     work: PathBuf,
     keep_work: bool,
@@ -110,6 +114,7 @@ fn parse() -> Result<Args, String> {
         label: String::new(),
         sha: None,
         plugins_dir: None,
+        pgo_tsv: None,
         scenarios_dir: scenario::scenarios_dir(),
         work: std::env::temp_dir().join(format!("busbar-system-hammer-{}", std::process::id())),
         keep_work: false,
@@ -136,6 +141,7 @@ fn parse() -> Result<Args, String> {
             "--label" => a.label = text(val()?)?,
             "--busbar-sha" => a.sha = Some(text(val()?)?),
             "--plugins-dir" => a.plugins_dir = Some(PathBuf::from(val()?)),
+            "--pgo-tsv" => a.pgo_tsv = Some(PathBuf::from(val()?)),
             "--scenarios" => a.scenarios_dir = PathBuf::from(val()?),
             "--work" => a.work = PathBuf::from(val()?),
             "--keep-work" => a.keep_work = true,
@@ -431,6 +437,7 @@ fn main() {
         keep_work: a.keep_work,
     };
     let mut results = Vec::new();
+    let mut ran: Vec<(Vec<String>, bool)> = Vec::new();
     for n in &names {
         eprintln!("scenario {n}");
         let s = match scenario::load(&a.scenarios_dir, n) {
@@ -448,6 +455,10 @@ fn main() {
             }
         };
         let rs = run::run_scenario(&env, &s, &mut |m| eprintln!("{m}"));
+        ran.push((
+            s.plugins.clone(),
+            !rs.is_empty() && rs.iter().all(|r| r.status == "ok"),
+        ));
         for r in &rs {
             if r.status == "ok" {
                 eprintln!(
@@ -529,6 +540,16 @@ fn main() {
             eprintln!("report: {e}");
             std::process::exit(1);
         }
+    }
+    if let Some(dir) = &a.pgo_tsv {
+        if let Err(e) = pgo_tsv::write(dir, &rep.results, &ran) {
+            eprintln!("pgo-tsv: {e}");
+            std::process::exit(1);
+        }
+        eprintln!(
+            "pgo-tsv: {}/plane-requests.tsv and slot-runs.tsv",
+            dir.display()
+        );
     }
     let failed = failed_cases(&rep.results);
     if !failed.is_empty() {
