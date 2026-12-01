@@ -149,7 +149,7 @@ import json, sys
 out, cx, cli, why = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 v = {"suite": "sbom", "status": "fail" if why else "pass", "armed": True,
      "standard": "CycloneDX 1.5 SBOM of the shipped busbar binary",
-     "plan": "cargo-cyclonedx over dist/default with shipped default features and target, cyclonedx-cli validate, cross-checked against its locked executable closure",
+     "plan": "Busbar's own check using cargo-cyclonedx and cyclonedx-cli (our crosscheck.py is the oracle): cargo-cyclonedx over dist/default with shipped default features and target, cyclonedx-cli validate, cross-checked against its locked executable closure",
      "spec_version": f"CycloneDX 1.5; cargo-cyclonedx {cx}; cyclonedx-cli {cli}"}
 if why: v["reason"] = "; ".join(why)
 json.dump(v, open(out, "w"), indent=2); open(out, "a").write("\n")
