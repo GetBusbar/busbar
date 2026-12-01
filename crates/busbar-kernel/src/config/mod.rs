@@ -1671,7 +1671,8 @@ pub use busbar_kernel::config::sections::{store_required, SecretModuleCfg, Store
 
 pub use busbar_kernel::config::sections::{
     default_response_headers_server_timing, AdvancedCfg, AuditCfg, ClientAddressCfg, OutboundCfg,
-    ResponseHeadersCfg, DEFAULT_AUDIT_SEAL_EVERY_MS, DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
+    ResponseHeadersCfg, StrictTransportSecurityCfg, DEFAULT_AUDIT_SEAL_EVERY_MS,
+    DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
 };
 
 pub use busbar_kernel::config::sections::{ConfigMgmtCfg, ExportDefCfg, ExportDefs, RateEntryCfg};

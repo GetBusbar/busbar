@@ -296,7 +296,11 @@ telemetry:
   response_headers:
     server_timing: false   # default
     route_policy: false    # default
+    strict_transport_security: { enabled: true, max_age: 31536000, include_subdomains: false, preload: false }   # default
+    content_type_options: true   # default
 ```
+
+The standard **security headers** are the other class under the same block, and they are **on by default**: `Strict-Transport-Security: max-age=31536000` on every answer over a TLS listener (never over plaintext, RFC 6797 §7.2) and `X-Content-Type-Options: nosniff` on every answer. They name nothing about the gateway (any HTTPS origin is expected to send them), so they cost no indistinguishability; each is tuned or switched off in [`telemetry.response_headers`](configuration.md#telemetryresponse_headers). Both are added to every answer the listener sends, whatever produced it (a plane's or an upstream's answer, a refusal, an admin answer), and neither ever replaces a header the answer already carries.
 
 | Header | Toggle | Carries | Fires | Default |
 |---|---|---|---|---|
