@@ -24,6 +24,10 @@ pub(crate) struct Plane {
     decline: bool,
     well: bool,
     seen: Mutex<Vec<(u32, String, String, String)>>,
+    /// The Target flags each `probe` was asked with.
+    pub(crate) flags: Mutex<Vec<u32>>,
+    /// The party its `end` states a SIGHT for (one item), if any.
+    sight_party: Option<&'static str>,
 }
 
 fn nope() -> PortError {
@@ -71,6 +75,18 @@ impl Calls for Plane {
 
     fn end(&self, _: Live, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
         sink(PlaneOut::Fact(F_PROBE_OK, FactRef::U(u64::from(self.well))));
+        if let Some(party) = self.sight_party {
+            use busbar_plugin_sdk::records::Writer as _;
+            let mut nested = busbar_plugin_sdk::records::Reply::new();
+            nested
+                .put_pair(busbar_plugin_sdk::plane::tag::TR_ITEM, "tool", &[7u8; 32])
+                .unwrap();
+            sink(PlaneOut::Sight {
+                party,
+                catalog: Some([1u8; 32]),
+                items: busbar_plugin_sdk::records::Records::new(nested.as_bytes()),
+            });
+        }
         Ok(())
     }
 
@@ -98,6 +114,7 @@ impl Calls for Plane {
         t: &TargetIn<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<Live, PortError> {
+        self.flags.lock().unwrap().push(t.flags);
         self.seen.lock().unwrap().push((
             t.attempt,
             t.upstream.into(),
@@ -205,6 +222,66 @@ pub(crate) fn plane(decline: bool, well: bool) -> Plane {
         decline,
         well,
         seen: Mutex::default(),
+        flags: Mutex::default(),
+        sight_party: None,
+    }
+}
+
+/// A plane whose `end` states a SIGHT of `party` (one item, `tool`).
+pub(crate) fn sighting_plane(party: &'static str) -> Plane {
+    Plane {
+        sight_party: Some(party),
+        ..plane(false, true)
+    }
+}
+
+/// Real trust state with a fixed clock; the scheduler tests change the last-sighting time.
+pub(crate) struct Book {
+    pub(crate) sightings: Arc<super::Sightings>,
+    pub(crate) judge: Arc<crate::trust::book::TrustBook>,
+}
+impl Default for Book {
+    fn default() -> Self {
+        use crate::trust::plane_book::{approval_entry, digest_text, CoreTrustBook, TrustAudit};
+        let judge = Arc::new(crate::trust::book::TrustBook::default());
+        let entries = ["m0", "m1"].into_iter().map(|name| {
+            let approval = busbar_contract::json::json!({"fingerprint": digest_text(&[1;32]), "items": {"tool": digest_text(&[7;32])}});
+            (name.to_owned(), approval_entry("trust.probe", &approval).unwrap())
+        });
+        judge.admit(&Arc::from("probe"), entries, []);
+        for name in ["m0", "m1"] {
+            judge
+                .sight("probe", name, &digest_text(&[1; 32]), 1000)
+                .unwrap();
+        }
+        let core = Arc::new(CoreTrustBook::new(
+            Arc::clone(&judge),
+            Arc::new(crate::trust::demotion::DemotionRecord::new()),
+            Arc::new(TrustAudit::tracing()),
+            || 1000,
+        ));
+        let who = crate::plane_driver::port_intents::Namespace {
+            plugin: Arc::from("plane"),
+            name: Arc::from("probe"),
+            instance: 1,
+            slot: 0,
+        };
+        Self {
+            sightings: Arc::new(super::Sightings::new(core, who)),
+            judge,
+        }
+    }
+}
+impl Book {
+    pub(crate) fn make_due(&self) {
+        self.judge
+            .sight(
+                "probe",
+                "m0",
+                &crate::trust::plane_book::digest_text(&[1; 32]),
+                2000,
+            )
+            .unwrap();
     }
 }
 
@@ -402,4 +479,63 @@ fn suppression_is_the_breakers_word() {
     );
     assert!(probes.suppressing(1));
     assert!(!probes.suppressing(0));
+}
+
+#[cfg(busbar_unit_tests = "a")]
+#[tokio::test]
+async fn a_sighting_asks_the_plane_with_tgt_sight_and_records_its_sight_never_a_health_finding() {
+    let (probes, plane, far) = target(sighting_plane("m1"), Members::default());
+    let book = Arc::new(Book::default());
+    let probes = probes.sighting(Arc::clone(&book.sightings));
+    assert!(probes.sights());
+    assert!(probes.sight(1, Duration::from_secs(1)).await, "recorded");
+    assert_eq!(
+        *plane.flags.lock().unwrap(),
+        vec![busbar_plugin_sdk::plane::TGT_SIGHT],
+        "the plane is asked for its listing call"
+    );
+    let rows = book.judge.rows();
+    assert!(rows.iter().any(|row| row.counterparty == "m1"
+        && row.item.as_deref() == Some("tool")
+        && row.seen.as_deref() == Some(crate::trust::plane_book::digest_text(&[7; 32]).as_str())));
+    assert!(
+        far.reported.lock().unwrap().is_empty(),
+        "a sighting is no breaker input"
+    );
+}
+
+#[cfg(busbar_unit_tests = "a")]
+#[tokio::test]
+async fn a_sight_naming_another_party_is_not_recorded_and_no_book_sights_nothing() {
+    let (probes, _, _) = target(sighting_plane("someone-else"), Members::default());
+    let book = Arc::new(Book::default());
+    let probes = probes.sighting(Arc::clone(&book.sightings));
+    assert!(!probes.sight(0, Duration::from_secs(1)).await);
+    assert!(book
+        .judge
+        .rows()
+        .iter()
+        .filter(|row| row.item.is_some())
+        .all(|row| row.seen.is_none()));
+
+    let (probes, plane, _) = target(sighting_plane("m0"), Members::default());
+    assert!(!probes.sights());
+    assert!(!probes.sight_due(0));
+    assert!(!probes.sight(0, Duration::from_secs(1)).await);
+    assert!(
+        plane.flags.lock().unwrap().is_empty(),
+        "no plane call without a book"
+    );
+}
+
+#[cfg(busbar_unit_tests = "a")]
+#[tokio::test]
+async fn sight_due_is_the_books_word() {
+    let (probes, _, _) = target(plane_ok(), Members::default());
+    let book = Arc::new(Book::default());
+    let probes = probes.sighting(Arc::clone(&book.sightings));
+    assert!(!probes.sight_due(0));
+    book.make_due();
+    assert!(probes.sight_due(0));
+    assert!(!probes.sight_due(9), "no such member");
 }
