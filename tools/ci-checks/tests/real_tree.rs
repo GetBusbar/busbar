@@ -332,7 +332,10 @@ fn vendored_trees_ship_no_nested_cargo_directory() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party");
     let mut found = Vec::new();
-    find(&root, &mut found);
+    // The tree vendors no crate today (forks are GitHub pins); the rule holds for any that arrives.
+    if root.is_dir() {
+        find(&root, &mut found);
+    }
     assert!(
         found.is_empty(),
         "nested .cargo directories under third_party: {found:?}"

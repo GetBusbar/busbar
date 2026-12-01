@@ -88,7 +88,7 @@ deny = [
     { crate = "yaml_serde", reason = "rests on libyaml-rs, a c2rust translation; YAML is serde-saphyr through busbar_contract::yaml" },
     { crate = "libyaml-rs", reason = "c2rust translation of libyaml (renamed unsafe-libyaml); YAML is serde-saphyr through busbar_contract::yaml" },
     { crate = "tikv-jemalloc-ctl", wrappers = ["busbar", "busbar-kernel"], reason = "test-only per-thread counters (UNSAFE-MIN QJ); dev-dependencies of those two crates alone" },
-    { crate = "paste", reason = "unmaintained (RUSTSEC-2024-0436); tikv-jemalloc-ctl takes its maintained successor pastey (third_party/tikv-jemalloc-ctl, busbar#474)" },
+    { crate = "paste", reason = "unmaintained (RUSTSEC-2024-0436); tikv-jemalloc-ctl takes its maintained successor pastey (the MattJackson/jemallocator fork, busbar#474)" },
     # THE CRYPTO SEAM (CRYPTO-SEAM r15 §2.7, decisions 210, 224, 229): one backend, reached only through
     # the facade; AWS-LC (aws-lc-rs) is the one provider. Wrappers are the third-party parents allowed
     # to carry a banned crate. A row whose reason says `tracked: <repo>#<n>` is a recorded exception that
@@ -246,6 +246,9 @@ allow-git = [
     # DTLS: dimpl 0.9.0 plus the provider-random change (algesten/dimpl#219, merged, unreleased); exact revision in
     # the root, dist and crypto-backend [patch.crates-io] rows and locks.
     "https://github.com/MattJackson/dimpl",
+    # tikv-jemalloc-ctl 0.6.1 on pastey instead of the unmaintained paste (tikv/jemallocator#189, merged, unreleased); test-only;
+    # exact revision in the root [patch.crates-io] row and lock.
+    "https://github.com/MattJackson/jemallocator",
     # dist/default resolves these first-party plane plugins from the canonical GitLab host at their pinned revs
     # (the github.com rows above are the mirror URLs); busbar#429.
     "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a",
