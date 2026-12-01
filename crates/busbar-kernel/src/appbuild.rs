@@ -1828,6 +1828,22 @@ pub fn limits_of(
     limits
 }
 
+/// The instance's `private_reach` (H-MCP-AUTHZ §3.10) as the registry takes it (`InstanceSpec::private_reach`):
+/// the parsed origins, empty (no lift) when the block writes none. Keyed as [`instance_limits`] is.
+#[must_use]
+pub fn instance_reach(
+    cfg: &config::RootCfg,
+    section: &str,
+    name: &str,
+) -> Box<[busbar_ports::binder::ReachOrigin]> {
+    let key: (Box<str>, Box<str>) = (Box::from(section), Box::from(name));
+    cfg.min3
+        .private_reach
+        .get(&key)
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The 1.5.5 `plugins.fetch` refusal: a header line, then one `  - ` bullet per failed target.
 fn plugins_fetch_refusal<S: AsRef<str>>(errors: &[S]) -> String {
     let mut out = String::from("plugins.fetch failed:");
@@ -2357,6 +2373,8 @@ async fn build_app_native(
     // TRANSPORT-SECURITY-POLICY §4: every non-plane instance acceptance is logged (BUSBAR-3162) and audited; a
     // plane's is its seat's (`plane_seats::audit_acceptance`).
     crate::config::min3::announce_instances(&cfg);
+    // H-MCP-AUTHZ §3.10: every instance `private_reach` is logged (BUSBAR-3165) and audited at every build.
+    crate::config::min3::announce_private_reach(&cfg);
     let plaintext_listeners: Vec<&'static str> = crate::config::listener_acceptance::accepted(&cfg)
         .into_iter()
         .map(|(listener, _)| listener.setting)

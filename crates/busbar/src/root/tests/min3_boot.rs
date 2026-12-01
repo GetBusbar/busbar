@@ -565,6 +565,7 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
             name: name.to_owned(),
             config: busbar_contract::json::to_vec(&split.visible_bag).unwrap(),
             limits: Default::default(),
+            private_reach: Box::default(),
         });
         declarations.insert(name.to_owned(), split);
     }
@@ -1015,6 +1016,7 @@ fn actual_plane_settlement_has_its_core_owned_block_and_described_lift_authority
         name: "plane".to_owned(),
         config: b"{}".to_vec(),
         limits: Default::default(),
+        private_reach: Box::default(),
     };
     let described = busbar_plugin_loader::instance::Described {
         kind: KindCode::Plane,
@@ -1052,6 +1054,7 @@ fn plugin_secret_paths_cannot_authorize_consumed_core_nonsecret_fields() {
         name: "plane".to_owned(),
         config: b"{}".to_vec(),
         limits: Default::default(),
+        private_reach: Box::default(),
     };
     let described = busbar_plugin_loader::instance::Described {
         kind: KindCode::Plane,
@@ -1099,6 +1102,7 @@ fn an_auth_settlement_files_the_bindings_config_object() {
         name: "p-outbound".to_owned(),
         config: br#"{"style":"jwt-bearer","credential":{"env":"SA"},"settings":{}}"#.to_vec(),
         limits: Default::default(),
+        private_reach: Box::default(),
     };
     let described = busbar_plugin_loader::instance::Described {
         kind: KindCode::Auth,

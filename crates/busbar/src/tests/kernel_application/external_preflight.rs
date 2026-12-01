@@ -19,6 +19,7 @@ fn a_real_plugin_module_is_still_refused_with_plugins_off() {
             browser_login: None,
             settings: Default::default(),
             insecure_transport: None,
+            private_reach: None,
             provisioning: None,
             issued_kinds: None,
         },
