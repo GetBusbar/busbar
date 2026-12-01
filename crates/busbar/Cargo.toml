@@ -46,6 +46,10 @@ path = "tests/release_build_has_no_test_support.rs"
 name = "release_engine_feature"
 path = "tests/release_engine_feature.rs"
 
+[[test]]
+name = "installed_carriers"
+path = "tests/installed_carriers.rs"
+
 [dependencies]
 busbar-ports = { path = "../busbar-ports" }
 async-trait = { workspace = true }
