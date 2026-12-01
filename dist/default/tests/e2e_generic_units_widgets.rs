@@ -18,8 +18,8 @@
 
 #![cfg(unix)]
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 #[path = "fixtures/open_body_tls.rs"]
 mod open_body_tls;
 

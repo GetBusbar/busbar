@@ -9,8 +9,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
-mod common;
-mod e2e_support;
+use crate::e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _};
 use e2e_support::{closed_port, Deployment, Node, Reply};

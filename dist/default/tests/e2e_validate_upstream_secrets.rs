@@ -9,7 +9,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_agents)]
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

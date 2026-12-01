@@ -16,8 +16,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_agents)]
 
-mod common;
-mod e2e_support;
+use crate::e2e_support;
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
