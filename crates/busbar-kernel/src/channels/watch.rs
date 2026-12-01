@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Each member's hold quotas (MCP F2 C.4 N2): a member's line holds and its resource holds are counted apart, so
+//! Each member's hold quotas (F2 C.4 N2): a member's line holds and its resource holds are counted apart, so
 //! exhausting one never spends the other. The counts live in the carrier's channel table, under its one lock; a
 //! channel that reserved a line releases it when it is dropped.
 use std::collections::HashMap;
