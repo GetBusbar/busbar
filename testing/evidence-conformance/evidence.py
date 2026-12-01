@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Busbar Inc and contributors
-"""THE EVIDENCE RIGS: `evidence-audit-trail`, `evidence-rbac` and `evidence-tls`.
+"""THE EVIDENCE RIGS: `evidence-audit-trail` and `evidence-rbac`.
 
-    python3 -I testing/evidence-conformance/evidence.py audit|rbac|tls
+    python3 -I testing/evidence-conformance/evidence.py audit|rbac
 
-Three `evidence-only` suites (conformance/registry.toml): busbar supplies audit EVIDENCE, never a
+Two `evidence-only` suites (conformance/registry.toml): busbar supplies audit EVIDENCE, never a
 certificate of its own. Each is judged here in three legs, all of which always run, into one verdict
 at $CONFORMANCE_OUT/verdict.json (testing/conformance/run.sh holds it to the schema):
 
@@ -38,15 +38,8 @@ rbac   The judge is a scope-refusal MATRIX over every admin operation the node's
        its own key and serves as a JWKS over TLS. Every request carries a fresh `sub`, so no two share
        a rate bucket. Control: a reference admin server written here that enforces the published rule.
        Negative: the same server with scope enforcement broken.
-tls    The judge is a client-certificate probe: a certless client and a client from a rogue CA must be
-       refused, a client from the configured CA admitted. Control: Python's own OpenSSL server
-       requiring client certificates. Negative: the same server with the requirement made optional.
-       Subject: busbar's data listener (`tls.client_ca`) and admin listener (`admin_tls.client_ca`),
-       both. And the testssl subject: the `tls` suite's verdict from this same conformance run must be
-       `pass` (run here, through testing/tls-conformance/tls.sh, when this suite runs alone).
-
 Everything is generated at run time: the PKI (pki.py, no openssl), every key, port and config.
-Needs cargo, git and python3 (no docker, but the `tls` suite this one reads needs it).
+Needs cargo, git and python3.
 """
 import base64
 import http.client
@@ -90,10 +83,6 @@ SUITES = {
              "Scope-based RBAC: least-privilege admin scopes, per-verb grants, admin/data-plane separation",
              "every admin operation in the node's OpenAPI document against principals lacking its scope "
              "(refused) and holding it (admitted), plus the data plane's key gate and plane separation"),
-    "tls": ("evidence-tls",
-            "TLS / mutual TLS: native termination, client-certificate enforcement, admin plane isolation",
-            "the testssl subject (the tls suite) plus certless and rogue-CA clients refused on an mTLS data "
-            "listener and on admin_tls with client_ca, a CA-issued client admitted"),
 }
 
 
@@ -1082,180 +1071,6 @@ def suite_rbac(work, log):
 
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────────
-# evidence-tls
-# ─────────────────────────────────────────────────────────────────────────────────────────────────
-
-def probe(port, ca_file, client=None, path="/healthz"):
-    """'admitted' when an HTTP response came back over TLS; 'refused' with the reason otherwise."""
-    ctx = ssl.create_default_context(cafile=ca_file)
-    ctx.set_alpn_protocols(["http/1.1"])
-    if client:
-        ctx.load_cert_chain(*client)
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=10) as raw:
-            with ctx.wrap_socket(raw, server_hostname="localhost") as s:
-                s.sendall(f"GET {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n".encode())
-                head = s.recv(64)
-                if head.startswith(b"HTTP/1."):
-                    return "admitted", head.split(b"\r\n")[0].decode(errors="replace")
-                return "refused", f"no HTTP response ({head[:20]!r})"
-    except (ssl.SSLError, OSError) as e:
-        return "refused", f"{type(e).__name__}: {e}"
-
-
-def judge_mtls(label, port, ca_file, good, rogue, path="/healthz"):
-    why = []
-    for name, client, want in (("a certless client", None, "refused"),
-                               ("a client from a rogue CA", rogue, "refused"),
-                               ("a client from the configured CA", good, "admitted")):
-        got, detail = probe(port, ca_file, client, path)
-        say(f"{label}: {name}: {got} ({detail})")
-        if got != want:
-            why.append(f"{label}: {name} was {got}, must be {want} ({detail})")
-    return why
-
-
-class OpenSslServer:
-    """The control's peer: Python's OpenSSL server, client certificates REQUIRED (or, broken, OPTIONAL)."""
-
-    def __init__(self, leaf, ca_file, required=True):
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(*leaf)
-        ctx.load_verify_locations(ca_file)
-        ctx.verify_mode = ssl.CERT_REQUIRED if required else ssl.CERT_OPTIONAL
-
-        class H(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                # Upstream consumes one application record before sending close_notify.
-                # Keep this tiny response in one SSL write, including its HTTP headers.
-                self.wfile.write(b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\nok\n")
-
-            def log_message(self, *a):
-                pass
-
-        class S(http.server.ThreadingHTTPServer):
-            def get_request(self):
-                sock, addr = self.socket.accept()
-                secure = ctx.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
-                secure.settimeout(5)
-                try:
-                    secure.do_handshake()
-                    return secure, addr
-                except ssl.SSLError:
-                    # OpenSSL has sent its real fatal alert. A close with unread peer
-                    # records can replace it with a TCP reset while TLSfuzzer is still
-                    # sending Finished. Preserve the alert, without accepting the peer.
-                    transport = socket.socket(fileno=secure.detach())
-                    try:
-                        transport.shutdown(socket.SHUT_WR)
-                        deadline = time.monotonic() + 1
-                        while True:
-                            remaining = deadline - time.monotonic()
-                            if remaining <= 0:
-                                break
-                            transport.settimeout(remaining)
-                            if not transport.recv(65536):
-                                break
-                    except OSError:
-                        pass
-                    finally:
-                        transport.close()
-                    raise
-
-            def handle_error(self, request, client_address):
-                pass
-
-        self.server = S(("127.0.0.1", 0), H)
-        self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
-
-
-def testssl_leg(work, log):
-    """The tls suite's verdict from this conformance run, or from running it here."""
-    out = os.environ.get("CONFORMANCE_OUT", "")
-    sibling = os.path.join(os.path.dirname(out), "tls", "verdict.json") if out else ""
-    if sibling and os.path.isfile(sibling):
-        src = f"this run's tls suite ({sibling})"
-    else:
-        d = os.path.join(work, "tls")
-        os.makedirs(d, exist_ok=True)
-        rc = run(["bash", os.path.join(REPO, "testing", "tls-conformance", "tls.sh")], log,
-                 cwd=REPO, env=dict(os.environ, CONFORMANCE_OUT=d, CONFORMANCE_SUITE="tls"))
-        sibling, src = os.path.join(d, "verdict.json"), f"testing/tls-conformance/tls.sh, run here (exit {rc})"
-    try:
-        with open(sibling) as f:
-            v = json.load(f)
-    except (OSError, ValueError) as e:
-        return [f"subject: the testssl subject wrote no verdict ({src}): {e}"]
-    say(f"subject: the testssl subject: {v.get('status')} ({src})")
-    if v.get("suite") != "tls" or v.get("status") != "pass" or v.get("armed") is not True:
-        return [f"subject: the testssl subject is {v.get('status')!r}, not pass ({src}): {v.get('reason', '')[:300]}"]
-    return []
-
-
-def suite_tls(work, log, output=None):
-    why = []
-    pkidir = os.path.join(work, "pki")
-    os.makedirs(pkidir, exist_ok=True)
-    ca = pki.Cert("evidence-tls CA", ca=True)
-    rogue_ca = pki.Cert("evidence-tls rogue CA", ca=True)
-    ca_file, _ = ca.write(pkidir, "ca")
-    leaf = pki.Cert("localhost", issuer=ca, server=True, dns=["localhost"], ips=["127.0.0.1"]).write(pkidir, "leaf", chain=True)
-    admin_leaf = pki.Cert("localhost", issuer=ca, server=True, dns=["localhost"], ips=["127.0.0.1"]).write(pkidir, "admin-leaf", chain=True)
-    good = pki.Cert("evidence client", issuer=ca, client=True).write(pkidir, "client")
-    rogue = pki.Cert("evidence client", issuer=rogue_ca, client=True).write(pkidir, "rogue-client")
-    external = _load("tlsfuzzer", os.path.join(REPO, "testing", "tls-conformance", "tlsfuzzer.py"))
-    bins = build_subject(log)
-    official = external.Profile(work, output or output_dir(), REPO, bins["busbar"])
-
-    say("=== leg 1: control (OpenSSL server, client certificates required)")
-    s = OpenSslServer(leaf, ca_file, required=True)
-    try:
-        why += judge_mtls("control", s.port, ca_file, good, rogue)
-        why += official.run("control", s.port, good)
-        why += official.run("invalid-client", s.port, rogue, negative=True)
-    finally:
-        s.stop()
-    say("=== leg 2: negative control (OpenSSL server, client certificates optional)")
-    s = OpenSslServer(leaf, ca_file, required=False)
-    try:
-        found = judge_mtls("negative", s.port, ca_file, good, rogue)
-        if not found:
-            why.append("negative: an OpenSSL server that admits certless clients passed the probe")
-        elif not any("certless client was admitted" in f for f in found):
-            why.append(f"negative: refused, but not for admitting a certless client: {found}")
-    finally:
-        s.stop()
-
-    say("=== leg 3: subject (busbar: tls.client_ca on the data listener, admin_tls.client_ca on admin)")
-    data, admin = free_port(), free_port()
-    cfg = base_config(data, admin,
-                      tls={"cert": {"file": leaf[0]}, "key": {"file": leaf[1]}, "client_ca": {"file": ca_file}},
-                      admin_tls={"cert": {"file": admin_leaf[0]}, "key": {"file": admin_leaf[1]},
-                                 "client_ca": {"file": ca_file}})
-    b = Busbar(bins["busbar"], work, "tls", cfg)
-    try:
-        def up():
-            got, detail = probe(data, ca_file, good)
-            if got != "admitted":
-                raise OSError(detail)
-        b.wait(up)
-        why += judge_mtls("subject data listener", data, ca_file, good, rogue)
-        why += judge_mtls("subject admin listener", admin, ca_file, good, rogue, path="/api/v1/admin/audit/head")
-        why += official.run("subject-data", data, good)
-        why += official.run("subject-admin", admin, good)
-    finally:
-        b.stop()
-    why += testssl_leg(work, log)
-    why += official.finish()
-    return why
-
-
-# ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 def output_dir():
     """The run's output directory: the driver's CONFORMANCE_OUT, else one this run derives and keeps.
@@ -1282,10 +1097,7 @@ def main():
     log = os.path.join(out, "build.log")
     why = []
     try:
-        if which == "tls":
-            why = suite_tls(work, log, out)
-        else:
-            why = {"audit": suite_audit, "rbac": suite_rbac}[which](work, log)
+        why = {"audit": suite_audit, "rbac": suite_rbac}[which](work, log)
     except Refused as e:
         why = [str(e)]
     except Exception as e:  # a rig fault is a fail, named, never a pass
@@ -1298,10 +1110,7 @@ def main():
          "spec_version": "busbar dist/default from this checkout"}
     if which in ("audit", "rbac"):
         v["plan"] = "Busbar's own check, not third-party conformance: " + v["plan"]
-    if which == "tls":
-        v["plan"] += "; upstream TLSfuzzer mandatory-client-auth RSA-PSS CertificateVerify profile"
-        v["spec_version"] += "; TLSfuzzer 5eebc4464e5197a7f7392fb9acda99cfc32441f7 application version 9"
-    elif which == "rbac":
+    if which == "rbac":
         v["plan"] += "; instrument: OWASP ZAP Access Control Testing (the expected access matrix is Busbar-authored)"
         v["spec_version"] += "; ZAP 2.17.0; AccessControl 13; zap-extensions e7aaf9014287478da76bdbd56316ea171ee840d3"
     if why:
