@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Separate per-member line quotas; a line's reservation survives until its channel is released.
+//! Each member's hold quotas (MCP F2 C.4 N2): a member's line holds and its resource holds are counted apart, so
+//! exhausting one never spends the other. The counts live in the carrier's channel table, under its one lock; a
+//! channel that reserved a line releases it when it is dropped.
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
 
+/// One member's hold quotas, per node: `lists` line holds (a key with no line feed) and `resources` resource holds
+/// (a key `<tag>\n#…`).
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub lists: usize,
     pub resources: usize,
 }
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -18,19 +22,26 @@ impl Default for Limits {
         }
     }
 }
+
+/// The quotas of one plane instance's members and what each has taken.
 #[derive(Default)]
 pub struct Budget {
     limits: HashMap<Box<str>, Limits>,
-    used: Mutex<HashMap<Box<str>, [usize; 2]>>,
+    used: HashMap<Box<str>, [usize; 2]>,
 }
+
 impl Budget {
+    #[must_use]
     pub fn new(limits: HashMap<Box<str>, Limits>) -> Self {
         Self {
             limits,
-            used: Mutex::default(),
+            used: HashMap::new(),
         }
     }
-    pub fn reserve(self: &Arc<Self>, member: &str, key: &str) -> Option<Lease> {
+
+    /// Takes one hold line of `member` for the channel key `key`: its class (0 = line hold, 1 = resource hold),
+    /// or `None` when the member's quota of that class is spent (counted).
+    pub fn reserve(&mut self, member: &str, key: &str) -> Option<usize> {
         let resource = usize::from(
             key.split_once('\n')
                 .is_some_and(|(_, tail)| tail.starts_with('#')),
@@ -41,8 +52,7 @@ impl Budget {
         } else {
             limits.resources
         };
-        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
-        let counts = used.entry(member.into()).or_default();
+        let counts = self.used.entry(member.into()).or_default();
         if counts[resource] >= maximum {
             metrics::counter!(
                 crate::snapshot::PLANE_WATCH_REFUSED_TOTAL,
@@ -52,29 +62,15 @@ impl Budget {
             return None;
         }
         counts[resource] += 1;
-        Some(Lease {
-            budget: self.clone(),
-            member: member.into(),
-            resource,
-        })
+        Some(resource)
     }
-}
-pub struct Lease {
-    budget: Arc<Budget>,
-    member: Box<str>,
-    resource: usize,
-}
-impl Drop for Lease {
-    fn drop(&mut self) {
-        let mut used = self
-            .budget
-            .used
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(counts) = used.get_mut(&self.member) {
-            counts[self.resource] -= 1;
+
+    /// Gives back one line of class `resource` that `member` took.
+    pub fn release(&mut self, member: &str, resource: usize) {
+        if let Some(counts) = self.used.get_mut(member) {
+            counts[resource] = counts[resource].saturating_sub(1);
             if *counts == [0, 0] {
-                used.remove(&self.member);
+                self.used.remove(member);
             }
         }
     }
@@ -86,21 +82,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resource_exhaustion_does_not_spend_list_capacity_and_drop_releases_it() {
-        let budget = Arc::new(Budget::new(HashMap::from([(
+    fn resource_exhaustion_does_not_spend_list_capacity_and_release_returns_it() {
+        let mut budget = Budget::new(HashMap::from([(
             "member".into(),
             Limits {
                 lists: 1,
                 resources: 1,
             },
-        )])));
+        )]));
         let resource = budget.reserve("member", "member\n#uri-set").unwrap();
+        assert_eq!(resource, 1);
         assert!(budget.reserve("member", "member\n#other-set").is_none());
         let list = budget.reserve("member", "member").unwrap();
+        assert_eq!(list, 0);
         assert!(budget.reserve("member", "member").is_none());
-        drop(resource);
+        budget.release("member", resource);
         assert!(budget.reserve("member", "member\n#other-set").is_some());
-        drop(list);
+        budget.release("member", list);
         assert!(budget.reserve("member", "member").is_some());
     }
 }
