@@ -7,7 +7,6 @@
 //! (busbar-store-postgres conformance open.0). Linux only (A23).
 #![cfg(target_os = "linux")]
 
-use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
