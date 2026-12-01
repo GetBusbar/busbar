@@ -79,3 +79,32 @@ fn auth_authoring_retains_null_options_and_exact_owner_document() {
     );
     assert!(!format!("{provider:?}").contains("client-canary"));
 }
+
+#[test]
+fn authoring_a_tls_block_keeps_an_optional_client_auth_and_omits_the_default() {
+    let reference = json!({"module":"source-owner","settings":{"slot":"descriptor-canary"}});
+    let seal = busbar_kernel::seal::acquire();
+    for (authored, mode) in [
+        (
+            json!({"tls":{"cert":reference,"key":reference,"client_ca":reference,"client_auth":"optional"}}),
+            Some("optional"),
+        ),
+        (
+            json!({"tls":{"cert":reference,"key":reference,"client_ca":reference}}),
+            None,
+        ),
+    ] {
+        let root: overlay::RootSettings = serde_json::from_value(authored).unwrap();
+        let wire = serde_json::to_value(root.authoring(&seal)).unwrap();
+        assert_eq!(
+            wire["tls"].get("client_auth").and_then(|v| v.as_str()),
+            mode,
+            "{wire}"
+        );
+        let restored: overlay::RootSettings = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored.authoring(&seal)).unwrap(),
+            wire
+        );
+    }
+}
