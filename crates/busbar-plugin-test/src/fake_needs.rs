@@ -410,12 +410,12 @@ impl FakeNeeds {
     }
 
     /// The first value `secret` scripted for `pointer`.
-    pub(crate) fn secret_at(&self, pointer: &str) -> Option<Vec<u8>> {
+    pub(crate) fn secret_at(&self, pointer: &str) -> Option<SecureVec> {
         self.lock()
             .secrets
             .iter()
             .find(|(at, _)| at == pointer)
-            .map(|(_, value)| value.as_slice().to_vec())
+            .map(|(_, value)| value.clone())
     }
 
     /// Scripted kernel answers for plane intents (ENTITLE grants, ISSUE_FOR_RESOURCE/SIGN outputs, rendezvous).
