@@ -44,7 +44,11 @@ impl Budget {
         let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         let counts = used.entry(member.into()).or_default();
         if counts[resource] >= maximum {
-            metrics::counter!("busbar_plane_watch_refused_total", "reason" => if resource == 0 { "member_cap" } else { "resource_cap" }).increment(1);
+            metrics::counter!(
+                crate::snapshot::PLANE_WATCH_REFUSED_TOTAL,
+                "reason" => if resource == 0 { "member_cap" } else { "resource_cap" }
+            )
+            .increment(1);
             return None;
         }
         counts[resource] += 1;

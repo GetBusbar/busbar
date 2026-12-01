@@ -626,6 +626,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Plane channel messages dropped because the receiving slot's queue was full",
     ),
     row(
+        PLANE_WATCH_REFUSED_TOTAL,
+        Counter,
+        &["reason"],
+        None,
+        "Plane channel holds refused because their member was past its line or resource hold quota, by reason",
+    ),
+    row(
         PLANE_JUDGE_RATE_LIMITED_TOTAL,
         Counter,
         &[],
