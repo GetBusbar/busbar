@@ -113,7 +113,7 @@ missing = []
 
 /// `cargo <args>` on the scratch workspace, offline, with the stub's `fill` answering `fill`.
 fn cargo(dir: &Path, args: &[&str], fill: &str) -> Output {
-    Command::new(env!("CARGO"))
+    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into()))
         .args(args)
         .args(["--offline", "--quiet", "--manifest-path"])
         .arg(dir.join("Cargo.toml"))

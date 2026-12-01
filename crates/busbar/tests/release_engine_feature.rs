@@ -13,7 +13,8 @@ use std::process::Command;
 /// The features Cargo resolves for `busbar-plugin-loader` in `package`'s normal graph, with `features`.
 fn loader_features(manifest: &str, package: &str, features: &[&str]) -> String {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join(manifest);
-    let mut command = Command::new(env!("CARGO"));
+    let mut command =
+        Command::new(std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into()));
     command
         .args(["tree", "--manifest-path"])
         .arg(&manifest)
