@@ -120,6 +120,7 @@ pub(super) fn answer(
         core_cfg,
         allowed_lifts,
         known_secrets,
+        registrations: registrations.iter().map(|p| String::from(*p)).collect(),
     })
 }
 
@@ -146,6 +147,7 @@ pub(super) fn provider_credential(
         core_cfg: Vec::new(),
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
     })
 }
 
