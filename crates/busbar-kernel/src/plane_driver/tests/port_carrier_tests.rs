@@ -201,6 +201,8 @@ enum It {
     ExMsg(u32, u32, &'static [u8]),
     WakeAt(u64),
     Detach(u64),
+    /// DETACH with its ttl and its own key.
+    DetachKey(u64, &'static [u8]),
     Output(&'static [u8]),
     Forward,
     UpNew(u32),
@@ -246,6 +248,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 ttl_s: *ttl_s,
                 flags: 0,
                 key: b"k",
+            },
+            It::DetachKey(ttl_s, key) => PlaneOut::Detach {
+                ttl_s: *ttl_s,
+                flags: 0,
+                key,
             },
             It::Forward => PlaneOut::Forward { stream: false },
             It::UpNew(exchange) => PlaneOut::UpNew {
@@ -875,6 +882,94 @@ fn a_detached_session_is_delivered_the_signals_of_its_key_until_finish() {
         0,
         "the registration ends with the session"
     );
+}
+
+/// Waits (at most 5 s) until `registry` holds a session under `key`, then signals it with the key as its bytes.
+/// `None`: no session ever registered under it.
+fn signal_when_registered(registry: &SignalRegistry, key: &'static [u8]) -> Option<u32> {
+    let waited = Instant::now();
+    while registry.live(INSTANCE, key) == 0 {
+        if waited.elapsed() > Duration::from_secs(5) {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(crate::channels::SessionSignals::signal(
+        registry, INSTANCE, key, None, P_SIGNAL, key,
+    ))
+}
+
+#[test]
+fn a_detached_session_is_registered_under_every_key_its_answer_named() {
+    let rig = rig(FakeChannels::default(), &[]);
+    let plane = plane(
+        vec![It::DetachKey(10, b"a"), It::DetachKey(10, b"b")],
+        vec![vec![], vec![It::Respond(200), It::End, It::Finish]],
+    );
+    let registry = Arc::clone(&rig.registry);
+    let sender = std::thread::spawn(move || {
+        [
+            signal_when_registered(&registry, b"a"),
+            signal_when_registered(&registry, b"b"),
+        ]
+    });
+    let ran = run(&rig, &plane, None).unwrap();
+    assert_eq!(
+        sender.join().unwrap(),
+        [Some(1), Some(1)],
+        "the session registered under both keys"
+    );
+    let log = plane.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        [
+            (FROM_CORE, 0, P_SIGNAL, b"a".to_vec()),
+            (FROM_CORE, 0, P_SIGNAL, b"b".to_vec())
+        ]
+    );
+    assert!(ran.finished);
+    assert_eq!(
+        (
+            rig.registry.live(INSTANCE, b"a"),
+            rig.registry.live(INSTANCE, b"b")
+        ),
+        (0, 0),
+        "every registration ends with the session"
+    );
+}
+
+#[test]
+fn a_detach_in_a_later_answer_adds_its_key_to_the_held_session() {
+    let rig = rig(FakeChannels::default(), &[]);
+    let plane = plane(
+        vec![It::DetachKey(10, b"a")],
+        vec![
+            vec![It::DetachKey(10, b"b")],
+            vec![It::Respond(200), It::End, It::Finish],
+        ],
+    );
+    let registry = Arc::clone(&rig.registry);
+    let sender = std::thread::spawn(move || {
+        [
+            signal_when_registered(&registry, b"a"),
+            signal_when_registered(&registry, b"b"),
+        ]
+    });
+    let ran = run(&rig, &plane, None).unwrap();
+    assert_eq!(
+        sender.join().unwrap(),
+        [Some(1), Some(1)],
+        "the later DETACH's key was registered too"
+    );
+    let log = plane.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        [
+            (FROM_CORE, 0, P_SIGNAL, b"a".to_vec()),
+            (FROM_CORE, 0, P_SIGNAL, b"b".to_vec())
+        ]
+    );
+    assert!(ran.finished);
 }
 
 #[test]

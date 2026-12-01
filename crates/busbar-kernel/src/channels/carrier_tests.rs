@@ -846,6 +846,34 @@ async fn a_generation_nothing_is_attached_to_closes_after_the_idle_time_without_
 }
 
 #[tokio::test]
+async fn a_held_request_nothing_is_attached_to_closes_after_the_idle_time() {
+    let up = Arc::new(upstream(1));
+    let mut f = fixture(up.clone()).await;
+    let mut r = req(&f.budget, &f.authority, 1, "k", 0);
+    r.carrier = core_carrier::HTTP;
+    r.framing = busbar_plugin_sdk::plane::CH_FRAME_SSE;
+    let a = attach(&f, &up, r).await.unwrap();
+    let held = f.remotes.recv().await.unwrap();
+    drop(a);
+    let started = Instant::now();
+    while !held.gone.load(Ordering::SeqCst) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a held request with nothing attached closes at the idle time"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut r = req(&f.budget, &f.authority, 2, "k", 0);
+    r.carrier = core_carrier::HTTP;
+    r.framing = busbar_plugin_sdk::plane::CH_FRAME_SSE;
+    let b = attach(&f, &up, r).await.unwrap();
+    assert!(
+        b.generation > 1,
+        "the next attach opens a fresh held request"
+    );
+}
+
+#[tokio::test]
 async fn a_per_caller_channel_is_one_generation_per_subject() {
     let up = Arc::new(upstream(300));
     let mut f = fixture(up.clone()).await;
