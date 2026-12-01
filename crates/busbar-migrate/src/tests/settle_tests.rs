@@ -883,3 +883,62 @@ fn an_uncertain_rename_rewrites_no_binding() {
     assert_eq!(grant(&applied, "dev"), ["webhooks", "fast"]);
     assert_eq!(grant(&applied, "qa"), ["webhooks_pool_2", "*"]);
 }
+
+const SECRET_NAME: &str = "auth-ldap.0a1b2c3d4e5f.secret";
+
+fn secret_beside(scratch: &Scratch, bytes: &[u8]) -> crate::SecretFile {
+    crate::SecretFile {
+        path: scratch.dir().join(SECRET_NAME),
+        bytes: busbar_contract::secure::SecureVec::from(bytes.to_vec()),
+    }
+}
+
+/// 5a is atomic: a secret write that fails after its bytes are written and before they are put in
+/// place is refused, and leaves config.yaml as it was, no secret file (never a partial one a later
+/// boot would refuse as "other bytes") and no temporary.
+#[test]
+fn an_interrupted_secret_write_leaves_the_old_files_and_no_secret_or_temporary() {
+    let scratch = Scratch::new();
+    let config = scratch.config(STAMPED);
+    let secret = secret_beside(&scratch, b"hunter2");
+    super::FAIL_BEFORE_RENAME.with(|fail| fail.set(true));
+    let written = crate::write_secrets(std::slice::from_ref(&secret));
+    super::FAIL_BEFORE_RENAME.with(|fail| fail.set(false));
+    assert!(written.is_err(), "the interrupted secret write is refused");
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        STAMPED,
+        "config.yaml is left as it was"
+    );
+    assert_eq!(
+        scratch.names(),
+        ["config.yaml"],
+        "neither the secret file nor a temporary is left"
+    );
+    // The next boot writes it whole.
+    crate::write_secrets(std::slice::from_ref(&secret)).unwrap();
+    assert_eq!(std::fs::read(secret.path()).unwrap(), b"hunter2");
+}
+
+/// A written secret file holds exactly its bytes, is 0600 on Unix, and nothing else is left beside it.
+#[test]
+fn a_secret_file_is_written_whole_with_mode_0600_and_no_temporary() {
+    let scratch = Scratch::new();
+    scratch.config(STAMPED);
+    let secret = secret_beside(&scratch, b"hunter2");
+    crate::write_secrets(std::slice::from_ref(&secret)).unwrap();
+    assert_eq!(std::fs::read(secret.path()).unwrap(), b"hunter2");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(secret.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o600
+        );
+    }
+    assert_eq!(scratch.names(), [SECRET_NAME, "config.yaml"]);
+}
