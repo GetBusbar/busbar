@@ -63,6 +63,7 @@ impl TlsFixture {
             cert: bind("cert", cert),
             key: bind("key", key),
             client_ca: ca.map(|v| bind("ca", v)),
+            client_auth: Default::default(),
         };
         Self { config, bindings }
     }

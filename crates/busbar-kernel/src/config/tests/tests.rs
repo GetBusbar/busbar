@@ -522,6 +522,7 @@ fn admin_listen_on_a_loopback_name_is_exposed_without_mtls() {
             cert: crate::config::secret::descriptor_reference("cert.pem"),
             key: crate::config::secret::descriptor_reference("key.pem"),
             client_ca: Some(crate::config::secret::descriptor_reference(ca)),
+            client_auth: Default::default(),
         });
         deploy.admin_require_mtls = require_mtls;
         resolve(&deploy, &defs)
@@ -564,6 +565,7 @@ fn admin_plane_boot_guard() {
             cert: crate::config::secret::descriptor_reference("cert.pem"),
             key: crate::config::secret::descriptor_reference("key.pem"),
             client_ca: Some(crate::config::secret::descriptor_reference(ca)),
+            client_auth: Default::default(),
         });
         deploy.admin_require_mtls = require_mtls;
         resolve(&deploy, &defs)
@@ -1683,6 +1685,7 @@ fn test_debug_of_full_config_never_shows_resolved_secrets() {
         cert: crate::config::secret::descriptor_reference("/run/secrets/cert.pem"),
         key: crate::config::secret::descriptor_reference("BUSBAR_T_DEBUG_SECRET"),
         client_ca: None,
+        client_auth: Default::default(),
     });
     deploy
         .providers
