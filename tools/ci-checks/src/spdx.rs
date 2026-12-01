@@ -7,10 +7,9 @@
 //! LICENSE. In scope: every tracked `.rs` file, and the migration corpus (`tests/migration-corpus/`
 //! YAML snapshots, which once carried the pre-relicence AGPL header).
 //!
-//! Out of scope: the two vendored upstream crates, `third_party/dimpl/` (`MIT OR Apache-2.0`; its own
-//! `LICENSE-MIT.txt` and `LICENSE-APACHE.txt` ship in that tree) and `third_party/tikv-jemalloc-ctl/` (`MIT/Apache-2.0`;
-//! `LICENSE-MIT` and `LICENSE-APACHE` ship there, busbar#474). Their files keep their upstream form; stamping our
-//! identifier on them would misstate their licence. The exemption names those two trees and nothing wider.
+//! Out of scope: the vendored upstream crate `third_party/tikv-jemalloc-ctl/` (`MIT/Apache-2.0`; `LICENSE-MIT`
+//! and `LICENSE-APACHE` ship there, busbar#474). Its files keep their upstream form; stamping our identifier on
+//! them would misstate their licence. The exemption names that tree and nothing wider.
 
 use std::path::Path;
 use std::process::Command;
@@ -25,7 +24,7 @@ const WANT: &str = "Apache-2.0";
 const HEAD_LINES: usize = 5;
 
 /// The vendored third-party trees whose files carry their upstream licence, not ours.
-const VENDORED: [&str; 2] = ["third_party/dimpl/", "third_party/tikv-jemalloc-ctl/"];
+const VENDORED: [&str; 1] = ["third_party/tikv-jemalloc-ctl/"];
 
 /// Whether a repo-relative path is a source file the rule covers.
 pub(crate) fn in_scope(path: &str) -> bool {
