@@ -573,8 +573,8 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:transport plugin cdylib: the webrtc transport, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    port_crates: [str0m, str0m-proto, is, sctp-proto]
-    gitlab_ports: [str0m, str0m-proto, is, sctp-proto]
+    port_crates: [str0m, str0m-proto, is]
+    gitlab_ports: [str0m, str0m-proto, is]
     # Moved out of busbar into its own repo (P5); busbar LINKS it at a pinned rev. Its first release
     # is cut with the core version that pins it.
     released: false
