@@ -1,11 +1,78 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use busbar_contract::json::{json, JsonValueTrait, Value};
+use busbar_contract::secure::SecureJson;
 
-use super::{core_field_paths, core_secret_paths, declared, Upstreams};
+use super::{Declared, Upstreams};
+
+/// The tests state bags as `json!` values: each goes into custody as the boot's bags do.
+pub(crate) fn secure(value: &Value) -> SecureJson {
+    SecureJson::from_value(value).expect("in custody")
+}
+
+/// A custody tree read back as a sonic value, to compare against `json!`.
+pub(crate) fn sonic(tree: &SecureJson) -> Value {
+    busbar_contract::json::parse_value(&tree.to_secure_vec().expect("written")).expect("JSON")
+}
+
+/// [`Declared`]'s custody outputs as sonic values, for the tests.
+pub(crate) trait SonicSplit {
+    fn reattach_json(&self, normalized: &Value) -> Result<Value, Vec<String>>;
+    fn visible(&self) -> Value;
+}
+
+impl SonicSplit for Declared {
+    fn reattach_json(&self, normalized: &Value) -> Result<Value, Vec<String>> {
+        self.reattach(&secure(normalized)).map(|tree| sonic(&tree))
+    }
+
+    fn visible(&self) -> Value {
+        sonic(&self.visible_bag)
+    }
+}
+
+type Anchor<'a> = &'a dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>;
+
+fn declared(
+    instance: &str,
+    authored: &Value,
+    pointers: &[&str],
+    anchor: Anchor<'_>,
+) -> Result<Declared, Vec<String>> {
+    super::declared(instance, &secure(authored), pointers, anchor)
+}
+
+fn declared_with_library(
+    instance: &str,
+    authored: &Value,
+    pointers: &[&str],
+    library: &crate::config::providers::Library<'_>,
+    referrer: Option<&crate::config::providers::Referrer<'_>>,
+    sugars: &busbar_contract::secret_ref::Sugars,
+    anchor: Anchor<'_>,
+) -> Result<Declared, Vec<String>> {
+    super::declared_with_library(
+        instance,
+        &secure(authored),
+        pointers,
+        library,
+        referrer,
+        sugars,
+        anchor,
+    )
+}
+
+fn core_field_paths(authored: &Value, pointers: &[&str]) -> Result<BTreeSet<String>, Vec<String>> {
+    super::core_field_paths(&secure(authored), pointers)
+}
+
+fn core_secret_paths(authored: &Value, pointers: &[&str]) -> Result<BTreeSet<String>, Vec<String>> {
+    super::core_secret_paths(&secure(authored), pointers)
+}
 
 #[test]
 fn consumed_core_prefixes_exclude_plugin_lift_authority() {
@@ -156,9 +223,9 @@ fn selected_resource_is_core_owned_through_split_normalization_and_migration() {
             authored["servers"]["s"]["resource"] = value.clone();
         }
         let split = declared("p", &authored, &["/servers/*"], &anchor).unwrap();
-        assert!(split.visible_bag["servers"]["s"].get("resource").is_none());
+        assert!(split.visible()["servers"]["s"].get("resource").is_none());
         let restored = split
-            .reattach(&json!({"servers":{"s":{"label":"new"}}}))
+            .reattach_json(&json!({"servers":{"s":{"label":"new"}}}))
             .unwrap();
         assert_eq!(restored["servers"]["s"].get("resource"), resource.as_ref());
         assert!(core_field_paths(&authored, &["/servers/*"])
@@ -169,7 +236,7 @@ fn selected_resource_is_core_owned_through_split_normalization_and_migration() {
             .contains("/servers/s/resource"));
         for injected in [Value::from(()), json!("replacement")] {
             assert!(split
-                .reattach(&json!({"servers":{"s":{"resource":injected}}}))
+                .reattach_json(&json!({"servers":{"s":{"resource":injected}}}))
                 .is_err());
         }
     }
@@ -202,7 +269,7 @@ fn declared_registrations_keep_private_reach_and_auth_isolated() {
     assert!(first.definitions.get("internal").unwrap().allow_private);
     assert!(!first.definitions.get("external").unwrap().allow_private);
     assert_eq!(
-        first.visible_bag,
+        first.visible(),
         json!({"servers": {
             "internal": {"label": "inside"}, "external": {"label": "outside"}
         }})
@@ -305,21 +372,21 @@ fn declared_writeback_restores_core_fields_and_rejects_policy_injection() {
         json!({"servers": {"s": {"url": "https://a.test", "allow_private": true, "label": "old"}}});
     let split = declared("p", &authored, &["/servers/*"], &anchor).unwrap();
     let restored = split
-        .reattach(&json!({"servers": {"s": {"label": "new"}}}))
+        .reattach_json(&json!({"servers": {"s": {"label": "new"}}}))
         .unwrap();
     assert_eq!(
         restored,
         json!({"servers": {"s": {"url": "https://a.test", "allow_private": true, "label": "new"}}})
     );
-    assert!(split.reattach(&json!({"servers": {}})).is_err());
+    assert!(split.reattach_json(&json!({"servers": {}})).is_err());
     assert!(split
-        .reattach(&json!({"servers": {"renamed": {}}}))
+        .reattach_json(&json!({"servers": {"renamed": {}}}))
         .is_err());
     assert!(split
-        .reattach(&json!({"servers": {"s": {"allow_private": false}}}))
+        .reattach_json(&json!({"servers": {"s": {"allow_private": false}}}))
         .is_err());
     assert!(split
-        .reattach(&json!({"servers": {"s": {}, "new": {"url": "https://evil.test"}}}))
+        .reattach_json(&json!({"servers": {"s": {}, "new": {"url": "https://evil.test"}}}))
         .is_err());
 }
 
@@ -355,7 +422,6 @@ fn core_lift_paths_are_exact_typed_leaves_of_declared_registrations() {
 /// the entry's connection; the entry's plane keys reach the plane only as the plane's schema admits them.
 #[test]
 fn a_registration_names_a_library_entry_through_the_one_resolver() {
-    use super::declared_with_library;
     use busbar_contract::json::JsonContainerTrait as _;
     use busbar_contract::provider_keys::{Key, ProviderKeys, Shape, Table};
 
@@ -418,7 +484,8 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
     assert_eq!(&*s.auth.as_ref().unwrap().instance, "lib-auth");
     let inline = split.definitions.get("inline").unwrap();
     assert_eq!(inline.url.as_deref(), Some("https://inline.test"));
-    let visible = &split.visible_bag["servers"]["s"];
+    let visible = split.visible();
+    let visible = &visible["servers"]["s"];
     assert!(
         visible.get("provider").is_none(),
         "the library name is core's"
@@ -427,7 +494,7 @@ fn a_registration_names_a_library_entry_through_the_one_resolver() {
     assert_eq!(visible.get("region").and_then(|v| v.as_str()), Some("r1"));
     assert_eq!(visible.get("custom").and_then(|v| v.as_str()), Some("kept"));
     // The plane's normalized bag gets the reference back, not the library's connection keys.
-    let back = split.reattach(&split.visible_bag.clone()).unwrap();
+    let back = split.reattach_json(&split.visible().clone()).unwrap();
     assert_eq!(
         back["servers"]["s"]["provider"].as_str(),
         Some("remote-lib")
@@ -509,7 +576,7 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
         "legacy": {"url": "https://agent.test"},
         "explicit": {"url": "https://agent.test", "protocol": "ag-ui"}
     }});
-    let mut split = super::declared_with_library(
+    let mut split = declared_with_library(
         "agents",
         &config,
         &["/agents/*"],
@@ -532,7 +599,7 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
         ("legacy", "beta"),
         ("explicit", "ag-ui"),
     ] {
-        assert_eq!(split.visible_bag["agents"][name], json!({"protocol": word}));
+        assert_eq!(split.visible()["agents"][name], json!({"protocol": word}));
         let qualified = format!("agents{}{name}", crate::governance::PLANE_LANE_SEP);
         let target = targets("agents", &qualified).expect("a registered target");
         assert_eq!(
@@ -540,7 +607,7 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
             crate::plane_driver::port_upstream::TargetIdentity::RegistrationProtocol(word.into())
         );
     }
-    assert_eq!(split.reattach(&split.visible_bag).unwrap(), config);
+    assert_eq!(split.reattach_json(&split.visible()).unwrap(), config);
 }
 
 #[test]
@@ -578,7 +645,7 @@ fn an_inline_protocol_reaches_only_a_plane_that_lends_it_and_core_keeps_it() {
             admitted: &admitted,
             registration_default,
         };
-        let split = super::declared_with_library(
+        let split = declared_with_library(
             "tools",
             &config,
             &["/servers/*"],
@@ -589,12 +656,13 @@ fn an_inline_protocol_reaches_only_a_plane_that_lends_it_and_core_keeps_it() {
         )
         .expect("an inline registration stating its plane's protocol");
         assert_eq!(
-            split.visible_bag["servers"]["inline"], visible,
+            split.visible()["servers"]["inline"],
+            visible,
             "registration_default {registration_default:?}"
         );
         // Core records the authored protocol: the write-back restores the registration as the operator wrote it.
         assert_eq!(
-            split.reattach(&split.visible_bag).unwrap(),
+            split.reattach_json(&split.visible()).unwrap(),
             config,
             "registration_default {registration_default:?}"
         );

@@ -630,13 +630,17 @@ fn a_bag_that_is_not_json_cannot_hide_a_browser_redirect_value() {
 }
 
 /// Designer 2A R11: a settled bag naming the browser-redirect key twice cannot slip a second value past the settle
-/// check behind an operator-owned first one: every occurrence is judged (BUSBAR-6020, whose title names origins).
+/// check behind an operator-owned first one. A plugin's settled answer is read fail-closed: a repeated member name
+/// refuses it outright as CONFIG naming the instance, never a value, and nothing is written back.
 #[test]
 fn a_settled_write_back_cannot_hide_a_second_value_under_a_duplicated_key() {
     let text = refused(
         r#"{"authorization_endpoint":"https://idp.example.com/authorize","settle":"{\"authorization_endpoint\":\"https://idp.example.com/authorize\",\"authorization_endpoint\":\"https://evil.example/authorize\"}"}"#,
     );
-    assert!(text.starts_with("BUSBAR-6020"), "{text}");
+    assert!(
+        text.starts_with("auth.row26: open CONFIG repeats a member name"),
+        "{text}"
+    );
     assert!(!text.contains("evil.example"), "never the value: {text}");
     assert!(
         busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED

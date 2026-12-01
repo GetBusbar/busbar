@@ -71,7 +71,7 @@ fn ready<T>(mut resolving: BoxFut<'_, T>) -> T {
 }
 
 /// `bind`'s bag through `resolve_refs`.
-fn resolved(binder: &Binder, instance: u64, bound: Vec<u8>) -> SecureVec {
+fn resolved(binder: &Binder, instance: u64, bound: SecureVec) -> SecureVec {
     ready(binder.resolve_refs(instance, 0, bound, &Fixed)).expect("resolves")
 }
 
