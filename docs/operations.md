@@ -251,8 +251,7 @@ busbar --validate -c ./config.yaml --providers ./providers.yaml
 - **The crypto features the linked backend refuses are named.** On a backend that refuses any (the
   FIPS edition), a valid run adds one line, `crypto: <backend> refuses <names>`, since a configured feature
   that needs one is refused when it is used: each algorithm by the name its refusal carries (`MD5`,
-  `SHA1`, `RSA_OAEP_SHA1`, `DTLS_SRTP`, ...), then `EXTERNAL_PLUGINS` when a drop-in that brings its
-  own crypto is refused. The standard build refuses none and prints no such line.
+  `SHA1`, `RSA_OAEP_SHA1`, `DTLS_SRTP`, ...). The standard build refuses none and prints no such line.
 - **Exit `0`** = valid; **`1`** = errors (the diagnostics boot prints: invalid YAML, removed keys,
   dangling pool/lane references, malformed auth chains, cert-file and `base_url`/`path` SSRF
   violations). Use it as a CI gate: `busbar --validate && deploy`.
