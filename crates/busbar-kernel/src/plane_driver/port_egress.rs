@@ -1762,7 +1762,7 @@ impl PortEgress {
         Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call())
     }
 
-    /// Read-only admission for a held HTTP channel (a hold, MCP F2 §C.1): `destinations` are the seat's HTTP
+    /// Read-only admission for a held HTTP channel (a hold, F2 §C.1): `destinations` are the seat's HTTP
     /// registrations by name; one whose destination this generation's retained breaker suppresses is refused.
     /// Built once per seat; the closure is asked once per hold opened.
     pub fn hold_admission(

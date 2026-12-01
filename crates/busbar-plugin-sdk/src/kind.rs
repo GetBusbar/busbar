@@ -1875,7 +1875,7 @@ pub mod tests {
         // A real kind's ADDED items come from its own block: the plane, at revision 3, states one ADDED tag
         // (UP_ORIGIN_PATH, since 2, DESIGN-RULING XD-MCP-4) and one ADDED constant (the want W_PROVIDER, since 3,
         // RULING S-LLM-PROVIDER-MISMATCH); every other real kind is at 1 with nothing ADDED.
-        // Plane revision 4 adds the ADDED constant CH_WATCH (since 4, MCP F2 §C.1).
+        // Plane revision 4 adds the ADDED constant CH_WATCH (since 4, F2 §C.1).
         assert_eq!(crate::plane::REVISION, 4);
         assert_eq!(
             (crate::plane::CH_WATCH, crate::plane::CH_WATCH_SINCE),

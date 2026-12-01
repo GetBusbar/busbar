@@ -47,7 +47,7 @@ pub const AUTH_REVISION: u32 = 1;
 pub const HOOK_REVISION: u32 = 1;
 pub const EXPORT_REVISION: u32 = 1;
 /// Plane revision 2: UP_ORIGIN_PATH (2A-sec ruling), the first routine ADDED item. Plane revision 3:
-/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the hold role CH_WATCH (MCP F2 §C.1).
+/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the hold role CH_WATCH (F2 §C.1).
 pub const PLANE_REVISION: u32 = 4;
 pub const TRANSPORT_REVISION: u32 = 1;
 
@@ -806,7 +806,7 @@ mod tests {
             since: 2,
             absent: Absent::NotStated,
         };
-        // Revision 4 adds the hold role CH_WATCH (since 4, MCP F2 §C.1), stated only by an image built at 4.
+        // Revision 4 adds the hold role CH_WATCH (since 4, F2 §C.1), stated only by an image built at 4.
         assert_eq!(revision_of(KindCode::Plane), 4);
         assert_eq!(crate::plane::W_PROVIDER_SINCE, 3);
         assert_eq!(crate::plane::CH_WATCH_SINCE, 4);
