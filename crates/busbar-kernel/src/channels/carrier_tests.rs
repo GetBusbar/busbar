@@ -34,6 +34,8 @@ use crate::upstreams::{ProgramPin, StdioCommand, UpstreamDef, UpstreamTls};
 const WAIT: Duration = Duration::from_secs(3);
 const SHORT: Duration = Duration::from_millis(60);
 const INSTANCE: u64 = 7;
+// The wire bit is literal so the regression runs before the additive SDK change.
+const HOLD_FLAG: u32 = 4;
 
 /// The far end of one wire.
 struct Remote {
@@ -1003,5 +1005,95 @@ async fn sequential_held_requests_reuse_channel_capacity() {
         })
         .await
         .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn holds_wait_for_the_first_message_without_slots_or_greeting_and_reopen_on_eof() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    let mut request = req(&f.budget, &f.authority, 10, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let caller = f.who.caller();
+    let pending = f.driver.attach(&caller, &up, request);
+    tokio::pin!(pending);
+    let mut remote = tokio::select! {
+        result = &mut pending => panic!("hold completed before any inbound frame: {}", result.is_ok()),
+        remote = f.remotes.recv() => remote.unwrap(),
+    };
+    assert!(timeout(SHORT, &mut pending).await.is_err());
+    remote.says("b|member-list").await;
+    let mut held = timeout(WAIT, &mut pending).await.unwrap().unwrap();
+    assert_eq!(held.slot, 0);
+    assert!(!held.greet);
+    assert!(matches!(
+        held.send(b"write", false).await,
+        Err(RecordsDenied::Invalid)
+    ));
+    assert!(matches!(held.ready(b"greet"), Err(RecordsDenied::Invalid)));
+    let mut request = req(&f.budget, &f.authority, 11, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let second = timeout(SHORT, f.driver.attach(&caller, &up, request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.generation, second.generation);
+    assert_eq!(f.wires.opened.load(Ordering::SeqCst), 1);
+    remote.exits();
+    let mut reopened = timeout(WAIT, f.remotes.recv()).await.unwrap().unwrap();
+    reopened.says("b|member-list").await;
+    assert!(
+        timeout(SHORT, held.recv()).await.is_err(),
+        "a clean EOF never sends P_ERROR"
+    );
+    f.wires.fail.store(true, Ordering::SeqCst);
+    reopened.exits();
+    assert!(matches!(
+        timeout(WAIT, held.recv()).await.unwrap(),
+        Some(ChannelMsg::Ended)
+    ));
+}
+
+#[tokio::test]
+async fn participant_and_hold_share_serial_policy_in_both_orders() {
+    for hold_first in [false, true] {
+        let up = Arc::new(upstream(300));
+        let mut f = fixture(up.clone()).await;
+        let first_flags = CH_SERIAL | if hold_first { HOLD_FLAG } else { 0 };
+        let mut request = req(&f.budget, &f.authority, 1, "member", first_flags);
+        request.carrier = core_carrier::HTTP;
+        let caller = f.who.caller();
+        if !hold_first {
+            let mut first = f.driver.attach(&caller, &up, request).await.unwrap();
+            first.ready(&[]).unwrap();
+            let mut remote = f.remotes.recv().await.unwrap();
+            remote.says("ack").await;
+            let mut request = req(&f.budget, &f.authority, 2, "member", CH_SERIAL | HOLD_FLAG);
+            request.carrier = core_carrier::HTTP;
+            let second = timeout(WAIT, f.driver.attach(&caller, &up, request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(first.generation, second.generation);
+            assert_eq!(second.slot, 0);
+            continue;
+        }
+        let pending = f.driver.attach(&caller, &up, request);
+        tokio::pin!(pending);
+        let mut remote = tokio::select! {
+            result = &mut pending => panic!("premature hold result: {}", result.is_ok()),
+            remote = f.remotes.recv() => remote.unwrap(),
+        };
+        remote.says("ack").await;
+        let first = timeout(WAIT, &mut pending).await.unwrap().unwrap();
+        let mut request = req(&f.budget, &f.authority, 2, "member", CH_SERIAL);
+        request.carrier = core_carrier::HTTP;
+        let second = timeout(WAIT, f.driver.attach(&caller, &up, request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.generation, second.generation);
+        assert_ne!(second.slot, 0);
+        assert!(second.greet);
     }
 }
