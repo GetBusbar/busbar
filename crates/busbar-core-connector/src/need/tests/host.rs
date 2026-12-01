@@ -275,6 +275,9 @@ impl<I: NeedIo> Harness<I> {
         let dialer = Dialer {
             judge: &self.needs.judge,
             checked: &checked,
+            lifted: checked
+                .lifted
+                .then(|| self.needs.lifted.slot(cx.instance, cx.name)),
         };
         dialer.dial(&host, port, secured).await.map(drop)
     }
@@ -1232,4 +1235,209 @@ fn a_records_refusal_answers_denied_and_no_outage_does() {
         assert_ne!(record_err(other.clone()), NeedErr::Denied, "{other:?}");
     }
     assert_eq!(record_err(RecordsDenied::Unavailable), NeedErr::Unavailable);
+}
+
+// H-MCP-AUTHZ §3.10 `private_reach`: the lift as a chain's Needs reach it, over the real binder.
+
+/// The instance's `private_reach`, set as the loader sets it after the check is frozen.
+fn lift<I: NeedIo>(h: &Harness<I>, instance: u64, entries: &[&str]) {
+    let reach: Vec<busbar_ports::binder::ReachOrigin> = entries
+        .iter()
+        .map(|entry| busbar_ports::binder::ReachOrigin::parse(entry).expect("an origin"))
+        .collect();
+    h.binder
+        .lift_network(instance, &reach)
+        .expect("declared origins lift");
+}
+
+/// A caller of `instance` configured as `name` (the counter's label).
+fn named(instance: u64, chain: u64, accept: u8, name: &'static str) -> Caller<'static> {
+    Caller {
+        name,
+        ..caller(instance, chain, accept)
+    }
+}
+
+/// `busbar_egress_private_reach_total{instance}` as the recorder renders it now.
+fn reach_count(instance: &str) -> f64 {
+    busbar_kernel::snapshot::snapshot()
+        .expect("the recorder is installed")
+        .iter()
+        .flat_map(|family| family.samples.iter())
+        .filter(|sample| {
+            sample.name == busbar_kernel::snapshot::EGRESS_PRIVATE_REACH_TOTAL
+                && sample
+                    .labels
+                    .iter()
+                    .any(|(key, value)| key == "instance" && value == instance)
+        })
+        .map(|sample| sample.value.parse::<f64>().expect("a number"))
+        .sum()
+}
+
+const AS_URL: &str = "https://as.internal.test";
+const MEMBER_URL: &str = "https://member.internal.test:8443";
+
+/// Instance `id` declaring the authorization server (PROVIDER, the token POST) and the member (OPEN_WEB,
+/// the discovery GETs), as an auth instance does at check.
+fn auth_instance<I: NeedIo>(h: &Harness<I>, id: u64) {
+    h.instance(
+        id,
+        &[
+            (FETCH, TLS_REQUIRED, PROVIDER, AS_URL),
+            (FETCH, TLS_REQUIRED, OPEN_WEB, MEMBER_URL),
+        ],
+    );
+}
+
+/// RED (declared authority resolving to the metadata address refused): a lifted origin reaches a private
+/// address, in both auth classes, and is still refused the moment its name answers a cloud-metadata or
+/// link-local address (DNS rebinding is judged at the next dial).
+#[tokio::test]
+async fn a_lifted_origin_reaches_private_addresses_but_never_metadata() {
+    let h = harness();
+    auth_instance(&h, 41);
+    lift(&h, 41, &[AS_URL, MEMBER_URL]);
+    let cx = caller(41, 141, 0);
+    h.answer("as.internal.test", "10.0.0.7");
+    h.answer("member.internal.test", "10.0.0.8");
+    assert_eq!(
+        h.fetch(&cx, "https://as.internal.test/token", PROVIDER)
+            .await,
+        Ok(())
+    );
+    assert_eq!(
+        h.fetch(
+            &cx,
+            "https://member.internal.test:8443/.well-known/oauth-protected-resource",
+            OPEN_WEB
+        )
+        .await,
+        Ok(())
+    );
+    for rebound in ["169.254.169.254", "fd00:ec2::254", "fe80::1", "0.0.0.0"] {
+        h.answer("as.internal.test", rebound);
+        assert_eq!(
+            h.fetch(&cx, "https://as.internal.test/token", PROVIDER)
+                .await,
+            Err(NeedErr::Denied),
+            "{rebound}"
+        );
+    }
+    h.needs.release(&cx);
+}
+
+/// RED (undeclared authority not lifted): another port, another host, the plaintext scheme of the same
+/// host and the same origin on an instance without the key keep the public-only rule.
+#[tokio::test]
+async fn an_undeclared_or_unlifted_authority_keeps_the_public_only_rule() {
+    let h = harness();
+    auth_instance(&h, 42);
+    lift(&h, 42, &[AS_URL]);
+    auth_instance(&h, 43);
+    let cx = caller(42, 142, Accept::PLAINTEXT);
+    let unlifted = caller(43, 143, 0);
+    for host in [
+        "as.internal.test",
+        "other.internal.test",
+        "member.internal.test",
+    ] {
+        h.answer(host, "10.0.0.7");
+    }
+    assert_eq!(
+        h.fetch(&cx, "https://as.internal.test/token", PROVIDER)
+            .await,
+        Ok(())
+    );
+    for url in [
+        "https://as.internal.test:444/token",
+        "https://other.internal.test/token",
+        "http://as.internal.test/token",
+        "https://member.internal.test:8443/x",
+    ] {
+        assert_eq!(
+            h.fetch(&cx, url, PROVIDER).await,
+            Err(NeedErr::Denied),
+            "{url}"
+        );
+    }
+    assert_eq!(
+        h.fetch(&unlifted, "https://as.internal.test/token", PROVIDER)
+            .await,
+        Err(NeedErr::Denied),
+        "no key, no lift"
+    );
+    h.needs.release(&cx);
+    h.needs.release(&unlifted);
+}
+
+/// RED (a lifted dial increments the counter): each dial admitted under the lift is counted, a refused one
+/// is not, and an unlifted dial never is.
+#[tokio::test]
+async fn a_lifted_dial_is_counted() {
+    busbar_kernel::snapshot::init_with(Duration::from_secs(3600));
+    let h = harness();
+    auth_instance(&h, 44);
+    lift(&h, 44, &[AS_URL]);
+    let name = "privreach-counted";
+    let cx = named(44, 144, 0, name);
+    let before = reach_count(name);
+    h.answer("as.internal.test", "10.0.0.7");
+    for _ in 0..2 {
+        assert_eq!(
+            h.fetch(&cx, "https://as.internal.test/token", PROVIDER)
+                .await,
+            Ok(())
+        );
+    }
+    h.answer("as.internal.test", "169.254.169.254");
+    assert_eq!(
+        h.fetch(&cx, "https://as.internal.test/token", PROVIDER)
+            .await,
+        Err(NeedErr::Denied)
+    );
+    assert_eq!(reach_count(name) - before, 2.0);
+    h.needs.release(&cx);
+}
+
+/// RED (plaintext only to loopback): an `http` lift, and the loopback any-port form, are judged
+/// loopback-allowed: the loopback answer is reached, a private one is refused.
+#[tokio::test]
+async fn a_plaintext_lift_reaches_loopback_only() {
+    let h = harness();
+    h.instance(45, &[(FETCH, TLS_NONE, PROVIDER, "http://localhost:8080")]);
+    lift(&h, 45, &["http://localhost:8080"]);
+    h.instance(46, &[(FETCH, TLS_NONE, PROVIDER, "http://localhost:5555")]);
+    lift(&h, 46, &["http://localhost:*"]);
+    h.instance(47, &[(FETCH, TLS_NONE, PROVIDER, "http://localhost:8080")]);
+    let exact = caller(45, 145, Accept::PLAINTEXT);
+    let any = caller(46, 146, Accept::PLAINTEXT);
+    let unlifted = caller(47, 147, Accept::PLAINTEXT);
+    h.answer("localhost", "127.0.0.1");
+    assert_eq!(
+        h.fetch(&exact, "http://localhost:8080/cb", PROVIDER).await,
+        Ok(())
+    );
+    assert_eq!(
+        h.fetch(&any, "http://localhost:6001/cb", PROVIDER).await,
+        Ok(())
+    );
+    assert_eq!(
+        h.fetch(&unlifted, "http://localhost:8080/cb", PROVIDER)
+            .await,
+        Err(NeedErr::Denied),
+        "no key, no loopback"
+    );
+    h.answer("localhost", "10.0.0.5");
+    assert_eq!(
+        h.fetch(&exact, "http://localhost:8080/cb", PROVIDER).await,
+        Err(NeedErr::Denied)
+    );
+    assert_eq!(
+        h.fetch(&any, "http://localhost:6001/cb", PROVIDER).await,
+        Err(NeedErr::Denied)
+    );
+    for cx in [&exact, &any, &unlifted] {
+        h.needs.release(cx);
+    }
 }

@@ -60,6 +60,7 @@ busbar_build_info gauge [version] - -\n\
 busbar_caller_credential_refused_total counter [cause] - -\n\
 busbar_credential_at_rest_plain_refused_total counter [] - -\n\
 busbar_credential_issues_total counter [outcome,reason] - -\n\
+busbar_egress_private_reach_total counter [instance] - -\n\
 busbar_export_audit_integrity_failures_total counter [instance] - -\n\
 busbar_export_capture_refusals_total counter [instance,reason] - -\n\
 busbar_export_custody_total counter [instance,level,stream] - -\n\

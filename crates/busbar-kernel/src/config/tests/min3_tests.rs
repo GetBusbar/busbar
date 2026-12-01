@@ -496,7 +496,7 @@ fn declared_registration_entries_carry_their_binding() {
     assert!(
         matches!(
             &docs.auth,
-            Some(UpstreamAuthCfg { form: UpstreamAuthForm::Instance(name), cache_max_s: None })
+            Some(UpstreamAuthCfg { form: UpstreamAuthForm::Instance(name), cache_max_s: None, .. })
                 if &**name == "example-outbound"
         ),
         "the operator form names an auth instance"
@@ -506,14 +506,16 @@ fn declared_registration_entries_carry_their_binding() {
         &upstreams["agent"].auth,
         Some(UpstreamAuthCfg {
             form: UpstreamAuthForm::Bearer(SecretRef::Source(_)),
-            cache_max_s: Some(300)
+            cache_max_s: Some(300),
+            ..
         })
     ));
     assert!(matches!(
         &upstreams["search"].auth,
         Some(UpstreamAuthCfg {
             form: UpstreamAuthForm::ApiKey { header, secret: SecretRef::Source(_) },
-            cache_max_s: None
+            cache_max_s: None,
+            ..
         }) if &**header == "X-Api-Key"
     ));
     assert!(
@@ -1446,4 +1448,169 @@ fn route_unread_output_permission_is_an_explicit_boolean() {
             "{why:?}"
         );
     }
+}
+
+// H-MCP-AUTHZ §3.10 `private_reach`.
+
+/// RED (malformed entries refused): `private_reach` beside `module` is a list of origins; every malformed
+/// entry refuses the config as BUSBAR-3166 naming `<path>.private_reach[<n>]`, a repeated origin too.
+#[test]
+fn private_reach_refusals_are_busbar_3166_naming_the_entry() {
+    let refused = parse_min3(&deploy(
+        r#"
+providers: {}
+store:
+  module: postgres
+  private_reach: "https://db.internal:5432"
+secrets:
+  vault:
+    module: vault
+    private_reach: ["https://vault.internal:8200/v1"]
+hooks:
+  web:
+    module: webrequest
+    private_reach: ["https://hook.internal", "https://HOOK.internal:443"]
+export:
+  siem:
+    module: otlp
+    private_reach: ["http://collector.internal:4318", "https://*.internal", 7]
+"#,
+    ))
+    .err()
+    .expect("refused");
+    for want in [
+        "BUSBAR-3166: store.private_reach must be a list",
+        "BUSBAR-3166: secrets.vault.private_reach[0]",
+        "BUSBAR-3166: hooks.web.private_reach[1] repeats the origin https://hook.internal:443",
+        "BUSBAR-3166: export.siem.private_reach[0]",
+    ] {
+        assert!(
+            refused.iter().any(|r| r.starts_with(want)),
+            "{want}: {refused:?}"
+        );
+    }
+}
+
+/// `private_reach` lands in the instance's parsed origins (`appbuild::instance_reach`), never its settings,
+/// and its generation build announces it (BUSBAR-3165, `config.private_reach_granted`).
+#[test]
+fn private_reach_is_the_instance_s_lift_and_never_its_settings() {
+    let deploy = deploy(
+        r#"
+providers: {}
+store:
+  module: postgres
+  settings: { url: "postgres://db.internal:5432/busbar" }
+  private_reach: ["https://db.internal:5432", "http://localhost:*"]
+"#,
+    );
+    let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new()).expect("resolves");
+    let reach = crate::appbuild::instance_reach(&cfg, "store", "store");
+    let shown: Vec<String> = reach.iter().map(ToString::to_string).collect();
+    assert_eq!(shown, ["https://db.internal:5432", "http://localhost:*"]);
+    assert!(crate::appbuild::instance_reach(&cfg, "secrets", "other").is_empty());
+    assert_eq!(
+        cfg.store.as_ref().expect("store").settings.key_names(),
+        ["url"],
+        "private_reach is stripped before binding"
+    );
+    let rows = instance_reaches(&cfg);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        rows[0].resource,
+        "store:store:reach=https://db.internal:5432,http://localhost:*"
+    );
+    assert!(
+        rows[0].line.starts_with(
+            "BUSBAR-3165: store runs with private_reach [https://db.internal:5432, http://localhost:*]"
+        ),
+        "{rows:?}"
+    );
+    assert_eq!(rows[0].reach_key(), "store:store");
+}
+
+/// RED (the upstream form's implicit instance): `upstreams.<n>.auth.connection` may carry the implicit
+/// `upstream-<n>-outbound` instance's `private_reach` and `insecure_transport`; core takes both off the form
+/// (they never reach the settings forwarded to the auth image) and judges them as the same keys beside a
+/// `module` are.
+#[test]
+fn a_connection_form_s_core_keys_are_taken_off_for_its_implicit_instance() {
+    let upstreams = parsed_registrations(
+        r#"
+providers: {}
+upstreams:
+  mcp:
+    url: http://localhost:7001/mcp
+    auth:
+      connection:
+        issuer: http://localhost:7002
+        resource: http://localhost:7001/mcp
+        client_id: busbar
+        redirect_uri: https://gw.example.com/connect/cb
+        authorization_endpoint: http://localhost:7002/authorize
+        token_endpoint: http://localhost:7002/token
+        private_reach: ["http://localhost:*"]
+        insecure_transport: { accept: plaintext, reason: "conformance kit on loopback" }
+"#,
+    )
+    .expect("parses");
+    let auth = upstreams["mcp"].auth.as_ref().expect("a form");
+    let shown: Vec<String> = auth
+        .implicit
+        .private_reach
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(shown, ["http://localhost:*"]);
+    assert_eq!(
+        auth.implicit
+            .insecure_transport
+            .as_ref()
+            .map(|accepted| accepted.accept),
+        Some(Accept(Accept::PLAINTEXT))
+    );
+    let views = [crate::auth_bindings::UpstreamView {
+        name: "mcp",
+        auth: Some(auth),
+        upstream_credentials: None,
+        stdio: false,
+    }];
+    let styles = [("oauth", vec!["caller-connection"])];
+    let flags = |_: &str, _: &str| busbar_plugin_sdk::auth::STYLE_CALLER;
+    let bound = crate::auth_bindings::bind_upstreams(&views, &styles, &[], &flags).expect("binds");
+    let forwarded = bound[0]
+        .implicit
+        .as_ref()
+        .expect("an implicit instance")
+        .config_json(None);
+    for key in ["private_reach", "insecure_transport"] {
+        assert!(!forwarded.contains(key), "{key} is core's: {forwarded}");
+    }
+
+    let refused = parsed_registrations(
+        r#"
+providers: {}
+upstreams:
+  mcp:
+    url: https://mcp.example
+    auth:
+      connection:
+        issuer: https://idp.example
+        resource: https://mcp.example
+        client_id: busbar
+        redirect_uri: https://gw.example.com/connect/cb
+        authorization_endpoint: https://idp.example/authorize
+        token_endpoint: https://idp.example/token
+        private_reach: ["https://127.0.0.1:*/x"]
+        insecure_transport: { accept: plaintext }
+"#,
+    )
+    .err()
+    .expect("refused");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.starts_with("BUSBAR-3166: upstreams.mcp.auth.connection.private_reach[0]")),
+        "{refused:?}"
+    );
 }
