@@ -816,15 +816,31 @@ impl Egress {
         destination: DestinationId,
         timeout: Duration,
     ) -> Option<EgressFarEnd<'_>> {
+        self.probe_selected_as(member_set, qualified_member, destination, timeout, false)
+    }
+
+    /// [`Self::probe_selected`] for a SIGHTING (`sighting`): a member whose selected row takes no credential is
+    /// reached too, since a sighting reads the listing and judges no credential. A caller-mode member is still never
+    /// reached (it holds no credential of its own to present).
+    pub fn probe_selected_as(
+        &self,
+        member_set: &str,
+        qualified_member: &str,
+        destination: DestinationId,
+        timeout: Duration,
+        sighting: bool,
+    ) -> Option<EgressFarEnd<'_>> {
         let route = self.routes.get(&destination)?;
         match route.auth.as_ref() {
             Some(AuthBinding::Native(bindings)) => {
-                if matches!(
-                    bindings
-                        .select(member_set, qualified_member, destination)
-                        .ok()?,
-                    crate::auth_bindings::native::SelectedCredential::None
-                ) {
+                if !sighting
+                    && matches!(
+                        bindings
+                            .select(member_set, qualified_member, destination)
+                            .ok()?,
+                        crate::auth_bindings::native::SelectedCredential::None
+                    )
+                {
                     return None;
                 }
             }

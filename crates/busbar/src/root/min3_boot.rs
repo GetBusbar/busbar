@@ -2190,6 +2190,7 @@ impl Steps<'_> {
             table: self.seat.table.clone(),
             section_groups: self.seat.section_groups.clone(),
             trust: self.seat.trust.clone(),
+            plane_trust: self.seat.plane_trust.clone(),
             registration_auth: self.seat.registration_auth.clone(),
             caller_grants,
             journal: Arc::clone(&self.seat.journal),
@@ -3808,6 +3809,7 @@ pub(super) async fn finish_with_store(
         section_groups,
         // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
+        plane_trust: trust.clone(),
         registration_auth: Default::default(),
         caller_grants: None,
         journal: Arc::clone(&journal),

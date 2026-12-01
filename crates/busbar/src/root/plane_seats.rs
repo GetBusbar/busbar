@@ -178,6 +178,9 @@ pub(crate) struct SeatShared {
     /// The serving kernel's trust judge, which every seat's walk runs Verify against (ONE-PATH step
     /// 2). `None` = no durable trust record is attached: no book holds a destination.
     pub(crate) trust: Option<Arc<busbar_kernel::trust::book::TrustBook>>,
+    /// The native planes' trust book over the same judge (`KernelServices::plane_trust_book`): where a seat's
+    /// probe service records the sightings it runs (IF §12.14 `due`, DX_RESIGHT). `None` = no seat sights.
+    pub(crate) plane_trust: Option<Arc<busbar_kernel::trust::plane_book::CoreTrustBook>>,
     /// Each instance's registration auth bindings, by the registration's destination: the binding
     /// its `auth:` names, opened in this generation's auth set. A registration with none is absent.
     pub(crate) registration_auth: BTreeMap<String, Arc<RegistrationAuth>>,
@@ -435,11 +438,40 @@ impl Effects for ProbeEffects {
     }
 }
 
-/// The carrier's events for one seat: a tripped channel is an audit row; a resight is logged (the sighting probe
-/// it asks for is the probe schedule's next round).
+/// The carrier's events for one seat: a tripped channel is an audit row; a resight asks the seat's probe schedule
+/// to sight that member now ([`SightAsks`]).
 struct SeatEvents {
     instance: Arc<str>,
+    sights: Arc<SightAsks>,
 }
+
+/// Where a seat's channels ask for sightings (DX_RESIGHT): its probe schedule and each member's place in it, bound
+/// once the seat's probes are built. Unbound (the plane states no probes, or no trust book is attached): an ask
+/// is only logged.
+type SightSchedule = (Arc<ProbeSchedule>, BTreeMap<Box<str>, Vec<usize>>);
+
+#[derive(Default)]
+struct SightAsks {
+    bound: std::sync::OnceLock<SightSchedule>,
+}
+
+impl SightAsks {
+    /// Ask a sighting of every probe-schedule member named `upstream`. `false`: nothing sights it.
+    fn ask(&self, upstream: &str) -> bool {
+        let Some((schedule, members)) = self.bound.get() else {
+            return false;
+        };
+        let Some(indices) = members.get(upstream) else {
+            return false;
+        };
+        for index in indices {
+            schedule.ask_sight(*index);
+        }
+        true
+    }
+}
+
+type SeatSightings = busbar_kernel::plane_driver::port_probes::Sightings;
 
 impl Events for SeatEvents {
     fn tripped(&self, upstream: &str) {
@@ -458,7 +490,13 @@ impl Events for SeatEvents {
     }
 
     fn resight(&self, upstream: &str) {
-        tracing::debug!(instance = %self.instance, upstream, "a channel asked for a sighting");
+        if !self.sights.ask(upstream) {
+            tracing::debug!(
+                instance = %self.instance,
+                upstream,
+                "a channel asked for a sighting this seat does not run"
+            );
+        }
     }
 }
 
@@ -1886,6 +1924,7 @@ fn probes_of(
     egress: &PortEgress,
     seat: &SeatMemberSet,
     catalog: Option<&CatalogSeat>,
+    sighting: Option<(SeatSightings, &SightAsks)>,
 ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
     use busbar_kernel::config::providers::HealthMode;
     if port.facts() & busbar_plugin_sdk::plane::FB_PROBES == 0 || seat.members.is_empty() {
@@ -1944,18 +1983,29 @@ fn probes_of(
         .first()
         .map(ToString::to_string)
         .unwrap_or_default();
+    // Each member's place in the schedule, by its name: where a channel's DX_RESIGHT asks a sighting.
+    let mut by_name: BTreeMap<Box<str>, Vec<usize>> = BTreeMap::new();
+    for (index, member) in members.iter().enumerate() {
+        by_name.entry(member.name().into()).or_default().push(index);
+    }
     let far: EgressProbes = egress.probes(members);
-    let target = Arc::new(
-        PortProbes::new(
-            Arc::clone(port),
-            Arc::new(far),
-            wire_form,
-            String::new(),
-            Arc::new(ProbeEffects),
-        )
-        .charging(Arc::clone(port)),
-    );
-    Some(Box::pin(run_probers(target, schedule, probers)))
+    let mut target = PortProbes::new(
+        Arc::clone(port),
+        Arc::new(far),
+        wire_form,
+        String::new(),
+        Arc::new(ProbeEffects),
+    )
+    .charging(Arc::clone(port));
+    // IF §12.14: with a trust book, the same per-member schedule runs each member's re-verification (the book's
+    // `due`) and every sighting a channel asks for (DX_RESIGHT).
+    if let Some((sightings, asks)) = sighting {
+        target = target.sighting(Arc::new(sightings));
+        if asks.bound.set((Arc::clone(&schedule), by_name)).is_err() {
+            tracing::debug!("a seat's sighting asks were already bound");
+        }
+    }
+    Some(Box::pin(run_probers(Arc::new(target), schedule, probers)))
 }
 
 /// Build the real channel driver over the retained account, never a generation-local replacement.
@@ -1966,6 +2016,7 @@ fn channels_of(
     caller: Caller,
     port: Arc<dyn PlanePort>,
     held: Option<Arc<dyn HeldHttp>>,
+    sights: Arc<SightAsks>,
 ) -> ChannelDriver {
     let wires =
         ProcessWires::new(Arc::clone(&shared.secrets), held).spawning(Arc::new(ContainedSpawn));
@@ -1978,6 +2029,7 @@ fn channels_of(
         Arc::clone(&shared.signals) as Arc<dyn SessionSignals>,
         Arc::new(SeatEvents {
             instance: Arc::clone(&who.name),
+            sights,
         }),
     )
 }
@@ -2004,6 +2056,8 @@ pub(crate) fn compose(
         .get(instance)
         .cloned()
         .ok_or_else(|| format!("plane {instance}: no retained channel account was supplied"))?;
+    // Where this seat's channels ask for sightings (DX_RESIGHT): bound to its probe schedule below, if it sights.
+    let sight_asks = Arc::new(SightAsks::default());
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
@@ -2187,7 +2241,11 @@ pub(crate) fn compose(
                     instance,
                 ),
             );
-            let probes = probes_of(&port, &walk, &seat, catalog.map(Arc::as_ref));
+            let sighting = shared
+                .plane_trust
+                .clone()
+                .map(|book| (SeatSightings::new(book, who.clone()), &*sight_asks));
+            let probes = probes_of(&port, &walk, &seat, catalog.map(Arc::as_ref), sighting);
             let held: Arc<dyn HeldHttp> = Arc::new(UpstreamHttp {
                 owner,
                 instance: Arc::from(instance),
@@ -2201,7 +2259,15 @@ pub(crate) fn compose(
         }
         None => (None, None, None),
     };
-    let channels = channels_of(shared, channel_budget.clone(), who, caller, port, held);
+    let channels = channels_of(
+        shared,
+        channel_budget.clone(),
+        who,
+        caller,
+        port,
+        held,
+        sight_asks,
+    );
     let clock: Arc<dyn Fn() -> u64 + Send + Sync> =
         Arc::new(busbar_plugin_sdk::host_side::host_vt::vt::mono);
     let carrier = PortCarrier::new(
