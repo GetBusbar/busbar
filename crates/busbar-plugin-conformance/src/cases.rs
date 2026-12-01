@@ -1446,6 +1446,46 @@ needs.secrets = [{ pointer = "/token", value = "t" }]
         assert_eq!(e.at, "open[1].cal");
     }
 
+    const EXPORT: &str = r#"
+format = "busbar.conformance.cases/1"
+kind = "export"
+
+[[export]]
+name = "a content-only sink"
+lines = ['{"schema":"busbar.content.v1"}', { json = { schema = "busbar.content.v1" } }]
+"#;
+
+    /// An `[[export]]` case may state the lines the export suite delivers (a content-only sink refuses the suite's
+    /// own `{"suite":"line"}`); stated, they are one or more byte strings, and only an export case takes them.
+    #[test]
+    fn an_export_case_states_the_suite_lines_strictly() {
+        let cases = parse(EXPORT, "export").expect("`lines` is an export case key");
+        let SuiteBody::Export { lines } = &cases.suites[0].body else {
+            panic!("an export suite");
+        };
+        assert_eq!(lines[0], br#"{"schema":"busbar.content.v1"}"#);
+        assert_eq!(lines[1], br#"{"schema":"busbar.content.v1"}"#);
+        let row = EXPORT
+            .lines()
+            .find(|l| l.starts_with("lines"))
+            .expect("the lines row");
+        let cases = parse(&EXPORT.replace(row, ""), "export").expect("parses");
+        assert!(matches!(&cases.suites[0].body, SuiteBody::Export { lines } if lines.is_empty()));
+        for (bad, at) in [
+            ("lines = []", "export[0].lines"),
+            ("lines = [1]", "export[0].lines[0]"),
+            ("lines = 'x'", "export[0].lines"),
+        ] {
+            let e = parse(&EXPORT.replace(row, bad), "export").err();
+            assert_eq!(e.expect(bad).at, at, "{bad}");
+        }
+        let secret = SECRET.replace("absent = [", "lines = ['x']\nabsent = [");
+        assert_eq!(
+            parse(&secret, "secret").err().expect("refused").at,
+            "secret[0].lines"
+        );
+    }
+
     #[test]
     fn env_names_are_busbar_test_only() {
         assert_eq!(
