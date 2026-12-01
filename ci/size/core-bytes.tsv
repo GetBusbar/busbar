@@ -1,5 +1,11 @@
 # core-bytes ratchet (DOWN-ONLY): file size in bytes of the core-only (no linked plugins) release binary.
+# This is the minimal-core download budget of the two-download strategy (core + separately downloaded
+# signed plugin files); the bundle's budget is the qa release candidate's (D11), not this file.
 # target-triple	profile	bytes
-# aarch64-unknown-linux-gnu/thin-cgu16: measured core-only dev-build, commit 3aeb64f3e4.
-# The fat1 row is added from the lean-matrix core-fat1 leg when it runs.
-aarch64-unknown-linux-gnu	thin-cgu16	86822536
+# Measured from the engine dev `build`/`build-cross`/`build-darwin` UNIT=busbar artifacts (release, thin LTO,
+# codegen-units 16, strip) of dev ff068df95d, pipeline 64103: jobs 269040 (aarch64 Linux), 269044 (x86_64 Linux),
+# 269024 (aarch64 macOS). aarch64 Linux was 86822536 at 3aeb64f3e4; +3362384 recorded under the 28 Nov ruling
+# (pm/designs/CORE-SIZE-PLAN.md). The fat1 row is added from the lean-matrix core-fat1 leg when it runs.
+aarch64-unknown-linux-gnu	thin-cgu16	90184920
+x86_64-unknown-linux-gnu	thin-cgu16	104505696
+aarch64-apple-darwin	thin-cgu16	119942408
