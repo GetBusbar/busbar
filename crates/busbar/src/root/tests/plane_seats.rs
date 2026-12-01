@@ -305,6 +305,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         table,
         section_groups: BTreeMap::new(),
         trust: None,
+        plane_trust: None,
         registration_auth: BTreeMap::new(),
         caller_grants: None,
         journal: Arc::default(),
