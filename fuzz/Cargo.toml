@@ -94,11 +94,32 @@ busbar-contract = { path = "../crates/busbar-contract" }
 busbar-crypto-backend = { path = "../crates/busbar-crypto-backend" }
 
 [patch.crates-io]
+# upstream: pending write tracking, bounded output and ticket storage: issue proposals and the VecInput release PR prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md)
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d44178c1cdf68b7e856146d7cd9eef" }
+# upstream: pending HeaderMapPlan / try_from_plan and the shared name/method constructors, PRs prepared on MattJackson/http upstream/* branches (owner files them)
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
+# upstream: pending peer-byte wipe and serialization labels, PRs prepared on MattJackson/h2 upstream/* branches (owner files them)
 h2 = { git = "https://github.com/MattJackson/h2", rev = "517716ab51dc0113e67d46496de1d622f8042b01" }
+# upstream: pending h1 peer-byte wipe, serialization labels and Incoming wire stream, PRs prepared on MattJackson/hyper upstream/* branches (owner files them)
 hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f779892aa8544e997c243c9fb7d1" }
+# upstream: https://github.com/snapview/tungstenite-rs/pull/580
+# upstream: https://github.com/snapview/tungstenite-rs/pull/579
+# upstream: https://github.com/snapview/tungstenite-rs/pull/574
+# release: 0.30.1
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/282
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/291
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/294
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/295
+# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/296
+# upstream: pending null_scalars_as_text is not proposed yet; busbar_contract::yaml moves to the 3.0 option set
+# release: 3.0.0
 serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "cda48920bb6a79b12fb9bc92164da5defe598782" }
+# upstream: https://github.com/bourumir-wyngs/granit-parser/pull/59
+# release: 3.0.0
 granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6597ae7f5622872c6e242af590342de05300d601" }
+# upstream: https://github.com/cloudwego/sonic-rs/pull/278
+# upstream: https://github.com/cloudwego/sonic-rs/pull/279
+# upstream: https://github.com/cloudwego/sonic-rs/pull/270
+# upstream: pending to_writer_io (prepared on MattJackson/sonic-rs upstream/to-writer-io; owner files it)
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
