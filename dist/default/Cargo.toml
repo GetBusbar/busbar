@@ -600,7 +600,7 @@ syn = { workspace = true }
 busbar-migrate = { path = "../../crates/busbar-migrate", features = ["counted"] }
 # tests/e2e_support/caller.rs: a real WebRTC far end (browser caller, provider peer) on the media stack the
 # webrtc image links, at the same pins and features (the [patch.crates-io] fork rows below). Its DTLS is dimpl
-# (the in-tree patch row) behind str0m's own provider values, with no backend feature: every primitive is
+# (the MattJackson/dimpl fork patch row) behind str0m's own provider values, with no backend feature: every primitive is
 # busbar_contract::crypto. sctp-proto, without `rand`, is named only to point its draws at the same fill.
 str0m = { version = "=0.24.1", default-features = false }
 str0m-proto = { version = "=0.7.0", default-features = false }
@@ -1091,12 +1091,12 @@ str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "c4db2ddaaf2
 is = { git = "https://github.com/MattJackson/str0m", rev = "c4db2ddaaf2c33e8c318631910d38c27b5040fcd" }
 # DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus one change, every random byte (handshake
 # Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
-# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
-# a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. From the MattJackson/dimpl fork
+# (branch busbar/0.9.0-provider-random: tag 0.9.0 plus that change); it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
 # upstream: https://github.com/algesten/dimpl/pull/217
 # upstream: https://github.com/algesten/dimpl/pull/219
 # release: 0.9.1
-dimpl = { path = "../../third_party/dimpl" }
+dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6" }
 
 [profile.dev]
 # The assembled distribution links every first-party plugin into one `busbar` test executable.

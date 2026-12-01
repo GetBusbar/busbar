@@ -2,7 +2,7 @@
 resolver = "2"
 # dist/default is its own workspace; the root crate depends on no plugin. busbar-crypto-backend is its own
 # lock root so a private build can [patch] a backend of the same name in.
-exclude = ["dist/default", "tools/system-hammer", "crates/busbar-crypto-backend", "tools/ci-checks/tests/fixtures", "third_party/dimpl", "third_party/tikv-jemalloc-ctl"]
+exclude = ["dist/default", "tools/system-hammer", "crates/busbar-crypto-backend", "tools/ci-checks/tests/fixtures", "third_party/tikv-jemalloc-ctl"]
 members = [
     "crates/busbar",
     "crates/busbar-core-connector",
@@ -54,7 +54,7 @@ httparse = { version = "1", default-features = false }
 busbar-contract = { path = "crates/busbar-contract" }
 # The one crypto backend: busbar-crypto names it by this URL; a private build patches its own in.
 busbar-crypto-backend = { path = "crates/busbar-crypto-backend" }
-# Datagram TLS (core #288): the published 0.9.0, patched in-tree to third_party/dimpl by [patch.crates-io].
+# Datagram TLS (core #288): the published 0.9.0, patched to the MattJackson/dimpl fork by [patch.crates-io].
 dimpl = { version = "=0.9.0", default-features = false }
 arc-swap = "1"
 # The accept-error backoff (core-connector listen.rs, shared by the root listener). No default
@@ -269,12 +269,12 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
 # DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus one change, every random byte (handshake
 # Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
-# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
-# a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. From the MattJackson/dimpl fork
+# (branch busbar/0.9.0-provider-random: tag 0.9.0 plus that change); it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
 # upstream: https://github.com/algesten/dimpl/pull/217
 # upstream: https://github.com/algesten/dimpl/pull/219
 # release: 0.9.1
-dimpl = { path = "third_party/dimpl" }
+dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6" }
 # tikv-jemalloc-ctl 0.6.1 as published plus one change: its `paste` dependency is the maintained drop-in pastey 0.2.3
 # (paste is unmaintained, RUSTSEC-2024-0436). Upstream removed paste in tikv/jemallocator#189 (merged 25 Sep 2026,
 # unreleased; 0.7.0 still takes paste). Drop this row when a tikv-jemalloc-ctl release without paste is adopted (busbar#474).
