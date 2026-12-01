@@ -364,3 +364,51 @@ async fn a_stake_spends_with_a_written_nonce_and_refuses_an_overlong_one() {
         "{refused}"
     );
 }
+
+/// A pushed request as the PAR endpoint stores it, or (`live` false) the spent marker oauth-as
+/// leaves under the same key once the handle is used (RFC 9126 s4, s7.3): the record with every
+/// authorization parameter stripped, so no `response_type`, keeping its client, redirect URI,
+/// `state` and deadline.
+fn pushed_record(request_uri: &str, live: bool) -> PushedAuthorizationRequest {
+    let mut record = PushedAuthorizationRequest::new(
+        request_uri,
+        ClientId::new("par-client"),
+        SystemTime::now() + Duration::from_secs(60),
+    );
+    record.pushed_at = SystemTime::now();
+    record.redirect_uri = Some("https://app.example/cb".into());
+    record.state = Some("s1".into());
+    if live {
+        record.response_type = Some("code".into());
+        record.scope = Some("read".into());
+        record.code_challenge = Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".into());
+        record.code_challenge_method = Some("S256".into());
+    }
+    record
+}
+
+/// The consent gate asks `pushed` whether a handle is a PENDING request before it offers a consent
+/// screen. A live handle is one; the spent marker of a used handle is not, whatever its deadline:
+/// there is nothing in it to consent to, and offering a second consent screen for a replayed
+/// handle is exactly what RFC 9126 s4 refuses.
+#[tokio::test]
+async fn a_spent_pushed_request_is_no_pending_request() {
+    let shared = shared(crate::testkit::memory_store().await);
+    let storage = SharedStorage::new(shared.clone());
+    let live = "urn:ietf:params:oauth:request_uri:live";
+    let spent = "urn:ietf:params:oauth:request_uri:spent";
+    for record in [pushed_record(live, true), pushed_record(spent, false)] {
+        assert!(matches!(
+            storage.put_pushed_authorization_request(record).await,
+            Ok(WriteOutcome::Applied)
+        ));
+    }
+    assert!(
+        shared.pushed(live).await.unwrap().is_some(),
+        "a live pushed request is pending"
+    );
+    assert!(
+        shared.pushed(spent).await.unwrap().is_none(),
+        "the spent marker of a used request_uri is no pending request"
+    );
+}
