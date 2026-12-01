@@ -190,7 +190,8 @@ pub mod need_flag {
     /// (AES-256-CTR, then HMAC-SHA256 under keys HKDF-SHA256-derived from core's at-rest key, label
     /// `busbar.records.sealed.v1`, the MAC bound to the instance's namespace, scope and key) and opens it on a
     /// sealed GET. The plugin never holds the key. A sealed GET of a plain record, or a plain GET/LIST/EQUALS of a
-    /// sealed one, is INVALID; the bit on DEL, LIST or COMMIT is INVALID; without an at-rest key it is UNAVAILABLE.
+    /// sealed one, is INVALID; the bit on DEL, LIST or COMMIT is INVALID. DENIED (permanent, never an outage) when
+    /// the config names no `store:` or the node has no at-rest key; UNAVAILABLE / TIMEOUT are transient.
     pub const REC_SEALED: u32 = 0x8;
     /// OPEN/FETCH: the stated egress class lives in bits 16..=19 (`(class << EGRESS_SHIFT) & EGRESS_MASK`).
     pub const EGRESS_SHIFT: u32 = 16;

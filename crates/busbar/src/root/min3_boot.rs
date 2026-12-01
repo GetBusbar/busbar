@@ -3743,10 +3743,12 @@ pub(super) async fn finish_with_store(
     }
     let specs = specifications(&instances, public_url.as_deref(), &plane_facts, converting);
     // REC_SEALED records (H-MCP-AUTHZ N1) are sealed under keys derived from core's at-rest key, the node's
-    // `auth.signing_key` (as caller connections); without one every sealed Need answers UNAVAILABLE.
+    // `auth.signing_key` (as caller connections); without one, or with no `store:`, every sealed Need answers
+    // DENIED (permanent), never UNAVAILABLE (an outage).
     let records = Arc::new(
         StoreRecords::new(Arc::clone(&core))
-            .with_at_rest_key(core_secrets.signing_key.as_ref().map(|key| key.as_slice())),
+            .with_at_rest_key(core_secrets.signing_key.as_ref().map(|key| key.as_slice()))
+            .with_storeless(storeless),
     );
     let super::provisioning::PreparedProvisioning {
         directory,

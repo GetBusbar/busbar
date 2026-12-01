@@ -14,6 +14,10 @@ pub enum RecordsDenied {
     TooLarge,
     Unavailable,
     Invalid,
+    /// Permanent for this deployment, never an outage (the plugin's `NeedErr::Denied`): a REC_SEALED Need on a
+    /// config that names no `store:` (UD-09) or on a node with no at-rest key (`auth.signing_key`). Nothing else
+    /// answers it, so a plugin tells "never here" (refuse its config) from `Unavailable` (try again).
+    Refused,
 }
 /// subject = SHA-256 of the request's ID_SUBJECT for plane LK_CALLER / REC_CALLER records, else None. Part of
 /// the key, so one caller can never read another caller's caller-bound record.
@@ -158,8 +162,8 @@ pub trait PluginRecords: Send + Sync + 'static {
     ) -> impl Future<Output = Result<ChainRead, RecordsDenied>> + Send;
     /// REC_SEALED (H-MCP-AUTHZ N1; any kind): `put`, the value sealed at rest by core (AES-256-CTR, then
     /// HMAC-SHA256 under keys HKDF-SHA256-derived from core's at-rest key, label `busbar.records.sealed.v1`,
-    /// `crate::row_seal`), the MAC bound to (plugin, instance, scope, key). An owner with no at-rest key (and
-    /// this default) answers `Unavailable` and writes nothing.
+    /// `crate::row_seal`), the MAC bound to (plugin, instance, scope, key). A deployment with no `store:`, an owner
+    /// with no at-rest key, and this default answer `Refused` (permanent) and write nothing.
     fn put_sealed(
         &self,
         _who: &Caller<'_>,
@@ -168,7 +172,7 @@ pub trait PluginRecords: Send + Sync + 'static {
         _value: &[u8],
         _ttl_s: u64,
     ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
-        core::future::ready(Err(RecordsDenied::Unavailable))
+        core::future::ready(Err(RecordsDenied::Refused))
     }
     /// REC_SEALED `claim`: put-if-absent of a sealed value; a live record of either form under the key is taken.
     fn claim_sealed(
@@ -179,7 +183,7 @@ pub trait PluginRecords: Send + Sync + 'static {
         _value: &[u8],
         _ttl_s: u64,
     ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
-        core::future::ready(Err(RecordsDenied::Unavailable))
+        core::future::ready(Err(RecordsDenied::Refused))
     }
     /// REC_SEALED `get`: `sink(plain)` of a sealed record. A plain record under the key is `Invalid` (as a plain
     /// `get`, `list` or EQUALS of a sealed one is); a row that does not open under this namespace, scope and key
@@ -191,7 +195,7 @@ pub trait PluginRecords: Send + Sync + 'static {
         _key: &[u8],
         _sink: &mut (dyn FnMut(&[u8]) + Send),
     ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
-        core::future::ready(Err(RecordsDenied::Unavailable))
+        core::future::ready(Err(RecordsDenied::Refused))
     }
 }
 /// Round 12. `broken_at` 0 = intact through `len`.

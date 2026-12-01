@@ -348,6 +348,8 @@ fn record_err(e: RecordsDenied) -> NeedErr {
         RecordsDenied::Quota | RecordsDenied::TooLarge => NeedErr::Limit,
         RecordsDenied::Unavailable => NeedErr::Unavailable,
         RecordsDenied::Invalid => NeedErr::Invalid,
+        // Permanent (no `store:`, no at-rest key): the one RECORD answer that is DENIED.
+        RecordsDenied::Refused => NeedErr::Denied,
     }
 }
 

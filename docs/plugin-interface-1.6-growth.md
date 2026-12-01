@@ -304,11 +304,20 @@ altered, or read under another at-rest key does not open (UNAVAILABLE, never dat
 a plain GET, LIST or COMMIT EQUALS of a sealed one, is INVALID; ABSENT, PRESENT, CLAIM and DEL judge presence only and
 work on either form; a COMMIT PUT always writes a plain record (the nested REC_PUT's flags are a different word,
 `records::commit`, and do not carry the bit). The expiry stays in the clear (TTL and sweep work unchanged). A node with
-no at-rest key answers every sealed Need UNAVAILABLE and writes nothing; a deployment with no store refuses the RECORD
-Need as before. The plugin never holds the key. Plugin side: `need::Record::GetSealed { key }`,
+no at-rest key, and a config that names no `store:` (UD-09: core runs on its process table), answer every sealed Need
+DENIED and write nothing (`RecordsDenied::Refused`, new, additive); plain RECORD Needs on a store-less config keep
+working for the life of the process, unchanged.
+
+**No store vs an outage (the rule a plugin applies).** DENIED is never a RECORD answer for any other cause (the
+codes a RECORD Need can answer are LIMIT for quota/size, INVALID, UNAVAILABLE for a store fault, TIMEOUT for the
+deadline; DENIED only for `Refused`). So a plugin that needs kept, sealed records (e.g. DCR in an auth plugin)
+probes once at `open` with `Record::GetSealed { key: <any> }`: DENIED = this deployment can never keep sealed
+records (no `store:` or no `auth.signing_key`): refuse the config (BUSBAR-3120 style, naming both keys); OK (found or
+not) = available; UNAVAILABLE or TIMEOUT = transient (the store is down now): do not refuse, retry on use. A plain
+RECORD Need cannot tell a store-less config apart (it succeeds on the process table). The plugin never holds the key. Plugin side: `need::Record::GetSealed { key }`,
 `Record::PutSealed { key, value, ttl_s }`, `Record::ClaimSealed { key, value, ttl_s }` (new variants; answers as
 `Get`/`Put`/`Claim`: `RecordOut::Value`/`Done`/`Won`). Host side: `RecordNeed::{GetSealed, PutSealed, ClaimSealed}`,
-`PluginRecords::{get_sealed, put_sealed, claim_sealed}` (default UNAVAILABLE). In the `mechanism!` block (with
+`PluginRecords::{get_sealed, put_sealed, claim_sealed}` (default `RecordsDenied::Refused`). In the `mechanism!` block (with
 `REC_OP_MASK`): moves the generic FP.
 
 `need::op::CREDENTIAL` (12) is plane-only. The flags select `credential::MINT` (1) or
