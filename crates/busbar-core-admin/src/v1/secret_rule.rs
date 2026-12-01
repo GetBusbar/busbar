@@ -20,7 +20,8 @@ use busbar_contract::json::{JsonContainerTrait, JsonValueMutTrait, JsonValueTrai
 use busbar_contract::secret_ref::Sugars;
 
 /// Field names that are secret material wherever they appear: exactly, or as an `_`-delimited
-/// tail (`api_key`, `aws_secret_access_key`, `client_secret`).
+/// tail (`api_key`, `upstream_api_key`, `client_secret`). A vendor's `*_key` field is secret
+/// by the `key` tail ([`TAILS`]); no vendor field is named here.
 const STRONG: &[&str] = &[
     "api_key",
     "client_secret",
@@ -31,7 +32,6 @@ const STRONG: &[&str] = &[
     "id_token",
     "subject_token",
     "api_secret",
-    "secret_access_key",
     "password",
     "passphrase",
     "bearer",

@@ -268,7 +268,7 @@ impl std::fmt::Debug for LoginCallback {
 /// `EXT_REJECT_HINT`). Additive: a plugin that states nothing is a plain decline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectHint {
-    /// The directory reports the account locked (for example Active Directory `data 775`).
+    /// The directory reports the account locked.
     AccountLocked,
     /// The plugin's own attempt limiter refused the attempt.
     Throttled,
