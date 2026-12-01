@@ -2938,3 +2938,24 @@ peer that stops reading, or reads one byte at a time, loses the connection when
 the deadline passes: the transport is dropped directly (no protocol shutdown a
 stalled peer could block) and its connection slot is released. A drain close by
 core is bounded by the shorter of that deadline and the drain grace.
+
+### Held member notification streams
+
+`limits.plane_watch_lines` caps held notification channels per plane instance on one node
+(default 256, maximum 4096). `limits.watch_memory_bytes` caps their shared read and HTTP
+body buffering per node (default 16777216 bytes). These accounts are separate from calls:
+a notification stream takes no member concurrency permit and spends no caller unit's buffer
+allowance. Participant-only HTTP channels keep their original accounting. When the first hold
+joins one, core reserves its complete live read storage in the watch account before releasing
+the old charge. Failure refuses only the hold. Successful promotion stays until that generation
+and its outstanding frames retire, even after the last hold leaves; a later hold does not charge
+those bytes again. This retains watch capacity while participants keep that generation alive.
+Setting either limit to zero prevents new holds that require that capacity.
+
+A registration may set `max_watch_lines` (default the smaller of `max_concurrent` and 8,
+or 8 when concurrency is unbounded) and `max_resource_holds` (default 32). Resource holds
+use their own member quota, so resource subscriptions cannot exhaust the list-notification
+quota. The plane supplies each resource hold's complete subscription set and shares equal
+sets on one line. Each hold accepts messages up to 65536 bytes. A clean stream end reopens
+without ending listeners; a failed reopen ends their hold, and repeated failures are paced
+and held off for a rolling 60-second window.

@@ -685,6 +685,7 @@ impl ChannelAccounts {
         &self,
         registry: &MinRegistry,
         configured: &[Configured],
+        limits: &busbar_kernel::config::LimitsCfg,
     ) -> Result<
         std::collections::BTreeMap<String, busbar_kernel::channels::budget::InstanceBudget>,
         String,
@@ -703,6 +704,7 @@ impl ChannelAccounts {
                 .entry((identity, instance.name.clone()))
                 .or_insert_with(|| self.process.instance())
                 .clone();
+            account.watch_limits(limits.plane_watch_lines, limits.watch_memory_bytes);
             if selected.insert(instance.name.clone(), account).is_some() {
                 return Err("channel account repeats configured plane name".into());
             }
@@ -3800,7 +3802,11 @@ pub(super) async fn finish_with_store(
             .map(|(name, split)| (name.clone(), Arc::new(split.definitions.clone())))
             .collect(),
         catalogs: Default::default(),
-        channel_budgets: channel_accounts.for_instances(&built.registry, &instances)?,
+        channel_budgets: channel_accounts.for_instances(
+            &built.registry,
+            &instances,
+            &cfg.limits,
+        )?,
         breakers: channel_accounts.breakers_for_instances(&built.registry, &instances)?,
         signals: Arc::clone(&shared.signals),
         secrets: Arc::new(SpawnCustody(Arc::clone(&prefix))),

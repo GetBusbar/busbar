@@ -35,6 +35,9 @@ use crate::upstreams::UpstreamDef;
 
 /// One channel a session holds. Dropping it detaches it (and hands a pending greet to the next waiter).
 pub trait Held: Send {
+    fn read_only(&self) -> bool {
+        false
+    }
     /// EX_MSG on the channel's exchange; `ask` = the message carried MSG_ASK (it enters the ask line).
     fn send<'a>(
         &'a mut self,
@@ -123,6 +126,10 @@ pub struct Attached {
 
 /// Attaches CHANNEL intents. `Sync`: the session's resolver borrows it across awaits.
 pub trait ChannelHost: Sync {
+    /// Starts a hold without waiting on its network open. The pump polls the returned holder.
+    fn hold(&self, _attach: &ChannelAttach<'_>) -> Result<Box<dyn Held>, RecordsDenied> {
+        Err(RecordsDenied::Unavailable)
+    }
     fn attach<'a>(
         &'a self,
         attach: &'a ChannelAttach<'a>,
@@ -165,6 +172,9 @@ struct Link {
 }
 
 impl Held for Link {
+    fn read_only(&self) -> bool {
+        self.attachment.slot == 0
+    }
     fn send<'a>(
         &'a mut self,
         message: &'a [u8],
@@ -206,12 +216,13 @@ impl Demuxer for PortDemuxer {
 
 /// The production [`ChannelHost`]: [`UpstreamChannels`] under the plane instance's binding. `upstream_of` names
 /// the configured upstream an exchange was sent to (the walk's choice); an exchange it does not know cannot attach.
+#[derive(Clone)]
 pub struct UpstreamHost {
     pending: Option<Arc<super::port_admission::Pending>>,
     budget: Option<crate::channels::budget::UnitBudget>,
     channels: Arc<dyn UpstreamChannels>,
     who: Namespace,
-    upstream_of: Box<dyn Fn(u32) -> Option<Arc<UpstreamDef>> + Send + Sync>,
+    upstream_of: Arc<dyn Fn(u32) -> Option<Arc<UpstreamDef>> + Send + Sync>,
 }
 
 impl UpstreamHost {
@@ -226,7 +237,7 @@ impl UpstreamHost {
             budget: None,
             channels,
             who,
-            upstream_of,
+            upstream_of: Arc::from(upstream_of),
         }
     }
     pub fn with_budget(mut self, budget: Option<crate::channels::budget::UnitBudget>) -> Self {
@@ -252,6 +263,40 @@ impl UpstreamHost {
 }
 
 impl ChannelHost for UpstreamHost {
+    fn hold(&self, attach: &ChannelAttach<'_>) -> Result<Box<dyn Held>, RecordsDenied> {
+        let host = self.clone();
+        let (exchange, carrier, flags, framing, subject) = (
+            attach.exchange,
+            attach.carrier,
+            attach.flags,
+            attach.framing,
+            attach.subject,
+        );
+        let key = attach.key.to_owned();
+        let head = attach.head.to_vec();
+        let opening = Box::pin(async move {
+            let attach = ChannelAttach {
+                exchange,
+                carrier,
+                flags,
+                framing,
+                subject,
+                key: &key,
+                head: &head,
+            };
+            match tokio::time::timeout(std::time::Duration::from_secs(30), host.attached(&attach))
+                .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(RecordsDenied::Unavailable),
+            }
+        });
+        Ok(Box::new(PendingHold {
+            opening: Some(opening),
+            live: None,
+        }))
+    }
+
     fn attach<'a>(
         &'a self,
         attach: &'a ChannelAttach<'a>,
@@ -263,7 +308,17 @@ impl ChannelHost for UpstreamHost {
 impl UpstreamHost {
     async fn attached(&self, attach: &ChannelAttach<'_>) -> Result<Attached, RecordsDenied> {
         let command = self.command()?;
-        let upstream = if command.is_some() {
+        let named = busbar_plugin_sdk::host_side::codec::plane::walk::hold_upstream(Records::new(
+            attach.head,
+        ));
+        let upstream = if let Some(name) = named {
+            if attach.flags & busbar_plugin_sdk::plane::CH_WATCH == 0 {
+                return Err(RecordsDenied::Invalid);
+            }
+            self.pending
+                .as_ref()
+                .and_then(|pending| pending.hold_member(name))
+        } else if command.is_some() {
             self.pending
                 .as_ref()
                 .and_then(|pending| pending.admitted())
@@ -360,3 +415,63 @@ impl TickAnswer {
 #[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_channels_tests.rs"]
 mod tests;
+
+/// A cancel-safe open owned by the session, with no spawned task and no borrowed answer records.
+struct PendingHold {
+    opening: Option<BoxFut<'static, Result<Attached, RecordsDenied>>>,
+    live: Option<Box<dyn Held>>,
+}
+
+impl Held for PendingHold {
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn send<'a>(&'a mut self, _: &'a [u8], _: bool) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
+    }
+    fn ready(&mut self, _: &[u8]) -> Result<(), RecordsDenied> {
+        Err(RecordsDenied::Invalid)
+    }
+    fn recv(&mut self) -> BoxFut<'_, Option<ChannelMsg>> {
+        Box::pin(async move {
+            if let Some(opening) = self.opening.as_mut() {
+                let result = opening.await;
+                self.opening = None;
+                let mut reply = busbar_plugin_sdk::records::Reply::new();
+                let flags = match result {
+                    Ok(attached) => {
+                        busbar_ports::codec::plane::encode_chan_attach(
+                            &mut reply,
+                            attached.generation,
+                            0,
+                            false,
+                            &[],
+                        )
+                        .ok()?;
+                        self.live = Some(attached.held);
+                        busbar_plugin_sdk::plane::P_CHANNEL
+                    }
+                    Err(_) => {
+                        busbar_ports::codec::plane::encode_refusal(
+                            &mut reply,
+                            502,
+                            busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
+                            "the channel is unavailable",
+                        )
+                        .ok()?;
+                        busbar_plugin_sdk::plane::P_ERROR
+                    }
+                };
+                return Some(ChannelMsg::Piece {
+                    from: busbar_plugin_sdk::plane::FROM_CORE,
+                    flags,
+                    bytes: bytes::Bytes::copy_from_slice(reply.as_bytes()),
+                });
+            }
+            match self.live.as_mut() {
+                Some(live) => live.recv().await,
+                None => Some(ChannelMsg::Ended),
+            }
+        })
+    }
+}
