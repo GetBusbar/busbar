@@ -11,27 +11,6 @@ license = "Apache-2.0"
 name = "busbar_kernel"
 path = "src/lib.rs"
 
-# These integration targets exercise the kernel's feature-gated test support.
-[[test]]
-name = "abandoned_settlement"
-required-features = ["test-support"]
-
-[[test]]
-name = "loader_host_contracts"
-required-features = ["test-support"]
-
-[[test]]
-name = "loop_battery"
-required-features = ["test-support"]
-
-[[test]]
-name = "parent_exit"
-required-features = ["test-support"]
-
-[[test]]
-name = "recovery_and_ticks"
-required-features = ["test-support"]
-
 [dependencies]
 busbar-ports = { path = "../busbar-ports" }
 foldhash = { workspace = true }
