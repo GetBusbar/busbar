@@ -568,11 +568,11 @@ path = "/"                     # the upgrade's path (default "/")
 upgrade_head = [               # the request head's header lines after the request line and Host, sent verbatim
   "Upgrade: websocket",
   "Connection: Upgrade",
-  "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+  "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==",
   "Sec-WebSocket-Version: 13",
 ]
 accept_header = "Sec-WebSocket-Accept"     # the header the 101 answer must carry (name matched without case)
-accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="     # its exact value (RFC 6455 §1.3: the accept value of the key above)
+accept = "ICX+Yqv66kxgM0FcWaLWlFLwTAI="     # its exact value (RFC 6455 §4.2.2: the accept value of the key above, an all-zero test nonce)
 connections = 2                # 1..=16, default 1
 messages = [{ text = "hello" }, { binary = { hex = "00ff10" } }, { text = "" }]
 ```
