@@ -760,6 +760,27 @@ fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
     )
 }
 
+/// BUSBAR-6020, PT2b: the refusal of a settled answer stating a member twice (`pointer`, the second occurrence):
+/// a reader keeping the first and one keeping the last would take different values. Core text naming the
+/// instance and the pointer, never a value; counted with the host refusals.
+fn repeated_member_refused(name: &str, pointer: &str) -> OpenError {
+    SETTLED_HOSTS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    let diag = busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED;
+    busbar_contract::diag_warn!(
+        diag,
+        instance = name,
+        pointer,
+        "settled configuration states a member twice; nothing is written back"
+    );
+    plan_error(
+        diag.coded(format!(
+            "{name}: the settled configuration states the member at {pointer:?} twice, so its readers could take \
+             different values; a settled answer may not grant its plugin private reach, so nothing is written back"
+        ))
+        .to_string(),
+    )
+}
+
 impl Registry {
     /// How many settled write-backs this process refused for naming a host the operator's bag did not write
     /// (BUSBAR-6020).
@@ -1756,8 +1777,17 @@ impl Registry {
             .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
             .map_err(|e| bind_error(s.name, e))?;
         // A plugin's settled answer is read fail-closed: a repeated member name refuses it (`parse_settled`).
-        let mut settled = SecureJson::parse_settled(config_json.as_slice())
-            .map_err(|_| settled_unreadable(s.name, "open CONFIG", config_json.as_slice()))?;
+        // PT2b (BUSBAR-6020): a member stated twice is refused as a settled write-back naming its pointer, so a
+        // reader keeping the first and one keeping the last can never disagree; any other unreadable answer is
+        // CONFIG. The walk runs only on the refusal path.
+        let mut settled = SecureJson::parse_settled(config_json.as_slice()).map_err(|_| {
+            match crate::instance::operator_hosts::settled_repeated_member(out.config) {
+                Some(pointer) if SecureJson::parse(config_json.as_slice()).is_ok() => {
+                    repeated_member_refused(s.name, &pointer)
+                }
+                _ => settled_unreadable(s.name, "open CONFIG", config_json.as_slice()),
+            }
+        })?;
         let leaked = |at: &str| {
             plan_error(format!(
                 "{}: the settled configuration holds a secret value resolved for this instance at \
