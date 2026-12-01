@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::root::cli::{
-    config_override_notice, providers_override_notice, resolve_config_path,
+    config_override_notice, providers_override_notice, refused_crypto_line, resolve_config_path,
     signing_key_command_output, Argv,
 };
 
@@ -1171,3 +1171,50 @@ mod hosted_login_docs;
 /// SDK rc.2 M2: the docs do not state the retired price-required refusal.
 #[path = "docs_unpriced_rule.rs"]
 mod docs_unpriced_rule;
+
+/// A8 (the engine side of D8; busbar-engine-fips FIPS-EVIDENCE §4): `--validate` names every crypto
+/// feature the linked backend refuses, by the names the backend's refusals carry, in `alg::ALL` order,
+/// then `EXTERNAL_PLUGINS` when drop-ins that bring their own crypto are refused. A backend that refuses
+/// nothing (the software backend) adds no line.
+#[test]
+fn validate_names_the_crypto_features_the_linked_backend_refuses() {
+    use busbar_contract::crypto::alg;
+    assert_eq!(refused_crypto_line("software", |_| true, true), None);
+
+    // A FIPS-style deny list: MD5, RSA-OAEP-SHA1 and DTLS-SRTP refused, no external plugins.
+    let denied = [alg::MD5, alg::RSA_OAEP_SHA1, alg::DTLS_SRTP];
+    let line = refused_crypto_line("fips", |name| !denied.contains(&name), false)
+        .expect("a backend that refuses features names them");
+    assert_eq!(
+        line,
+        "  crypto:    fips refuses MD5, RSA_OAEP_SHA1, DTLS_SRTP, EXTERNAL_PLUGINS \
+         (a configured feature that needs one is refused when it is used)"
+    );
+    for name in alg::ALL.iter().filter(|name| !denied.contains(*name)) {
+        assert!(
+            !line.contains(&format!(" {name},")),
+            "{name} is supported: {line}"
+        );
+    }
+
+    // External plugins alone.
+    assert_eq!(
+        refused_crypto_line("stub", |_| true, false).as_deref(),
+        Some(
+            "  crypto:    stub refuses EXTERNAL_PLUGINS \
+             (a configured feature that needs one is refused when it is used)"
+        )
+    );
+
+    // The linked backend: the line is exactly what the facade's own answers give.
+    let linked = refused_crypto_line(
+        busbar_contract::crypto::BACKEND,
+        busbar_contract::crypto::supports,
+        busbar_contract::crypto::EXTERNAL_PLUGINS,
+    );
+    let refuses_any = alg::ALL
+        .iter()
+        .any(|name| !busbar_contract::crypto::supports(name))
+        || !busbar_contract::crypto::EXTERNAL_PLUGINS;
+    assert_eq!(linked.is_some(), refuses_any, "{linked:?}");
+}
