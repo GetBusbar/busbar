@@ -1189,11 +1189,10 @@ fn a_hosted_login_keeps_its_public_url_and_its_browser_login() {
     );
 }
 
-/// Designer 1A review 21:51 r3: a TTL write unit the migrator leaves unpriced (its write rate is
-/// not an exact rate) is a price-required class a present card leaves unpriced, which boot refuses
-/// (BUSBAR-3118, INTERFACE-MOVE row 10): the report line names that refusal.
+/// A TTL write unit the migrator leaves unpriced (its write rate is not an exact rate) is recorded
+/// and billed nothing until it is priced (SDK rc.2): the report line says so.
 #[test]
-fn a_write_rate_that_is_not_exact_leaves_its_units_unpriced_and_names_the_boot_refusal() {
+fn a_write_rate_that_is_not_exact_leaves_its_units_unpriced_and_says_they_bill_nothing() {
     let facts = Facts {
         open_units: WRITE_TIER_UNITS
             .iter()
@@ -1224,7 +1223,6 @@ fn a_write_rate_that_is_not_exact_leaves_its_units_unpriced_and_names_the_boot_r
     assert_eq!(
         line,
         "rate_card.claude.units: cache_write_30m, cache_write_12h left unpriced: cache_write_utok \
-         is not an exact rate; boot refuses this rate card (BUSBAR-3118, a price-required class \
-         left unpriced) until each is priced",
+         is not an exact rate; it is recorded and billed nothing until each is priced",
     );
 }

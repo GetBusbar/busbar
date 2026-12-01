@@ -14,11 +14,11 @@ BUSBAR-3118: <detail>. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3118
 
 ## What it means
 
-A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, a lane the rate card names that leaves a price-required class unpriced, or a negative per-request fee.
+A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, a configured lane that a present rate card has no entry for, or a negative per-request fee.
 
 ## How to fix it
 
-Fix the named entry: price only the units and classes the plane declares, price each price-required class on every lane the rate card names (0 explicitly makes it free), keep rates finite and non-negative, and name only defined lanes.
+Fix the named entry: price only the units and classes the plane declares, give every configured lane an entry when a rate card is present (a declared class an entry leaves out is recorded and billed nothing; 0 states it free on purpose), keep rates finite and non-negative, and name only defined lanes.
 
 ## Example
 
