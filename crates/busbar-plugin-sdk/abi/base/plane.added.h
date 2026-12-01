@@ -1,0 +1,4 @@
+#define BBC_PLANE_TAG_UP_ORIGIN_PATH ((uint16_t)0x0205u)
+#define BBC_PLANE_TAG_UP_ORIGIN_PATH_SINCE "2;not_stated"
+#define BBC_PLANE_W_PROVIDER ((uint32_t)0x10Au)
+#define BBC_PLANE_W_PROVIDER_SINCE "3"
