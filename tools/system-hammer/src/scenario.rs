@@ -79,6 +79,38 @@ pub struct DockerService {
     /// How many times `ready_log` must appear (an image that restarts after its init pass logs it twice).
     #[serde(default = "one")]
     pub ready_count: usize,
+    /// Publish the container on the SAME loopback port the hammer reserves (`{<VAR>}` holds it; `port`
+    /// is then ignored and the container must listen on `{<VAR>}`, e.g. `--port {<VAR>}`): a replica
+    /// set names its own members by address, so the published port must equal the one it listens on.
+    #[serde(default)]
+    pub same_port: bool,
+    /// `docker run` options placed before the image (`--platform`, `--memory`, `-v`), placeholders filled.
+    #[serde(default)]
+    pub opts: Vec<String>,
+    /// Shell commands (`sh -c`, in the work dir, placeholders filled) run BEFORE the container starts:
+    /// a generated CA and certificate, a config file for a mount.
+    #[serde(default)]
+    pub pre: Vec<String>,
+    /// Shell commands run once the service is ready: a `docker exec` into `{<VAR>_CONTAINER}` that
+    /// creates the database, user or replica set.
+    #[serde(default)]
+    pub init: Vec<String>,
+    /// After `init`: variable name -> shell command whose stdout (trimmed) is saved JSON-escaped, quotes
+    /// included, so a multi-line PEM drops into a YAML flow scalar (`tls_ca: {CA_JSON}`).
+    /// Shell commands run when the scenario ends, before the container is removed (placeholders
+    /// filled when the service has started): e.g. `docker exec` a `chmod -R a+rwX` over a bind mount
+    /// the container filled with files of another user, so the work dir can be deleted.
+    #[serde(default)]
+    pub cleanup: Vec<String>,
+    #[serde(default)]
+    pub capture_json: BTreeMap<String, String>,
+    /// Seconds allowed for the pull and start, for readiness, and for each `pre`/`init`/capture command.
+    #[serde(default = "ninety")]
+    pub timeout_secs: u64,
+}
+
+fn ninety() -> u64 {
+    90
 }
 
 fn one() -> usize {
