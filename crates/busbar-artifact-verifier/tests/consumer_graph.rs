@@ -91,7 +91,9 @@ fn consumer_graph(host: bool, all_features: bool) {
     // Locked versions are only a starting point: packages and features are resolved for this graph.
     std::fs::copy(root.join("Cargo.lock"), scratch.0.join("Cargo.lock"))
         .expect("seed the witness's resolve with the root's lock");
-    let mut cargo = std::process::Command::new(env!("CARGO"));
+    let mut cargo = std::process::Command::new(
+        std::env::var_os("CARGO").unwrap_or_else(|| env!("CARGO").into()),
+    );
     cargo
         .args([
             "metadata",
