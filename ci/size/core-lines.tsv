@@ -1,5 +1,5 @@
 # PT2a A8 (!3464, --validate names the crypto features the linked backend refuses; D8 FIPS evidence): root::cli::refused_crypto_line,
-# busbar 55401 -> 55429, total 432297 -> 432323 (+26 net, as CI measured the train in 65026). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# busbar 55401 -> 55429, total 432297 -> 432323 (+26 net, as CI measured the train in 65026). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec.
 # PT2a A5 (W-ENGINE-FIX): sdk typed auth OutboundIn::records / OutboundRecord, the walk a plugin refuses a malformed outbound
 # request with (as LoginIn::records): busbar-plugin-sdk 37379 -> 37412, total 432219 -> 432252 (+33, count2 rule; after the dev re-take of !3483). Recorded in CORE-SIZE-PLAN Admissions.
 # PT2a A5 (W-ENGINE-FIX): core config binder custody (Q24): bind_mode wipes the tree of the operator's text, encodes into custody,
