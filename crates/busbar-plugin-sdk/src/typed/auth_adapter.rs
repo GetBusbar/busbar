@@ -910,6 +910,50 @@ impl<'a> LoginIn<'a> {
     }
 }
 
+/// One record of an outbound request, as `OutboundIn::records` walks them (the body as sent, not judged). The
+/// typed accessors answer what they can read (a non-UTF-8 `scope` is `None`, and they stop at a framing fault);
+/// a plugin that must refuse a malformed request walks this instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutboundRecord<'a> {
+    Method(&'a [u8]),
+    Url(&'a [u8]),
+    /// A PAIR: one header of the upstream request (pair shape).
+    Header(&'a [u8]),
+    BodySha256(&'a [u8]),
+    /// O_CALLER_CRED (pair shape).
+    CallerCred(&'a [u8]),
+    Scope(&'a [u8]),
+    CallerGrant(&'a [u8]),
+    /// A FACT (Pod `FactRec`).
+    Fact(&'a [u8]),
+    /// A record this vocabulary does not name for an outbound request.
+    Other,
+    /// The request's framing is broken here; the walk ends.
+    Malformed,
+}
+
+impl<'a> OutboundIn<'a> {
+    /// Every record in order, duplicates included.
+    pub fn records(&self) -> impl Iterator<Item = OutboundRecord<'a>> + use<'a> {
+        walk(self.0).map(|rec| {
+            let Ok((t, b)) = rec else {
+                return OutboundRecord::Malformed;
+            };
+            match t {
+                atag::O_METHOD => OutboundRecord::Method(b),
+                atag::O_URL => OutboundRecord::Url(b),
+                tag::PAIR => OutboundRecord::Header(b),
+                atag::O_BODY_SHA256 => OutboundRecord::BodySha256(b),
+                atag::O_CALLER_CRED => OutboundRecord::CallerCred(b),
+                atag::O_SCOPE => OutboundRecord::Scope(b),
+                atag::O_CALLER_GRANT => OutboundRecord::CallerGrant(b),
+                tag::FACT => OutboundRecord::Fact(b),
+                _ => OutboundRecord::Other,
+            }
+        })
+    }
+}
+
 /// One record of a frame request, as `FrameIn::records` walks them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameRecord<'a> {

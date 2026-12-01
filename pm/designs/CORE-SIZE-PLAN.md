@@ -20,6 +20,7 @@ recorded, not reclaimed. The PM ACKs each raise under this ruling and the raise 
 | Date | Change | core-lines total | Delta | Accepted |
 |---|---|---|---|---|
 | 30 Nov 2026 | Merge skew of engine !3411 (migrate patch writer, merge 26fe96b770) and !3376 (typed secret SDK, merge 7d311a5d7f): each branch was measured green alone; the merged pair counts 7 more lines than the recorded baseline. Rows re-taken at the merged tip by !3421 (5a93b4f8f5, merge 407f461335). | 432197 -> 432204 | +7 | PM ACK under the 28 Nov ruling |
+| 1 Dec 2026 | Kickoff row A5: sdk typed auth `OutboundIn::records` and `OutboundRecord` (an auth plugin walks an outbound request as sent and refuses a framing fault or a non-UTF-8 scope, as `LoginIn::records` lets it for a login). | 432204 -> 432237 | +33 | PM ACK under the 28 Nov ruling (kickoff row A5) |
 
 Earlier raises (PT1 scopes, the SDK branch and busbar-ffi row, host streaming digest, the !3376 typed SDK
 layer 427400 -> 432197) are recorded in the comment block of `ci/size/core-lines.tsv`, each with its ACK.
