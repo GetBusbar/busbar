@@ -611,9 +611,9 @@ version = "1.17.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.oauth-as]]
-version = "1.1.0"
+version = "1.2.0"
 criteria = "safe-to-deploy"
-notes = "CryptoProvider release (decision 228), used with default-features = false and busbar's FacadeCrypto. Exempted, not audited: a 1.0.1 -> 1.1.0 delta review is outstanding."
+notes = "CryptoProvider release line (decision 228), used with default-features = false and busbar's FacadeCrypto. 1.2.0 redirects authorization errors to validated clients (RFC 6749 s4.1.2.1, RFC 9126 s4) and adds PushedAuthorizationRequest::is_spent. Exempted, not audited: a 1.0.1 -> 1.2.0 delta review is outstanding."
 
 [[exemptions.object]]
 version = "0.37.3"
