@@ -1035,8 +1035,11 @@ pub(crate) fn check_secrets(first: &[SecretFile], second: &[SecretFile]) -> Resu
     Ok(())
 }
 
-/// 5a: write each planned secret file (`O_EXCL`, 0600, fsynced). A file already there with the same
-/// bytes (an interrupted upgrade's) is kept; one with other bytes is refused, nothing overwritten.
+/// 5a: write each planned secret file atomically: its bytes go to an `O_EXCL` 0600 temporary
+/// beside it (`<file>.busbar-new.<pid>`), fsynced, renamed over the file, then the directory is
+/// fsynced. A crash leaves the file absent or whole, never partial; a failure removes the
+/// temporary. A file already there with the same bytes (an interrupted upgrade's) is kept; one
+/// with other bytes is refused, nothing overwritten.
 ///
 /// # Errors
 /// CONFIG naming the file.
@@ -1044,22 +1047,44 @@ pub(crate) fn check_secrets(first: &[SecretFile], second: &[SecretFile]) -> Resu
 #[inline(never)]
 pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
     for secret in secrets {
-        let shown = secret.path.display();
         if secret_exists(secret)? {
             continue;
         }
-        // 0600 on Unix. On Windows the file takes the inheritable ACEs of config.yaml's directory:
-        // readable by no one who could not already read config.yaml, which held the literal.
-        let mut file = crate::files::new_private(&secret.path).map_err(|error| {
-            Refusal::Config(format!(
-                "cannot create {shown}: {error}; nothing was renamed"
-            ))
-        })?;
-        file.write_all(&secret.bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| Refusal::Config(format!("cannot write {shown}: {error}")))?;
+        let shown = secret.path.display();
+        let temp =
+            crate::files::sibling(&secret.path, &format!(".busbar-new.{}", std::process::id()));
+        let _ = std::fs::remove_file(&temp);
+        // 0600 on Unix from creation. On Windows the file takes the inheritable ACEs of
+        // config.yaml's directory: readable by no one who could not already read config.yaml,
+        // which held the literal.
+        let written = crate::files::new_private(&temp).and_then(|mut file| {
+            file.write_all(&secret.bytes)?;
+            file.sync_all()
+        });
+        #[cfg(test)]
+        let written = written.and_then(|()| {
+            if FAIL_BEFORE_RENAME.with(std::cell::Cell::take) {
+                return Err(std::io::Error::other("test seam: failed before the rename"));
+            }
+            Ok(())
+        });
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temp);
+            return Err(Refusal::Config(format!(
+                "cannot write {shown}: {error}; nothing was renamed"
+            )));
+        }
+        // Renamed over the file (removed on failure), then the directory fsynced.
+        crate::files::replace(&temp, &secret.path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: the next secret write on this thread fails after its bytes are written and
+    /// fsynced and before they are put in place (a crash or an error between the two).
+    pub(crate) static FAIL_BEFORE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

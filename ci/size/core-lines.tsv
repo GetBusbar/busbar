@@ -1,3 +1,5 @@
+# PT2a H-engine-secret-atomic (rc1 security fix): busbar-migrate write_secrets writes each .secret file atomically (temp, fsync, rename, dir fsync):
+# busbar-migrate 11258 -> 11264, total 432323 -> 432329 (+6). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
 # PT2a H-engine-hooks-writeback: a plane write-back keeps each registration's own `hooks:` list (settle.rs keep_registration_hooks,
 # Settled.registrations): busbar-migrate 11258 -> 11311, busbar +2 within its row, total 432323 -> 432378 (+55). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec (28 Nov ruling).
 # PT2a H-engine-loader-wipe (W-ADV-WIPE design B r2, PM rulings 1-7): one custody JSON tree (busbar-contract secure::SecureJson) holds every
@@ -151,9 +153,9 @@ busbar-kernel-egress	2377
 busbar-kernel-identity	505
 busbar-kernel-ledger	2507
 busbar-kernel-wal	713
-busbar-migrate	11311
+busbar-migrate	11317
 busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21318
-total	433971
+total	433977
