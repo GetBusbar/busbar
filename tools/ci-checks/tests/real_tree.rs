@@ -412,7 +412,7 @@ fn the_dtls_crate_is_a_fork_pin_not_a_vendored_copy() {
         "crates/busbar-crypto-backend/Cargo.toml",
     ] {
         let text = std::fs::read_to_string(root.join(manifest)).expect("read manifest");
-        let Some((_, patch)) = text.split_once("[patch.crates-io]") else {
+        let Some((_, patch)) = text.split_once("\n[patch.crates-io]") else {
             found.push(format!("{manifest}: no [patch.crates-io]"));
             continue;
         };
@@ -451,7 +451,7 @@ fn the_jemalloc_ctl_crate_is_a_fork_pin_not_a_vendored_copy() {
     }
     let text = std::fs::read_to_string(root.join("Cargo.toml")).expect("read manifest");
     let patch = text
-        .split_once("[patch.crates-io]")
+        .split_once("\n[patch.crates-io]")
         .map(|(_, patch)| patch.split("\n[").next().unwrap_or_default())
         .unwrap_or_default();
     let rows: Vec<&str> = patch
