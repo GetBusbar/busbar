@@ -299,25 +299,27 @@ class Subject(unittest.TestCase):
             self.assertEqual(reason, "")
             status, armed, text = oidf.decide(self.record("SKIPPED", reason), signoff={})
             self.assertEqual((status, armed), ("fail", True))
-            self.assertIn("0/1 pass", text)
+            self.assertIn("0/1 PASSED", text)
 
-    def test_a_suite_supplied_skip_reason_is_preserved(self):
+    def test_a_suite_supplied_skip_reason_is_preserved_and_skipped_is_not_a_pass(self):
         for info, results, expected in (({"result": "SKIPPED", "summary": "not applicable to plain OAuth"}, [], "not applicable to plain OAuth"),
                                         ({"result": "SKIPPED"}, [{"result": "SKIPPED", "msg": "the suite's condition"}], "the suite's condition")):
             reason = oidf.why(info, results)
             self.assertEqual(reason, expected)
             status, _, text = oidf.decide(self.record("SKIPPED", reason), signoff={})
-            self.assertEqual(status, "pass")
+            self.assertEqual(status, "fail")
             self.assertIn(expected, text)
 
     def test_skip_handling_does_not_waive_warning_or_unsigned_review(self):
         for result in ("WARNING", "REVIEW"):
             self.assertEqual(oidf.decide(self.record(result, "suite finding"), signoff={})[0], "fail")
 
-    def test_only_the_owner_signed_page_makes_a_review_pass(self):
+    def test_an_owner_signed_review_is_an_annotation_not_a_pass(self):
         record = self.record("REVIEW", "owner must inspect this page")
         record["subject"]["review_pages"] = {"subject": ["a" * 64]}
-        self.assertEqual(oidf.decide(record, signoff={"subject": "a" * 64})[0], "pass")
+        status, _, text = oidf.decide(record, signoff={"subject": "a" * 64})
+        self.assertEqual(status, "fail")
+        self.assertIn("annotation, not a pass: 1 owner-signed: subject", text)
         self.assertEqual(oidf.decide(record, signoff={"subject": "b" * 64})[0], "fail")
 
     def test_the_subject_is_the_shipped_binary(self):
