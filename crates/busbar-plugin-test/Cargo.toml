@@ -127,6 +127,11 @@ crate-type = ["cdylib"]
 name = "canary_scan"
 path = "tests/canary_scan.rs"
 
+# The harness binder wipes a secret it resolves at a D_REF_PATH (Q24): its own binary, on jemalloc.
+[[test]]
+name = "ref_path_wipe"
+path = "tests/ref_path_wipe.rs"
+
 [[test]]
 name = "r131_core_3a"
 path = "tests/r131_core_3a.rs"
