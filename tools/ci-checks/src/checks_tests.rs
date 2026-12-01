@@ -1217,6 +1217,7 @@ fn a_suite_script_assigning_conformance_out_is_not_a_reader() {
 /// package bytes, their SBOM and signatures) through testing/release-evidence/run.sh, never a build of its own.
 /// With nothing to judge, every row is red: the job exits non-zero, the record still says why, and no row
 /// falls back to building a subject (no cargo on PATH, so a fallback build would show as a failed command).
+/// D7: the SBOM is also held to the binary it describes (`sbom-binary`: the shipped binary's embedded dependency list).
 #[test]
 fn release_evidence_judges_the_candidate_out_and_red_fails() {
     let root = repo_root();
@@ -1267,6 +1268,7 @@ fn release_evidence_judges_the_candidate_out_and_red_fails() {
     for id in [
         "release-provenance",
         "sbom",
+        "sbom-binary",
         "evidence-audit-trail",
         "evidence-rbac",
     ] {
