@@ -28,7 +28,7 @@ use busbar_contract::yaml::{self, MappingExt, Pairs, Value};
 use zeroize::Zeroize;
 
 use crate::patch::{rewrite, schema_insert};
-use crate::templates::Template;
+use crate::templates::{is_template, Template};
 use crate::{Env, Refusal};
 
 /// `abi::core_cfg::*` (IF §8.8): the sections a plugin's `open` may hand back. 1, 5 and 6 are retired
@@ -267,6 +267,7 @@ fn secret_path(dir: &Path, instance: &[String], pointer: &str) -> Result<PathBuf
 fn settle_block(
     block: &mut Pairs,
     answer: &Settled,
+    resolved: Option<&Value>,
     dir: &Path,
     report: &mut Vec<String>,
     secrets: &mut Vec<SecretFile>,
@@ -275,7 +276,7 @@ fn settle_block(
         let mut wrapped = vec![(Value::from("settings"), Value::Map(block.clone()))];
         let mut nested = answer.clone();
         nested.placement = BagPlacement::Settings;
-        settle_block(&mut wrapped, &nested, dir, report, secrets)?;
+        settle_block(&mut wrapped, &nested, resolved, dir, report, secrets)?;
         let Some(Value::Map(bag)) = wrapped.get_key("settings") else {
             return Err(refuse(
                 answer.index,
@@ -342,12 +343,17 @@ fn settle_block(
         "settings"
     };
     if let Some(settings) = &answer.settings {
-        let bag: Value = yaml::from_str(settings.as_str()).map_err(|_| {
+        let mut bag: Value = yaml::from_str(settings.as_str()).map_err(|_| {
             refuse(
                 index,
                 "the settled settings are not a YAML value; nothing was written",
             )
         })?;
+        // The plugin read its bag interpolated: a value it settled that equals the resolved
+        // reading of a `${VAR}` slot keeps the slot, so no environment value is written (1t).
+        if let (Some(template), Some(resolved)) = (block.get_key(bag_key), resolved) {
+            crate::templates::keep_slots(&mut bag, template, resolved);
+        }
         block.insert_key(bag_key, bag);
     }
     let mut limits_seen = false;
@@ -404,6 +410,14 @@ fn settle_block(
                             &format!("the lift of `{pointer}` names no string in its settings"),
                         )
                     })?;
+                // A `${VAR}` slot is already a reference (to the environment), never a literal to
+                // lift: it stays as written.
+                if is_template(slot) {
+                    report.push(format!(
+                        "{shown}: `{pointer}` uses `${{VAR}}`, so it stays an environment reference"
+                    ));
+                    continue;
+                }
                 let file = secret_path(dir, &answer.path, pointer)?;
                 let reference = Value::Map(vec![(
                     Value::from("file"),
@@ -437,7 +451,8 @@ fn settle_block(
         let Some(slot) = pointer_mut(bag, pointer) else {
             continue;
         };
-        if !slot.as_text().is_some_and(|text| !text.is_empty()) {
+        // A `${VAR}` slot is an environment reference, not a literal: it stays as written.
+        if !slot.as_text().is_some_and(|text| !text.is_empty()) || is_template(slot) {
             continue;
         }
         let file = secret_path(dir, &answer.path, pointer)?;
@@ -769,7 +784,27 @@ pub fn apply_settled(
         })?;
         let before = (stamped && !answer.core_cfg.is_empty()).then(|| block.clone());
         let handed = (answer.placement == BagPlacement::Block).then(|| block.clone());
-        settle_block(block, answer, &dir, &mut report, &mut secrets)?;
+        // The resolved reading (I) of what sits where the settled bag goes, for keeping its slots.
+        let resolved_block = answer
+            .path
+            .iter()
+            .try_fold(template.resolved(), |at, key| match at {
+                Value::Map(pairs) => pairs.get_key(key.as_str()),
+                _ => None,
+            });
+        let resolved = match answer.placement {
+            BagPlacement::Block => resolved_block,
+            BagPlacement::Settings => resolved_block.and_then(|at| match at {
+                Value::Map(pairs) => pairs.get_key("settings"),
+                _ => None,
+            }),
+            BagPlacement::Config => resolved_block.and_then(|at| match at {
+                Value::Map(pairs) => pairs.get_key("config"),
+                _ => None,
+            }),
+            BagPlacement::ProviderCredential => None,
+        };
+        settle_block(block, answer, resolved, &dir, &mut report, &mut secrets)?;
         // A block this answer opened and left empty settles nothing: it is not written, so a document
         // the answers do not change is written back as it was read.
         let emptied = inserted && block.is_empty();
