@@ -535,8 +535,15 @@ fn deserialize_archive_sha256<'de, D: serde::Deserializer<'de>>(
 /// carry exactly the archive the caller reviewed, else the stale-archive 409 and nothing swaps.
 /// With no pin the caller made no claim about the bytes.
 fn reviewed_archive_loaded(loaded: Option<&str>, expected: Option<&str>) -> Result<(), AdminError> {
-    let _ = (loaded, expected);
-    Ok(())
+    match expected {
+        Some(expected) if loaded != Some(expected) => Err(AdminError::Conflict(
+            "plugin archive changed while the rollback loaded it: the rebuilt generation does \
+             not carry the reviewed archive; nothing was swapped"
+                .into(),
+        )
+        .declared(Cond::ArchiveChanged)),
+        _ => Ok(()),
+    }
 }
 
 struct UnpublishedPluginPin(Option<Arc<busbar_kernel::config::overlay::OverlayStore>>);
