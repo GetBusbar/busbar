@@ -219,3 +219,11 @@ fn a_certificate_verify_scheme_that_does_not_fit_the_key_is_an_illegal_parameter
     }
 }
 
+#[test]
+fn a_certificate_verify_that_does_not_verify_is_a_decrypt_error() {
+    // The control: the right scheme, a corrupted signature (RFC 8446 6.2 decrypt_error).
+    assert_eq!(
+        client_cert_verify_alert(None, true),
+        AlertDescription::DecryptError
+    );
+}

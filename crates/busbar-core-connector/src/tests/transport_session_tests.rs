@@ -5117,6 +5117,38 @@ fn the_http2_preface_split_across_reads_still_shows_the_wire_multiplexes() {
     assert!(s.conn.is_live());
 }
 
+/// NEGATIVE CONTROL OF THE PREFACE PROOF (row 18 T1): first bytes that only start like the preface (an
+/// HTTP/1.1 request line, `PRI` with no HTTP/2.0, or the preface's bytes later in the connection) prove
+/// nothing: the request is still followed, and its reset before its body was read to its end closes the
+/// session after its answer.
+#[test]
+fn bytes_that_only_resemble_the_http2_preface_keep_the_reset_close() {
+    const NEAR: &[u8] = b"PRI * HTTP/1.1\r\nhost: x\r\ncontent-length: 40\r\n\r\n";
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    for reads in [
+        vec![NEAR.to_vec()],
+        vec![b"POST /a HTTP/1.1\r\n".to_vec(), PREFACE.to_vec()],
+    ] {
+        let mut s = scripted_role(
+            Box::new(|seen| match seen {
+                Seen::Ingest(bytes) if bytes.as_slice() == b"reset" => vec![Out::Reset(1)],
+                Seen::Ingest(bytes) if bytes.starts_with(b"P") => vec![Out::Head(1)],
+                _ => Vec::new(),
+            }),
+            wire::ROLE_SERVER,
+        );
+        let now = Instant::now();
+        for read in &reads {
+            s.conn.ingest(read, now).expect("the request");
+        }
+        s.conn.ingest(b"reset", now).expect("the reset");
+        assert!(
+            s.conn.ends_after_answer(),
+            "no preface at the connection's start: the reset request closes the session"
+        );
+    }
+}
+
 /// Row 18 T2: a request head the framer states in a TIMER answer is followed as one stated in an
 /// `ingest` answer: core refuses it before its body is read, and the unread body (holding a second
 /// request) is never framed.
