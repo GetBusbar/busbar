@@ -312,7 +312,7 @@ impl<R: PluginRecords> StoreConnections<R> {
                 key: &key,
                 value: &next,
                 ttl_s: CHALLENGED_TTL_S,
-                caller: false,
+                caller: true,
             };
             let outcome = match &held {
                 Some((_, raw)) => {
@@ -320,7 +320,7 @@ impl<R: PluginRecords> StoreConnections<R> {
                         CommitOp::Equals {
                             key: &key,
                             value: raw,
-                            caller: false,
+                            caller: true,
                         },
                         put,
                     ];
@@ -330,7 +330,7 @@ impl<R: PluginRecords> StoreConnections<R> {
                     let ops = [
                         CommitOp::Absent {
                             key: &key,
-                            caller: false,
+                            caller: true,
                         },
                         put,
                     ];
