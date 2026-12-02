@@ -2383,6 +2383,79 @@ async fn a_streamed_answer_is_screened_one_window_at_a_time() {
     assert!(bare.seen.lock().unwrap().is_empty());
 }
 
+/// F4 (owner ruling R6.15 (ii), plane revision 5): on a screened streamed unit, a piece answer that states
+/// F_ASK_PENDING (its client output is an ask the caller must answer) makes the window it is held in due at
+/// once: screened (led by the overlap, not ended) and handed on, so the caller sees the ask it must answer
+/// while the far end waits for that answer. The next answer without the word is held to a full window or the
+/// END exactly as before (no second screen); a word stated 0 is the same as absent.
+#[tokio::test]
+async fn a_gated_streamed_ask_is_screened_at_once_then_windows_are_held_as_before() {
+    // F_ASK_PENDING (plane revision 5), by number: the test states the rule before the item exists.
+    const F_ASK_PENDING: u32 = 0x20F;
+    struct Screening {
+        seen: Mutex<Vec<Option<Vec<u8>>>>,
+    }
+    impl Effects for Screening {
+        fn emit(&self, _: u64, _: &[u8]) {}
+        fn screens_output(&self) -> bool {
+            true
+        }
+        fn output_window(&self) -> u64 {
+            1024
+        }
+        fn screen_output<'s>(
+            &'s self,
+            output: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<(), SessionError>> + Send + 's>,
+        > {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(output.map(|(_, document)| document.as_slice().to_vec()));
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+    let delta = |text: &str| busbar_contract::secure::SecureVec::from(text.as_bytes());
+    let kind = || Arc::<str>::from("mcp.out");
+    let effects = Screening {
+        seen: Mutex::default(),
+    };
+    let mut fed = super::Fed::default();
+
+    // Progress, far below the window, the word stated 0 (= absent): held, nothing screened.
+    fed.client.push(ToClient::Body(b"data:p".to_vec()));
+    fed.window.state(kind(), delta("p\n"));
+    super::ask_pending(&mut fed, &[(F_ASK_PENDING, FactVal::U(0))]);
+    assert!(!super::screened(&mut fed, &effects, false).await.unwrap());
+    assert!(effects.seen.lock().unwrap().is_empty());
+
+    // The ask: the plane states the word beside it. The window is due at once and screened once, not ended.
+    fed.client.push(ToClient::Body(b"data:ask".to_vec()));
+    fed.window.state(kind(), delta("ask\n"));
+    super::ask_pending(&mut fed, &[(F_ASK_PENDING, FactVal::U(1))]);
+    assert!(super::screened(&mut fed, &effects, false).await.unwrap());
+    assert_eq!(*effects.seen.lock().unwrap(), [Some(b"p\nask\n".to_vec())]);
+    assert!(!fed.window.ended, "an ask's window is cut, never the last");
+    fed.client.clear(); // handed to the client
+    fed.window.handed(&fed.client);
+
+    // The next piece without the word is held as before: no second screen.
+    fed.client.push(ToClient::Body(b"data:q".to_vec()));
+    fed.window.state(kind(), delta("q\n"));
+    super::ask_pending(&mut fed, &[]);
+    assert!(!super::screened(&mut fed, &effects, false).await.unwrap());
+    assert_eq!(effects.seen.lock().unwrap().len(), 1);
+
+    // The END closes the last window, led by the ask's window's last delta.
+    fed.client.push(ToClient::End);
+    assert!(super::screened(&mut fed, &effects, false).await.unwrap());
+    assert_eq!(
+        effects.seen.lock().unwrap().last(),
+        Some(&Some(b"ask\nq\n".to_vec()))
+    );
+}
+
 /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a window refused after an earlier window was
 /// released cannot become a fresh response (the client holds its head already). The refusal goes to the plane as
 /// one REFUSAL on `piece(FROM_UPSTREAM, P_ERROR)`, the plane's in-dialect error event ends the stream, the refused
