@@ -1,3 +1,6 @@
+# !3551 unbilled listener headless refusal (rc1 F4-MCP lane): a headless session is answered a failed 502 with a body and a warning, in its
+# plane's rendering when that has a head (kernel port_auth headless_refusal/headless_items; root listener_native_unbilled): busbar 55775 -> 55795 (+20),
+# busbar-kernel 200588 -> 200614 (+26); total 437576 -> 437622 (+46), measured p76675 macos-verdict. Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
 # rev-4 train (!3541: !3516 F6, !3505/!3502/!3553/!3497/!3518 F2, !3542 guardrails hook r2) on the rc1 train (!3540): rows re-taken from the rebuilt
 # train's recount (p76381 macos-verdict 318905): total 435763 -> 437576 (+1813 = the +1832 PM ACKed over rows 435744, less !3550's +19 now admitted on !3540;
 # the 21:21 ACK was +1807, the excess is the rev-4 + rc1 integration: !3524 SecureJson, TLS/c7 connector). Per crate (rows -> recount): busbar 55716->55775,
@@ -181,7 +184,7 @@
 # Dev skew since the !3421 re-take (dev f8207e309e, counted by core_lines.rs count_tree): total 432204 -> 432219, +15 = busbar-core-oauth2 +9 (1dc3ed2ac7, RFC 8414 document lists private_key_jwt and ES256/PS256, merge d3fbeda0a6), busbar-ffi +9 (3e6c4837a0, aikido mac_acl AclText owning type, merge 0aa0af8474), busbar-core-admin +1 (823347b276, xdialect check 4 handlers.rs), busbar -2, busbar-migrate -2. Each merged with no engine test shard run, so the gate never saw it (dev test 260200 red on this row). Rows re-taken at that tip. PM ACK pending under the 28 Nov ruling (CORE-SIZE-PLAN admissions).
 # W-ENGINE-TLS13 (tlsfuzzer test-tls13-keyupdate "app data split"): busbar-core-connector +8 (write_progress.rs answer_read moves a queued KeyUpdate answer to the send queue before its flush), busbar-crypto 2718 -> 2724 (+6, write_progress.rs queue_key_update_answer), total +14. Counted by the core_lines.rs count_tree rule over the diff. RFC 8446 section 4.6.3: without it the server never answers a KeyUpdate(update_requested) while waiting for its peer. CORE-SIZE-PLAN Admissions. PM ACK by 21:57 (1 Dec 2026 PST).
 # crate	lines
-busbar	55775
+busbar	55795
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20414
@@ -191,7 +194,7 @@ busbar-core-oauth2	9312
 busbar-crypto	2724
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	200588
+busbar-kernel	200614
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -203,4 +206,4 @@ busbar-plugin-sdk	37653
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21437
-total	437576
+total	437622
