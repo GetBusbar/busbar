@@ -30,13 +30,13 @@ fn every_core_written_position_is_written_and_restored_from_the_one_list() {
     let facts = route_auth();
     for (kind, wanted, what, _) in CORE_WRITTEN {
         let described = image(kind, wanted);
-        let operator = json::parse_value(br#"{"label":"kept"}"#).expect("operator bag");
+        let operator = SecureJson::parse(br#"{"label":"kept"}"#).expect("operator bag");
         let mut bag = operator.clone();
         described
             .write_core_values(&mut bag, Some(URL), &[], &[], Some(&facts), "x")
             .unwrap_or_else(|e| panic!("core writes its {what}: {e:?}"));
         assert!(
-            json::pointer(&bag, "/at").is_some(),
+            bag.pointer("/at").is_some(),
             "the write walks the list: core's {what} is written at the declared position"
         );
         // The instance answers CONFIG with its bag as received: core's value echoed.
@@ -45,11 +45,14 @@ fn every_core_written_position_is_written_and_restored_from_the_one_list() {
             .restore_core_values(&mut settled, Some(&operator), Some(URL), Some(&facts), "x")
             .unwrap_or_else(|e| panic!("an echo of core's {what} is not refused: {e:?}"));
         assert!(
-            json::pointer(&settled, "/at").is_none(),
+            settled.pointer("/at").is_none(),
             "the restore walks the same list: core's {what} is never written back ({kind:?})"
         );
         assert!(restored, "the restore reports the change ({what})");
-        assert_eq!(settled, operator, "the write-back is the operator's bag");
+        assert!(
+            settled.view().same(operator.view()),
+            "the write-back is the operator's bag"
+        );
     }
 }
 
@@ -59,10 +62,10 @@ fn another_value_at_a_core_written_position_is_refused_naming_the_pointer() {
     for (kind, wanted, what, _) in CORE_WRITTEN {
         let described = image(kind, wanted);
         let mut settled =
-            json::parse_value(br#"{"at":"https://elsewhere.example"}"#).expect("settled");
+            SecureJson::parse(br#"{"at":"https://elsewhere.example"}"#).expect("settled");
         let refused = described.restore_core_values(
             &mut settled,
-            Some(&json::parse_value(b"{}").expect("operator bag")),
+            Some(&SecureJson::parse(b"{}").expect("operator bag")),
             Some(URL),
             Some(&facts),
             "x",

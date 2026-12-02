@@ -392,6 +392,7 @@ fn push_tls_refs<'a>(
         cert,
         key,
         client_ca,
+        client_auth: _,
     } = tls;
     refs.push((format!("{at}.cert"), cert));
     refs.push((format!("{at}.key"), key));

@@ -97,6 +97,19 @@ pub fn output_retired<Data>(connection: &mut rustls::ConnectionCommon<Data>) -> 
     true
 }
 
+/// Move a KeyUpdate answer a read queued into the send queue, so `wants_write` reports it.
+///
+/// rustls holds its answer to a peer's KeyUpdate(update_requested) until the next write, and a
+/// server waiting for the rest of a request makes none. The peer waits for the answer before it
+/// sends more (RFC 8446 section 4.6.3), so both sides wait. A zero-length write moves the answer
+/// and builds no application record. A failed write is left for the next call to report.
+pub fn queue_key_update_answer<Data>(connection: &mut rustls::ConnectionCommon<Data>) {
+    use std::io::Write;
+    if !connection.is_handshaking() {
+        let _ = connection.writer().write(&[]);
+    }
+}
+
 /// Read the crypto-owned monotone output frontiers without granting mutation authority.
 #[must_use]
 pub fn snapshot(connection: &rustls::CommonState) -> Option<WriteProgress> {

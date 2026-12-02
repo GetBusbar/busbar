@@ -18,6 +18,9 @@ mod write_progress_tests;
 #[cfg(test)]
 mod funding_tests;
 
+#[cfg(test)]
+mod early_data_tests;
+
 use crate::io_compat::IoCompat;
 use busbar_contract::transport::wire::{ConnectionIo, ConnectionSecurity, SecuredIo, SecuredIoFut};
 use busbar_kernel::config::secret::SecretResolver;

@@ -9,6 +9,7 @@ tls: struct, closed
 tls.cert: any
 tls.key: any
 tls.client_ca: any
+tls.client_auth: one of required | optional
 listen_insecure_transport: any
 admin_listen: string
 config: struct, closed
@@ -20,6 +21,7 @@ admin_tls: struct, closed
 admin_tls.cert: any
 admin_tls.key: any
 admin_tls.client_ca: any
+admin_tls.client_auth: one of required | optional
 admin_listen_insecure_transport: any
 admin_require_mtls: bool
 auth: struct, closed
@@ -166,6 +168,12 @@ advanced.upstream_h2_prior_knowledge: bool
 advanced.response_headers: struct, closed
 advanced.response_headers.server_timing: bool
 advanced.response_headers.route_policy: bool
+advanced.response_headers.strict_transport_security: struct, closed
+advanced.response_headers.strict_transport_security.enabled: bool
+advanced.response_headers.strict_transport_security.max_age: integer
+advanced.response_headers.strict_transport_security.include_subdomains: bool
+advanced.response_headers.strict_transport_security.preload: bool
+advanced.response_headers.content_type_options: bool
 advanced.block_private_addresses: bool
 advanced.trusted_proxies: list
 advanced.trusted_proxies[]: string
@@ -285,6 +293,12 @@ telemetry.max_lane_series: integer
 telemetry.response_headers: struct, closed
 telemetry.response_headers.server_timing: bool
 telemetry.response_headers.route_policy: bool
+telemetry.response_headers.strict_transport_security: struct, closed
+telemetry.response_headers.strict_transport_security.enabled: bool
+telemetry.response_headers.strict_transport_security.max_age: integer
+telemetry.response_headers.strict_transport_security.include_subdomains: bool
+telemetry.response_headers.strict_transport_security.preload: bool
+telemetry.response_headers.content_type_options: bool
 records: struct, closed
 records.user: one of off | pseudonymous | plain
 records.labels: list

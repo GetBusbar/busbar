@@ -39,6 +39,8 @@
     "crates/busbar-contract/src/caps/mod.rs",
     "crates/busbar-contract/src/lib.rs",
     "crates/busbar-contract/src/secure.rs",
+    "crates/busbar-contract/src/secure/json_tree.rs",
+    "crates/busbar-contract/src/secure/yaml_guard.rs",
     "crates/busbar-core-admin/src/admin_codec/mod.rs",
     "crates/busbar-core-admin/src/lib.rs",
     "crates/busbar-core-connector/src/lib.rs",

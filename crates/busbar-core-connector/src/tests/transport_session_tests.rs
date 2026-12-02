@@ -5055,6 +5055,100 @@ fn two_pipelined_http1_requests_in_one_write_keep_the_reset_upload_close() {
     assert_eq!(seen(&s.seen), vec![Seen::Ingest(read)]);
 }
 
+/// Row 18, A CLEARTEXT HTTP/2 CONNECTION BY PRIOR KNOWLEDGE (RFC 9113 §3.4): the peer's first bytes are
+/// the HTTP/2 client connection preface, so the wire multiplexes though `begin` (no ALPN) stated one
+/// stream at a time. Its only request is reset by the peer (RST_STREAM, CANCEL) before its body was read
+/// to its end: a multiplexing wire frames every stream apart, so nothing unread is a request, and the
+/// session is not closed after the reset (h2spec generic 3.4 "Sends a RST_STREAM frame",
+/// busbar-transport-http job 314494: the engine closed the connection, the framer said GOAWAY and its
+/// shutdown PING where the peer's PING was owed its ACK).
+#[test]
+fn a_reset_only_request_after_the_http2_preface_does_not_close_the_session() {
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            // The preface, the peer's SETTINGS and the request's HEADERS (no END_STREAM).
+            Seen::Ingest(bytes) if bytes.starts_with(b"PRI") => vec![Out::Head(1)],
+            // RST_STREAM(1, CANCEL), then a PING that is owed its ACK.
+            Seen::Ingest(bytes) if bytes.as_slice() == b"reset" => vec![Out::Reset(1)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    let first = [PREFACE, b"settings+headers"].concat();
+    s.conn
+        .ingest(&first, now)
+        .expect("the preface and the head");
+    s.conn.ingest(b"reset", now).expect("the peer's reset");
+    assert!(
+        !s.conn.ends_after_answer(),
+        "a reset stream of an HTTP/2 wire leaves no unread request: the session goes on"
+    );
+    assert!(s.conn.is_live());
+    s.conn
+        .ingest(b"ping", now)
+        .expect("the connection is still read: the peer's PING is answered");
+}
+
+/// The preface proves HTTP/2 however the reads split it: its first byte alone (a parked connection's
+/// first read), then the rest with the request head, then the peer's reset of that only request.
+#[test]
+fn the_http2_preface_split_across_reads_still_shows_the_wire_multiplexes() {
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    let mut s = scripted_role(
+        Box::new(|seen| match seen {
+            Seen::Ingest(bytes) if bytes.ends_with(b"headers") => vec![Out::Head(1)],
+            Seen::Ingest(bytes) if bytes.as_slice() == b"reset" => vec![Out::Reset(1)],
+            _ => Vec::new(),
+        }),
+        wire::ROLE_SERVER,
+    );
+    let now = Instant::now();
+    let (one, rest) = PREFACE.split_at(1);
+    s.conn.ingest(one, now).expect("the first byte");
+    let (middle, last) = rest.split_at(9);
+    s.conn.ingest(middle, now).expect("more of the preface");
+    s.conn
+        .ingest(&[last, b"headers"].concat(), now)
+        .expect("the end of the preface and the head");
+    s.conn.ingest(b"reset", now).expect("the peer's reset");
+    assert!(!s.conn.ends_after_answer());
+    assert!(s.conn.is_live());
+}
+
+/// NEGATIVE CONTROL OF THE PREFACE PROOF (row 18 T1): first bytes that only start like the preface (an
+/// HTTP/1.1 request line, `PRI` with no HTTP/2.0, or the preface's bytes later in the connection) prove
+/// nothing: the request is still followed, and its reset before its body was read to its end closes the
+/// session after its answer.
+#[test]
+fn bytes_that_only_resemble_the_http2_preface_keep_the_reset_close() {
+    const NEAR: &[u8] = b"PRI * HTTP/1.1\r\nhost: x\r\ncontent-length: 40\r\n\r\n";
+    const PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    for reads in [
+        vec![NEAR.to_vec()],
+        vec![b"POST /a HTTP/1.1\r\n".to_vec(), PREFACE.to_vec()],
+    ] {
+        let mut s = scripted_role(
+            Box::new(|seen| match seen {
+                Seen::Ingest(bytes) if bytes.as_slice() == b"reset" => vec![Out::Reset(1)],
+                Seen::Ingest(bytes) if bytes.starts_with(b"P") => vec![Out::Head(1)],
+                _ => Vec::new(),
+            }),
+            wire::ROLE_SERVER,
+        );
+        let now = Instant::now();
+        for read in &reads {
+            s.conn.ingest(read, now).expect("the request");
+        }
+        s.conn.ingest(b"reset", now).expect("the reset");
+        assert!(
+            s.conn.ends_after_answer(),
+            "no preface at the connection's start: the reset request closes the session"
+        );
+    }
+}
+
 /// Row 18 T2: a request head the framer states in a TIMER answer is followed as one stated in an
 /// `ingest` answer: core refuses it before its body is read, and the unread body (holding a second
 /// request) is never framed.
