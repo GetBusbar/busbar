@@ -1,3 +1,7 @@
+#define BBC_PLANE_CH_WATCH ((uint32_t)0x4u)
+#define BBC_PLANE_CH_WATCH_SINCE "4"
+#define BBC_PLANE_F_MEMBER_REFUSAL ((uint32_t)0x20Eu)
+#define BBC_PLANE_F_MEMBER_REFUSAL_SINCE "4"
 #define BBC_PLANE_TAG_UP_ORIGIN_PATH ((uint16_t)0x0205u)
 #define BBC_PLANE_TAG_UP_ORIGIN_PATH_SINCE "2;not_stated"
 #define BBC_PLANE_W_PROVIDER ((uint32_t)0x10Au)

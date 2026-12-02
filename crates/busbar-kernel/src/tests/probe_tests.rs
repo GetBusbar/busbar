@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::plane_driver::port_probes::tests::{plane, Far, Plane, Quiet};
+use crate::plane_driver::port_probes::tests::{plane, sighting_plane, Book, Far, Plane, Quiet};
 use crate::plane_driver::port_probes::{PortProbes, ProbeFar};
 use crate::plane_driver::port_upstream::{Candidate, ProbeOutcome};
 use crate::plane_driver::route_input::HealthModeInput as HealthMode;
@@ -220,4 +220,98 @@ async fn a_dropped_target_ends_its_probers_and_is_never_pinned() {
     drop(t);
     run_for(30).await;
     assert!(weak.upgrade().is_none());
+}
+
+/// A member the schedule can always reach, for its sightings.
+struct Sightable;
+
+impl ProbeFar for Sightable {
+    fn suppressing(&self, _member: usize) -> bool {
+        false
+    }
+    fn candidate(&self, member: usize) -> Option<Candidate> {
+        (member == 0).then(|| Candidate {
+            member_set: "pool".into(),
+            qualified_member: "m0".into(),
+            identity: crate::plane_driver::port_upstream::TargetIdentity::Registration,
+            resource: None,
+            upstream: "m0".into(),
+            provider: "{}".into(),
+            base_path: "/".into(),
+            flags: 0,
+            params: Vec::new(),
+        })
+    }
+    type Sender = Far;
+    fn sender(&self, _member: usize, _timeout: Duration) -> Option<Far> {
+        Some(Far)
+    }
+    fn reported(&self, _member: usize, _outcome: ProbeOutcome) {}
+}
+
+/// A target that sights member `m0` into `book`.
+fn sighting_target(book: &Book) -> (Arc<PortProbes<Plane, Sightable>>, Arc<Plane>) {
+    let plane = Arc::new(sighting_plane("m0"));
+    let target = Arc::new(
+        PortProbes::new(
+            Arc::clone(&plane),
+            Arc::new(Sightable),
+            "example".into(),
+            "probe-model".into(),
+            Arc::new(Quiet),
+        )
+        .sighting(Arc::clone(&book.sightings)),
+    );
+    (target, plane)
+}
+
+fn sightings(plane: &Plane) -> usize {
+    plane.flags.lock().unwrap().len()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resight_ask_sights_the_member_at_once_even_with_health_probing_off() {
+    let book = Arc::new(Book::default());
+    let (t, plane) = sighting_target(&book);
+    let s = Arc::new(ProbeSchedule::new(1));
+    spawn_probers(&t, &s, &member(HealthMode::None, 30));
+    run_for(0).await;
+    assert_eq!(sightings(&plane), 0, "nothing asked, nothing due");
+    s.ask_sight(0);
+    run_for(0).await;
+    assert_eq!(sightings(&plane), 1, "a resight is run at once");
+}
+
+#[tokio::test(start_paused = true)]
+async fn resight_asks_inside_the_gap_are_one_sighting() {
+    let book = Arc::new(Book::default());
+    let (t, plane) = sighting_target(&book);
+    let s = Arc::new(ProbeSchedule::new(1));
+    spawn_probers(&t, &s, &member(HealthMode::None, 30));
+    run_for(0).await;
+    s.ask_sight(0);
+    run_for(0).await;
+    assert_eq!(sightings(&plane), 1);
+    s.ask_sight(0);
+    s.ask_sight(0);
+    s.ask_sight(0);
+    run_for(0).await;
+    assert_eq!(sightings(&plane), 1, "not before the gap");
+    run_for(2).await;
+    assert_eq!(sightings(&plane), 2, "the three asks are one sighting");
+    run_for(5).await;
+    assert_eq!(sightings(&plane), 2, "nothing more was asked");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_member_the_book_holds_due_is_sighted_on_its_tick() {
+    let book = Arc::new(Book::default());
+    let (t, plane) = sighting_target(&book);
+    let s = Arc::new(ProbeSchedule::new(1));
+    spawn_probers(&t, &s, &member(HealthMode::None, 10));
+    run_for(11).await;
+    assert_eq!(sightings(&plane), 0, "not due: not sighted");
+    book.make_due();
+    run_for(10).await;
+    assert_eq!(sightings(&plane), 1, "due: sighted on the next tick");
 }

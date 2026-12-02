@@ -73,6 +73,10 @@ pub struct IdentityProviderCfg {
     /// [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// `private_reach` beside `module` (H-OUTBOUND-AUTHZ §3.10): the exact origins this instance may reach at a
+    /// private or loopback address, as written; parsed and stripped by [`super::min3::parse_min3`].
+    #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
+    pub private_reach: Option<busbar_contract::yaml::Value>,
     /// Core-owned provisioning policy (IF §12.29), never passed as plugin settings.
     #[serde(default, deserialize_with = "provisioning_policy")]
     pub provisioning: Option<busbar_contract::yaml::Value>,
@@ -135,6 +139,8 @@ impl IdentityProviderCfg {
             #[serde(skip_serializing_if = "Option::is_none")]
             insecure_transport: Option<&'a busbar_contract::yaml::Value>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            private_reach: Option<&'a busbar_contract::yaml::Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             provisioning: Option<&'a busbar_contract::yaml::Value>,
             #[serde(skip_serializing_if = "Option::is_none")]
             issued_kinds: Option<&'a Vec<Box<str>>>,
@@ -146,6 +152,7 @@ impl IdentityProviderCfg {
             browser_login: self.browser_login.as_ref(),
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
+            private_reach: self.private_reach.as_ref(),
             provisioning: self.provisioning.as_ref(),
             issued_kinds: self.issued_kinds.as_ref(),
         }

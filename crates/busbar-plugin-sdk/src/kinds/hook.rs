@@ -80,6 +80,9 @@ crate::kind! {
             /// answer: VERDICT, then ORDER (u32 LE indices) | RESTRICT* (text) | MESSAGE (text) | REWRITE.
             /// REWRITE body = the generic CONVERSATION JSON shape (protocol-neutral; never the caller's wire protocol).
             /// Core hands it to the plane's `rewrite` (§8.6), which re-encodes it in the client's protocol.
+            /// Hook revision 2 (guardrails E2): at S_STAGE = STAGE_SEND or STAGE_OUTPUT the REWRITE body is instead
+            /// the content's wire bytes (x-prime), which core sends or releases exactly: no plane call, no
+            /// D_REWRITE_KEY check, no re-parse. A REWRITE under S_GRANT = GRANT_RO is a failure (fail closed).
             VERDICT = 0x0110;
             ORDER = 0x0111;
             RESTRICT = 0x0112;
@@ -148,6 +151,9 @@ crate::kind! {
         /// output gate, `phase: [output]`), the one decide call that states S_STAGE. CONTENT and
         /// S_CONTENT_TYPE then carry the plane's output document (D_OUTPUT_CONTENT_TYPE, granted only under
         /// `prompt: ro`); core honours VERB_REJECT and VERB_ABSTAIN only.
+        /// Hook revision 2 (guardrails E2, E6): an output gate or tap screens the held caller-bound wire bytes
+        /// (CONTENT of type S_CONTENT_TYPE, one window or one whole message) with PRIOR_TAIL and the revision-2
+        /// facts, and a gate may answer REWRITE (wire bytes) under GRANT_RW.
             STAGE_OUTPUT: u64 = 4;
         /// CandidateRec.flags presence bits (today's CANDIDATE_HAS_* in busbar-contract abi/hook/mod.rs:446-450,
         /// plus the three optional fields the projection already omits when unknown).
@@ -200,6 +206,57 @@ crate::kind! {
         // 0x0101 (the old candidate member tag; the member is C_MEMBER now) and 0x010B (the old budget member-set
         // tag) left with E01 phase 2 (D9).
         retired { 0x0101, 0x010B }
+        // Hook revision 2 (packaged guardrails, DESIGN v12 section 3 E2; owner ruling 1 Dec: in the rev-4 lock): the
+        // send stage and the send/output facts, routine ADDED items hashed into ADDITIONS_FP, never FP, so images
+        // built at revision 1 keep loading, are never sent PRIOR_TAIL or a revision-2 fact, and are never bound at
+        // STAGE_SEND or as a send/output tap (core binds those only to an image at STAGE_SEND_SINCE or later).
+        // The keys skip 0x115 and 0x119 (RETIRED_VALUES); there is no plane fact: a hook reads the format.
+        added {
+            tags {
+                /// Hook revision 2, view (bytes, read-only): the last `output_overlap_bytes` core already released
+                /// in this unit (output) or sent (send), as x-prime went out, across windows and forced cuts. Lent
+                /// under the same grant and content-read amendment as CONTENT; absent on the unit's first window.
+                PRIOR_TAIL = 0x0117, since = 2, absent = not_stated;
+            }
+            consts {
+                /// Hook revision 2, an S_STAGE value: the send point. A POINT_ROUTE call with S_STAGE = STAGE_SEND is a
+                /// send gate (inline, fail closed); a POINT_NOTIFY call with it is a send tap (a copy, after the send).
+                /// CONTENT is the upstream-bound wire bytes of one exchange body, whole message or channel write, of
+                /// type S_CONTENT_TYPE. The answer's REWRITE body is wire bytes, sent exactly (no plane call).
+                STAGE_SEND: u64 = 5, since = 2;
+                /// Hook revision 2, FACT_TEXT: the content's wire format word when core knows it (send: the
+                /// member's protocol; output: the plane's ingress label). The SDK, never core, maps it to a format.
+                S_WIRE_FORMAT: u32 = 0x11A, since = 2;
+                /// Hook revision 2, FACT 1: this same hook already screened this content on an earlier attempt (send,
+                /// first exchange only). A finding is then not counted again.
+                S_RESEND: u32 = 0x11B, since = 2;
+                /// Hook revision 2, FACT: the milliseconds left before this call's deadline.
+                S_DEADLINE_MS: u32 = 0x11C, since = 2;
+                /// Hook revision 2, FACT 1: this window ends the unit (core saw its End). Absent on any other window.
+                S_FINAL: u32 = 0x11D, since = 2;
+                /// Hook revision 2, FACT: the content grant of this call, GRANT_RO or GRANT_RW. A REWRITE from a
+                /// GRANT_RO call is a failure (the gate fails closed).
+                S_GRANT: u32 = 0x11E, since = 2;
+                /// Hook revision 2, FACT (output gates): the byte offset in CONTENT where the held-back tail begins.
+                /// Informational; provisional for every gate but the chain's last.
+                S_RELEASE_LEN: u32 = 0x11F, since = 2;
+                /// Hook revision 2, FACT_TEXT: the request path with the query removed (send: relative to the
+                /// member's base URL), and the request method.
+                S_PATH: u32 = 0x120, since = 2;
+                S_METHOD: u32 = 0x121, since = 2;
+                /// Hook revision 2, FACT (messages): MESSAGE_TEXT or MESSAGE_BINARY.
+                S_MESSAGE_KIND: u32 = 0x122, since = 2;
+                /// Hook revision 2, FACT_TEXT (messages and channel writes): the head path of the held exchange or
+                /// channel the message rides, query removed.
+                S_HEAD_PATH: u32 = 0x123, since = 2;
+                /// S_GRANT values.
+                GRANT_RO: u64 = 1, since = 2;
+                GRANT_RW: u64 = 2, since = 2;
+                /// S_MESSAGE_KIND values.
+                MESSAGE_TEXT: u64 = 1, since = 2;
+                MESSAGE_BINARY: u64 = 2, since = 2;
+            }
+        }
         /// In-process opinion. Answer: VERDICT + its data, plus METRIC* (generic, any point). At POINT_NOTIFY
         /// only METRIC is read. Core clamps reject_status to 400..=499 (else 403), drops out-of-range ORDER
         /// indices, and treats MESSAGE as operator text: audited, and shown to the client only as §12.15 says.
@@ -208,6 +265,11 @@ crate::kind! {
         async fn on_io(&self, h: &'static Host, point: u32, view: ChainBytes) -> Result<Reply, Fail> { let _ = (h, point, view); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// The hook revision that introduced STAGE_SEND and the send/output facts (its `since`, the first ADDED
+            /// constant): core binds a send or output gate or tap only to an image built at it or later (the
+            /// loader judges it by the image's `Additions::revision`); an older image is refused at bind.
+            pub const STAGE_SEND_SINCE: u32 = ADDED_CONST_SINCE[0];
+
             /// The host side of the hook kind: a typed face over busbar-ffi's `Instance` (IF §10.4).
             /// `live` points into the plugin image and is valid because `inst` holds the image (I13).
             #[cfg(feature = "host")]

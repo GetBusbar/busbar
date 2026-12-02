@@ -89,6 +89,8 @@ impl Style {
     pub const CALLER: Self = Self(wire::STYLE_CALLER);
     pub const PER_REQUEST: Self = Self(wire::STYLE_PER_REQUEST);
     pub const FRAME: Self = Self(wire::STYLE_FRAME);
+    /// Auth revision 2: connect after the member's challenge (only with `CALLER`; §12.12 C1-C6).
+    pub const CHALLENGE: Self = Self(wire::STYLE_CHALLENGE);
     pub const fn and(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }
@@ -496,6 +498,16 @@ impl<'a> LoginIn<'a> {
     pub fn scope(&self) -> Option<&'a str> {
         text(self.0, atag::L_SCOPE)
     }
+    /// Auth revision 2 (a STYLE_CHALLENGE style's connect BEGIN): the member's `Bearer` challenge the caller's
+    /// connect URL was minted with.
+    pub fn challenge(&self) -> Option<&'a str> {
+        text(self.0, atag::L_CHALLENGE)
+    }
+    /// Auth revision 2 (a STYLE_CHALLENGE style's connect BEGIN): the caller's stored grant (the O_CALLER_GRANT
+    /// bytes), when core holds one.
+    pub fn prior_grant(&self) -> Option<&'a [u8]> {
+        find(self.0, atag::L_PRIOR_GRANT)
+    }
 }
 
 /// An outbound request: the upstream request the credential is for, and what core lends.
@@ -880,6 +892,10 @@ pub enum LoginRecord<'a> {
     Password(&'a [u8]),
     Connect(&'a [u8]),
     Scope(&'a [u8]),
+    /// Auth revision 2: L_CHALLENGE.
+    Challenge(&'a [u8]),
+    /// Auth revision 2: L_PRIOR_GRANT.
+    PriorGrant(&'a [u8]),
     /// A record this vocabulary does not name for a login.
     Other,
     /// The request's framing is broken here; the walk ends.
@@ -904,6 +920,8 @@ impl<'a> LoginIn<'a> {
                 atag::L_PASSWORD => LoginRecord::Password(b),
                 atag::L_CONNECT => LoginRecord::Connect(b),
                 atag::L_SCOPE => LoginRecord::Scope(b),
+                atag::L_CHALLENGE => LoginRecord::Challenge(b),
+                atag::L_PRIOR_GRANT => LoginRecord::PriorGrant(b),
                 _ => LoginRecord::Other,
             }
         })
