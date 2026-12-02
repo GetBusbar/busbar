@@ -117,6 +117,11 @@ pub struct Seen {
     pub member_refusal: bool,
     /// The answering image was built below F_MEMBER_REFUSAL's revision: one stated is a plane fault.
     pub member_refusal_unknown: bool,
+    /// F_ASK_PENDING was stated (at most once, plane revision 5); `ask_pending_set`: as 1.
+    pub ask_pending: bool,
+    pub ask_pending_set: bool,
+    /// The answering image was built below F_ASK_PENDING's revision: one stated is a plane fault.
+    pub ask_pending_unknown: bool,
     /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
     pub raised: bool,
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
@@ -308,6 +313,7 @@ pub fn walk<'o>(
         // Read once per answer from the image's Additions: placement judges W_PROVIDER by it.
         provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
         member_refusal_unknown: declaration.additions().revision() < p::F_MEMBER_REFUSAL_SINCE,
+        ask_pending_unknown: declaration.additions().revision() < p::F_ASK_PENDING_SINCE,
         ..Seen::default()
     };
     for rec in recs {
@@ -379,6 +385,10 @@ pub fn walk<'o>(
     }
     if s.unread && !s.client {
         return Err(misplaced(t::OUTPUT_UNREAD));
+    }
+    // F_ASK_PENDING (plane revision 5) says the answer's client output is an ask: with none it says nothing.
+    if s.ask_pending_set && !s.client {
+        return Err(misplaced(g::FACT));
     }
     if call == Call::Render && s.render != 4 {
         return Err(misplaced(t::END));
@@ -554,6 +564,23 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
                     || core::mem::replace(&mut s.member_refusal, true))
             {
                 return bad;
+            }
+            // F_ASK_PENDING (plane revision 5, owner ruling R6.15 (ii)): the client output of a `piece` answer (FROM_UPSTREAM, or
+            // the FROM_CORE answer that writes a committed ask) is an ask (1) or is not (0, as absent); a number, once,
+            // from an image that knows it.
+            if key == p::F_ASK_PENDING {
+                let value = match tag {
+                    g::FACT => rec.pod::<FactRec>().map_err(fault)?.value,
+                    _ => return bad,
+                };
+                if s.ask_pending_unknown
+                    || value > 1
+                    || !matches!(call, Call::Piece(p::FROM_UPSTREAM | p::FROM_CORE))
+                    || core::mem::replace(&mut s.ask_pending, true)
+                {
+                    return bad;
+                }
+                s.ask_pending_set = value == 1;
             }
             if is_want(key) {
                 // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"), or an RV_ACCEPT of a
