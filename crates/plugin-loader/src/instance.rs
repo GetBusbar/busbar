@@ -181,6 +181,9 @@ impl ImagesBuilder {
             .collect();
         let errors: &'static ErrorBook =
             match decode_errors(&bodies, || crate::scan::error_identity(stamp_name)) {
+                // The variants with no data are constants: only a declared book is leaked (bounded per declaring
+                // image, as `ErrorBook` states), never one per admission of an image that declares none.
+                Some(ErrorBook::None) => &ErrorBook::None,
                 Some(book) => Box::leak(Box::new(book)),
                 None => &ErrorBook::Refused,
             };
