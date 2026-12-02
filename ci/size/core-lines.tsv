@@ -1,6 +1,9 @@
+# !3554 plane revision 5 (rc1 F4-MCP lane, owner ruling R6.15 (ii)): the additive fact F_ASK_PENDING and the kernel's screen of a gated window
+# holding an ask, re-taken on !3551: busbar-kernel 200614 -> 200622 (+8), busbar-plugin-sdk 37653 -> 37676 (+23), plugin-loader 21437 -> 21440 (+3);
+# total 437622 -> 437656 (+34), measured p76616 macos-verdict. Recorded in CORE-SIZE-PLAN Admissions; PM ACK Wed 2 Dec 03:20 PST (28 Nov ruling).
 # !3551 unbilled listener headless refusal (rc1 F4-MCP lane): a headless session is answered a failed 502 with a body and a warning, in its
 # plane's rendering when that has a head (kernel port_auth headless_refusal/headless_items; root listener_native_unbilled): busbar 55775 -> 55795 (+20),
-# busbar-kernel 200588 -> 200614 (+26); total 437576 -> 437622 (+46), measured p76675 macos-verdict. Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# busbar-kernel 200588 -> 200614 (+26); total 437576 -> 437622 (+46), measured p76675 macos-verdict. Recorded in CORE-SIZE-PLAN Admissions; PM ACK Wed 2 Dec 03:15 PST.
 # rev-4 train (!3541: !3516 F6, !3505/!3502/!3553/!3497/!3518 F2, !3542 guardrails hook r2) on the rc1 train (!3540): rows re-taken from the rebuilt
 # train's recount (p76381 macos-verdict 318905): total 435763 -> 437576 (+1813 = the +1832 PM ACKed over rows 435744, less !3550's +19 now admitted on !3540;
 # the 21:21 ACK was +1807, the excess is the rev-4 + rc1 integration: !3524 SecureJson, TLS/c7 connector). Per crate (rows -> recount): busbar 55716->55775,
@@ -194,7 +197,7 @@ busbar-core-oauth2	9312
 busbar-crypto	2724
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	200614
+busbar-kernel	200622
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -202,8 +205,8 @@ busbar-kernel-identity	505
 busbar-kernel-ledger	2507
 busbar-kernel-wal	713
 busbar-migrate	11370
-busbar-plugin-sdk	37653
+busbar-plugin-sdk	37676
 busbar-ports	2708
 busbar-seal	41
-plugin-loader	21437
-total	437622
+plugin-loader	21440
+total	437656
