@@ -10,7 +10,7 @@ fleet-manifest:
   rules: !reference [.checked, rules]
   script:
     - if green_skip; then green_exit; fi
-    # fleet/deps.toml [min3-closure] and plugins.yaml: 33 ported, 2 archived, headroom excluded.
+    # fleet/deps.toml [min3-closure] and plugins.yaml: 34 ported, 2 archived, headroom excluded.
     - k cargo run --locked --quiet -p busbar-ci-checks -- fleet-manifest export-stream
     - k_done
 
