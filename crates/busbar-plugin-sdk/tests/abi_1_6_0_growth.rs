@@ -9,7 +9,7 @@
 //!   back it is the 2.0 section byte for byte, so a 2.0 image (released line `2.0`) keeps loading and a 2.1 one
 //!   stamps the 2.1 fingerprint, pinned on the `generic.minor` revision line. `REC_OP_MASK` (a mask helper with
 //!   no wire meaning) is not a contract item;
-//! - **plane revision 4**, one revision: the fact `F_AUTH_CHALLENGE` (H-MCP-AUTHZ) and, from F2, the channel
+//! - **plane revision 4**, one revision: the fact `F_MEMBER_REFUSAL` (H-MCP-AUTHZ) and, from F2, the channel
 //!   `CH_WATCH`. Revisions 2 and 3 keep their items;
 //! - **auth revision 2**: the login records `L_CHALLENGE` and `L_PRIOR_GRANT` and the style `STYLE_CHALLENGE`.
 //!
@@ -133,16 +133,17 @@ fn the_frozen_lines_stay_and_core_2_1_is_a_revision_line() {
     assert_eq!(fp_text(generic.as_bytes()), GENERIC_FP);
 }
 
-/// Plane revision 4 adds the fact F_AUTH_CHALLENGE (since 4) and keeps revision 2's UP_ORIGIN_PATH and
-/// revision 3's W_PROVIDER; the plane's BASE section is untouched; the r4 line pins the computed additions hash.
+/// Plane revision 4 adds the fact F_MEMBER_REFUSAL (since 4; a kind-neutral name, core-boundary S5) and keeps
+/// revision 2's UP_ORIGIN_PATH and revision 3's W_PROVIDER; the plane's BASE section is untouched; the r4 line
+/// pins the computed additions hash.
 #[test]
-fn plane_revision_4_adds_f_auth_challenge_and_keeps_revisions_2_and_3() {
+fn plane_revision_4_adds_f_member_refusal_and_keeps_revisions_2_and_3() {
     assert_eq!(versions::revision_of(KindCode::Plane), 4);
     let added = read("include/busbar/plane.added.h");
     let lines: Vec<&str> = added.lines().collect();
     for want in [
-        "#define BBC_PLANE_F_AUTH_CHALLENGE ((uint32_t)0x20Eu)",
-        "#define BBC_PLANE_F_AUTH_CHALLENGE_SINCE \"4\"",
+        "#define BBC_PLANE_F_MEMBER_REFUSAL ((uint32_t)0x20Eu)",
+        "#define BBC_PLANE_F_MEMBER_REFUSAL_SINCE \"4\"",
         "#define BBC_PLANE_TAG_UP_ORIGIN_PATH ((uint16_t)0x0205u)",
         "#define BBC_PLANE_TAG_UP_ORIGIN_PATH_SINCE \"2;not_stated\"",
         "#define BBC_PLANE_W_PROVIDER ((uint32_t)0x10Au)",
