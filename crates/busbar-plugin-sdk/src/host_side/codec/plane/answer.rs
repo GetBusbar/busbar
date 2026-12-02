@@ -349,6 +349,12 @@ pub fn walk<'o>(
         {
             return Err(misplaced(rec.tag));
         }
+        // A hold (CH_WATCH, plane revision 4) from an image built below it: one it cannot state.
+        if matches!(&out, PlaneOut::Channel { flags, .. } if flags & p::CH_WATCH != 0)
+            && declaration.additions().revision() < p::CH_WATCH_SINCE
+        {
+            return Err(misplaced(rec.tag));
+        }
         sink(Held::Out(out));
     }
     // A raised need rides only an attempt answer that continues the walk: another member may serve the request.

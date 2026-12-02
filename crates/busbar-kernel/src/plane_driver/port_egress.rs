@@ -1790,6 +1790,22 @@ impl PortEgress {
         Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call())
     }
 
+    /// Read-only admission for a held HTTP channel (a hold, F2 §C.1): `destinations` are the seat's HTTP
+    /// registrations by name; one whose destination this generation's retained breaker suppresses is refused.
+    /// Built once per seat; the closure is asked once per hold opened.
+    pub fn hold_admission(
+        &self,
+        destinations: foldhash::HashMap<String, DestinationId>,
+    ) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
+        let egress = self.egress.clone();
+        Arc::new(move |name| {
+            destinations.get(name).is_some_and(|destination| {
+                !(egress.breaker)()
+                    .suppressing(*destination, egress.clock.now().wall_ns / 1_000_000_000)
+            })
+        })
+    }
+
     /// The probe service's side of this walk over `members` (member index, its destination and configured name).
     #[must_use]
     pub fn probes(&self, members: Vec<ProbeTarget>) -> EgressProbes {
@@ -2004,6 +2020,8 @@ pub struct ProbeSender {
     timeout: Duration,
     /// The far end's own reading of the answer last read ([`UpSend::reading`]).
     read: Option<Outcome>,
+    /// A sighting's exchange (TGT_SIGHT): a member whose row takes no credential is reached too.
+    sighting: bool,
 }
 
 impl ProbeSender {
@@ -2020,11 +2038,12 @@ impl ProbeSender {
         }
         let far = self
             .egress
-            .probe_selected(
+            .probe_selected_as(
                 &self.selected.member_set,
                 &self.selected.qualified_member,
                 self.selected.destination,
                 self.timeout,
+                self.sighting,
             )
             .ok_or(SendFailed)?
             .accepting(self.accept);
@@ -2094,24 +2113,11 @@ impl ProbeFar for EgressProbes {
     type Sender = ProbeSender;
 
     fn sender(&self, member: usize, timeout: Duration) -> Option<ProbeSender> {
-        let selected = self.members.get(member)?;
-        // A member that relays the caller's own credential is never probed.
-        self.egress.probe_selected(
-            &selected.member_set,
-            &selected.qualified_member,
-            selected.destination,
-            timeout,
-        )?;
-        Some(ProbeSender {
-            breaker: (self.egress.breaker)(),
-            dispatch: ProbeDispatch::begin(),
-            egress: Arc::clone(&self.egress),
-            kernel: Arc::clone(&self.kernel),
-            accept: self.accept,
-            selected: selected.clone(),
-            timeout,
-            read: None,
-        })
+        self.sender_as(member, timeout, false)
+    }
+
+    fn sight_sender(&self, member: usize, timeout: Duration) -> Option<ProbeSender> {
+        self.sender_as(member, timeout, true)
     }
 
     fn reported(&self, member: usize, outcome: ProbeOutcome) {
@@ -2125,6 +2131,30 @@ impl ProbeFar for EgressProbes {
 }
 
 impl EgressProbes {
+    /// The carrier of one probe (or, `sighting`, one sighting) exchange to `member`.
+    fn sender_as(&self, member: usize, timeout: Duration, sighting: bool) -> Option<ProbeSender> {
+        let selected = self.members.get(member)?;
+        // A member that relays the caller's own credential is never probed or sighted.
+        self.egress.probe_selected_as(
+            &selected.member_set,
+            &selected.qualified_member,
+            selected.destination,
+            timeout,
+            sighting,
+        )?;
+        Some(ProbeSender {
+            breaker: (self.egress.breaker)(),
+            dispatch: ProbeDispatch::begin(),
+            egress: Arc::clone(&self.egress),
+            kernel: Arc::clone(&self.kernel),
+            accept: self.accept,
+            selected: selected.clone(),
+            timeout,
+            read: None,
+            sighting,
+        })
+    }
+
     fn record_probe(
         &self,
         member: usize,

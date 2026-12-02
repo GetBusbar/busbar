@@ -469,12 +469,55 @@ pub enum Intent {
     },
 }
 
-/// DETACH: the session outlives its client response until FINISH or `ttl_s` (clamped), registered under `key`.
+/// DETACH: the session outlives its client response until FINISH or `ttl_s` (clamped), registered under every
+/// key its DETACH records named (round 18: keys are not unique, and a listener may watch several). The first
+/// DETACH sets `ttl_s` and `flags`; each later one, in that answer or a later one, adds its key, up to
+/// [`Detach::MAX_KEYS`] distinct keys (a further key is ignored and logged).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detach {
     pub ttl_s: u64,
     pub flags: u32,
-    pub key: Box<[u8]>,
+    /// Distinct keys, in the order first stated.
+    pub keys: Vec<Box<[u8]>>,
+}
+
+impl Detach {
+    /// The most keys one session registers under.
+    pub const MAX_KEYS: usize = 64;
+
+    #[must_use]
+    pub fn new(ttl_s: u64, flags: u32, key: &[u8]) -> Self {
+        Self {
+            ttl_s,
+            flags,
+            keys: vec![key.into()],
+        }
+    }
+
+    /// Adds `key` (a key already held is not added twice). `false`: the session already holds
+    /// [`Self::MAX_KEYS`] keys and `key` is not one of them, so it is ignored.
+    pub fn add(&mut self, key: &[u8]) -> bool {
+        if self.keys.iter().any(|held| **held == *key) {
+            return true;
+        }
+        if self.keys.len() >= Self::MAX_KEYS {
+            return false;
+        }
+        self.keys.push(key.into());
+        true
+    }
+
+    /// Adds every key of a later DETACH; its `ttl_s` and `flags` do not move the first one's.
+    pub fn merge(&mut self, later: Detach) {
+        for key in later.keys {
+            if !self.add(&key) {
+                tracing::warn!(
+                    max = Self::MAX_KEYS,
+                    "a DETACH key past the session's limit was not registered"
+                );
+            }
+        }
+    }
 }
 
 /// A LOOKUP's result, read into the task's one read buffer: its hits in order, and for `LK_CHAIN` the
@@ -1666,21 +1709,37 @@ impl<'h> Resolver<'h> {
                     framing,
                     key,
                     head,
-                } => channel_pieces.push(
-                    self.channel(
-                        held,
-                        &ChannelAttach {
-                            exchange: *exchange,
-                            carrier: *carrier,
-                            flags: *flags,
-                            framing: *framing,
-                            key: lent.text(*key),
-                            subject: self.subject(),
-                            head: lent.bytes(*head),
-                        },
-                    )
-                    .await,
-                ),
+                } => {
+                    let attach = ChannelAttach {
+                        exchange: *exchange,
+                        carrier: *carrier,
+                        flags: *flags,
+                        framing: *framing,
+                        key: lent.text(*key),
+                        subject: self.subject(),
+                        head: lent.bytes(*head),
+                    };
+                    if flags & busbar_plugin_sdk::plane::CH_WATCH != 0 {
+                        // A hold never blocks the session (H4): its holder is kept under the exchange at once and
+                        // the held pump polls its open beside signals and timers; its CH_ATTACH or P_ERROR comes
+                        // later as that exchange's piece.
+                        let pending = self
+                            .channels
+                            .ok_or(RecordsDenied::Unavailable)
+                            .and_then(|host| host.hold(&attach));
+                        match pending {
+                            Ok(pending) if held.len() < 64 && !held.contains_key(exchange) => {
+                                held.insert(*exchange, pending);
+                            }
+                            _ => channel_pieces.push(channel_ready_refused(
+                                *exchange,
+                                &RecordsDenied::Unavailable,
+                            )),
+                        }
+                    } else {
+                        channel_pieces.push(self.channel(held, &attach).await);
+                    }
+                }
                 Intent::ChReady { exchange, tail } => {
                     if let Some(channel) = held.get_mut(exchange) {
                         if let Err(denied) = channel.ready(lent.bytes(*tail)) {

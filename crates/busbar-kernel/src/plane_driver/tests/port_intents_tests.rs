@@ -1528,7 +1528,10 @@ fn wake_at_and_detach_are_kept_on_the_answer_for_the_session_loop() {
     let answers = run(&script, &Host::default(), None).unwrap();
     assert_eq!(answers[0].wake_at, Some(5_000));
     let detach = answers[0].detach.as_ref().unwrap();
-    assert_eq!((detach.ttl_s, &*detach.key), (90, &b"task/1"[..]));
+    assert_eq!(
+        (detach.ttl_s, detach.keys.as_slice()),
+        (90, &[Box::<[u8]>::from(&b"task/1"[..])][..])
+    );
     assert!(
         script.got().is_empty(),
         "core answers WAKE_AT when the time passes, not now"

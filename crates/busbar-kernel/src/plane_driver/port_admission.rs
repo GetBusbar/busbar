@@ -163,6 +163,14 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// A read-only hold may name only an HTTP registration of this request's retained seat.
+    pub(crate) fn hold_member(&self, name: &str) -> Option<Arc<crate::upstreams::UpstreamDef>> {
+        if !self.context.is_live() || self.route.is_none() {
+            return None;
+        }
+        self.routes.hold_member(name)
+    }
+
     pub fn new(
         allocation: RequestAllocation,
         routes: Arc<RequestRoutes>,

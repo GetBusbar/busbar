@@ -26,6 +26,8 @@ const CORE_KEYS: &[&str] = &[
     "upstream_credentials",
     "allow_private",
     "resource",
+    "max_watch_lines",
+    "max_resource_holds",
     INSECURE_TRANSPORT_KEY,
 ];
 const MAX_PATHS: usize = 4;
@@ -179,6 +181,9 @@ impl Declared {
             definitions.insert(binding.name, Arc::new(definition), protocol.map(Box::from));
         }
         self.token_exchange_upstreams = exchanges;
+        for (name, limits) in self.definitions.watch_limits() {
+            definitions.set_watch(name, limits);
+        }
         self.definitions = definitions;
         Ok(implicit)
     }
@@ -466,7 +471,40 @@ pub fn declared_with_library(
         }
         // With the admitted planes known, the registration's `protocol` is the connection's too: judged against
         // who owns the entry, and refused on a reference. It stays in the plane's copy, the plane's own word.
+        let read_limit = |key: &str| -> Result<Option<usize>, String> {
+            value
+                .get(key)
+                .map(|value| {
+                    value
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or_else(|| {
+                            format!("{at}.{key}: expected a nonnegative platform-sized integer")
+                        })
+                })
+                .transpose()
+        };
+        let watch_limits = match (
+            read_limit("max_watch_lines"),
+            read_limit("max_resource_holds"),
+            read_limit("max_concurrent"),
+        ) {
+            (Ok(lists), Ok(resources), Ok(concurrent)) => crate::channels::watch::Limits {
+                lists: lists.unwrap_or_else(|| concurrent.map_or(8, |cap| cap.min(8))),
+                resources: resources.unwrap_or(32),
+            },
+            (lists, resources, concurrent) => {
+                refused.extend(
+                    [lists, resources, concurrent]
+                        .into_iter()
+                        .filter_map(Result::err),
+                );
+                continue;
+            }
+        };
         let mut written = core.clone();
+        written.remove(&"max_watch_lines");
+        written.remove(&"max_resource_holds");
         if referrer.is_some() {
             let protocol = crate::config::providers::LIBRARY_PROTOCOL_KEY;
             if let Some(value) = value.get(protocol) {
@@ -543,6 +581,7 @@ pub fn declared_with_library(
                     Arc::new(def),
                     target_protocol,
                 );
+                definitions.set_watch(name.clone().into_boxed_str(), watch_limits);
                 parsed.insert(name.clone().into_boxed_str(), cfg);
                 origins.insert(name.into_boxed_str(), path.clone());
                 if let Some(provider) = connection.provider {

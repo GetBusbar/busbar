@@ -264,6 +264,8 @@ security.allow_metadata_hosts: list
 security.allow_metadata_hosts[]: string
 security.allow_all_metadata: bool
 limits: struct, closed
+limits.plane_watch_lines: integer
+limits.watch_memory_bytes: integer
 limits.upstream_request_timeout_secs: integer
 limits.request_body_max_bytes: integer
 limits.idle_conns_per_host: integer

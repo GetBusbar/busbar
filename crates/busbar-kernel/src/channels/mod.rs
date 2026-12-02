@@ -44,6 +44,7 @@ mod stdio_tests;
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "d")]
 mod tests;
+pub mod watch;
 
 /// One long-lived upstream connection shared by many plane sessions: a stdio child (CARRIER_STDIO) or a held
 /// HTTP request (core_carrier::HTTP, e.g. a held Server-Sent Events stream). Key = (plane plugin, plane instance name, upstream name,
@@ -137,7 +138,7 @@ impl Attachment {
         ready_tail: bytes::Bytes,
         rx: mpsc::Receiver<ChannelMsg>,
     ) -> Result<Self, RecordsDenied> {
-        if !budget.accepts_link(link.budget()) {
+        if slot == 0 || !budget.accepts_link(link.budget()) {
             return Err(RecordsDenied::Invalid);
         }
         let lease = budget
@@ -179,7 +180,11 @@ impl Attachment {
         if !budget.accepts_link(link.budget()) {
             return Err(RecordsDenied::Invalid);
         }
-        if !link.attach(slot) {
+        if !(if slot == 0 {
+            link.hold()
+        } else {
+            link.attach(slot)
+        }) {
             return Err(RecordsDenied::Unavailable);
         }
         Ok(Self {
@@ -199,10 +204,18 @@ impl Attachment {
         message: &'a [u8],
         ask: bool,
     ) -> BoxFut<'a, Result<(), RecordsDenied>> {
-        Box::pin(async move { self.link.send(self.slot, &self.budget, message, ask) })
+        Box::pin(async move {
+            if self.slot == 0 {
+                return Err(RecordsDenied::Invalid);
+            }
+            self.link.send(self.slot, &self.budget, message, ask)
+        })
     }
     /// Move a validated charged reply without copying or substituting its destination generation.
     pub fn send_owned(&mut self, message: protected::GuardedWrite) -> Result<(), RecordsDenied> {
+        if self.slot == 0 {
+            return Err(RecordsDenied::Invalid);
+        }
         self.link
             .send_owned(self.slot, message)
             .map_err(|_| RecordsDenied::Unavailable)
@@ -212,6 +225,9 @@ impl Attachment {
         self.link.budget()
     }
     pub fn ready(&mut self, tail: &[u8]) -> Result<(), RecordsDenied> {
+        if self.slot == 0 {
+            return Err(RecordsDenied::Invalid);
+        }
         if self.greet && self.link.ready_tail().is_none() {
             if tail.len() > frame::MAX_MESSAGE {
                 return Err(RecordsDenied::Invalid);
@@ -279,6 +295,10 @@ pub trait SessionSignals: Send + Sync + 'static {
 
 impl Drop for Attachment {
     fn drop(&mut self) {
-        self.link.detach(self.slot, self.greet);
+        if self.slot == 0 {
+            self.link.unhold();
+        } else {
+            self.link.detach(self.slot, self.greet);
+        }
     }
 }

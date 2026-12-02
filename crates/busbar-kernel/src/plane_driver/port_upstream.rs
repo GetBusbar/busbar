@@ -1630,6 +1630,70 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
     })
 }
 
+/// One sighting of `member` (FB_PROBES with TGT_SIGHT already in its flags, IF §12.14): `probe` (the plane's listing
+/// call), send what it asked, feed the reply, `end`; each SIGHT the `end` answer states for THIS member (its
+/// configured upstream name) is recorded through `sightings`, the session resolver's own SIGHT path. A SIGHT naming
+/// another party is ignored: a member is only ever sighted by its own listing. Nothing here is a health finding.
+/// Answers whether a sighting was recorded. Every AUDIT row the answers state is written on `books`, once.
+pub async fn sight_member<K: Calls + ?Sized, S: UpSend>(
+    calls: &K,
+    member: &Candidate,
+    (wire_format, wire_name): (&str, &str),
+    send: &mut S,
+    books: &dyn Books,
+    effects: &dyn Effects,
+    sightings: &super::port_probes::Sightings,
+) -> Result<bool, SessionError> {
+    let (mut task, mut answer) = member.with_target(1, wire_format, wire_name, |t| {
+        Task::probe(calls, t, effects)
+    })?;
+    task.emits
+        .after_writes(answer.emit_ticket(), false, effects);
+    book(books, &answer);
+    if answer
+        .attempt
+        .as_ref()
+        .is_some_and(|a| a.verdict == ATT_DECLINE)
+    {
+        return Ok(false);
+    }
+    let exchange = exchange_zero(answer.exchanges)?;
+    let Ok(reply) = send.open(member, exchange).await else {
+        return Ok(false);
+    };
+    feed(&mut task, reply, None, books, effects).await?;
+    let mut last = task.end(effects)?;
+    task.emits.after_writes(last.emit_ticket(), false, effects);
+    book(books, &last);
+    let mut recorded = false;
+    for intent in &last.intents {
+        let super::port_intents::Intent::Sight {
+            party,
+            catalog,
+            items,
+        } = intent
+        else {
+            continue;
+        };
+        let party = last.lent.text(*party);
+        if party != &*member.upstream {
+            tracing::warn!(
+                party,
+                member = %member.upstream,
+                "a sighting named another party than the member sighted; not recorded"
+            );
+            continue;
+        }
+        let mut seen: smallvec::SmallVec<[(&str, [u8; 32]); 16]> = smallvec::SmallVec::new();
+        seen.extend(super::port_intents::sighted_items(&last.lent, *items));
+        match sightings.sight(party, *catalog, &seen).await {
+            Ok(()) => recorded = true,
+            Err(denied) => tracing::warn!(?denied, party, "a plane sighting was not recorded"),
+        }
+    }
+    Ok(recorded)
+}
+
 /// How long to wait before probing again after a failed probe call: `RetrySite::PlaneProbe` (§12.3); `None` =
 /// stop.
 #[must_use]

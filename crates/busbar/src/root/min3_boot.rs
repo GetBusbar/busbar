@@ -687,6 +687,7 @@ impl ChannelAccounts {
         &self,
         registry: &MinRegistry,
         configured: &[Configured],
+        limits: &busbar_kernel::config::LimitsResolved,
     ) -> Result<
         std::collections::BTreeMap<String, busbar_kernel::channels::budget::InstanceBudget>,
         String,
@@ -705,6 +706,7 @@ impl ChannelAccounts {
                 .entry((identity, instance.name.clone()))
                 .or_insert_with(|| self.process.instance())
                 .clone();
+            account.watch_limits(limits.plane_watch_lines, limits.watch_memory_bytes);
             if selected.insert(instance.name.clone(), account).is_some() {
                 return Err("channel account repeats configured plane name".into());
             }
@@ -2208,6 +2210,7 @@ impl Steps<'_> {
             table: self.seat.table.clone(),
             section_groups: self.seat.section_groups.clone(),
             trust: self.seat.trust.clone(),
+            plane_trust: self.seat.plane_trust.clone(),
             registration_auth: self.seat.registration_auth.clone(),
             caller_grants,
             journal: Arc::clone(&self.seat.journal),
@@ -2861,6 +2864,7 @@ pub(crate) struct ServingReady {
     fixed_transports: Option<TransportSources>,
     images: Arc<super::boot::images::FileImages>,
     channel_accounts: Arc<ChannelAccounts>,
+    channel_limits: busbar_kernel::config::LimitsResolved,
     hook_plan: hooks::Plan,
     provider_plan: super::min3_provider_plan::Plan,
     provider_catalogs: busbar_kernel::plane_driver::provider_catalog::ProviderCatalogs,
@@ -3584,6 +3588,7 @@ fn prepare_serving_owned(
         fixed_transports,
         images: effective_images,
         channel_accounts,
+        channel_limits: cfg.limits.clone(),
         hook_plan,
         provider_plan,
         provider_catalogs: catalogs.clone(),
@@ -3723,6 +3728,7 @@ pub(super) async fn finish_with_store(
         fixed_transports,
         images,
         channel_accounts,
+        channel_limits,
         hook_plan,
         provider_plan,
         mut provider_catalogs,
@@ -3835,7 +3841,11 @@ pub(super) async fn finish_with_store(
             .map(|(name, split)| (name.clone(), Arc::new(split.definitions.clone())))
             .collect(),
         catalogs: Default::default(),
-        channel_budgets: channel_accounts.for_instances(&built.registry, &instances)?,
+        channel_budgets: channel_accounts.for_instances(
+            &built.registry,
+            &instances,
+            &channel_limits,
+        )?,
         breakers: channel_accounts.breakers_for_instances(&built.registry, &instances)?,
         signals: Arc::clone(&shared.signals),
         secrets: Arc::new(SpawnCustody(Arc::clone(&prefix))),
@@ -3844,6 +3854,7 @@ pub(super) async fn finish_with_store(
         section_groups,
         // Every seat's walk verifies its members against the same judge (ONE-PATH step 2).
         trust: trust.as_ref().map(|book| Arc::clone(book.judge())),
+        plane_trust: trust.clone(),
         registration_auth: Default::default(),
         caller_grants: None,
         journal: Arc::clone(&journal),

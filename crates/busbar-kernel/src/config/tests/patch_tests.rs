@@ -6,6 +6,8 @@ use super::*;
 #[test]
 fn every_patch_mirrors_every_field_of_its_section() {
     let crate::config::LimitsCfg {
+        plane_watch_lines,
+        watch_memory_bytes,
         upstream_request_timeout_secs,
         request_body_max_bytes,
         idle_conns_per_host,
@@ -20,6 +22,8 @@ fn every_patch_mirrors_every_field_of_its_section() {
         max_honored_retry_after_secs,
     } = crate::config::LimitsCfg::default();
     let _ = LimitsPatch {
+        plane_watch_lines: Some(plane_watch_lines),
+        watch_memory_bytes: Some(watch_memory_bytes),
         upstream_request_timeout_secs: Some(upstream_request_timeout_secs),
         request_body_max_bytes: Some(request_body_max_bytes),
         idle_conns_per_host: Some(idle_conns_per_host),
