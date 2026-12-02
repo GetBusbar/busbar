@@ -188,7 +188,8 @@
 # W-ENGINE-TLS13 (tlsfuzzer test-tls13-keyupdate "app data split"): busbar-core-connector +8 (write_progress.rs answer_read moves a queued KeyUpdate answer to the send queue before its flush), busbar-crypto 2718 -> 2724 (+6, write_progress.rs queue_key_update_answer), total +14. Counted by the core_lines.rs count_tree rule over the diff. RFC 8446 section 4.6.3: without it the server never answers a KeyUpdate(update_requested) while waiting for its peer. CORE-SIZE-PLAN Admissions. PM ACK by 21:57 (1 Dec 2026 PST).
 # RC1-SECSWEEP (mr/rc1-sec-rollback-archive-pin, W2B-ADV-FETCH L1): plugin rollback holds expected_archive_sha256 through the rebuild scan (handlers.rs reviewed_archive_loaded): busbar-core-admin 22189 -> 22209, total 437656 -> 437676 (+20), re-taken on dev 5088c7ac5. Security fix; needs the CORE-SIZE-PLAN admission row.
 # RC1-SECSWEEP (mr/rc1-sec-namedmap-ifmatch-audit, W2B-G4C rc1 note): a named-map write the If-Match layer refuses is audited as its handler names it (named_map.rs write_audit, mod.rs confirm_request_audit): busbar-core-admin 22209 -> 22238, total 437676 -> 437705 (+29: the first row said +28, a one-line miscount; counted by the core_lines.rs rules this change adds 5 lines in mod.rs and 24 in named_map.rs, CI measured 22238 / 437705 at the merge with dev 45b815d07a, pipeline 77591). Audit gap; needs the CORE-SIZE-PLAN admission row.
-# RC1-DEBUG (!3663 v2, transport-http TLSfuzzer test-tls13-finished padding rows): a refused server handshake closes after its alert, a FIN then a drain to a sink until the peer closes, inside the handshake deadline (tls/mod.rs linger, Accept::into_fallible): busbar-core-connector 26065 -> 26084, total 437705 -> 437724 (+19), measured p78055 macos-verdict core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions; PM ACK main 2 Dec (pre-ACK up to +80).
+# RC1-DEBUG (!3662, transport-http TLSfuzzer test-tls13-obsolete-curves secp521r1; owner ruling R5: FIPS curves only): the backend serves ECDH P-521 key exchange over aws-lc-rs (tls.rs P521 / SECP521R1): busbar-crypto-backend 1406 -> 1454, total 437705 -> 437753 (+48), measured p77849 macos-verdict core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions; PM ACK main 2 Dec.
+# RC1-DEBUG (!3668, transport-http TLSfuzzer test-tls13-finished padding rows): a refused server handshake closes after its alert, a FIN then a drain to a sink until the peer closes, inside the handshake deadline (tls/mod.rs linger, Accept::into_fallible): busbar-core-connector 26065 -> 26084, total 437753 -> 437772 (+19, stacked on !3662), measured p78055 macos-verdict core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions; PM ACK main 2 Dec (pre-ACK up to +80).
 # crate	lines
 busbar	55795
 busbar-artifact-metadata	751
@@ -198,7 +199,7 @@ busbar-core-admin	22238
 busbar-core-connector	26084
 busbar-core-oauth2	9312
 busbar-crypto	2724
-busbar-crypto-backend	1406
+busbar-crypto-backend	1454
 busbar-ffi	5104
 busbar-kernel	200622
 busbar-kernel-audit	8433
@@ -212,4 +213,4 @@ busbar-plugin-sdk	37676
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21440
-total	437724
+total	437772
