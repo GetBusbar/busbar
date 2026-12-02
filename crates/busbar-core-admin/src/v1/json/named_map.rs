@@ -99,8 +99,24 @@ pub(crate) fn write_audit(
     method: &axum::http::Method,
     rel: &str,
 ) -> Option<(String, String)> {
-    let _ = (sections, method, rel);
-    None
+    use axum::http::Method;
+    let verb = match *method {
+        Method::PUT => "replace",
+        Method::DELETE => "delete",
+        Method::PATCH => "settings",
+        _ => return None,
+    };
+    sections.iter().find_map(|section| {
+        let tail = rel
+            .strip_prefix(section.path_root().as_ref())?
+            .strip_prefix('/')?;
+        let (name, rest) = tail.split_once('/').unwrap_or((tail, ""));
+        let routed = rest == if verb == "settings" { "settings" } else { "" };
+        (routed && !name.is_empty()).then(|| {
+            let noun = section.singular();
+            (format!("{noun}.{verb}"), format!("{noun}:{name}"))
+        })
+    })
 }
 
 type PendingDefs =

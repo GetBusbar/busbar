@@ -121,12 +121,13 @@
 # auth native_data +15, ingress +18, governance mod +2), busbar-ports +32 (ledger preparing/adopt), busbar +4 (port_mount unpriced reason); counted
 # by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # Dev skew since the !3421 re-take (dev f8207e309e, counted by core_lines.rs count_tree): total 432204 -> 432219, +15 = busbar-core-oauth2 +9 (1dc3ed2ac7, RFC 8414 document lists private_key_jwt and ES256/PS256, merge d3fbeda0a6), busbar-ffi +9 (3e6c4837a0, aikido mac_acl AclText owning type, merge 0aa0af8474), busbar-core-admin +1 (823347b276, xdialect check 4 handlers.rs), busbar -2, busbar-migrate -2. Each merged with no engine test shard run, so the gate never saw it (dev test 260200 red on this row). Rows re-taken at that tip. PM ACK pending under the 28 Nov ruling (CORE-SIZE-PLAN admissions).
+# RC1-SECSWEEP (mr/rc1-sec-namedmap-ifmatch-audit, W2B-G4C rc1 note): a named-map write the If-Match layer refuses is audited as its handler names it (named_map.rs write_audit, mod.rs confirm_request_audit): busbar-core-admin 22175 -> 22203, total 432323 -> 432351 (+28). Audit gap; needs the CORE-SIZE-PLAN admission row.
 # crate	lines
 busbar	55429
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	19430
-busbar-core-admin	22175
+busbar-core-admin	22203
 busbar-core-connector	25879
 busbar-core-oauth2	9310
 busbar-crypto	2718
@@ -144,4 +145,4 @@ busbar-plugin-sdk	37412
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21217
-total	432323
+total	432351
