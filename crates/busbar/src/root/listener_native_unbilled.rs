@@ -13,8 +13,6 @@
 
 use std::sync::Arc;
 
-use axum::body::Body;
-use axum::http::StatusCode;
 use axum::response::Response;
 use busbar_kernel::auth::admission_table::Admission;
 use busbar_kernel::auth::native_data::{NativeDataRoute, UnbilledInvocation};
@@ -23,7 +21,9 @@ use busbar_kernel::inbound::native::{
 };
 use busbar_kernel::plane_driver::dispatch::LaneQualifier;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, PortSeat, ServeError, ServeIn, Served};
-use busbar_kernel::plane_driver::port_auth::{Credentials, Principal, Subject};
+use busbar_kernel::plane_driver::port_auth::{
+    headless_items, headless_refusal, Credentials, Principal, Subject,
+};
 use busbar_kernel_audit::HookApplied;
 
 use super::data::{self, ClientPipe};
@@ -410,9 +410,13 @@ async fn serve(
         snapshot.body_bytes(),
         binding.invocation().request_id().get(),
     );
+    // A headless session's refusal is rendered over the same request, the same carriers withheld.
+    let withheld_rendering = Arc::clone(&withheld);
     // The plane is given the request minus the carriers the route's chain read, and the verified
     // identity, never the credential.
     http.withhold(withheld);
+    let driver = Arc::clone(&seat.driver);
+    let plane = seat.instance.clone();
     let (pipe, producer) = ClientPipe::open(
         source.clone(),
         data::plane_fault(&seat),
@@ -489,11 +493,11 @@ async fn serve(
         Ok(head) => (pipe.response(head), Some(work)),
         Err(_) => {
             drop(pipe);
-            match work.join().await.and_then(Result::ok) {
+            match work.join().await {
                 // Refused, already rendered: by the plane (its own client error), or by one of
                 // the route's hooks at the hook's own status, before anything of the plane's
                 // answer was released.
-                Some(Served::Refused(refused)) => {
+                Some(Ok(Served::Refused(refused))) => {
                     if let Some(hooked) = hooked.as_ref() {
                         if let Some(hook) = hooked.refused_by() {
                             // The refusal names the hook that refused. No unit holds the hooks'
@@ -515,10 +519,31 @@ async fn serve(
                     plane_refused = Some(data::refused_outcome(&refused));
                     (data::refusal_response(refused.items, &source)?, None)
                 }
-                _ => {
-                    let mut response = Response::new(Body::empty());
-                    *response.status_mut() = StatusCode::BAD_GATEWAY;
-                    (response, None)
+                ended => {
+                    // Neither a head nor a refusal: the session failed (a plane FORWARD on a route
+                    // that opens no unit has no unit and no upstream to walk, and ends `NotDriven`),
+                    // ran to an end it never answered, or did not end. Said here, once, and answered
+                    // as failed in the route's wire format, never an empty 502 that says nothing.
+                    tracing::warn!(
+                        plane = %plane,
+                        route,
+                        request_id = binding.invocation().request_id().get(),
+                        ended = ?ended.as_ref().map(|served| served.as_ref().err()),
+                        ran = matches!(ended, Some(Ok(Served::Ran(_)))),
+                        "a session on a route that opens no unit ended with no head: answered as failed"
+                    );
+                    let refusal = headless_refusal();
+                    let mut rendering = HttpIn::new(
+                        HttpHead::Snapshot(Arc::clone(&snapshot)),
+                        snapshot.body_bytes(),
+                        binding.invocation().request_id().get(),
+                    );
+                    rendering.withhold(withheld_rendering);
+                    let items = headless_items(
+                        driver.render_refusal_now(route, &rendering, &refusal),
+                        &refusal,
+                    );
+                    (data::refusal_response(items, &source)?, None)
                 }
             }
         }
