@@ -1,3 +1,6 @@
+# rc1 ENGINE lane (!3540, !3550 fix): answer_read sends the session's queued records straight to the carrier (send_queued: write_tls until none is left,
+# then the carrier flush), because tokio-rustls's flush refuses once the session failed and a fatal alert's rest never left (red-proof p76317 job 318184):
+# busbar-core-connector +44 (count2 rule), total +44. PM ACK (main, 2 Dec 2026 PST).
 # PT2a c7 (!3562, W-ENGINE-EARLYCLOSE): the HTTP/2 client preface at an accepted connection's start shows it multiplexes (h2c RST_STREAM no longer closes the session):
 # busbar-core-connector 25879 -> 25907, total 432323 -> 432351 (+28, count2 rule), re-taken on the train (+28 over the rows before it). Recorded in CORE-SIZE-PLAN Admissions; PM ACK (1 Dec PST).
 # PT2a W-TLS-TICKETS (TRANSPORT-TLS T1, LINT-RULES R56/R57; tlsfuzzer session-resumption "sanity - TLS 1.2"): the listener config installs
@@ -160,7 +163,7 @@ busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20434
 busbar-core-admin	22189
-busbar-core-connector	25925
+busbar-core-connector	25969
 busbar-core-oauth2	9312
 busbar-crypto	2724
 busbar-crypto-backend	1406
@@ -177,4 +180,4 @@ busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21366
-total	434137
+total	434181
