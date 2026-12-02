@@ -8,7 +8,7 @@
 //! assumption against the new revision, then set the constant (and only then) to that revision.
 
 /// The rustls git revision whose behaviour was last re-attested by hand (DECISIONS-LOG L1260).
-const ATTESTED_RUSTLS_REV: &str = "6d289cde941b74b0f4e9d69c7abb69226cf8cc03";
+const ATTESTED_RUSTLS_REV: &str = "923985ae285430976c2f63976ce45fce3c37f01a";
 
 fn locked_rustls_revs(lock: &str) -> Vec<String> {
     let mut revs = Vec::new();
