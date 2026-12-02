@@ -1102,3 +1102,81 @@ fn a_listener_or_client_identity_key_leaves_no_copy_once_dropped() {
     }
     proof.assert_absent("a listener key read before the binding is refused");
 }
+
+/// A client trusting exactly `ca_pem` that speaks only `version`, on the facade's own provider.
+fn client_speaking(
+    ca_pem: &str,
+    version: &'static rustls::SupportedProtocolVersion,
+) -> Arc<rustls::ClientConfig> {
+    let facade = anonymous_client(ca_pem);
+    let config = rustls::ClientConfig::builder_with_provider(facade.crypto_provider().clone())
+        .with_protocol_versions(&[version])
+        .unwrap()
+        .with_root_certificates(roots_of(ca_pem))
+        .with_no_client_auth();
+    Arc::new(config)
+}
+
+/// Connect once and drain the server's post-handshake messages (TLS 1.3 NewSessionTicket), then
+/// say how the client connected.
+fn connect_kind(
+    server_cfg: &Arc<ServerConfig>,
+    client_cfg: &Arc<rustls::ClientConfig>,
+) -> rustls::HandshakeKind {
+    let (mut client, mut server) = handshake(
+        Arc::clone(server_cfg),
+        Arc::clone(client_cfg),
+        rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+    )
+    .expect("the handshake completes");
+    pump(&mut client, &mut server).unwrap();
+    client.handshake_kind().expect("the handshake finished")
+}
+
+/// TRANSPORT-TLS T1 (LINT-RULES R56/R57): a listener's binding issues session tickets under its OWN
+/// `ListenerTickets` (per-listener key domain, the 6 h age the facade enforces and advertises,
+/// key-failure WARN). The production path (`off_path::tls::prepare`, once per binding) installs
+/// them: a TLS 1.2 client is sent a `session_ticket` and a TLS 1.3 client a stateless PSK ticket,
+/// each resumes on that listener with no server-side session store, and a ticket another binding
+/// sealed opens nothing here, even from the same `tls:` block.
+#[test]
+fn a_tls_listener_issues_and_resumes_its_own_session_tickets() {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert_pem = cert.pem();
+    let tls = tls_cfg_from(&cert_pem, &signing_key.serialize_pem(), None);
+    let resolver = fixture_resolver(&tls);
+    let binding = |label: &str| {
+        let built = crate::off_path::tls::prepare(label, Some(&tls), &resolver, true)
+            .expect("a capable transport + valid material builds the TLS wrap");
+        // Stateless only: with no session store, only a ticket can resume.
+        let mut config = ServerConfig::clone(&built.config);
+        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        (built.config, Arc::new(config))
+    };
+    let (data_built, data) = binding("data");
+    let (_, admin) = binding("admin");
+    assert!(
+        data_built.ticketer.enabled(),
+        "the listener's config carries a ticketer (TRANSPORT-TLS T1)"
+    );
+    assert_eq!(
+        u64::from(data_built.ticketer.lifetime()),
+        busbar_contract::crypto::tls::TICKET_MAX_AGE.as_secs(),
+        "the advertised ticket lifetime is the ListenerTickets age the facade enforces"
+    );
+    for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+        let client = client_speaking(&cert_pem, version);
+        assert_eq!(connect_kind(&data, &client), rustls::HandshakeKind::Full);
+        assert_eq!(
+            connect_kind(&data, &client),
+            rustls::HandshakeKind::Resumed,
+            "{version:?}: the listener's ticket resumes on that listener"
+        );
+        assert_eq!(
+            connect_kind(&admin, &client),
+            rustls::HandshakeKind::Full,
+            "{version:?}: another binding's ticket opens nothing (R56: one key domain per listener)"
+        );
+    }
+}
