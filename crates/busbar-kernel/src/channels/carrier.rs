@@ -54,6 +54,10 @@ pub const MAX_KEY: usize = 128;
 /// counted.
 const SHORT_STREAM: Duration = Duration::from_secs(10);
 
+/// How long a per-caller held request lives at most (see [`ChannelDriver::with_caller_reauth`]): a subject's
+/// revoked or expired grant stops being presented within this, on every replica (the next open re-reads it).
+pub const CALLER_REAUTH: Duration = Duration::from_secs(60);
+
 /// How many inbound messages a slot buffers before delivery drops (counted).
 pub(crate) const SLOT_QUEUE: usize = 64;
 
@@ -185,6 +189,8 @@ pub(super) struct Lease {
     table: std::sync::Weak<Tables>,
     member: Box<str>,
     resource: usize,
+    /// The subject a per-caller hold counts against (its per-subject cap), if any.
+    subject: Option<[u8; 32]>,
 }
 
 impl Drop for Lease {
@@ -194,7 +200,7 @@ impl Drop for Lease {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .quotas
-                .release(&self.member, self.resource);
+                .release(&self.member, self.resource, self.subject);
         }
     }
 }
@@ -274,6 +280,9 @@ pub struct ChannelDriver {
     wires: Arc<dyn Wires>,
     channels: Arc<Tables>,
     held_generations: AtomicU64,
+    /// How long a per-caller (CH_PER_CALLER) held request lives before core ends it, so the next attach presents
+    /// the subject's credential afresh: the bound on a revoked or expired grant, across replicas.
+    caller_reauth: Duration,
 }
 
 impl ChannelDriver {
@@ -300,6 +309,7 @@ impl ChannelDriver {
             wires,
             channels: Arc::new(Mutex::new(Table::default())),
             held_generations: AtomicU64::new(0),
+            caller_reauth: CALLER_REAUTH,
         }
     }
 
@@ -308,6 +318,13 @@ impl ChannelDriver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .quotas = super::watch::Budget::new(limits);
+        self
+    }
+
+    /// Bound the lifetime of a caller-owned generation.
+    #[must_use]
+    pub fn with_caller_reauth(mut self, every: Duration) -> Self {
+        self.caller_reauth = every.min(Duration::from_secs(3600));
         self
     }
 
@@ -405,18 +422,24 @@ impl ChannelDriver {
         Ok(channel)
     }
 
-    fn reserve_watch(&self, upstream: &str, key: &str) -> Result<(Charge, Lease), RecordsDenied> {
+    fn reserve_watch(
+        &self,
+        upstream: &str,
+        key: &str,
+        subject: Option<[u8; 32]>,
+    ) -> Result<(Charge, Lease), RecordsDenied> {
         let resource = self
             .channels
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .quotas
-            .reserve(upstream, key)
+            .reserve(upstream, key, subject)
             .ok_or(RecordsDenied::Unavailable)?;
         let member = Lease {
             table: Arc::downgrade(&self.channels),
             member: upstream.into(),
             resource,
+            subject,
         };
         let charge = self
             .shared
@@ -469,7 +492,7 @@ impl ChannelDriver {
         // An existing participant generation keeps its original account until a hold can fund
         // promotion. A new hold reserves its separate line quota before any wire opens.
         if req.flags & CH_WATCH != 0 && state.watch.is_none() {
-            state.watch = Some(self.reserve_watch(&upstream.name, req.key)?);
+            state.watch = Some(self.reserve_watch(&upstream.name, req.key, key.subject)?);
         }
         let read_account = (!stdio)
             .then(|| super::budget::ChannelReadAccount::new(req.budget, &self.shared.budget));
@@ -495,6 +518,7 @@ impl ChannelDriver {
         .map_err(|_| RecordsDenied::Unavailable)?;
         let read_buffer = OutputBuffer::with_source(&source, 16 * 1024)
             .map_err(|_| RecordsDenied::Unavailable)?;
+        let opened_at = tokio::time::Instant::now();
         let opened = if stdio {
             self.wires.open(upstream, req).await
         } else {
@@ -566,6 +590,7 @@ impl ChannelDriver {
                 });
         let idle = (!stdio || upstream.command.is_some()).then(|| Duration::from_secs(idle_s));
         let run = Run {
+            opened_at,
             shared: Arc::clone(&self.shared),
             channel: Arc::clone(channel),
             generation: Arc::clone(&generation),
@@ -579,9 +604,11 @@ impl ChannelDriver {
                 framing: req.framing,
                 key: req.key.into(),
                 subject: req.subject,
+                principal: req.principal.map(Into::into),
                 head: req.head.rest().to_vec(),
                 storage: source.clone(),
             }),
+            reauth: (!stdio && key.subject.is_some()).then_some(self.caller_reauth),
         };
         tokio::spawn(run.run(wire, queue, framer, read_buffer));
         Ok(generation)
@@ -630,7 +657,7 @@ impl ChannelDriver {
             {
                 let mut state = channel.state.lock().await;
                 let new = if state.watch.is_none() {
-                    Some(self.reserve_watch(&upstream.name, req.key)?)
+                    Some(self.reserve_watch(&upstream.name, req.key, key.subject)?)
                 } else {
                     None
                 };
@@ -778,6 +805,17 @@ impl UpstreamChannels for ChannelDriver {
                 return Err(RecordsDenied::Invalid);
             }
             let subject = if req.flags & CH_PER_CALLER != 0 {
+                if req.flags & CH_WATCH != 0 {
+                    let principal = req
+                        .principal
+                        .filter(|subject| {
+                            !subject.is_empty() && *subject != crate::auth::native_chain::ANONYMOUS
+                        })
+                        .ok_or(RecordsDenied::Invalid)?;
+                    if req.subject != Some(busbar_contract::crypto::sha256(principal.as_bytes())) {
+                        return Err(RecordsDenied::Invalid);
+                    }
+                }
                 Some(req.subject.ok_or(RecordsDenied::Invalid)?)
             } else {
                 None
@@ -835,11 +873,13 @@ enum End {
 
 /// The tasks of one generation.
 struct Run {
+    opened_at: tokio::time::Instant,
     shared: Arc<Shared>,
     channel: Arc<Channel>,
     generation: Arc<Generation>,
     stdio: bool,
     idle: Option<Duration>,
+    reauth: Option<Duration>,
     reopen: Option<HeldOpen>,
 }
 
@@ -851,6 +891,7 @@ struct HeldOpen {
     framing: u32,
     key: Box<str>,
     subject: Option<[u8; 32]>,
+    principal: Option<Box<str>>,
     head: Vec<u8>,
     storage: busbar_contract::storage::StorageSource,
 }
@@ -858,6 +899,7 @@ struct HeldOpen {
 impl HeldOpen {
     async fn open(&self) -> Result<Wire, RecordsDenied> {
         let req = ChannelReq {
+            principal: self.principal.as_deref(),
             command: None,
             budget: &self.budget,
             exchange: 0,
@@ -892,9 +934,15 @@ impl Run {
             mut hold,
         } = wire;
         let writer = tokio::spawn(write_loop(Arc::clone(&self.generation), write, queue));
-        let poll = self.idle.map_or(Duration::from_secs(3600), |idle| {
-            (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5))
-        });
+        let expires = self.opened_at + self.reauth.unwrap_or(Duration::from_secs(3600 * 24 * 365));
+        let poll = self
+            .idle
+            .into_iter()
+            .chain(self.reauth)
+            .min()
+            .map_or(Duration::from_secs(3600), |every| {
+                (every / 4).clamp(Duration::from_millis(10), Duration::from_secs(5))
+            });
         let mut check = tokio::time::Instant::now() + poll;
         let mut discard_tail = false;
         // The plane's DEMUX tail of each message, written into one buffer the run reuses.
@@ -917,6 +965,8 @@ impl Run {
                     Err(_) => break End::Wire,
                 };
                 tokio::select! {
+                    biased;
+                    () = tokio::time::sleep_until(expires), if self.reauth.is_some() => break End::Idle,
                     got = read.read(loan) => match got {
                         Ok(0) => break End::Eof,
                         Err(_) => break End::Wire,
@@ -955,7 +1005,7 @@ impl Run {
                     // A clean stream end keeps holders and the generation identity, and never loops tight: a stream
                     // that ended within SHORT_STREAM of its open counts as an end under the respawn window, so a member
                     // that answers and closes at once is reopened 100 ms doubling and then held off (its holds end);
-                    // a long stream's clean end waits the first delay.
+                    // a long stream's clean end waits the first delay. A caller-owned stream still ends at its reauth.
                     let now = Instant::now();
                     let next = {
                         let mut state = self.channel.state.lock().await;
@@ -971,8 +1021,16 @@ impl Run {
                         Spawn::After(wait) => wait,
                         Spawn::Tripped => break 'streams End::Wire,
                     };
-                    tokio::time::sleep(wait).await;
-                    match reopen.open().await {
+                    let opening = async {
+                        tokio::time::sleep(wait).await;
+                        reopen.open().await
+                    };
+                    let opened = tokio::select! {
+                        biased;
+                        () = tokio::time::sleep_until(expires), if self.reauth.is_some() => break 'streams End::Idle,
+                        opened = opening => opened,
+                    };
+                    match opened {
                         Ok(wire) => {
                             read = wire.read;
                             hold = wire.hold;

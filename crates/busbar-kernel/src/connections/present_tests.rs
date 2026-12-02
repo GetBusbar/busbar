@@ -204,3 +204,77 @@ async fn an_upstream_without_a_caller_connection_is_never_presented() {
         );
     }
 }
+
+#[tokio::test]
+async fn held_grant_revoke_is_scoped_and_cannot_miss_a_revoke_before_poll() {
+    let rig = Rig::new().await;
+    let connections = Arc::new(rig.replica());
+    let grants = SeatGrants::new(
+        connections.clone(),
+        Namespace {
+            plugin: "plane-a".into(),
+            name: "tools".into(),
+            instance: 3,
+            slot: 0,
+        },
+    );
+    let mut alice = grants.revoked("alice", "upstream-x");
+    connections
+        .revoke(&plane(), "bob", "upstream-x")
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(1), &mut alice)
+            .await
+            .is_err(),
+        "another subject cannot cancel Alice's stream"
+    );
+    connections
+        .revoke(&plane(), "alice", "upstream-x")
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), alice)
+        .await
+        .unwrap();
+
+    let before_poll = grants.revoked("alice", "upstream-x");
+    connections
+        .update(&plane(), "alice", "upstream-x", b"")
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), before_poll)
+        .await
+        .unwrap();
+    assert!(
+        connections
+            .grant(&plane(), "alice", "upstream-x")
+            .await
+            .is_none(),
+        "an empty update removes custody and ends existing holds"
+    );
+}
+
+#[tokio::test]
+async fn a_held_grant_receiver_that_lags_revocations_fails_closed() {
+    let rig = Rig::new().await;
+    let connections = Arc::new(rig.replica());
+    let grants = SeatGrants::new(
+        connections.clone(),
+        Namespace {
+            plugin: "plane-a".into(),
+            name: "tools".into(),
+            instance: 3,
+            slot: 0,
+        },
+    );
+    let alice = grants.revoked("alice", "upstream-x");
+    for _ in 0..65 {
+        connections
+            .revoke(&plane(), "bob", "upstream-x")
+            .await
+            .unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(1), alice)
+        .await
+        .unwrap();
+}

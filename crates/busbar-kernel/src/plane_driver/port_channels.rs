@@ -111,6 +111,8 @@ pub struct ChannelAttach<'a> {
     pub key: &'a str,
     /// The request's verified subject scope, for `CH_PER_CALLER`.
     pub subject: Option<[u8; 32]>,
+    /// The request's verified ID_SUBJECT text (never the anonymous one), for a per-caller held request's grant.
+    pub principal: Option<&'a str>,
     /// The nested H_METHOD, H_PATH, PAIR* of a held-request channel (`core_carrier::HTTP`); empty otherwise.
     pub head: &'a [u8],
 }
@@ -272,13 +274,24 @@ impl ChannelHost for UpstreamHost {
             attach.framing,
             attach.subject,
         );
-        // The hold outlives the answer that stated it: its key and tail are copied once, when it is stated
-        // (at most 64 holds a session, each key at most 128 bytes, each tail at most the 64 KiB body plus its head).
+        // The hold outlives the answer that stated it: its key, tail and principal are copied once, when it is
+        // stated (at most 64 holds a session, each key at most 128 bytes, each tail at most the 64 KiB body plus its
+        // head).
         let key = bytes::Bytes::copy_from_slice(attach.key.as_bytes());
         let head = bytes::Bytes::copy_from_slice(attach.head);
+        let principal = attach
+            .principal
+            .map(|principal| bytes::Bytes::copy_from_slice(principal.as_bytes()));
         let opening = Box::pin(async move {
             let key = std::str::from_utf8(&key).map_err(|_| RecordsDenied::Invalid)?;
+            let principal = match &principal {
+                Some(principal) => {
+                    Some(std::str::from_utf8(principal).map_err(|_| RecordsDenied::Invalid)?)
+                }
+                None => None,
+            };
             let attach = ChannelAttach {
+                principal,
                 exchange,
                 carrier,
                 flags,
@@ -341,6 +354,7 @@ impl UpstreamHost {
             framing: attach.framing,
             key: attach.key,
             subject: attach.subject,
+            principal: attach.principal,
             head: Records::new(attach.head),
         };
         let attachment = self.channels.attach(&who, &upstream, req).await?;
