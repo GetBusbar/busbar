@@ -11,7 +11,7 @@
 //! `config` must open an empty dataset on every open
 //! (store-memory does; for a file-backed store write the instance name into the path with the literal token
 //! `{instance}`, which the suite replaces in `config` before each open; `{instance_index}` is the instance's
-//! number in open order, for instances that share one server).
+//! ordinal in open order, from 1, for instances that share one server).
 //!
 //! The conformance module and the slot seal exist only under the `test-seal` feature (a plugin crate's
 //! dev-dependency opt-in, STH-ROWS D-7); without it the suite panics with that instruction.
@@ -184,14 +184,14 @@ mod cases {
     }
 
     /// The cases in the order the suite opens their instances (`check` is the DRY_RUN open). A case's
-    /// position is its `{instance_index}`; a case added to the suite is added here in its place.
+    /// position from 1 is its `{instance_index}`; a case added to the suite is added here in its place.
     const OPEN_ORDER: [&str; 11] = [
         "check", "info", "8.1", "8.2", "8.2b", "8.2c", "8.3", "8.4", "c13", "c20", "atomic",
     ];
 
     /// The operator config for instance `name` (`store-<case>`): `{instance}` becomes the name and
-    /// `{instance_index}` the case's number in [`OPEN_ORDER`], so instances that share one server can be
-    /// isolated by number (a database index, a schema suffix).
+    /// `{instance_index}` the case's ordinal in [`OPEN_ORDER`] (1 for `check`, never 0), so instances
+    /// that share one server can be isolated by number (a database index, a schema suffix).
     fn config_for(config: &[u8], name: &str) -> Vec<u8> {
         const TOKEN: &[u8] = b"{instance}";
         const INDEX: &[u8] = b"{instance_index}";
@@ -199,6 +199,7 @@ mod cases {
         let index = OPEN_ORDER
             .iter()
             .position(|c| *c == case)
+            .map(|position| position + 1)
             .unwrap_or_else(|| panic!("store case `{case}` is not in OPEN_ORDER"))
             .to_string();
         let mut out = Vec::with_capacity(config.len());
