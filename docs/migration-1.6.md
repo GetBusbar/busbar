@@ -1395,6 +1395,9 @@ Auth revision 2 and plane revision 4 (H-MCP-AUTHZ) are ADDED items: an image bui
 A caller-connection style that wants to connect after the member's challenge states `STYLE_CALLER | STYLE_CHALLENGE`
 and reads `L_CHALLENGE` and `L_PRIOR_GRANT` on BEGIN; a plane states the member's `Bearer` challenge as
 `F_MEMBER_REFUSAL` beside `FC_AUTH` (see [plugins](plugins.md)).
+Plane revision 5 (owner ruling R6.15) is one ADDED item, the fact `F_ASK_PENDING`: a plane that relays an ask on an
+output-gated route states it so the held output is screened and handed on at once; an image built earlier keeps
+loading unchanged and its output windows are held as before.
 The trait also keeps `verify_io` (`M_VERIFY_IO`, slot 6): the verify an image declares instead of `verify`
 when its check needs I/O. It receives the request as records (Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, one
 PAIR per header, Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED after an ISSUED_WANTED lookup, then FACT(F_NOW_S)) and

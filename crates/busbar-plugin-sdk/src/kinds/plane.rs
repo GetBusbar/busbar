@@ -1535,6 +1535,20 @@ crate::kind! {
                 /// CH_WATCH on CARRIER_STDIO, W_UPSTREAM or UP_BODY without it, a body over
                 /// CH_BODY_MAX, or any of it from an image built below revision 4 is FAULT BadRecords.
                 CH_WATCH: u32 = 4, since = 4;
+
+                /// Plane revision 5 (F4 asks on output-gated routes; owner ruling R6.15 (ii), 1 Dec 21:10 PST: one additive
+                /// word), a protocol fact (FACT number): the client output of this `piece` answer (FROM_UPSTREAM, or the
+                /// FROM_CORE answer, e.g. P_COMMITTED, that writes an ask once its record exists) is an ask the caller
+                /// must answer before the far end goes on (a sampling or elicitation request the far end sent,
+                /// relayed under RQ_OUTPUT). 1 = an ask is pending; 0 = none is, the same as
+                /// absent. Core reads it only on an output-gated unit: while the unit's latest piece answer states 1, its
+                /// held output window is due at once (screened and handed on, the same as a full window) instead of
+                /// being held to full or END; the next piece answer of that unit without it (or with 0) clears it, and
+                /// the window is held as before. On any other unit it changes nothing. Stated beside the answer's
+                /// to-client records, at most once. As FACT_TEXT, with any other value, twice, with no to-client
+                /// record, in any other answer, or from an image built below revision 5 it is FAULT BadRecords. Absent
+                /// = the window is held exactly as at revision 4.
+                F_ASK_PENDING: u32 = 0x20F, since = 5;
             }
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
@@ -1726,6 +1740,10 @@ crate::kind! {
 
             /// The longest body a hold's held request carries (its UP_BODY* together): 64 KiB.
             pub const CH_BODY_MAX: usize = 65_536;
+
+            /// The plane revision that introduced F_ASK_PENDING (its `since`, the fourth ADDED constant): an image
+            /// built below it cannot state the fact.
+            pub const F_ASK_PENDING_SINCE: u32 = ADDED_CONST_SINCE[3];
 
             /// Whether `target` is one ORIGIN-RELATIVE target (UP_ORIGIN_PATH, plane revision 2, as 2A-sec
             /// ruled): path-absolute (it begins with `/`), so it names no scheme and no authority;
