@@ -65,7 +65,7 @@ pub(crate) fn settled_approvals(
                 written
                     .entry(section.clone())
                     .or_default()
-                    .insert(fragment.name.clone(), fragment.value.clone());
+                    .insert(fragment.name.clone(), (*fragment.value).clone());
             }
         }
     }

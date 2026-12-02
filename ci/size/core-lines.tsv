@@ -1,3 +1,5 @@
+# rc1 train !3524 credential typecheck (W-SECJSON): busbar 55512 -> 55517 (+5: registration_bindings reads style and settings keys in place from the bag,
+# min3_settled to_yaml builds under SecureYaml), busbar-kernel 197990 -> 197985 (-5), total 434090 unchanged. Counted by the core_lines.rs count_tree rule (port). CORE-SIZE-PLAN Admissions.
 # rc1 train lint fix (!3540, W-ENGINE-TRAIN-3): busbar-contract 20433 -> 20434, total 434089 -> 434090 (+1) = json_tree.rs `type SpellNumber<'n>`, the named
 # number-speller type clippy::type_complexity requires (lint 1/2 job 308624); no #[allow]. Counted by the core_lines.rs count_tree rule. Recorded in CORE-SIZE-PLAN Admissions.
 # PT2a rc1 engine integration train (!3540, mr/engine-rc1-train, members !3517 !3519-!3524 !3528 !3532-!3536 !3539): rows re-taken at the train tip 01d9239144
@@ -145,7 +147,7 @@
 # by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # Dev skew since the !3421 re-take (dev f8207e309e, counted by core_lines.rs count_tree): total 432204 -> 432219, +15 = busbar-core-oauth2 +9 (1dc3ed2ac7, RFC 8414 document lists private_key_jwt and ES256/PS256, merge d3fbeda0a6), busbar-ffi +9 (3e6c4837a0, aikido mac_acl AclText owning type, merge 0aa0af8474), busbar-core-admin +1 (823347b276, xdialect check 4 handlers.rs), busbar -2, busbar-migrate -2. Each merged with no engine test shard run, so the gate never saw it (dev test 260200 red on this row). Rows re-taken at that tip. PM ACK pending under the 28 Nov ruling (CORE-SIZE-PLAN admissions).
 # crate	lines
-busbar	55512
+busbar	55517
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20434
@@ -155,7 +157,7 @@ busbar-core-oauth2	9312
 busbar-crypto	2718
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	197990
+busbar-kernel	197985
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377

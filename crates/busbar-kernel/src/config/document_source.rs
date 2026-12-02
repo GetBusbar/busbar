@@ -110,9 +110,7 @@ impl SourceDocument {
         // Record explicit numeric spelling at the resolved append index before removals shift it.
         if let Some(set) = stage.get("set") {
             for ((_, value), (path, _)) in set.members().zip(&prepared.set) {
-                let mut path = plain(path);
-                collect_numbers(value, &mut path, &mut self.spellings.values);
-                path.zeroize();
+                collect_numbers(value, &mut path.clone(), &mut self.spellings.values);
             }
         }
         // Removals use original-snapshot paths. Mirror the same descending traversal for every
@@ -292,27 +290,33 @@ fn shift_after_remove<T: Zeroize>(map: &mut PathMap<T>, removed: &[SecureString]
     }
 }
 
-fn collect_numbers(value: View<'_>, path: &mut Vec<String>, values: &mut PathMap<SecureString>) {
+/// Every explicit number under `value`, by its plain path. The path is held in wiping custody while it is walked
+/// (a member name is written text); [`plain`] copies it only into the spelling map, which wipes its keys.
+fn collect_numbers(
+    value: View<'_>,
+    path: &mut Vec<SecureString>,
+    values: &mut PathMap<SecureString>,
+) {
     match value.kind() {
         JsonKind::Number => {
             let lexeme = value
                 .number_text()
                 .map(SecretText::expose)
                 .unwrap_or_default();
-            values.0.insert(path.clone(), SecureString::from(lexeme));
+            values.0.insert(plain(path), SecureString::from(lexeme));
         }
         JsonKind::Object => {
             for (key, value) in value.members() {
-                path.push(key.expose().to_owned());
+                path.push(SecureString::from(key.expose()));
                 collect_numbers(value, path, values);
-                path.pop().expect("path member").zeroize();
+                path.pop();
             }
         }
         JsonKind::Array => {
             for (index, value) in value.items().enumerate() {
-                path.push(index.to_string());
+                path.push(SecureString::from(index.to_string()));
                 collect_numbers(value, path, values);
-                path.pop().expect("path member").zeroize();
+                path.pop();
             }
         }
         _ => {}

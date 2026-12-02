@@ -232,7 +232,7 @@ fn fetch_tokens(paths: &[EndpointPath]) -> Vec<Vec<String>> {
 fn at_fetch_positions<'v>(
     doc: SecureJsonView<'v>,
     paths: &[EndpointPath],
-) -> Vec<(Vec<String>, SecureJsonView<'v>)> {
+) -> Vec<(Vec<SecureString>, SecureJsonView<'v>)> {
     let mut out = Vec::new();
     for pattern in fetch_tokens(paths) {
         walk(doc, &pattern, &mut Vec::new(), &mut out);
@@ -262,12 +262,12 @@ pub(crate) fn at_browser_redirect_positions<'v>(
 }
 
 /// The nodes under `node` the rest of `pattern` names (`*` = every member or element); a position reached twice
-/// is kept once.
+/// is kept once. The position is held in wiping custody (a member name is written text).
 fn walk<'v>(
     node: SecureJsonView<'v>,
     pattern: &[String],
-    at: &mut Vec<String>,
-    out: &mut Vec<(Vec<String>, SecureJsonView<'v>)>,
+    at: &mut Vec<SecureString>,
+    out: &mut Vec<(Vec<SecureString>, SecureJsonView<'v>)>,
 ) {
     let Some((head, rest)) = pattern.split_first() else {
         if !out.iter().any(|(p, _)| p == at) {
@@ -279,7 +279,7 @@ fn walk<'v>(
         JsonKind::Object => {
             for (key, child) in node.members() {
                 if head == "*" || key.eq_str(head) {
-                    at.push(key.expose().to_owned());
+                    at.push(SecureString::from(key.expose()));
                     walk(child, rest, at, out);
                     at.pop();
                 }
@@ -288,7 +288,7 @@ fn walk<'v>(
         JsonKind::Array => {
             for (i, child) in node.items().enumerate() {
                 if head == "*" || *head == i.to_string() {
-                    at.push(i.to_string());
+                    at.push(SecureString::from(i.to_string()));
                     walk(child, rest, at, out);
                     at.pop();
                 }
@@ -697,11 +697,11 @@ fn secret_handle(raw: &[u8]) -> Option<u32> {
 }
 
 /// The RFC 6901 pointer of the concrete position `at`.
-fn pointer_of(at: &[String]) -> String {
+fn pointer_of<T: AsRef<str>>(at: &[T]) -> String {
     let mut out = String::new();
     for token in at {
         out.push('/');
-        out.push_str(&token.replace('~', "~0").replace('/', "~1"));
+        out.push_str(&token.as_ref().replace('~', "~0").replace('/', "~1"));
     }
     out
 }
@@ -874,12 +874,12 @@ fn canonical_host(host: &str) -> Option<Host> {
 }
 
 /// Whether the pointer `pattern` (`*` = any key or index, as the config binder reads it) names `at`.
-fn names(pattern: &[String], at: &[String]) -> bool {
+fn names(pattern: &[String], at: &[SecureString]) -> bool {
     pattern.len() == at.len()
         && pattern
             .iter()
             .zip(at.iter())
-            .all(|(p, a)| p == "*" || p == a)
+            .all(|(p, a)| p == "*" || p.as_str() == a.as_str())
 }
 
 /// The unescaped RFC 6901 tokens of a describe pointer, read by the one parser the endpoint paths are judged with

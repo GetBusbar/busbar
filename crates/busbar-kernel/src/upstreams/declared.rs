@@ -233,7 +233,7 @@ impl Declared {
                     refused.push(format!(
                         "{path}/{key}: a plane cannot return a core-owned field"
                     ));
-                } else if moved_from_legacy(self.legacy.view(), &name, key, stated) {
+                } else if moved_from_legacy(self.legacy.view(), name, key, stated) {
                     moved = true;
                 } else {
                     refused.push(format!(
@@ -510,12 +510,12 @@ pub fn declared_with_library(
                 continue;
             }
         };
-        match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, sugars, anchor) {
+        match UpstreamDef::from_config_at(name, &at, &entry, &cfg, sugars, anchor) {
             Ok(mut def) => {
                 def.insecure_transport = acceptance;
                 if let (Some(auth), Some(config)) = (def.auth.as_mut(), cfg.auth.as_ref()) {
                     if !matches!(config.form, UpstreamAuthForm::Instance(_)) {
-                        auth.instance = implicit_identity(instance, &name);
+                        auth.instance = implicit_identity(instance, name);
                     }
                 }
                 let target_protocol = if lend_protocol || connection.provider.is_some() {
@@ -523,13 +523,9 @@ pub fn declared_with_library(
                 } else {
                     None
                 };
-                definitions.insert(
-                    name.clone().into_boxed_str(),
-                    Arc::new(def),
-                    target_protocol,
-                );
-                parsed.insert(name.clone().into_boxed_str(), cfg);
-                origins.insert(name.into_boxed_str(), path.clone());
+                definitions.insert(Box::from(name), Arc::new(def), target_protocol);
+                parsed.insert(Box::from(name), cfg);
+                origins.insert(Box::from(name), path.clone());
                 if let Some(provider) = connection.provider {
                     references.push((at, provider));
                 }
@@ -665,7 +661,7 @@ fn node<'a>(mut value: View<'a>, tokens: &[String]) -> Result<Option<View<'a>>, 
 fn registrations<'a>(
     authored: View<'a>,
     pointers: &[&str],
-) -> Result<Vec<(String, String, View<'a>)>, Vec<String>> {
+) -> Result<Vec<(&'a str, String, View<'a>)>, Vec<String>> {
     if pointers.len() > MAX_PATHS {
         return Err(vec![
             "at most four upstream registration paths are allowed".into()
@@ -708,7 +704,7 @@ fn registrations<'a>(
             {
                 return Err(vec![format!("{pointer}: a registration name must use 1..={} lowercase letters, digits, _, . or -", super::MAX_NAME)]);
             }
-            if !names.insert(name.to_string()) {
+            if !names.insert(name) {
                 return Err(vec![format!(
                     "registration '{name}' is declared more than once in this instance"
                 )]);
@@ -725,7 +721,7 @@ fn registrations<'a>(
             }
             path.push('/');
             path.push_str(&escaped(name));
-            members.push((name.to_string(), path, value));
+            members.push((name, path, value));
         }
     }
     Ok(members)

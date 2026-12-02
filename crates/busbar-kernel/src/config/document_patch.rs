@@ -1048,12 +1048,10 @@ fn json_to_yaml(value: View<'_>) -> Result<Yaml, PatchError> {
                 .map(SecretText::expose)
                 .unwrap_or_default(),
         ),
+        // Each text is copied once, into wiping custody, and handed to the tree being built (itself guarded).
         JsonKind::String => Yaml::Text(
-            value
-                .as_text()
-                .map(SecretText::expose)
-                .unwrap_or_default()
-                .to_owned(),
+            SecureString::from(value.as_text().map(SecretText::expose).unwrap_or_default())
+                .into_string(),
         ),
         JsonKind::Array => {
             let mut result = SecureYaml::new(Yaml::Array(Vec::with_capacity(value.len())));
@@ -1067,10 +1065,10 @@ fn json_to_yaml(value: View<'_>) -> Result<Yaml, PatchError> {
             let mut result = SecureYaml::new(Yaml::Map(Vec::new()));
             for (key, value) in value.members() {
                 let value = json_to_yaml(value)?;
-                result
-                    .as_mapping_mut()
-                    .expect("mapping")
-                    .insert_key(Yaml::Text(key.expose().to_owned()), value);
+                result.as_mapping_mut().expect("mapping").insert_key(
+                    Yaml::Text(SecureString::from(key.expose()).into_string()),
+                    value,
+                );
             }
             result.take()
         }

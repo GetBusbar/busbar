@@ -1543,46 +1543,41 @@ pub(crate) fn registration_bindings(
     operator_names: &std::collections::BTreeSet<String>,
     declared: &mut std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
 ) -> Result<RegistrationBindings, String> {
-    struct Operator {
-        name: String,
-        module: String,
-        style: Option<String>,
-        settings_keys: Vec<String>,
+    struct Operator<'c> {
+        name: &'c str,
+        module: &'c str,
+        config: busbar_contract::secure::SecureJson,
     }
     let operators = instances
         .iter()
         .filter(|one| one.kind == KindCode::Auth && operator_names.contains(&one.name))
         .map(|one| {
-            // The bag stays in custody; only derived facts leave it: the style word and the settings' key names.
+            // The bag stays in custody: the style word and the settings' key names are read from it in place.
             let config = busbar_contract::secure::SecureJson::parse(&one.config)
                 .map_err(|_| format!("auth.{}: its settings are not valid JSON", one.name))?;
-            let config = config.view();
             Ok(Operator {
-                name: one.name.clone(),
-                module: one.identity.clone(),
-                style: config
-                    .get("style")
-                    .and_then(|style| style.as_text())
-                    .map(|style| style.expose().to_owned()),
-                settings_keys: config
-                    .get("settings")
-                    .map(|settings| {
-                        settings
-                            .members()
-                            .map(|(key, _)| key.expose().to_owned())
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                name: &one.name,
+                module: &one.identity,
+                config,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let views: Vec<_> = operators
         .iter()
-        .map(|one| busbar_kernel::auth_bindings::OperatorAuth {
-            name: &one.name,
-            module: &one.module,
-            style: one.style.as_deref(),
-            settings_keys: one.settings_keys.iter().map(String::as_str).collect(),
+        .map(|one| {
+            let config = one.config.view();
+            busbar_kernel::auth_bindings::OperatorAuth {
+                name: one.name,
+                module: one.module,
+                style: config
+                    .get("style")
+                    .and_then(|style| style.as_text())
+                    .map(busbar_contract::secure::SecretText::expose),
+                settings_keys: config
+                    .get("settings")
+                    .map(|settings| settings.members().map(|(key, _)| key.expose()).collect())
+                    .unwrap_or_default(),
+            }
         })
         .collect();
     let styles = registry.outbound_styles();
