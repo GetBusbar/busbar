@@ -48,6 +48,12 @@ use crate::upstreams::{UpstreamDef, DEFAULT_IDLE_S};
 /// The longest channel key (§8.6 ChanRec).
 pub const MAX_KEY: usize = 128;
 
+/// A held stream that ends cleanly sooner than this after it opened counts as an end of the channel (the respawn
+/// window paces its reopen and holds it off after the fifth): a member that answers and closes at once is not
+/// re-requested in a tight loop (PT2B review #10). A longer stream's clean end (a member's own stream lifetime) is not
+/// counted.
+const SHORT_STREAM: Duration = Duration::from_secs(10);
+
 /// How many inbound messages a slot buffers before delivery drops (counted).
 pub(crate) const SLOT_QUEUE: usize = 64;
 
@@ -893,6 +899,8 @@ impl Run {
         let mut discard_tail = false;
         // The plane's DEMUX tail of each message, written into one buffer the run reuses.
         let mut tail = Vec::new();
+        // When the stream in hand opened: an end soon after it is a failure the respawn window counts (#10).
+        let mut stream_opened = Instant::now();
         let end = 'streams: loop {
             let end = 'reads: loop {
                 if self.generation.stopping.load(Ordering::Acquire) {
@@ -944,12 +952,31 @@ impl Run {
                     // Close the previous wire before opening its replacement.
                     drop(std::mem::replace(&mut read, Box::new(tokio::io::empty())));
                     drop(std::mem::replace(&mut hold, Box::new(())));
-                    // No tight EOF loop; a clean stream end keeps holders and the generation identity.
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    // A clean stream end keeps holders and the generation identity, and never loops tight: a stream
+                    // that ended within SHORT_STREAM of its open counts as an end under the respawn window, so a member
+                    // that answers and closes at once is reopened 100 ms doubling and then held off (its holds end);
+                    // a long stream's clean end waits the first delay.
+                    let now = Instant::now();
+                    let next = {
+                        let mut state = self.channel.state.lock().await;
+                        if now.saturating_duration_since(stream_opened) < SHORT_STREAM
+                            && state.respawn.ended(now)
+                        {
+                            self.shared.events.tripped(&self.generation.upstream);
+                        }
+                        state.respawn.next_held(now)
+                    };
+                    let wait = match next {
+                        Spawn::Now => super::respawn::delay(1).unwrap_or(Duration::ZERO),
+                        Spawn::After(wait) => wait,
+                        Spawn::Tripped => break 'streams End::Wire,
+                    };
+                    tokio::time::sleep(wait).await;
                     match reopen.open().await {
                         Ok(wire) => {
                             read = wire.read;
                             hold = wire.hold;
+                            stream_opened = Instant::now();
                             match Framer::bounded(
                                 self.generation.framing,
                                 reopen.storage.clone(),

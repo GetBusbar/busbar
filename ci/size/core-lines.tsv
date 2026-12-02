@@ -1,3 +1,5 @@
+# PT2a F2 C.1 PT2B review #10 (W-F2-HOLD, MR !3502): a held stream that ends at once is paced by the respawn window and
+# held off: busbar-kernel 198748 -> 198766 (+18); total 433636 -> 433654 (+18). Recorded in CORE-SIZE-PLAN Admissions; PM ACK owed.
 # PT2a F2 C.1 (W-F2-HOLD, MR !3502): the HTTP hold model (CH_WATCH holds on held-request channels, the hold body,
 # per-member and instance hold budgets, transparent reopen, plane revision 4 codec): busbar 55478 -> 55531 (+53),
 # busbar-kernel 197878 -> 198748 (+870), busbar-plugin-sdk 37412 -> 37469 (+57); total 432656 -> 433636 (+980). Recorded in
@@ -142,7 +144,7 @@ busbar-core-oauth2	9310
 busbar-crypto	2718
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	198748
+busbar-kernel	198766
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -154,4 +156,4 @@ busbar-plugin-sdk	37469
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21217
-total	433636
+total	433654
