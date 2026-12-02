@@ -305,6 +305,7 @@ fn shared(table: Option<ConnTable>) -> SeatShared {
         table,
         section_groups: BTreeMap::new(),
         trust: None,
+        plane_trust: None,
         registration_auth: BTreeMap::new(),
         caller_grants: None,
         journal: Arc::default(),
@@ -1542,6 +1543,7 @@ impl Drop for CommandAdmission {
 
 fn channel(admission: &CommandAdmission) -> ChannelReq<'_> {
     ChannelReq {
+        principal: None,
         budget: &admission.unit,
         command: Some(&admission.authority),
         exchange: 1,
@@ -3291,6 +3293,8 @@ mod held_http_credential {
     #[derive(Default)]
     struct HeldTable {
         opened: Mutex<Vec<Opened>>,
+        /// Each open's body, as the opening carries it.
+        bodies: Mutex<Vec<Vec<u8>>>,
     }
 
     impl Conns for HeldTable {
@@ -3315,6 +3319,7 @@ mod held_http_credential {
                 .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
                 .collect();
             self.opened.lock().unwrap().push((fields, require_secure));
+            self.bodies.lock().unwrap().push(desc.body.to_vec());
             Err(ConnError::Refused)
         }
         fn write(
@@ -3364,6 +3369,7 @@ mod held_http_credential {
     struct Minting {
         calls: AtomicUsize,
         refuses: bool,
+        hashes: Mutex<Vec<Option<[u8; 32]>>>,
     }
 
     fn undeclared<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
@@ -3376,7 +3382,7 @@ mod held_http_credential {
 
     impl AuthPort for Minting {
         fn facts(&self) -> u64 {
-            0
+            busbar_plugin_sdk::auth::FB_NEEDS_BODY_HASH
         }
         fn cred_headers(&self) -> &[Box<str>] {
             &[]
@@ -3413,6 +3419,7 @@ mod held_http_credential {
         ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
             Box::pin(async move {
                 self.calls.fetch_add(1, Ordering::SeqCst);
+                self.hashes.lock().unwrap().push(req.body_sha256);
                 assert!(
                     req.url.starts_with("https://named.internal/plane-a/"),
                     "the binding is asked for the held request's own target: {}",
@@ -3535,6 +3542,8 @@ mod held_http_credential {
         bound: BTreeMap<Box<str>, HeldAuth>,
     ) -> UpstreamHttp {
         UpstreamHttp {
+            grants: None,
+            available: Arc::new(|_| true),
             owner: seat_owner(7),
             instance: Arc::from("mcp"),
             table: table_over(
@@ -3554,8 +3563,12 @@ mod held_http_credential {
     /// The plane's head: its own `authorization` and a forged sealed-fields line among its lines.
     fn request() -> HeldRequest<'static> {
         HeldRequest {
+            per_caller: false,
+            principal: None,
             method: "GET",
             path: "/sse",
+            body: &[],
+            storage: ChannelBudget::new().instance().unit().storage(),
             headers: vec![
                 ("accept", &b"text/event-stream"[..]),
                 ("Authorization", &b"Bearer plane-forged"[..]),
@@ -3580,6 +3593,39 @@ mod held_http_credential {
     /// channel), a binding that was not opened, and a credential call that fails are each refused
     /// before any dial, never sent bare. A registration with no `auth:` is sent as the plane wrote
     /// it, but never with a sealed-fields line the plane forged.
+    #[tokio::test]
+    async fn held_post_signs_its_real_body_and_sends_it_with_the_opening() {
+        let split = split();
+        let set = SeatMemberSet::of("mcp", &split.definitions).unwrap();
+        let port = Arc::new(Minting::default());
+        let table = Arc::new(HeldTable::default());
+        let seat = held(&set, &table, bound(&set, port.clone()));
+        let mut post = request();
+        post.method = "POST";
+        post.body = b"{\"method\":\"subscriptions/listen\"}";
+        post.headers.push(("Content-Length", b"99999"));
+        assert!(seat
+            .open(&split.definitions.get("named").unwrap(), post)
+            .await
+            .is_err());
+        assert_eq!(
+            port.hashes.lock().unwrap().as_slice(),
+            &[Some(busbar_contract::crypto::sha256(
+                b"{\"method\":\"subscriptions/listen\"}"
+            ))]
+        );
+        let opened = table.opened.lock().unwrap();
+        assert!(
+            values(&opened[0].0, "content-length").is_empty(),
+            "the plane's length line is dropped: the framer states the body's own"
+        );
+        assert_eq!(
+            table.bodies.lock().unwrap().as_slice(),
+            &[b"{\"method\":\"subscriptions/listen\"}".to_vec()],
+            "the body rides the opening, exactly as signed"
+        );
+    }
+
     #[tokio::test]
     async fn a_held_http_request_presents_the_registrations_bound_credential_and_is_never_sent_bare(
     ) {
@@ -3660,3 +3706,19 @@ mod held_http_credential {
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+#[test]
+fn an_empty_held_path_preserves_the_configured_endpoint() {
+    for base in [
+        "https://member.example/mcp",
+        "https://member.example/mcp/",
+        "https://member.example/mcp?session=x",
+        "https://member.example",
+    ] {
+        assert_eq!(super::joined(base, ""), base);
+    }
+    assert_eq!(
+        super::joined("https://member.example/base", "/events"),
+        "https://member.example/base/events"
+    );
+}
