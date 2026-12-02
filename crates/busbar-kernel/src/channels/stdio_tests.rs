@@ -63,6 +63,7 @@ fn req(carrier: u32, framing: u32, head: &[u8]) -> ChannelReq<'_> {
     static UNIT: std::sync::LazyLock<super::budget::UnitBudget> =
         std::sync::LazyLock::new(|| super::budget::ChannelBudget::new().instance().unit());
     ChannelReq {
+        principal: None,
         budget: &UNIT,
         command: None,
         exchange: 1,

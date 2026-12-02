@@ -37,6 +37,8 @@ struct Scripted {
     picks: Mutex<VecDeque<Pick>>,
     pieces: Mutex<VecDeque<FarPiece>>,
     failure: Option<&'static str>,
+    /// The attempt in hand was a caller-mode member's uncredentialed first contact (IF §12.12 C1).
+    uncredentialed: bool,
 }
 
 impl FarEnd for Scripted {
@@ -86,6 +88,10 @@ impl FarEnd for Scripted {
 
     fn failure(&self, _: &Pass<Route>) -> Option<&'static str> {
         self.failure
+    }
+
+    fn uncredentialed(&self, _: &Pass<Route>) -> bool {
+        self.uncredentialed
     }
 
     async fn write(&self, _: &Pass<Route>, _: OutboundRequest) -> bool {
@@ -547,4 +553,51 @@ fn the_summary_keeps_the_installed_policy_and_terminal_walk_detail() {
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0]["route_policy"], "rank-by-cost");
     assert_eq!(summaries[0]["walk_detail"], "no healthy members");
+}
+
+/// IF §12.12 C1 side effect (H-MCP-AUTHZ): a caller-mode member that served the uncredentialed first contact without
+/// a challenge served the caller anonymously, and the unit's summary records `credential=none-unchallenged`; a unit
+/// served any other way states no credential attribute.
+#[test]
+fn a_first_contact_served_unchallenged_records_the_credential_attribute() {
+    for uncredentialed in [true, false] {
+        let seen = Seen::default();
+        tracing::subscriber::with_default(
+            tracing_subscriber::registry().with(seen.clone()),
+            || {
+                let unit = UnitSummary::start(&Arc::from("plane")).unwrap();
+                let token = token();
+                let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+                    let far = Scripted {
+                        uncredentialed,
+                        ..Scripted::default()
+                    };
+                    far.picks.lock().unwrap().push_back(pick("east"));
+                    far
+                };
+                let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+                let walk = EgressWalk::new(&make, &token, &targets, &verify)
+                    .log(Some(Arc::clone(unit.log())));
+                let mut members = walk.members();
+                let wants = Wants::default();
+                let member = finish(members.next(&wants)).expect("the member is picked");
+                members.served(&member);
+                unit.finish(&UnitEnd {
+                    walk: Some("served"),
+                    ..UnitEnd::default()
+                });
+            },
+        );
+        let summaries = seen.summaries.lock().unwrap();
+        assert_eq!(summaries.len(), 1);
+        if uncredentialed {
+            assert_eq!(summaries[0]["credential"], "none-unchallenged");
+        } else {
+            assert!(
+                !summaries[0].contains_key("credential"),
+                "{:?}",
+                summaries[0]
+            );
+        }
+    }
 }

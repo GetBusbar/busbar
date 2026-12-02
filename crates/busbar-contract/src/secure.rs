@@ -34,6 +34,15 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub use busbar_plugin_sdk::secure::{moved_bytes, refuse_growth, wipe_counts};
 pub use busbar_plugin_sdk::secure::{Overflow, SecureVec, Tail};
 
+// The custody JSON tree: every settings bag core holds (DES-SECURE-JSON).
+mod json_tree;
+pub use json_tree::{
+    Duplicates, JsonRefused, Kind as JsonKind, SecretText, SecureJson, Slot as SecureJsonSlot,
+    View as SecureJsonView,
+};
+mod yaml_guard;
+pub use yaml_guard::SecureYaml;
+
 /// Secret text: a `String` that never hands out `&mut String`, so it grows only through
 /// [`SecureString::push_str`], which moves the text into a fresh block and wipes the old one.
 /// Drop wipes the live text (adoption scrubbed the spare). `Debug` prints the length; there is no `Display`. Equality is
@@ -85,6 +94,23 @@ impl SecureString {
     /// Append one character.
     pub fn push(&mut self, c: char) {
         self.push_str(c.encode_utf8(&mut [0; 4]));
+    }
+
+    /// Cut the text to its first `n` bytes, wiping the bytes cut away before they leave the text. `n` at or past
+    /// the end changes nothing.
+    ///
+    /// # Panics
+    /// When `n` is not on a character boundary (as `String::truncate`).
+    pub fn truncate(&mut self, n: usize) {
+        if n >= self.0.len() {
+            return;
+        }
+        assert!(
+            self.0.is_char_boundary(n),
+            "secure text cut inside a character"
+        );
+        self.0[n..].zeroize();
+        self.0.truncate(n);
     }
 
     /// Text formatted straight into custody (the `format!` replacement): every growth on the way

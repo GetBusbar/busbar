@@ -308,7 +308,8 @@ fn compose(
     let dir = scratch(tag);
     let config = dir.join("config.yaml");
     std::fs::write(&config, file()).expect("config.yaml");
-    let mut patch = DocumentPatch::from_value(patch).expect("a well-formed document_patch");
+    let mut patch = DocumentPatch::parse(&serde_json::to_vec(&patch).expect("a JSON patch"))
+        .expect("a well-formed document_patch");
     let loaded = busbar_kernel::appbuild::load_config_from_disk_compacting_document_patches(
         &config,
         None,
@@ -378,7 +379,8 @@ async fn r23d_a_patch_on_the_plugins_dir_is_refused() {
     let patch = json!({"set": {"/plugins/dir": "/srv/elsewhere"}});
     assert!(
         super::config_document::document_patch_rejection(
-            &DocumentPatch::from_value(patch.clone()).expect("a well-formed document_patch"),
+            &DocumentPatch::parse(&serde_json::to_vec(&patch).expect("a JSON patch"))
+                .expect("a well-formed document_patch"),
             None
         )
         .is_some(),

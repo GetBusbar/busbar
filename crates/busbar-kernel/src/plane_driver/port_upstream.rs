@@ -26,9 +26,9 @@ use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_sdk::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_sdk::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_MEMBER, W_NEEDS, W_PROVIDER, W_SIGHT, W_STICKY,
-    W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_AUTH, FC_SERVER, FROM_UPSTREAM, F_ASK_PENDING,
+    F_MEMBER_REFUSAL, F_PROBE_OK, P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED,
+    W_MEMBER, W_NEEDS, W_PROVIDER, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_sdk::records::{self, Reply, Writer};
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
@@ -494,6 +494,23 @@ pub trait Members: Send {
     fn connect_required(&self) -> Option<Box<str>> {
         None
     }
+    /// IF §12.12 C4: once `next` answered `None`, the `RF_CONNECT_URL` minted with the walk's FIRST member
+    /// challenge ([`Self::challenged`]; empty = none could be). `None` = no challenge was recorded (the default).
+    fn challenge_url(&self) -> Option<Box<str>> {
+        None
+    }
+    /// IF §12.12 C1-C4: the attempt just made failed FC_AUTH and its member stated `challenge`
+    /// (F_MEMBER_REFUSAL). Handed on before the walk records the failure: the member's binding alone settles
+    /// it (a STYLE_CALLER | STYLE_CHALLENGE member; any other ignores it, C6), and the walk continues by its own
+    /// verdict. Default: nothing.
+    fn challenged(
+        &mut self,
+        member: &Candidate,
+        challenge: &str,
+    ) -> impl Future<Output = ()> + Send {
+        let _ = (member, challenge);
+        async {}
+    }
     /// Once `next` answered `None`: the carrier of the last attempt, a Caller-source member whose carrier held no
     /// key (CALLER-KEY rule 7), which the exhausted 401 names. `None` = it was not (the default).
     fn caller_carrier(&self) -> Option<Box<str>> {
@@ -742,6 +759,9 @@ struct Fed {
     /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
     /// attempt failed in a way that continues the walk (ATT_RETRY or ATT_HARD, whatever its class).
     needs: Vec<Need>,
+    /// The member's challenge the answers stated (F_MEMBER_REFUSAL, plane revision 4): read by the walk only
+    /// when the attempt failed FC_AUTH (IF §12.12 C1-C6), and only for a STYLE_CHALLENGE caller-mode member.
+    challenge: Option<Box<str>>,
     /// The exchange the replies being fed answer (0 for the attempt's first).
     on: u32,
     /// The exchanges the answers opened beyond exchange 0 (UP_NEW), in the order they began: each is sent
@@ -753,6 +773,18 @@ struct Fed {
     /// was held was dropped and the far end is read no further. The walk answers the client with this
     /// refusal as the unit's answer ([`Attempted::Blocked`]).
     blocked: Option<crate::refusal::ClientRefusal>,
+    /// F4 (plane revision 5, owner ruling R6.15 (ii)): an answer stated F_ASK_PENDING (its client output is an ask
+    /// the caller must answer): the window it is held in is due at once ([`screened`]), cut not ended. Set by
+    /// [`ask_pending`], cleared when the window is cut, so a later answer without the word is held as before.
+    ask_due: bool,
+}
+
+/// F4: one answer's `facts` stating F_ASK_PENDING 1 mark `fed`'s held window due ([`Fed::ask_due`]). The SDK walk
+/// admits the word only from a revision 5 image, once, beside client output in a piece answer; 0 is absent.
+fn ask_pending(fed: &mut Fed, facts: &[(u32, FactVal)]) {
+    fed.ask_due |= facts
+        .iter()
+        .any(|(key, value)| *key == F_ASK_PENDING && matches!(value, FactVal::U(1)));
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -787,6 +819,7 @@ fn take<K: Calls + ?Sized>(
         // answer's: dropped here, a call's checkpoint wake never comes and its running usage is never judged.
         fed.wake_at = answer.wake_at;
     }
+    ask_pending(fed, &answer.facts);
     fed.client.extend(answer.client);
     fed.follow.extend(
         answer
@@ -803,6 +836,13 @@ fn take<K: Calls + ?Sized>(
                 _ => None,
             }),
     );
+    if let Some((_, FactVal::Text(text))) = answer
+        .facts
+        .iter()
+        .find(|(key, _)| *key == F_MEMBER_REFUSAL)
+    {
+        fed.challenge = Some(text.clone());
+    }
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
     }
@@ -834,9 +874,12 @@ async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<b
         return Ok(true);
     }
     let end = ended || matches!(fed.client.last(), Some(ToClient::End));
-    if !end && fed.window.held(&fed.client) < effects.output_window() {
+    // F4: a window holding an ask the caller must answer is due at once (cut, not ended): held to a full window,
+    // the far end would wait for an answer the caller never saw.
+    if !end && !fed.ask_due && fed.window.held(&fed.client) < effects.output_window() {
         return Ok(false);
     }
+    fed.ask_due = false;
     fed.window.screen(effects, end).await?;
     Ok(true)
 }
@@ -1474,6 +1517,17 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 class: a.class,
                 retry_after_s: a.retry_after_s,
             };
+            // IF §12.12 C1-C4: a member that refused the attempt FC_AUTH and stated its challenge settles its own
+            // binding first (a caller-mode STYLE_CHALLENGE member mints the caller's connect URL with it); the walk
+            // then goes on by the verdict, and R_CONNECT_REQUIRED is answered only if it ends with no success.
+            // A member that refused FC_AUTH without stating one (a plane below revision 4) is handed on as an empty
+            // challenge: an uncredentialed first contact then connects as before any challenge existed.
+            if failure.class == FC_AUTH {
+                let challenge = fed.challenge.take();
+                members
+                    .challenged(&member, challenge.as_deref().unwrap_or_default())
+                    .await;
+            }
             // The plane's classification goes to the attempt's held reading now, by value: should it end
             // the walk, the attempt's settle still records the plane's verdict and reason.
             members.classified(&member, &failure, &a.reason);
@@ -1590,6 +1644,70 @@ pub async fn probe_member<K: Calls + ?Sized, S: UpSend>(
             .reading()
             .map_or(ProbeOutcome::Unhealthy, ProbeOutcome::Read),
     })
+}
+
+/// One sighting of `member` (FB_PROBES with TGT_SIGHT already in its flags, IF §12.14): `probe` (the plane's listing
+/// call), send what it asked, feed the reply, `end`; each SIGHT the `end` answer states for THIS member (its
+/// configured upstream name) is recorded through `sightings`, the session resolver's own SIGHT path. A SIGHT naming
+/// another party is ignored: a member is only ever sighted by its own listing. Nothing here is a health finding.
+/// Answers whether a sighting was recorded. Every AUDIT row the answers state is written on `books`, once.
+pub async fn sight_member<K: Calls + ?Sized, S: UpSend>(
+    calls: &K,
+    member: &Candidate,
+    (wire_format, wire_name): (&str, &str),
+    send: &mut S,
+    books: &dyn Books,
+    effects: &dyn Effects,
+    sightings: &super::port_probes::Sightings,
+) -> Result<bool, SessionError> {
+    let (mut task, mut answer) = member.with_target(1, wire_format, wire_name, |t| {
+        Task::probe(calls, t, effects)
+    })?;
+    task.emits
+        .after_writes(answer.emit_ticket(), false, effects);
+    book(books, &answer);
+    if answer
+        .attempt
+        .as_ref()
+        .is_some_and(|a| a.verdict == ATT_DECLINE)
+    {
+        return Ok(false);
+    }
+    let exchange = exchange_zero(answer.exchanges)?;
+    let Ok(reply) = send.open(member, exchange).await else {
+        return Ok(false);
+    };
+    feed(&mut task, reply, None, books, effects).await?;
+    let mut last = task.end(effects)?;
+    task.emits.after_writes(last.emit_ticket(), false, effects);
+    book(books, &last);
+    let mut recorded = false;
+    for intent in &last.intents {
+        let super::port_intents::Intent::Sight {
+            party,
+            catalog,
+            items,
+        } = intent
+        else {
+            continue;
+        };
+        let party = last.lent.text(*party);
+        if party != &*member.upstream {
+            tracing::warn!(
+                party,
+                member = %member.upstream,
+                "a sighting named another party than the member sighted; not recorded"
+            );
+            continue;
+        }
+        let mut seen: smallvec::SmallVec<[(&str, [u8; 32]); 16]> = smallvec::SmallVec::new();
+        seen.extend(super::port_intents::sighted_items(&last.lent, *items));
+        match sightings.sight(party, *catalog, &seen).await {
+            Ok(()) => recorded = true,
+            Err(denied) => tracing::warn!(?denied, party, "a plane sighting was not recorded"),
+        }
+    }
+    Ok(recorded)
 }
 
 /// How long to wait before probing again after a failed probe call: `RetrySite::PlaneProbe` (§12.3); `None` =

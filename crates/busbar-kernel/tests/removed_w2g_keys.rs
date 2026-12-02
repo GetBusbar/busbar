@@ -118,7 +118,8 @@ fn scratch(tag: &str) -> PathBuf {
 /// What the admin `PUT /config/settings` door composes: config.yaml plus a `document_patch`.
 fn composed(tag: &str, patch: serde_json::Value) -> Result<(), String> {
     let dir = scratch(tag);
-    let patch = DocumentPatch::from_value(patch).expect("a well-formed document_patch");
+    let patch = DocumentPatch::parse(&serde_json::to_vec(&patch).expect("a JSON patch"))
+        .expect("a well-formed document_patch");
     let loaded = load_config_from_disk_with_document_patches(
         &dir.join("config.yaml"),
         None,

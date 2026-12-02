@@ -22,7 +22,7 @@ use busbar_contract::member_set::MemberSetWords;
 use busbar_contract::section::REGISTRATION_HOOKS_KEY;
 use busbar_kernel::config::document_patch::DocumentPatch;
 use busbar_kernel::state::{App, AppHandle};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::config_document::{apply, DocumentRequest, EditAudit, Planner};
 use super::{err_json, err_json_cond, if_match_version, json_body, respond, response_snapshot};
@@ -357,7 +357,8 @@ pub(super) fn detach(list: &[String], hook: &str) -> Option<Vec<String>> {
 }
 
 fn whole_list(point: &Point, list: &[String]) -> Result<DocumentRequest, AdminError> {
-    DocumentPatch::from_value(json!({"set": {point.pointer(): list}}))
+    let pointer = point.pointer();
+    DocumentPatch::from_json(&busbar_contract::json::json!({"set": {pointer: list}}))
         .map(DocumentRequest::patch)
         .map_err(|error| AdminError::Validation(error.to_string()))
 }

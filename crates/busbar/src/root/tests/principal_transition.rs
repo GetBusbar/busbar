@@ -334,8 +334,7 @@ fn cold_role_inventory_cannot_be_omitted_or_changed_and_own_overlay_remains_boun
     assert!(plan_effective_fingerprint("source", Some(&changed_overlay), &plan).is_err());
     let empty_overlay = OverlayDoc {
         document_patch: Some(
-            config::document_patch::DocumentPatch::from_value(serde_json::json!({"set": {}}))
-                .unwrap(),
+            config::document_patch::DocumentPatch::parse(br#"{"set": {}}"#).unwrap(),
         ),
         ..OverlayDoc::default()
     };

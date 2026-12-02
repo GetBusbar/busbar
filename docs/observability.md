@@ -143,6 +143,7 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 | `busbar_failovers_total` | counter | `pool`, `reason` | `reason` is `timeout`, `connect`, `transient_upstream`, `attempt_timeout`, `hard_down`, or `context_length`. `untrusted` counts a dial refused as not trusted (above). A high rate on one pool indicates a flapping member. |
 | `busbar_translations_total` | counter | `from`, `to` | Cross-protocol translation hops. Useful for auditing unexpected protocol conversion. |
 | `busbar_insecure_transport_admitted_total` | counter | `kind`, `instance`, `accept` | Needs (OPEN, STARTTLS, FETCH) admitted under the instance's `insecure_transport.accept` (`plaintext` or `unverified_tls`). It counts admitted Needs, pooled reuse included, not TCP dials. The acceptance itself is audited once at boot (`config.insecure_transport_accepted`). |
+| `busbar_egress_private_reach_total` | counter | `instance` | Dials admitted under the instance's `private_reach` lift (a private or loopback address reached at one of its declared origins). A pooled reuse dials nothing and is not counted. The grant itself is audited at every boot and kept reload (`config.private_reach_granted`). |
 | `busbar_request_duration_seconds` | histogram | `ingress_protocol`, `pool` | Model (LLM) plane only. End-to-end latency including failover hops. |
 | `busbar_plane_request_duration_seconds` | histogram | `plane`, `ingress_protocol`, `pool` | Mounted planes (`plane` is `mcp` / `a2a`). End-to-end latency for tool calls and agent tasks. |
 | `busbar_key_spend_cents` | gauge | `key` + mint labels | Per-virtual-key DERIVED spend (abstract minor units, all-time attribution bucket), recomputed at scrape time from the ledger, each request priced at the card in force when it was served, plus the flat fee. |
@@ -215,6 +216,7 @@ operator-chosen and not listed.
 | `busbar_caller_credential_refused_total` | counter | `cause` | none | Passthrough attempts refused for the caller's own upstream key, by cause: absent (no key on the carrier its passthrough member reads, refused before dialling) or refused (the key was not accepted by the upstream or the member's outbound auth) |
 | `busbar_credential_at_rest_plain_refused_total` | counter | none | none | Recoverable credential rows stored in the clear (v1:plain) that a keyed node refused after its boot re-seal pass completed; never used to authenticate (BUSBAR-8039) |
 | `busbar_credential_issues_total` | counter | `outcome`, `reason` | none | Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason |
+| `busbar_egress_private_reach_total` | counter | `instance` | none | Dials admitted under an instance's private_reach lift, by instance; a pooled reuse dials nothing and is not counted |
 | `busbar_export_audit_integrity_failures_total` | counter | `instance` | none | Export audit integrity failure occurrences by instance |
 | `busbar_export_capture_refusals_total` | counter | `instance`, `reason` | none | Export capture admission refusals by instance and bounded reason |
 | `busbar_export_custody_total` | counter | `instance`, `stream`, `level` | none | Accepted export lines by instance, stream and checked custody level |
@@ -252,6 +254,7 @@ operator-chosen and not listed.
 | `busbar_plane_request_duration_seconds` | histogram | `plane`, `ingress_protocol`, `pool` | seconds | End-to-end mounted-plane request duration in seconds, by plane |
 | `busbar_plane_requests_total` | counter | `plane`, `ingress_protocol`, `pool`, `outcome` | none | Total mounted-plane requests, by plane, ingress protocol, pool, and outcome |
 | `busbar_plane_retired_word_refusals_total` | counter | none | none | Plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115) or opened work without a valid run lifetime (BUSBAR-7116); each is a plane fault and nothing in it takes effect |
+| `busbar_plane_watch_refused_total` | counter | `reason` | none | Plane channel holds refused because their member was past its line or resource hold quota, by reason |
 | `busbar_plugin_breaker_state` | gauge | `kind`, `instance` | count | Per-(kind,instance) plugin breaker state: 0=closed, 1=probing, 2=open, 3=stopped (scrape-time) |
 | `busbar_plugin_breaker_trips_total` | counter | `kind`, `instance` | none | Plugin instance breaker trips (closed to open), by kind and instance (scrape-time) |
 | `busbar_plugin_inspect_cap_refusals_total` | counter | none | none | Plugin inspections refused because the process opened its cap of distinct images for inspection |
@@ -296,7 +299,11 @@ telemetry:
   response_headers:
     server_timing: false   # default
     route_policy: false    # default
+    strict_transport_security: { enabled: true, max_age: 31536000, include_subdomains: false, preload: false }   # default
+    content_type_options: true   # default
 ```
+
+The standard **security headers** are the other class under the same block, and they are **on by default**: `Strict-Transport-Security: max-age=31536000` on every answer over a TLS listener (never over plaintext, RFC 6797 §7.2) and `X-Content-Type-Options: nosniff` on every answer. They name nothing about the gateway (any HTTPS origin is expected to send them), so they cost no indistinguishability; each is tuned or switched off in [`telemetry.response_headers`](configuration.md#telemetryresponse_headers). Both are added to every answer the listener sends, whatever produced it (a plane's or an upstream's answer, a refusal, an admin answer), and neither ever replaces a header the answer already carries.
 
 | Header | Toggle | Carries | Fires | Default |
 |---|---|---|---|---|
@@ -402,7 +409,9 @@ unconditionally on stderr, so no filter masks them.
 budget downgrade), `key_id`, `governance` (`admitted`, `downgraded`, `no_key`, `not_admitted`,
 `refused`, `off`), `downgraded_to`, `route_policy`, `lane` and `provider` (the last attempt's),
 `attempts`, `tried` (every attempt as `lane(provider) status latency outcome[:failover reason]`),
-`walk` and `walk_detail` (how the walk ended), `outcome`, `step` and `reason` (a refusal's or
+`walk` and `walk_detail` (how the walk ended), `credential` (`none-unchallenged` when a caller-mode
+member served a caller with no connection on the uncredentialed first contact, without a challenge, IF
+§12.12 C1), `outcome`, `step` and `reason` (a refusal's or
 failure's reason code), `status`, `streamed`, `cut`, `latency_ms`, `latency_us`. Fields are native
 values; unknown facts are omitted. It never carries a body, a header, a credential or a hook's
 message text. `log: info,busbar::request=debug` turns on the summary alone.

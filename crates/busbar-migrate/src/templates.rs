@@ -117,6 +117,34 @@ pub(crate) fn is_template(value: &Value) -> bool {
     value.as_str().is_some_and(|text| text.contains("${"))
 }
 
+/// 1t on a write-back: `settled` is an instance's settled answer, which its plugin read from the
+/// interpolated document; `template` and `resolved` are the same place in R and in I. Every value
+/// of `settled` that equals the resolved reading of a template slot takes the slot's text back, so
+/// the write-back keeps `${VAR}` and never writes an environment value into the file.
+pub(crate) fn keep_slots(settled: &mut Value, template: &Value, resolved: &Value) {
+    if is_template(template) {
+        if yaml::same_tree(settled, resolved) {
+            settled.clone_from(template);
+        }
+        return;
+    }
+    match (settled, template, resolved) {
+        (Value::Map(now), Value::Map(was), Value::Map(read)) => {
+            for (key, value) in now.iter_mut() {
+                if let (Some(was), Some(read)) = (was.get_key(&*key), read.get_key(&*key)) {
+                    keep_slots(value, was, read);
+                }
+            }
+        }
+        (Value::Array(now), Value::Array(was), Value::Array(read)) => {
+            for ((value, was), read) in now.iter_mut().zip(was).zip(read) {
+                keep_slots(value, was, read);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// 1t's refusal: the pass at `path` must compute a new value from a slot whose template holds
 /// `${`. The value is quoted nowhere.
 pub(crate) fn computed(path: &str) -> Refusal {
@@ -162,7 +190,8 @@ fn budget(tree: &Value, shown: &str) -> Result<(), Refusal> {
 }
 
 /// Walk the template before and after the chain beside their interpolations; `Err(path)` at the
-/// first unchanged scalar whose interpolated reading changed.
+/// first unchanged scalar whose interpolated reading changed, or the first template slot changed to
+/// another scalar.
 fn same_reading(
     before: &Value,
     after: &Value,
@@ -206,6 +235,10 @@ fn same_reading(
                 Err(path.join("."))
             }
         }
+        // A template slot the chain changed to another scalar: the new text is never a value read
+        // through the slot (it may be the slot's resolved environment value), so it is refused,
+        // never silently written (1t: a slot keeps its reference).
+        (was, _) if is_template(was) => Err(path.join(".")),
         _ => Ok(()),
     }
 }

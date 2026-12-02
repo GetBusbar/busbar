@@ -561,7 +561,11 @@ fn instance_binder_maps_identical_handles_to_its_own_trust_and_revokes_on_unbind
         let second = binder
             .bind(2, &json(&other), &[], &["/ca"], &[], &[])
             .unwrap();
-        assert_eq!(first, second, "both config views hold handle 1");
+        assert_eq!(
+            first.as_slice(),
+            second.as_slice(),
+            "both config views hold handle 1"
+        );
         let dest = addr.to_string();
         let n = OpenNeed {
             dest: &dest,

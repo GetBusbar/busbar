@@ -316,6 +316,7 @@ fn walk_secret_refs_with_boot_token<'a>(
             max_admin_scope: _,
             settings: _,
             insecure_transport: _,
+            private_reach: _,
             provisioning: _,
             issued_kinds: _,
         } = def;
@@ -392,6 +393,7 @@ fn push_tls_refs<'a>(
         cert,
         key,
         client_ca,
+        client_auth: _,
     } = tls;
     refs.push((format!("{at}.cert"), cert));
     refs.push((format!("{at}.key"), key));
