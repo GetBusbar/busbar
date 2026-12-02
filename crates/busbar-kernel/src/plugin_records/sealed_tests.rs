@@ -327,3 +327,94 @@ async fn a_storeless_deployment_refuses_sealed_needs_and_keeps_plain_ones() {
         Ok(())
     );
 }
+
+/// The backend row of `key` with its envelope's `expires_at` (bytes 1..9, u64 BE) replaced by `expires_at`, as a
+/// store writer would rewrite it; everything else (version, IV, ciphertext, tag) is the row's own.
+async fn rewrite_expiry(
+    r: &StoreRecords,
+    who: &busbar_plugin_sdk::host_side::caller::Caller<'_>,
+    scope: Scope,
+    key: &[u8],
+    expires_at: u64,
+) {
+    let mut raw = stored(r, who, scope, key).await.expect("stored");
+    assert_eq!(raw[0], 2, "a sealed envelope");
+    raw[1..9].copy_from_slice(&expires_at.to_be_bytes());
+    backing(r, who)
+        .put(RECORDS, &scoped_key(scope, key), Secret::new(raw))
+        .await
+        .expect("rewrite");
+}
+
+/// F9 (PT2B W2B-ADV-REV4B, PM GO 1 Dec): a sealed row's MAC binds its expiry, so a store writer cannot extend
+/// its life, make it never expire, or make a never-expiring row expire. Rolling a row back to an older sealed
+/// value under the same key (with that value's own expiry) is outside the MAC by design: the store is trusted
+/// against rollback (H-MCP-AUTHZ, Known limits).
+#[tokio::test]
+async fn a_sealed_rows_expiry_is_bound_by_its_mac() {
+    set_now(START);
+    let r = sealed_records().await;
+    let who = caller("auth-oauth", "mcp");
+    let s = Scope::default();
+
+    // (a) PUT with a TTL: a later expiry does not open.
+    r.put_sealed(&who, s, b"reg/ttl", SECRET, 600)
+        .await
+        .expect("put sealed");
+    rewrite_expiry(&r, &who, s, b"reg/ttl", START + 86_400).await;
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/ttl").await,
+        Err(RecordsDenied::Unavailable),
+        "an extended expiry: the MAC fails"
+    );
+    // (b) ... nor does 0 (never expires).
+    r.put_sealed(&who, s, b"reg/ttl", SECRET, 600)
+        .await
+        .expect("put sealed");
+    rewrite_expiry(&r, &who, s, b"reg/ttl", 0).await;
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/ttl").await,
+        Err(RecordsDenied::Unavailable),
+        "an expiry rewritten to never: the MAC fails"
+    );
+    // (b) A never-expiring row (TTL 0) given an expiry does not open either.
+    r.put_sealed(&who, s, b"reg/never", SECRET, 0)
+        .await
+        .expect("put sealed");
+    rewrite_expiry(&r, &who, s, b"reg/never", START + 600).await;
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/never").await,
+        Err(RecordsDenied::Unavailable),
+        "an expiry rewritten from never: the MAC fails"
+    );
+
+    // (c) CLAIM seals with the expiry it stores (sealed after the store clock is read): its row opens, and its
+    // row with a rewritten expiry does not.
+    assert_eq!(
+        r.claim_sealed(&who, s, b"regfloor/h", SECRET, 600).await,
+        Ok(true)
+    );
+    assert_eq!(
+        get_sealed(&r, &who, s, b"regfloor/h").await,
+        Ok(Some(SECRET.to_vec())),
+        "a claimed row opens under its own expiry"
+    );
+    let own = u64::from_be_bytes(
+        stored(&r, &who, s, b"regfloor/h").await.expect("stored")[1..9]
+            .try_into()
+            .expect("8 bytes"),
+    );
+    assert_ne!(own, 0, "a CLAIM with a TTL stores an expiry");
+    rewrite_expiry(&r, &who, s, b"regfloor/h", 0).await;
+    assert_eq!(
+        get_sealed(&r, &who, s, b"regfloor/h").await,
+        Err(RecordsDenied::Unavailable),
+        "a claimed row's expiry rewritten: the MAC fails"
+    );
+    // Its own expiry, restored byte for byte, opens again: only the binding moved.
+    rewrite_expiry(&r, &who, s, b"regfloor/h", own).await;
+    assert_eq!(
+        get_sealed(&r, &who, s, b"regfloor/h").await,
+        Ok(Some(SECRET.to_vec()))
+    );
+}
