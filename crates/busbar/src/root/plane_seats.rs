@@ -653,7 +653,9 @@ impl UpstreamHttp {
             {
                 Ok(NativeCredential::Direct(answer))
             }
-            CallerPresented::ConnectRequired(_) => {
+            // C1's uncredentialed first contact needs a caller to carry the member's challenge back to connect; a
+            // held channel has none, so it is refused as connect required, never dialled bare.
+            CallerPresented::ConnectRequired(_) | CallerPresented::Uncredentialed => {
                 Err("the channel's subject holds no connection to it (connect required)")
             }
             CallerPresented::Credential(_) | CallerPresented::Failed => {
