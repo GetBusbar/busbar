@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A member's challenge to a caller-mode binding (IF §12.12 rules C1-C6, H-MCP-AUTHZ): the walk hands the
+//! A member's challenge to a caller-mode binding (IF §12.12 rules C1-C6, H-OUTBOUND-AUTHZ): the walk hands the
 //! F_AUTH_CHALLENGE a plane stated with FC_AUTH to [`StoreConnections::challenged`], which settles that member's
 //! binding alone.
 //!

@@ -160,7 +160,7 @@ pub trait PluginRecords: Send + Sync + 'static {
         limit: u32,
         sink: &mut (dyn FnMut(u64, &[u8]) + Send),
     ) -> impl Future<Output = Result<ChainRead, RecordsDenied>> + Send;
-    /// REC_SEALED (H-MCP-AUTHZ N1; any kind): `put`, the value sealed at rest by core (AES-256-CTR, then
+    /// REC_SEALED (H-OUTBOUND-AUTHZ N1; any kind): `put`, the value sealed at rest by core (AES-256-CTR, then
     /// HMAC-SHA256 under keys HKDF-SHA256-derived from core's at-rest key, label `busbar.records.sealed.v1`,
     /// `crate::row_seal`), the MAC bound to (plugin, instance, scope, key). A deployment with no `store:`, an owner
     /// with no at-rest key, and this default answer `Refused` (permanent) and write nothing.

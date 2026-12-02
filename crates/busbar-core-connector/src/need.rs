@@ -286,7 +286,7 @@ impl<R: Resolve> Admission for Dialer<'_, R> {
             if actual != self.checked.endpoint {
                 return Err(NeedErr::Denied);
             }
-            // H-MCP-AUTHZ §3.10: a lifted permit is judged under its lifted class; the guard's metadata,
+            // H-OUTBOUND-AUTHZ §3.10: a lifted permit is judged under its lifted class; the guard's metadata,
             // obfuscated and resolved-address refusals are its own and hold at this dial as at every dial.
             let route = self
                 .judge
@@ -1031,7 +1031,7 @@ where
                     ),
                     None => {
                         let (host, port) = split_dest(&dest)?;
-                        // H-MCP-AUTHZ §3.10: judged under the lifted class when the operator's
+                        // H-OUTBOUND-AUTHZ §3.10: judged under the lifted class when the operator's
                         // `private_reach` names the origin; every guard refusal holds unchanged.
                         let route = self
                             .judge

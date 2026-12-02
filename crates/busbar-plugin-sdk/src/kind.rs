@@ -1875,7 +1875,7 @@ pub mod tests {
         // A real kind's ADDED items come from its own block: the plane states one ADDED tag (UP_ORIGIN_PATH, since
         // 2, DESIGN-RULING XD-MCP-4) and the ADDED constant W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH);
         // every real kind but the plane and auth is at 1 with nothing ADDED.
-        // Plane revision 4 adds the ADDED constant F_AUTH_CHALLENGE (since 4, H-MCP-AUTHZ); auth revision 2 adds
+        // Plane revision 4 adds the ADDED constant F_AUTH_CHALLENGE (since 4, H-OUTBOUND-AUTHZ); auth revision 2 adds
         // the ADDED tags L_CHALLENGE and L_PRIOR_GRANT and the ADDED constant STYLE_CHALLENGE (since 2).
         assert_eq!(crate::plane::REVISION, 4);
         assert_eq!(

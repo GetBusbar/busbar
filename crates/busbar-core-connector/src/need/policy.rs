@@ -133,7 +133,7 @@ impl Admitted {
     }
 }
 
-/// `busbar_egress_private_reach_total{instance}` (H-MCP-AUTHZ §3.10): every dial the destination guard admitted
+/// `busbar_egress_private_reach_total{instance}` (H-OUTBOUND-AUTHZ §3.10): every dial the destination guard admitted
 /// under the instance's `private_reach` lift (a permit marked `lifted`, judged as operator infrastructure or
 /// loopback-allowed). A pooled reuse dials nothing and is not counted; a refused dial is audited as every refused
 /// dial is and not counted. The cell of each instance is interned once, at its first lifted dial; after that a

@@ -1505,7 +1505,7 @@ crate::kind! {
                 /// RV_ACCEPT, twice, as a FACT number, or from an image built below revision 3 it is FAULT
                 /// BadRecords. Absent = no constraint: the walk is the one it always was.
                 W_PROVIDER: u32 = 0x10A, since = 3;
-                /// Plane revision 4 (H-MCP-AUTHZ, PM ABI ruling: additive), a protocol fact (FACT_TEXT,
+                /// Plane revision 4 (H-OUTBOUND-AUTHZ, PM ABI ruling: additive), a protocol fact (FACT_TEXT,
                 /// 1..=AUTH_CHALLENGE_MAX bytes): the member's `Bearer` challenge, stated in a
                 /// `piece(FROM_UPSTREAM)` answer beside ATTEMPT(…, FC_AUTH) on a member 401/403, at most once. Repeated
                 /// `WWW-Authenticate` headers are joined and the `Bearer` challenge chosen; a challenge longer than

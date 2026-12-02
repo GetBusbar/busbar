@@ -575,7 +575,7 @@ pub(crate) struct ImageEntry {
 }
 
 /// The D_STYLE_FLAGS bits an auth image may state by its revision (row 24 C): STYLE_CHALLENGE (auth revision 2,
-/// H-MCP-AUTHZ) from an image built below it is a bit that image cannot know, so it reads as not stated and the
+/// H-OUTBOUND-AUTHZ) from an image built below it is a bit that image cannot know, so it reads as not stated and the
 /// binding keeps today's behaviour (connect before any dial); every other bit is BASE.
 fn challenge_known(entry: &ImageEntry) -> u64 {
     if entry.additions.revision() >= busbar_plugin_sdk::auth::STYLE_CHALLENGE_SINCE {
@@ -674,7 +674,7 @@ pub struct InstanceSpec<'a> {
     /// reserve with. Never written into the plugin's settings. None for every other kind and for a plane block
     /// that writes none.
     pub expected_units: Option<&'a std::collections::BTreeMap<String, f64>>,
-    /// H-MCP-AUTHZ §3.10: the instance's core-owned `private_reach`, parsed by the kernel from the key beside
+    /// H-OUTBOUND-AUTHZ §3.10: the instance's core-owned `private_reach`, parsed by the kernel from the key beside
     /// `module` (the instance-scoped analogue of a registration's `allow_private`); `config_json` never
     /// contains it. Empty (the default): no lift. Each entry must be a FETCH or OPEN origin the instance
     /// declares at `check` ([`judge_private_reach`]); the binder then lifts exactly those origins.
@@ -2637,7 +2637,7 @@ fn judge_endpoints(
     Ok(())
 }
 
-/// H-MCP-AUTHZ §3.10: every `private_reach` entry of the instance must be the origin of a FETCH or OPEN endpoint
+/// H-OUTBOUND-AUTHZ §3.10: every `private_reach` entry of the instance must be the origin of a FETCH or OPEN endpoint
 /// it declares at `check` (its exact authority and secure flag, as the dial locates it), else the configuration
 /// is refused (BUSBAR-3166) naming the instance, its module and the entry, before any open. An entry is the
 /// operator's own word, so it is printed; a declared destination is not.

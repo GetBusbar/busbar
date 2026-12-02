@@ -336,7 +336,7 @@ crate::kind! {
         // header item: an auth instance states D_CARRIER only), 0x0129 and 0x012B (the core-made
         // login challenge and verifier: a login plugin makes its own and keeps it in its STATE).
         retired { 0x0100, 0x0101, 0x0102, 0x0129, 0x012B, 0x0180 }
-        // Auth revision 2 (H-MCP-AUTHZ, PM ABI ruling: additive): the member-challenge seam, routine
+        // Auth revision 2 (H-OUTBOUND-AUTHZ, PM ABI ruling: additive): the member-challenge seam, routine
         // ADDED items hashed into ADDITIONS_FP, never FP, so images built at revision 1 keep loading, are never
         // sent L_CHALLENGE / L_PRIOR_GRANT and cannot state STYLE_CHALLENGE (§12.12 rules C1-C6).
         added {

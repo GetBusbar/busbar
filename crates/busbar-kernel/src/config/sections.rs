@@ -65,7 +65,7 @@ pub struct StoreCfg {
     /// and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
-    /// `private_reach` beside `module` (H-MCP-AUTHZ §3.10): the exact origins this instance may reach at a
+    /// `private_reach` beside `module` (H-OUTBOUND-AUTHZ §3.10): the exact origins this instance may reach at a
     /// private or loopback address, as written; parsed and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub private_reach: Option<busbar_contract::yaml::Value>,
@@ -216,7 +216,7 @@ pub struct SecretModuleCfg {
     /// and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
-    /// `private_reach` beside `module` (H-MCP-AUTHZ §3.10): the exact origins this instance may reach at a
+    /// `private_reach` beside `module` (H-OUTBOUND-AUTHZ §3.10): the exact origins this instance may reach at a
     /// private or loopback address, as written; parsed and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub private_reach: Option<busbar_contract::yaml::Value>,
@@ -1127,7 +1127,7 @@ pub struct ExportDefCfg {
     /// and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
-    /// `private_reach` beside `module` (H-MCP-AUTHZ §3.10): the exact origins this instance may reach at a
+    /// `private_reach` beside `module` (H-OUTBOUND-AUTHZ §3.10): the exact origins this instance may reach at a
     /// private or loopback address, as written; parsed and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub private_reach: Option<busbar_contract::yaml::Value>,

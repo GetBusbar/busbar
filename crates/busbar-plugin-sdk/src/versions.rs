@@ -43,13 +43,13 @@ const TRANSPORT_MINOR: u32 = 0;
 /// The next addition moves its kind's number here to 2 and states `since = 2`; the fingerprint stays.
 pub const STORE_REVISION: u32 = 1;
 pub const SECRET_REVISION: u32 = 1;
-/// Auth revision 2: L_CHALLENGE, L_PRIOR_GRANT and STYLE_CHALLENGE (H-MCP-AUTHZ, the member-challenge seam, §12.12
+/// Auth revision 2: L_CHALLENGE, L_PRIOR_GRANT and STYLE_CHALLENGE (H-OUTBOUND-AUTHZ, the member-challenge seam, §12.12
 /// C1-C6).
 pub const AUTH_REVISION: u32 = 2;
 pub const HOOK_REVISION: u32 = 1;
 pub const EXPORT_REVISION: u32 = 1;
 /// Plane revision 2: UP_ORIGIN_PATH (2A-sec ruling), the first routine ADDED item. Plane revision 3:
-/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_AUTH_CHALLENGE (H-MCP-AUTHZ).
+/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_AUTH_CHALLENGE (H-OUTBOUND-AUTHZ).
 pub const PLANE_REVISION: u32 = 4;
 pub const TRANSPORT_REVISION: u32 = 1;
 
@@ -801,7 +801,7 @@ mod tests {
         // The plane is at revision 4: its one ADDED tag, UP_ORIGIN_PATH (since 2, DESIGN-RULING XD-MCP-4), reaches an
         // image built at 2 and never one built at 1, which is admitted all the same (floor 1); its ADDED
         // constants, the want W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH) and the fact F_AUTH_CHALLENGE
-        // (since 4, H-MCP-AUTHZ), are judged by the image's revision.
+        // (since 4, H-OUTBOUND-AUTHZ), are judged by the image's revision.
         let origin = Added {
             tag: crate::plane::tag::UP_ORIGIN_PATH,
             since: 2,
@@ -819,7 +819,7 @@ mod tests {
                 revision == 4
             );
         }
-        // Auth is at revision 2 (H-MCP-AUTHZ): L_CHALLENGE and L_PRIOR_GRANT reach an image built at 2 and never
+        // Auth is at revision 2 (H-OUTBOUND-AUTHZ): L_CHALLENGE and L_PRIOR_GRANT reach an image built at 2 and never
         // one built at 1 (admitted all the same, floor 1); STYLE_CHALLENGE is stated only by an image at 2.
         let challenge = Added {
             tag: crate::auth::tag::L_CHALLENGE,

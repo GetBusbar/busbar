@@ -1317,7 +1317,7 @@ pub fn decode_need(body: &[u8]) -> Result<Need<'_>, NeedErr> {
 fn decode_record<'a>(rec: &NeedRec, args: [&'a [u8]; 4]) -> Result<RecordNeed<'a>, NeedErr> {
     let [key, value, a2, a3] = args;
     ensure(rec.secret == 0 && rec.trust == 0 && a2.is_empty() && a3.is_empty())?;
-    // H-MCP-AUTHZ N1: REC_SEALED on GET, PUT or CLAIM, each otherwise exactly its plain op's shape.
+    // H-OUTBOUND-AUTHZ N1: REC_SEALED on GET, PUT or CLAIM, each otherwise exactly its plain op's shape.
     if rec.flags & need_flag::REC_SEALED != 0 {
         return match rec.flags & !need_flag::REC_SEALED {
             need_flag::REC_GET => {
@@ -1817,7 +1817,7 @@ mod tests {
         assert_eq!(limit(class, 0), Ok((false, 0)));
     }
 
-    /// H-MCP-AUTHZ N1: REC_SEALED decodes on GET, PUT and CLAIM to their sealed Needs, with the plain op's
+    /// H-OUTBOUND-AUTHZ N1: REC_SEALED decodes on GET, PUT and CLAIM to their sealed Needs, with the plain op's
     /// arguments; on DEL, LIST or COMMIT, or beside an unknown bit, it is INVALID. The plain ops decode unchanged.
     #[test]
     fn rec_sealed_decodes_on_get_put_and_claim_only() {

@@ -440,7 +440,7 @@ pub const REQUEST_DURATION_SECONDS: &str = "busbar_request_duration_seconds";
 pub const TRANSLATIONS_TOTAL: &str = "busbar_translations_total";
 /// Needs admitted under an instance's `insecure_transport.accept` (DES-359 r3 L2).
 pub const INSECURE_TRANSPORT_ADMITTED_TOTAL: &str = "busbar_insecure_transport_admitted_total";
-/// Dials admitted under an instance's `private_reach` lift (H-MCP-AUTHZ §3.10), by instance.
+/// Dials admitted under an instance's `private_reach` lift (H-OUTBOUND-AUTHZ §3.10), by instance.
 pub const EGRESS_PRIVATE_REACH_TOTAL: &str = "busbar_egress_private_reach_total";
 
 pub const PLANE_REQUESTS_TOTAL: &str = "busbar_plane_requests_total";

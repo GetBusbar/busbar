@@ -537,7 +537,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             if key == p::W_PROVIDER && s.provider_unknown {
                 return bad;
             }
-            // F_AUTH_CHALLENGE (plane revision 4, H-MCP-AUTHZ): the member's challenge on a failing upstream reply,
+            // F_AUTH_CHALLENGE (plane revision 4, H-OUTBOUND-AUTHZ): the member's challenge on a failing upstream reply,
             // as text within its bound, once, in a `piece(FROM_UPSTREAM)` answer, from an image that knows it.
             if key == p::F_AUTH_CHALLENGE
                 && (s.auth_challenge_unknown

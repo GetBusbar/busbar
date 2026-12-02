@@ -141,7 +141,7 @@ impl NetworkEndpoint {
     }
 }
 
-/// One entry of an instance's core-owned `private_reach` (H-MCP-AUTHZ §3.10): an origin, read as the dial
+/// One entry of an instance's core-owned `private_reach` (H-OUTBOUND-AUTHZ §3.10): an origin, read as the dial
 /// locates its target, its canonical `host:port` authority and whether it is reached secured. It is the
 /// instance-scoped analogue of a registration's `allow_private`: an operator's word, never a class a plugin
 /// states. One non-exact form exists, on loopback alone: any port of `localhost`, `127.0.0.1` or `[::1]`

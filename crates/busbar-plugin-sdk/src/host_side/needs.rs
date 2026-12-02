@@ -76,7 +76,7 @@ pub enum RecordNeed<'a> {
     List(&'a [u8], u32),
     /// The nested REC_PRED*/REC_PUT*/REC_DEL* records, validated by the driver (≤ commit::MAX_OPS).
     Commit(Records<'a>),
-    /// REC_GET | REC_SEALED (H-MCP-AUTHZ N1): `Get` of a value core sealed at rest; the handler opens it.
+    /// REC_GET | REC_SEALED (H-OUTBOUND-AUTHZ N1): `Get` of a value core sealed at rest; the handler opens it.
     GetSealed(&'a [u8]),
     /// REC_PUT | REC_SEALED: `Put`, the handler seals the value at rest.
     PutSealed(&'a [u8], &'a [u8], u64),

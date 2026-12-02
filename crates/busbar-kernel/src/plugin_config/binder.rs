@@ -835,7 +835,7 @@ impl ConfigBinder for Binder {
         let frozen = entry.network.get()?;
         let canonical = NetworkEndpoint::new(endpoint.op, endpoint.flags, &endpoint.dest)?;
         let class = canonical.flags >> 16;
-        // H-MCP-AUTHZ §3.10: the operator's `private_reach` names this origin (exact authority and secure flag, or the loopback any-port form).
+        // H-OUTBOUND-AUTHZ §3.10: the operator's `private_reach` names this origin (exact authority and secure flag, or the loopback any-port form).
         let lifted = entry.reach.get().is_some_and(|reach| {
             ReachOrigin::of_endpoint(&canonical)
                 .is_some_and(|origin| reach.iter().any(|granted| granted.covers(&origin)))
