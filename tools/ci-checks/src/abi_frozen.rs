@@ -29,7 +29,7 @@ use crate::Outcome;
 pub(crate) const FROZEN: &str = "crates/busbar-plugin-sdk/abi.frozen";
 /// Every path a commit may change only with the owner's ruling, the frozen file first. A directory entry
 /// (`pins`) is judged by its tree: any file added, edited or deleted under it.
-pub(crate) const GUARDED: [&str; 13] = [
+pub(crate) const GUARDED: [&str; 15] = [
     FROZEN,
     "crates/busbar-plugin-sdk/abi.pin",
     "crates/busbar-plugin-sdk/tests/abi_frozen.rs",
@@ -43,7 +43,20 @@ pub(crate) const GUARDED: [&str; 13] = [
     "tools/ci-checks/src/abi_frozen.rs",
     "tools/ci-checks/src/abi_frozen_tests.rs",
     "pins",
+    RULINGS,
+    TRUST,
 ];
+/// The owner-signed ruling registry: `<id>.ruling` (the statement) and `<id>.ruling.sig` (its signature) per ruling.
+pub(crate) const RULINGS: &str = "owner-rulings";
+/// The owner's trust file (OpenSSH allowed signers); read at the range's base, never at the commits it judges.
+pub(crate) const TRUST: &str = "release/allowed_signers";
+/// The first line of a ruling statement: its own header, so no other signed busbar-release file stands in for it.
+pub(crate) const RULING_HEADER: &str = "busbar-owner-ruling v1";
+/// The sshsig namespace and principal of the owner's signature (release/allowed_signers).
+pub(crate) const NAMESPACE: &str = "busbar-release";
+/// Rulings admitted unsigned (owner, 2 Dec 2026): given before the registry existed, pinned here by id and never extended.
+pub(crate) const GRANDFATHERED: [&str; 2] =
+    ["OWNER-D_NEED-2026-12-02", "OWNER-ABI-RESTORE-2026-12-02"];
 /// The trailer that carries the owner's ruling.
 pub(crate) const TRAILER: &str = "Owner-Ruling";
 /// `git show` format: the commit's `Owner-Ruling` trailer values, separated by 0x1e.
@@ -97,20 +110,124 @@ pub(crate) struct Changed {
     pub(crate) rulings: Vec<String>,
 }
 
-/// Whether `value` is an inbox id: one non-empty token of printable ASCII, no whitespace.
+/// Whether `value` is an inbox id: one non-empty token of ASCII letters, digits, `.`, `_` and `-` (it names a
+/// file of the registry).
 pub(crate) fn is_ruling(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic())
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// The findings for the commits that change guarded paths without a ruling.
-pub(crate) fn findings(changed: &[Changed]) -> Vec<String> {
+/// The statement a ruling `id` signs: its header, its id, a blank line, then the owner's words.
+pub(crate) fn statement_ok(id: &str, statement: &str) -> bool {
+    statement
+        .strip_prefix(&format!("{RULING_HEADER}\nid: {id}\n\n"))
+        .is_some_and(|words| !words.trim().is_empty())
+}
+
+/// Checks the owner's signature over one ruling statement: `id` is a ruling id, the statement names it under
+/// [`RULING_HEADER`], and `ssh-keygen -Y verify` admits the signature for principal and namespace
+/// [`NAMESPACE`] against `trust`. Unless `plain` (tests only), the key must be a hardware (`-SK`) key.
+/// `scratch` is an empty directory of the caller's.
+pub(crate) fn verify_ruling(
+    id: &str,
+    statement: &[u8],
+    signature: &[u8],
+    trust: &[u8],
+    scratch: &Path,
+    plain: bool,
+) -> Result<(), String> {
+    if !is_ruling(id) {
+        return Err(format!("{id:?} is not a ruling id"));
+    }
+    let text =
+        std::str::from_utf8(statement).map_err(|_| format!("{id}: the statement is not UTF-8"))?;
+    if !statement_ok(id, text) {
+        return Err(format!(
+            "{id}: the statement does not start `{RULING_HEADER}`, `id: {id}` and a blank line, or says nothing"
+        ));
+    }
+    let write = |name: &str, bytes: &[u8]| {
+        let path = scratch.join(name);
+        std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok::<_, String>(path)
+    };
+    let trust = write("allowed_signers", trust)?;
+    let sig = write("ruling.sig", signature)?;
+    let mut child = Command::new("ssh-keygen")
+        .args(["-Y", "verify", "-f"])
+        .arg(&trust)
+        .args(["-I", NAMESPACE, "-n", NAMESPACE, "-s"])
+        .arg(&sig)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("ssh-keygen: {error}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("ssh-keygen: no stdin")?
+        .write_all(statement)
+        .map_err(|error| format!("ssh-keygen: {error}"))?;
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("ssh-keygen: {error}"))?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        return Err(format!(
+            "{id}: the owner's signature does not verify ({})",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    if !plain && !said.contains("-SK key") {
+        return Err(format!(
+            "{id}: signed by a key that is not a hardware (-SK) key"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether ruling `id` is admitted: grandfathered, or registered at `rulings_rev` (`<RULINGS>/<id>.ruling` and its
+/// `.sig`) with a signature that verifies against the trust file at `trust_rev`.
+fn admitted(root: &Path, trust_rev: &str, rulings_rev: &str, id: &str, plain: bool) -> bool {
+    if GRANDFATHERED.contains(&id) {
+        return true;
+    }
+    if !is_ruling(id) {
+        return false;
+    }
+    let show =
+        |rev: &str, path: &str| git_bytes(root, &["cat-file", "blob", &format!("{rev}:{path}")]);
+    let (Ok(trust), Ok(statement), Ok(signature)) = (
+        show(trust_rev, TRUST),
+        show(rulings_rev, &format!("{RULINGS}/{id}.ruling")),
+        show(rulings_rev, &format!("{RULINGS}/{id}.ruling.sig")),
+    ) else {
+        return false;
+    };
+    let scratch =
+        std::env::temp_dir().join(format!("busbar-abi-ruling-{}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    if std::fs::create_dir_all(&scratch).is_err() {
+        return false;
+    }
+    let verdict = verify_ruling(id, &statement, &signature, &trust, &scratch, plain);
+    let _ = std::fs::remove_dir_all(&scratch);
+    verdict.is_ok()
+}
+
+/// The findings for the commits that change guarded paths without an admitted ruling.
+pub(crate) fn admitted_findings(changed: &[Changed], admit: &dyn Fn(&str) -> bool) -> Vec<String> {
     changed
         .iter()
-        .filter(|change| !change.rulings.iter().any(|value| is_ruling(value.trim())))
+        .filter(|change| !change.rulings.iter().any(|value| admit(value.trim())))
         .map(|change| {
             format!(
-                "{}: changes {} (the frozen plugin interface or its guard) without an `{TRAILER}: <inbox id>` \
-                 trailer; an interface change needs the owner's ruling named in the commit",
+                "{}: changes {} (the frozen plugin interface or its guard) without an `{TRAILER}: <id>` trailer \
+                 naming a ruling the owner signed ({RULINGS}/<id>.ruling + .sig, verified against {TRUST} at the \
+                 range's base) or a grandfathered one; an interface change needs the owner's signed ruling",
                 change.id,
                 change.paths.join(", ")
             )
@@ -119,14 +236,23 @@ pub(crate) fn findings(changed: &[Changed]) -> Vec<String> {
 }
 
 pub(crate) fn abi_frozen(root: &Path, args: &[String]) -> Outcome {
+    abi_frozen_in(root, args, false)
+}
+
+/// [`abi_frozen`], with `plain` admitting a plain (non-hardware) signing key: tests only.
+pub(crate) fn abi_frozen_in(root: &Path, args: &[String], plain: bool) -> Outcome {
     let [from, to] = args else {
         return Err("usage: abi-frozen <from> <to> (the pushed range)".into());
     };
-    let range = if from.bytes().all(|b| b == b'0') {
+    let new_ref = from.bytes().all(|b| b == b'0');
+    let range = if new_ref {
         to.clone()
     } else {
         format!("{from}..{to}")
     };
+    // The trust file comes from before the push (a push that swaps it judges itself by the old one); a new ref has
+    // no before, so its own tip is read.
+    let trust_rev = if new_ref { to.as_str() } else { from.as_str() };
     let listed = git(root, &["rev-list", "--parents", &range], None)?;
     let mut commits: Vec<(String, Vec<String>)> = Vec::new();
     for line in listed.lines() {
@@ -194,7 +320,8 @@ pub(crate) fn abi_frozen(root: &Path, args: &[String]) -> Outcome {
             });
         }
     }
-    Ok(findings(&changed))
+    let admit = |id: &str| admitted(root, trust_rev, to, id, plain);
+    Ok(admitted_findings(&changed, &admit))
 }
 
 /// `git -C <root> <args>`, with `input` on its stdin; its stdout, or the error that stopped it.
@@ -240,4 +367,19 @@ fn git(root: &Path, args: &[&str], input: Option<&str>) -> Result<String, String
     }
     String::from_utf8(output.stdout)
         .map_err(|_| format!("git {}: output is not UTF-8", args.join(" ")))
+}
+
+/// `git -C <root> <args>`: its stdout bytes, or the error that stopped it.
+fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("git {}: {error}", args.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!("git {} failed", args.join(" ")));
+    }
+    Ok(output.stdout)
 }
