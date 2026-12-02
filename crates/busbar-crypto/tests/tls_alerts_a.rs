@@ -182,11 +182,30 @@ fn a_tls13_ciphertext_over_the_limit_is_a_record_overflow_before_decryption() {
 }
 
 #[test]
+fn a_tls13_ciphertext_at_the_limit_with_a_bad_tag_is_a_bad_record_mac() {
+    // The control: at the limit the record is decrypted, and the noise fails its tag.
+    let mut conn = connect();
+    let (err, alert) = conn.refusal(&opaque_record(MAX_TLS13_CIPHERTEXT));
+    assert_eq!(err, Error::DecryptError);
+    assert_eq!(alert, [2, ALERT_BAD_RECORD_MAC]);
+}
+
+#[test]
 fn an_empty_encrypted_alert_is_an_unexpected_message() {
     let mut conn = connect();
     let record = conn.seal(ContentType::Alert, &[]);
     let (_, alert) = conn.refusal(&record);
     assert_eq!(alert, [2, ALERT_UNEXPECTED_MESSAGE]);
+}
+
+#[test]
+fn an_encrypted_close_notify_still_closes() {
+    // The control: an alert with its two bytes is still an alert.
+    let mut conn = connect();
+    let record = conn.seal(ContentType::Alert, &[1, 0]);
+    conn.server.read_tls(&mut &record[..]).expect("read");
+    let state = conn.server.process_new_packets().expect("close_notify");
+    assert!(state.peer_has_closed());
 }
 
 /// Feed `record` to a fresh listener; returns whether it was accepted and what it wrote.
@@ -256,6 +275,14 @@ fn handshake_record(typ: u8) -> Vec<u8> {
     let mut record = vec![0x16, 0x03, 0x01];
     record.extend(with_len16(handshake));
     record
+}
+
+#[test]
+fn the_client_hello_body_under_its_own_type_gets_a_server_hello() {
+    // The control for the type fuzz below.
+    let (accepted, out) = feed_fresh(&handshake_record(1));
+    assert!(accepted);
+    assert_eq!(out.first(), Some(&0x16), "a ServerHello record");
 }
 
 #[test]

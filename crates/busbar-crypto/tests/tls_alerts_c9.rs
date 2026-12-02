@@ -124,3 +124,19 @@ fn unparseable_ech_extensions_are_ignored_and_the_hello_gets_a_server_hello() {
     assert_eq!(out.get(5), Some(&2), "a ServerHello");
 }
 
+#[test]
+fn malformed_bodies_of_implemented_extensions_stay_a_decode_error() {
+    // RFC 8446 6.2: RFC 7627 5.1 extended_master_secret has an empty body; RFC 9149 3
+    // ticket_request is two bytes.
+    let one: &[u8] = &[0x00];
+    let empty: &[u8] = &[];
+    for (typ, body) in [(EXTENDED_MASTER_SECRET, one), (TICKET_REQUEST, empty)] {
+        let (accepted, out) = answer(&client_hello(&[(typ, body)]));
+        assert!(!accepted, "{typ:#06x}");
+        assert_eq!(
+            out,
+            [0x15, 0x03, 0x03, 0x00, 0x02, 2, ALERT_DECODE_ERROR],
+            "{typ:#06x}: exactly one fatal decode_error"
+        );
+    }
+}

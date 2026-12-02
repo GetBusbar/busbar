@@ -136,6 +136,19 @@ fn assert_taken(record: &[u8], case: &str) {
 }
 
 #[test]
+fn hellos_with_current_groups_get_a_server_hello() {
+    let share: &[(u16, &[u8])] = &[(SECP256R1, &P256_POINT)];
+    for groups in [
+        &[SECP256R1][..],
+        &[SECP256R1, SECP384R1][..],
+        &[SECP256R1, SECP521R1][..],
+        &[SECP256R1, X25519, X448][..],
+    ] {
+        assert_taken(&hello(Some(groups), Some(share)), &format!("{groups:04x?}"));
+    }
+}
+
+#[test]
 fn supported_groups_without_key_share_is_missing_extension() {
     // RFC 8446 9.2 (TLSfuzzer test-tls13-keyshare-omitted "key_share extension omitted").
     assert_refused(
