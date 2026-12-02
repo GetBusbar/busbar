@@ -68,3 +68,13 @@ default 10 s), so a client that trickles bytes cannot pin a connection open. The
 reading the request, not the response, so long streaming completions are unaffected. For an
 edge-facing deployment, prefer the `tls` block or a reverse proxy / load balancer with its own
 slow-client protection.
+
+## Accepted handshakes and client compatibility
+
+The listener negotiates TLS 1.2 and TLS 1.3 with AEAD cipher suites only. It refuses, with a
+`handshake_failure` alert: TLS 1.0 and 1.1, every CBC suite, every RSA key-exchange suite,
+SHA-1 and SHA-224 ECDSA signature schemes, and ed448. TLS 1.3 obsolete curves are strictly
+refused: a client whose only offered group is x448 or secp521r1 is refused with
+`handshake_failure` and is never retried on another group. This affects Java 11 to 13 clients that
+prefer those groups; run them on Java 17 or later, or restrict their groups to x25519, secp256r1
+or secp384r1. An empty `ticket_request` extension is refused as `decode_error`.
