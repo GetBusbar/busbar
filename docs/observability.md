@@ -254,6 +254,7 @@ operator-chosen and not listed.
 | `busbar_plane_request_duration_seconds` | histogram | `plane`, `ingress_protocol`, `pool` | seconds | End-to-end mounted-plane request duration in seconds, by plane |
 | `busbar_plane_requests_total` | counter | `plane`, `ingress_protocol`, `pool`, `outcome` | none | Total mounted-plane requests, by plane, ingress protocol, pool, and outcome |
 | `busbar_plane_retired_word_refusals_total` | counter | none | none | Plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115) or opened work without a valid run lifetime (BUSBAR-7116); each is a plane fault and nothing in it takes effect |
+| `busbar_plane_watch_refused_total` | counter | `reason` | none | Plane channel holds refused because their member was past its line or resource hold quota, by reason |
 | `busbar_plugin_breaker_state` | gauge | `kind`, `instance` | count | Per-(kind,instance) plugin breaker state: 0=closed, 1=probing, 2=open, 3=stopped (scrape-time) |
 | `busbar_plugin_breaker_trips_total` | counter | `kind`, `instance` | none | Plugin instance breaker trips (closed to open), by kind and instance (scrape-time) |
 | `busbar_plugin_inspect_cap_refusals_total` | counter | none | none | Plugin inspections refused because the process opened its cap of distinct images for inspection |
