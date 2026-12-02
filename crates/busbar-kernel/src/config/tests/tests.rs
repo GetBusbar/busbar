@@ -1735,6 +1735,7 @@ fn test_debug_of_full_config_never_shows_resolved_secrets() {
             browser_login: None,
             settings: serde_json::Map::new().into(),
             insecure_transport: None,
+            private_reach: None,
             provisioning: None,
             issued_kinds: None,
         },

@@ -868,3 +868,18 @@ mod instance_admission {
         );
     }
 }
+
+#[tokio::test]
+async fn due_member_reads_one_counterparty_by_the_same_rule() {
+    let rig = Rig::new().await;
+    let book = rig.book().await;
+    let who = plane();
+    assert!(book.due_member(&who, "remote"), "never sighted: due");
+    assert!(book.due_member(&who, "plain"));
+    assert!(!book.due_member(&who, "nobody"), "no entry: never due");
+    book.sight(&who, "remote", Some(d(1)), &[])
+        .await
+        .expect("a sighting");
+    assert!(!book.due_member(&who, "remote"), "just sighted: not due");
+    assert!(book.due_member(&who, "plain"), "the other is unchanged");
+}

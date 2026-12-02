@@ -2275,6 +2275,18 @@ diagnostics! {
         "At `check`, a plugin instance declared an endpoint in a private-reach egress class (operator infrastructure, or loopback allowed), and no value the operator wrote at one of the module's declared `fetch` endpoint settings names that host and port, or such a setting names a host without a port. Only those settings count: a value anywhere else in the instance's settings, a `browser-redirect` setting, a default the plugin fills in and a value a dropped-in secret plugin produces grant nothing. The configuration is refused before any connection is opened; the line names the instance, its module and (for a missing port) the setting, never the host. Each refusal writes one `plugin.private_reach_refused` audit row per instance per minute. `busbar --validate` prints, per instance, which setting grants private reach to which host.",
         "Write the host the instance must reach, with its port, in the endpoint setting the module documents for it: state the port, as `host:port` or as a URL with its port (only an http, https, ws or wss URL may leave its default port). If you did not expect this instance to reach a private address, do not run it: the module asked for a destination you did not give it.";
 
+    /// A plugin instance runs with a `private_reach` lift.
+    CONFIG_PRIVATE_REACH_GRANTED = 3165, Config, Actionable, "config-private-reach-granted", "1.6.0", false,
+        "A plugin instance runs with private_reach",
+        "An instance's `private_reach` lets its dials to the origins the line names reach a private or loopback address. Cloud-metadata addresses, obfuscated address encodings and every other origin stay refused, and each dial's resolved addresses are judged again, so a name that later resolves to a metadata address is still refused. The grant is recorded as a `config.private_reach_granted` audit row at every boot and kept reload, and each lifted dial is counted in `busbar_egress_private_reach_total`.",
+        "Remove the instance's `private_reach` once it no longer needs to reach a private host.";
+
+    /// A `private_reach` list is malformed, or names an origin the instance does not declare.
+    CONFIG_PRIVATE_REACH_INVALID = 3166, Config, Fatal, "config-private-reach-invalid", "1.6.0", false,
+        "A private_reach entry is invalid",
+        "A `private_reach` list was refused: it is not a list of text, an entry is neither an exact origin `https://host[:port]` nor the loopback any-port form (`http(s)://localhost:*`, `http(s)://127.0.0.1:*`, `http(s)://[::1]:*`) (a path, a trailing `/`, a query, userinfo, any other wildcard, a CIDR or an IP range is refused), an `http://` entry names a host that is not loopback, an origin is repeated, or (at the instance's `check`) an entry is not the origin of a FETCH or OPEN endpoint the instance declares. The line names the path, or the instance, its module and the entry.",
+        "Write each entry as the exact origin the instance declares, `https://host:port`, once; use `http://` only for a loopback host, beside an `insecure_transport` acceptance, and the any-port form only for loopback. Remove an entry the instance does not declare.";
+
     /// An `outbound.tls.destinations` wildcard covers a single label.
     CONFIG_WILDCARD_OVER_PUBLIC_SUFFIX = 3145, Config, Fatal, "config-wildcard-over-public-suffix", "1.6.0", false,
         "A destination wildcard is too wide",

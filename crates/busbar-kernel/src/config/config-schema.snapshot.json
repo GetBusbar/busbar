@@ -771,6 +771,18 @@
         "upstream_request_timeout_secs": {
           "optional": true,
           "type": "u64"
+        },
+        "caller_watch_reauth_s": {
+          "optional": true,
+          "type": "u64"
+        },
+        "plane_watch_lines": {
+          "optional": true,
+          "type": "usize"
+        },
+        "watch_memory_bytes": {
+          "optional": true,
+          "type": "usize"
         }
       },
       "kind": "struct",

@@ -73,6 +73,15 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 - Carriers (E01-C12): kept core carriers DEFAULT 0, `CARRIER_DATAGRAM: u32 = 4` (formerly `CARRIER_RTC`), STDIO 5. `CARRIER_HTTP` 1, `CARRIER_GRPC` 2 and `CARRIER_WEBSOCKET` 3 are retired: a plane states `T_PROTOCOL` with CARRIER_DEFAULT.
 - Target.flags (DESIGN-REFINE section 13): `TGT_CALLER_OWNED: u32 = 2` beside `TGT_SIGHT` 1: core set it because this attempt presents the caller's own credential (upstream credentials passthrough, or an outbound binding in caller mode).
 
+### ADDED items, plane revision 4 (H-MCP-AUTHZ; PM ABI ruling: additive)
+- `F_MEMBER_REFUSAL: u32 = 0x20E` (`since = 4`; a protocol fact, FACT_TEXT 1..=1024 bytes, `plane::MEMBER_REFUSAL_MAX`):
+  the member's `Bearer` challenge, stated in a `piece(FROM_UPSTREAM)` answer beside `ATTEMPT(…, FC_AUTH)` on a member
+  401/403, at most once. Repeated `WWW-Authenticate` headers are joined and the `Bearer` challenge chosen; a challenge
+  over the bound is never stated; `error_description` is never logged. As a FACT number, empty, over the bound,
+  twice, in any other answer, or from an image built below revision 4 it is FAULT BadRecords. Typed: the plane
+  states it with `fact_text(plane::F_MEMBER_REFUSAL, text)`. Core reads it only for a STYLE_CALLER |
+  STYLE_CHALLENGE member (IF §12.12 C1-C6); every other binding ignores it (C6).
+
 ### Superseded plane items
 
 Retired tags: `CAT_MODEL` 0x0115, `MINT` 0x011D, `MINTED` 0x011E, `CONNECT` 0x0121, `CONNECT_ANS` 0x0122, `MT_SCOPE` 0x0126,
@@ -134,6 +143,20 @@ async `frame` method, slot 5), `FRAME_LAST: u32 = 1`. Core never requires a cust
 through custody per call as `outbound` does. Until core frames held streams (A1-CORE-FRAME) the kernel refuses at boot any binding
 of a STYLE_FRAME style.
 
+### ADDED items, auth revision 2 (H-MCP-AUTHZ; PM ABI ruling: additive)
+Routine ADDED items (`added {}` in `kinds/auth.rs`): hashed into `auth::ADDITIONS_FP`, never `auth::FP`, so an
+image built at revision 1 keeps loading, is never sent them and cannot state them (floor 1).
+
+| Name | Num | Shape | Meaning |
+|---|---|---|---|
+| `L_CHALLENGE` | 0x012C | TEXT 1..=1024 (`auth::L_CHALLENGE_MAX`) | BEGIN input of a caller-connection login whose style states `STYLE_CHALLENGE`: the member's `Bearer` challenge (the plane's `F_MEMBER_REFUSAL`) the caller's connect URL was minted with. Sent only when the connect row carries one (IF §12.12 C5). `since = 2, absent = not_stated`. Typed: `LoginIn::challenge()`, `LoginRecord::Challenge`. |
+| `L_PRIOR_GRANT` | 0x012D | bytes | BEGIN input beside `L_CONNECT` of a `STYLE_CHALLENGE` style: the caller's stored grant for the upstream, exactly the `O_CALLER_GRANT` bytes (opaque to core), when core holds one, so a step-up keeps what the caller holds (C2). `since = 2, absent = not_stated`. Typed: `LoginIn::prior_grant()`, `LoginRecord::PriorGrant`. |
+
+`STYLE_CHALLENGE: u64 = 16` (`since = 2`; D_STYLE_FLAGS: connect after the member's challenge). Only with `STYLE_CALLER`
+on the same style: DescribeInvalid (`describe.style_flags`) otherwise, as `STYLE_FRAME`'s rules are written. From an
+image built below revision 2 the bit reads as not stated (`Registry::style_flags`), so the binding keeps connecting
+before any dial. Typed: `Style::CHALLENGE`. The core rules it turns on are C1-C6 in [plugins.md](plugins.md#connect-after-the-members-challenge-auth-style_challenge-plane-fact-f_member_refusal).
+
 ### Superseded (auth; still in the 1.6.0 interface)
 Tags: `D_CRED_HEADER` 0x0180, `L_CODE_CHALLENGE` 0x0129, `L_CODE_VERIFIER` 0x012B.
 Kept, reworded: `L_NONCE` 0x012A = a single-use random value core minted and bound to the login's sealed state row;
@@ -167,6 +190,33 @@ Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRES
 `C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16 (PT2b F5: retired with `CandidateRec.context_max` and `cost_per_mtok_micros`, on `hook::RETIRED_VALUES`; a capacity is a `C_TAG_PAIR` attribute, a price is the cost terms; `FB_WANTS_PROMPT` is renamed `FB_WANTS_CONTENT`, bit 1 kept), `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0) and the `RequestView.max_tokens` member, with the C `RequestView` itself, which the 1.6.0 interface no longer carries (a hook reads the request through the hook kind's records and `S_*` signals); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
 `conversation1`) and the PJ_* chat keys leave the interface.
 
+### ADDED items, hook revision 2 (packaged guardrails, DESIGN v12 E2/E11; owner ruling 1 Dec: in the rev-4 lock)
+Routine ADDED items (`added {}` in `kinds/hook.rs`): hashed into `hook::ADDITIONS_FP`, never `hook::FP`, so an
+image built at revision 1 keeps loading, is never sent them and is never bound as a send or output hook (floor 1).
+The keys skip the retired 0x115 and 0x119; there is no plane fact (a hook infers the format, in the SDK).
+
+| Name | Num | Shape | Meaning |
+|---|---|---|---|
+| `PRIOR_TAIL` | 0x0117 | bytes (view) | the last `output_overlap_bytes` already released (output) or sent (send) in the unit, read-only, under the same grant and amendment as CONTENT; absent on the first window. `since = 2, absent = not_stated`. Host: `codec::hook::encode_prior_tail`. Typed: `View::prior_tail()`. |
+| `STAGE_SEND` | 5 | S_STAGE value | the send point: CONTENT is upstream-bound wire bytes (one exchange body, whole message, channel write). POINT_ROUTE = a send gate, POINT_NOTIFY = a send tap. Typed: `stage::SEND`. |
+| `S_WIRE_FORMAT` | 0x11A | FACT_TEXT | the content's wire format word when core knows it (send: the member protocol; output: the plane's ingress label). |
+| `S_RESEND` | 0x11B | FACT 1 | this hook already screened this content on an earlier attempt (S1 only). |
+| `S_DEADLINE_MS` | 0x11C | FACT | milliseconds left before the call's deadline. |
+| `S_FINAL` | 0x11D | FACT 1 | this window ends the unit (core saw its End). |
+| `S_GRANT` | 0x11E | FACT `GRANT_RO` 1 / `GRANT_RW` 2 | the call's content grant; a REWRITE under `GRANT_RO` is a failure (fail closed). |
+| `S_RELEASE_LEN` | 0x11F | FACT | output gates: the offset in CONTENT where the held-back tail begins (informational). |
+| `S_PATH`, `S_METHOD` | 0x120, 0x121 | FACT_TEXT | the request path (query removed; send: relative to the member base URL) and method. |
+| `S_MESSAGE_KIND` | 0x122 | FACT `MESSAGE_TEXT` 1 / `MESSAGE_BINARY` 2 | messages: text or binary. |
+| `S_HEAD_PATH` | 0x123 | FACT_TEXT | messages and channel writes: the head path of the held exchange or channel, query removed. |
+
+Reused, not added: `S_CONTENT_TYPE` (every window carries the content's type), `S_STATUS` (the response head status
+on output windows), `S_ATTEMPT`, `S_STAGE_MEMBER`, `S_STAGE` (direction: `STAGE_SEND` or `STAGE_OUTPUT`). At
+`STAGE_SEND` and `STAGE_OUTPUT` the `REWRITE` body is the content's wire bytes, sent or released exactly (no plane
+call, no `D_REWRITE_KEY` check, no re-parse). Bind (`hook::STAGE_SEND_SINCE`, `codec::hook::bind_send_output`): a send
+or output gate needs `POINT_ROUTE` in D_POINTS, a tap `POINT_NOTIFY`, and the image at hook revision 2 or later.
+Typed: `Signal::{WIRE_FORMAT, RESEND, DEADLINE_MS, FINAL, GRANT, RELEASE_LEN, PATH, METHOD, MESSAGE_KIND, HEAD_PATH}`,
+`grant`, `message_kind`, and (E11) `Verdicts::metric(id, op, value, labels)` / `Verdicts::count(id, n, labels)` with
+`metric_op`, written after the verb.
 ---
 
 ## Export (kind 5)
@@ -267,6 +317,39 @@ TIMEOUT, UNAVAILABLE; a second CHILD in one parent unit answers the first result
 `need::child(payload)` / `HostExt::child(payload)`, a Need future resolving to `Result<ChildAnswer, NeedErr>`
 (`ChildAnswer { status: u16, body: SecureVec }`). Host side: `Need::Child { payload }`, `Needs::child` (a host
 that serves no grant answers DENIED). In the `mechanism!` block: moves CORE_FP like APPEND did.
+
+`need::need_flag::REC_SEALED: u32 = 0x8` (H-MCP-AUTHZ N1; PM ABI ruling: additive, core 2.1; PT2b must
+carry it) — a generic, kind-generic RECORD bit: any kind whose row allows RECORD may set it. The RECORD flags word
+holds the sub-op in its low three bits (REC_GET 1 ..= REC_COMMIT 6; no mask constant is a contract item); REC_SEALED
+is the lowest free bit above them. It is valid on REC_GET, REC_PUT and REC_CLAIM only, each otherwise exactly the plain
+op's shape (same `a`/`b`, same arguments); on REC_DEL, REC_LIST, REC_COMMIT, alone, or beside an unknown bit it is
+INVALID. Core seals the value at rest: AES-256-CTR, then HMAC-SHA256 over the binding, the IV and the ciphertext,
+both keys HKDF-SHA256-derived from core's at-rest key (`auth.signing_key`, as caller connections) under the label
+`busbar.records.sealed.v1`, all through the `busbar-crypto` facade (kernel `row_seal.rs`, the one construction caller
+connections also use). The MAC binds (plugin, instance, scope, key), so a row copied to another key, scope or instance,
+altered, or read under another at-rest key does not open (UNAVAILABLE, never data). A sealed GET of a plain record, and
+a plain GET, LIST or COMMIT EQUALS of a sealed one, is INVALID; ABSENT, PRESENT, CLAIM and DEL judge presence only and
+work on either form; a COMMIT PUT always writes a plain record (the nested REC_PUT's flags are a different word,
+`records::commit`, and do not carry the bit). The expiry stays in the clear (TTL and sweep work unchanged). A node with
+no at-rest key, and a config that names no `store:` (UD-09: core runs on its process table), answer every sealed Need
+DENIED and write nothing (`RecordsDenied::Refused`, new, additive); plain RECORD Needs on a store-less config keep
+working for the life of the process, unchanged.
+
+**No store vs an outage (the rule a plugin applies).** DENIED is never a RECORD answer for any other cause (the
+codes a RECORD Need can answer are LIMIT for quota/size, INVALID, UNAVAILABLE for a store fault, TIMEOUT for the
+deadline; DENIED only for `Refused`). So a plugin that needs kept, sealed records (e.g. DCR in an auth plugin)
+probes once at `open` with `Record::GetSealed { key: <any> }`: DENIED = this deployment can never keep sealed
+records (no `store:` or no `auth.signing_key`): refuse the config (BUSBAR-3120 style, naming both keys); OK (found or
+not) = available; UNAVAILABLE or TIMEOUT = transient (the store is down now): do not refuse, retry on use. A plain
+RECORD Need cannot tell a store-less config apart (it succeeds on the process table). The plugin never holds the key. Plugin side: `need::Record::GetSealed { key }`,
+`Record::PutSealed { key, value, ttl_s }`, `Record::ClaimSealed { key, value, ttl_s }` (new variants; answers as
+`Get`/`Put`/`Claim`: `RecordOut::Value`/`Done`/`Won`). Host side: `RecordNeed::{GetSealed, PutSealed, ClaimSealed}`,
+`PluginRecords::{get_sealed, put_sealed, claim_sealed}` (default `RecordsDenied::Refused`). In the `mechanism!` block, as **core
+2.1**: `CORE_MINOR` moves 0 to 1 and the generic section gains exactly two changed lines (REC_SEALED and
+`BBC_GENERIC_CORE_MINOR`), so GENERIC_FP moves to the 2.1 fingerprint `0xf437a64c212d7a55`, pinned on abi.pin's
+`generic.minor 1` revision line, while the frozen `generic 2 0xb80fd7004d6ec6ba` line and the released
+`pins/core.pin` `2.0` line stay: a 2.0 image keeps loading, a 2.1 image stamps the 2.1 fingerprint
+(`tests/abi_1_6_0_growth.rs`).
 
 `need::op::CREDENTIAL` (12) is plane-only. The flags select `credential::MINT` (1) or
 `credential::REVOKE` (2). An async Need carries the argument in arg0, with args 1 through 3

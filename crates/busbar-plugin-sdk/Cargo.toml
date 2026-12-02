@@ -159,7 +159,7 @@ large_futures = "deny"
 # include/busbar/, written from the rendering and held equal to fp::GENERIC_FP and every <kind>::FP by
 # tools/abi-canon's test. The sdk-v tag job refuses a tag where one moved and the major version did not.
 [package.metadata.busbar]
-generic_fp = "0xb80fd7004d6ec6ba"
+generic_fp = "0xf437a64c212d7a55"
 store_fp = "0x30d421e9e4756a50"
 secret_fp = "0x0134a70f6eafb221"
 auth_fp = "0x871494ba5aa6da6f"
