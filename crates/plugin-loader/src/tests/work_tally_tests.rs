@@ -231,6 +231,7 @@ fn spec(name: &str) -> InstanceSpec<'_> {
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &[],
     }
 }
 
@@ -259,7 +260,7 @@ impl ConfigBinder for TallyBinder {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         match secret_paths
             .iter()
             .chain(trust_paths)
@@ -270,17 +271,17 @@ impl ConfigBinder for TallyBinder {
             Some(pointer) => Err(BindError::NotAReference {
                 pointer: (*pointer).into(),
             }),
-            None => Ok(config.to_vec()),
+            None => Ok(SecureVec::from(config)),
         }
     }
     fn resolve_refs<'a>(
         &'a self,
         _instance: u64,
         _slot: u32,
-        bound: Vec<u8>,
+        bound: SecureVec,
         _source: &'a dyn RefSource,
     ) -> BoxFut<'a, Result<SecureVec, BindError>> {
-        Box::pin(async move { Ok(SecureVec::from(bound)) })
+        Box::pin(async move { Ok(bound) })
     }
     fn unbind(&self, _instance: u64) {}
     fn bind_any(
@@ -291,7 +292,7 @@ impl ConfigBinder for TallyBinder {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         self.bind(
             instance,
             config,

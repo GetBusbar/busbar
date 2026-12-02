@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use busbar_contract::config::outbound_styles::Settings;
 use busbar_contract::config::UpstreamCreds;
 use busbar_contract::json::{
     self, JsonContainerTrait as _, JsonValueTrait as _, Map as JsonMap, Value as JsonValue,
@@ -41,6 +42,10 @@ pub struct Min3Config {
     /// `<kind>.<name>.insecure_transport`, by (kind section, configured instance name) (TRANSPORT-SECURITY-POLICY
     /// §4); absent = verified TLS only. Read into `InstanceLimits.accept` by `appbuild::instance_limits`.
     pub insecure_transport: InsecureTransportMap,
+    /// `<kind>.<name>.private_reach` (H-OUTBOUND-AUTHZ §3.10), by (kind section, configured instance name): the exact
+    /// origins the instance may reach at a private or loopback address; absent = no lift. Read into
+    /// `InstanceSpec::private_reach` by `appbuild::instance_reach`.
+    pub private_reach: PrivateReachMap,
     /// `<plane instance>.routes.<id>.auth_instances` (IF §12.11 "Route credential header", arm 1): the
     /// operator's explicit effective chain of one plane route, by (plane instance, route id), in the
     /// order written. Checked against the opened auth instances where routes are assembled.
@@ -255,6 +260,7 @@ impl Default for Min3Config {
             ticket_caps: Default::default(),
             provisioning: BTreeMap::new(),
             insecure_transport: BTreeMap::new(),
+            private_reach: BTreeMap::new(),
             route_auth_instances: BTreeMap::new(),
             route_audiences: BTreeMap::new(),
             route_unread_output: BTreeMap::new(),
@@ -266,6 +272,9 @@ impl Default for Min3Config {
 
 /// Per-instance `insecure_transport`, by (kind section, configured instance name).
 pub type InsecureTransportMap = BTreeMap<(Box<str>, Box<str>), InsecureTransport>;
+
+/// Per-instance `private_reach`, by (kind section, configured instance name).
+pub type PrivateReachMap = BTreeMap<(Box<str>, Box<str>), Box<[busbar_ports::binder::ReachOrigin]>>;
 
 /// The MIN-3 keys of one `upstreams.<name>` entry (the rest of the entry is W1-K1's `UpstreamDef`).
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -283,6 +292,19 @@ pub struct UpstreamCfg {
 pub struct UpstreamAuthCfg {
     pub form: UpstreamAuthForm,
     pub cache_max_s: Option<u32>,
+    /// H-OUTBOUND-AUTHZ §3.10: the implicit `upstream-<n>-outbound` instance's own core keys, written inside a
+    /// `connection` form and taken off it by core (never forwarded to the auth image). Empty for every other form.
+    pub implicit: ImplicitKeys,
+}
+
+/// The core-owned instance keys a `connection` form may carry for the implicit instance core opens for it: its
+/// `private_reach` and its `insecure_transport`, judged as the same keys beside a `module` are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImplicitKeys {
+    /// `connection.private_reach`, parsed ([`private_reach_of`]); empty = no lift.
+    pub private_reach: Box<[busbar_ports::binder::ReachOrigin]>,
+    /// `connection.insecure_transport`, judged ([`insecure_transport_at`]); None = verified TLS only.
+    pub insecure_transport: Option<InsecureTransport>,
 }
 
 /// The forms of `upstreams.<name>.auth` (IF §12.18): an auth instance name, or exactly one core-vocabulary form.
@@ -302,16 +324,16 @@ pub enum UpstreamAuthForm {
         subject_token: SecretRef,
         subject_token_type: Option<Box<str>>,
     },
-    /// `auth: {connection: {issuer, resource, client_id, redirect_uri, authorization_endpoint, token_endpoint,
-    /// scopes?}}`.
+    /// `auth: {connection: {redirect_uri, credential?, <the connection style's keys>..}}`. Core owns
+    /// `redirect_uri` (its path is the connect callback), `credential` (the secret seam) and the `resource`
+    /// default (the registration's URL, added at binding); every other key (`issuer`, `issuers`, `client_id`,
+    /// `authorization_endpoint`, `scopes`, ..) is the auth image's, forwarded verbatim and never read here.
     Connection {
-        issuer: Box<str>,
-        resource: Box<str>,
-        client_id: Box<str>,
         redirect_uri: Box<str>,
-        authorization_endpoint: Box<str>,
-        token_endpoint: Box<str>,
-        scopes: Option<Vec<Box<str>>>,
+        credential: Option<SecretRef>,
+        /// Every key but `credential` (and but a `null` value), as one JSON object text in the opaque
+        /// carrier core hands the auth instance ([`Settings::Stated`]); core reads no key of it.
+        settings: Settings,
     },
 }
 
@@ -361,6 +383,7 @@ pub struct ProvisioningGuard {
 pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
     let mut refused = Vec::new();
     let insecure_transport = kept(parse_insecure_transport(deploy), &mut refused);
+    let private_reach = kept(parse_private_reach(deploy), &mut refused);
     let provisioning = kept(parse_provisioning(deploy), &mut refused);
     let issued_kinds = kept(parse_issued_kinds(deploy), &mut refused);
     let (route_auth_instances, route_audiences, route_unread_output, route_media) =
@@ -408,6 +431,7 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
         ticket_caps,
         provisioning,
         insecure_transport,
+        private_reach,
         route_auth_instances,
         route_audiences,
         route_unread_output,
@@ -461,6 +485,8 @@ struct Block<'a> {
     /// The block's path in the file, as a refusal names it (`store`, `secrets.<module>`).
     path: String,
     insecure_transport: Option<&'a YamlValue>,
+    /// The block's `private_reach` as written; None for a provider and a plane (neither carries the key).
+    private_reach: Option<&'a YamlValue>,
 }
 
 /// Every instance block of `deploy` that carries the two core keys, in section order then name order.
@@ -474,6 +500,7 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             name: STORE_INSTANCE,
             path: STORE_INSTANCE.to_owned(),
             insecure_transport: store.insecure_transport.as_ref(),
+            private_reach: store.private_reach.as_ref(),
         });
     }
     for (name, secret) in &deploy.secrets {
@@ -482,6 +509,7 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             name: name.as_str(),
             path: format!("secrets.{name}"),
             insecure_transport: secret.insecure_transport.as_ref(),
+            private_reach: secret.private_reach.as_ref(),
         });
     }
     for (name, def) in &deploy.identity_providers {
@@ -490,6 +518,7 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             name: name.as_str(),
             path: format!("identity-providers.{name}"),
             insecure_transport: def.insecure_transport.as_ref(),
+            private_reach: def.private_reach.as_ref(),
         });
     }
     for (name, def) in &deploy.hooks {
@@ -498,6 +527,7 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             name: name.as_str(),
             path: format!("hooks.{name}"),
             insecure_transport: def.insecure_transport.as_ref(),
+            private_reach: def.private_reach.as_ref(),
         });
     }
     for (name, def) in &deploy.export {
@@ -506,6 +536,7 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             name: name.as_str(),
             path: format!("export.{name}"),
             insecure_transport: def.insecure_transport.as_ref(),
+            private_reach: def.private_reach.as_ref(),
         });
     }
     // A provider's own acceptance is that of the outbound auth binding core opens for it (`<p>-outbound`),
@@ -523,6 +554,7 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             name,
             path: format!("providers.{name}"),
             insecure_transport: Some(written),
+            private_reach: None,
         });
     }
     for (name, written) in &deploy.plane_insecure_transport {
@@ -531,6 +563,7 @@ fn blocks(deploy: &DeployCfg) -> Vec<Block<'_>> {
             name: name.as_str(),
             path: section_key(deploy, name).to_owned(),
             insecure_transport: Some(written),
+            private_reach: None,
         });
     }
     out
@@ -611,6 +644,7 @@ fn upstream_auth(at: &str, value: &JsonValue, sugars: &Sugars) -> Result<Upstrea
         return Ok(UpstreamAuthCfg {
             form: UpstreamAuthForm::Instance(instance.into()),
             cache_max_s: None,
+            implicit: ImplicitKeys::default(),
         });
     }
     let Some(map) = value.as_object() else {
@@ -648,6 +682,7 @@ fn upstream_auth(at: &str, value: &JsonValue, sugars: &Sugars) -> Result<Upstrea
             forms.len()
         ));
     };
+    let mut implicit = ImplicitKeys::default();
     let form = match word {
         "bearer" => UpstreamAuthForm::Bearer(auth_secret(at, "bearer", Some(form), sugars)?),
         "api_key" => {
@@ -686,64 +721,88 @@ fn upstream_auth(at: &str, value: &JsonValue, sugars: &Sugars) -> Result<Upstrea
             }
         }
         _ => {
-            let m = form_map(
-                at,
-                word,
-                form,
-                &[
-                    "issuer",
-                    "resource",
-                    "client_id",
-                    "redirect_uri",
-                    "authorization_endpoint",
-                    "token_endpoint",
-                    "scopes",
-                ],
-            )?;
-            let scopes = match m.get(&"scopes") {
+            // H-OUTBOUND-AUTHZ §3.10: the implicit instance's own `private_reach` and `insecure_transport`, taken
+            // off the form by core and applied to the instance it opens; never part of the forwarded settings.
+            implicit = implicit_keys(at, form)?;
+            // Core owns `redirect_uri`, `credential`, the implicit instance's two keys above and the `resource`
+            // default; every other key is the connection style's, forwarded verbatim (F13: core types none of them).
+            let Some(m) = form.as_object() else {
+                return Err(format!(
+                    "`{at}.auth.connection` must be a map of `redirect_uri`, an optional `credential` and the \
+                     connection style's settings"
+                ));
+            };
+            let redirect_uri = auth_text(at, "connection.redirect_uri", m.get(&"redirect_uri"))?;
+            let credential = match m.get(&"credential") {
                 None => None,
                 Some(value) if value.is_null() => None,
-                Some(value) if value.is_array() => Some(
-                    value
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|item| {
-                            item.as_str()
-                                .filter(|scope| !scope.is_empty())
-                                .map(Box::<str>::from)
-                        })
-                        .collect::<Option<Vec<Box<str>>>>()
-                        .ok_or_else(|| {
-                            format!("`{at}.auth.connection.scopes` must be a list of scope names")
-                        })?,
-                ),
-                Some(_) => {
-                    return Err(format!(
-                        "`{at}.auth.connection.scopes` must be a list of scope names"
-                    ))
-                }
+                some => Some(auth_secret(at, "connection.credential", some, sugars)?),
             };
+            let mut entries = Vec::new();
+            for (key, value) in m {
+                if key == "credential"
+                    || key == IMPLICIT_PRIVATE_REACH
+                    || key == IMPLICIT_INSECURE_TRANSPORT
+                    || value.is_null()
+                {
+                    continue;
+                }
+                let (Ok(key_text), Ok(value_text)) = (json::to_string(key), json::to_string(value))
+                else {
+                    return Err(format!(
+                        "`{at}.auth.connection.{key}` cannot be written as a setting"
+                    ));
+                };
+                entries.push(format!("{key_text}:{value_text}"));
+            }
             UpstreamAuthForm::Connection {
-                issuer: auth_text(at, "connection.issuer", m.get(&"issuer"))?,
-                resource: auth_text(at, "connection.resource", m.get(&"resource"))?,
-                client_id: auth_text(at, "connection.client_id", m.get(&"client_id"))?,
-                redirect_uri: auth_text(at, "connection.redirect_uri", m.get(&"redirect_uri"))?,
-                authorization_endpoint: auth_text(
-                    at,
-                    "connection.authorization_endpoint",
-                    m.get(&"authorization_endpoint"),
-                )?,
-                token_endpoint: auth_text(
-                    at,
-                    "connection.token_endpoint",
-                    m.get(&"token_endpoint"),
-                )?,
-                scopes,
+                redirect_uri,
+                credential,
+                settings: Settings::Stated(format!("{{{}}}", entries.join(",")).into()),
             }
         }
     };
-    Ok(UpstreamAuthCfg { form, cache_max_s })
+    Ok(UpstreamAuthCfg {
+        form,
+        cache_max_s,
+        implicit,
+    })
+}
+
+/// The `connection` form's key for its implicit instance's `private_reach` (core's, never forwarded).
+pub const IMPLICIT_PRIVATE_REACH: &str = "private_reach";
+
+/// The `connection` form's key for its implicit instance's `insecure_transport` (core's, never forwarded).
+pub const IMPLICIT_INSECURE_TRANSPORT: &str = "insecure_transport";
+
+/// The implicit instance's core keys a `connection` form states (`at` = `upstreams.<name>`): `private_reach`
+/// read by [`private_reach_of`] (BUSBAR-3166) and `insecure_transport` by [`insecure_transport_at`] (BUSBAR-3163),
+/// each naming `<at>.auth.connection.<key>`. Absent or `null`: none.
+fn implicit_keys(at: &str, form: &JsonValue) -> Result<ImplicitKeys, String> {
+    let path = format!("{at}.auth.connection");
+    let Some(map) = form.as_object() else {
+        return Ok(ImplicitKeys::default());
+    };
+    let yaml = |key: &str, value: &JsonValue| {
+        busbar_contract::yaml::to_value(value)
+            .map_err(|_| format!("`{path}.{key}` cannot be read as configuration"))
+    };
+    let private_reach = match map.get(&IMPLICIT_PRIVATE_REACH) {
+        None => Box::default(),
+        Some(value) => private_reach_of(&path, &yaml(IMPLICIT_PRIVATE_REACH, value)?)?,
+    };
+    let insecure_transport = match map.get(&IMPLICIT_INSECURE_TRANSPORT) {
+        None => None,
+        Some(value) if value.is_null() => None,
+        Some(value) => Some(insecure_transport_of(
+            &path,
+            &yaml(IMPLICIT_INSECURE_TRANSPORT, value)?,
+        )?),
+    };
+    Ok(ImplicitKeys {
+        private_reach,
+        insecure_transport,
+    })
 }
 
 /// The map of one auth form, with no key outside `keys`.
@@ -843,6 +902,69 @@ fn parse_insecure_transport(deploy: &DeployCfg) -> Result<InsecureTransportMap, 
     } else {
         Err(refused)
     }
+}
+
+/// Parses every instance's `private_reach` (H-OUTBOUND-AUTHZ §3.10; the instance-scoped analogue of a registration's
+/// `allow_private`): a list of exact origins `https://host[:port]` (or `http://` to a loopback host), each read
+/// by [`busbar_ports::binder::ReachOrigin::parse`]. Absent or `[]`: no lift. Every refusal is BUSBAR-3166 naming
+/// `<path>.private_reach[<n>]`; that each entry is an origin the instance declares at `check` is judged at its
+/// open (`plugin_loader::instance::judge_private_reach`), where the declared endpoints are known.
+fn parse_private_reach(deploy: &DeployCfg) -> Result<PrivateReachMap, Vec<String>> {
+    let mut out = PrivateReachMap::new();
+    let mut refused = Vec::new();
+    for block in blocks(deploy) {
+        let Some(value) = block.private_reach else {
+            continue;
+        };
+        match private_reach_of(&block.path, value) {
+            Ok(origins) if origins.is_empty() => {}
+            Ok(origins) => {
+                out.insert((block.section.into(), block.name.into()), origins);
+            }
+            Err(why) => refused.push(why),
+        }
+    }
+    if refused.is_empty() {
+        Ok(out)
+    } else {
+        Err(refused)
+    }
+}
+
+/// One `private_reach` list as written (`path` = the instance's path in the file): a list of strings, each an
+/// exact origin, none repeated (an entry spelled twice in different case or with its default port is the same
+/// origin and refused as repeated).
+pub(crate) fn private_reach_of(
+    path: &str,
+    value: &YamlValue,
+) -> Result<Box<[busbar_ports::binder::ReachOrigin]>, String> {
+    use busbar_ports::binder::ReachOrigin;
+    let at = format!("{path}.private_reach");
+    if value.is_null() {
+        return Ok(Box::default());
+    }
+    let Some(items) = value.as_sequence() else {
+        return Err(format!(
+            "BUSBAR-3166: {at} must be a list of exact origins, for example [\"https://idp.internal:8443\"]"
+        ));
+    };
+    let mut origins: Vec<ReachOrigin> = Vec::with_capacity(items.len());
+    for (n, item) in items.iter().enumerate() {
+        let Some(written) = item.as_str() else {
+            return Err(format!(
+                "BUSBAR-3166: {at}[{n}] must be an origin written as text, `https://host[:port]`"
+            ));
+        };
+        let origin =
+            ReachOrigin::parse(written).map_err(|why| format!("BUSBAR-3166: {at}[{n}]: {why}"))?;
+        if origins.contains(&origin) {
+            return Err(format!(
+                "BUSBAR-3166: {at}[{n}] repeats the origin {origin}; name each origin once"
+            ));
+        }
+        origins.push(origin);
+    }
+    Ok(origins.into_boxed_slice())
 }
 
 /// One `insecure_transport` object as written (`path` = the instance's path in the file).
@@ -1287,6 +1409,152 @@ pub fn announce_instances(cfg: &super::RootCfg) {
         .iter()
         .map(|one| one.instance_key().to_owned())
         .collect();
+}
+
+/// The audit action of an instance's `private_reach` in force at a generation build (H-OUTBOUND-AUTHZ §3.10).
+pub const PRIVATE_REACH_GRANTED: &str = "config.private_reach_granted";
+
+/// The audit action of a `private_reach` the last generation build carried and this one does not.
+pub const PRIVATE_REACH_REMOVED: &str = "config.private_reach_removed";
+
+/// The kind word a `private_reach` row names for a section word ([`ANNOUNCED_SECTIONS`] less providers, which
+/// carry no `private_reach`).
+fn reach_kind(section: &str) -> Option<&'static str> {
+    ANNOUNCED_SECTIONS
+        .iter()
+        .find(|(word, _)| *word == section && *word != PROVIDERS_SECTION)
+        .map(|(_, kind)| *kind)
+}
+
+/// Every instance `private_reach` of `cfg` as a generation build announces it, in key order: its BUSBAR-3165 line
+/// and the resource of its `config.private_reach_granted` row, `<kind>:<instance>:reach=<origin>,<origin>`.
+/// The origins are the operator's own words, canonical; a change to any of them changes the resource.
+#[must_use]
+pub fn instance_reaches(cfg: &super::RootCfg) -> Vec<Announced> {
+    cfg.min3
+        .private_reach
+        .iter()
+        .filter_map(|((section, name), origins)| {
+            let kind = reach_kind(section)?;
+            let path = if kind == "store" {
+                "store".to_owned()
+            } else {
+                format!("{section}.{name}")
+            };
+            let list = origins
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            Some(Announced {
+                resource: format!("{kind}:{name}:reach={list}"),
+                line: format!(
+                    "{}: {path} runs with private_reach [{}]: its dials to these origins may reach a private or \
+                     loopback address (never a cloud-metadata address, an obfuscated address encoding or any \
+                     other origin). Remove {path}.private_reach once the instance no longer needs private reach.",
+                    crate::diagnostics::CONFIG_PRIVATE_REACH_GRANTED.banner(),
+                    list.replace(',', ", "),
+                ),
+            })
+        })
+        .collect()
+}
+
+/// The `<kind>:<instance>` of every `private_reach` the last generation build of this process announced.
+static REACH_IN_FORCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// A generation build (every boot and every kept reload; H-OUTBOUND-AUTHZ §3.10 "Audit and metrics"): each
+/// [`instance_reaches`] row is logged as its BUSBAR-3165 warning and audited as `config.private_reach_granted`,
+/// as an acceptance is ([`announce_instances`]); a `private_reach` the last build carried and this one does not
+/// is audited `config.private_reach_removed` (resource `<kind>:<instance>`). Every change to the key is a new
+/// configuration, written through the admin's full scope as a registration's `allow_private` is, and so is
+/// audited at its write and again here, at the build that puts it in force.
+pub fn announce_private_reach(cfg: &super::RootCfg) {
+    let rows = instance_reaches(cfg);
+    for one in &rows {
+        tracing::warn!("{}", one.line);
+        crate::audit_ring::AUDIT.record_by(
+            PRIVATE_REACH_GRANTED,
+            &one.resource,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    let mut in_force = REACH_IN_FORCE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let kept: BTreeSet<&str> = rows.iter().map(Announced::reach_key).collect();
+    for key in in_force.iter().filter(|key| !kept.contains(key.as_str())) {
+        tracing::info!("{key}: its private_reach was removed");
+        crate::audit_ring::AUDIT.record_by(
+            PRIVATE_REACH_REMOVED,
+            key,
+            crate::audit_ring::OUTCOME_APPLIED,
+            "system",
+        );
+    }
+    *in_force = rows.iter().map(|one| one.reach_key().to_owned()).collect();
+}
+
+/// The implicit `upstream-<n>-outbound` instances a generation opens with core keys taken off their `connection`
+/// form (`<plane>.<registration>`, the keys): each `private_reach` logged as its BUSBAR-3165 warning and audited
+/// `config.private_reach_granted` (resource `registration:<plane>.<registration>:reach=<origins>`), each
+/// `insecure_transport` logged as its BUSBAR-3162 line and audited `config.insecure_transport_accepted`
+/// (`registration:<plane>.<registration>:accept=<words>`), as an authored instance's are ([`announce_private_reach`],
+/// [`announce_instances`]).
+pub fn announce_implicit<'a>(instances: impl IntoIterator<Item = (String, &'a ImplicitKeys)>) {
+    for (name, keys) in instances {
+        let path = format!("{name}.auth.connection");
+        if !keys.private_reach.is_empty() {
+            let list = keys
+                .private_reach
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>();
+            tracing::warn!(
+                "{}: {path} runs with private_reach [{}]: its dials to these origins may reach a private or \
+                 loopback address (never a cloud-metadata address, an obfuscated address encoding or any other \
+                 origin). Remove the registration's `auth.connection.private_reach` once it is not needed.",
+                crate::diagnostics::CONFIG_PRIVATE_REACH_GRANTED.banner(),
+                list.join(", ")
+            );
+            crate::audit_ring::AUDIT.record_by(
+                PRIVATE_REACH_GRANTED,
+                &format!("registration:{name}:reach={}", list.join(",")),
+                crate::audit_ring::OUTCOME_APPLIED,
+                "system",
+            );
+        }
+        if let Some(accepted) = keys.insecure_transport.as_ref() {
+            tracing::warn!(
+                "{}",
+                accepted.warning_line(
+                    &path,
+                    "the registration's connection style",
+                    &["every destination the instance declares".to_owned()]
+                )
+            );
+            crate::audit_ring::AUDIT.record_by(
+                super::listener_acceptance::INSECURE_ACCEPTED,
+                &format!(
+                    "registration:{name}:accept={}",
+                    accepted.accept_words().join(",")
+                ),
+                crate::audit_ring::OUTCOME_APPLIED,
+                "system",
+            );
+        }
+    }
+}
+
+impl Announced {
+    /// `<kind>:<instance>` of a [`instance_reaches`] row, whatever it reaches.
+    #[must_use]
+    pub fn reach_key(&self) -> &str {
+        self.resource
+            .split_once(":reach=")
+            .map_or(self.resource.as_str(), |(key, _)| key)
+    }
 }
 
 /// Each registration's own hook attach list, keyed `<term>/<member>`: what core hands the hook

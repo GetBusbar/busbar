@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 /// Native inbound TLS configuration for the client↔Busbar hop. Absent (`Config.tls == None`) ⇒
 /// Busbar serves plain HTTP exactly as before. Present ⇒ Busbar terminates TLS itself; if
-/// `client_ca` is also set, it additionally requires and verifies a client certificate (mTLS).
+/// `client_ca` is also set, it additionally requires and verifies a client certificate (mTLS), or with
+/// `client_auth: optional` only verifies one that is offered.
 /// All three values are SECRET REFERENCES (`{ file: … }` / `{ env: … }` / a secret module)
 /// resolving to PEM bytes; they are resolved once at startup and any resolve/parse error is fatal
 /// (`die`). Key bytes are never logged.
@@ -21,13 +22,49 @@ pub struct TlsCfg {
     pub cert: SecretRef,
     /// PEM private key matching the leaf cert (PKCS#8, PKCS#1, or SEC1), as a secret reference.
     pub key: SecretRef,
-    /// PEM CA bundle to verify client certs against. `Some` ⇒ mTLS required: a client must present
-    /// a cert chaining to this CA to complete the handshake at all. `None` ⇒ server-only TLS.
+    /// PEM CA bundle to verify client certs against. `Some` ⇒ client certificates are checked
+    /// against it, and (unless `client_auth` is `optional`) required: a client must present a cert
+    /// chaining to this CA to complete the handshake at all. `None` ⇒ server-only TLS.
     #[serde(default)]
     pub client_ca: Option<SecretRef>,
+    /// Whether a client certificate is required (`required`, the default) or merely verified when
+    /// offered (`optional`: a client with none completes the handshake, one with a bad cert is still
+    /// refused). Meaningful only with `client_ca`; `optional` without it is refused by [`TlsCfg::check`].
+    #[serde(default)]
+    pub client_auth: ClientAuth,
+}
+
+/// How an inbound TLS listener treats the client certificate when a `client_ca` is configured.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ClientAuth {
+    /// A client must present a certificate chaining to `client_ca` (mTLS). The default.
+    #[default]
+    Required,
+    /// A client may omit the certificate; one that is presented must still chain to `client_ca`.
+    Optional,
 }
 
 impl TlsCfg {
+    /// `true` only when a client MUST present a certificate: a `client_ca` with `client_auth: required`.
+    /// Every "is this mTLS?" judgement (the admin-plane guard, readback, logs) goes through this, never
+    /// through `client_ca.is_some()`, which an `optional` listener also satisfies.
+    pub fn requires_client_cert(&self) -> bool {
+        self.client_ca.is_some() && self.client_auth == ClientAuth::Required
+    }
+
+    /// Refuse a combination that cannot mean what it says: `client_auth: optional` with no `client_ca`
+    /// has nothing to verify a presented certificate against.
+    pub fn check(&self) -> Result<(), String> {
+        if self.client_auth == ClientAuth::Optional && self.client_ca.is_none() {
+            return Err(
+                "client_auth: optional needs client_ca: with no CA there is no client certificate to verify; set client_ca or remove client_auth"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     /// Borrow the exact authoring representation under concrete kernel authority.
     pub fn authoring<'a>(&'a self, seal: &'a KernelSeal) -> impl Serialize + 'a {
         #[derive(Serialize)]
@@ -35,11 +72,17 @@ impl TlsCfg {
             cert: crate::secret_ref::Authoring<'a>,
             key: crate::secret_ref::Authoring<'a>,
             client_ca: Option<crate::secret_ref::Authoring<'a>>,
+            #[serde(skip_serializing_if = "is_required")]
+            client_auth: ClientAuth,
+        }
+        fn is_required(mode: &ClientAuth) -> bool {
+            *mode == ClientAuth::Required
         }
         View {
             cert: self.cert.authoring(seal),
             key: self.key.authoring(seal),
             client_ca: self.client_ca.as_ref().map(|value| value.authoring(seal)),
+            client_auth: self.client_auth,
         }
     }
 }
@@ -116,7 +159,10 @@ fn interpret(settings: &Settings, needs: &[ReadNeed]) -> Result<Vec<ListenerClai
             };
             let tls = block.get("tls").filter(|value| !value.is_null())
                 .map(TlsCfg::deserialize).transpose()
-                .map_err(|_| format!("{path}.tls: invalid TLS configuration; expected cert, key and optional client_ca references"))?;
+                .map_err(|_| format!("{path}.tls: invalid TLS configuration; expected cert, key and optional client_ca and client_auth"))?;
+            if let Some(tls) = &tls {
+                tls.check().map_err(|e| format!("{path}.tls: {e}"))?;
+            }
             Ok::<_,String>(ListenerBinding {
                 listen, tls, max_conns,
                 tls_explicit: block.get("tls").is_some(),

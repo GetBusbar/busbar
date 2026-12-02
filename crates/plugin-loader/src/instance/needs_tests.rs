@@ -15,8 +15,8 @@ impl ConfigBinder for Binder {
         _: &[&str],
         _: &[&str],
         _: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
-        Ok(config.to_vec())
+    ) -> Result<SecureVec, BindError> {
+        Ok(SecureVec::from(config))
     }
     fn bind_any(
         &self,
@@ -26,17 +26,17 @@ impl ConfigBinder for Binder {
         trust: &[&str],
         dest: &[&str],
         refs: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         self.bind(id, config, secret, trust, dest, refs)
     }
     fn resolve_refs<'a>(
         &'a self,
         _: u64,
         _: u32,
-        bound: Vec<u8>,
+        bound: SecureVec,
         _: &'a dyn RefSource,
     ) -> BoxFut<'a, Result<SecureVec, BindError>> {
-        Box::pin(async move { Ok(SecureVec::from(bound)) })
+        Box::pin(async move { Ok(bound) })
     }
     fn unbind(&self, _: u64) {}
     fn unbind_refs(&self, _: u64, bound: &[u8]) -> Result<SecureVec, BindError> {
@@ -88,6 +88,7 @@ fn spec(name: &str) -> InstanceSpec<'_> {
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &[],
     }
 }
 

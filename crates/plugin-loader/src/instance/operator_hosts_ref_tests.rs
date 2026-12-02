@@ -137,24 +137,26 @@ impl ConfigBinder for Custody {
         _trust_paths: &[&str],
         _dest_paths: &[&str],
         _ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         let text = String::from_utf8_lossy(config).into_owned();
         if secret_paths.contains(&"/url") {
-            return Ok(text.replace(REFERENCE, r#"{"$secret":1}"#).into_bytes());
+            return Ok(SecureVec::from(
+                text.replace(REFERENCE, r#"{"$secret":1}"#).into_bytes(),
+            ));
         }
-        Ok(text.into_bytes())
+        Ok(SecureVec::from(text.into_bytes()))
     }
     fn resolve_refs<'a>(
         &'a self,
         instance: u64,
         slot: u32,
-        bound: Vec<u8>,
+        bound: SecureVec,
         source: &'a dyn RefSource,
     ) -> BoxFut<'a, Result<SecureVec, BindError>> {
         Box::pin(async move {
             let text = String::from_utf8_lossy(&bound).into_owned();
             if !text.contains(REFERENCE) {
-                return Ok(SecureVec::from(bound));
+                return Ok(bound);
             }
             let r = reference();
             let Some(value) = source.resolve(instance, slot, 0, &r).await else {
@@ -177,7 +179,7 @@ impl ConfigBinder for Custody {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         self.bind(
             instance,
             config,
@@ -253,6 +255,7 @@ fn spec<'a>(identity: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &[],
     }
 }
 

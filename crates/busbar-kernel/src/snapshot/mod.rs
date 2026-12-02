@@ -288,6 +288,10 @@ pub const PLANE_CHANNEL_UNATTRIBUTED_TOTAL: &str = "busbar_plane_channel_unattri
 /// Channel messages dropped because the receiving slot's queue was full.
 pub const PLANE_CHANNEL_SLOT_FULL_TOTAL: &str = "busbar_plane_channel_slot_full_total";
 
+/// Holds (CH_WATCH) refused a per-member line, by reason: `member_cap` (the member's line holds) or
+/// `resource_cap` (its resource holds).
+pub const PLANE_WATCH_REFUSED_TOTAL: &str = "busbar_plane_watch_refused_total";
+
 /// Plane JUDGE lookups refused for being past a plane instance's lookup allowance (BUSBAR-7114; no labels).
 pub const PLANE_JUDGE_RATE_LIMITED_TOTAL: &str = "busbar_plane_judge_rate_limited_total";
 
@@ -440,6 +444,8 @@ pub const REQUEST_DURATION_SECONDS: &str = "busbar_request_duration_seconds";
 pub const TRANSLATIONS_TOTAL: &str = "busbar_translations_total";
 /// Needs admitted under an instance's `insecure_transport.accept` (DES-359 r3 L2).
 pub const INSECURE_TRANSPORT_ADMITTED_TOTAL: &str = "busbar_insecure_transport_admitted_total";
+/// Dials admitted under an instance's `private_reach` lift (H-OUTBOUND-AUTHZ §3.10), by instance.
+pub const EGRESS_PRIVATE_REACH_TOTAL: &str = "busbar_egress_private_reach_total";
 
 pub const PLANE_REQUESTS_TOTAL: &str = "busbar_plane_requests_total";
 pub const PLANE_REQUEST_DURATION_SECONDS: &str = "busbar_plane_request_duration_seconds";

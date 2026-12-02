@@ -38,6 +38,12 @@ pub const PUBLIC: &str = "https://busbar.example";
 pub const CALLBACK: &str = "/oauth/example/callback";
 /// The configured upstream with a `connection` form.
 pub const CONNECTED: &str = "example";
+/// IF §12.12 C1-C6: the configured upstream whose connection style states STYLE_CALLER | STYLE_CHALLENGE.
+pub const CHALLENGED: &str = "challenged";
+/// Its `redirect_uri` path.
+pub const CHALLENGED_CALLBACK: &str = "/oauth/challenged/callback";
+/// The grant a forced refresh (C2) answers as GRANT_UPDATE.
+pub const REFRESHED: &[u8] = b"gho_refreshed-token";
 /// The grant the fake authorization server issues on COMPLETE.
 pub const GRANT: &[u8] = b"gho_refresh-token-1";
 /// The plane instance the arms run as.
@@ -107,6 +113,13 @@ pub struct Seen {
     pub complete_nonce: Option<String>,
     /// Every STATE the plugin answered, and every STATE core handed back.
     pub states: Vec<Vec<u8>>,
+    /// C5: the L_CHALLENGE and L_PRIOR_GRANT the last BEGIN carried.
+    pub login_challenge: Option<String>,
+    pub prior_grant: Option<Vec<u8>>,
+    /// C2: each `outbound` call's F_MIN_VALID_S and O_CALLER_GRANT.
+    pub outbound: Vec<(u32, Option<Vec<u8>>)>,
+    /// C2: the next `outbound` refresh is dead (`invalid_grant`, R_CONNECT_REQUIRED).
+    pub refresh_dead: bool,
 }
 
 fn refused(code: u32) -> PortError {
@@ -158,8 +171,12 @@ impl AuthPort for FakeOauth {
                 redirect_uri,
                 state_key,
                 nonce,
+                challenge,
+                prior_grant,
                 ..
             } => {
+                seen.login_challenge = challenge.map(str::to_owned);
+                seen.prior_grant = prior_grant.map(<[u8]>::to_vec);
                 let verifier = pkce::random_b64url(pkce::VERIFIER_BYTES).expect("randomness");
                 let code_challenge = pkce::code_challenge_s256(&verifier);
                 seen.challenge = Some(code_challenge.clone());
@@ -201,12 +218,33 @@ impl AuthPort for FakeOauth {
         Box::pin(async move { answer })
     }
 
+    /// C2: presents the caller's grant; a forced refresh (or any call) answers a GRANT_UPDATE, or R_CONNECT_REQUIRED
+    /// when the test made the refresh dead.
     fn outbound<'a>(
         &'a self,
         _cx: CallCx,
-        _req: &'a UpstreamIn<'a>,
+        req: &'a UpstreamIn<'a>,
     ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
-        unsupported()
+        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        seen.outbound
+            .push((req.min_valid_s, req.caller_grant.map(<[u8]>::to_vec)));
+        let answer = if seen.refresh_dead {
+            Err(refused(
+                busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED,
+            ))
+        } else {
+            Ok(OutboundAnswer {
+                headers: vec![(
+                    "authorization".into(),
+                    SecureVec::from(b"Bearer at-refreshed".as_slice()),
+                )],
+                query: Vec::new(),
+                cache_s: 3_600,
+                grant_update: Some(SecureVec::from(REFRESHED)),
+                chain_seed: None,
+            })
+        };
+        Box::pin(async move { answer })
     }
 
     fn refresh<'a>(&'a self, _cx: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
@@ -277,6 +315,23 @@ impl Deployment {
                     scoped: false,
                     per_request: false,
                     framed: false,
+                    challenge: false,
+                }),
+            ),
+        );
+        table.insert(
+            CHALLENGED,
+            upstream(
+                CHALLENGED,
+                Some(UpstreamAuth {
+                    instance: "example-connection".into(),
+                    cache_max_s: None,
+                    connect_callback: Some(CHALLENGED_CALLBACK.into()),
+                    caller: true,
+                    scoped: false,
+                    per_request: false,
+                    framed: false,
+                    challenge: true,
                 }),
             ),
         );
@@ -303,6 +358,24 @@ impl Deployment {
 
     pub fn seen(&self) -> Seen {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// C2: makes the fake plugin's next refreshes dead (`invalid_grant`) or live.
+    pub fn refresh_dead(&self, dead: bool) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh_dead = dead;
+    }
+
+    /// The plane instance the arms run as, as a seat names it.
+    pub fn namespace() -> Namespace {
+        Namespace {
+            plugin: Arc::from(PLANE_PLUGIN),
+            name: Arc::from(PLANE_NAME),
+            instance: 1,
+            slot: 0,
+        }
     }
 
     /// The production intent host of plane instance (`PLANE_PLUGIN`, `PLANE_NAME`) over K10's services: ENTITLE
