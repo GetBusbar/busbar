@@ -475,7 +475,10 @@ fn hook_view_names_no_plane() {
         hook::S_GROUP,
         hook::S_ROUTING_POLICY,
     ] {
-        assert!(hook::RETIRED_VALUES.iter().all(|(_, v)
+        assert!(hook::RETIRED_VALUES.iter().all(|(_, v)| *v != key));
+    }
+}
+
 /// Plane revision 5 (owner ruling R6.15 (ii)): the F4 ask word F_ASK_PENDING takes 0x20F, the next free fact number
 /// after F_MEMBER_REFUSAL 0x20E; it is ADDED (since 5), never retired, and collides with no live fact or want.
 #[test]
@@ -498,9 +501,6 @@ fn the_ask_pending_word_takes_the_next_free_fact_number() {
             .iter()
             .all(|(_, v)| *v != plane::F_ASK_PENDING)
     );
-}
-| *v != key));
-    }
 }
 
 /// DESIGN-REVIEW E01-C9: a challenge may hold only `{public_url}` and `{mount}`.
