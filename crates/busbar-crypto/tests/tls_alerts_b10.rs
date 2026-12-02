@@ -140,6 +140,19 @@ fn assert_taken(record: &[u8], case: &str) {
 }
 
 #[test]
+fn hellos_with_current_groups_get_a_server_hello() {
+    let share: &[(u16, &[u8])] = &[(SECP256R1, &P256_POINT)];
+    for groups in [
+        &[SECP256R1][..],
+        &[SECP256R1, SECP384R1][..],
+        &[SECP256R1, SECP521R1][..],
+        &[SECP256R1, X25519, X448][..],
+    ] {
+        assert_taken(&hello(Some(groups), Some(share)), &format!("{groups:04x?}"));
+    }
+}
+
+#[test]
 fn an_obsolete_group_in_a_tls13_hello_is_an_illegal_parameter() {
     // RFC 8446 4.2.7 (TLSfuzzer test-tls13-obsolete-curves, strict mode).
     let other = [0x04; 65];
