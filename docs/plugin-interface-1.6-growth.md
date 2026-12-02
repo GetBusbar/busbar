@@ -190,6 +190,33 @@ Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRES
 `C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16 (PT2b F5: retired with `CandidateRec.context_max` and `cost_per_mtok_micros`, on `hook::RETIRED_VALUES`; a capacity is a `C_TAG_PAIR` attribute, a price is the cost terms; `FB_WANTS_PROMPT` is renamed `FB_WANTS_CONTENT`, bit 1 kept), `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0) and the `RequestView.max_tokens` member, with the C `RequestView` itself, which the 1.6.0 interface no longer carries (a hook reads the request through the hook kind's records and `S_*` signals); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
 `conversation1`) and the PJ_* chat keys leave the interface.
 
+### ADDED items, hook revision 2 (packaged guardrails, DESIGN v12 E2/E11; owner ruling 1 Dec: in the rev-4 lock)
+Routine ADDED items (`added {}` in `kinds/hook.rs`): hashed into `hook::ADDITIONS_FP`, never `hook::FP`, so an
+image built at revision 1 keeps loading, is never sent them and is never bound as a send or output hook (floor 1).
+The keys skip the retired 0x115 and 0x119; there is no plane fact (a hook infers the format, in the SDK).
+
+| Name | Num | Shape | Meaning |
+|---|---|---|---|
+| `PRIOR_TAIL` | 0x0117 | bytes (view) | the last `output_overlap_bytes` already released (output) or sent (send) in the unit, read-only, under the same grant and amendment as CONTENT; absent on the first window. `since = 2, absent = not_stated`. Host: `codec::hook::encode_prior_tail`. Typed: `View::prior_tail()`. |
+| `STAGE_SEND` | 5 | S_STAGE value | the send point: CONTENT is upstream-bound wire bytes (one exchange body, whole message, channel write). POINT_ROUTE = a send gate, POINT_NOTIFY = a send tap. Typed: `stage::SEND`. |
+| `S_WIRE_FORMAT` | 0x11A | FACT_TEXT | the content's wire format word when core knows it (send: the member protocol; output: the plane's ingress label). |
+| `S_RESEND` | 0x11B | FACT 1 | this hook already screened this content on an earlier attempt (S1 only). |
+| `S_DEADLINE_MS` | 0x11C | FACT | milliseconds left before the call's deadline. |
+| `S_FINAL` | 0x11D | FACT 1 | this window ends the unit (core saw its End). |
+| `S_GRANT` | 0x11E | FACT `GRANT_RO` 1 / `GRANT_RW` 2 | the call's content grant; a REWRITE under `GRANT_RO` is a failure (fail closed). |
+| `S_RELEASE_LEN` | 0x11F | FACT | output gates: the offset in CONTENT where the held-back tail begins (informational). |
+| `S_PATH`, `S_METHOD` | 0x120, 0x121 | FACT_TEXT | the request path (query removed; send: relative to the member base URL) and method. |
+| `S_MESSAGE_KIND` | 0x122 | FACT `MESSAGE_TEXT` 1 / `MESSAGE_BINARY` 2 | messages: text or binary. |
+| `S_HEAD_PATH` | 0x123 | FACT_TEXT | messages and channel writes: the head path of the held exchange or channel, query removed. |
+
+Reused, not added: `S_CONTENT_TYPE` (every window carries the content's type), `S_STATUS` (the response head status
+on output windows), `S_ATTEMPT`, `S_STAGE_MEMBER`, `S_STAGE` (direction: `STAGE_SEND` or `STAGE_OUTPUT`). At
+`STAGE_SEND` and `STAGE_OUTPUT` the `REWRITE` body is the content's wire bytes, sent or released exactly (no plane
+call, no `D_REWRITE_KEY` check, no re-parse). Bind (`hook::STAGE_SEND_SINCE`, `codec::hook::bind_send_output`): a send
+or output gate needs `POINT_ROUTE` in D_POINTS, a tap `POINT_NOTIFY`, and the image at hook revision 2 or later.
+Typed: `Signal::{WIRE_FORMAT, RESEND, DEADLINE_MS, FINAL, GRANT, RELEASE_LEN, PATH, METHOD, MESSAGE_KIND, HEAD_PATH}`,
+`grant`, `message_kind`, and (E11) `Verdicts::metric(id, op, value, labels)` / `Verdicts::count(id, n, labels)` with
+`metric_op`, written after the verb.
 ---
 
 ## Export (kind 5)

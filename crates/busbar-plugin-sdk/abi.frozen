@@ -10,7 +10,7 @@ transport 1 0x4d311699dfb91ee3
 store.added revision=1 floor=1 minor=0 0xcbf29ce484222325
 secret.added revision=1 floor=1 minor=0 0xcbf29ce484222325
 auth.added revision=2 floor=1 minor=0 0x78f0f838e6b596b0
-hook.added revision=1 floor=1 minor=0 0xcbf29ce484222325
+hook.added revision=2 floor=1 minor=0 0x9daa21c50de7acdd
 export.added revision=1 floor=1 minor=0 0xcbf29ce484222325
 plane.added revision=4 floor=1 minor=0 0xb20ff60a678147a6
 transport.added revision=1 floor=1 minor=0 0xcbf29ce484222325
