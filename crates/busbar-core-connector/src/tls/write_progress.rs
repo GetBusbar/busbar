@@ -282,7 +282,9 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncRead for TrackedTls<IO> {
 /// renegotiation request with a no_renegotiation warning (RFC 5246 section 7.2.2), and a broken
 /// record with its fatal alert (RFC 8446 section 6.2). tokio-rustls's read path never writes the
 /// warning and makes only one best-effort write of the alert, so the answer waited for a write
-/// that a connection waiting for its peer never makes, and the peer waited for the answer.
+/// that a connection waiting for its peer never makes, and the peer waited for the answer. A
+/// TLS 1.3 KeyUpdate(update_requested) is answered only at the next write (RFC 8446 section
+/// 4.6.3), so it is moved to the send queue first.
 /// The read's own result wins: data already read is returned even if this flush fails (the next
 /// write reports the failure), and a read error is returned as it was. A read still waiting for
 /// its peer returns a failed flush, because the connection cannot answer any more.
@@ -291,6 +293,15 @@ fn answer_read<IO: AsyncRead + AsyncWrite + Unpin>(
     cx: &mut Context<'_>,
     read: Poll<io::Result<()>>,
 ) -> Poll<io::Result<()>> {
+    // A KeyUpdate answer waits for the next write; a server waiting for its peer makes none.
+    match stream.as_mut().get_mut() {
+        tokio_rustls::TlsStream::Client(client) => {
+            crypto::queue_key_update_answer(client.get_mut().1)
+        }
+        tokio_rustls::TlsStream::Server(server) => {
+            crypto::queue_key_update_answer(server.get_mut().1)
+        }
+    }
     if !(*stream).get_ref().1.wants_write() {
         return read;
     }
