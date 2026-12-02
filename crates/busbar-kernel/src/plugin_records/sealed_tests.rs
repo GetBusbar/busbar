@@ -418,3 +418,47 @@ async fn a_sealed_rows_expiry_is_bound_by_its_mac() {
         Ok(Some(SECRET.to_vec()))
     );
 }
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// A known-answer row, computed outside the kernel (OpenSSL: HKDF-SHA256 salt `busbar.records.sealed.v1`, IKM
+/// [`AT_REST`], info `enc` / `mac`; AES-256-CTR; HMAC-SHA256), so the binding's framing and order are pinned, not
+/// checked against themselves (PT2B W2B-ADV-REV4B F7/F9; corev2 mirrors these bytes):
+/// - MAC input: framed(`record`, `auth-oauth`, `mcp`, `[0x00]` (the instance scope), `reg/c1`) ‖ `00000008` ‖
+///   expires_at u64 BE (START + 600) ‖ iv ‖ ct;
+/// - iv `000102..0f`, plaintext `client-secret`.
+#[tokio::test]
+async fn a_row_sealed_by_the_kernel_formula_opens_and_its_expiry_is_bound() {
+    set_now(START);
+    let r = sealed_records().await;
+    let who = caller("auth-oauth", "mcp");
+    let s = Scope::default();
+    assert_eq!(START + 600, 0x6b49_d458);
+    let row = unhex(concat!(
+        "02",
+        "000000006b49d458",
+        "000102030405060708090a0b0c0d0e0f",
+        "5fb73503a06349bfa5bd7eb340",
+        "f7abeaf042d79fb132d79fc80edf941b326d4fb3ec45c807174857ada95aee23",
+    ));
+    backing(&r, &who)
+        .put(RECORDS, &scoped_key(s, b"reg/c1"), Secret::new(row))
+        .await
+        .expect("write the known row");
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c1").await,
+        Ok(Some(b"client-secret".to_vec())),
+        "the kernel opens a row sealed by the formula"
+    );
+    rewrite_expiry(&r, &who, s, b"reg/c1", START + 601).await;
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c1").await,
+        Err(RecordsDenied::Unavailable),
+        "one second more: the MAC fails"
+    );
+}
