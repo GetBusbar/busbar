@@ -38,6 +38,7 @@ recorded, not reclaimed. The PM ACKs each raise under this ruling and the raise 
 | 2 Dec 2026 | rc1 train !3524 credential typecheck (9 expose-copy sites, W-SECJSON): registration names borrowed, member/key text kept in SecureString/SecureYaml custody, the auth binding read in place from its SecureJson bag. busbar 55512 -> 55517, busbar-kernel 197990 -> 197985. | 434090 -> 434090 | 0 | PM ACK pending (net zero) |
 | 2 Dec 2026 | rc1 train !3524 loader_bag_wipe L-1 (W-SECJSON): `ImagesBuilder::admit` leaked one 40-byte `Box<ErrorBook>` per admission of an image declaring no D_ERRORS (a real leak, found by the H3b live-bytes assertion); the dataless book is now the constant. plugin-loader 21365 -> 21366. | 434090 -> 434091 | +1 | PM ACK pending |
 | 2 Dec 2026 | rc1 train (!3540, !3550 fix): the TLS read path sends what the session queued straight to the carrier (`send_queued`: `write_tls` until none is left, then the carrier flush); tokio-rustls's flush refuses once the session failed, so the rest of a fatal alert never left (red-proof p76317 job 318184). | 434137 -> 434181 | +44 | PM ACK (main, 2 Dec) |
+| 2 Dec 2026 | rc1 train (!3540, !3550): the TLS read path sends what rustls queued while reading (a TLS 1.2 no_renegotiation warning, a fatal alert), answer_read; never admitted on its member (W-ENGINE-TLS13 flagged it), measured p76380 macos-verdict 318884. | 434181 -> 434200 | +19 | PM ACK (main, 2 Dec) |
 
 ### core-bytes (the minimal-core download budget)
 

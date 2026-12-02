@@ -1,3 +1,6 @@
+# rc1 train (!3540, !3550 tls flush-after-read): answer_read sends what rustls queued while reading (no_renegotiation warning, fatal alert); never
+# admitted on its member (W-ENGINE-TLS13 flagged the +19): busbar-core-connector 25969 -> 25988, total 434181 -> 434200 (+19), measured p76380 macos-verdict 318884.
+# PM ACK (main, 2 Dec 2026 PST).
 # rc1 ENGINE lane (!3540, !3550 fix): answer_read sends the session's queued records straight to the carrier (send_queued: write_tls until none is left,
 # then the carrier flush), because tokio-rustls's flush refuses once the session failed and a fatal alert's rest never left (red-proof p76317 job 318184):
 # busbar-core-connector +44 (count2 rule), total +44. PM ACK (main, 2 Dec 2026 PST).
@@ -163,7 +166,7 @@ busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20434
 busbar-core-admin	22189
-busbar-core-connector	25969
+busbar-core-connector	25988
 busbar-core-oauth2	9312
 busbar-crypto	2724
 busbar-crypto-backend	1406
@@ -180,4 +183,4 @@ busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21366
-total	434181
+total	434200
