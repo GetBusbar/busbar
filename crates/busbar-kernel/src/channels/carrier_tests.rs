@@ -1180,3 +1180,66 @@ async fn a_held_stream_that_ends_at_once_is_reopened_under_the_backoff_then_held
         "reopens are paced 100 ms doubling and stop at the hold-off: {reopened}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn caller_held_credentials_end_at_the_sixty_second_reauth_bound() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    let mut r = req(&f.budget, &f.authority, 1, "caller", CH_PER_CALLER);
+    r.carrier = core_carrier::HTTP;
+    r.subject = Some(busbar_contract::crypto::sha256(b"alice"));
+    let mut caller = attach(&f, &up, r).await.unwrap();
+    let remote = f.remotes.recv().await.unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(59)).await;
+    tokio::task::yield_now().await;
+    assert!(!remote.gone.load(Ordering::SeqCst));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(
+        matches!(
+            timeout(Duration::from_millis(1), caller.recv()).await,
+            Ok(Some(ChannelMsg::Ended))
+        ),
+        "the exact deadline allows task cleanup, not another polling interval"
+    );
+    assert!(
+        remote.gone.load(Ordering::SeqCst),
+        "an active caller cannot extend a presented credential past reauth"
+    );
+
+    let mut r = req(&f.budget, &f.authority, 2, "shared", 0);
+    r.carrier = core_carrier::HTTP;
+    let shared = attach(&f, &up, r).await.unwrap();
+    let remote = f.remotes.recv().await.unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !remote.gone.load(Ordering::SeqCst),
+        "shared bindings do not inherit caller credential expiry"
+    );
+    drop(shared);
+}
+
+#[tokio::test]
+async fn a_per_caller_hold_cannot_use_only_an_anonymous_or_forged_scope() {
+    let up = Arc::new(upstream(300));
+    let f = fixture(up.clone()).await;
+    let mut r = req(
+        &f.budget,
+        &f.authority,
+        1,
+        "caller",
+        CH_PER_CALLER | busbar_plugin_sdk::plane::CH_WATCH,
+    );
+    r.carrier = core_carrier::HTTP;
+    r.subject = Some([9; 32]);
+    assert!(
+        matches!(
+            timeout(SHORT, attach(&f, &up, r)).await,
+            Ok(Err(RecordsDenied::Invalid))
+        ),
+        "the channel scope cannot substitute for a verified principal"
+    );
+    assert_eq!(f.wires.opened.load(Ordering::SeqCst), 0);
+}
