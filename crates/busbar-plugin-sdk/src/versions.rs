@@ -49,7 +49,8 @@ pub const AUTH_REVISION: u32 = 2;
 pub const HOOK_REVISION: u32 = 1;
 pub const EXPORT_REVISION: u32 = 1;
 /// Plane revision 2: UP_ORIGIN_PATH (2A-sec ruling), the first routine ADDED item. Plane revision 3:
-/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_MEMBER_REFUSAL (H-OUTBOUND-AUTHZ).
+/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_MEMBER_REFUSAL (H-OUTBOUND-AUTHZ)
+/// and the hold role CH_WATCH (F2 §C.1), one revision.
 pub const PLANE_REVISION: u32 = 4;
 pub const TRANSPORT_REVISION: u32 = 1;
 
@@ -807,9 +808,11 @@ mod tests {
             since: 2,
             absent: Absent::NotStated,
         };
+        // Revision 4 adds the hold role CH_WATCH (since 4, F2 §C.1), stated only by an image built at 4.
         assert_eq!(revision_of(KindCode::Plane), 4);
         assert_eq!(crate::plane::W_PROVIDER_SINCE, 3);
         assert_eq!(crate::plane::F_MEMBER_REFUSAL_SINCE, 4);
+        assert_eq!(crate::plane::CH_WATCH_SINCE, 4);
         for (revision, states) in [(1, false), (2, false), (3, true), (4, true)] {
             let at = additions_of(KindCode::Plane, revision);
             assert_eq!(at.revision(), revision);
@@ -818,6 +821,7 @@ mod tests {
                 at.revision() >= crate::plane::F_MEMBER_REFUSAL_SINCE,
                 revision == 4
             );
+            assert_eq!(at.revision() >= crate::plane::CH_WATCH_SINCE, revision == 4);
         }
         // Auth is at revision 2 (H-OUTBOUND-AUTHZ): L_CHALLENGE and L_PRIOR_GRANT reach an image built at 2 and never
         // one built at 1 (admitted all the same, floor 1); STYLE_CHALLENGE is stated only by an image at 2.

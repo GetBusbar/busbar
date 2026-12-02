@@ -178,6 +178,9 @@ pub(crate) struct SeatShared {
     /// The serving kernel's trust judge, which every seat's walk runs Verify against (ONE-PATH step
     /// 2). `None` = no durable trust record is attached: no book holds a destination.
     pub(crate) trust: Option<Arc<busbar_kernel::trust::book::TrustBook>>,
+    /// The native planes' trust book over the same judge (`KernelServices::plane_trust_book`): where a seat's
+    /// probe service records the sightings it runs (IF §12.14 `due`, DX_RESIGHT). `None` = no seat sights.
+    pub(crate) plane_trust: Option<Arc<busbar_kernel::trust::plane_book::CoreTrustBook>>,
     /// Each instance's registration auth bindings, by the registration's destination: the binding
     /// its `auth:` names, opened in this generation's auth set. A registration with none is absent.
     pub(crate) registration_auth: BTreeMap<String, Arc<RegistrationAuth>>,
@@ -435,11 +438,40 @@ impl Effects for ProbeEffects {
     }
 }
 
-/// The carrier's events for one seat: a tripped channel is an audit row; a resight is logged (the sighting probe
-/// it asks for is the probe schedule's next round).
+/// The carrier's events for one seat: a tripped channel is an audit row; a resight asks the seat's probe schedule
+/// to sight that member now ([`SightAsks`]).
 struct SeatEvents {
     instance: Arc<str>,
+    sights: Arc<SightAsks>,
 }
+
+/// Where a seat's channels ask for sightings (DX_RESIGHT): its probe schedule and each member's place in it, bound
+/// once the seat's probes are built. Unbound (the plane states no probes, or no trust book is attached): an ask
+/// is only logged.
+type SightSchedule = (Arc<ProbeSchedule>, BTreeMap<Box<str>, Vec<usize>>);
+
+#[derive(Default)]
+struct SightAsks {
+    bound: std::sync::OnceLock<SightSchedule>,
+}
+
+impl SightAsks {
+    /// Ask a sighting of every probe-schedule member named `upstream`. `false`: nothing sights it.
+    fn ask(&self, upstream: &str) -> bool {
+        let Some((schedule, members)) = self.bound.get() else {
+            return false;
+        };
+        let Some(indices) = members.get(upstream) else {
+            return false;
+        };
+        for index in indices {
+            schedule.ask_sight(*index);
+        }
+        true
+    }
+}
+
+type SeatSightings = busbar_kernel::plane_driver::port_probes::Sightings;
 
 impl Events for SeatEvents {
     fn tripped(&self, upstream: &str) {
@@ -458,7 +490,13 @@ impl Events for SeatEvents {
     }
 
     fn resight(&self, upstream: &str) {
-        tracing::debug!(instance = %self.instance, upstream, "a channel asked for a sighting");
+        if !self.sights.ask(upstream) {
+            tracing::debug!(
+                instance = %self.instance,
+                upstream,
+                "a channel asked for a sighting this seat does not run"
+            );
+        }
     }
 }
 
@@ -521,6 +559,11 @@ pub(crate) struct UpstreamHttp {
     /// destination it is selected under and the binding. A registration whose `auth:` binds a
     /// credential and has none here is never sent bare.
     bound: BTreeMap<Box<str>, HeldAuth>,
+    available: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// The seat's caller-mode presentation (`SeatGrants`): what a CH_PER_CALLER held request to a caller-mode
+    /// registration presents, its subject's own grant. `None` = the seat holds no caller connections, so such a
+    /// request is never sent.
+    grants: Option<Arc<busbar_kernel::connections::SeatGrants<super::min3_boot::Records>>>,
 }
 
 /// One registration's auth binding on a held request: its destination and the binding itself.
@@ -531,6 +574,9 @@ type HeldAuth = (
 
 /// `path` joined onto `base` (one `/` between them).
 fn joined(base: &str, path: &str) -> String {
+    if path.is_empty() {
+        return base.to_owned();
+    }
     let base = base.trim_end_matches('/');
     if path.starts_with('/') {
         format!("{base}{path}")
@@ -549,6 +595,73 @@ fn head_target(url: &str) -> &str {
 }
 
 impl UpstreamHttp {
+    /// The credential a held request to a CALLER-MODE registration presents: only on a CH_PER_CALLER channel (one
+    /// verified subject's own), the subject's own connection grant through the seat's caller-mode presentation, as
+    /// its walked route presents it. A shared channel, no principal, no caller connections in this seat, no grant
+    /// held (connect required) or a failed presentation are each refused with the reason: never sent bare, and
+    /// never with another caller's grant. The channel's lifetime bounds how long a revoked grant stays presented
+    /// (`ChannelDriver::with_caller_reauth`).
+    async fn caller_credential(
+        &self,
+        upstream: &UpstreamDef,
+        request: &HeldRequest<'_>,
+        target: &str,
+        owned: &[Box<str>],
+    ) -> Result<NativeCredential, &'static str> {
+        use busbar_kernel::connections::CallerPresented;
+        use busbar_plugin_sdk::types::Pair;
+        if !request.per_caller {
+            return Err(
+                "its registration presents each caller's own connection, which a shared held channel does not carry",
+            );
+        }
+        let Some(grants) = self.grants.as_ref() else {
+            return Err("this seat holds no caller connections");
+        };
+        let Some(subject) = request.principal else {
+            return Err("a per-caller held channel has no verified subject");
+        };
+        let head = busbar_kernel::auth::upstream_binding::UpstreamHead::<_, Pair<'_>> {
+            plane: request.headers.as_slice(),
+            defaults: &[],
+            owned,
+        };
+        let input = busbar_ports::auth::UpstreamIn {
+            method: request.method,
+            url: target,
+            headers: busbar_ports::auth::Head::Lent(&head),
+            body_sha256: Some(busbar_contract::crypto::sha256(request.body)),
+            caller_cred: &[],
+            scope: None,
+            caller_grant: None,
+            min_valid_s: 0,
+            framed: false,
+        };
+        let cx = busbar_ports::CallCx {
+            deadline: std::time::Instant::now() + Duration::from_millis(HELD_OPEN_MS),
+            request_id: 0,
+            stack: Default::default(),
+            mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
+        };
+        match grants
+            .present(cx, Some(subject), &upstream.name, &input)
+            .await
+        {
+            CallerPresented::Credential(answer)
+                if !answer.headers.is_empty() || !answer.query.is_empty() =>
+            {
+                Ok(NativeCredential::Direct(answer))
+            }
+            CallerPresented::ConnectRequired(_) => {
+                Err("the channel's subject holds no connection to it (connect required)")
+            }
+            CallerPresented::Credential(_) | CallerPresented::Failed => {
+                Err("the subject's connection could not be presented")
+            }
+        }
+    }
+
     /// The credential a held request to `upstream` presents, asked of the auth instance its
     /// registration's `auth:` binds, through the binding's handle, for this request's own
     /// `target`, exactly as its walked route asks it per attempt; `None` when the registration
@@ -577,9 +690,11 @@ impl UpstreamHttp {
             RecordsDenied::Unavailable
         };
         if auth.caller {
-            return Err(refused(
-                "its registration presents each caller's own connection, which a held channel does not carry",
-            ));
+            return self
+                .caller_credential(upstream, request, target, owned)
+                .await
+                .map(Some)
+                .map_err(&refused);
         }
         let Some((destination, AuthBinding::Native(rows))) = self.bound.get(&*upstream.name) else {
             return Err(refused("its registration's auth binding was not opened"));
@@ -604,14 +719,14 @@ impl UpstreamHttp {
             defaults: &[],
             owned,
         };
-        // A held request carries no body.
+        // Sign the exact body the held request sends.
         let input = busbar_ports::auth::UpstreamIn {
             method: request.method,
             url: target,
             headers: busbar_ports::auth::Head::Lent(&head),
             body_sha256: binding
                 .needs_body_hash()
-                .then(|| busbar_contract::crypto::sha256(&[])),
+                .then(|| busbar_contract::crypto::sha256(request.body)),
             caller_cred: &[],
             scope: None,
             caller_grant: None,
@@ -652,7 +767,9 @@ fn held_head(
         found.append_to(&mut head);
     }
     for (name, value) in &request.headers {
-        let dropped = is_sealed_fields_field(name.as_bytes())
+        let dropped = name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+            || is_sealed_fields_field(name.as_bytes())
             || (bound
                 && (busbar_kernel::auth::upstream_binding::framer_owned(owned, name)
                     || sealed.iter().any(|own| own.eq_ignore_ascii_case(name))));
@@ -670,12 +787,18 @@ fn held_head(
 }
 
 impl HeldHttp for UpstreamHttp {
+    fn available(&self, upstream: &UpstreamDef) -> bool {
+        (self.available)(&upstream.name)
+    }
     fn open<'a>(
         &'a self,
         upstream: &'a UpstreamDef,
         mut request: HeldRequest<'a>,
     ) -> BoxFut<'a, Result<Box<dyn AsyncRead + Send + Unpin>, RecordsDenied>> {
         Box::pin(async move {
+            if !self.available(upstream) {
+                return Err(RecordsDenied::Unavailable);
+            }
             // The hop-by-hop lines the walked route strips (far_end `strip_re_derived`) are never signed nor sent
             // from a held head either: dropped before the credential and the head are built.
             request.headers.retain(|(n, _)| {
@@ -708,10 +831,26 @@ impl HeldHttp for UpstreamHttp {
                 .conns
                 .locate_head(self.owner, need, &target, HELD_OPEN_MS)
                 .map_err(|_| RecordsDenied::Unavailable)?;
+            // Subscribe before presenting: a revoke racing the grant read/open is
+            // observed by this request, not only by its next reauthentication.
+            let mut revoked =
+                if request.per_caller && upstream.auth.as_ref().is_some_and(|auth| auth.caller) {
+                    self.grants
+                        .as_ref()
+                        .zip(request.principal)
+                        .map(|(grants, subject)| grants.revoked(subject, &upstream.name))
+                } else {
+                    None
+                };
             let credential = self
                 .credential(upstream, &request, &target, &located.owned)
                 .await?;
             let (head, require_secure) = held_head(&request, &located.owned, credential);
+            let buffer = busbar_kernel::limits::output::OutputBuffer::with_source(
+                &request.storage,
+                HELD_BUF,
+            )
+            .map_err(|_| RecordsDenied::Unavailable)?;
             let conn = self
                 .table
                 .conns
@@ -725,6 +864,9 @@ impl HeldHttp for UpstreamHttp {
                         head_target: head_target(&target).as_bytes(),
                         member: &upstream.name,
                         plaintext_accepted: !names_tls(&target),
+                        // The body rides the opening; the framer states its length (a plane-stated
+                        // content-length or transfer-encoding line was dropped from the head).
+                        body: bytes::Bytes::copy_from_slice(request.body),
                         ..OpenDesc::default()
                     },
                     head,
@@ -736,12 +878,21 @@ impl HeldHttp for UpstreamHttp {
                 conns: Arc::clone(&self.table.conns),
                 owner: self.owner,
                 conn,
-                buf: vec![0; HELD_BUF],
-                pending: Vec::new(),
+                buf: buffer,
                 at: 0,
                 done: false,
+                revoked: None,
             };
-            body.head().await?;
+            if let Some(cancelled) = revoked.as_mut() {
+                tokio::select! {
+                    biased;
+                    () = cancelled => return Err(RecordsDenied::Unavailable),
+                    result = body.head() => result?,
+                }
+            } else {
+                body.head().await?;
+            }
+            body.revoked = revoked;
             Ok(Box::new(body) as Box<dyn AsyncRead + Send + Unpin>)
         })
     }
@@ -752,10 +903,10 @@ struct HeldBody {
     conns: Arc<EgressConns>,
     owner: InstanceId,
     conn: ConnId,
-    buf: Vec<u8>,
-    pending: Vec<u8>,
+    buf: busbar_kernel::limits::output::OutputBuffer,
     at: usize,
     done: bool,
+    revoked: Option<BoxFut<'static, ()>>,
 }
 
 impl HeldBody {
@@ -765,11 +916,16 @@ impl HeldBody {
         // dropped with this buffer.
         let mut fields = SecureVec::new();
         let piece = std::future::poll_fn(|cx| {
+            let buffer = match self.buf.read_loan() {
+                Ok(buffer) => buffer,
+                Err(_) => return Poll::Ready(Err(busbar_contract::conn::ConnError::Refused)),
+            };
             self.conns
-                .poll_read_fields(self.owner, self.conn, cx, &mut self.buf, &mut fields)
+                .poll_read_fields(self.owner, self.conn, cx, buffer, &mut fields)
         })
         .await
         .map_err(|_| RecordsDenied::Unavailable)?;
+        self.buf.clear();
         match piece.kind {
             // The far end's head is the answer's first piece (`PieceKind::Fields`), status and all.
             PieceKind::Fields | PieceKind::HookReply => {
@@ -796,10 +952,19 @@ impl AsyncRead for HeldBody {
         out: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if this
+            .revoked
+            .as_mut()
+            .is_some_and(|cancelled| cancelled.as_mut().poll(cx).is_ready())
+        {
+            this.done = true;
+            this.buf.clear();
+            return Poll::Ready(Err(io::Error::other("caller connection revoked")));
+        }
         loop {
-            if this.at < this.pending.len() {
-                let n = (this.pending.len() - this.at).min(out.remaining());
-                out.put_slice(&this.pending[this.at..this.at + n]);
+            if this.at < this.buf.as_ref().len() {
+                let n = (this.buf.as_ref().len() - this.at).min(out.remaining());
+                out.put_slice(&this.buf.as_ref()[this.at..this.at + n]);
                 this.at += n;
                 return Poll::Ready(Ok(()));
             }
@@ -809,28 +974,43 @@ impl AsyncRead for HeldBody {
             // Only body bytes stream out; a field block (head or trailers) is not, and each piece
             // reads into a fresh field buffer.
             let mut fields = SecureVec::new();
-            let piece = match this.conns.poll_read_fields(
-                this.owner,
-                this.conn,
-                cx,
-                &mut this.buf,
-                &mut fields,
-            ) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Ok(piece)) => piece,
-                Poll::Ready(Err(_)) => {
-                    this.done = true;
-                    return Poll::Ready(Err(io::Error::other("the held upstream request failed")));
+            let buffer = match this.buf.read_loan() {
+                Ok(buffer) => buffer,
+                Err(_) => {
+                    return Poll::Ready(Err(io::Error::other("hold buffer budget exhausted")))
                 }
             };
+            let piece =
+                match this
+                    .conns
+                    .poll_read_fields(this.owner, this.conn, cx, buffer, &mut fields)
+                {
+                    Poll::Pending => {
+                        this.buf.clear();
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Ok(piece)) => piece,
+                    Poll::Ready(Err(_)) => {
+                        this.buf.clear();
+                        this.done = true;
+                        return Poll::Ready(Err(io::Error::other(
+                            "the held upstream request failed",
+                        )));
+                    }
+                };
             match piece.kind {
                 PieceKind::Body => {
-                    this.pending.clear();
-                    this.pending.extend_from_slice(&this.buf[..piece.len]);
+                    this.buf.truncate(piece.len);
                     this.at = 0;
                 }
-                PieceKind::Completion => this.done = true,
-                PieceKind::Fields | PieceKind::HookReply => {}
+                PieceKind::Completion => {
+                    this.buf.clear();
+                    this.done = true;
+                }
+                PieceKind::Fields | PieceKind::HookReply => {
+                    this.buf.clear();
+                    this.at = 0;
+                }
             }
         }
     }
@@ -1886,6 +2066,7 @@ fn probes_of(
     egress: &PortEgress,
     seat: &SeatMemberSet,
     catalog: Option<&CatalogSeat>,
+    sighting: Option<(SeatSightings, &SightAsks)>,
 ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
     use busbar_kernel::config::providers::HealthMode;
     if port.facts() & busbar_plugin_sdk::plane::FB_PROBES == 0 || seat.members.is_empty() {
@@ -1944,18 +2125,29 @@ fn probes_of(
         .first()
         .map(ToString::to_string)
         .unwrap_or_default();
+    // Each member's place in the schedule, by its name: where a channel's DX_RESIGHT asks a sighting.
+    let mut by_name: BTreeMap<Box<str>, Vec<usize>> = BTreeMap::new();
+    for (index, member) in members.iter().enumerate() {
+        by_name.entry(member.name().into()).or_default().push(index);
+    }
     let far: EgressProbes = egress.probes(members);
-    let target = Arc::new(
-        PortProbes::new(
-            Arc::clone(port),
-            Arc::new(far),
-            wire_form,
-            String::new(),
-            Arc::new(ProbeEffects),
-        )
-        .charging(Arc::clone(port)),
-    );
-    Some(Box::pin(run_probers(target, schedule, probers)))
+    let mut target = PortProbes::new(
+        Arc::clone(port),
+        Arc::new(far),
+        wire_form,
+        String::new(),
+        Arc::new(ProbeEffects),
+    )
+    .charging(Arc::clone(port));
+    // IF §12.14: with a trust book, the same per-member schedule runs each member's re-verification (the book's
+    // `due`) and every sighting a channel asks for (DX_RESIGHT).
+    if let Some((sightings, asks)) = sighting {
+        target = target.sighting(Arc::new(sightings));
+        if asks.bound.set((Arc::clone(&schedule), by_name)).is_err() {
+            tracing::debug!("a seat's sighting asks were already bound");
+        }
+    }
+    Some(Box::pin(run_probers(Arc::new(target), schedule, probers)))
 }
 
 /// Build the real channel driver over the retained account, never a generation-local replacement.
@@ -1966,6 +2158,7 @@ fn channels_of(
     caller: Caller,
     port: Arc<dyn PlanePort>,
     held: Option<Arc<dyn HeldHttp>>,
+    sights: Arc<SightAsks>,
 ) -> ChannelDriver {
     let wires =
         ProcessWires::new(Arc::clone(&shared.secrets), held).spawning(Arc::new(ContainedSpawn));
@@ -1978,8 +2171,13 @@ fn channels_of(
         Arc::clone(&shared.signals) as Arc<dyn SessionSignals>,
         Arc::new(SeatEvents {
             instance: Arc::clone(&who.name),
+            sights,
         }),
     )
+    .with_caller_reauth(Duration::from_secs(
+        busbar_kernel::config::limits::installed()
+            .map_or(60, |limits| limits.caller_watch_reauth_s),
+    ))
 }
 
 /// Composes one seat's egress and carrier (see the module docs). `accept` is the instance's core-held
@@ -2004,6 +2202,8 @@ pub(crate) fn compose(
         .get(instance)
         .cloned()
         .ok_or_else(|| format!("plane {instance}: no retained channel account was supplied"))?;
+    // Where this seat's channels ask for sightings (DX_RESIGHT): bound to its probe schedule below, if it sights.
+    let sight_asks = Arc::new(SightAsks::default());
     let upstreams = shared.upstreams.get(instance).ok_or_else(|| {
         format!("plane {instance}: no declared registration table was built for this generation")
     })?;
@@ -2187,7 +2387,11 @@ pub(crate) fn compose(
                     instance,
                 ),
             );
-            let probes = probes_of(&port, &walk, &seat, catalog.map(Arc::as_ref));
+            let sighting = shared
+                .plane_trust
+                .clone()
+                .map(|book| (SeatSightings::new(book, who.clone()), &*sight_asks));
+            let probes = probes_of(&port, &walk, &seat, catalog.map(Arc::as_ref), sighting);
             let held: Arc<dyn HeldHttp> = Arc::new(UpstreamHttp {
                 owner,
                 instance: Arc::from(instance),
@@ -2195,13 +2399,30 @@ pub(crate) fn compose(
                 needs: registration_needs,
                 accept,
                 bound: held_auth,
+                available: walk.hold_admission(
+                    registration
+                        .members
+                        .iter()
+                        .map(|member| (member.upstream.to_string(), member.destination))
+                        .collect::<foldhash::HashMap<_, _>>(),
+                ),
+                grants: shared.caller_grants.clone(),
             });
             let walk: Arc<dyn PortUpstream> = Arc::new(walk);
             (Some(walk), Some(held), probes)
         }
         None => (None, None, None),
     };
-    let channels = channels_of(shared, channel_budget.clone(), who, caller, port, held);
+    let channels = channels_of(
+        shared,
+        channel_budget.clone(),
+        who,
+        caller,
+        port,
+        held,
+        sight_asks,
+    )
+    .with_watch_limits(upstreams.watch_limits());
     let clock: Arc<dyn Fn() -> u64 + Send + Sync> =
         Arc::new(busbar_plugin_sdk::host_side::host_vt::vt::mono);
     let carrier = PortCarrier::new(

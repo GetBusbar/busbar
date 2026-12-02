@@ -197,6 +197,7 @@ impl LoginRow {
 
 /// Caller connections over the plugin-records store `R`.
 pub struct StoreConnections<R> {
+    revoked: tokio::sync::broadcast::Sender<[u8; 32]>,
     records: R,
     seal: RowSeal,
     upstreams: Arc<dyn Upstreams>,
@@ -217,6 +218,7 @@ impl<R: PluginRecords> StoreConnections<R> {
         public_url: &str,
     ) -> Option<Self> {
         Some(Self {
+            revoked: tokio::sync::broadcast::channel(64).0,
             records,
             seal: RowSeal::new(SEAL_INFO, at_rest_key)?,
             upstreams,
@@ -260,6 +262,9 @@ impl<R: PluginRecords> StoreConnections<R> {
         upstream: &str,
         grant: &[u8],
     ) -> Result<(), RecordsDenied> {
+        if grant.is_empty() {
+            return self.delete_grant(plane, subject, upstream).await;
+        }
         let binding = grant_binding(plane.plugin, plane.name, subject, upstream)
             .ok_or(RecordsDenied::TooLarge)?;
         let sealed = self
@@ -318,7 +323,11 @@ impl<R: PluginRecords> StoreConnections<R> {
         let ns = core_caller(plane, &name);
         self.records
             .del(&ns, subject_scope(subject), &grant_key(upstream))
-            .await
+            .await?;
+        let binding = grant_binding(plane.plugin, plane.name, subject, upstream)
+            .ok_or(RecordsDenied::TooLarge)?;
+        let _ = self.revoked.send(crypto::sha256(&binding));
+        Ok(())
     }
 
     /// Keeps `plain` sealed under `binding` as row `key` of core's own namespace `name`, for [`LOGIN_TTL_S`].

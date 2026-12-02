@@ -55,6 +55,7 @@ fn refused() -> PortError {
 struct Live;
 
 enum It {
+    Hold { exchange: u32, key: &'static str },
     Channel { exchange: u32, key: &'static str },
     ChReady { exchange: u32, tail: &'static [u8] },
 }
@@ -62,6 +63,14 @@ enum It {
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
     for it in items {
         match it {
+            It::Hold { exchange, key } => sink(PlaneOut::Channel {
+                exchange: *exchange,
+                carrier: busbar_ports::plane::core_carrier::HTTP,
+                flags: busbar_plugin_sdk::plane::CH_WATCH,
+                framing: 1,
+                key,
+                head: Records::new(&[]),
+            }),
             It::Channel { exchange, key } => sink(PlaneOut::Channel {
                 exchange: *exchange,
                 carrier: CARRIER_STDIO,
@@ -237,6 +246,24 @@ struct Channels {
 }
 
 impl ChannelHost for Channels {
+    fn hold(&self, attach: &ChannelAttach<'_>) -> Result<Box<dyn Held>, RecordsDenied> {
+        let opening: BoxFut<'static, Result<Attached, RecordsDenied>> = if attach.key == "dead" {
+            Box::pin(std::future::pending())
+        } else {
+            Box::pin(std::future::ready(Ok(Attached {
+                generation: 8,
+                slot: 0,
+                greet: false,
+                ready_tail: bytes::Bytes::new(),
+                held: Box::new(Wire(self.wire.clone())),
+            })))
+        };
+        Ok(Box::new(super::PendingHold {
+            opening: Some(opening),
+            live: None,
+        }))
+    }
+
     fn attach<'a>(
         &'a self,
         a: &'a ChannelAttach<'a>,
@@ -643,4 +670,52 @@ fn a_ch_ready_the_channel_refuses_is_a_p_error_on_that_exchange_and_releases_the
             log.lock().unwrap()
         );
     }
+}
+
+#[tokio::test]
+async fn a_dead_hold_does_not_block_resolution_or_another_members_readiness() {
+    let script = Script {
+        request: vec![
+            It::Hold {
+                exchange: 1,
+                key: "dead",
+            },
+            It::Hold {
+                exchange: 2,
+                key: "live",
+            },
+        ],
+        ..Script::default()
+    };
+    let host = channels(false);
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        task.resolve(
+            first,
+            &mut Vec::new(),
+            &Resolver::new(&NoStore, None).with_channels(&host),
+            &Quiet,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(script.pieces.lock().unwrap().is_empty());
+    assert_eq!(task.held.len(), 2);
+    let mut live = task.held.remove(&2).unwrap();
+    let dead = task.held.get_mut(&1).unwrap();
+    let message = tokio::select! {
+        _ = dead.recv() => panic!("the dead member cannot finish"),
+        message = live.recv() => message.unwrap(),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => panic!("live hold was blocked"),
+    };
+    assert!(matches!(
+        message,
+        crate::channels::ChannelMsg::Piece {
+            from: FROM_CORE,
+            flags: P_CHANNEL,
+            ..
+        }
+    ));
 }

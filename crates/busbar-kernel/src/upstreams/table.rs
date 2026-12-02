@@ -17,6 +17,7 @@ use crate::plugin_config::TrustAnchor;
 #[derive(Clone, Default)]
 pub struct ConfiguredUpstreams {
     by_name: BTreeMap<Box<str>, Registration>,
+    watch: BTreeMap<Box<str>, crate::channels::watch::Limits>,
 }
 
 #[derive(Clone)]
@@ -26,6 +27,18 @@ struct Registration {
 }
 
 impl ConfiguredUpstreams {
+    pub fn watch_limits(
+        &self,
+    ) -> std::collections::HashMap<Box<str>, crate::channels::watch::Limits> {
+        self.watch
+            .iter()
+            .map(|(name, limits)| (name.clone(), *limits))
+            .collect()
+    }
+    pub(super) fn set_watch(&mut self, name: Box<str>, limits: crate::channels::watch::Limits) {
+        self.watch.insert(name, limits);
+    }
+
     /// A table of definitions already typed by the pure registration splitter.
     pub fn from_definitions(by_name: BTreeMap<Box<str>, Arc<UpstreamDef>>) -> Self {
         let mut table = Self::default();
