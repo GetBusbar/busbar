@@ -441,7 +441,9 @@ fn a_stamped_boot_writes_the_settled_answer_back_once() {
         core_cfg: vec![busbar_migrate::CoreCfg {
             section: busbar_migrate::core_cfg_section::LIMITS,
             name: String::new(),
-            value: busbar_contract::yaml::from_str(r#"{"timeout_ms": 1}"#).unwrap(),
+            value: busbar_contract::yaml::from_str(r#"{"timeout_ms": 1}"#)
+                .unwrap()
+                .into(),
         }],
         ..settled[0].clone()
     }];

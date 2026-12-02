@@ -23,7 +23,7 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use busbar_contract::secure::{SecureString, SecureVec};
+use busbar_contract::secure::{SecureString, SecureVec, SecureYaml};
 use busbar_contract::yaml::{self, MappingExt, Pairs, Value};
 use zeroize::Zeroize;
 
@@ -43,7 +43,7 @@ pub mod section {
 pub struct CoreCfg {
     pub section: u32,
     pub name: String,
-    pub value: Value,
+    pub value: SecureYaml,
 }
 
 /// What instance `index`'s `open` settled. `path` is core's path of the instance's block in the
@@ -428,7 +428,7 @@ fn settle_block(
                     ));
                 }
                 limits_seen = true;
-                if !matches!(&frag.value, Value::Map(_)) {
+                if !matches!(&*frag.value, Value::Map(_)) {
                     return Err(refuse(index, "`limits` is not a mapping"));
                 }
                 report.push(format!(
@@ -1018,7 +1018,7 @@ fn file_trust_approval(
             ));
         }
         None => {
-            approvals.push((Value::from(name), frag.value.clone()));
+            approvals.push((Value::from(name), (*frag.value).clone()));
             report.push(format!(
                 "{instance}: instance {index}'s trust approval for upstream `{name}` is filed at \
                  `trust.{instance}.{name}`"
