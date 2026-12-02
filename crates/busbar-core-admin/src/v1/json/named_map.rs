@@ -90,6 +90,35 @@ pub fn settings_path(section: NamedMapSection) -> String {
     format!("{}/settings", item_path(section))
 }
 
+/// The audit `(action, resource)` a named-map write records, by method and path, as its handler
+/// names them: `PUT`/`DELETE /<section>/<name>`, `PATCH /<section>/<name>/settings`. The request
+/// audit records it for a write refused before the handler ran (the preconditions layer's
+/// `If-Match` 428/400/409): these routes have no verb row to name the action.
+pub(crate) fn write_audit(
+    sections: &[NamedMapSection],
+    method: &axum::http::Method,
+    rel: &str,
+) -> Option<(String, String)> {
+    use axum::http::Method;
+    let verb = match *method {
+        Method::PUT => "replace",
+        Method::DELETE => "delete",
+        Method::PATCH => "settings",
+        _ => return None,
+    };
+    sections.iter().find_map(|section| {
+        let tail = rel
+            .strip_prefix(section.path_root().as_ref())?
+            .strip_prefix('/')?;
+        let (name, rest) = tail.split_once('/').unwrap_or((tail, ""));
+        let routed = rest == if verb == "settings" { "settings" } else { "" };
+        (routed && !name.is_empty()).then(|| {
+            let noun = section.singular();
+            (format!("{noun}.{verb}"), format!("{noun}:{name}"))
+        })
+    })
+}
+
 type PendingDefs =
     std::collections::BTreeMap<String, busbar_kernel::config::overlay::UnparseableNamedDef>;
 
