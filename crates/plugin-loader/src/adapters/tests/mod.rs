@@ -4,6 +4,7 @@
 //! The 1.6 interface growth as the loader reads it (ARCH E01).
 
 mod added_by_revision;
+mod ask_pending_fact;
 mod audit_stream;
 mod auth_login_offered;
 mod formats;
