@@ -311,7 +311,7 @@ text = "max_entries"
 [[store]]
 name = "empty dataset per instance"
 # `{instance}` in the settings is replaced by each opened instance's name (a file-backed store writes it into its path),
-# `{instance_index}` by its number in the suite's open order, 0 for the check (stores sharing one server isolate by it).
+# `{instance_index}` by its ordinal in the suite's open order, from 1 for the check, never 0 (stores sharing one server isolate by it).
 settings = { path = "target/conformance/{instance}.db" }
 ```
 
