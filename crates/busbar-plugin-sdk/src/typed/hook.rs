@@ -44,5 +44,5 @@ pub trait Hook: Plugin {
 /// I/O (`typed::Child`, `typed::FetchHead`) is the generic layer's.
 pub use super::hook_adapter::{
     Budget, BudgetPart, Candidate, Cost, HookDescribe, Item, Items, Lent, Malformed, Opinion,
-    OpinionIo, Part, Point, Signal, Verdicts, View, stage, text,
+    OpinionIo, Part, Point, Signal, Verdicts, View, grant, message_kind, metric_op, stage, text,
 };

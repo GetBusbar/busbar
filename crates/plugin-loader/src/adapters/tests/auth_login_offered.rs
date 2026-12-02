@@ -131,6 +131,8 @@ fn begin() -> LoginIn<'static> {
         nonce: "n",
         connect: None,
         scope: None,
+        challenge: None,
+        prior_grant: None,
     }
 }
 

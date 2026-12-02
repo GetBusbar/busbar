@@ -63,6 +63,7 @@ impl TlsFixture {
             cert: bind("cert", cert),
             key: bind("key", key),
             client_ca: ca.map(|v| bind("ca", v)),
+            client_auth: Default::default(),
         };
         Self { config, bindings }
     }
@@ -185,8 +186,13 @@ fn supplier_server_alpn_offer_is_preserved() {
         &[&b"custom"[..], &b"h2"[..]][..],
         &[],
     ] {
-        let config = crate::off_path::tls::build_server_config_for_alpn(&tls, &resolver, offer)
-            .expect("valid listener material");
+        let config = crate::off_path::tls::build_server_config_for_alpn(
+            "supplier-listener",
+            &tls,
+            &resolver,
+            offer,
+        )
+        .expect("valid listener material");
         assert_eq!(
             config.alpn_protocols,
             offer.iter().map(|p| p.to_vec()).collect::<Vec<_>>()
@@ -463,6 +469,116 @@ fn only_the_mutual_tls_config_refuses_a_client_that_offers_no_certificate() {
         matches!(err, rustls::Error::NoCertificatesPresented),
         "the handshake failed for the wrong reason: {err:?}"
     );
+}
+
+/// The fixture `fixture` with the `client_auth` mode `mode` written into its `tls:` block, parsed
+/// from YAML exactly as an operator's file is. `mode: None` writes no `client_auth` key at all.
+fn with_client_auth(fixture: TlsFixture, mode: Option<&str>) -> TlsFixture {
+    let reference = |module: &str| {
+        format!("{{ module: {module}, settings: {{ descriptor: PRIVATE_FIXTURE_DESCRIPTOR }} }}")
+    };
+    let mut yaml = format!(
+        "cert: {}\nkey: {}\n",
+        reference(&fixture.bindings[0].0),
+        reference(&fixture.bindings[1].0)
+    );
+    if let Some(ca) = fixture.bindings.get(2) {
+        yaml.push_str(&format!("client_ca: {}\n", reference(&ca.0)));
+    }
+    if let Some(mode) = mode {
+        yaml.push_str(&format!("client_auth: {mode}\n"));
+    }
+    let config = busbar_contract::yaml::from_str::<TlsCfg>(&yaml)
+        .unwrap_or_else(|e| panic!("the tls block parses: {e}\n{yaml}"));
+    TlsFixture {
+        config,
+        bindings: fixture.bindings,
+    }
+}
+
+/// `client_auth: optional` asks for a client certificate and verifies one that is offered, but lets
+/// a client with none complete the handshake. A presented certificate is still checked against the
+/// `client_ca`: one from another CA is refused.
+#[test]
+fn optional_client_auth_admits_an_anonymous_client_and_still_verifies_a_presented_certificate() {
+    let (server_ca_pem, server_cert_pem, server_key_pem) =
+        gen_ca_and_leaf(vec!["localhost".into()]);
+    let (client_ca_pem, client_leaf_pem, client_key_pem) =
+        gen_ca_and_leaf(vec!["busbar-client".into()]);
+    let (_other_ca_pem, stranger_leaf_pem, stranger_key_pem) =
+        gen_ca_and_leaf(vec!["busbar-client".into()]);
+    let localhost = || rustls::pki_types::ServerName::try_from("localhost").unwrap();
+
+    let tls = with_client_auth(
+        tls_cfg_from(&server_cert_pem, &server_key_pem, Some(&client_ca_pem)),
+        Some("optional"),
+    );
+    let config = build_server_config(&tls, &fixture_resolver(&tls)).unwrap();
+
+    handshake(
+        config.clone(),
+        anonymous_client(&server_ca_pem),
+        localhost(),
+    )
+    .expect("optional client auth admits a client that offers no certificate");
+    let (_, server) = handshake(
+        config.clone(),
+        mtls_client(&server_ca_pem, &client_leaf_pem, &client_key_pem),
+        localhost(),
+    )
+    .expect("optional client auth admits a certificate that chains to the client CA");
+    assert_eq!(
+        server.peer_certificates().map(|chain| chain.len()),
+        Some(1),
+        "the verified certificate is kept"
+    );
+    handshake(
+        config,
+        mtls_client(&server_ca_pem, &stranger_leaf_pem, &stranger_key_pem),
+        localhost(),
+    )
+    .map(|_| ())
+    .expect_err("a presented certificate that does not chain to the client CA is refused");
+}
+
+/// Required is the mode a `client_ca` gives when nothing else is said, and the one `client_auth:
+/// required` names: both refuse a client that offers no certificate.
+#[test]
+fn required_client_auth_is_the_default_and_refuses_an_anonymous_client() {
+    let (server_ca_pem, server_cert_pem, server_key_pem) =
+        gen_ca_and_leaf(vec!["localhost".into()]);
+    let (client_ca_pem, _client_leaf_pem, _client_key_pem) =
+        gen_ca_and_leaf(vec!["busbar-client".into()]);
+    let localhost = || rustls::pki_types::ServerName::try_from("localhost").unwrap();
+
+    for mode in [None, Some("required")] {
+        let tls = with_client_auth(
+            tls_cfg_from(&server_cert_pem, &server_key_pem, Some(&client_ca_pem)),
+            mode,
+        );
+        let config = build_server_config(&tls, &fixture_resolver(&tls)).unwrap();
+        let err = handshake(config, anonymous_client(&server_ca_pem), localhost())
+            .map(|_| ())
+            .expect_err(
+                "a client_ca without `optional` means the client MUST present a certificate",
+            );
+        assert!(
+            matches!(err, rustls::Error::NoCertificatesPresented),
+            "{mode:?}: the handshake failed for the wrong reason: {err:?}"
+        );
+    }
+}
+
+/// `optional` softens a client-certificate check, so without a `client_ca` there is no check to
+/// soften: the block is refused, naming both keys, rather than quietly serving server-only TLS.
+#[test]
+fn optional_client_auth_without_a_client_ca_is_refused() {
+    let (cert_pem, key_pem) = gen_self_signed();
+    let tls = with_client_auth(tls_cfg_from(&cert_pem, &key_pem, None), Some("optional"));
+    let err = build_server_config(&tls, &fixture_resolver(&tls))
+        .expect_err("optional client auth with no client_ca is refused");
+    assert!(err.contains("client_auth"), "{err}");
+    assert!(err.contains("client_ca"), "{err}");
 }
 
 /// The mutual-TLS listener THROUGH THE WRAP: `prepare` hands back the `Tls` wrap for a `tls:` block
@@ -1101,4 +1217,82 @@ fn a_listener_or_client_identity_key_leaves_no_copy_once_dropped() {
         assert!(err.contains("client_ca"), "{err}");
     }
     proof.assert_absent("a listener key read before the binding is refused");
+}
+
+/// A client trusting exactly `ca_pem` that speaks only `version`, on the facade's own provider.
+fn client_speaking(
+    ca_pem: &str,
+    version: &'static rustls::SupportedProtocolVersion,
+) -> Arc<rustls::ClientConfig> {
+    let facade = anonymous_client(ca_pem);
+    let config = rustls::ClientConfig::builder_with_provider(facade.crypto_provider().clone())
+        .with_protocol_versions(&[version])
+        .unwrap()
+        .with_root_certificates(roots_of(ca_pem))
+        .with_no_client_auth();
+    Arc::new(config)
+}
+
+/// Connect once and drain the server's post-handshake messages (TLS 1.3 NewSessionTicket), then
+/// say how the client connected.
+fn connect_kind(
+    server_cfg: &Arc<ServerConfig>,
+    client_cfg: &Arc<rustls::ClientConfig>,
+) -> rustls::HandshakeKind {
+    let (mut client, mut server) = handshake(
+        Arc::clone(server_cfg),
+        Arc::clone(client_cfg),
+        rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+    )
+    .expect("the handshake completes");
+    pump(&mut client, &mut server).unwrap();
+    client.handshake_kind().expect("the handshake finished")
+}
+
+/// TRANSPORT-TLS T1 (LINT-RULES R56/R57): a listener's binding issues session tickets under its OWN
+/// `ListenerTickets` (per-listener key domain, the 6 h age the facade enforces and advertises,
+/// key-failure WARN). The production path (`off_path::tls::prepare`, once per binding) installs
+/// them: a TLS 1.2 client is sent a `session_ticket` and a TLS 1.3 client a stateless PSK ticket,
+/// each resumes on that listener with no server-side session store, and a ticket another binding
+/// sealed opens nothing here, even from the same `tls:` block.
+#[test]
+fn a_tls_listener_issues_and_resumes_its_own_session_tickets() {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert_pem = cert.pem();
+    let tls = tls_cfg_from(&cert_pem, &signing_key.serialize_pem(), None);
+    let resolver = fixture_resolver(&tls);
+    let binding = |label: &str| {
+        let built = crate::off_path::tls::prepare(label, Some(&tls), &resolver, true)
+            .expect("a capable transport + valid material builds the TLS wrap");
+        // Stateless only: with no session store, only a ticket can resume.
+        let mut config = ServerConfig::clone(&built.config);
+        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+        (built.config, Arc::new(config))
+    };
+    let (data_built, data) = binding("data");
+    let (_, admin) = binding("admin");
+    assert!(
+        data_built.ticketer.enabled(),
+        "the listener's config carries a ticketer (TRANSPORT-TLS T1)"
+    );
+    assert_eq!(
+        u64::from(data_built.ticketer.lifetime()),
+        busbar_contract::crypto::tls::TICKET_MAX_AGE.as_secs(),
+        "the advertised ticket lifetime is the ListenerTickets age the facade enforces"
+    );
+    for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+        let client = client_speaking(&cert_pem, version);
+        assert_eq!(connect_kind(&data, &client), rustls::HandshakeKind::Full);
+        assert_eq!(
+            connect_kind(&data, &client),
+            rustls::HandshakeKind::Resumed,
+            "{version:?}: the listener's ticket resumes on that listener"
+        );
+        assert_eq!(
+            connect_kind(&admin, &client),
+            rustls::HandshakeKind::Full,
+            "{version:?}: another binding's ticket opens nothing (R56: one key domain per listener)"
+        );
+    }
 }

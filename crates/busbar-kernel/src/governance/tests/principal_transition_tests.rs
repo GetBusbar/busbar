@@ -2053,7 +2053,8 @@ async fn cold_principal_transition_role_policy_is_lossless_fenced_and_restart_re
     ]});
     let mut overlay = crate::config::overlay::OverlayDoc::default();
     overlay.version = crate::config::overlay::OVERLAY_VERSION;
-    overlay.document_patch = Some(serde_json::from_value(prior_patch).unwrap());
+    overlay.document_patch =
+        Some(serde_json::from_slice(&serde_json::to_vec(&prior_patch).unwrap()).unwrap());
     crate::config::overlay::write_async(&f.overlay, &overlay)
         .await
         .unwrap();

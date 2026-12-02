@@ -90,20 +90,23 @@ pub(super) fn record(
         let written = hits.iter().fold(s.to_string(), |text, &i| {
             text.replace(&placeholder_of(i), &format!("${{{}}}", vars[i]))
         });
-        let Some(text) = serde_json::to_value(real)
-            .ok()
-            .as_ref()
-            .and_then(scalar_text)
-        else {
+        let Ok(mut tree) = serde_json::to_value(real) else {
             return;
         };
+        let text = scalar_text(&tree);
+        wipe_value(&mut tree);
+        let Some(mut text) = text else {
+            return;
+        };
+        let digest = keys.hash_one(text.as_str());
+        busbar_contract::secure::wipe_string(&mut text);
         found.push((
             path.to_vec(),
             Fill {
                 vars: hits.iter().map(|&i| vars[i].to_string()).collect(),
                 whole,
                 written,
-                digest: keys.hash_one(text.as_str()),
+                digest,
             },
         ));
     });
@@ -225,26 +228,71 @@ fn plane_bound_with_sources(
     sources: &busbar_contract::secret_ref::Sugars,
 ) -> Result<serde_json::Value, String> {
     let mut value = value;
-    crate::plane_driver::door::canonical_sources(prefix, &mut value, sources)?;
+    bind_in_place(prefix, &mut value, sources)?;
+    Ok(value)
+}
+
+/// [`plane_bound_with_sources`] over a tree the caller keeps, so it can wipe it whatever the outcome.
+fn bind_in_place(
+    prefix: &[&str],
+    value: &mut serde_json::Value,
+    sources: &busbar_contract::secret_ref::Sugars,
+) -> Result<(), String> {
+    crate::plane_driver::door::canonical_sources(prefix, value, sources)?;
     let ledger = LEDGER
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if ledger.at.is_empty() {
-        return Ok(value);
+        return Ok(());
     }
     let mut path: Vec<Seg> = prefix.iter().map(|k| Seg::Key((*k).to_string())).collect();
-    project(&ledger, &mut path, &mut value, 0, sources)?;
-    Ok(value)
+    project(&ledger, &mut path, value, 0, sources)
 }
 
-pub fn plane_bound_bytes(prefix: &[&str], value: &Value) -> Result<Vec<u8>, String> {
+/// A plane section as the bytes the plane is bound with, in custody: [`plane_bound`] over the section's JSON
+/// tree, written straight into a [`SecureVec`]. Every string of the intermediate trees (the section's JSON, the
+/// bound result) is wiped before it drops ([`wipe_value`]), so the operator's text leaves only in the
+/// returned bytes.
+pub fn plane_bound_bytes(
+    prefix: &[&str],
+    value: &Value,
+) -> Result<busbar_contract::secure::SecureVec, String> {
+    use busbar_contract::secure::SecureVec;
     if value.is_null() {
-        return Ok(Vec::new());
+        return Ok(SecureVec::new());
     }
-    let json = serde_json::to_value(value)
+    let mut bound = serde_json::to_value(value)
         .map_err(|e| format!("the section is not representable as JSON: {e}"))?;
-    serde_json::to_vec(&plane_bound(prefix, json)?)
-        .map_err(|e| format!("the section is not representable as JSON: {e}"))
+    let written =
+        bind_in_place(prefix, &mut bound, &super::secret::admitted_sugars()).and_then(|()| {
+            let mut out = SecureVec::new();
+            serde_json::to_writer(&mut out, &bound)
+                .map(|()| out)
+                .map_err(|e| format!("the section is not representable as JSON: {e}"))
+        });
+    wipe_value(&mut bound);
+    written
+}
+
+/// Wipe every string of `value` in place (member names included) and empty it. A number's text
+/// (`arbitrary_precision`) has no mutable access in `serde_json`: it is dropped as it is.
+fn wipe_value(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => busbar_contract::secure::wipe_string(text),
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                wipe_value(item);
+            }
+            items.clear();
+        }
+        serde_json::Value::Object(members) => {
+            for (mut key, mut member) in std::mem::take(members) {
+                busbar_contract::secure::wipe_string(&mut key);
+                wipe_value(&mut member);
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
+    }
 }
 
 fn project(
@@ -279,12 +327,14 @@ fn project(
             let Some(fills) = ledger.at.get(path.as_slice()) else {
                 return Ok(());
             };
-            let Some(text) = scalar_text(scalar) else {
+            let Some(mut text) = scalar_text(scalar) else {
                 return Ok(());
             };
             let digest = ledger.keys.hash_one(text.as_str());
+            busbar_contract::secure::wipe_string(&mut text);
             if let Some(fill) = fills.iter().find(|f| f.digest == digest) {
-                *scalar = reference_to(fill, sources)?;
+                let mut filled = std::mem::replace(scalar, reference_to(fill, sources)?);
+                wipe_value(&mut filled);
             }
         }
     }

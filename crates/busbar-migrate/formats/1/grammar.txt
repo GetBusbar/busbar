@@ -9,6 +9,7 @@ tls: struct, closed
 tls.cert: any
 tls.key: any
 tls.client_ca: any
+tls.client_auth: one of required | optional
 listen_insecure_transport: any
 admin_listen: string
 config: struct, closed
@@ -20,6 +21,7 @@ admin_tls: struct, closed
 admin_tls.cert: any
 admin_tls.key: any
 admin_tls.client_ca: any
+admin_tls.client_auth: one of required | optional
 admin_listen_insecure_transport: any
 admin_require_mtls: bool
 auth: struct, closed
@@ -102,6 +104,7 @@ identity-providers.*.browser_login.max_failures: integer
 identity-providers.*.browser_login.failure_window: string
 identity-providers.*.settings: any
 identity-providers.*.insecure_transport: any
+identity-providers.*.private_reach: any
 identity-providers.*.provisioning: any
 identity-providers.*.issued_kinds: list
 identity-providers.*.issued_kinds[]: any
@@ -127,6 +130,7 @@ hooks.*.signals[]: string
 hooks.*.user: one of no | ro
 hooks.*.priority: integer
 hooks.*.insecure_transport: any
+hooks.*.private_reach: any
 hooks.*.child_dispatch: struct, closed
 hooks.*.child_dispatch.revision: integer
 hooks.*.child_dispatch.plane: string
@@ -166,6 +170,12 @@ advanced.upstream_h2_prior_knowledge: bool
 advanced.response_headers: struct, closed
 advanced.response_headers.server_timing: bool
 advanced.response_headers.route_policy: bool
+advanced.response_headers.strict_transport_security: struct, closed
+advanced.response_headers.strict_transport_security.enabled: bool
+advanced.response_headers.strict_transport_security.max_age: integer
+advanced.response_headers.strict_transport_security.include_subdomains: bool
+advanced.response_headers.strict_transport_security.preload: bool
+advanced.response_headers.content_type_options: bool
 advanced.block_private_addresses: bool
 advanced.trusted_proxies: list
 advanced.trusted_proxies[]: string
@@ -227,6 +237,7 @@ export.*.fields[]: string
 export.*.durable: bool
 export.*.settings: any
 export.*.insecure_transport: any
+export.*.private_reach: any
 export.*.uninstalled: struct, closed
 export.*.uninstalled.accept: one of skip
 export.*.uninstalled.reason: string
@@ -261,6 +272,9 @@ security.allow_metadata_hosts: list
 security.allow_metadata_hosts[]: string
 security.allow_all_metadata: bool
 limits: struct, closed
+limits.caller_watch_reauth_s: integer
+limits.plane_watch_lines: integer
+limits.watch_memory_bytes: integer
 limits.upstream_request_timeout_secs: integer
 limits.request_body_max_bytes: integer
 limits.idle_conns_per_host: integer
@@ -285,6 +299,12 @@ telemetry.max_lane_series: integer
 telemetry.response_headers: struct, closed
 telemetry.response_headers.server_timing: bool
 telemetry.response_headers.route_policy: bool
+telemetry.response_headers.strict_transport_security: struct, closed
+telemetry.response_headers.strict_transport_security.enabled: bool
+telemetry.response_headers.strict_transport_security.max_age: integer
+telemetry.response_headers.strict_transport_security.include_subdomains: bool
+telemetry.response_headers.strict_transport_security.preload: bool
+telemetry.response_headers.content_type_options: bool
 records: struct, closed
 records.user: one of off | pseudonymous | plain
 records.labels: list

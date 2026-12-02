@@ -1175,6 +1175,7 @@ mod arch_1_6_moves {
             core_cfg: Vec::new(),
             allowed_lifts: Default::default(),
             known_secrets: Vec::new(),
+            registrations: Vec::new(),
             placement: BagPlacement::Block,
         }
     }

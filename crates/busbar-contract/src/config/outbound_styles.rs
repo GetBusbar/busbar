@@ -15,7 +15,7 @@ pub const BEARER: &str = "bearer";
 pub const API_KEY: &str = "api-key";
 /// Style `token-exchange`: RFC 8693 (`settings.token_url`, `resource`, `subject_token_type`).
 pub const TOKEN_EXCHANGE: &str = "token-exchange";
-/// The connection-grant style: the verified caller's own grant (the seven `connection` keys).
+/// The connection-grant style: the verified caller's own grant (the `connection` form's keys, stated verbatim).
 pub const CONNECTION: &str = "caller-connection";
 
 /// The class of an `upstreams.<name>.auth` core-vocabulary form, the key of [`CORE_UPSTREAM_STYLES`].
@@ -53,8 +53,10 @@ pub fn upstream_style(form: UpstreamForm) -> &'static str {
 /// ever formatted.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Settings {
-    /// The settings a serving plane states for one of its protocol words (`D_PROTOCOL_AUTH`): a JSON object,
-    /// held as the plane wrote it and handed to the auth instance verbatim. Core reads no key of it.
+    /// Settings core holds as a JSON object and hands to the auth instance verbatim: the ones a serving plane
+    /// states for one of its protocol words (`D_PROTOCOL_AUTH`), as the plane wrote them, and the keys of an
+    /// `upstreams.<n>.auth: {connection: ..}` form, as the operator wrote them (less its `credential`, plus the
+    /// `resource` default, [`Settings::with_default`]). Core reads no key of it.
     Stated(Box<str>),
     /// A catalog style word's binding: the forwarded keys of the resolved provider entry (§8.6 item 2).
     Forwarded {
@@ -81,23 +83,6 @@ pub enum Settings {
         /// The subject token type, when declared.
         subject_token_type: Option<Box<str>>,
     },
-    /// `upstreams.<n>.auth: {connection: ..}`: the seven keys verbatim.
-    Connection {
-        /// The issuer.
-        issuer: Box<str>,
-        /// The protected resource.
-        resource: Box<str>,
-        /// The client id.
-        client_id: Box<str>,
-        /// The redirect URI.
-        redirect_uri: Box<str>,
-        /// The authorization endpoint.
-        authorization_endpoint: Box<str>,
-        /// The token endpoint.
-        token_endpoint: Box<str>,
-        /// The requested scopes, when declared.
-        scopes: Option<Vec<Box<str>>>,
-    },
 }
 
 impl core::fmt::Debug for Settings {
@@ -108,7 +93,6 @@ impl core::fmt::Debug for Settings {
             Settings::Empty => "Empty",
             Settings::ApiKey { .. } => "ApiKey",
             Settings::TokenExchange { .. } => "TokenExchange",
-            Settings::Connection { .. } => "Connection",
         };
         f.debug_struct("Settings")
             .field("variant", &variant)
@@ -204,32 +188,27 @@ impl Settings {
                 put(&mut out, "resource", quote(resource));
                 opt(&mut out, "subject_token_type", subject_token_type);
             }
-            Settings::Connection {
-                issuer,
-                resource,
-                client_id,
-                redirect_uri,
-                authorization_endpoint,
-                token_endpoint,
-                scopes,
-            } => {
-                put(&mut out, "issuer", quote(issuer));
-                put(&mut out, "resource", quote(resource));
-                put(&mut out, "client_id", quote(client_id));
-                put(&mut out, "redirect_uri", quote(redirect_uri));
-                put(
-                    &mut out,
-                    "authorization_endpoint",
-                    quote(authorization_endpoint),
-                );
-                put(&mut out, "token_endpoint", quote(token_endpoint));
-                if let Some(scopes) = scopes {
-                    let items: Vec<String> = scopes.iter().map(|s| quote(s)).collect();
-                    put(&mut out, "scopes", format!("[{}]", items.join(",")));
-                }
-            }
         }
         out
+    }
+
+    /// The settings with `key` added as the JSON string `value` when they do not already hold `key`: a default
+    /// only core knows (a `connection` form's `resource` is its registration's own URL). A stated object that
+    /// holds `key` (even as `null`), and every typed variant, is returned unchanged; a stated object that does
+    /// not is rewritten in [`Settings::entries`] order with `key` last.
+    #[must_use]
+    pub fn with_default(self, key: &str, value: &str) -> Settings {
+        match self {
+            Settings::Stated(_) => {
+                let mut entries = self.entries();
+                if entries.iter().any(|(k, _)| k == key) || !is_settings_object(&self.to_json()) {
+                    return self;
+                }
+                entries.push((key.to_owned(), quote(value)));
+                Settings::Stated(object(&entries).into())
+            }
+            other => other,
+        }
     }
 
     /// The settings object as JSON text: a stated object exactly as its plane wrote it, any other in
@@ -268,6 +247,28 @@ mod tests {
         assert!(is_settings_object(text));
         assert!(!is_settings_object("[1]"));
         assert!(!is_settings_object("{"));
+    }
+
+    /// Guards the default core adds to stated settings (a `connection` form's `resource`): added only when
+    /// absent, escaped, and never over a stated value or into a typed variant.
+    #[test]
+    fn a_default_is_added_only_where_the_settings_hold_no_such_key() {
+        let absent = Settings::Stated(r#"{"redirect_uri":"https://gw/cb"}"#.into());
+        assert_eq!(
+            absent.with_default("resource", "https://a\"b").to_json(),
+            r#"{"redirect_uri":"https://gw/cb","resource":"https://a\"b"}"#
+        );
+        let stated = r#"{"resource":"https://kept","x":[1]}"#;
+        assert_eq!(
+            Settings::Stated(stated.into())
+                .with_default("resource", "https://other")
+                .to_json(),
+            stated
+        );
+        assert_eq!(
+            Settings::Empty.with_default("resource", "https://other"),
+            Settings::Empty
+        );
     }
 
     /// Guards the upstream form table (C-STYLE-VOCAB's two auth-oauth styles included).

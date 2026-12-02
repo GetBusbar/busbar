@@ -232,6 +232,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Needs (OPEN, STARTTLS, FETCH) admitted under an instance's insecure_transport acceptance, by kind, instance and accept; pooled reuse included, not TCP dials",
     ),
     row(
+        EGRESS_PRIVATE_REACH_TOTAL,
+        Counter,
+        &["instance"],
+        None,
+        "Dials admitted under an instance's private_reach lift, by instance; a pooled reuse dials nothing and is not counted",
+    ),
+    row(
         ADMISSION_DENIED_TOTAL,
         Counter,
         &["gate"],
@@ -624,6 +631,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &[],
         None,
         "Plane channel messages dropped because the receiving slot's queue was full",
+    ),
+    row(
+        PLANE_WATCH_REFUSED_TOTAL,
+        Counter,
+        &["reason"],
+        None,
+        "Plane channel holds refused because their member was past its line or resource hold quota, by reason",
     ),
     row(
         PLANE_JUDGE_RATE_LIMITED_TOTAL,

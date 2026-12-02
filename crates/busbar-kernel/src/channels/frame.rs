@@ -49,6 +49,7 @@ pub struct Framer {
     line: crate::limits::output::OutputBuffer,
     name: crate::limits::output::OutputBuffer,
     data: crate::limits::output::OutputBuffer,
+    max_message: usize,
     has_data: bool,
     pending_cr: bool,
 }
@@ -58,6 +59,14 @@ impl Framer {
         framing: Framing,
         source: busbar_contract::storage::StorageSource,
     ) -> Result<Self, Overlong> {
+        Self::bounded(framing, source, MAX_MESSAGE)
+    }
+
+    pub fn bounded(
+        framing: Framing,
+        source: busbar_contract::storage::StorageSource,
+        max_message: usize,
+    ) -> Result<Self, Overlong> {
         use crate::limits::output::OutputBuffer;
         Ok(Self {
             framing,
@@ -65,9 +74,21 @@ impl Framer {
             name: OutputBuffer::with_source(&source, 0).map_err(|_| Overlong)?,
             data: OutputBuffer::with_source(&source, 0).map_err(|_| Overlong)?,
             source,
+            max_message,
             has_data: false,
             pending_cr: false,
         })
+    }
+
+    pub fn limit(&mut self, maximum: usize) -> Result<(), Overlong> {
+        if self.line.as_ref().len() > maximum
+            || self.name.as_ref().len() > maximum
+            || self.data.as_ref().len() > maximum
+        {
+            return Err(Overlong);
+        }
+        self.max_message = maximum;
+        Ok(())
     }
 
     /// Consume at most one completed message. The caller retains the charged read backing while
@@ -75,7 +96,7 @@ impl Framer {
     pub fn feed(&mut self, bytes: &mut &[u8]) -> Result<Option<bytes::Bytes>, Overlong> {
         use crate::limits::output::OutputBuffer;
         if self.framing == Framing::None {
-            if bytes.len() > MAX_MESSAGE {
+            if bytes.len() > self.max_message {
                 return Err(Overlong);
             }
             if bytes.is_empty() {
@@ -134,7 +155,7 @@ impl Framer {
     }
 
     fn append_line(&mut self, payload: &[u8]) -> Result<(), Overlong> {
-        if payload.len() > MAX_MESSAGE - self.line.as_ref().len() {
+        if payload.len() > self.max_message - self.line.as_ref().len() {
             return Err(Overlong);
         }
         self.line.write_bytes(payload).map_err(|_| Overlong)
@@ -188,7 +209,7 @@ impl Framer {
                     .checked_add(usize::from(self.has_data))
                     .and_then(|len| len.checked_add(value.len()))
                     .ok_or(Overlong)?;
-                if needed > MAX_MESSAGE {
+                if needed > self.max_message {
                     return Err(Overlong);
                 }
                 if self.has_data {
@@ -228,7 +249,7 @@ impl Framer {
             .checked_add(data.as_ref().len())
             .and_then(|len| len.checked_add(14))
             .ok_or(Overlong)?;
-        if len > MAX_MESSAGE {
+        if len > self.max_message {
             return Err(Overlong);
         }
         let mut message = OutputBuffer::with_source(&self.source, len).map_err(|_| Overlong)?;

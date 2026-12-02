@@ -417,6 +417,8 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "config.egress_proxy",
     "config.insecure_transport_accepted",
     "config.insecure_transport_removed",
+    "config.private_reach_granted",
+    "config.private_reach_removed",
     "config.reload",
     "config.rollback",
     "config.settings",

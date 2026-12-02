@@ -62,6 +62,8 @@ pub struct Link {
 struct State {
     line: AskLine<GuardedWrite, Charge>,
     slots: HashMap<u64, Arc<AtomicBool>>,
+    /// The holds' senders (CH_WATCH): nothing is sent on them; dropping them at the end tells each hold.
+    holds: Vec<mpsc::Sender<super::ChannelMsg>>,
     ended: bool,
 }
 
@@ -79,6 +81,7 @@ impl Link {
             state: Mutex::new(State {
                 line: AskLine::new(serial),
                 slots: HashMap::new(),
+                holds: Vec::new(),
                 ended: false,
             }),
             writer,
@@ -230,6 +233,43 @@ impl Link {
         true
     }
 
+    /// Holds keep the generation alive without allocating a slot or joining the ask line.
+    pub(super) fn hold(&self) -> bool {
+        let state = self.lock();
+        if state.ended {
+            return false;
+        }
+        self.attached.fetch_add(1, Ordering::AcqRel);
+        self.touch();
+        true
+    }
+
+    pub(super) fn unhold(&self) {
+        self.touch();
+        self.attached.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Keeps a hold's sender until the generation ends (its receiver then reads the end). `false`: the generation
+    /// ended, or it already keeps `MAX_FANOUT` holds.
+    pub(super) fn keep(&self, hold: mpsc::Sender<super::ChannelMsg>) -> bool {
+        let mut state = self.lock();
+        if state.ended {
+            return false;
+        }
+        state.holds.retain(|held| !held.is_closed());
+        if state.holds.len() >= busbar_plugin_sdk::plane::MAX_FANOUT as usize {
+            return false;
+        }
+        state.holds.push(hold);
+        true
+    }
+
+    /// Whether any hold still holds this generation.
+    #[must_use]
+    pub fn holders(&self) -> bool {
+        self.lock().holds.iter().any(|held| !held.is_closed())
+    }
+
     /// How many attachments hold this generation.
     #[must_use]
     pub fn attached(&self) -> usize {
@@ -280,6 +320,7 @@ impl Link {
     pub fn ended(&self) -> Vec<u64> {
         let mut state = self.lock();
         state.ended = true;
+        state.holds.clear();
         self.alive.store(false, Ordering::Release);
         for alive in state.slots.values() {
             alive.store(false, Ordering::Release);

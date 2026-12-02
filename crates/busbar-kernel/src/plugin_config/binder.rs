@@ -8,18 +8,24 @@
 //! Handle order (the suites bind pointers in this order, T1 `FakeNeeds`): secrets are numbered from 1 in the
 //! order of the declared D_SECRET_PATH pointers, a `*` pointer in ascending array index, then (`bind_any` only)
 //! every other reference in document order; trust and dest handles likewise in their own declared order.
+//!
+//! Custody (Q24, DES-SECURE-JSON): the operator's bag is read into a [`SecureJson`] (all its text in one wiping
+//! arena), each bound node's text is kept as a `SecureJson` of its own, a replaced node is wiped where it was,
+//! a reference is parsed straight off the tree (`node_de.rs`) and the bound bag is written into a `SecureVec`.
 
 use busbar_ports::binder::RefSource;
-use busbar_ports::binder::{NetworkEndpoint, NetworkLease, NetworkPermit};
+use busbar_ports::binder::{NetworkEndpoint, NetworkLease, NetworkPermit, ReachOrigin};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use busbar_contract::json::SchemaCheck;
 use busbar_contract::secret_ref::{context, SecretRef, Sugars};
-use busbar_contract::secure::{decode_json_string, push_json_string, SecureVec};
+use busbar_contract::secure::{
+    decode_json_string, push_json_string, Overflow, SecureJson, SecureJsonView, SecureVec,
+};
 use busbar_contract::spans::{self, MAX_JSON_DEPTH};
-use serde_json::{Map, Value};
 
+use super::node_de::{self, Node};
 use super::{pem, pointer, BindError, BoxFut, ConfigBinder, DestDef, TrustAnchor};
 
 /// The most secret plus trust handles one instance binds (IF §12.7 C-REF-PATH); it also bounds the instance's
@@ -41,37 +47,29 @@ pub struct Binder {
 }
 
 /// One instance's bindings (the frozen [`super::Bindings`] fields, trust shared as `Arc`) and the operator's
-/// original text of each, for `unbind_refs`.
+/// original text of each, for `unbind_refs`. Each text is a [`SecureJson`]: wiped when the last holder lets the
+/// entry go (Q24).
 struct Entry {
     network_lease: NetworkLease,
     network: OnceLock<Box<[NetworkEndpoint]>>,
+    /// The instance's operator-written `private_reach` origins ([`ConfigBinder::lift_network`]), set once.
+    reach: OnceLock<Box<[ReachOrigin]>>,
     secrets: Vec<SecretRef>,
-    secret_text: Vec<Value>,
+    secret_text: Vec<SecureJson>,
     trust: Vec<Arc<TrustAnchor>>,
-    trust_text: Vec<Value>,
+    trust_text: Vec<SecureJson>,
     dests: Vec<Arc<DestDef>>,
-    dest_text: Vec<Value>,
+    dest_text: Vec<SecureJson>,
     refs: Vec<RefEntry>,
     /// The D_REF_PATH patterns of the describe the instance was bound under.
     ref_paths: Vec<Box<str>>,
-}
-
-/// The operator's text an entry keeps (references, trust anchors, dest definitions) is wiped when the last holder
-/// lets it go (Q24).
-impl Drop for Entry {
-    fn drop(&mut self) {
-        self.secret_text.iter_mut().for_each(wipe_text);
-        self.trust_text.iter_mut().for_each(wipe_text);
-        self.dest_text.iter_mut().for_each(wipe_text);
-        self.refs.iter_mut().for_each(|r| wipe_text(&mut r.text));
-    }
 }
 
 /// One `Bindings.refs` entry.
 struct RefEntry {
     pointer: Box<str>,
     reference: SecretRef,
-    text: Value,
+    text: SecureJson,
     /// SHA-256 of the value `resolve_refs` wrote (the value itself is never kept here).
     resolved: Mutex<Option<[u8; 32]>>,
 }
@@ -104,19 +102,17 @@ impl Binder {
         config: &[u8],
         paths: Paths<'_>,
         any: bool,
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         let sugars = Arc::clone(&self.sugars);
-        // Q24: the operator's text (a password inside a URL, a 1.x literal) is in this tree; every string of it is
-        // wiped when it drops, on every path out.
-        let mut doc = Wiped(
-            crate::json::parse(config)
-                .map_err(|_| BindError::NotAReference { pointer: "".into() })?,
-        );
+        // Q24: the operator's text (a password inside a URL, a 1.x literal) is in this tree's wiping arena, read
+        // without a reader scratch; a node replaced below is wiped where it was.
+        let mut doc = SecureJson::parse(config)
+            .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
 
-        let secret_at = concrete(&doc, paths.secret);
-        let trust_at = concrete(&doc, paths.trust);
-        let dest_at = concrete(&doc, paths.dest);
-        let ref_at = concrete(&doc, paths.reference);
+        let secret_at = concrete(doc.view(), paths.secret);
+        let trust_at = concrete(doc.view(), paths.trust);
+        let dest_at = concrete(doc.view(), paths.dest);
+        let ref_at = concrete(doc.view(), paths.reference);
 
         // Stray references and markers, on the operator's text, outside every declared position. In
         // `bind_any` a reference there is bound instead (collected in document order).
@@ -131,11 +127,12 @@ impl Binder {
         }
         let mut anywhere = Vec::new();
         let mut at = String::new();
-        scan(&doc, &mut at, &declared, &sugars, any, &mut anywhere)?;
+        scan(doc.view(), &mut at, &declared, &sugars, any, &mut anywhere)?;
 
         let mut entry = Entry {
             network_lease: NetworkLease::new(instance),
             network: OnceLock::new(),
+            reach: OnceLock::new(),
             secrets: Vec::new(),
             secret_text: Vec::new(),
             trust: Vec::new(),
@@ -150,31 +147,30 @@ impl Binder {
             let Some(node) = doc.pointer(at) else {
                 continue;
             };
-            match node {
-                Value::Null => continue,
-                // Round 31: a 1.x literal at a declared secret position, for CORE_CFG(LIFT).
-                Value::String(_) if any => continue,
-                _ => {}
+            // Round 31: a 1.x literal at a declared secret position, for CORE_CFG(LIFT).
+            if node.is_null() || (any && node.is_string()) {
+                continue;
             }
-            let node = node.clone();
             let reference =
-                parse_reference(&node, &sugars).ok_or_else(|| BindError::NotAReference {
+                parse_reference(node, &sugars).ok_or_else(|| BindError::NotAReference {
                     pointer: at.as_str().into(),
                 })?;
-            self.check_ref_schema(at, &node, &reference, &sugars)?;
-            let handle = push_secret(&mut entry, reference, node)?;
-            replace(&mut doc, at, SECRET, handle);
+            self.check_ref_schema(at, node, &reference, &sugars)?;
+            let text = node.subtree().map_err(|_| too_large())?;
+            let handle = push_secret(&mut entry, reference, text)?;
+            replace(&mut doc, at, SECRET, handle)?;
         }
         for at in &anywhere {
-            let Some(node) = doc.pointer(at).cloned() else {
+            let Some(node) = doc.pointer(at) else {
                 continue;
             };
-            let Some(reference) = parse_reference(&node, &sugars) else {
+            let Some(reference) = parse_reference(node, &sugars) else {
                 continue;
             };
-            self.check_ref_schema(at, &node, &reference, &sugars)?;
-            let handle = push_secret(&mut entry, reference, node)?;
-            replace(&mut doc, at, SECRET, handle);
+            self.check_ref_schema(at, node, &reference, &sugars)?;
+            let text = node.subtree().map_err(|_| too_large())?;
+            let handle = push_secret(&mut entry, reference, text)?;
+            replace(&mut doc, at, SECRET, handle)?;
         }
         // The bind's one clock reading, taken only when a trust path is present: every anchor is judged in force now.
         let now = (!trust_at.is_empty()).then(std::time::SystemTime::now);
@@ -186,19 +182,21 @@ impl Binder {
                 continue;
             }
             let anchor = node
-                .as_str()
+                .as_text()
                 .zip(now)
-                .and_then(|(text, now)| pem::trust_anchor(text, now).ok())
+                .and_then(|(text, now)| pem::trust_anchor(text.expose(), now).ok())
                 .ok_or_else(|| BindError::BadPem {
                     pointer: at.as_str().into(),
                 })?;
-            entry.trust_text.push(node.clone());
+            entry
+                .trust_text
+                .push(node.subtree().map_err(|_| too_large())?);
             entry.trust.push(Arc::new(anchor));
             if entry.secrets.len() + entry.trust.len() > MAX_BINDINGS {
                 return Err(BindError::TooMany);
             }
             let handle = entry.trust.len();
-            replace(&mut doc, at, TRUST, handle);
+            replace(&mut doc, at, TRUST, handle)?;
         }
         for at in &ref_at {
             let Some(node) = doc.pointer(at) else {
@@ -207,16 +205,15 @@ impl Binder {
             if node.is_null() || node.is_string() {
                 continue;
             }
-            let node = node.clone();
             let reference =
-                parse_reference(&node, &sugars).ok_or_else(|| BindError::NotAReference {
+                parse_reference(node, &sugars).ok_or_else(|| BindError::NotAReference {
                     pointer: at.as_str().into(),
                 })?;
-            self.check_ref_schema(at, &node, &reference, &sugars)?;
+            self.check_ref_schema(at, node, &reference, &sugars)?;
             entry.refs.push(RefEntry {
                 pointer: at.as_str().into(),
                 reference,
-                text: node,
+                text: node.subtree().map_err(|_| too_large())?,
                 resolved: Mutex::new(None),
             });
         }
@@ -232,21 +229,24 @@ impl Binder {
             let dest = dest_def(node, entry.dests.len() + 1).ok_or_else(|| BindError::BadDest {
                 pointer: at.as_str().into(),
             })?;
-            entry.dest_text.push(node.clone());
+            entry
+                .dest_text
+                .push(node.subtree().map_err(|_| too_large())?);
             entry.dests.push(Arc::new(dest));
             if entry.dests.len() > usize::from(u16::MAX) {
                 return Err(BindError::TooMany);
             }
             let handle = entry.dests.len();
-            replace(&mut doc, at, DEST, handle);
+            replace(&mut doc, at, DEST, handle)?;
         }
 
-        // Encoded straight into custody: growth moves into a new block and wipes the old one. The plain `Vec` only
-        // hands it on; `resolve_refs` adopts it into a wiping owner again without a copy.
-        let mut bound = SecureVec::new();
-        serde_json::to_writer(&mut bound, &*doc)
-            .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
-        let bound = bound.into_vec();
+        // Encoded straight into custody (growth moves into a new block and wipes the old one), in the bytes the
+        // plugin has always received: members in key order, numbers spelled as binary64 read them.
+        let mut bound =
+            SecureVec::with_capacity(config.len().saturating_add(16)).map_err(|_| too_large())?;
+        doc.write_with_numbers(&mut bound, &mut spell_number)
+            .map_err(|_| too_large())?;
+        drop(doc);
         let mut instances = self
             .instances
             .write()
@@ -259,49 +259,43 @@ impl Binder {
     }
 
     /// Round 8: a Source reference's `settings` against the D_REF_SCHEMA of the secret instance it routes to.
-    /// A template reference routes to its fill source and carries no settings of its own.
+    /// A template reference routes to its fill source and carries no settings of its own. The settings are
+    /// written from the tree into custody for the check; no tree copy is made.
     fn check_ref_schema(
         &self,
         at: &str,
-        node: &Value,
+        node: SecureJsonView<'_>,
         reference: &SecretRef,
         sugars: &Sugars,
     ) -> Result<(), BindError> {
-        if !matches!(reference, SecretRef::Source(_)) {
+        if !matches!(reference, SecretRef::Source(_)) || !node.is_object() {
             return Ok(());
         }
-        let Value::Object(map) = node else {
-            return Ok(());
-        };
-        let (key, settings, names) = if let Some(Value::String(module)) = map.get("module") {
-            let settings = map
-                .get("settings")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Map::new()));
-            (module.as_str(), settings, None)
-        } else if let Some((word, value)) = map.iter().next().filter(|_| map.len() == 1) {
-            let Some(sugar) = sugars.get(word) else {
+        let mut settings = SecureVec::new();
+        let (key, written, names) =
+            if let Some(module) = node.get("module").and_then(|m| m.as_text()) {
+                let written = match node.get("settings") {
+                    Some(given) => given.write_into(&mut settings),
+                    None => settings.extend(b"{}"),
+                };
+                (module.expose(), written, None)
+            } else if let Some((word, value)) = node.members().next().filter(|_| node.len() == 1) {
+                let Some(sugar) = sugars.get(word.expose()) else {
+                    return Ok(());
+                };
+                let written = sugar_settings(&mut settings, &sugar.setting, value);
+                (word.expose(), written, Some(sugar.names.as_str()))
+            } else {
                 return Ok(());
             };
-            let mut settings = Map::new();
-            settings.insert(sugar.setting.clone(), value.clone());
-            (
-                word.as_str(),
-                Value::Object(settings),
-                Some(sugar.names.as_str()),
-            )
-        } else {
-            return Ok(());
-        };
         let Some(check) = self.schemas.get(key) else {
             return Ok(());
         };
         let valid = match check {
-            Some(check) => serde_json::to_vec(&settings)
-                .map(|bytes| check.is_valid(&bytes))
-                .unwrap_or(false),
+            Some(check) => written.is_ok() && check.is_valid(&settings),
             None => false,
         };
+        drop(settings);
         if valid {
             return Ok(());
         }
@@ -325,6 +319,19 @@ impl Binder {
     }
 }
 
+/// A shorthand's settings, `{"<setting>": <value>}`, written into `out`.
+fn sugar_settings(
+    out: &mut SecureVec,
+    setting: &str,
+    value: SecureJsonView<'_>,
+) -> Result<(), Overflow> {
+    out.extend(b"{")?;
+    push_json_string(out, setting)?;
+    out.extend(b":")?;
+    value.write_into(out)?;
+    out.extend(b"}")
+}
+
 /// The four declared path sets of one bind.
 #[derive(Clone, Copy)]
 struct Paths<'a> {
@@ -334,7 +341,7 @@ struct Paths<'a> {
     reference: &'a [&'a str],
 }
 
-fn concrete(doc: &Value, patterns: &[&str]) -> Vec<String> {
+fn concrete(doc: SecureJsonView<'_>, patterns: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for p in patterns {
         let mark = out.len();
@@ -360,26 +367,36 @@ fn display_pointer(at: &str) -> &str {
     }
 }
 
-/// A node as a reference under the installed shorthand table; None = it is not one.
-fn parse_reference(node: &Value, sugars: &Sugars) -> Option<SecretRef> {
-    context::deserialize::<SecretRef, _>(node.clone(), sugars).ok()
+/// The bag or a bound node's text does not fit in custody.
+fn too_large() -> BindError {
+    BindError::NotAReference { pointer: "".into() }
+}
+
+/// A node as a reference under the installed shorthand table; None = it is not one. Read off the tree itself
+/// (`node_de.rs`): no reader, no copy of the node's text, no scratch left unwiped (#31).
+fn parse_reference(node: SecureJsonView<'_>, sugars: &Sugars) -> Option<SecretRef> {
+    context::deserialize::<SecretRef, _>(Node(node), sugars).ok()
 }
 
 /// Whether an object node reads as a reference: a canonical `{module, settings?}`, a `{template: ..}`, or a
 /// declared shorthand `{<word>: X}`.
-fn is_reference_object(map: &Map<String, Value>, sugars: &Sugars) -> bool {
-    let candidate = map.contains_key("module")
-        || map.contains_key("template")
-        || (map.len() == 1 && map.keys().next().is_some_and(|w| sugars.get(w).is_some()));
-    candidate && parse_reference(&Value::Object(map.clone()), sugars).is_some()
+fn is_reference_object(node: SecureJsonView<'_>, sugars: &Sugars) -> bool {
+    let candidate = node.get("module").is_some()
+        || node.get("template").is_some()
+        || (node.len() == 1
+            && node
+                .members()
+                .next()
+                .is_some_and(|(word, _)| sugars.get(word.expose()).is_some()));
+    candidate && parse_reference(node, sugars).is_some()
 }
 
-fn is_marker(map: &Map<String, Value>) -> bool {
-    map.contains_key(SECRET) || map.contains_key(TRUST) || map.contains_key(DEST)
+fn is_marker(node: SecureJsonView<'_>) -> bool {
+    node.get(SECRET).is_some() || node.get(TRUST).is_some() || node.get(DEST).is_some()
 }
 
 /// Provider projections have no secret positions. Reuse the binder's reference/marker scan.
-pub(crate) fn check_projection(node: &Value, sugars: &Sugars) -> Result<(), BindError> {
+pub(crate) fn check_projection(node: SecureJsonView<'_>, sugars: &Sugars) -> Result<(), BindError> {
     scan(
         node,
         &mut String::new(),
@@ -391,7 +408,7 @@ pub(crate) fn check_projection(node: &Value, sugars: &Sugars) -> Result<(), Bind
 }
 
 fn scan(
-    node: &Value,
+    node: SecureJsonView<'_>,
     at: &mut String,
     declared: &[&str],
     sugars: &Sugars,
@@ -402,43 +419,43 @@ fn scan(
         return Ok(());
     }
     let mark = at.len();
-    match node {
-        Value::Object(map) => {
-            if is_marker(map) {
-                return Err(BindError::StraySecret {
-                    pointer: at.as_str().into(),
-                });
-            }
-            if is_reference_object(map, sugars) {
-                if any {
-                    anywhere.push(at.clone());
-                    return Ok(());
-                }
-                return Err(BindError::StraySecret {
-                    pointer: at.as_str().into(),
-                });
-            }
-            for (key, child) in map {
-                at.push('/');
-                pointer::escape_into(at, key);
-                scan(child, at, declared, sugars, any, anywhere)?;
-                at.truncate(mark);
-            }
+    if node.is_object() {
+        if is_marker(node) {
+            return Err(BindError::StraySecret {
+                pointer: at.as_str().into(),
+            });
         }
-        Value::Array(items) => {
-            for (i, child) in items.iter().enumerate() {
-                use std::fmt::Write as _;
-                let _ = write!(at, "/{i}");
-                scan(child, at, declared, sugars, any, anywhere)?;
-                at.truncate(mark);
+        if is_reference_object(node, sugars) {
+            if any {
+                anywhere.push(at.clone());
+                return Ok(());
             }
+            return Err(BindError::StraySecret {
+                pointer: at.as_str().into(),
+            });
         }
-        _ => {}
+        for (key, child) in node.members() {
+            at.push('/');
+            pointer::escape_into(at, key.expose());
+            scan(child, at, declared, sugars, any, anywhere)?;
+            at.truncate(mark);
+        }
+    } else if node.is_array() {
+        for (i, child) in node.items().enumerate() {
+            use std::fmt::Write as _;
+            let _ = write!(at, "/{i}");
+            scan(child, at, declared, sugars, any, anywhere)?;
+            at.truncate(mark);
+        }
     }
     Ok(())
 }
 
-fn push_secret(entry: &mut Entry, reference: SecretRef, text: Value) -> Result<usize, BindError> {
+fn push_secret(
+    entry: &mut Entry,
+    reference: SecretRef,
+    text: SecureJson,
+) -> Result<usize, BindError> {
     entry.secrets.push(reference);
     entry.secret_text.push(text);
     if entry.secrets.len() + entry.trust.len() > MAX_BINDINGS {
@@ -447,58 +464,41 @@ fn push_secret(entry: &mut Entry, reference: SecretRef, text: Value) -> Result<u
     Ok(entry.secrets.len())
 }
 
-fn marker(key: &str, handle: usize) -> Value {
-    let mut map = Map::new();
-    map.insert(
-        key.into(),
-        Value::from(u64::try_from(handle).unwrap_or(u64::MAX)),
-    );
-    Value::Object(map)
+/// `{"<key>": handle}`, the marker a bound node is replaced by.
+fn marker(key: &str, handle: usize) -> Result<SecureJson, BindError> {
+    let mut text = String::new();
+    {
+        use std::fmt::Write as _;
+        let _ = write!(text, "{{\"{key}\":{handle}}}");
+    }
+    SecureJson::parse(text.as_bytes()).map_err(|_| too_large())
 }
 
-fn replace(doc: &mut Value, at: &str, key: &str, handle: usize) {
-    if let Some(slot) = doc.pointer_mut(at) {
-        let mut operator = std::mem::replace(slot, marker(key, handle));
-        wipe_text(&mut operator);
+/// The node at `at` replaced by its marker; the operator's text it held is wiped where it was.
+fn replace(doc: &mut SecureJson, at: &str, key: &str, handle: usize) -> Result<(), BindError> {
+    let marker = marker(key, handle)?;
+    if let Some(mut slot) = doc.pointer_mut(at) {
+        slot.set(marker.view()).map_err(|_| too_large())?;
     }
+    Ok(())
 }
 
-/// Volatile-zero every string of `v`, object keys included (Q24).
-fn wipe_text(v: &mut Value) {
-    use zeroize::Zeroize as _;
-    match v {
-        Value::String(s) => s.zeroize(),
-        Value::Array(items) => items.iter_mut().for_each(wipe_text),
-        Value::Object(map) => {
-            for (mut key, mut value) in std::mem::take(map) {
-                key.zeroize();
-                wipe_text(&mut value);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// A tree of the operator's text whose every string is wiped when it drops.
-struct Wiped(Value);
-
-impl std::ops::Deref for Wiped {
-    type Target = Value;
-    fn deref(&self) -> &Value {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for Wiped {
-    fn deref_mut(&mut self) -> &mut Value {
-        &mut self.0
-    }
-}
-
-impl Drop for Wiped {
-    fn drop(&mut self) {
-        wipe_text(&mut self.0);
-    }
+/// A number of the bound bag, spelled as the plugin has always received it (the bag was read in binary64 and
+/// written by serde_json): an integer that fits `u64` or `i64` in decimal, anything else as the binary64 value's
+/// shortest spelling.
+fn spell_number(lexeme: &str, out: &mut SecureVec) -> Result<(), Overflow> {
+    use std::io::Write as _;
+    let integer = node_de::is_integer(lexeme);
+    let written = if let Some(n) = integer.then(|| lexeme.parse::<u64>().ok()).flatten() {
+        write!(out, "{n}")
+    } else if let Some(n) = integer.then(|| lexeme.parse::<i64>().ok()).flatten() {
+        write!(out, "{n}")
+    } else {
+        let value = lexeme.parse::<f64>().map_err(|_| Overflow)?;
+        let number = serde_json::Number::from_f64(value).ok_or(Overflow)?;
+        write!(out, "{number}")
+    };
+    written.map_err(|_| Overflow)
 }
 
 /// The marker word a key is, if it is one.
@@ -532,23 +532,25 @@ fn read_marker(b: &[u8], obj: &spans::Object) -> Option<Option<(&'static str, us
 
 /// Round 7: `{path, rotate_mb?, keep?}`; `path` passes today's destination admission (a non-empty path with no
 /// NUL and no `..` segment) and `keep` ≤ `MAX_KEEP`.
-fn dest_def(node: &Value, handle: usize) -> Option<DestDef> {
-    let map = node.as_object()?;
-    if map
-        .keys()
-        .any(|k| !matches!(k.as_str(), "path" | "rotate_mb" | "keep"))
+fn dest_def(node: SecureJsonView<'_>, handle: usize) -> Option<DestDef> {
+    if !node.is_object() {
+        return None;
+    }
+    if node
+        .members()
+        .any(|(k, _)| !matches!(k.expose(), "path" | "rotate_mb" | "keep"))
     {
         return None;
     }
-    let path = map.get("path")?.as_str()?;
+    let path = node.get("path")?.as_text()?.expose();
     if path.trim().is_empty() || path.contains('\0') || path.split('/').any(|seg| seg == "..") {
         return None;
     }
-    let rotate_mb = match map.get("rotate_mb") {
+    let rotate_mb = match node.get("rotate_mb") {
         None => DEFAULT_ROTATE_MB,
         Some(v) => v.as_u64()?,
     };
-    let keep = match map.get("keep") {
+    let keep = match node.get("keep") {
         None => DEFAULT_KEEP,
         Some(v) => u32::try_from(v.as_u64()?).ok()?,
     };
@@ -611,9 +613,10 @@ fn past_ws(b: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// One stored text (an operator reference, PEM or dest object; never a resolved value) written into `out`.
-fn write_text(out: &mut SecureVec, text: &Value, at: &str) -> Result<(), BindError> {
-    serde_json::to_writer(&mut *out, text).map_err(|_| not_a_reference(at))
+/// One stored text (an operator reference, PEM or dest object; never a resolved value) written into `out`,
+/// as the operator wrote it (numbers by their lexemes).
+fn write_text(out: &mut SecureVec, text: &SecureJson, at: &str) -> Result<(), BindError> {
+    text.view().write_into(out).map_err(|_| not_a_reference(at))
 }
 
 /// UNBIND ON THE BYTES (#436): the bag a plugin settled carries resolved plaintext at its D_REF_PATH positions,
@@ -805,6 +808,24 @@ impl ConfigBinder for Binder {
         entry.network.set(frozen).map_err(|_| bad())
     }
 
+    fn lift_network(&self, instance: u64, origins: &[ReachOrigin]) -> Result<(), BindError> {
+        let bad = || BindError::BadNetwork;
+        let entry = self.entry(instance).ok_or_else(bad)?;
+        // Only after the freeze, and only to an origin the frozen check declares: the loader refuses an
+        // undeclared entry with its words first; this holds the rule wherever the binder is driven from.
+        let frozen = entry.network.get().ok_or_else(bad)?;
+        let declared = |origin: &ReachOrigin| {
+            frozen
+                .iter()
+                .filter_map(ReachOrigin::of_endpoint)
+                .any(|declared| origin.covers(&declared))
+        };
+        if !origins.iter().all(declared) {
+            return Err(bad());
+        }
+        entry.reach.set(origins.into()).map_err(|_| bad())
+    }
+
     fn admit_network(&self, instance: u64, endpoint: &NetworkEndpoint) -> Option<NetworkPermit> {
         use busbar_plugin_sdk::need::egress;
         let entry = self.entry(instance)?;
@@ -814,6 +835,11 @@ impl ConfigBinder for Binder {
         let frozen = entry.network.get()?;
         let canonical = NetworkEndpoint::new(endpoint.op, endpoint.flags, &endpoint.dest)?;
         let class = canonical.flags >> 16;
+        // H-OUTBOUND-AUTHZ §3.10: the operator's `private_reach` names this origin (exact authority and secure flag, or the loopback any-port form).
+        let lifted = entry.reach.get().is_some_and(|reach| {
+            ReachOrigin::of_endpoint(&canonical)
+                .is_some_and(|origin| reach.iter().any(|granted| granted.covers(&origin)))
+        });
         if matches!(
             class,
             egress::OPERATOR_INFRASTRUCTURE | egress::LOOPBACK_ALLOWED
@@ -824,6 +850,7 @@ impl ConfigBinder for Binder {
                 instance,
                 registration: u32::try_from(index + 1).ok()?,
                 endpoint: checked.clone(),
+                lifted,
             })
         } else {
             Some(NetworkPermit {
@@ -831,6 +858,7 @@ impl ConfigBinder for Binder {
                 instance,
                 registration: 0,
                 endpoint: canonical,
+                lifted,
             })
         }
     }
@@ -842,7 +870,7 @@ impl ConfigBinder for Binder {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         let paths = Paths {
             secret: secret_paths,
             trust: trust_paths,
@@ -856,12 +884,11 @@ impl ConfigBinder for Binder {
         &'a self,
         instance: u64,
         slot: u32,
-        bound: Vec<u8>,
+        bound: SecureVec,
         source: &'a dyn RefSource,
     ) -> BoxFut<'a, Result<SecureVec, BindError>> {
         Box::pin(async move {
-            // Adopted at once (no copy): the bag holds the operator's text, so it is wiped on every path out.
-            let bound = SecureVec::from(bound);
+            // `bound` is custody already: the bag holds the operator's text, so it is wiped on every path out.
             let Some(entry) = self.entry(instance).filter(|e| !e.refs.is_empty()) else {
                 return Ok(bound);
             };
@@ -953,7 +980,7 @@ impl ConfigBinder for Binder {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         let paths = Paths {
             secret: secret_paths,
             trust: trust_paths,

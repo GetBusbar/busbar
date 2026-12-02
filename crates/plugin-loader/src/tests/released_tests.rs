@@ -260,11 +260,30 @@ fn every_pin_file_stands_against_the_frozen_value() {
                 line.version
             );
         }
-        let (first, wire) = frozen(&frozen_text, frozen_word);
+        let (first, base) = frozen(&frozen_text, frozen_word);
         assert_eq!(
             first, contract.speaks.first,
             "crates/busbar-plugin-sdk/abi.frozen `{frozen_word}` is the first number the source speaks"
         );
+        // The core's `generic` line is its frozen BASE (the released `<first>.0` fingerprint); the fingerprint of
+        // the second number the source speaks is on the `generic.minor <second> 0x<fp>` revision line (PM ABI
+        // ruling, core 2.1).
+        let wire = if frozen_word == "generic" {
+            let (second, wire) = frozen(&frozen_text, "generic.minor");
+            assert_eq!(
+                second, contract.speaks.second,
+                "crates/busbar-plugin-sdk/abi.frozen `generic.minor` is the second number the source speaks"
+            );
+            if let Some(released) = lines.iter().find(|line| line.version.second == 0) {
+                assert_eq!(
+                    released.wire, base,
+                    "{path}: the released {first}.0 line is the frozen BASE `generic` line"
+                );
+            }
+            wire
+        } else {
+            base
+        };
         let at_frozen = Line {
             version: contract.speaks,
             wire,
@@ -653,4 +672,39 @@ fn the_script_refuses_a_zero_fingerprint() {
     let (ok, stderr) = run_script(&real, &["--check"]);
     assert!(ok, "--check passes what the script wrote: {stderr}");
     let _ = std::fs::remove_dir_all(&real);
+}
+
+/// PM ABI ruling (core 2.1): a core second number above 0 is released at the fingerprint of its `generic.minor`
+/// revision line, never at the frozen BASE `generic` line, and is appended after the released 2.0 line; with no
+/// such revision line the script refuses.
+#[cfg(unix)]
+#[test]
+fn the_script_releases_a_core_minor_at_its_revision_line() {
+    let dir = script_tree("minor", "0x00000000000000a1");
+    let versions = dir.join("crates/busbar-plugin-sdk/src/versions.rs");
+    let text = std::fs::read_to_string(&versions)
+        .expect("the versions.rs copy")
+        .replace(
+            "pub const CORE_MINOR: u32 = 0;",
+            "pub const CORE_MINOR: u32 = 1;",
+        );
+    std::fs::write(&versions, text).expect("core speaks 2.1");
+    std::fs::create_dir_all(dir.join("pins")).expect("pins/");
+    std::fs::write(dir.join("pins/core.pin"), "2.0 0x00000000000000a1\n").expect("released 2.0");
+    let (ok, stderr) = run_script(&dir, &[]);
+    assert!(!ok, "no `generic.minor 1` line: refused: {stderr}");
+    assert!(stderr.contains("generic.minor 1"), "{stderr}");
+    let frozen = dir.join("crates/busbar-plugin-sdk/abi.frozen");
+    let mut text = std::fs::read_to_string(&frozen).expect("the abi.frozen copy");
+    text.push_str("generic.minor 1 0x00000000000000b2\n");
+    std::fs::write(&frozen, text).expect("the core 2.1 revision line");
+    let (ok, stderr) = run_script(&dir, &[]);
+    assert!(ok, "core 2.1 is released: {stderr}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("pins/core.pin")).expect("pins/core.pin"),
+        "2.0 0x00000000000000a1\n2.1 0x00000000000000b2\n"
+    );
+    let (ok, stderr) = run_script(&dir, &["--check"]);
+    assert!(ok, "--check passes what the script wrote: {stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

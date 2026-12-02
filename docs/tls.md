@@ -35,6 +35,14 @@ client must present a certificate that chains to that CA, or the handshake is re
 request is processed. It runs before, and composes with, the `auth` chain. A rejected handshake
 affects that one connection only.
 
+Mutual TLS is mandatory by default. To let clients without a certificate through, set
+`client_auth: optional` beside `client_ca`: a client that presents no certificate completes the
+handshake, while one that presents a certificate is still verified against `client_ca` and refused
+if it does not chain to it. `client_auth` is `required` unless you write `optional`, and `optional`
+without `client_ca` is refused at config validation. An `optional` listener is not mTLS for the
+admin plane: a network-exposed `admin_listen` whose `admin_tls` is `optional` is refused as
+BUSBAR-3130 unless `admin_require_mtls: false` is set deliberately.
+
 ## Certificate rotation
 
 Certificates are loaded once at startup, so rotation needs a restart, but not a shell. Push the

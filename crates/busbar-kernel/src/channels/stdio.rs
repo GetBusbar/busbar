@@ -38,12 +38,22 @@ pub struct HeldRequest<'a> {
     /// Path and query as the plane wrote them.
     pub path: &'a str,
     pub headers: Vec<(&'a str, &'a [u8])>,
+    pub body: &'a [u8],
+    pub storage: busbar_contract::storage::StorageSource,
+    /// The channel is CH_PER_CALLER: it belongs to one verified subject, so it may present that subject's own
+    /// connection grant (a caller-mode registration). A shared channel never does.
+    pub per_caller: bool,
+    /// That subject (its verified ID_SUBJECT); `None` = no principal.
+    pub principal: Option<&'a str>,
 }
 
 /// Sends a held request to a configured upstream and relays its response body. The connector judges the dial
 /// (egress class, plaintext only when the instance accepts it) and adds the upstream's credential; a refused dial or
 /// a non-2xx answer is `Unavailable`.
 pub trait HeldHttp: Send + Sync + 'static {
+    fn available(&self, _upstream: &UpstreamDef) -> bool {
+        true
+    }
     fn open<'a>(
         &'a self,
         upstream: &'a UpstreamDef,
@@ -163,16 +173,29 @@ impl ProcessWires {
         &self,
         upstream: &UpstreamDef,
         req: &ChannelReq<'_>,
+        storage: busbar_contract::storage::StorageSource,
     ) -> Result<Wire, RecordsDenied> {
         let http = self.http.as_ref().ok_or(RecordsDenied::Unavailable)?;
         let (mut method, mut path) = (None, None);
         let mut headers = Vec::new();
+        let mut body = Vec::new();
         for rec in req.head {
             let rec = rec.map_err(|_| RecordsDenied::Invalid)?;
             match rec.tag {
                 tag::H_METHOD => method = Some(rec.text().map_err(|_| RecordsDenied::Invalid)?),
                 tag::H_PATH => path = Some(rec.text().map_err(|_| RecordsDenied::Invalid)?),
                 tag::PAIR => headers.push(rec.pair().map_err(|_| RecordsDenied::Invalid)?),
+                tag::FACT_TEXT if req.flags & busbar_plugin_sdk::plane::CH_WATCH != 0 => {}
+                busbar_plugin_sdk::plane::tag::UP_BODY
+                    if req.flags & busbar_plugin_sdk::plane::CH_WATCH != 0 =>
+                {
+                    if rec.body.len()
+                        > busbar_plugin_sdk::plane::CH_BODY_MAX.saturating_sub(body.len())
+                    {
+                        return Err(RecordsDenied::Invalid);
+                    }
+                    body.extend_from_slice(rec.body);
+                }
                 _ => return Err(RecordsDenied::Invalid),
             }
         }
@@ -186,6 +209,10 @@ impl ProcessWires {
                     method,
                     path,
                     headers,
+                    body: &body,
+                    storage,
+                    per_caller: req.flags & busbar_plugin_sdk::plane::CH_PER_CALLER != 0,
+                    principal: req.principal,
                 },
             )
             .await?;
@@ -218,6 +245,19 @@ async fn pinned(command: &StdioCommand, program: &str) -> Result<(), RecordsDeni
 }
 
 impl Wires for ProcessWires {
+    fn open_held<'a>(
+        &'a self,
+        upstream: &'a UpstreamDef,
+        req: &'a ChannelReq<'a>,
+        storage: busbar_contract::storage::StorageSource,
+    ) -> BoxFut<'a, Result<Wire, RecordsDenied>> {
+        Box::pin(self.held(upstream, req, storage))
+    }
+    fn available(&self, upstream: &UpstreamDef) -> bool {
+        self.http
+            .as_ref()
+            .is_some_and(|http| http.available(upstream))
+    }
     fn open<'a>(
         &'a self,
         upstream: &'a UpstreamDef,
@@ -226,7 +266,7 @@ impl Wires for ProcessWires {
         Box::pin(async move {
             match req.carrier {
                 CARRIER_STDIO => self.child(upstream, req).await,
-                core_carrier::HTTP => self.held(upstream, req).await,
+                core_carrier::HTTP => self.held(upstream, req, req.budget.storage()).await,
                 _ => Err(RecordsDenied::Invalid),
             }
         })

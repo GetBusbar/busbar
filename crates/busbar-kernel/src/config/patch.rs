@@ -54,6 +54,9 @@ macro_rules! section_patch {
 section_patch!(
     /// Per-field patch for [`crate::config::LimitsCfg`].
     LimitsPatch => crate::config::LimitsCfg {
+        caller_watch_reauth_s: u64,
+        plane_watch_lines: usize,
+        watch_memory_bytes: usize,
         upstream_request_timeout_secs: u64,
         request_body_max_bytes: usize,
         idle_conns_per_host: usize,

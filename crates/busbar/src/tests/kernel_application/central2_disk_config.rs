@@ -431,13 +431,15 @@ fn config_only_start_ignores_a_bad_stored_admin_chain() {
     }
     crate::dist_root_install::install();
     let (dir, config_path, _providers_path) = boot_config_dir("bad-chain", BOOT_MINIMAL_CONFIG);
-    // Read through the patch's own Deserialize (the store's read: shape-checked as `from_value` checks it).
-    let stored: busbar_kernel::config::document_patch::DocumentPatch =
-        busbar_contract::json::from_value(&busbar_contract::json::json!({
-            "set": {"/auth/admin_auth": "not-a-list"}, "remove": []
-        }))
-        .expect("the stored patch has a valid patch shape");
-    let before = busbar_contract::json::to_string(&stored).unwrap();
+    // Read through the patch's public parse (shape-checked as the store's read checks it).
+    let stored = busbar_kernel::config::document_patch::DocumentPatch::parse(
+        br#"{"set": {"/auth/admin_auth": "not-a-list"}, "remove": []}"#,
+    )
+    .expect("the stored patch has a valid patch shape");
+    let paths = |patch: &busbar_kernel::config::document_patch::DocumentPatch| {
+        patch.paths().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let before = paths(&stored);
     let file_before = std::fs::read(&config_path).unwrap();
     let load = |ignore_overlay: bool| {
         busbar_kernel::appbuild::load_config_from_disk_with_document_patches(
@@ -460,7 +462,7 @@ fn config_only_start_ignores_a_bad_stored_admin_chain() {
         "the ignored overlay does not lock the base config"
     );
     assert_eq!(
-        busbar_contract::json::to_string(&stored).unwrap(),
+        paths(&stored),
         before,
         "the stored overlay is left untouched"
     );

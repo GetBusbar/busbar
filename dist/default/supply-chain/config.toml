@@ -611,9 +611,9 @@ version = "1.17.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.oauth-as]]
-version = "1.1.0"
+version = "1.2.0"
 criteria = "safe-to-deploy"
-notes = "CryptoProvider release (decision 228), used with default-features = false and busbar's FacadeCrypto. Exempted, not audited: a 1.0.1 -> 1.1.0 delta review is outstanding."
+notes = "CryptoProvider release line (decision 228), used with default-features = false and busbar's FacadeCrypto. 1.2.0 redirects authorization errors to validated clients (RFC 6749 s4.1.2.1, RFC 9126 s4) and adds PushedAuthorizationRequest::is_spent. Exempted, not audited: a 1.0.1 -> 1.2.0 delta review is outstanding."
 
 [[exemptions.object]]
 version = "0.37.3"
@@ -855,9 +855,9 @@ version = "1.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.46@git:2530617844d44178c1cdf68b7e856146d7cd9eef"
+version = "0.23.46@git:17067424680cb3aefba8add61d64b41a0c1a770a"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the adopted fork successor 25306178 (engine 32b2b2c7ed), replacing the exemption for 02181ad5 it is exactly 1 commit ahead of: ConnectionCommon::release_idle_storage frees empty deframer, plaintext, sendable-TLS and write-tracking backing at an established idle point (rustls/src/conn.rs, msgs/deframer/buffers.rs, vecbuf.rs, write_tracking.rs; +54 -0), zeroizing the in-place decryption buffer before release and re-reserving slot arrays fallibly within the original storage plan; no unsafe, no build script, manifest unchanged. Same TLS-OUTPUT-STORAGE-392-r2 / TLS-TICKET-STORAGE-392-r2 source record as a33d40bc; remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the fork successor 17067424 (branch busbar/tls-new-bugs), 7 commits past 923985ae (RED 15460dd1, ce569bc9 and 662f5654 tests/api.rs; fixes e04e5f2b, 2af3a027 and 17067424 in conn.rs, msgs/deframer/{buffers,handshake}.rs: a handshake message is capped on its payload, not its record framing, with read_tls dropping the framing of records already joined; a ClientHello is capped at its structural maximum of 131396 bytes, other handshake messages at 0xffff; an over-cap message is decode_error instead of a bare close; a plaintext record over 2^14 and a record header length of 2^14+2048 or more are record_overflow, RFC 8446 5.1, RFC 5246 6.2.1/6.2.3; a rejected early-data record skipped by trial decryption is consumed once, not re-decrypted on the next call), which is 2 commits past 6d289cde (RED 5c7469ad tests/api.rs, fix 923985ae: illegal_parameter for a TLS 1.3 ClientHello offering an RFC 8446 4.2.7 obsolete_RESERVED group, server/hs.rs and error.rs only), which is 22 commits past fe0faaf0. Alert choice and RFC MUST checks only, no new features: record_overflow for a TLS 1.3 ciphertext over 2^14+256 before decryption (RFC 8446 5.2); unexpected_message for a ChangeCipherSpec that is not the byte 1, an empty Alert record, an undecodable first handshake message that is not a ClientHello, a plaintext handshake record after TLS 1.3 protection starts, and a dummy CCS over one per ClientHello (D.4); decode_error for a zero-length certificate entry; missing_extension for supported_groups xor key_share (9.2); illegal_parameter for an empty key_exchange (4.2.8) and a TLS 1.3 CertificateVerify scheme that does not fit the key (4.2.3); ec_point_formats echoed in a TLS 1.2 ECDHE ServerHello (RFC 8422 5.2); unparseable ECH extensions ignored by a server without ECH (8446 4.2). Files: conn.rs, common_state.rs, record_layer.rs, error.rs, msgs/base.rs, msgs/handshake.rs, server/{hs,tls12,tls13}.rs, client/{hs,tls13}.rs. No unsafe, no build script, manifest unchanged; output and ticket storage untouched. Remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.rustls-pki-types]]
 version = "1.15.1"

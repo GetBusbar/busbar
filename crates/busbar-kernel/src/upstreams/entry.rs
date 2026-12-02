@@ -226,6 +226,7 @@ impl UpstreamAuth {
             scoped: false,
             per_request: false,
             framed: false,
+            challenge: false,
         }
     }
 }
