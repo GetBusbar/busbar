@@ -2959,3 +2959,9 @@ quota. The plane supplies each resource hold's complete subscription set and sha
 sets on one line. Each hold accepts messages up to 65536 bytes. A clean stream end reopens
 without ending listeners; a failed reopen ends their hold, and repeated failures are paced
 and held off for a rolling 60-second window.
+
+Caller-owned notification holds re-present their stored connection grant at most every
+`limits.caller_watch_reauth_s` seconds (default 60). This must be a positive representable
+duration; the existing one-hour held-session lifetime still applies. A same-node revoke
+ends the matching held connection immediately; other nodes observe it at reauthentication.
+At most 16 hold generations belong to one verified subject per plane instance on a node.

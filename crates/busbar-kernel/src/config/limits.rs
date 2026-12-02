@@ -130,6 +130,10 @@ pub fn default_probe_timeout_secs() -> u64 {
     DEFAULT_PROBE_TIMEOUT_SECS
 }
 
+pub fn default_caller_watch_reauth_s() -> u64 {
+    60
+}
+
 pub fn default_plane_watch_lines() -> usize {
     256
 }
@@ -142,6 +146,8 @@ pub fn default_watch_memory_bytes() -> usize {
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct LimitsCfg {
+    #[serde(default = "default_caller_watch_reauth_s")]
+    pub caller_watch_reauth_s: u64,
     #[serde(default = "default_plane_watch_lines")]
     pub plane_watch_lines: usize,
     #[serde(default = "default_watch_memory_bytes")]
@@ -199,6 +205,7 @@ pub struct LimitsCfg {
 impl Default for LimitsCfg {
     fn default() -> Self {
         Self {
+            caller_watch_reauth_s: default_caller_watch_reauth_s(),
             plane_watch_lines: default_plane_watch_lines(),
             watch_memory_bytes: default_watch_memory_bytes(),
             upstream_request_timeout_secs: default_upstream_request_timeout_secs(),
@@ -324,6 +331,7 @@ impl Default for ExportLimits {
 /// struct rather than re-walking optional config sections.
 #[derive(Debug, Clone)]
 pub struct LimitsResolved {
+    pub caller_watch_reauth_s: u64,
     pub plane_watch_lines: usize,
     pub watch_memory_bytes: usize,
     pub upstream_request_timeout_secs: u64,
@@ -380,6 +388,7 @@ impl LimitsResolved {
         let ExportLimits { key_gauge_limit } = export.into();
         Self {
             upstream_request_timeout_secs: limits.upstream_request_timeout_secs,
+            caller_watch_reauth_s: limits.caller_watch_reauth_s,
             plane_watch_lines: limits.plane_watch_lines,
             watch_memory_bytes: limits.watch_memory_bytes,
             request_body_max_bytes: limits.request_body_max_bytes,

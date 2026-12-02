@@ -310,6 +310,7 @@ fn req<'a>(
     flags: u32,
 ) -> ChannelReq<'a> {
     ChannelReq {
+        principal: None,
         budget,
         command: Some(command),
         exchange,

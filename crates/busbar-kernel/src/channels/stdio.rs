@@ -40,6 +40,11 @@ pub struct HeldRequest<'a> {
     pub headers: Vec<(&'a str, &'a [u8])>,
     pub body: &'a [u8],
     pub storage: busbar_contract::storage::StorageSource,
+    /// The channel is CH_PER_CALLER: it belongs to one verified subject, so it may present that subject's own
+    /// connection grant (a caller-mode registration). A shared channel never does.
+    pub per_caller: bool,
+    /// That subject (its verified ID_SUBJECT); `None` = no principal.
+    pub principal: Option<&'a str>,
 }
 
 /// Sends a held request to a configured upstream and relays its response body. The connector judges the dial
@@ -206,6 +211,8 @@ impl ProcessWires {
                     headers,
                     body: &body,
                     storage,
+                    per_caller: req.flags & busbar_plugin_sdk::plane::CH_PER_CALLER != 0,
+                    principal: req.principal,
                 },
             )
             .await?;

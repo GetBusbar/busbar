@@ -95,6 +95,9 @@ pub struct ChannelReq<'a> {
     pub framing: u32,
     pub key: &'a str,
     pub subject: Option<[u8; 32]>,
+    /// The session's verified ID_SUBJECT (never the anonymous one): on a CH_PER_CALLER held request to a
+    /// caller-mode registration, the subject whose own connection grant is presented. `None` = no principal.
+    pub principal: Option<&'a str>,
     pub head: Records<'a>,
 }
 impl ChannelReq<'_> {
