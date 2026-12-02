@@ -560,6 +560,10 @@ pub(crate) struct UpstreamHttp {
     /// credential and has none here is never sent bare.
     bound: BTreeMap<Box<str>, HeldAuth>,
     available: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// The seat's caller-mode presentation (`SeatGrants`): what a CH_PER_CALLER held request to a caller-mode
+    /// registration presents, its subject's own grant. `None` = the seat holds no caller connections, so such a
+    /// request is never sent.
+    grants: Option<Arc<busbar_kernel::connections::SeatGrants<super::min3_boot::Records>>>,
 }
 
 /// One registration's auth binding on a held request: its destination and the binding itself.
@@ -591,6 +595,73 @@ fn head_target(url: &str) -> &str {
 }
 
 impl UpstreamHttp {
+    /// The credential a held request to a CALLER-MODE registration presents: only on a CH_PER_CALLER channel (one
+    /// verified subject's own), the subject's own connection grant through the seat's caller-mode presentation, as
+    /// its walked route presents it. A shared channel, no principal, no caller connections in this seat, no grant
+    /// held (connect required) or a failed presentation are each refused with the reason: never sent bare, and
+    /// never with another caller's grant. The channel's lifetime bounds how long a revoked grant stays presented
+    /// (`ChannelDriver::with_caller_reauth`).
+    async fn caller_credential(
+        &self,
+        upstream: &UpstreamDef,
+        request: &HeldRequest<'_>,
+        target: &str,
+        owned: &[Box<str>],
+    ) -> Result<NativeCredential, &'static str> {
+        use busbar_kernel::connections::CallerPresented;
+        use busbar_plugin_sdk::types::Pair;
+        if !request.per_caller {
+            return Err(
+                "its registration presents each caller's own connection, which a shared held channel does not carry",
+            );
+        }
+        let Some(grants) = self.grants.as_ref() else {
+            return Err("this seat holds no caller connections");
+        };
+        let Some(subject) = request.principal else {
+            return Err("a per-caller held channel has no verified subject");
+        };
+        let head = busbar_kernel::auth::upstream_binding::UpstreamHead::<_, Pair<'_>> {
+            plane: request.headers.as_slice(),
+            defaults: &[],
+            owned,
+        };
+        let input = busbar_ports::auth::UpstreamIn {
+            method: request.method,
+            url: target,
+            headers: busbar_ports::auth::Head::Lent(&head),
+            body_sha256: Some(busbar_contract::crypto::sha256(request.body)),
+            caller_cred: &[],
+            scope: None,
+            caller_grant: None,
+            min_valid_s: 0,
+            framed: false,
+        };
+        let cx = busbar_ports::CallCx {
+            deadline: std::time::Instant::now() + Duration::from_millis(HELD_OPEN_MS),
+            request_id: 0,
+            stack: Default::default(),
+            mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
+        };
+        match grants
+            .present(cx, Some(subject), &upstream.name, &input)
+            .await
+        {
+            CallerPresented::Credential(answer)
+                if !answer.headers.is_empty() || !answer.query.is_empty() =>
+            {
+                Ok(NativeCredential::Direct(answer))
+            }
+            CallerPresented::ConnectRequired(_) => {
+                Err("the channel's subject holds no connection to it (connect required)")
+            }
+            CallerPresented::Credential(_) | CallerPresented::Failed => {
+                Err("the subject's connection could not be presented")
+            }
+        }
+    }
+
     /// The credential a held request to `upstream` presents, asked of the auth instance its
     /// registration's `auth:` binds, through the binding's handle, for this request's own
     /// `target`, exactly as its walked route asks it per attempt; `None` when the registration
@@ -619,9 +690,11 @@ impl UpstreamHttp {
             RecordsDenied::Unavailable
         };
         if auth.caller {
-            return Err(refused(
-                "its registration presents each caller's own connection, which a held channel does not carry",
-            ));
+            return self
+                .caller_credential(upstream, request, target, owned)
+                .await
+                .map(Some)
+                .map_err(|why| refused(why));
         }
         let Some((destination, AuthBinding::Native(rows))) = self.bound.get(&*upstream.name) else {
             return Err(refused("its registration's auth binding was not opened"));
@@ -758,6 +831,17 @@ impl HeldHttp for UpstreamHttp {
                 .conns
                 .locate_head(self.owner, need, &target, HELD_OPEN_MS)
                 .map_err(|_| RecordsDenied::Unavailable)?;
+            // Subscribe before presenting: a revoke racing the grant read/open is
+            // observed by this request, not only by its next reauthentication.
+            let mut revoked =
+                if request.per_caller && upstream.auth.as_ref().is_some_and(|auth| auth.caller) {
+                    self.grants
+                        .as_ref()
+                        .zip(request.principal)
+                        .map(|(grants, subject)| grants.revoked(subject, &upstream.name))
+                } else {
+                    None
+                };
             let credential = self
                 .credential(upstream, &request, &target, &located.owned)
                 .await?;
@@ -797,8 +881,18 @@ impl HeldHttp for UpstreamHttp {
                 buf: buffer,
                 at: 0,
                 done: false,
+                revoked: None,
             };
-            body.head().await?;
+            if let Some(cancelled) = revoked.as_mut() {
+                tokio::select! {
+                    biased;
+                    () = cancelled => return Err(RecordsDenied::Unavailable),
+                    result = body.head() => result?,
+                }
+            } else {
+                body.head().await?;
+            }
+            body.revoked = revoked;
             Ok(Box::new(body) as Box<dyn AsyncRead + Send + Unpin>)
         })
     }
@@ -812,6 +906,7 @@ struct HeldBody {
     buf: busbar_kernel::limits::output::OutputBuffer,
     at: usize,
     done: bool,
+    revoked: Option<BoxFut<'static, ()>>,
 }
 
 impl HeldBody {
@@ -857,6 +952,15 @@ impl AsyncRead for HeldBody {
         out: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        if this
+            .revoked
+            .as_mut()
+            .is_some_and(|cancelled| cancelled.as_mut().poll(cx).is_ready())
+        {
+            this.done = true;
+            this.buf.clear();
+            return Poll::Ready(Err(io::Error::other("caller connection revoked")));
+        }
         loop {
             if this.at < this.buf.as_ref().len() {
                 let n = (this.buf.as_ref().len() - this.at).min(out.remaining());
@@ -2070,6 +2174,10 @@ fn channels_of(
             sights,
         }),
     )
+    .with_caller_reauth(Duration::from_secs(
+        busbar_kernel::config::limits::installed()
+            .map_or(60, |limits| limits.caller_watch_reauth_s),
+    ))
 }
 
 /// Composes one seat's egress and carrier (see the module docs). `accept` is the instance's core-held
@@ -2298,6 +2406,7 @@ pub(crate) fn compose(
                         .map(|member| (member.upstream.to_string(), member.destination))
                         .collect::<foldhash::HashMap<_, _>>(),
                 ),
+                grants: shared.caller_grants.clone(),
             });
             let walk: Arc<dyn PortUpstream> = Arc::new(walk);
             (Some(walk), Some(held), probes)

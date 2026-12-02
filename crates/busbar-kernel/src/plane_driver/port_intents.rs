@@ -1717,6 +1717,7 @@ impl<'h> Resolver<'h> {
                         framing: *framing,
                         key: lent.text(*key),
                         subject: self.subject(),
+                        principal: self.principal.filter(|_| !self.anonymous).map(|p| p.subject),
                         head: lent.bytes(*head),
                     };
                     if flags & busbar_plugin_sdk::plane::CH_WATCH != 0 {

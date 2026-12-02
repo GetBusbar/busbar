@@ -1542,6 +1542,7 @@ impl Drop for CommandAdmission {
 
 fn channel(admission: &CommandAdmission) -> ChannelReq<'_> {
     ChannelReq {
+        principal: None,
         budget: &admission.unit,
         command: Some(&admission.authority),
         exchange: 1,
@@ -3538,6 +3539,7 @@ mod held_http_credential {
         bound: BTreeMap<Box<str>, HeldAuth>,
     ) -> UpstreamHttp {
         UpstreamHttp {
+            grants: None,
             available: Arc::new(|_| true),
             owner: seat_owner(7),
             instance: Arc::from("mcp"),
@@ -3558,6 +3560,8 @@ mod held_http_credential {
     /// The plane's head: its own `authorization` and a forged sealed-fields line among its lines.
     fn request() -> HeldRequest<'static> {
         HeldRequest {
+            per_caller: false,
+            principal: None,
             method: "GET",
             path: "/sse",
             body: &[],

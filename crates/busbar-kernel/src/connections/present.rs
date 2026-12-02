@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED;
-use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 use busbar_ports::auth::{OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -60,6 +60,26 @@ fn named(subject: &str) -> bool {
 }
 
 impl<R: PluginRecords> SeatGrants<R> {
+    /// Subscribe before reading/presenting a grant, so a same-node revoke during the
+    /// open cannot leave the resulting stream alive. Lag fails closed; other subjects
+    /// and plane namespaces do not end this caller's stream.
+    pub fn revoked(&self, subject: &str, upstream: &str) -> BoxFut<'static, ()> {
+        let mut events = self.connections.revoked.subscribe();
+        let key = super::grant_binding(&self.who.plugin, &self.who.name, subject, upstream)
+            .map(|binding| busbar_contract::crypto::sha256(&binding));
+        Box::pin(async move {
+            let Some(key) = key else {
+                return;
+            };
+            loop {
+                match events.recv().await {
+                    Ok(revoked) if revoked != key => continue,
+                    _ => return,
+                }
+            }
+        })
+    }
+
     /// The connect-required answer for `subject`, with the address minted for it when one can be.
     async fn required(&self, plane: &Caller<'_>, subject: &str, upstream: &str) -> CallerPresented {
         CallerPresented::ConnectRequired(

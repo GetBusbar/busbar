@@ -1,3 +1,6 @@
+# PT2a F2 §12 (W-F2-HOLD, MR !3505): per-caller holds bound to verified principals, the caller_watch_reauth_s bound,
+# the per-subject hold cap and same-node revocation: busbar 55531 -> 55628 (+97), busbar-kernel 198766 -> 198901 (+135);
+# total 433654 -> 433886 (+232). Recorded in CORE-SIZE-PLAN Admissions; PM ACK owed (28 Nov ruling).
 # PT2a F2 C.1 PT2B review #10 (W-F2-HOLD, MR !3502): a held stream that ends at once is paced by the respawn window and
 # held off: busbar-kernel 198748 -> 198766 (+18); total 433636 -> 433654 (+18). Recorded in CORE-SIZE-PLAN Admissions; PM ACK owed.
 # PT2a F2 C.1 (W-F2-HOLD, MR !3502): the HTTP hold model (CH_WATCH holds on held-request channels, the hold body,
@@ -134,7 +137,7 @@
 # by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # Dev skew since the !3421 re-take (dev f8207e309e, counted by core_lines.rs count_tree): total 432204 -> 432219, +15 = busbar-core-oauth2 +9 (1dc3ed2ac7, RFC 8414 document lists private_key_jwt and ES256/PS256, merge d3fbeda0a6), busbar-ffi +9 (3e6c4837a0, aikido mac_acl AclText owning type, merge 0aa0af8474), busbar-core-admin +1 (823347b276, xdialect check 4 handlers.rs), busbar -2, busbar-migrate -2. Each merged with no engine test shard run, so the gate never saw it (dev test 260200 red on this row). Rows re-taken at that tip. PM ACK pending under the 28 Nov ruling (CORE-SIZE-PLAN admissions).
 # crate	lines
-busbar	55531
+busbar	55628
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	19430
@@ -144,7 +147,7 @@ busbar-core-oauth2	9310
 busbar-crypto	2718
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	198766
+busbar-kernel	198901
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -156,4 +159,4 @@ busbar-plugin-sdk	37469
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21217
-total	433654
+total	433886
