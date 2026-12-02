@@ -1,3 +1,5 @@
+# rc1 train lint fix (!3540, W-ENGINE-TRAIN-3): busbar-contract 20433 -> 20434, total 434089 -> 434090 (+1) = json_tree.rs `type SpellNumber<'n>`, the named
+# number-speller type clippy::type_complexity requires (lint 1/2 job 308624); no #[allow]. Counted by the core_lines.rs count_tree rule. Recorded in CORE-SIZE-PLAN Admissions.
 # PT2a rc1 engine integration train (!3540, mr/engine-rc1-train, members !3517 !3519-!3524 !3528 !3532-!3536 !3539): rows re-taken at the train tip 01d9239144
 # by the core_lines.rs count_tree rule (port reproduces CI exactly: dev 22f944723a 432318, !3521 038283871b 432448 = job 297061): total 434100 -> 434089 (-11),
 # i.e. 432323 + 1766 for the 14 members; includes !3521's +125 as CI measured (PM ACK 2 Dec). Recorded in CORE-SIZE-PLAN Admissions.
@@ -146,7 +148,7 @@
 busbar	55512
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
-busbar-contract	20433
+busbar-contract	20434
 busbar-core-admin	22189
 busbar-core-connector	25885
 busbar-core-oauth2	9312
@@ -165,4 +167,4 @@ busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21365
-total	434089
+total	434090

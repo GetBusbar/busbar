@@ -685,11 +685,14 @@ fn from_sonic(arena: &mut SecureVec, value: &json::Value) -> Result<Node, Overfl
     })
 }
 
+/// A number speller for [`write_node`]: writes one number lexeme into `out` in the reader's spelling.
+type SpellNumber<'n> = dyn FnMut(&str, &mut SecureVec) -> Result<(), Overflow> + 'n;
+
 fn write_node<'n>(
     arena: &[u8],
     node: &Node,
     out: &mut SecureVec,
-    mut number: Option<&mut (dyn FnMut(&str, &mut SecureVec) -> Result<(), Overflow> + 'n)>,
+    mut number: Option<&mut SpellNumber<'n>>,
 ) -> Result<(), Overflow> {
     match node {
         Node::Null => out.extend(b"null"),
@@ -1017,7 +1020,7 @@ impl Slot<'_> {
     #[must_use]
     pub fn view(&self) -> View<'_> {
         View {
-            arena: &**self.arena,
+            arena: self.arena,
             node: &*self.node,
         }
     }

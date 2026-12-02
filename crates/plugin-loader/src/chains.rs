@@ -2397,8 +2397,7 @@ mod tests {
     fn a_settled_bag_repeating_a_member_name_is_refused_naming_the_instance_only() {
         let bag = br#"{"a":"first","a":"second"}"#;
         let e = strip_marker(br#"{"$migrated":1,"a":"x","a":"y"}"#, "inst")
-            .err()
-            .expect("a repeated member refuses the settled bag");
+            .expect_err("a repeated member refuses the settled bag");
         let OpenError::Config { text, .. } = e else {
             panic!("CONFIG");
         };
