@@ -1,3 +1,5 @@
+# rc1 train !3524 loader_bag_wipe (W-SECJSON): plugin-loader 21365 -> 21366, total 434090 -> 434091 (+1) = instance.rs admit hands the constant ErrorBook::None
+# instead of leaking a 40-byte box per admission of an image with no D_ERRORS. Counted by the core_lines.rs count_tree rule (port). CORE-SIZE-PLAN Admissions.
 # rc1 train !3524 credential typecheck (W-SECJSON): busbar 55512 -> 55517 (+5: registration_bindings reads style and settings keys in place from the bag,
 # min3_settled to_yaml builds under SecureYaml), busbar-kernel 197990 -> 197985 (-5), total 434090 unchanged. Counted by the core_lines.rs count_tree rule (port). CORE-SIZE-PLAN Admissions.
 # rc1 train lint fix (!3540, W-ENGINE-TRAIN-3): busbar-contract 20433 -> 20434, total 434089 -> 434090 (+1) = json_tree.rs `type SpellNumber<'n>`, the named
@@ -168,5 +170,5 @@ busbar-migrate	11370
 busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
-plugin-loader	21365
-total	434090
+plugin-loader	21366
+total	434091
