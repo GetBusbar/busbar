@@ -12,10 +12,75 @@ use crate::Error;
 pub static TLS_VERSIONS: &[&rustls::SupportedProtocolVersion] =
     &[&rustls::version::TLS13, &rustls::version::TLS12];
 
-/// The rustls provider: AWS-LC's.
+/// The rustls provider: AWS-LC's, with ECDH P-521 after its default key exchange groups.
+///
+/// P-521 is FIPS-approved (SP 800-56A rev3) and served by AWS-LC in and out of its FIPS module;
+/// it is the one FIPS curve the defaults leave out (owner ruling, 2 Dec: FIPS curves only, so no
+/// X448). TLSfuzzer test-tls13-obsolete-curves "secp521r1 in supported_groups and key_share".
 #[must_use]
 pub fn tls_provider() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::aws_lc_rs::default_provider()
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups.push(SECP521R1);
+    provider
+}
+
+/// Ephemeral ECDH on secp521r1 over AWS-LC (rustls's aws-lc-rs provider has P-256 and P-384 only).
+/// Only the stable rustls key exchange API, so a plugin building this backend against any rustls
+/// 0.23 builds it.
+static SECP521R1: &dyn rustls::crypto::SupportedKxGroup = &P521;
+
+#[derive(Debug)]
+struct P521;
+
+impl rustls::crypto::SupportedKxGroup for P521 {
+    fn start(&self) -> Result<Box<dyn rustls::crypto::ActiveKeyExchange>, rustls::Error> {
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let priv_key =
+            aws_lc_rs::agreement::EphemeralPrivateKey::generate(&aws_lc_rs::agreement::ECDH_P521, &rng)
+                .map_err(|_| rustls::Error::FailedToGetRandomBytes)?;
+        let pub_key = priv_key
+            .compute_public_key()
+            .map_err(|_| rustls::Error::FailedToGetRandomBytes)?
+            .as_ref()
+            .to_vec();
+        Ok(Box::new(P521Exchange { priv_key, pub_key }))
+    }
+
+    fn name(&self) -> rustls::NamedGroup {
+        rustls::NamedGroup::secp521r1
+    }
+
+    fn fips(&self) -> bool {
+        aws_lc_rs::try_fips_mode().is_ok()
+    }
+}
+
+struct P521Exchange {
+    priv_key: aws_lc_rs::agreement::EphemeralPrivateKey,
+    pub_key: Vec<u8>,
+}
+
+impl rustls::crypto::ActiveKeyExchange for P521Exchange {
+    fn complete(self: Box<Self>, peer: &[u8]) -> Result<rustls::crypto::SharedSecret, rustls::Error> {
+        // An uncompressed point only (RFC 8446 4.2.8.2), as rustls holds P-256 and P-384 to.
+        if peer.first() != Some(&0x04) {
+            return Err(rustls::PeerMisbehaved::InvalidKeyShare.into());
+        }
+        let peer_key =
+            aws_lc_rs::agreement::UnparsedPublicKey::new(&aws_lc_rs::agreement::ECDH_P521, peer);
+        aws_lc_rs::agreement::agree_ephemeral(self.priv_key, &peer_key, (), |secret| {
+            Ok(rustls::crypto::SharedSecret::from(secret))
+        })
+        .map_err(|()| rustls::PeerMisbehaved::InvalidKeyShare.into())
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        &self.pub_key
+    }
+
+    fn group(&self) -> rustls::NamedGroup {
+        rustls::NamedGroup::secp521r1
+    }
 }
 
 /// A session-ticket producer (AES-256-GCM tickets under a rotating key).
