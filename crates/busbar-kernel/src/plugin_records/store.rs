@@ -8,7 +8,7 @@
 //! order of LK_RETAIN records (retain.rs). Every key starts with its [`Scope`]: `0` for the instance's own
 //! records, `1 ‖ subject` for one caller's, so a caller-bound record is never reachable from another subject
 //! or from the unscoped namespace. A record's stored value is `1 ‖ expires_at (u64 BE, UNIX seconds, 0 =
-//! never) ‖ value`, or for a REC_SEALED record (H-MCP-AUTHZ N1) `2 ‖ expires_at ‖ sealed`, `sealed` being
+//! never) ‖ value`, or for a REC_SEALED record (H-OUTBOUND-AUTHZ N1) `2 ‖ expires_at ‖ sealed`, `sealed` being
 //! [`crate::row_seal::RowSeal`]'s `iv ‖ AES-256-CTR(value) ‖ HMAC-SHA256` under keys derived from core's at-rest
 //! key (label [`SEALED_LABEL`]) and bound to (plugin, instance, scope, key). The expiry stays in the clear so
 //! every read and the sweep judge liveness without the key. A sealed read of a plain record, or a plain read
@@ -1004,7 +1004,7 @@ fn sealed_binding(who: &Caller<'_>, scope: Scope, key: &[u8]) -> Option<Vec<u8>>
 /// The full MAC binding of a sealed row stored with `expires_at`: its [`sealed_binding`], then the expiry as one more
 /// length-framed field (8, then u64 BE), so a row whose envelope expiry is rewritten (later, to 0 = never, or from
 /// 0) does not open (F9). Rolling a row back to an older sealed value under the same key, with that value's own
-/// expiry, is not caught here: the store is trusted against rollback (H-MCP-AUTHZ, Known limits).
+/// expiry, is not caught here: the store is trusted against rollback (H-OUTBOUND-AUTHZ, Known limits).
 fn bound_at(binding: &[u8], expires_at: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(binding.len() + 12);
     out.extend_from_slice(binding);

@@ -77,7 +77,7 @@ pub trait ConfigBinder: Send + Sync + 'static {
     ) -> Result<(), BindError> {
         Err(BindError::BadNetwork)
     }
-    /// The instance's operator-written `private_reach` (H-MCP-AUTHZ §3.10), set once after
+    /// The instance's operator-written `private_reach` (H-OUTBOUND-AUTHZ §3.10), set once after
     /// [`ConfigBinder::freeze_network`] and before live open, every entry already judged a declared FETCH or OPEN
     /// origin of the frozen check. [`ConfigBinder::admit_network`] marks a permit whose origin it names `lifted`.
     /// A binder that cannot carry a lift refuses any entry, so an instance never runs without the reach its

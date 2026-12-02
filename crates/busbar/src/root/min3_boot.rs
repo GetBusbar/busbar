@@ -617,7 +617,7 @@ pub(crate) struct Configured {
     pub(crate) name: String,
     pub(crate) config: Vec<u8>,
     pub(crate) limits: busbar_plugin_sdk::host_side::caller::InstanceLimits,
-    /// H-MCP-AUTHZ §3.10: the instance's parsed `private_reach` (`appbuild::instance_reach`); empty = no lift.
+    /// H-OUTBOUND-AUTHZ §3.10: the instance's parsed `private_reach` (`appbuild::instance_reach`); empty = no lift.
     pub(crate) private_reach: Box<[busbar_ports::binder::ReachOrigin]>,
 }
 
@@ -1598,7 +1598,7 @@ pub(crate) fn registration_bindings(
                 identity: one.spec.module.to_string(),
                 name: one.spec.name.to_string(),
                 config: one.spec.config_json(credential.as_deref()).into_bytes(),
-                // H-MCP-AUTHZ §3.10: the implicit instance's own keys, taken off its `connection` form by core.
+                // H-OUTBOUND-AUTHZ §3.10: the implicit instance's own keys, taken off its `connection` form by core.
                 limits: busbar_plugin_sdk::host_side::caller::InstanceLimits {
                     accept: one
                         .implicit
@@ -3369,7 +3369,7 @@ fn prepare_serving_owned(
     // reference the instance resolves through custody; the plane's bag never held it.
     let (registration_auth, registration_styles) =
         registration_bindings(&registry, &instances, &authored_auth, &mut declared)?;
-    // H-MCP-AUTHZ §3.10: an implicit instance's `private_reach` and `insecure_transport` (taken off its
+    // H-OUTBOUND-AUTHZ §3.10: an implicit instance's `private_reach` and `insecure_transport` (taken off its
     // `connection` form) are logged and audited as an authored instance's are.
     busbar_kernel::config::min3::announce_implicit(
         declared
@@ -3771,7 +3771,7 @@ pub(super) async fn finish_with_store(
         hooks.check_groups(&instances)?;
     }
     let specs = specifications(&instances, public_url.as_deref(), &plane_facts, converting);
-    // REC_SEALED records (H-MCP-AUTHZ N1) are sealed under keys derived from core's at-rest key, the node's
+    // REC_SEALED records (H-OUTBOUND-AUTHZ N1) are sealed under keys derived from core's at-rest key, the node's
     // `auth.signing_key` (as caller connections); without one, or with no `store:`, every sealed Need answers
     // DENIED (permanent), never UNAVAILABLE (an outage).
     let records = Arc::new(

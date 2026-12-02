@@ -217,8 +217,10 @@ fn connection_form() -> UpstreamAuthCfg {
         form: UpstreamAuthForm::Connection {
             redirect_uri: "https://gw.example.com/connect/cb?x=1".into(),
             credential: None,
-            settings: r#"{"issuer":"https://idp","resource":"https://api.example.com","client_id":"c","redirect_uri":"https://gw.example.com/connect/cb?x=1","authorization_endpoint":"https://idp/a","token_endpoint":"https://idp/t"}"#
-                .into(),
+            settings: busbar_contract::config::outbound_styles::Settings::Stated(
+                r#"{"issuer":"https://idp","resource":"https://api.example.com","client_id":"c","redirect_uri":"https://gw.example.com/connect/cb?x=1","authorization_endpoint":"https://idp/a","token_endpoint":"https://idp/t"}"#
+                    .into(),
+            ),
         },
         cache_max_s: Some(300),
         implicit: Default::default(),

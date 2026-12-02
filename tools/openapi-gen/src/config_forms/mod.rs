@@ -59,7 +59,7 @@ pub fn schema_document() -> Value {
     definitions.insert("InsecureTransport".into(), insecure);
     let mut reach = json!({"type":"array","uniqueItems":true,"items":{"type":"string"}});
     reach["description"] = json!(
-        "H-MCP-AUTHZ §3.10: the origins this instance may reach at a private or loopback address, beside its module; the instance-scoped analogue of a registration's allow_private. Each is an exact origin `https://host[:port]`, `http://` only to a loopback host, or any port on loopback (`http(s)://localhost:*`, `127.0.0.1:*`, `[::1]:*`). Absent, null or empty: no lift."
+        "H-OUTBOUND-AUTHZ §3.10: the origins this instance may reach at a private or loopback address, beside its module; the instance-scoped analogue of a registration's allow_private. Each is an exact origin `https://host[:port]`, `http://` only to a loopback host, or any port on loopback (`http(s)://localhost:*`, `127.0.0.1:*`, `[::1]:*`). Absent, null or empty: no lift."
     );
     reach["x-busbar-runtime-validation"] = json!([
         "each entry is an exact origin, judged at load (BUSBAR-3166)",
