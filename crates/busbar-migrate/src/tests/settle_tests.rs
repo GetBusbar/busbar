@@ -480,9 +480,10 @@ fn a_plane_write_back_keeps_each_registrations_hooks_list() {
         lifted.get("plane/s").map(Vec::as_slice),
         Some(&["audit".to_owned(), "redact".to_owned()][..])
     );
-    let authored =
-        busbar_contract::json::parse_value(&busbar_contract::json::to_vec(&section).unwrap())
-            .unwrap();
+    let authored = busbar_contract::secure::SecureJson::parse(
+        &busbar_contract::json::to_vec(&section).unwrap(),
+    )
+    .unwrap();
     let split = busbar_kernel::upstreams::declared(
         "plane",
         &authored,
@@ -491,14 +492,20 @@ fn a_plane_write_back_keeps_each_registrations_hooks_list() {
     )
     .expect("the registrations split");
     assert!(
-        busbar_contract::json::pointer(&split.visible_bag, "/servers/s/hooks").is_none(),
+        split.visible_bag.pointer("/servers/s/hooks").is_none(),
         "the plane never reads a registration's `hooks:`"
     );
     let complete = split
-        .reattach(&busbar_contract::json::json!({"format": 2, "servers": {"s": {}, "t": {}}}))
+        .reattach(
+            &busbar_contract::secure::SecureJson::from_value(
+                &busbar_contract::json::json!({"format": 2, "servers": {"s": {}, "t": {}}}),
+            )
+            .unwrap(),
+        )
         .expect("core reattaches its fields");
-    let settled = busbar_contract::json::to_string(&complete).unwrap();
-    let applied = apply(REGISTERED_PLANE, &[registered_plane(&settled)], true).unwrap();
+    let settled = complete.to_secure_vec().unwrap();
+    let settled = std::str::from_utf8(&settled).unwrap();
+    let applied = apply(REGISTERED_PLANE, &[registered_plane(settled)], true).unwrap();
     let doc = tree(&applied);
     let written: Value = yaml::from_str(REGISTERED_PLANE).unwrap();
     assert_eq!(doc.at("plane").get("format"), Some(&json("2")));
@@ -1110,6 +1117,7 @@ fn a_template_slot_at_a_secret_position_is_never_lifted_to_a_file() {
             known_secrets: Vec::new(),
             index: 2,
             path: vec!["auth".to_owned(), "ldap".to_owned()],
+            registrations: Vec::new(),
             settings: Some(busbar_contract::secure::SecureString::from(
                 r#"{"bind_service_password": "Zx9-ldap-s3cret", "url": "ldaps://dc2"}"#,
             )),
