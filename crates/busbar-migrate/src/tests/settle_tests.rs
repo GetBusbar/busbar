@@ -24,7 +24,7 @@ fn cfg(section: u32, name: &str, value: &str) -> CoreCfg {
     CoreCfg {
         section,
         name: name.to_owned(),
-        value: json(value),
+        value: json(value).into(),
     }
 }
 

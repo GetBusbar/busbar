@@ -5,7 +5,9 @@
 
 use super::Configured;
 use busbar_contract::json;
-use busbar_contract::secure::{SecureJson, SecureJsonView as View, SecureString, SecureVec};
+use busbar_contract::secure::{
+    SecureJson, SecureJsonView as View, SecureString, SecureVec, SecureYaml,
+};
 use busbar_plugin_loader::instance::{Described, Settled};
 use busbar_plugin_sdk::{records::tag, types::KindCode};
 
@@ -153,35 +155,45 @@ pub(super) fn provider_credential(
 
 /// A plugin's settled CORE_CFG value as YAML (the migration writer's tree): numbers through the facade's one
 /// conversion ([`json::to_yaml`] of the number alone, a core-built value), text and names as the writer needs them.
-fn to_yaml(value: View<'_>) -> Result<busbar_contract::yaml::Value, String> {
+/// The tree stays in wiping custody as it is built: each text is copied once, into a [`SecureString`], and handed to
+/// the guarded container it joins.
+fn to_yaml(value: View<'_>) -> Result<SecureYaml, String> {
     use busbar_contract::json::JsonValueTrait as _;
-    use busbar_contract::secure::JsonKind;
-    use busbar_contract::yaml::Value as Yaml;
-    Ok(match value.kind() {
+    use busbar_contract::secure::{JsonKind, SecretText};
+    use busbar_contract::yaml::{Value as Yaml, ValueExt as _};
+    Ok(SecureYaml::new(match value.kind() {
         JsonKind::Null => Yaml::Null,
         JsonKind::Bool => Yaml::Bool(value.as_bool().unwrap_or_default()),
         JsonKind::String => Yaml::Text(
-            value
-                .as_text()
-                .map(|text| text.expose().to_owned())
-                .unwrap_or_default(),
+            SecureString::from(value.as_text().map(SecretText::expose).unwrap_or_default())
+                .into_string(),
         ),
         JsonKind::Number => {
-            let lexeme = value.number_text().map(|text| text.expose()).unwrap_or("0");
+            let lexeme = value.number_text().map(SecretText::expose).unwrap_or("0");
             let number = json::parse_value(lexeme.as_bytes()).map_err(|_| "invalid JSON")?;
             if !number.is_number() {
                 return Err("invalid JSON".to_owned());
             }
             json::to_yaml(&number)?
         }
-        JsonKind::Array => Yaml::Array(value.items().map(to_yaml).collect::<Result<_, _>>()?),
-        JsonKind::Object => Yaml::Map(
-            value
-                .members()
-                .map(|(key, member)| Ok((Yaml::Text(key.expose().to_owned()), to_yaml(member)?)))
-                .collect::<Result<_, String>>()?,
-        ),
-    })
+        JsonKind::Array => {
+            let mut out = SecureYaml::new(Yaml::Array(Vec::with_capacity(value.len())));
+            for item in value.items() {
+                let item = to_yaml(item)?.take();
+                out.as_sequence_mut().expect("sequence").push(item);
+            }
+            out.take()
+        }
+        JsonKind::Object => {
+            let mut out = SecureYaml::new(Yaml::Map(Vec::new()));
+            for (key, member) in value.members() {
+                let member = to_yaml(member)?.take();
+                let key = Yaml::Text(SecureString::from(key.expose()).into_string());
+                out.as_mapping_mut().expect("mapping").push((key, member));
+            }
+            out.take()
+        }
+    }))
 }
 
 fn expand(
