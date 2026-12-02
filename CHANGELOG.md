@@ -7,6 +7,34 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+### 1.6.0-rc.1 release notes
+
+- **Compatibility: the inbound TLS listener is AEAD-only and refuses obsolete TLS 1.3 curves; Java 11 to 13 clients are affected.**
+  1.6.0-rc.1 Changed: the TLS listener negotiates TLS 1.2 and TLS 1.3 only, with AEAD cipher suites only. It refuses (as `handshake_failure`): TLS 1.0 and 1.1; every CBC suite and every RSA key-exchange suite (so a client offering only CBC, or only static RSA key exchange, such as a TLSFuzzer fallback-SCSV or 0-RTT CBC-only probe, is refused); SHA-1 and SHA-224 ECDSA signature schemes; and ed448. TLS 1.3 obsolete curves are strictly refused: a ClientHello whose only key share or supported group is x448 or secp521r1 gets a `handshake_failure` alert and no fallback. Java 11 to 13 clients that pin or prefer those groups, or that cannot offer a modern group, cannot connect: run them on Java 17 or later, or restrict their groups to x25519, secp256r1 or secp384r1 (`-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` where the JDK supports the property). An empty `ticket_request` extension is refused as `decode_error`. Check a client with `openssl s_client -connect host:443 -groups X25519:P-256` before an upgrade.
+
+- **Release candidates ship as 1.6.0-rc.1 on `https://getbusbar.qa` only; 1.6.0-rc.1 is demo-ready.** 1.6.0-rc.1 Changed: it carries the rc1 engine train (below) with the current plugins, and it is not the production core: the rc1 core does not meet the production speed requirements, and rc.2 replaces it with the corev2 core (see rc.2 below). Verify it with the QA key (see [verify](docs/verify.md#a-release-candidate)).
+
+- **TLS alerts and record handling follow the standard rows.** 1.6.0-rc.1 Fixed: the listener answers each TLSFuzzer wrong-alert row with the alert the RFC names (a rustls fork repin to 5c5fe531 and later), including the plaintext `record_overflow` and 0-RTT `bad_record_mac` rows, the KeyUpdate ordering row, and what rustls queued while reading is now sent before the connection waits.
+
+- **Plugin and upstream carriers.** 1.6.0-rc.1 Fixed: the engine's installed carriers include `busbar-transport-ws` (framed-duplex, so WebSocket upstreams are dialled instead of refused `503` after 0 attempts) and `busbar-transport-grpc` (framed-messages, so gRPC-only A2A agents are dialled). An HTTP/2 dial no longer sends a sealed query value as filler in a Huffman-coded `:path` (the transport-http pin moves to 029438ab2d).
+
+- **Configuration write-back is safe and keeps what you wrote.** 1.6.0-rc.1 Fixed: a stamped boot's write-back no longer drops each registration's `hooks:` list, no longer replaces `${VAR}` slots with their resolved secrets, and writes lifted `.secret` files atomically (temp file, fsync, rename, directory fsync). A plugin's settled answer that states a member twice is refused (BUSBAR-6020), the settle refusal never prints a resolved value, and every settings bag on the check and open path is held in one self-wiping tree.
+
+- **Sign-in and conformance.** 1.6.0-rc.1 Changed: the OAuth authorization server is oauth-as 1.2, which answers FAPI2 refusals to a validated client with a redirect (`error=invalid_request`, with `state` and `iss`) and a page only for an unregistered redirect URI or another client's handle; a replayed `request_uri` is refused twice without a second consent screen. Plugin authors: the store conformance suite adds an `{instance_index}` placeholder beside `{instance}`, and a kill-mid-commit case runs for every store plugin (all-or-nothing, no lost answered commit); the SDK has a `billing` feature (still under `count` in rc.1).
+
+- **Plugins and Console.** 1.6.0-rc.1 Added: the packaged guardrails plugin `busbar-hook-guardrails` (45 deterministic guardrails, 359 detection rules, 7 packs; monitor as a tap, enforce as a gate that masks, strips or blocks and fails closed; OpenAI, Anthropic, Gemini, Bedrock, Cohere, MCP and A2A formats, plain and streamed), configured from Console. Console's deploy chain gains a no-touch dev Create that ends with Setup complete, a first admin and a hosted licence, and refuses a dev Create that names a browser Setup key. Every plugin in rc.1 is built against the 1.6.0 engine pin and conformance-checked per plugin record.
+
+### 1.6.0-rc.2 release notes (delta over rc.1; skeleton, fill at the rc2 cut)
+
+- **Core: rc.2 is rc.1 plus corev2.** 1.6.0-rc.2 Changed: corev2 replaces the rc.1 core and is the production core (owner decision, 1 Dec). Fill in: measured perf of corev2 against rc.1 (the perf gate), any config or metric difference, and the goldens that changed.
+- **Security.** 1.6.0-rc.2 Fixed: fill in the X12b security items closed before the cut, with BUSBAR codes.
+- **ABI.** 1.6.0-rc.2 Changed: the plugin ABI is stable and additive from rev-4 (with guardrails); fill in rev-4 train members (!3541), and the rev-5 `ask-pending` addition if it lands (F4 asks on output-gated routes: stdio and HTTP).
+- **Compatibility.** 1.6.0-rc.2 Changed: carry the rc.1 TLS compatibility line above unchanged unless the listener policy changes; fill in anything else a client or plugin author must change.
+- **Plugins and Console.** 1.6.0-rc.2 Changed: fill in plugin revisions conformance-checked on corev2, and Console changes (console qa commit of the rc2 promotion).
+- **Fixes since rc.1.** 1.6.0-rc.2 Fixed: fill in from the merged MRs after the rc1 cut.
+
+### 1.6.0 changes
+
 - **`--validate` names the crypto features the linked backend refuses.** 1.6.0 Added: on a backend that refuses any (the FIPS edition), a valid `busbar --validate` prints `crypto: <backend> refuses <names>`: each algorithm the backend refuses, by the name its refusal carries. `EXTERNAL_PLUGINS` is not listed: a FIPS build loads the third-party plugins `plugins.trust` admits and names each as not Busbar-FIPS-attested. A configured feature that needs one is refused when it is used; the standard build refuses none and prints no such line.
 
 - **Dropped-in plugins are admitted on Windows and macOS.** 1.6.0 Fixed: `busbar.exe` and the macOS binary booted with compiled-in plugins only and ignored a signed plugin in `plugins.dir` (the loader admitted dropped-in images on Linux alone), and the admin API refused to inspect a native plugin off Linux ("a native plugin is inspected only on Linux"). Both now run every Linux step: the verified bytes are checked against the manifest's sha256 and signature under `plugins.trust`, the stamp and its fingerprints agree with this engine, the manifest matches, then the same bytes are staged to a fresh file in the private staging directory (Windows: held read-only with read sharing only; macOS: `0400`), re-verified at its name before and after the load, and the header checked; the refusals and their codes are Linux's.
