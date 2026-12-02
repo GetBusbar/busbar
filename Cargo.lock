@@ -2543,7 +2543,7 @@ dependencies = [
 [[package]]
 name = "rustls"
 version = "0.23.46"
-source = "git+https://github.com/MattJackson/rustls?rev=5c5fe5313e53ceed420b7cb85fc32df65cc8c16c#5c5fe5313e53ceed420b7cb85fc32df65cc8c16c"
+source = "git+https://github.com/MattJackson/rustls?rev=fe0faaf0504e00e2458fa8327f4fd05bbb637f37#fe0faaf0504e00e2458fa8327f4fd05bbb637f37"
 dependencies = [
  "aws-lc-rs",
  "once_cell",
