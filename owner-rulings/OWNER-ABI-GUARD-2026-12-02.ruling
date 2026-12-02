@@ -1,0 +1,4 @@
+busbar-owner-ruling v1
+id: OWNER-ABI-GUARD-2026-12-02
+
+The abi-frozen guard admits an Owner-Ruling trailer only when the ruling is in owner-rulings/ and carries my signature: namespace busbar-release, this header, verified against release/allowed_signers as it stood before the push, with a hardware key. OWNER-D_NEED-2026-12-02 and OWNER-ABI-RESTORE-2026-12-02 stay admitted unsigned and pinned. owner-rulings/ and release/allowed_signers join the guarded paths. This statement rules this change to the guard itself.
