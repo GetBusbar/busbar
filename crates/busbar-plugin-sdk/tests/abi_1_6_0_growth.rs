@@ -12,6 +12,8 @@
 //! - **plane revision 4**, one revision: the fact `F_AUTH_CHALLENGE` (H-MCP-AUTHZ) and, from F2, the channel
 //!   `CH_WATCH`. Revisions 2 and 3 keep their items;
 //! - **auth revision 2**: the login records `L_CHALLENGE` and `L_PRIOR_GRANT` and the style `STYLE_CHALLENGE`.
+//! - **hook revision 2** (packaged guardrails E2, owner ruling 1 Dec): the send stage `STAGE_SEND`, the send/output
+//!   facts and the view record `PRIOR_TAIL`.
 //!
 //! Each `.added` revision line of `abi.pin` (and `abi.frozen`) carries the additions hash the code computes.
 

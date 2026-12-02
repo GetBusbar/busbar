@@ -1874,7 +1874,7 @@ pub mod tests {
         assert_eq!(fp_d::secret::REVISION, 2);
         // A real kind's ADDED items come from its own block: the plane states one ADDED tag (UP_ORIGIN_PATH, since
         // 2, DESIGN-RULING XD-MCP-4) and the ADDED constant W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH);
-        // every real kind but the plane and auth is at 1 with nothing ADDED.
+        // every real kind but the plane, auth and the hook is at 1 with nothing ADDED.
         // Plane revision 4 adds the ADDED constant F_AUTH_CHALLENGE (since 4, H-MCP-AUTHZ); auth revision 2 adds
         // the ADDED tags L_CHALLENGE and L_PRIOR_GRANT and the ADDED constant STYLE_CHALLENGE (since 2).
         // Plane revision 4 also adds the ADDED constant CH_WATCH (since 4, F2 §C.1): one revision 4 with
@@ -1919,6 +1919,17 @@ pub mod tests {
             }]
         );
         assert_eq!(crate::plane::tag::ADDED_LIST, &[0x0205_u16]);
+        // Hook revision 2 (guardrails E2) adds the ADDED tag PRIOR_TAIL and the ADDED constants STAGE_SEND, the
+        // send/output facts and their values (since 2).
+        assert_eq!(crate::hook::REVISION, 2);
+        assert_eq!(
+            crate::hook::tag::ADDED_LIST,
+            &[crate::hook::tag::PRIOR_TAIL]
+        );
+        assert_eq!(
+            (crate::hook::STAGE_SEND, crate::hook::STAGE_SEND_SINCE),
+            (5, 2)
+        );
         assert!(crate::secret::tag::ADDED.is_empty() && crate::secret::REVISION == 1);
     }
 
