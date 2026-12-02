@@ -28,6 +28,10 @@ conformance = ["host"]
 test-support = ["busbar-ffi/test-support"]
 # Exact decimal counts and their JSON span grammar (`count`).
 count = ["dep:serde", "dep:sonic-rs"]
+# `billing`: the billable-item shapes a plane fills (`billing`), on `count`. Its own feature so a change there reaches only
+# the planes that bill (W-ABI-LOCK D4: under `count` every `json` plugin compiled it). Step 1 of 2: the module still
+# builds under `count` too until every billing plane names this feature (plane-llm); step 2 gates it on `billing` alone.
+billing = ["count"]
 # THE JSON SEAM (DEP-3): sonic-rs behind `json`, with the strict document check plugins use (`json::is_document`).
 json = ["count", "dep:serde", "dep:sonic-rs", "dep:memchr", "dep:serde_path_to_error"]
 # `json::SchemaCheck`: JSON Schema over the facade.
@@ -127,7 +131,7 @@ required-features = ["json"]
 
 [[test]]
 name = "moved_helpers_features"
-required-features = ["json", "count", "codec", "net", "protocol"]
+required-features = ["json", "count", "billing", "codec", "net", "protocol"]
 
 [[test]]
 name = "moved_config"
@@ -155,7 +159,7 @@ large_futures = "deny"
 # include/busbar/, written from the rendering and held equal to fp::GENERIC_FP and every <kind>::FP by
 # tools/abi-canon's test. The sdk-v tag job refuses a tag where one moved and the major version did not.
 [package.metadata.busbar]
-generic_fp = "0xb80fd7004d6ec6ba"
+generic_fp = "0xf437a64c212d7a55"
 store_fp = "0x30d421e9e4756a50"
 secret_fp = "0x0134a70f6eafb221"
 auth_fp = "0x871494ba5aa6da6f"

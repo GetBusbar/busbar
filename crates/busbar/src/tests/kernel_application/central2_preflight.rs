@@ -45,5 +45,6 @@ fn gov_with_store(store: &str) -> busbar_kernel::config::StoreCfg {
         module: store.into(),
         settings: Default::default(),
         insecure_transport: None,
+        private_reach: None,
     }
 }

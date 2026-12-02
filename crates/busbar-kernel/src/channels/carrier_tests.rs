@@ -34,6 +34,8 @@ use crate::upstreams::{ProgramPin, StdioCommand, UpstreamDef, UpstreamTls};
 const WAIT: Duration = Duration::from_secs(3);
 const SHORT: Duration = Duration::from_millis(60);
 const INSTANCE: u64 = 7;
+// The wire bit is literal so the regression runs before the additive SDK change.
+const HOLD_FLAG: u32 = 4;
 
 /// The far end of one wire.
 struct Remote {
@@ -223,6 +225,7 @@ impl Events for Told {
 }
 
 struct Fixture {
+    account: super::budget::InstanceBudget,
     authority: super::authority::ChannelAuthority,
     _admission: crate::plane_driver::request_admission::CommandAdmissionFixture,
     budget: super::budget::UnitBudget,
@@ -251,13 +254,14 @@ async fn fixture(upstream: Arc<UpstreamDef>) -> Fixture {
     let driver = ChannelDriver::new(
         INSTANCE,
         admission.caller.clone(),
-        budget,
+        budget.clone(),
         Arc::clone(&wires) as Arc<dyn Wires>,
         Arc::new(Script),
         Arc::clone(&signals) as Arc<dyn SessionSignals>,
         Arc::clone(&told) as Arc<dyn Events>,
     );
     Fixture {
+        account: budget,
         authority,
         _admission: admission,
         budget: unit,
@@ -306,6 +310,7 @@ fn req<'a>(
     flags: u32,
 ) -> ChannelReq<'a> {
     ChannelReq {
+        principal: None,
         budget,
         command: Some(command),
         exchange,
@@ -846,6 +851,50 @@ async fn a_generation_nothing_is_attached_to_closes_after_the_idle_time_without_
 }
 
 #[tokio::test]
+async fn a_held_request_nothing_is_attached_to_closes_after_the_idle_time() {
+    let up = Arc::new(upstream(1));
+    let mut f = fixture(up.clone()).await;
+    let mut r = req(&f.budget, &f.authority, 1, "k", 0);
+    r.carrier = core_carrier::HTTP;
+    r.framing = busbar_plugin_sdk::plane::CH_FRAME_SSE;
+    let a = attach(&f, &up, r).await.unwrap();
+    let held = f.remotes.recv().await.unwrap();
+    drop(a);
+    let started = Instant::now();
+    while !held.gone.load(Ordering::SeqCst) {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a held request with nothing attached closes at the idle time"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut r = req(&f.budget, &f.authority, 2, "k", 0);
+    r.carrier = core_carrier::HTTP;
+    r.framing = busbar_plugin_sdk::plane::CH_FRAME_SSE;
+    let b = attach(&f, &up, r).await.unwrap();
+    assert!(
+        b.generation > 1,
+        "the next attach opens a fresh held request"
+    );
+}
+
+#[tokio::test]
+async fn a_held_request_with_an_attachment_stays_open_past_the_idle_time() {
+    let up = Arc::new(upstream(1));
+    let mut f = fixture(up.clone()).await;
+    let mut r = req(&f.budget, &f.authority, 1, "k", 0);
+    r.carrier = core_carrier::HTTP;
+    let a = attach(&f, &up, r).await.unwrap();
+    let held = f.remotes.recv().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(
+        !held.gone.load(Ordering::SeqCst),
+        "an attached held request is not idle"
+    );
+    drop(a);
+}
+
+#[tokio::test]
 async fn a_per_caller_channel_is_one_generation_per_subject() {
     let up = Arc::new(upstream(300));
     let mut f = fixture(up.clone()).await;
@@ -960,4 +1009,238 @@ async fn sequential_held_requests_reuse_channel_capacity() {
         .await
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn holds_wait_for_the_first_message_without_slots_or_greeting_and_reopen_on_eof() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    let mut request = req(&f.budget, &f.authority, 10, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let caller = f.who.caller();
+    let pending = f.driver.attach(&caller, &up, request);
+    tokio::pin!(pending);
+    let mut remote = tokio::select! {
+        result = &mut pending => panic!("hold completed before any inbound frame: {}", result.is_ok()),
+        remote = f.remotes.recv() => remote.unwrap(),
+    };
+    assert!(timeout(SHORT, &mut pending).await.is_err());
+    remote.says("b|member-list").await;
+    let mut held = timeout(WAIT, &mut pending).await.unwrap().unwrap();
+    assert_eq!(held.slot, 0);
+    assert!(!held.greet);
+    assert!(matches!(
+        held.send(b"write", false).await,
+        Err(RecordsDenied::Invalid)
+    ));
+    assert!(matches!(held.ready(b"greet"), Err(RecordsDenied::Invalid)));
+    let mut request = req(&f.budget, &f.authority, 11, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let second = timeout(SHORT, f.driver.attach(&caller, &up, request))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.generation, second.generation);
+    assert_eq!(f.wires.opened.load(Ordering::SeqCst), 1);
+    remote.exits();
+    let mut reopened = timeout(WAIT, f.remotes.recv()).await.unwrap().unwrap();
+    reopened.says("b|member-list").await;
+    assert!(
+        timeout(SHORT, held.recv()).await.is_err(),
+        "a clean EOF never sends P_ERROR"
+    );
+    f.wires.fail.store(true, Ordering::SeqCst);
+    reopened.exits();
+    assert!(matches!(
+        timeout(WAIT, held.recv()).await.unwrap(),
+        Some(ChannelMsg::Ended)
+    ));
+}
+
+#[tokio::test]
+async fn participant_and_hold_share_serial_policy_in_both_orders() {
+    for hold_first in [false, true] {
+        let up = Arc::new(upstream(300));
+        let mut f = fixture(up.clone()).await;
+        let first_flags = CH_SERIAL | if hold_first { HOLD_FLAG } else { 0 };
+        let mut request = req(&f.budget, &f.authority, 1, "member", first_flags);
+        request.carrier = core_carrier::HTTP;
+        let caller = f.who.caller();
+        if !hold_first {
+            let mut first = f.driver.attach(&caller, &up, request).await.unwrap();
+            first.ready(&[]).unwrap();
+            let mut remote = f.remotes.recv().await.unwrap();
+            remote.says("ack").await;
+            let mut request = req(&f.budget, &f.authority, 2, "member", CH_SERIAL | HOLD_FLAG);
+            request.carrier = core_carrier::HTTP;
+            let second = timeout(WAIT, f.driver.attach(&caller, &up, request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(first.generation, second.generation);
+            assert_eq!(second.slot, 0);
+            continue;
+        }
+        let pending = f.driver.attach(&caller, &up, request);
+        tokio::pin!(pending);
+        let mut remote = tokio::select! {
+            result = &mut pending => panic!("premature hold result: {}", result.is_ok()),
+            remote = f.remotes.recv() => remote.unwrap(),
+        };
+        remote.says("ack").await;
+        let first = timeout(WAIT, &mut pending).await.unwrap().unwrap();
+        let mut request = req(&f.budget, &f.authority, 2, "member", CH_SERIAL);
+        request.carrier = core_carrier::HTTP;
+        let second = timeout(WAIT, f.driver.attach(&caller, &up, request))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.generation, second.generation);
+        assert_ne!(second.slot, 0);
+        assert!(second.greet);
+    }
+}
+
+#[tokio::test]
+async fn exhausted_watch_storage_refuses_only_the_new_hold_and_promotion_is_sticky() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    f.account.watch_limits(8, 0);
+    let caller = f.who.caller();
+    let mut request = req(&f.budget, &f.authority, 1, "member", 0);
+    request.carrier = core_carrier::HTTP;
+    let mut participant = f.driver.attach(&caller, &up, request).await.unwrap();
+    participant.ready(&[]).unwrap();
+    let mut remote = f.remotes.recv().await.unwrap();
+    remote.says("ack").await;
+    let mut request = req(&f.budget, &f.authority, 2, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    assert!(f.driver.attach(&caller, &up, request).await.is_err());
+    remote
+        .says(&format!("r{}|still-live", participant.slot))
+        .await;
+    assert!(matches!(
+        timeout(WAIT, participant.recv()).await.unwrap(),
+        Some(ChannelMsg::Message(_))
+    ));
+    f.account.watch_limits(8, 16 << 20);
+    let mut request = req(&f.budget, &f.authority, 2, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let held = f.driver.attach(&caller, &up, request).await.unwrap();
+    assert_eq!(held.generation, participant.generation);
+    drop(held);
+    // Rejoin spends no second line or promotion charge; the participant keeps the promoted generation.
+    let mut request = req(&f.budget, &f.authority, 3, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let held = f.driver.attach(&caller, &up, request).await.unwrap();
+    assert_eq!(held.generation, participant.generation);
+    assert_eq!(f.wires.opened.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(not(target_env = "msvc"))]
+#[path = "carrier_perf_tests.rs"]
+mod perf;
+
+/// PT2B review #10: a held stream the member answers and closes at once is reopened under the respawn pacing (an
+/// end inside the short-stream bound counts), and held off after TRIP_AT ends in the window: its holds get the end
+/// (the plane is told P_ERROR and backs off). Never a reopen every 100 ms for ever.
+#[tokio::test]
+async fn a_held_stream_that_ends_at_once_is_reopened_under_the_backoff_then_held_off() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    let mut request = req(&f.budget, &f.authority, 1, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let caller = f.who.caller();
+    let pending = f.driver.attach(&caller, &up, request);
+    tokio::pin!(pending);
+    let mut first = tokio::select! {
+        result = &mut pending => panic!("hold completed before any inbound frame: {}", result.is_ok()),
+        remote = f.remotes.recv() => remote.unwrap(),
+    };
+    first.says("ack").await;
+    let mut held = timeout(WAIT, &mut pending).await.unwrap().unwrap();
+    first.exits();
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut reopened = 0usize;
+    let ended = loop {
+        tokio::select! {
+            message = held.recv() => break message,
+            remote = f.remotes.recv() => {
+                reopened += 1;
+                remote.unwrap().exits();
+            }
+            () = tokio::time::sleep_until(until) => break None,
+        }
+    };
+    assert!(
+        matches!(ended, Some(ChannelMsg::Ended)),
+        "a stream that ends at once is held off, not reopened for ever (reopened {reopened} times in 5 s)"
+    );
+    assert!(
+        reopened < super::respawn::TRIP_AT,
+        "reopens are paced 100 ms doubling and stop at the hold-off: {reopened}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn caller_held_credentials_end_at_the_sixty_second_reauth_bound() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    let mut r = req(&f.budget, &f.authority, 1, "caller", CH_PER_CALLER);
+    r.carrier = core_carrier::HTTP;
+    r.subject = Some(busbar_contract::crypto::sha256(b"alice"));
+    let mut caller = attach(&f, &up, r).await.unwrap();
+    let remote = f.remotes.recv().await.unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(59)).await;
+    tokio::task::yield_now().await;
+    assert!(!remote.gone.load(Ordering::SeqCst));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(
+        matches!(
+            timeout(Duration::from_millis(1), caller.recv()).await,
+            Ok(Some(ChannelMsg::Ended))
+        ),
+        "the exact deadline allows task cleanup, not another polling interval"
+    );
+    assert!(
+        remote.gone.load(Ordering::SeqCst),
+        "an active caller cannot extend a presented credential past reauth"
+    );
+
+    let mut r = req(&f.budget, &f.authority, 2, "shared", 0);
+    r.carrier = core_carrier::HTTP;
+    let shared = attach(&f, &up, r).await.unwrap();
+    let remote = f.remotes.recv().await.unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !remote.gone.load(Ordering::SeqCst),
+        "shared bindings do not inherit caller credential expiry"
+    );
+    drop(shared);
+}
+
+#[tokio::test]
+async fn a_per_caller_hold_cannot_use_only_an_anonymous_or_forged_scope() {
+    let up = Arc::new(upstream(300));
+    let f = fixture(up.clone()).await;
+    let mut r = req(
+        &f.budget,
+        &f.authority,
+        1,
+        "caller",
+        CH_PER_CALLER | busbar_plugin_sdk::plane::CH_WATCH,
+    );
+    r.carrier = core_carrier::HTTP;
+    r.subject = Some([9; 32]);
+    assert!(
+        matches!(
+            timeout(SHORT, attach(&f, &up, r)).await,
+            Ok(Err(RecordsDenied::Invalid))
+        ),
+        "the channel scope cannot substitute for a verified principal"
+    );
+    assert_eq!(f.wires.opened.load(Ordering::SeqCst), 0);
 }

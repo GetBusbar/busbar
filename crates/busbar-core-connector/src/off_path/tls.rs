@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use busbar_contract::crypto::tls as crypto_tls;
 use busbar_contract::transport::trust::EgressTrust;
 use busbar_kernel::config::secret::SecretResolver;
-use busbar_kernel::config::sections::TlsCfg;
+use busbar_kernel::config::sections::{ClientAuth, TlsCfg};
 use busbar_kernel::config::tls::{OutboundTlsCfg, TlsRoots, TlsSource};
 use busbar_kernel::config::SecretRef;
 use busbar_kernel::diagnostics as diag;
@@ -169,26 +169,40 @@ pub(crate) fn build_server_config(
     tls: &TlsCfg,
     resolver: &SecretResolver,
 ) -> Result<Arc<ServerConfig>, String> {
-    build_server_config_for_alpn(tls, resolver, &ALPN_OFFER)
+    build_server_config_for_alpn("listener", tls, resolver, &ALPN_OFFER)
 }
 
+/// [`build_server_config`] for the listener named `listener` (the label its ticket warnings carry),
+/// offering `alpn`. Every config built here carries its own session tickets (TRANSPORT-TLS T1,
+/// LINT-RULES R56/R57): a fresh [`crypto_tls::ListenerTickets`] key domain installed into this
+/// config and no other, a ticket resumed for at most [`crypto_tls::TICKET_MAX_AGE`] on the host's
+/// monotonic clock, a key failure warned on `busbar::tls::tickets`.
 pub(crate) fn build_server_config_for_alpn(
+    listener: &str,
     tls: &TlsCfg,
     resolver: &SecretResolver,
     alpn: &[&[u8]],
 ) -> Result<Arc<ServerConfig>, String> {
+    tls.check()?;
+    let tickets = crypto_tls::ListenerTickets::new(listener, crate::clock::now_ns)
+        .map_err(|e| format!("cannot build the TLS session tickets of listener {listener}: {e}"))?;
     let certs = load_cert_chain(resolver, &tls.cert)?;
     let key = load_private_key(resolver, &tls.key)?;
 
     let verifier = match &tls.client_ca {
         Some(ca) => {
             let roots = load_client_roots(resolver, ca)?;
-            let verifier = crypto_tls::client_verifier(Arc::new(roots), |b| b).map_err(|e| {
-                format!(
-                    "cannot build client-cert verifier from TLS client_ca ({}): {e}",
-                    ca.describe()
-                )
-            })?;
+            let verifier =
+                crypto_tls::client_verifier(Arc::new(roots), |b| match tls.client_auth {
+                    ClientAuth::Required => b,
+                    ClientAuth::Optional => b.allow_unauthenticated(),
+                })
+                .map_err(|e| {
+                    format!(
+                        "cannot build client-cert verifier from TLS client_ca ({}): {e}",
+                        ca.describe()
+                    )
+                })?;
             Some(verifier)
         }
         None => None,
@@ -206,6 +220,7 @@ pub(crate) fn build_server_config_for_alpn(
         let mut config = builder
             .with_single_cert(certs, key.expose(&busbar_kernel::seal::lend()).clone_key())?;
         config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        tickets.install(&mut config);
         select_server_output(config)
     })
     .map_err(|e| match e {
@@ -270,7 +285,7 @@ pub(crate) fn prepare_for_alpn(
             label: label.to_string(),
         });
     }
-    let config = build_server_config_for_alpn(tls, resolver, alpn).map_err(|reason| {
+    let config = build_server_config_for_alpn(label, tls, resolver, alpn).map_err(|reason| {
         FailClosed::MaterialUnavailable {
             label: label.to_string(),
             reason,

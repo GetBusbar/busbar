@@ -64,6 +64,25 @@ pub(super) const FORWARD_WINDOW: Duration = Duration::from_secs(15);
 /// How many signals a detached session buffers (a full one drops, counted by the registry).
 const SIGNAL_QUEUE: usize = 32;
 
+/// A detached session's registrations: one per DETACH key, in the order the keys were named, all feeding the one
+/// bounded queue `rx`. Dropping it unregisters every key.
+struct Listening {
+    keys: Vec<Registered>,
+    tx: mpsc::Sender<Signalled>,
+    rx: mpsc::Receiver<Signalled>,
+}
+
+impl Listening {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel(SIGNAL_QUEUE);
+        Self {
+            keys: Vec::new(),
+            tx,
+            rx,
+        }
+    }
+}
+
 /// The exchange to configured-upstream map of one session.
 pub struct ExchangeUpstreams {
     table: Arc<dyn Upstreams>,
@@ -191,6 +210,14 @@ impl<M: Members + ?Sized> Members for Mapped<'_, M> {
         self.inner.connect_required()
     }
 
+    fn challenge_url(&self) -> Option<Box<str>> {
+        self.inner.challenge_url()
+    }
+
+    async fn challenged(&mut self, member: &Candidate, challenge: &str) {
+        self.inner.challenged(member, challenge).await;
+    }
+
     fn caller_carrier(&self) -> Option<Box<str>> {
         self.inner.caller_carrier()
     }
@@ -305,6 +332,9 @@ fn unavailable() -> Reply {
 /// Whether an EX_MSG with `flags` on `stream` may go to what its exchange holds (`held`): MSG_FLUSH and MSG_PACED
 /// only to a held rendezvous on a stream whose head stated SK_MEDIA, MSG_ASK never to a rendezvous.
 fn carried(held: Option<&dyn super::port_channels::Held>, stream: u64, flags: u32) -> bool {
+    if held.is_some_and(|held| held.read_only()) {
+        return false;
+    }
     let rendezvous = held.filter(|held| held.rendezvous());
     if flags & (MSG_FLUSH | MSG_PACED) != 0
         && rendezvous.and_then(|held| held.stream_kind(stream)) != Some(SK_MEDIA)
@@ -445,22 +475,27 @@ impl CarrierSession {
         self.host = self.host.with_admission(pending);
         self
     }
+    /// Registers every key of `detach` that `listening` does not hold yet, all feeding its one queue: a
+    /// session that DETACHed again (in a later answer) is reached under each key it named.
     fn register(
         &self,
         detach: &Detach,
         subject: Option<[u8; 32]>,
-    ) -> Result<(Registered, mpsc::Receiver<Signalled>), SessionError> {
-        let (tx, rx) = mpsc::channel(SIGNAL_QUEUE);
-        let registered = match self.host.command().map_err(|_| SessionError::NotDriven)? {
-            Some(authority) => self
-                .registry
-                .register_command(self.instance, &authority, &detach.key, tx)
-                .map_err(|_| SessionError::NotDriven)?,
-            None => self
-                .registry
-                .register(self.instance, &detach.key, subject, tx),
-        };
-        Ok((registered, rx))
+        listening: &mut Listening,
+    ) -> Result<(), SessionError> {
+        let authority = self.host.command().map_err(|_| SessionError::NotDriven)?;
+        for key in detach.keys.iter().skip(listening.keys.len()) {
+            let tx = listening.tx.clone();
+            let registered = match &authority {
+                Some(authority) => self
+                    .registry
+                    .register_command(self.instance, authority, key, tx)
+                    .map_err(|_| SessionError::NotDriven)?,
+                None => self.registry.register(self.instance, key, subject, tx),
+            };
+            listening.keys.push(registered);
+        }
+        Ok(())
     }
 
     /// The next event of a held session, awaited on the session's task.
@@ -784,7 +819,7 @@ impl CarrierSession {
         };
         effects.observed_usage(task.usage());
         let route = resolver.route();
-        let mut signals: Option<(Registered, mpsc::Receiver<Signalled>)> = None;
+        let mut signals: Option<Listening> = None;
         let mut registered = false;
         let mut expires = started + HELD_MAX;
         // MEDIA-ANSWER-FIRST R3: a session holding an accepted rendezvous exchange whose response has ended and
@@ -852,7 +887,13 @@ impl CarrierSession {
                         MediaEnd::HeldMax
                     };
                 }
-                signals = Some(self.register(detach, resolver.subject())?);
+                signals = Some(Listening::new());
+            }
+            // Every key the session's DETACHes named so far, including those of a later answer.
+            if let (Some(detach), Some(listening)) = (ran.detach.as_ref(), signals.as_mut()) {
+                if listening.keys.len() < detach.keys.len() {
+                    self.register(detach, resolver.subject(), listening)?;
+                }
             }
             if task.held.is_empty() && ran.wake_at.is_none() && signals.is_none() {
                 return Ok(None);
@@ -887,7 +928,7 @@ impl CarrierSession {
                 }
                 event = self.wait(
                     &mut task.held,
-                    signals.as_mut().map(|(_, rx)| rx),
+                    signals.as_mut().map(|listening| &mut listening.rx),
                     ran.wake_at,
                     deadline,
                 ) => event,
@@ -935,7 +976,7 @@ impl CarrierSession {
                     // MEDIA-ANSWER-FIRST R2, the inert window: until a walk admitted a member, only the
                     // core-written stream heads of an accepted rendezvous exchange reach the plane; the
                     // caller's payloads are dropped and counted.
-                    if task.inert(exchange) && flags & P_HEAD == 0 {
+                    if task.inert(exchange) && from != FROM_CORE && flags & P_HEAD == 0 {
                         ran.inert_dropped += 1;
                         tracing::debug!(
                             exchange,
@@ -943,6 +984,9 @@ impl CarrierSession {
                             "a caller piece in the inert window was not delivered"
                         );
                         continue;
+                    }
+                    if from == FROM_CORE && flags & P_ERROR != 0 {
+                        task.held.remove(&exchange);
                     }
                     task.piece(from, exchange, flags, &bytes, effects)?
                 }

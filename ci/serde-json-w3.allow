@@ -84,7 +84,6 @@ crates/busbar-kernel/src/config_validate/tests/deal.rs                          
 crates/busbar-kernel/src/config_validate/tests/secret_shorthand_declared_tests.rs          # D
 crates/busbar-kernel/src/config_validate/tests/undeclared_secret_refs_tests.rs             # D
 crates/busbar-kernel/src/config/document_patch.rs                                          # D
-crates/busbar-kernel/src/config/document_source.rs                                         # D
 crates/busbar-kernel/src/config/filled.rs                                                  # D
 crates/busbar-kernel/src/config/named_map.rs                                               # D
 crates/busbar-kernel/src/config/overlay_native.rs                                          # D
@@ -107,7 +106,6 @@ crates/busbar-kernel/src/config/tests/plane_boot_validation_tests.rs            
 crates/busbar-kernel/src/config/tests/provider_debug_redaction_tests.rs                    # D
 crates/busbar-kernel/src/config/tests/provider_grammar_tests.rs                            # D
 crates/busbar-kernel/src/config/tests/readback_tests.rs                                    # D
-crates/busbar-kernel/src/config/tests/reserved_key_tests.rs                                # D
 crates/busbar-kernel/src/config/tests/resolved_provider_tests.rs                           # D
 crates/busbar-kernel/src/config/tests/secret_tests.rs                                      # D
 crates/busbar-kernel/src/config/tests/security_policy_tests.rs                             # D
@@ -123,7 +121,6 @@ crates/busbar-kernel/src/persistence/observations.rs                            
 crates/busbar-kernel/src/plane_driver/port_hooks/tests.rs                                  # D
 crates/busbar-kernel/src/plane_driver/tests/door_tests.rs                                  # D
 crates/busbar-kernel/src/plugin_config/binder.rs                                           # D
-crates/busbar-kernel/src/plugin_config/pointer.rs                                          # D
 crates/busbar-kernel/tests/authoring.rs                                                    # D
 crates/busbar-kernel/tests/grammar_generation.rs                                           # D
 crates/busbar-kernel/tests/operator_patch_reference.rs                                     # D

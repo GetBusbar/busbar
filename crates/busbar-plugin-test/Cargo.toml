@@ -138,6 +138,11 @@ path = "tests/ref_path_wipe.rs"
 name = "bind_bag_wipe"
 path = "tests/bind_bag_wipe.rs"
 
+# The settings-bag custody of a whole check + open through core's real binder (its own binary: the allocation watch).
+[[test]]
+name = "loader_bag_wipe"
+path = "tests/loader_bag_wipe.rs"
+
 [[test]]
 name = "r131_core_3a"
 path = "tests/r131_core_3a.rs"

@@ -151,6 +151,23 @@ fn signal_reaches_the_sessions_of_the_key_and_subject_only() {
 }
 
 #[test]
+fn a_signal_reaching_many_sessions_is_copied_once_and_shared() {
+    let reg = SignalRegistry::new();
+    let (tx_a, mut rx_a) = mpsc::channel(4);
+    let (tx_b, mut rx_b) = mpsc::channel(4);
+    let _a = reg.register(7, b"k", None, tx_a);
+    let _b = reg.register(7, b"k", None, tx_b);
+    assert_eq!(reg.signal(7, b"k", None, 0, b"one message"), 2);
+    let (a, b) = (rx_a.try_recv().unwrap(), rx_b.try_recv().unwrap());
+    assert_eq!(&a.bytes[..], b"one message");
+    assert_eq!(
+        a.bytes.as_ptr(),
+        b.bytes.as_ptr(),
+        "both sessions hold the same one copy"
+    );
+}
+
+#[test]
 fn a_full_session_is_skipped_and_counted_and_a_dropped_guard_unregisters() {
     let reg = SignalRegistry::new();
     let (tx_a, _rx_a) = mpsc::channel(1);

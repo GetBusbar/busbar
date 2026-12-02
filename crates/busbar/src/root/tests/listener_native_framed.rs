@@ -182,6 +182,35 @@ async fn the_data_listener_is_served_through_its_framers_accept_side() {
     .await;
 }
 
+/// `telemetry.response_headers` security headers on a plaintext listener: every answer (a served
+/// route and the refusal of a path no route has, as testssl.sh's `GET /` receives) carries
+/// `x-content-type-options: nosniff`, and none carries `strict-transport-security`, which is
+/// stated only over TLS (RFC 6797 §7.2).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_plaintext_answer_carries_nosniff_and_never_hsts() {
+    with_observed(|addr, _observed| async move {
+        for request in [
+            b"GET /livez HTTP/1.1\r\nhost: t\r\n\r\n".as_slice(),
+            b"GET / HTTP/1.1\r\nhost: t\r\n\r\n".as_slice(),
+        ] {
+            let mut s = tokio::net::TcpStream::connect(addr)
+                .await
+                .expect("connects");
+            s.write_all(request).await.expect("writes");
+            let got = answer(&mut s).await;
+            let head = got.split_once("\r\n\r\n").map_or(got.as_str(), |(h, _)| h);
+            let head = head.to_ascii_lowercase();
+            assert!(
+                head.contains("\r\nx-content-type-options: nosniff"),
+                "{got:?}"
+            );
+            assert!(!head.contains("strict-transport-security"), "{got:?}");
+        }
+    })
+    .await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_data_listener_without_an_accepting_framer_refuses_before_serving_http() {
