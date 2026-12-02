@@ -853,6 +853,7 @@ pub fn spec<'a>(module: &'a str, name: &'a str, config: &'a [u8]) -> InstanceSpe
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &[],
     }
 }
 

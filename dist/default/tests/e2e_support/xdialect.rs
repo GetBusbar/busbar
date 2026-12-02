@@ -111,8 +111,8 @@
 //!
 //! ## `deploy.yaml`
 //!
-//! `far_ends: {<dialect>: {transport: http|grpc|ws}}`; `stage: [ws-transport | webhook-signature |
-//! webrequest-hook]`; `providers: {<name>: {protocol, far_end: <dialect>}}` (loopback providers
+//! `far_ends: {<dialect>: {transport: http|grpc|ws}}`; `stage: [ws-transport | grpc-transport |
+//! webhook-signature | webrequest-hook]`; `providers: {<name>: {protocol, far_end: <dialect>}}` (loopback providers
 //! take no credential); `config: |` the plane's section, `{far_end:<dialect>}` its far end's base
 //! URL (`{data_port}` and `{admin_port}` as `Deployment::section` fills them).
 //! `cards` keeps each agent's discovery card available beside its operation script; `trust.approve`
@@ -3256,10 +3256,10 @@ pub fn unheld_admitted(
 /// The task id an `unheld` row's verb names: one no send created (RULING XD-A2A-GRPC-REST (ii)).
 pub const UNHELD_TASK: &str = "unheldXdialectTask0001";
 
-/// The count of `unheld` rows in each plane's table, pinned (RULING XD-A2A-GRPC-REST (ii), 15 by
-/// designer 2A-sec 15:40 on XD-STACK: the four JSON callers' and the grpc-v10 caller's GetTask,
-/// CancelTask and SubscribeToTask to the grpc-only agent). Another plane's table holds none.
-const UNHELD_CELLS: &[(&str, usize)] = &[("a2a", 15)];
+/// The count of `unheld` rows in each plane's table, pinned (RULING XD-A2A-GRPC-REST (ii)). None: the a2a table's
+/// 15 former `unheld` rows (the grpc-only agent's task verbs) run in full as served now that its deployment installs the
+/// grpc carrier (busbar-transport-grpc, the `framed-messages` installed carrier). Every plane's table holds none.
+const UNHELD_CELLS: &[(&str, usize)] = &[];
 
 /// The pinned count of `unheld` rows for `plane`.
 pub fn unheld_pinned(plane: &str) -> usize {
@@ -4884,6 +4884,7 @@ impl<'t> Matrix<'t> {
         for image in &plan.stage {
             deployment = match image.as_str() {
                 "ws-transport" => deployment.staged_image("transport", super::WS_TRANSPORT_IMAGE),
+                "grpc-transport" => deployment.staged_image("transport", super::GRPC_TRANSPORT_IMAGE),
                 "webhook-signature" => deployment.staged_image("auth", super::WEBHOOK_SIGNATURE_IMAGE),
                 "webrequest-hook" => deployment.staged_image("hook", super::WEBREQUEST_HOOK_IMAGE),
                 other => panic!("XDIALECT {plane}: deploy.yaml stages `{other}`, which this harness does not have"),

@@ -53,21 +53,21 @@ fn yaml_with(ported: usize) -> String {
 #[test]
 fn a_complete_fleet_manifest_is_clean() {
     assert_eq!(
-        fleet_findings(DEPS_OK, &yaml_with(33)),
+        fleet_findings(DEPS_OK, &yaml_with(34)),
         Vec::<String>::new()
     );
 }
 
 #[test]
 fn the_closure_table_is_required_and_exact() {
-    let none = fleet_findings("schema = 1\n", &yaml_with(33));
+    let none = fleet_findings("schema = 1\n", &yaml_with(34));
     assert!(
         none.iter().any(|f| f.contains("no [min3-closure]")),
         "{none:?}"
     );
     // The old closure: busbar-plugin-abi as the busbar dependency, busbar-plugin-test as the dev one.
     let old = DEPS_OK.replace("busbar-plugin-sdk", "busbar-plugin-abi");
-    let found = fleet_findings(&old, &yaml_with(33));
+    let found = fleet_findings(&old, &yaml_with(34));
     assert!(
         found.iter().any(|f| f.contains("plugin_busbar_dependency"))
             && found.iter().any(|f| f.contains("helper_busbar_dependency")),
@@ -78,7 +78,7 @@ fn the_closure_table_is_required_and_exact() {
         "forbidden_plugin_dependencies",
         "plugin_busbar_dev_dependency = \"busbar-plugin-test\"\nforbidden_plugin_dependencies",
     );
-    let found = fleet_findings(&dev, &yaml_with(33));
+    let found = fleet_findings(&dev, &yaml_with(34));
     assert!(
         found
             .iter()
@@ -87,14 +87,14 @@ fn the_closure_table_is_required_and_exact() {
     );
     for name in ["busbar-plugin-abi", "busbar-plugin-test"] {
         let open = DEPS_OK.replace(&format!(", \"{name}\""), "");
-        let found = fleet_findings(&open, &yaml_with(33));
+        let found = fleet_findings(&open, &yaml_with(34));
         assert!(
             found.iter().any(|f| f.contains(&format!("lacks {name}"))),
             "{name}: {found:?}"
         );
     }
     let open = DEPS_OK.replace("\"busbar-contract\", ", "");
-    let found = fleet_findings(&open, &yaml_with(33));
+    let found = fleet_findings(&open, &yaml_with(34));
     assert!(
         found.iter().any(|f| f.contains("lacks busbar-contract")),
         "{found:?}"
@@ -102,13 +102,13 @@ fn the_closure_table_is_required_and_exact() {
 }
 
 #[test]
-fn the_repo_list_counts_33_ported_and_no_headroom_entry() {
-    let found = fleet_findings(DEPS_OK, &yaml_with(32));
+fn the_repo_list_counts_34_ported_and_no_headroom_entry() {
+    let found = fleet_findings(DEPS_OK, &yaml_with(33));
     assert!(
-        found.iter().any(|f| f.contains("32 ported repos")),
+        found.iter().any(|f| f.contains("33 ported repos")),
         "{found:?}"
     );
-    let headroom = format!("{}  - repo: busbar-hook-headroom\n", yaml_with(33));
+    let headroom = format!("{}  - repo: busbar-hook-headroom\n", yaml_with(34));
     let found = fleet_findings(DEPS_OK, &headroom);
     assert!(
         found
@@ -116,7 +116,7 @@ fn the_repo_list_counts_33_ported_and_no_headroom_entry() {
             .any(|f| f.contains("must have no manifest entry")),
         "{found:?}"
     );
-    let unlisted = yaml_with(33).replace("  - busbar-hook-headroom\n", "");
+    let unlisted = yaml_with(34).replace("  - busbar-hook-headroom\n", "");
     let found = fleet_findings(DEPS_OK, &unlisted);
     assert!(
         found

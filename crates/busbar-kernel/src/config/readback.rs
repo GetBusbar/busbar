@@ -514,6 +514,7 @@ fn tls_view(tls: Option<&super::TlsCfg>) -> Value {
         Some(tls) => json!({
             "present": true, "cert": presence(true), "key": presence(true),
             "client_ca": presence(tls.client_ca.is_some()),
+            "client_auth": tls.client_auth,
         }),
     }
 }

@@ -55,6 +55,11 @@ fn the_advanced_section_and_the_schema_snapshot_name_the_same_keys() {
         snapshot_keys("ResponseHeadersCfg"),
         "ResponseHeadersCfg and config-schema.snapshot.json disagree"
     );
+    assert_eq!(
+        accepted_keys::<StrictTransportSecurityCfg>(),
+        snapshot_keys("StrictTransportSecurityCfg"),
+        "StrictTransportSecurityCfg and config-schema.snapshot.json disagree"
+    );
 }
 
 /// The sections and types a plane owns (RULES D.1): core's grammar has no `models`, `pools`,

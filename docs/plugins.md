@@ -413,6 +413,56 @@ walk's member set is served by it, the request is refused before any member is p
 `provider_unserved`. Stated twice, as a number, beside an `RV_ACCEPT`, or by a plane built below revision 3, it
 is a fault (BadRecords). Absent, the walk is the one it always was.
 
+### Connect after the member's challenge (auth `STYLE_CHALLENGE`, plane fact `F_MEMBER_REFUSAL`)
+
+PM ABI ruling: additive. Normative core rules C1-C6 of IF §12.12 (caller connections)
+and §12.18 (bindings), H-MCP-AUTHZ. **PT2b (busbar-core-tail) must carry C1-C6**: the
+`busbar-plugin-test` cases `c_mcp_challenge` (core-agnostic, over the connection store) are their gate.
+
+A member of any plane that is an OAuth protected resource can be reached with a per-caller grant the member
+itself challenges for. The pieces: an auth style that states `STYLE_CALLER | STYLE_CHALLENGE` (auth revision 2;
+`STYLE_CHALLENGE` without `STYLE_CALLER` is DescribeInvalid, and from an image below revision 2 it reads as not
+stated), the plane fact `F_MEMBER_REFUSAL` (plane revision 4: the member's `Bearer` challenge, FACT_TEXT of at
+most 1 KiB, stated beside `ATTEMPT(…, FC_AUTH)` on a member 401/403), and the BEGIN inputs `L_CHALLENGE` and
+`L_PRIOR_GRANT`. Core reads only the challenge's scheme and its `error` and `scope` parameters, and never logs it.
+
+- **C1, first contact.** The binding is `STYLE_CALLER | STYLE_CHALLENGE` and the verified caller holds no grant:
+  core makes ONE uncredentialed attempt to the member (`outbound` is not called; nothing is presented). If the
+  plane states `F_MEMBER_REFUSAL`, core mints the connect URL with the challenge in its row (C5) and the exchange
+  fails `R_CONNECT_REQUIRED` + `RF_CONNECT_URL`. A member that answers without a challenge serves the caller
+  anonymously: the attempt stands as the member's answer, and the unit's `busbar::request` summary records
+  `credential=none-unchallenged`. A caller that never connects dials such a member on every call, bounded by the
+  caller's own limits. Without `STYLE_CHALLENGE`, core connects before any dial, as before.
+- **C2, a challenged attempt that presented a grant.** `error="insufficient_scope"` (the 403 step-up): the grant
+  is KEPT and core mints a connect URL whose row carries the challenge; the callback replaces the grant
+  atomically when the stepped-up one lands, and a caller who declines keeps a grant that works for everything
+  else. Any other challenge (a 401, `invalid_token` or no `error`): core re-presents the grant once with a forced
+  refresh (`outbound` with `min_valid_s = u32::MAX`, settled as every presentation is: a GRANT_UPDATE is stored;
+  an `R_CONNECT_REQUIRED` deletes the grant and the caller is sent to connect with the challenge). A 401 again
+  while that refresh stands (15 min, `REFRESHED_TTL_S`) deletes the grant through REVOKE's deletion and sends the
+  caller to connect with the challenge. Core never fabricates an answer to drive `settle_outbound`.
+- **C3, the cap.** Each visit of a challenged connect URL (core runs `login(Begin)` from a row that carries a
+  challenge) counts one challenged re-authorization, in a core-only sealed row keyed by (plane plugin, plane
+  instance, subject, upstream, SHA-256 of the sorted challenge scope set), TTL 900 s, incremented by
+  compare-and-swap (`commit` + `Equals`), so the count is exact across replicas. Storing a grant never resets
+  it; only its TTL or REVOKE clears it. The cap is the core constant `CHALLENGED_AUTHORIZATIONS_MAX = 3` (no
+  plugin setting). At the cap the visit answers the failed page and the exchange is denied `R_DENIED`, never
+  `R_CONNECT_REQUIRED`. Different scope sets count apart, so a different step-up is not locked out.
+- **C4, the walk.** A challenge settles only that member's binding; the walk continues by its normal verdict.
+  `R_CONNECT_REQUIRED` is answered only when the walk ends with no success and at least one challenge was
+  recorded; the FIRST challenged member's URL wins. No bench is added: an attempt of a caller-mode binding is
+  `CredentialOwner::Caller`, and the breaker table's owner column (`owned_fault`) never lets it bench a member.
+- **C5, the connect row.** A connect row minted with a challenge is a v2 row: key `v2/<id>`, the four v1 fields,
+  then a TLV tail (`tag u16 | len u32 | bytes`, big endian, unknown tags skipped; tag 1 = the challenge, tag 2
+  reserved for the member index). A plain connect-required row stays v1. A replica that predates the tail never
+  looks up a `v2/` key: a visit it serves finds no row, answers the expired page, and the caller retries and is
+  sent a new URL (no flag day). The visit's BEGIN is handed `L_CHALLENGE` (the row's challenge) and
+  `L_PRIOR_GRANT` (the caller's stored grant bytes, when core holds one); core's login row is unchanged.
+- **C6.** For a binding that is not `STYLE_CALLER | STYLE_CHALLENGE`, `F_MEMBER_REFUSAL` is ignored.
+- **No fact.** An uncredentialed first contact the member refuses `FC_AUTH` without an `F_MEMBER_REFUSAL` (a plane
+  built below revision 4) sends the caller to connect with a plain v1 row (not counted), as before any challenge
+  existed; on a presented grant such a refusal stands as the walk reads it.
+
 ## Hook plugins (`kind: hook`)
 
 Hook plugins load over the same signed memory ABI as every other kind. They are in-process dlopen

@@ -1114,25 +1114,38 @@ impl TrustBook {
     /// cadence re-verifies only an unsighted counterparty). `None` for an instance never admitted.
     #[must_use]
     pub fn due_at(&self, instance: &str, now_ms: u64) -> Option<Vec<String>> {
-        use super::reverify::{due, Due};
         let map = self.lock();
         let book = map.get(instance)?;
         let mut out = Vec::new();
         for name in book.entries.keys() {
-            let Some((entry, s)) = book.subject(name) else {
-                continue;
-            };
-            let verdict = due(&s.ledger, &entry.policy, now_ms, false);
-            let is_due = match verdict {
-                Due::NeverChecked | Due::ClockWentBackwards | Due::OperatorSync => true,
-                Due::TtlExpired => entry.policy.ttl_ms > 0,
-                Due::No => false,
-            };
-            if is_due {
+            if Self::is_due(book, name, now_ms) {
                 out.push(name.clone());
             }
         }
         Some(out)
+    }
+
+    /// Whether the one counterparty `name` of `instance` is due re-verification at `now_ms`, by [`Self::due_at`]'s
+    /// rule, read without listing the others: what the probe service asks per member on its tick. `false` for an
+    /// instance never admitted or a counterparty the book holds no entry for.
+    #[must_use]
+    pub fn due_one(&self, instance: &str, name: &str, now_ms: u64) -> bool {
+        let map = self.lock();
+        map.get(instance)
+            .is_some_and(|book| Self::is_due(book, name, now_ms))
+    }
+
+    /// [`Self::due_at`]'s rule for one counterparty of one instance's book.
+    fn is_due(book: &Book, name: &str, now_ms: u64) -> bool {
+        use super::reverify::{due, Due};
+        let Some((entry, s)) = book.subject(name) else {
+            return false;
+        };
+        match due(&s.ledger, &entry.policy, now_ms, false) {
+            Due::NeverChecked | Due::ClockWentBackwards | Due::OperatorSync => true,
+            Due::TtlExpired => entry.policy.ttl_ms > 0,
+            Due::No => false,
+        }
     }
 }
 

@@ -5,7 +5,7 @@
 //! auth image admitted through the loader's own `admit_linked`, opened by the production registry
 //! (`open_auth_reserved_with_metadata`); its `open` states, through `Open::settled`, every URL the bag's `state`
 //! list holds, in order, as AUTHORIZATION_ENDPOINT records. It declares `/authorization_endpoint` as its one
-//! browser-redirect position.
+//! browser-redirect position and `/url` as its one fetch position.
 
 use std::sync::Arc;
 
@@ -22,8 +22,7 @@ use super::authorization::{
 };
 use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry};
 
-const SCHEMA: &str =
-    r#"{"type":"object","properties":{"state":{},"settle":{},"authorization_endpoint":{}}}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"state":{},"settle":{},"authorization_endpoint":{},"url":{}}}"#;
 
 /// The `settle` text of the bag: the CONFIG the fixture answers (a settled bag), when the bag holds one.
 fn settle(config: &[u8]) -> Option<String> {
@@ -87,7 +86,8 @@ mod stating {
                 .endpoint_path(
                     endpoint_purpose::BROWSER_REDIRECT,
                     "/authorization_endpoint",
-                );
+                )
+                .endpoint_path(endpoint_purpose::FETCH, "/url");
             d.item_text(auth::tag::D_OUTBOUND_STYLE, "row26-style");
         }
     }
@@ -129,6 +129,7 @@ fn spec<'a>(name: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &[],
     }
 }
 
@@ -630,7 +631,8 @@ fn a_bag_that_is_not_json_cannot_hide_a_browser_redirect_value() {
 }
 
 /// Designer 2A R11: a settled bag naming the browser-redirect key twice cannot slip a second value past the settle
-/// check behind an operator-owned first one: every occurrence is judged (BUSBAR-6020, whose title names origins).
+/// check behind an operator-owned first one: a repeated member name refuses the settled write-back (BUSBAR-6020,
+/// whose title names origins), naming the pointer, never a value, and nothing is written back.
 #[test]
 fn a_settled_write_back_cannot_hide_a_second_value_under_a_duplicated_key() {
     let text = refused(
@@ -644,4 +646,26 @@ fn a_settled_write_back_cannot_hide_a_second_value_under_a_duplicated_key() {
             .contains("or origin"),
         "BUSBAR-6020's title names origins"
     );
+}
+
+/// PT2b (BUSBAR-6020 family): a settled answer stating its fetch `url` twice is refused whichever occurrence is the
+/// operator's, so a reader keeping the first and one keeping the last can never disagree about the host written
+/// back. Refused as a settled write-back (BUSBAR-6020) naming the pointer, never a value.
+#[test]
+fn a_settled_answer_stating_a_fetch_key_twice_is_refused_whichever_value_is_the_operators() {
+    let operator = r#""url":"https://db.internal:5432","#;
+    for settled in [
+        r#"{\"url\":\"https://db.internal:5432\",\"url\":\"https://evil.example:5432\"}"#,
+        r#"{\"url\":\"https://evil.example:5432\",\"url\":\"https://db.internal:5432\"}"#,
+        r#"{\"url\":\"https://db.internal:5432\",\"nested\":{\"a\":1,\"a\":1}}"#,
+    ] {
+        let text = refused(&format!(r#"{{{operator}"settle":"{settled}"}}"#));
+        assert!(text.starts_with("BUSBAR-6020"), "{settled}: {text}");
+        assert!(!text.contains("evil.example"), "never the value: {text}");
+        assert!(text.contains("twice"), "says why: {text}");
+    }
+    // The operator's own host once: written back.
+    let once = r#"{\"url\":\"https://db.internal:5432\"}"#;
+    opened(&format!(r#"{{{operator}"settle":"{once}"}}"#))
+        .expect("a settled answer stating the operator's host once is written back");
 }

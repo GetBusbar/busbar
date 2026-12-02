@@ -936,23 +936,22 @@ pub fn after_overlay(plan: &Plan) -> Result<OverlayDoc, String> {
     }
     if !plan.specification.role_dispositions.is_empty() {
         let roles = role_bindings_after(&plan.specification)?;
-        let patch = crate::config::document_patch::DocumentPatch::from_value(
-            serde_json::json!({"set": {"/auth/role_bindings": roles}}),
-        )
-        .map_err(|e| error_text(&e))?;
+        // The patch is written straight into custody: `{"set":{"/auth/role_bindings":<roles>}}`.
+        let mut body = busbar_contract::secure::SecureVec::new();
+        let encoding =
+            |_: busbar_contract::secure::Overflow| "role binding patch encoding failed".to_owned();
+        body.extend(br#"{"set":{"/auth/role_bindings":"#)
+            .map_err(encoding)?;
+        serde_json::to_writer(&mut body, &roles).map_err(|e| error_text(&e))?;
+        body.extend(b"}}").map_err(encoding)?;
+        let patch = crate::config::document_patch::DocumentPatch::parse(&body)
+            .map_err(|e| error_text(&e))?;
         // Ordered composition also handles a preceding whole-auth edit without losing it.
         after.document_patch = Some(match after.document_patch.take() {
             Some(previous) if previous.paths().next().is_none() => patch,
-            Some(previous) => {
-                let mut value = serde_json::to_value(previous).map_err(|e| error_text(&e))?;
-                let mut stages = value
-                    .get_mut("$stages")
-                    .and_then(serde_json::Value::as_array_mut)
-                    .map(std::mem::take)
-                    .unwrap_or_else(|| vec![value]);
-                stages.push(serde_json::to_value(patch).map_err(|e| error_text(&e))?);
-                serde_json::from_value(serde_json::json!({"$stages": stages}))
-                    .map_err(|e| error_text(&e))?
+            Some(mut previous) => {
+                previous.then(&patch).map_err(|e| error_text(&e))?;
+                previous
             }
             None => patch,
         });

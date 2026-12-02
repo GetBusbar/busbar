@@ -393,3 +393,75 @@ userinfo_refused_per_kind! {
     plane_destination_with_userinfo_is_refused_at_check: "plane.edge", "plane";
     transport_destination_with_userinfo_is_refused_at_check: "transport.tcp", "tcp";
 }
+
+/// H-MCP-AUTHZ §3.10, RED (entry not declared at check → config refusal): every `private_reach` entry must
+/// be the origin of a FETCH or OPEN endpoint the check declares (exact authority and secure flag; the loopback
+/// any-port form needs a declared target on its host), else the configuration is refused as BUSBAR-3166,
+/// naming the instance, its module and the entry.
+#[test]
+fn a_private_reach_entry_the_check_does_not_declare_is_refused() {
+    use busbar_ports::binder::ReachOrigin;
+    let reach = |entries: &[&str]| -> Vec<ReachOrigin> {
+        entries
+            .iter()
+            .map(|entry| ReachOrigin::parse(entry).expect("an origin"))
+            .collect()
+    };
+    let fetch = |flags: u32, dest: &str| DeclaredEndpoint {
+        op: op::FETCH,
+        flags,
+        dest: dest.into(),
+    };
+    let declared = [
+        fetch(
+            TLS_REQUIRED | (egress::PROVIDER << 16),
+            "https://as.internal.test/token",
+        ),
+        fetch(
+            TLS_REQUIRED | (egress::OPEN_WEB << 16),
+            "https://member.internal.test:8443/mcp",
+        ),
+        fetch(
+            TLS_NONE | (egress::PROVIDER << 16),
+            "http://localhost:5555/cb",
+        ),
+        ep(TLS_REQUIRED, "db.internal.test:5432"),
+    ];
+    for admitted in [
+        &[][..],
+        &["https://as.internal.test"][..],
+        &[
+            "https://member.internal.test:8443",
+            "https://db.internal.test:5432",
+        ][..],
+        &["http://localhost:5555"][..],
+        &["http://localhost:*"][..],
+    ] {
+        assert!(
+            judge_private_reach("auth.mcp", "oauth", &reach(admitted), &declared).is_ok(),
+            "{admitted:?}"
+        );
+    }
+    for refused in [
+        "https://other.internal.test",
+        "https://as.internal.test:444",
+        "https://member.internal.test",
+        "http://localhost:6000",
+        "http://127.0.0.1:*",
+        "https://localhost:*",
+    ] {
+        let text = config_text(judge_private_reach(
+            "auth.mcp",
+            "oauth",
+            &reach(&["https://as.internal.test", refused]),
+            &declared,
+        ));
+        assert!(
+            text.starts_with(&format!(
+                "BUSBAR-3166: auth.mcp (module oauth) sets private_reach entry `{}`",
+                ReachOrigin::parse(refused).unwrap()
+            )),
+            "{text}"
+        );
+    }
+}

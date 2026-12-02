@@ -3,7 +3,11 @@
 
 //! THE JSON SEAM (DEP-3, ARC-6): sonic-rs behind one facade.
 //!
-//! The dynamic tree is [`Value`] (`sonic_rs::Value`, re-exported; there is no tree of our own).
+//! The dynamic tree is [`Value`] (`sonic_rs::Value`, re-exported; there is no general tree of our own). The one
+//! exception is a custody tree, not a general one: `busbar_contract::secure::SecureJson` holds an operator's or a
+//! plugin's settings bag with all its text in one wiping buffer (a sonic tree keeps a padded copy of its input and
+//! a bump arena no one can wipe). It reads through this facade's [`from_slice_borrowed_native`] and writes only
+//! into custody; it is not a second codec (no `Serialize`/`Deserialize`, no conversion to a sonic tree).
 //! The exact tree retains number lexemes. Typed fields and binary64 readers convert them to the
 //! requested numeric representation.
 //!
@@ -65,7 +69,8 @@ pub use sonic_rs::Deserializer;
 /// as [`BorrowedRaw`]. A refusal is a [`BorrowedError`]: a fixed reason and a position, never input.
 /// It applies no depth guard: check [`exceeds_max_depth`] first.
 pub use sonic_rs::{
-    BorrowedError, BorrowedRaw, NUMBER_TOKEN, from_slice_borrowed, is_number_token,
+    BorrowedError, BorrowedRaw, NUMBER_TOKEN, from_slice_borrowed, from_slice_borrowed_native,
+    is_number_token,
 };
 
 /// The strict document check plugins use (`is_document`).

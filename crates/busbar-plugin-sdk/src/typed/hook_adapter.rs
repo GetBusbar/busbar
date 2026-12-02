@@ -55,6 +55,25 @@ impl Signal {
     pub const CONTENT_TYPE: Signal = Signal(wire::S_CONTENT_TYPE);
     pub const STAGE_MEMBER: Signal = Signal(wire::S_STAGE_MEMBER);
     pub const GROUP: Signal = Signal(wire::S_GROUP);
+    /// Hook revision 2 (guardrails, send and output calls): the content's wire format word, when core knows it.
+    pub const WIRE_FORMAT: Signal = Signal(wire::S_WIRE_FORMAT);
+    /// 1: this hook already screened this content on an earlier attempt (do not count its findings again).
+    pub const RESEND: Signal = Signal(wire::S_RESEND);
+    /// The milliseconds left before this call's deadline.
+    pub const DEADLINE_MS: Signal = Signal(wire::S_DEADLINE_MS);
+    /// 1: this window ends the unit.
+    pub const FINAL: Signal = Signal(wire::S_FINAL);
+    /// The call's content grant, one of [`grant`].
+    pub const GRANT: Signal = Signal(wire::S_GRANT);
+    /// Output gates: where the held-back tail begins in the content (informational).
+    pub const RELEASE_LEN: Signal = Signal(wire::S_RELEASE_LEN);
+    /// The request path, query removed, and the request method.
+    pub const PATH: Signal = Signal(wire::S_PATH);
+    pub const METHOD: Signal = Signal(wire::S_METHOD);
+    /// Messages: one of [`message_kind`].
+    pub const MESSAGE_KIND: Signal = Signal(wire::S_MESSAGE_KIND);
+    /// Messages and channel writes: the head path of the held exchange or channel, query removed.
+    pub const HEAD_PATH: Signal = Signal(wire::S_HEAD_PATH);
 }
 
 /// The values of `Signal::STAGE`: the operator stage a hook binding runs at.
@@ -63,6 +82,27 @@ pub mod stage {
     pub const ROUTING: u64 = super::wire::STAGE_ROUTING;
     pub const RESPONSE: u64 = super::wire::STAGE_RESPONSE;
     pub const OUTPUT: u64 = super::wire::STAGE_OUTPUT;
+    /// Hook revision 2: the send point (upstream-bound wire bytes).
+    pub const SEND: u64 = super::wire::STAGE_SEND;
+}
+
+/// The values of `Signal::GRANT` (hook revision 2): what the call may do with the content it is lent.
+pub mod grant {
+    /// Read only: a rewrite is a failure.
+    pub const RO: u64 = super::wire::GRANT_RO;
+    /// Read and rewrite.
+    pub const RW: u64 = super::wire::GRANT_RW;
+}
+
+/// The observation ops of [`Verdicts::metric`]: add to a counter, set a gauge, observe a summary sample.
+pub mod metric_op {
+    pub use crate::records::metric::{MX_ADD as ADD, MX_OBSERVE as OBSERVE, MX_SET as SET};
+}
+
+/// The values of `Signal::MESSAGE_KIND` (hook revision 2).
+pub mod message_kind {
+    pub const TEXT: u64 = super::wire::MESSAGE_TEXT;
+    pub const BINARY: u64 = super::wire::MESSAGE_BINARY;
 }
 
 /// The view does not read: a record that does not frame, a part of the wrong size, text that is not UTF-8. Core's
@@ -114,6 +154,19 @@ impl<'a> View<'a> {
 
     pub fn is_empty(self) -> bool {
         self.bytes.is_empty()
+    }
+
+    /// Hook revision 2 (send and output calls): the bytes already released or sent in the unit before this
+    /// content (PRIOR_TAIL), read-only; `None` on the unit's first window or below revision 2. [`Items`] yields
+    /// the record as [`Item::Other`].
+    pub fn prior_tail(self) -> Result<Option<&'a [u8]>, Malformed> {
+        for rec in Records::new(self.bytes) {
+            let rec = rec?;
+            if rec.tag == htag::PRIOR_TAIL {
+                return Ok(Some(rec.body));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -404,10 +457,23 @@ impl<W: Sink> Verdicts<W> {
         self.w.w().put_text(htag::MESSAGE, message)
     }
 
-    /// Replace the request body with `body`.
+    /// Replace the request body with `body`. At a send or output call (`stage::SEND`, `stage::OUTPUT`, hook revision
+    /// 2) `body` is the content's wire bytes, sent or released exactly; only under `grant::RW`.
     pub fn rewrite(&mut self, body: &[u8]) -> Result<(), Full> {
         self.verdict(wire::VERB_REWRITE, 0)?;
         self.w.w().put(htag::REWRITE, body)
+    }
+
+    /// Guardrails E11: one observation of the declared metric `id` (its D_METRIC position), `op` one of
+    /// [`metric_op`], `labels` the values of its declared label keys in order. Read at every point, a tap's
+    /// (POINT_NOTIFY) included. Write it after the opinion's verb: core reads the VERDICT first.
+    pub fn metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full> {
+        self.w.w().put_metric(id, op, value, labels)
+    }
+
+    /// `metric(id, metric_op::ADD, n, labels)`: add `n` to the counter `id`.
+    pub fn count(&mut self, id: u32, n: u64, labels: &[&str]) -> Result<(), Full> {
+        self.metric(id, metric_op::ADD, n as f64, labels)
     }
 }
 
@@ -500,4 +566,75 @@ macro_rules! __typed_hook {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::records::{MetricObs, Records, tag as gtag};
+
+    /// Guardrails E2: the revision-2 signals read by their keys, and PRIOR_TAIL is reachable from the view while
+    /// `Items` still yields it as `Other` (no new `Item` variant, so an exhaustive match in a plugin keeps compiling).
+    #[test]
+    fn a_send_view_reads_its_revision_2_signals_and_prior_tail() {
+        let mut r = Reply::new();
+        r.put_fact(wire::S_STAGE, wire::STAGE_SEND).unwrap();
+        r.put_fact(wire::S_GRANT, wire::GRANT_RW).unwrap();
+        r.put_fact(wire::S_DEADLINE_MS, 900).unwrap();
+        r.put_fact_text(wire::S_WIRE_FORMAT, "openai-chat").unwrap();
+        r.put_fact_text(wire::S_PATH, "/v1/chat/completions")
+            .unwrap();
+        r.put_fact_text(wire::S_METHOD, "POST").unwrap();
+        r.put(htag::CONTENT, b"{\"x\":1}").unwrap();
+        r.put(htag::PRIOR_TAIL, b"tail").unwrap();
+        let view = View::new(r.as_bytes());
+        let mut seen = Vec::new();
+        for item in view.items() {
+            match item.unwrap() {
+                Item::Fact(Signal::STAGE, v) => seen.push(("stage", v == stage::SEND)),
+                Item::Fact(Signal::GRANT, v) => seen.push(("grant", v == grant::RW)),
+                Item::Fact(Signal::DEADLINE_MS, v) => seen.push(("deadline", v == 900)),
+                Item::Text(Signal::WIRE_FORMAT, t) => seen.push(("format", t == "openai-chat")),
+                Item::Text(Signal::PATH, t) => seen.push(("path", t == "/v1/chat/completions")),
+                Item::Text(Signal::METHOD, t) => seen.push(("method", t == "POST")),
+                Item::Content(c) => seen.push(("content", c == b"{\"x\":1}")),
+                Item::Other(n) => seen.push(("other", n == 4)),
+                _ => seen.push(("unexpected", false)),
+            }
+        }
+        assert_eq!(seen.len(), 8);
+        assert!(seen.iter().all(|(_, ok)| *ok), "{seen:?}");
+        assert_eq!(view.prior_tail().unwrap(), Some(b"tail".as_slice()));
+        assert_eq!(View::new(&[]).prior_tail().unwrap(), None);
+        assert_ne!(grant::RO, grant::RW);
+        assert_ne!(message_kind::TEXT, message_kind::BINARY);
+    }
+
+    /// Guardrails E11: a tap abstains and states its metrics; a gate's metric follows its verb. The VERDICT stays
+    /// the first record (core reads it first), then one METRIC per observation with its label values.
+    #[test]
+    fn verdicts_state_metrics_after_the_verb() {
+        let mut opinion = Verdicts { w: Reply::new() };
+        opinion.abstain().unwrap();
+        opinion.count(0, 3, &["pii.email", "mask"]).unwrap();
+        opinion.metric(1, metric_op::SET, 2.5, &[]).unwrap();
+        let recs: Vec<_> = Records::new(opinion.w.as_bytes())
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(recs.len(), 3);
+        assert_eq!(recs[0].tag, htag::VERDICT);
+        assert_eq!(
+            recs[0].pod::<wire::Verdict>().unwrap().verb,
+            wire::VERB_ABSTAIN
+        );
+        assert_eq!(recs[1].tag, gtag::METRIC);
+        let (obs, labels) = recs[1].pod_tail::<MetricObs>().unwrap();
+        assert_eq!((obs.id, obs.op, obs.value), (0, metric_op::ADD, 3.0));
+        let labels: Vec<_> = Records::new(labels)
+            .map(|r| r.unwrap().pair().unwrap().1.to_vec())
+            .collect();
+        assert_eq!(labels, [b"pii.email".to_vec(), b"mask".to_vec()]);
+        let (obs, _) = recs[2].pod_tail::<MetricObs>().unwrap();
+        assert_eq!((obs.id, obs.op, obs.value), (1, metric_op::SET, 2.5));
+    }
 }

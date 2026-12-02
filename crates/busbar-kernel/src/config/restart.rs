@@ -325,6 +325,7 @@ mod tests {
             cert: super::super::SecretRef::template("CERT_A", &sources).unwrap(),
             key: super::super::SecretRef::template("KEY_A", &sources).unwrap(),
             client_ca: None,
+            client_auth: Default::default(),
         };
         let mut boot = baseline();
         boot.tls = Some(tls.clone());

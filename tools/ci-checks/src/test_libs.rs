@@ -137,13 +137,18 @@ const fn product(name: &'static str, variable: &'static str, repo: &'static str)
     }
 }
 
-pub(crate) const PRODUCTS: [Product; 12] = [
+pub(crate) const PRODUCTS: [Product; 13] = [
     product("sqlite", "BUSBAR_TEST_SQLITE_CDYLIB", "busbar-store-sqlite"),
     product("mysql", "BUSBAR_TEST_MYSQL_CDYLIB", "busbar-store-mysql"),
     product(
         "ws",
         "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
         "busbar-transport-ws",
+    ),
+    product(
+        "grpc",
+        "BUSBAR_TEST_TRANSPORT_GRPC_CDYLIB",
+        "busbar-transport-grpc",
     ),
     product(
         "webhook-signature",
@@ -485,6 +490,20 @@ fn run(command: &mut Command, what: &str) -> Result<(), String> {
     }
 }
 
+/// Whether a source's `.busbar-ref` declares the cohort SDK `pin_sdk`. The first word is the engine revision:
+/// the pinned sha itself, `candidate`, or the fleet-standard `engine-green` tag (the line reads
+/// `engine-green <version>`), which names `engine_green` (the tag resolved to its commit).
+pub(crate) fn declared_sdk_matches(
+    reference: &str,
+    pin_sdk: &str,
+    engine_green: Option<&str>,
+) -> bool {
+    let declared = reference.split_whitespace().next().unwrap_or_default();
+    declared == pin_sdk
+        || declared == "candidate"
+        || (declared == "engine-green" && engine_green == Some(pin_sdk))
+}
+
 fn sha256_file(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(busbar_contract::sha256_hex(&bytes))
@@ -566,8 +585,16 @@ fn build_product(
         return Err(format!("{} lock differs from its pin", pin.repo));
     }
     let reference = std::fs::read_to_string(source.join(".busbar-ref")).unwrap_or_default();
-    let declared = reference.split_whitespace().next().unwrap_or_default();
-    if declared != pin.sdk && declared != "candidate" {
+    let engine_green = git_out(
+        root,
+        &[
+            "rev-parse",
+            "-q",
+            "--verify",
+            "refs/tags/engine-green^{commit}",
+        ],
+    );
+    if !declared_sdk_matches(&reference, &pin.sdk, engine_green.as_deref()) {
         return Err(format!(
             "{} source SDK differs from the declared product cohort",
             row.repo

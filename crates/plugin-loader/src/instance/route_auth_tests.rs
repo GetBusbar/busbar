@@ -36,27 +36,29 @@ fn facts() -> json::Value {
 #[test]
 fn core_writes_route_auth_facts_at_the_declared_position() {
     let facts = facts();
-    let mut bag = json::parse_value(br#"{"agents":{}}"#).expect("bag");
+    let mut bag = SecureJson::parse(br#"{"agents":{}}"#).expect("bag");
     plane(Some("/route_auth"))
         .write_core_values(&mut bag, None, &[], &[], Some(&facts), "agents")
         .expect("core writes its facts");
-    assert_eq!(json::pointer(&bag, "/route_auth"), Some(&facts));
+    assert!(bag
+        .pointer("/route_auth")
+        .is_some_and(|held| held.same_value(&facts)));
 }
 
 #[test]
 fn a_plane_that_declares_no_position_gets_no_facts() {
-    let mut bag = json::parse_value(br#"{"agents":{}}"#).expect("bag");
+    let mut bag = SecureJson::parse(br#"{"agents":{}}"#).expect("bag");
     let untouched = bag.clone();
     plane(None)
         .write_core_values(&mut bag, None, &[], &[], Some(&facts()), "agents")
         .expect("nothing to write");
-    assert_eq!(bag, untouched);
+    assert!(bag.view().same(untouched.view()));
 }
 
 #[test]
 fn the_operator_may_not_write_the_route_auth_position() {
     let mut bag =
-        json::parse_value(br#"{"route_auth":{"1":[{"instance":"forged","carriers":[]}]}}"#)
+        SecureJson::parse(br#"{"route_auth":{"1":[{"instance":"forged","carriers":[]}]}}"#)
             .expect("bag");
     assert!(
         plane(Some("/route_auth"))

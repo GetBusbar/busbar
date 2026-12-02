@@ -181,3 +181,15 @@ fn maximum_ndjson_payload_accepts_split_crlf_but_counts_a_final_bare_cr() {
     assert!(framer.push(b"\r").unwrap().is_empty());
     assert_eq!(framer.finish(), Err(Overlong));
 }
+
+#[test]
+fn held_frames_are_bounded_before_a_delimiter_arrives() {
+    let source = super::budget::ChannelBudget::new()
+        .instance()
+        .unit()
+        .storage();
+    let mut frame =
+        super::frame::Framer::bounded(super::frame::Framing::Ndjson, source, 64 << 10).unwrap();
+    let bytes = vec![b'x'; (64 << 10) + 1];
+    assert!(frame.feed(&mut bytes.as_slice()).is_err());
+}

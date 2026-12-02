@@ -563,6 +563,8 @@ pub(crate) async fn begin_redirect_judged(
         nonce,
         connect: None,
         scope: None,
+        challenge: None,
+        prior_grant: None,
     };
     match run_door(method, "begin_login", &*door.port, step).await? {
         Ok(LoginAnswer::Redirect { url, state }) => {

@@ -1855,3 +1855,59 @@ mod carriers {
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// A session on a route that opens no unit (money none) that ends with neither a head nor a plane refusal (a plane
+/// FORWARD there has no unit and no upstream to walk and ends `NotDriven`): its caller is answered core's failed
+/// refusal with a body, in the plane's rendering when it has a head, never an empty 502 that says nothing (the
+/// plane-a2a fronted card's "last answer: 502 ").
+mod headless {
+    use busbar_plugin_sdk::fail::failed::F_INTERNAL;
+
+    use super::super::{headless_items, headless_refusal};
+    use crate::plane_driver::port::ServeError;
+    use crate::plane_driver::port_admin::joined;
+    use crate::plane_driver::port_session::ToClient;
+
+    #[test]
+    fn a_headless_session_is_refused_as_failed_in_core_words() {
+        let refusal = headless_refusal();
+        assert_eq!((refusal.status, refusal.code), (502, F_INTERNAL));
+        assert_eq!(refusal.text, "the request failed");
+        // What the listener answers with it: that 502, never an empty one.
+        let (status, _, body) = joined(headless_items(Err(ServeError::NoRoute), &refusal));
+        assert_eq!((status, body.is_empty()), (502, false));
+    }
+
+    #[test]
+    fn a_headless_session_with_no_plane_rendering_gets_core_plain_refusal_with_a_body() {
+        let refusal = headless_refusal();
+        let (status, fields, body) = joined(headless_items(Err(ServeError::NoRoute), &refusal));
+        assert_eq!(status, 502);
+        assert!(!fields.is_empty(), "the refusal states its content type");
+        assert_eq!(body, b"the request failed");
+    }
+
+    #[test]
+    fn a_headless_session_keeps_the_plane_rendering_of_the_refusal() {
+        let refusal = headless_refusal();
+        let rendered = vec![
+            ToClient::Head {
+                status: 502,
+                fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
+            },
+            ToClient::Body(br#"{"error":"the request failed"}"#.to_vec()),
+            ToClient::End,
+        ];
+        let (status, _, body) = joined(headless_items(Ok(rendered), &refusal));
+        assert_eq!(status, 502);
+        assert_eq!(body, br#"{"error":"the request failed"}"#);
+    }
+
+    #[test]
+    fn a_plane_rendering_with_no_head_falls_back_to_core_plain_refusal() {
+        let refusal = headless_refusal();
+        let (status, _, body) = joined(headless_items(Ok(vec![ToClient::End]), &refusal));
+        assert_eq!(status, 502);
+        assert_eq!(body, b"the request failed");
+    }
+}

@@ -29,10 +29,7 @@ fn v1_6_dev(key: &str, value: &str) -> String {
 
 /// An admin document edit, read as the admin API reads a request body.
 pub(super) fn document_edit(body: &str) -> crate::config::document_patch::DocumentPatch {
-    crate::config::document_patch::DocumentPatch::deserialize_request(
-        &mut busbar_contract::json::Deserializer::from_str(body),
-    )
-    .expect("a document edit")
+    crate::config::document_patch::DocumentPatch::parse(body.as_bytes()).expect("a document edit")
 }
 
 fn boots(text: &str) -> DeployCfg {

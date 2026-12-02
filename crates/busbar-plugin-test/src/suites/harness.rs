@@ -222,6 +222,13 @@ struct Ref {
 ///
 /// No string the operator wrote is ever in a serde value or a plain buffer the binder frees (Q24): every bag it
 /// reads is lifted (`lift`) into wiping owners first and the bag it hands on is spliced straight into one.
+///
+/// Why its trees need not be custody trees (`SecureJson`), unlike core's binder: every tree it builds (the
+/// skeleton `bind`, `resolve_refs` and `unbind_refs` walk, and the node texts `Bound` and `Ref` keep for
+/// `unbind_refs`) is parsed from a `lift`ed skeleton, in which every string VALUE is already a `MARK` marker
+/// (`"busbar-plugin-test:string:<n>"`, ASCII, core-written). Such a tree holds only markers, object keys and
+/// the bag's structure (numbers, booleans, nulls); the operator's text stays in the wiping owners (`strings`,
+/// `Ref.resolved`) and reaches a bag only when `splice` writes it into custody.
 #[derive(Default)]
 pub struct MemBinder {
     bound: Mutex<HashMap<u64, Bound>>,
@@ -540,7 +547,7 @@ impl MemBinder {
         config: &[u8],
         paths: [&[&str]; 4],
         any: bool,
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         let (skeleton, strings) = lift(config, STRINGS)?;
         let mut doc: Value = facade::parse_value(&skeleton)
             .map_err(|_| BindError::NotAReference { pointer: "".into() })?;
@@ -587,8 +594,8 @@ impl MemBinder {
             }
         }
         self.table().insert(instance, bound);
-        // A plain `Vec` only to hand it on: `resolve_refs` adopts it into a wiping owner without a copy.
-        Ok(out.into_vec())
+        // Custody to the end: `resolve_refs` takes this owner as is.
+        Ok(out)
     }
 
     /// `resolve_refs`, synchronously: every recorded reference's scripted value, as a JSON string, at its pointer.
@@ -596,8 +603,7 @@ impl MemBinder {
     /// too stay out of every serde value and plain buffer), each reference's node is a marker string, the
     /// skeleton is serialised, and the bag is written into a [`SecureVec`] with each marker replaced by its
     /// string, escaped straight from its wiping owner (`Ref.resolved` for a reference's value).
-    fn resolve_now(&self, instance: u64, bound: Vec<u8>) -> Result<SecureVec, BindError> {
-        let bound = SecureVec::from(bound);
+    fn resolve_now(&self, instance: u64, bound: SecureVec) -> Result<SecureVec, BindError> {
         let mut table = self.table();
         let Some(entry) = table
             .get_mut(&instance)
@@ -672,7 +678,7 @@ impl ConfigBinder for MemBinder {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         self.bind_with(
             instance,
             config,
@@ -685,7 +691,7 @@ impl ConfigBinder for MemBinder {
         &'a self,
         instance: u64,
         _slot: u32,
-        bound: Vec<u8>,
+        bound: SecureVec,
         _source: &'a dyn busbar_ports::binder::RefSource,
     ) -> BoxFut<'a, Result<SecureVec, BindError>> {
         Box::pin(std::future::ready(self.resolve_now(instance, bound)))
@@ -707,7 +713,7 @@ impl ConfigBinder for MemBinder {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError> {
+    ) -> Result<SecureVec, BindError> {
         self.bind_with(
             instance,
             config,
@@ -925,6 +931,20 @@ impl Harness {
         Self::start(|| admit_header(plugin).map(|image| vec![image]), needs)
     }
 
+    /// [`Harness::admit`] with the registry binding every config through `binder` (core's real binder in a custody
+    /// test) instead of [`MemBinder`]; [`Harness::binder`] still answers the unused `MemBinder`.
+    pub fn admit_with_binder(
+        plugin: &'static Plugin,
+        needs: FakeNeeds,
+        binder: Arc<dyn ConfigBinder>,
+    ) -> Result<Harness, Refusal> {
+        Self::start_with(
+            || admit_header(plugin).map(|image| vec![image]),
+            needs,
+            Some(binder),
+        )
+    }
+
     /// [`Harness::admit`] for a caller that holds the `LinkedPlugin` static itself.
     pub fn admit_linked(
         linked: &'static LinkedPlugin,
@@ -962,6 +982,14 @@ impl Harness {
     fn start(
         admit: impl FnOnce() -> Result<Vec<Admitted>, Refusal>,
         needs: FakeNeeds,
+    ) -> Result<Harness, Refusal> {
+        Self::start_with(admit, needs, None)
+    }
+
+    fn start_with(
+        admit: impl FnOnce() -> Result<Vec<Admitted>, Refusal>,
+        needs: FakeNeeds,
+        bound_by: Option<Arc<dyn ConfigBinder>>,
     ) -> Result<Harness, Refusal> {
         let logs = Arc::new(LogBook::default());
         let tap = tracing::subscriber::set_default(Tap(Arc::clone(&logs)));
@@ -1005,7 +1033,7 @@ impl Harness {
         }
         let registry = Registry::new(
             images.finish(),
-            Arc::clone(&binder) as Arc<dyn ConfigBinder>,
+            bound_by.unwrap_or_else(|| Arc::clone(&binder) as Arc<dyn ConfigBinder>),
             Arc::clone(process.ids()),
         );
 
@@ -1103,6 +1131,7 @@ impl Harness {
             token_exchange_upstreams: &[],
             route_auth: None,
             expected_units: None,
+            private_reach: &[],
         }
     }
 
@@ -1566,10 +1595,13 @@ mod tests {
     }
 
     /// `resolve_refs` on the harness runtime, as the registry drives it before `check` and `open`.
-    fn resolved(binder: &MemBinder, instance: u64, bound: Vec<u8>) -> Result<Vec<u8>, BindError> {
+    fn resolved(
+        binder: &MemBinder,
+        instance: u64,
+        bound: SecureVec,
+    ) -> Result<SecureVec, BindError> {
         let rt = crate::test_rt::TestRuntime::new().unwrap();
         rt.block_on(binder.resolve_refs(instance, 0, bound, &*no_refs()))
-            .map(SecureVec::into_vec)
     }
 
     fn text_at(doc: &Value, at: &str) -> Option<String> {
