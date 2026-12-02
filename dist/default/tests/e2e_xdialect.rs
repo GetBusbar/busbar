@@ -852,7 +852,7 @@ fn e2e_xdialect_selftest_judges_aip193_bare_refusals_and_the_unheld_outcome() {
     assert!(unheld_admitted("grpc-v10", None, Some(&declared)).is_err());
     assert!(unheld_admitted("grpc-v10", Some("grpc"), Some(&declared)).is_err());
     assert!(unheld_admitted("grpc-v10", Some("framed-messages"), None).is_err());
-    assert_eq!(xdialect::unheld_pinned("a2a"), 15);
+    assert_eq!(xdialect::unheld_pinned("a2a"), 0);
     assert_eq!(xdialect::unheld_pinned("llm"), 0);
 }
 

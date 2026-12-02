@@ -609,15 +609,29 @@ fn admit_dropped_images(
     Ok(())
 }
 
-/// One configured instance, owned until the plan borrows it.
-#[derive(Clone, PartialEq, Eq)]
+/// One configured instance, owned until the plan borrows it. Its bag (`config`) is in custody: wiped when it
+/// drops.
+#[derive(Clone)]
 pub(crate) struct Configured {
     pub(crate) kind: KindCode,
     pub(crate) identity: String,
     pub(crate) name: String,
-    pub(crate) config: Vec<u8>,
+    pub(crate) config: SecureVec,
     pub(crate) limits: busbar_plugin_sdk::host_side::caller::InstanceLimits,
 }
+
+/// Field by field; the bag by its bytes (`SecureVec` has no `PartialEq` of its own).
+impl PartialEq for Configured {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.identity == other.identity
+            && self.name == other.name
+            && self.config.as_slice() == other.config.as_slice()
+            && self.limits == other.limits
+    }
+}
+
+impl Eq for Configured {}
 
 /// The published generation's capped members, keyed by the catalog's admitted image and instance name.
 type RequestBudgets =
@@ -876,11 +890,13 @@ fn configured(cfg: &RootCfg, planes: &[PlaneImage]) -> Result<Vec<Configured>, S
     let Some(store) = cfg.store.as_ref() else {
         return configured_after_store(cfg, planes, out);
     };
-    let config = store
-        .settings
-        .encode()
-        .map_err(|error| format!("store: {error}"))?
-        .into_exposed(&seal);
+    let config = SecureVec::from(
+        store
+            .settings
+            .encode()
+            .map_err(|error| format!("store: {error}"))?
+            .into_exposed(&seal),
+    );
     out.push(Configured {
         kind: KindCode::Store,
         identity: store.module.clone(),
@@ -900,12 +916,14 @@ fn configured_secrets(cfg: &RootCfg) -> Result<Vec<Configured>, String> {
     let grammar = cfg.grammar().map_err(|error| error.0)?;
     for (name, source) in &grammar.secret_instances {
         let config = match cfg.secrets.get(name) {
-            Some(secret) => secret
-                .settings
-                .encode()
-                .map_err(|error| format!("secrets.{name}: {error}"))?
-                .into_exposed(&seal),
-            None => b"{}".to_vec(),
+            Some(secret) => SecureVec::from(
+                secret
+                    .settings
+                    .encode()
+                    .map_err(|error| format!("secrets.{name}: {error}"))?
+                    .into_exposed(&seal),
+            ),
+            None => SecureVec::from(&b"{}"[..]),
         };
         out.push(Configured {
             kind: KindCode::Secret,
@@ -943,11 +961,13 @@ fn configured_after_store(
             kind: KindCode::Auth,
             identity: provider.module.clone(),
             name: name.clone(),
-            config: provider
-                .settings
-                .encode()
-                .map_err(|error| format!("identity-providers.{name}: {error}"))?
-                .into_exposed(&seal),
+            config: SecureVec::from(
+                provider
+                    .settings
+                    .encode()
+                    .map_err(|error| format!("identity-providers.{name}: {error}"))?
+                    .into_exposed(&seal),
+            ),
             limits: instance_limits(cfg, "identity-providers", name),
         });
     }
@@ -964,11 +984,12 @@ fn configured_after_store(
             kind: KindCode::Export,
             identity: def.module.clone(),
             name: name.clone(),
-            config: def
-                .settings
-                .encode()
-                .map_err(|error| format!("export.{name}: {error}"))?
-                .into_exposed(&seal),
+            config: SecureVec::from(
+                def.settings
+                    .encode()
+                    .map_err(|error| format!("export.{name}: {error}"))?
+                    .into_exposed(&seal),
+            ),
             limits: instance_limits(cfg, "export", name),
         });
     }
@@ -1112,7 +1133,7 @@ pub(crate) fn declared_planes(
             .described(&instance.identity)
             .ok_or_else(|| format!("{}: the plane image has not been admitted", instance.name))?;
         let pointers: Vec<_> = described.registration_paths().collect();
-        let authored = busbar_contract::json::parse_value(&instance.config)
+        let authored = busbar_contract::secure::SecureJson::parse(&instance.config)
             .map_err(|e| format!("{}: its authored config is invalid: {e}", instance.name))?;
         let declared = library
             .declared(
@@ -1122,7 +1143,7 @@ pub(crate) fn declared_planes(
                 &pointers,
             )
             .map_err(|errors| errors.join("; "))?;
-        instance.config = busbar_contract::json::to_vec(&declared.visible_bag).map_err(|e| {
+        instance.config = declared.visible_bag.to_secure_vec().map_err(|e| {
             format!(
                 "{}: its visible config cannot be encoded: {e}",
                 instance.name
@@ -1395,7 +1416,7 @@ impl RegistrationLibrary {
         &self,
         instance: &str,
         block: &str,
-        authored: &busbar_contract::json::Value,
+        authored: &busbar_contract::secure::SecureJson,
         pointers: &[&str],
     ) -> Result<busbar_kernel::upstreams::Declared, Vec<String>> {
         use busbar_kernel::config::providers::{Library, LibraryPlane, Referrer};
@@ -1522,41 +1543,41 @@ pub(crate) fn registration_bindings(
     operator_names: &std::collections::BTreeSet<String>,
     declared: &mut std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
 ) -> Result<RegistrationBindings, String> {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
-    struct Operator {
-        name: String,
-        module: String,
-        style: Option<String>,
-        settings_keys: Vec<String>,
+    struct Operator<'c> {
+        name: &'c str,
+        module: &'c str,
+        config: busbar_contract::secure::SecureJson,
     }
     let operators = instances
         .iter()
         .filter(|one| one.kind == KindCode::Auth && operator_names.contains(&one.name))
         .map(|one| {
-            let config = busbar_contract::json::parse_value(&one.config)
+            // The bag stays in custody: the style word and the settings' key names are read from it in place.
+            let config = busbar_contract::secure::SecureJson::parse(&one.config)
                 .map_err(|_| format!("auth.{}: its settings are not valid JSON", one.name))?;
             Ok(Operator {
-                name: one.name.clone(),
-                module: one.identity.clone(),
-                style: config
-                    .get("style")
-                    .and_then(|style| style.as_str())
-                    .map(str::to_owned),
-                settings_keys: config
-                    .get("settings")
-                    .and_then(|settings| settings.as_object())
-                    .map(|settings| settings.iter().map(|(key, _)| key.to_owned()).collect())
-                    .unwrap_or_default(),
+                name: &one.name,
+                module: &one.identity,
+                config,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let views: Vec<_> = operators
         .iter()
-        .map(|one| busbar_kernel::auth_bindings::OperatorAuth {
-            name: &one.name,
-            module: &one.module,
-            style: one.style.as_deref(),
-            settings_keys: one.settings_keys.iter().map(String::as_str).collect(),
+        .map(|one| {
+            let config = one.config.view();
+            busbar_kernel::auth_bindings::OperatorAuth {
+                name: one.name,
+                module: one.module,
+                style: config
+                    .get("style")
+                    .and_then(|style| style.as_text())
+                    .map(busbar_contract::secure::SecretText::expose),
+                settings_keys: config
+                    .get("settings")
+                    .map(|settings| settings.members().map(|(key, _)| key.expose()).collect())
+                    .unwrap_or_default(),
+            }
         })
         .collect();
     let styles = registry.outbound_styles();
@@ -1590,7 +1611,7 @@ pub(crate) fn registration_bindings(
                 kind: KindCode::Auth,
                 identity: one.spec.module.to_string(),
                 name: one.spec.name.to_string(),
-                config: one.spec.config_json(credential.as_deref()).into_bytes(),
+                config: SecureVec::from(one.spec.config_json(credential.as_deref()).into_bytes()),
                 limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
             });
         }
@@ -2333,7 +2354,6 @@ fn settled_route_audiences<'i>(
     settled: &[busbar_migrate::Settled],
     plane_of: impl Fn(u32) -> Option<&'i str>,
 ) -> Result<busbar_kernel::config::min3::RouteAudiences, String> {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     use busbar_kernel::config::prepass::{
         is_resource_indicator, PLANE_ROUTES_KEY, PLANE_ROUTE_AUDIENCE_KEY,
     };
@@ -2345,15 +2365,23 @@ fn settled_route_audiences<'i>(
         let Some(settings) = answer.settings.as_ref() else {
             continue;
         };
-        let bag = busbar_contract::json::parse_value(settings.as_str().as_bytes())
+        // A plane's settled answer, in custody: only the audiences (route facts) leave it.
+        let bag = busbar_contract::secure::SecureJson::parse_settled(settings.as_str().as_bytes())
             .map_err(|_| format!("CONFIG: plane `{instance}` settled invalid settings"))?;
-        let Some(routes) = bag.get(PLANE_ROUTES_KEY).filter(|routes| !routes.is_null()) else {
+        let Some(routes) = bag
+            .view()
+            .get(PLANE_ROUTES_KEY)
+            .filter(|routes| !routes.is_null())
+        else {
             continue;
         };
-        let routes = routes.as_object().ok_or_else(|| {
-            format!("plane `{instance}`: the settled `{PLANE_ROUTES_KEY}` is not a mapping")
-        })?;
-        for (key, route) in routes.iter() {
+        if !routes.is_object() {
+            return Err(format!(
+                "plane `{instance}`: the settled `{PLANE_ROUTES_KEY}` is not a mapping"
+            ));
+        }
+        for (key, route) in routes.members() {
+            let key = key.expose();
             let id = key.parse::<u32>().map_err(|_| {
                 format!(
                     "plane `{instance}`: the settled `{instance}.{PLANE_ROUTES_KEY}.{key}` is not a \
@@ -2367,7 +2395,8 @@ fn settled_route_audiences<'i>(
                 continue;
             };
             let audience = written
-                .as_str()
+                .as_text()
+                .map(|uri| uri.expose())
                 .filter(|uri| is_resource_indicator(uri))
                 .ok_or_else(|| {
                     format!(
@@ -2825,7 +2854,7 @@ impl TransportSources {
                 && boot.identity == next.identity
                 && boot.name == next.name
                 && boot.limits == next.limits
-                && (boot.config == next.config
+                && (boot.config.as_slice() == next.config.as_slice()
                     || transports::restart_only(&boot.config)?
                         == transports::restart_only(&next.config)?);
             if !same {
@@ -3215,7 +3244,7 @@ fn specifications<'a>(
                     },
                     identity: &one.identity,
                     name: &one.name,
-                    config_json: &one.config,
+                    config_json: one.config.as_slice(),
                     limits: one.limits,
                     public_url,
                     caller_upstreams: registrations.map_or(&[], |r| r.callers.as_slice()),
@@ -3433,7 +3462,7 @@ fn prepare_serving_owned(
             .find(|(_, one)| one.kind == old.kind && one.name == old.name)
             .ok_or("effective configuration removed a bootstrap instance")?;
         if old.identity != candidate.identity
-            || old.config != candidate.config
+            || old.config.as_slice() != candidate.config.as_slice()
             || old.limits != candidate.limits
         {
             return Err("effective configuration changes an opened bootstrap instance".into());
@@ -4123,11 +4152,12 @@ pub(super) async fn finish_with_store(
             continue;
         };
         if instance.kind == KindCode::Transport {
-            let before = busbar_contract::json::parse_value(&instance.config)
+            let before = busbar_contract::secure::SecureJson::parse(&instance.config)
                 .map_err(|_| "CONFIG: invalid transport config")?;
-            let after = busbar_contract::json::parse_value(answer.config_json.as_slice())
-                .map_err(|_| "CONFIG: invalid transport CONFIG")?;
-            if before != after {
+            let after =
+                busbar_contract::secure::SecureJson::parse_settled(answer.config_json.as_slice())
+                    .map_err(|_| "CONFIG: invalid transport CONFIG")?;
+            if !before.view().same(after.view()) {
                 return Err("CONFIG: a transport cannot normalize core-owned config".to_owned());
             }
             continue;
@@ -4155,7 +4185,7 @@ pub(super) async fn finish_with_store(
                 .ok_or("CONFIG: normalized instance has no open specification")?;
             // Core's values are core's on both sides, kind-neutrally (the describe names the
             // positions): a plane may echo them in its settled bag or leave them out.
-            let mut authored = busbar_contract::json::parse_value(&instance.config)
+            let mut authored = busbar_contract::secure::SecureJson::parse(&instance.config)
                 .map_err(|_| "CONFIG: invalid candidate authoring settings")?;
             described
                 .write_core_values(
@@ -4167,8 +4197,9 @@ pub(super) async fn finish_with_store(
                     spec.name,
                 )
                 .map_err(|error| format!("CONFIG: {error:?}"))?;
-            let mut settled = busbar_contract::json::parse_value(answer.config_json.as_slice())
-                .map_err(|_| "CONFIG: invalid candidate normalized settings")?;
+            let mut settled =
+                busbar_contract::secure::SecureJson::parse_settled(answer.config_json.as_slice())
+                    .map_err(|_| "CONFIG: invalid candidate normalized settings")?;
             described
                 .write_core_values(
                     &mut settled,
@@ -4179,7 +4210,7 @@ pub(super) async fn finish_with_store(
                     spec.name,
                 )
                 .map_err(|_| refused())?;
-            if authored != settled {
+            if !authored.view().same(settled.view()) {
                 tracing::warn!(
                     instance = %instance.name,
                     "the candidate's settings for this instance are an older shape: it serves the \
@@ -4189,15 +4220,15 @@ pub(super) async fn finish_with_store(
             }
         }
         if let Some(retained) = declared.get(&instance.name) {
-            let visible = busbar_contract::json::parse_value(answer.config_json.as_slice())
-                .map_err(|_| "CONFIG: invalid plane CONFIG")?;
+            let visible =
+                busbar_contract::secure::SecureJson::parse_settled(answer.config_json.as_slice())
+                    .map_err(|_| "CONFIG: invalid plane CONFIG")?;
             let complete = retained
                 .reattach(&visible)
                 .map_err(|errors| errors.join("; "))?;
-            answer.config_json = SecureVec::from(
-                busbar_contract::json::to_vec(&complete)
-                    .map_err(|_| "CONFIG: cannot encode normalized plane config")?,
-            );
+            answer.config_json = complete
+                .to_secure_vec()
+                .map_err(|_| "CONFIG: cannot encode normalized plane config")?;
         }
         normalized.push(settlement::answer(
             u32::try_from(index).map_err(|_| "CONFIG: too many configured instances")?,
@@ -4646,22 +4677,25 @@ async fn guard_legacy_marks(
     secrets: &super::min3_candidate_secrets::CandidateSecrets,
 ) -> Result<(), String> {
     use busbar_contract::json;
+    use busbar_contract::secure::SecureJson;
     let shown = format!("auth.{}", instance.name);
-    let bound = json::parse_value(&instance.config)
+    let bound = SecureJson::parse(&instance.config)
         .map_err(|_| format!("CONFIG: `{shown}`: its bound configuration is not JSON"))?;
-    let settled = json::parse_value(answer.config_json.as_slice())
+    let settled = SecureJson::parse_settled(answer.config_json.as_slice())
         .map_err(|_| format!("CONFIG: `{shown}`: its settled configuration is not JSON"))?;
     let mut originals = std::collections::BTreeMap::new();
     for pointer in marked {
-        let Some(slot) = settlement::at(&bound, pointer) else {
+        let Some(slot) = settlement::at(bound.view(), pointer) else {
             continue;
         };
-        let text = json::to_string(slot)
+        // The slot's reference leaves the tree only as custody bytes; the reader reads them in place.
+        let text = slot
+            .to_secure_vec()
             .map_err(|_| format!("CONFIG: `{shown}`: `{pointer}` cannot be read"))?;
         let resolver = Arc::clone(secrets.resolver());
         let sugars = secrets.sugars().clone();
         let resolved = tokio::task::spawn_blocking(move || {
-            let mut reader = json::Deserializer::from_str(&text);
+            let mut reader = json::Deserializer::from_slice(text.as_slice());
             let reference: busbar_contract::secret_ref::SecretRef =
                 busbar_contract::secret_ref::context::deserialize(&mut reader, &sugars).ok()?;
             let held =
@@ -4683,8 +4717,8 @@ async fn guard_legacy_marks(
         .collect();
     settlement::guard_marked(
         &shown,
-        &bound,
-        &settled,
+        bound.view(),
+        settled.view(),
         &patterns,
         marked,
         &|pointer| originals.get(pointer).cloned().flatten(),
@@ -4754,7 +4788,7 @@ impl ValidateOpened {
                 purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
                 identity: &one.identity,
                 name: &one.name,
-                config_json: &one.config,
+                config_json: one.config.as_slice(),
                 limits: one.limits,
                 public_url: None,
                 caller_upstreams: &[],

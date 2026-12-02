@@ -519,9 +519,9 @@ version = "1.17.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.oauth-as]]
-version = "1.1.0"
+version = "1.2.0"
 criteria = "safe-to-deploy"
-notes = "CryptoProvider release (decision 228), used with default-features = false and busbar's FacadeCrypto. Exempted, not audited: a 1.0.1 -> 1.1.0 delta review is outstanding."
+notes = "CryptoProvider release line (decision 228), used with default-features = false and busbar's FacadeCrypto. 1.2.0 redirects authorization errors to validated clients (RFC 6749 s4.1.2.1, RFC 9126 s4) and adds PushedAuthorizationRequest::is_spent. Exempted, not audited: a 1.0.1 -> 1.2.0 delta review is outstanding."
 
 [[exemptions.object]]
 version = "0.37.3"
@@ -673,9 +673,9 @@ version = "1.1.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.46@git:2530617844d44178c1cdf68b7e856146d7cd9eef"
+version = "0.23.46@git:fe0faaf0504e00e2458fa8327f4fd05bbb637f37"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the adopted fork successor 25306178 (engine 32b2b2c7ed), replacing the exemption for 02181ad5 it is exactly 1 commit ahead of: ConnectionCommon::release_idle_storage frees empty deframer, plaintext, sendable-TLS and write-tracking backing at an established idle point (rustls/src/conn.rs, msgs/deframer/buffers.rs, vecbuf.rs, write_tracking.rs; +54 -0), zeroizing the in-place decryption buffer before release and re-reserving slot arrays fallibly within the original storage plan; no unsafe, no build script, manifest unchanged. Same TLS-OUTPUT-STORAGE-392-r2 / TLS-TICKET-STORAGE-392-r2 source record as a33d40bc; remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the fork successor fe0faaf0 (branch busbar/pin-tlsfuzzer-refusals), replacing the exemption for 5c5fe531 it is exactly 2 commits ahead of (RED ac5256c5 tests/api.rs, fix fe0faaf0): server-side ClientHello checks only, in rustls/src/server/hs.rs, server/tls13.rs and error.rs: protocol_version for legacy_version <= 0x0300 (RFC 8446 D.5); handshake_failure before the ServerHello when no TLS 1.3 signature scheme suits the key (4.4.3); illegal_parameter for a key share outside supported_groups (4.2.8) and for a HelloRetryRequest retry whose extension order changed (4.1.2; an allocation-free FNV digest of the first hello extension types kept in the retry state). No unsafe, no build script, manifest unchanged; output and ticket storage untouched. Remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
 
 [[exemptions.rustls-webpki]]
 version = "0.103.17"

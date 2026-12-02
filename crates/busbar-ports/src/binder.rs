@@ -89,7 +89,8 @@ pub trait ConfigBinder: Send + Sync + 'static {
     /// append to `trust`, replace with `{"$trust": n}`. Any `$secret`-shaped object or SourceReference outside
     /// a declared path => StraySecret (the operator config is refused; nothing reaches the plugin). The
     /// result contains no `module` and no other plugin identity anywhere (I2, C-BLIND). Stores the Bindings
-    /// under `instance` and returns the bound config bytes.
+    /// under `instance` and returns the bound config bytes in custody (`SecureVec`, wiped on drop): the bag can
+    /// carry operator text the binder left in place (a 1.x literal, a plain D_REF_PATH string).
     /// Round 7: `dest_paths` (D_DEST_PATH, export only): each node is parsed as a DestDef, appended to `dests`
     /// and replaced by `{"$dest": n}`.
     /// Round 13: `ref_paths` (D_REF_PATH, any kind): a node holding a plain JSON string is left as is; a node that
@@ -104,10 +105,11 @@ pub trait ConfigBinder: Send + Sync + 'static {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError>;
+    ) -> Result<SecureVec, BindError>;
     /// Round 13, cold: resolve every `refs` entry of `instance` through custody (`SecretCustody::resolve`, §12.2,
     /// registering the value in the instance's scrub set) and write each value, as a JSON string, at its node of
-    /// `bound`. A value that is not UTF-8, or a failed resolve, is `BadReference` naming the pointer (core text).
+    /// `bound` (the custody buffer `bind` returned, taken as is). A value that is not UTF-8, or a failed resolve,
+    /// is `BadReference` naming the pointer (core text).
     /// The registry calls it after `bind` and before validating against D_SCHEMA, so `check` and `open` see plain
     /// strings; the returned buffer is zeroized when `open` returns. No refs: returns `bound` unchanged, no I/O.
     // The IF writes `zeroize::Zeroizing<Vec<u8>>`, which core bans (LR-094); its replacement is `SecureVec`.
@@ -115,9 +117,9 @@ pub trait ConfigBinder: Send + Sync + 'static {
         &'a self,
         instance: u64,
         slot: u32,
-        bound: Vec<u8>,
+        bound: SecureVec,
         source: &'a dyn RefSource,
-    ) -> BoxFut<'a, Result<busbar_contract::secure::SecureVec, BindError>>;
+    ) -> BoxFut<'a, Result<SecureVec, BindError>>;
     fn unbind(&self, instance: u64);
     /// DES-454 §2.2 step 3 (I1): the SHA-256 of each D_REF_PATH value `resolve_refs` wrote for `instance`, in
     /// binding order (the ordinal `RefSource::resolve` receives). A rotation poll compares a re-read with it, and a
@@ -136,7 +138,8 @@ pub trait ConfigBinder: Send + Sync + 'static {
     /// text outside D_TRUST_PATH is left in place. Generic: no plugin name, no per-plugin path, no shorthand word
     /// of core's own. The result carries no `module` and no shorthand word anywhere (I2), so a 1.5.5 `{env: X}`
     /// at an undeclared position reaches the plugin's `open` only as a handle. `unbind_refs` restores the
-    /// operator's original text (the shorthand stays a shorthand).
+    /// operator's original text (the shorthand stays a shorthand). The bound bag is returned in custody, as
+    /// `bind`'s.
     fn bind_any(
         &self,
         instance: u64,
@@ -145,7 +148,7 @@ pub trait ConfigBinder: Send + Sync + 'static {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, BindError>;
+    ) -> Result<SecureVec, BindError>;
     /// The inverse, core's reference map applied to `open`'s CONFIG and CORE_CFG values (§11.2 `take_settled`),
     /// for a bag bound by `bind` or `bind_any`: every `{"$secret": n}`, `{"$trust": n}` and `{"$dest": n}` back
     /// to the operator's original text for `instance`; and at every `refs` entry (D_REF_PATH), a JSON string

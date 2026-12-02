@@ -64,10 +64,8 @@ mod fixture {
         }
 
         fn describe(d: &mut Describe<'_>) {
-            d.schema(r#"{"type":"object"}"#).endpoint_path(
-                busbar_plugin_sdk::records::endpoint_purpose::FETCH,
-                "/url",
-            );
+            d.schema(r#"{"type":"object"}"#)
+                .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/url");
         }
     }
 
@@ -96,10 +94,10 @@ fn bag(head: &[u8], password: &[u8], tail: &[u8]) -> SecureVec {
     out
 }
 
-/// Check, then open, the instance whose settings are `config` on a harness `admit` makes (the test's admission
-/// through the real binder); everything dropped.
-fn check_and_open(admit: &dyn Fn() -> Harness, password: &[u8]) {
-    let h = admit();
+/// Check, then open, the instance whose settings are `config`, through the real binder; everything dropped.
+fn check_and_open(password: &[u8]) {
+    let h = Harness::admit_with_binder(fixture::PLUGIN.plugin(), FakeNeeds::new(), binder())
+        .unwrap_or_else(|refusal| panic!("the fixture is admitted: {refusal}"));
     let config = bag(
         br#"{"url":"https://user:"#,
         password,
@@ -132,26 +130,18 @@ fn assert_clean(freed: Freed, needle: &[u8]) {
 
 #[test]
 fn a_password_in_a_settings_url_is_in_no_freed_block_after_check_and_open() {
-    let admit = || {
-        Harness::admit_with_binder(fixture::PLUGIN.plugin(), FakeNeeds::new(), binder())
-            .unwrap_or_else(|refusal| panic!("the fixture is admitted: {refusal}"))
-    };
-    check_and_open(&admit, CANARY);
+    check_and_open(CANARY);
     for needle in [CANARY, FRAGMENT, HEX, BASE64] {
-        let freed = WATCH.armed(needle, || check_and_open(&admit, CANARY));
+        let freed = WATCH.armed(needle, || check_and_open(CANARY));
         assert_clean(freed, needle);
     }
 }
 
 #[test]
 fn an_escaped_password_in_a_settings_url_is_in_no_freed_block_after_check_and_open() {
-    let admit = || {
-        Harness::admit_with_binder(fixture::PLUGIN.plugin(), FakeNeeds::new(), binder())
-            .unwrap_or_else(|refusal| panic!("the fixture is admitted: {refusal}"))
-    };
-    check_and_open(&admit, ESCAPED);
+    check_and_open(ESCAPED);
     for needle in [CANARY, ESCAPED, FRAGMENT] {
-        let freed = WATCH.armed(needle, || check_and_open(&admit, ESCAPED));
+        let freed = WATCH.armed(needle, || check_and_open(ESCAPED));
         assert_clean(freed, needle);
     }
 }

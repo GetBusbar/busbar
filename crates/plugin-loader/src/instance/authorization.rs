@@ -27,8 +27,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use busbar_contract::json::{self, JsonType, JsonValueTrait as _};
 use busbar_contract::net::{self, IpAddr, Ipv6Addr};
+use busbar_contract::secure::{SecureJson, SecureJsonView, SecureString};
 use busbar_plugin_sdk::auth::{AUTHORIZATION_ENDPOINT_MAX, FB_LOGIN_REDIRECT};
 use busbar_plugin_sdk::fail::{refused, CallError, FaultReason};
 use busbar_plugin_sdk::host_side::answer::Answer;
@@ -36,7 +36,7 @@ use busbar_plugin_sdk::host_side::codec::auth::decode_authorization_statement;
 use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
 
-use super::operator_hosts::{at_browser_redirect_positions, every_browser_redirect_value};
+use super::operator_hosts::at_browser_redirect_positions;
 use super::{Described, InstanceSpec, OpenError, Registry};
 
 /// What one auth instance's open pinned for its generation (INTERFACE-MOVE row 26).
@@ -109,22 +109,26 @@ pub fn pinned_origin(text: &str) -> Result<Box<str>, &'static str> {
 }
 
 /// Every operator value at a browser-redirect position of `paths` in the bag `config` (a JSON null is no value),
-/// as (concrete pointer, the plain string when the value is one), in document order. Err: the image declares a
-/// browser-redirect position and the bag is not JSON (2A R4: gate 2 cannot be judged, the open is refused).
+/// as (concrete pointer, the plain string when the value is one, in custody), in document order. Err: the image
+/// declares a browser-redirect position and the bag is not JSON (2A R4: gate 2 cannot be judged, the open is
+/// refused).
 pub(crate) fn held_values(
     config: &[u8],
     paths: &[EndpointPath],
-) -> Result<Vec<(String, Option<String>)>, ()> {
+) -> Result<Vec<(String, Option<SecureString>)>, ()> {
     if !paths.iter().any(|p| p.purpose == Purpose::BrowserRedirect) {
         return Ok(Vec::new());
     }
-    let Ok(doc) = json::parse_value(config) else {
+    let Ok(doc) = SecureJson::parse(config) else {
         return Err(());
     };
-    Ok(at_browser_redirect_positions(&doc, paths)
+    Ok(at_browser_redirect_positions(doc.view(), paths)
         .into_iter()
-        .filter(|(_, node)| !matches!(node.get_type(), JsonType::Null))
-        .map(|(at, node)| (at, node.as_str().map(str::to_owned)))
+        .filter(|(_, node)| !node.is_null())
+        .map(|(at, node)| {
+            let text = node.as_text().map(|text| SecureString::from(text.expose()));
+            (at, text)
+        })
         .collect())
 }
 
@@ -147,35 +151,39 @@ fn not_json(name: &str, module: &str) -> OpenError {
 /// he wrote there. The first offending pointer; None when every value is his. `operator` None (not JSON) holds
 /// nothing.
 pub(crate) fn settled_unwritten_origin(
-    operator: Option<&json::Value>,
-    settled: &json::Value,
+    operator: Option<&SecureJson>,
+    settled: &SecureJson,
     paths: &[EndpointPath],
 ) -> Option<String> {
     if !paths.iter().any(|p| p.purpose == Purpose::BrowserRedirect) {
         return None;
     }
-    let written: Vec<&json::Value> = operator
-        .map(|doc| at_browser_redirect_positions(doc, paths))
+    let written: Vec<SecureJsonView<'_>> = operator
+        .map(|doc| at_browser_redirect_positions(doc.view(), paths))
         .unwrap_or_default()
         .into_iter()
         .map(|(_, node)| node)
-        .filter(|node| !matches!(node.get_type(), JsonType::Null))
+        .filter(|node| !node.is_null())
         .collect();
     let written_origins: Vec<Box<str>> = written
         .iter()
-        .filter_map(|node| node.as_str().and_then(|text| pinned_origin(text).ok()))
+        .filter_map(|node| {
+            node.as_text()
+                .and_then(|text| pinned_origin(text.expose()).ok())
+        })
         .collect();
-    // R11: every occurrence the bag holds, a repeated member included.
-    every_browser_redirect_value(settled, paths)
+    // R11: every value the bag holds. A settled bag holds one per position: one that repeats a member name was
+    // refused when it was read (`SecureJson::parse_settled`).
+    at_browser_redirect_positions(settled.view(), paths)
         .into_iter()
         .find(|(_, node)| {
-            if matches!(node.get_type(), JsonType::Null) {
+            if node.is_null() {
                 return false;
             }
-            let moved = match node.as_str().map(pinned_origin) {
+            let moved = match node.as_text().map(|text| pinned_origin(text.expose())) {
                 Some(Ok(origin)) => written_origins.contains(&origin),
                 // A string that pins nothing, or a reference object: only the same value he wrote there.
-                _ => written.contains(node),
+                _ => written.iter().any(|held| held.same(*node)),
             };
             !moved
         })
@@ -183,7 +191,7 @@ pub(crate) fn settled_unwritten_origin(
 }
 
 /// The origins the operator's values pin, deduplicated in order: each plain string that pins one.
-fn declared_origins(held: &[(String, Option<String>)]) -> Vec<Box<str>> {
+fn declared_origins(held: &[(String, Option<SecureString>)]) -> Vec<Box<str>> {
     let mut origins: Vec<Box<str>> = Vec::new();
     for origin in held
         .iter()
