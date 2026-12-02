@@ -404,6 +404,64 @@ fn test_response_headers_cfg_defaults_and_parses() {
     assert!(err.to_string().contains("unknown field"));
 }
 
+/// The standard security headers (testssl.sh: `HSTS not offered`, `security_headers --`) are ON by
+/// default, unlike the fingerprinting toggles: HSTS `max-age=31536000` with neither
+/// `includeSubDomains` nor `preload`, and `X-Content-Type-Options: nosniff`. Every part is the
+/// operator's to change, and each header can be switched off.
+#[test]
+fn security_response_headers_default_on_and_are_configurable() {
+    let default = serde_json::to_value(ResponseHeadersCfg::default()).expect("serializes");
+    assert_eq!(
+        default["strict_transport_security"],
+        serde_json::json!({
+            "enabled": true,
+            "max_age": 31_536_000_u64,
+            "include_subdomains": false,
+            "preload": false,
+        }),
+        "{default}"
+    );
+    assert_eq!(default["content_type_options"], serde_json::json!(true));
+
+    let cfg: ResponseHeadersCfg = busbar_contract::yaml::from_str(
+        "strict_transport_security:\n  max_age: 600\n  include_subdomains: true\n  preload: true\n\
+         content_type_options: false\n",
+    )
+    .expect("the security header keys parse");
+    let cfg = serde_json::to_value(cfg).expect("serializes");
+    assert_eq!(
+        cfg["strict_transport_security"],
+        serde_json::json!({
+            "enabled": true,
+            "max_age": 600,
+            "include_subdomains": true,
+            "preload": true,
+        }),
+        "{cfg}"
+    );
+    assert_eq!(cfg["content_type_options"], serde_json::json!(false));
+
+    let off: ResponseHeadersCfg =
+        busbar_contract::yaml::from_str("strict_transport_security: { enabled: false }")
+            .expect("HSTS can be switched off");
+    let off = serde_json::to_value(off).expect("serializes");
+    assert_eq!(
+        off["strict_transport_security"]["enabled"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        off["strict_transport_security"]["max_age"],
+        serde_json::json!(31_536_000_u64),
+        "an unstated part keeps its default"
+    );
+
+    let err = busbar_contract::yaml::from_str::<ResponseHeadersCfg>(
+        "strict_transport_security: { max_age: 1, typo: true }",
+    )
+    .expect_err("a typo'd HSTS key is refused");
+    assert!(err.to_string().contains("unknown field"), "{err}");
+}
+
 #[test]
 fn test_config_without_pools_parses() {
     let yaml = r#"
@@ -522,6 +580,7 @@ fn admin_listen_on_a_loopback_name_is_exposed_without_mtls() {
             cert: crate::config::secret::descriptor_reference("cert.pem"),
             key: crate::config::secret::descriptor_reference("key.pem"),
             client_ca: Some(crate::config::secret::descriptor_reference(ca)),
+            client_auth: Default::default(),
         });
         deploy.admin_require_mtls = require_mtls;
         resolve(&deploy, &defs)
@@ -564,6 +623,7 @@ fn admin_plane_boot_guard() {
             cert: crate::config::secret::descriptor_reference("cert.pem"),
             key: crate::config::secret::descriptor_reference("key.pem"),
             client_ca: Some(crate::config::secret::descriptor_reference(ca)),
+            client_auth: Default::default(),
         });
         deploy.admin_require_mtls = require_mtls;
         resolve(&deploy, &defs)
@@ -596,6 +656,101 @@ fn admin_plane_boot_guard() {
     assert!(build("0.0.0.0:8081", None, false).is_ok());
 }
 
+/// `client_auth` is `required` unless the operator writes `optional`; any other word is refused.
+#[test]
+fn tls_client_auth_parses_required_by_default_and_optional_on_request() {
+    let base = "cert: { module: fixture-source, settings: { slot: /c.pem } }\nkey: { module: fixture-source, settings: { slot: /k.pem } }\nclient_ca: { module: fixture-source, settings: { slot: /ca.pem } }\n";
+    let parse = |extra: &str| busbar_contract::yaml::from_str::<TlsCfg>(&format!("{base}{extra}"));
+    let mode = |extra: &str| {
+        let cfg = parse(extra).unwrap_or_else(|e| panic!("`{extra}` parses: {e}"));
+        format!("{cfg:?}")
+    };
+    assert!(mode("").contains("client_auth: Required"));
+    assert!(mode("client_auth: required").contains("client_auth: Required"));
+    assert!(mode("client_auth: optional").contains("client_auth: Optional"));
+    assert!(parse("client_auth: sometimes").is_err());
+}
+
+/// An admin listener is judged mTLS by whether it REQUIRES a client certificate. `optional` lets an
+/// anonymous client through, so it does not satisfy `admin_require_mtls`: a network-exposed admin
+/// plane with it is refused exactly as one with no `client_ca`, and the explicit waiver still lifts it.
+#[test]
+fn an_admin_listener_with_optional_client_auth_is_not_mtls() {
+    fn build(
+        admin_listen: &str,
+        client_auth: &str,
+        require_mtls: bool,
+    ) -> Result<RootCfg, Vec<String>> {
+        let mut defs = HashMap::new();
+        defs.insert(
+            "p".to_string(),
+            provider_def("acme", "https://api.example.com/v1"),
+        );
+        let mut deploy = base_deploy();
+        deploy
+            .providers
+            .insert("p".to_string(), provider_deploy("P_KEY"));
+        deploy.admin_listen = admin_listen.to_string();
+        deploy.admin_tls = Some(
+            busbar_contract::yaml::from_str::<TlsCfg>(&format!(
+                "cert: {{ module: fixture-source, settings: {{ slot: cert.pem }} }}\n\
+                 key: {{ module: fixture-source, settings: {{ slot: key.pem }} }}\n\
+                 client_ca: {{ module: fixture-source, settings: {{ slot: ca.pem }} }}\n\
+                 client_auth: {client_auth}\n"
+            ))
+            .expect("the admin tls block parses"),
+        );
+        deploy.admin_require_mtls = require_mtls;
+        resolve(&deploy, &defs)
+    }
+
+    assert!(build("0.0.0.0:8081", "required", true).is_ok());
+    let err = build("0.0.0.0:8081", "optional", true)
+        .expect_err("optional client auth is not mTLS on an exposed admin plane");
+    assert!(
+        err.iter()
+            .any(|e| e.starts_with("BUSBAR-3130") && e.contains("optional")),
+        "{err:?}"
+    );
+    assert!(build("0.0.0.0:8081", "optional", false).is_ok());
+    assert!(build("127.0.0.1:8081", "optional", true).is_ok());
+}
+
+/// `client_auth: optional` with no `client_ca` is refused at config validation, for the data-plane
+/// `tls:` and for `admin_tls:` alike.
+#[test]
+fn optional_client_auth_without_a_client_ca_is_refused_by_config_validation() {
+    let tls = || {
+        busbar_contract::yaml::from_str::<TlsCfg>(
+            "cert: { module: fixture-source, settings: { slot: cert.pem } }\n\
+             key: { module: fixture-source, settings: { slot: key.pem } }\n\
+             client_auth: optional\n",
+        )
+        .expect("the tls block parses")
+    };
+    let mut defs = HashMap::new();
+    defs.insert(
+        "p".to_string(),
+        provider_def("acme", "https://api.example.com/v1"),
+    );
+    for admin in [false, true] {
+        let mut deploy = base_deploy();
+        deploy
+            .providers
+            .insert("p".to_string(), provider_deploy("P_KEY"));
+        if admin {
+            deploy.admin_tls = Some(tls());
+        } else {
+            deploy.tls = Some(tls());
+        }
+        let err = resolve(&deploy, &defs).expect_err("optional without client_ca is refused");
+        let joined = err.join("\n");
+        assert!(
+            joined.contains("client_auth") && joined.contains("client_ca"),
+            "admin={admin}: {joined}"
+        );
+    }
+}
 #[test]
 fn with_no_plane_registered_pools_and_every_plane_section_refuse_cleanly() {
     if std::env::var_os("BUSBAR_CONFIG_EMPTY_REGISTRY_CHILD").is_none() {
@@ -1588,6 +1743,7 @@ fn test_debug_of_full_config_never_shows_resolved_secrets() {
         cert: crate::config::secret::descriptor_reference("/run/secrets/cert.pem"),
         key: crate::config::secret::descriptor_reference("BUSBAR_T_DEBUG_SECRET"),
         client_ca: None,
+        client_auth: Default::default(),
     });
     deploy
         .providers

@@ -1681,13 +1681,18 @@ impl Shared {
             .then_some(row.approve))
     }
 
+    /// A PENDING pushed request: live, and not the spent marker oauth-as 1.2 leaves under a used
+    /// handle (`is_spent`). A spent handle has nothing to consent to; it goes to the library, which
+    /// refuses it to the client (RFC 9126 s4, RFC 6749 s4.1.2.1).
     pub(crate) async fn pushed(
         &self,
         request_uri: &str,
     ) -> Result<Option<PushedAuthorizationRequest>, StorageError> {
         let now = now_time();
         self.lookup("par", request_uri, |mut b| {
-            b.pushed.remove(request_uri).filter(|p| p.expires_at > now)
+            b.pushed
+                .remove(request_uri)
+                .filter(|p| p.expires_at > now && !p.is_spent())
         })
         .await
     }

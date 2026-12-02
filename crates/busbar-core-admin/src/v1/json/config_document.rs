@@ -255,9 +255,7 @@ pub(super) async fn apply(
                     snapshot.config_version,
                 )));
             }
-            let prior = doc.document_patch.take().map(Ok)
-                .unwrap_or_else(|| DocumentPatch::from_value(json!({})))
-                .map_err(|error| AdminError::Validation(error.to_string()))?;
+            let prior = doc.document_patch.take().unwrap_or_else(DocumentPatch::empty);
             doc.document_patch = Some(prior.without_paths(&request.reset_document_paths)
                 .and_then(|prior| prior.updated(&request.document_patch))
                 .map_err(|error| AdminError::Validation(error.to_string()))?);
@@ -265,9 +263,7 @@ pub(super) async fn apply(
                 return Ok(Outcome::Value(Err(rejection)));
             }
             if request.providers_patch.is_some() || !request.reset_providers_paths.is_empty() {
-                let prior = doc.providers_patch.take().map(Ok)
-                    .unwrap_or_else(|| DocumentPatch::from_value(json!({})))
-                    .map_err(|error| AdminError::Validation(error.to_string()))?;
+                let prior = doc.providers_patch.take().unwrap_or_else(DocumentPatch::empty);
                 let prior = prior.without_paths(&request.reset_providers_paths)
                     .map_err(|error| AdminError::Validation(error.to_string()))?;
                 doc.providers_patch = Some(match request.providers_patch.as_ref() {
@@ -597,6 +593,18 @@ fn restart_paths(paths: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// The admin request read as the route reads it: from its JSON bytes.
+    fn request(value: serde_json::Value) -> Result<DocumentRequest, serde_json::Error> {
+        serde_json::from_slice(&serde_json::to_vec(&value).unwrap())
+    }
+
+    /// A request-shaped patch from a test tree, through its JSON bytes.
+    fn patch_of(
+        value: serde_json::Value,
+    ) -> Result<DocumentPatch, busbar_kernel::config::document_patch::PatchError> {
+        DocumentPatch::parse(&serde_json::to_vec(&value).unwrap())
+    }
+
     fn providers(body: &str) -> busbar_kernel::config::IdentityProviders {
         busbar_kernel::config::deploy_from_yaml_str(
             &format!("identity-providers:\n{body}"),
@@ -660,12 +668,12 @@ mod tests {
     #[test]
     fn document_request_refuses_retired_persist_in_every_form() {
         for value in [json!(true), json!(false), json!(null), json!("yes")] {
-            assert!(serde_json::from_value::<DocumentRequest>(json!({
+            assert!(request(json!({
                 "document_patch": {}, "persist": value,
             }))
             .is_err());
         }
-        assert!(serde_json::from_value::<DocumentRequest>(json!({"document_patch": {}})).is_ok());
+        assert!(request(json!({"document_patch": {}})).is_ok());
     }
 
     /// Core's one every-walk list shadows a document edit only under the fallback plane's root
@@ -690,7 +698,7 @@ mod tests {
             global_hooks: vec!["h".to_owned()],
             ..OverlayDoc::default()
         };
-        let set = |path: &str| DocumentPatch::from_value(json!({"set": {path: ["x"]}})).unwrap();
+        let set = |path: &str| patch_of(json!({"set": {path: ["x"]}})).unwrap();
         assert_eq!(
             shadowed_path(&doc, &set("/pools/hooks"))
                 .unwrap()
@@ -717,13 +725,13 @@ mod tests {
             "/listen",
         ] {
             for value in [json!([]), serde_json::Value::Null, json!({})] {
-                let patch = DocumentPatch::from_value(json!({"set": {path: value}})).unwrap();
+                let patch = patch_of(json!({"set": {path: value}})).unwrap();
                 assert!(
                     requires_source_binding(Some(&patch), &[]),
                     "source binding omitted set {path}"
                 );
             }
-            let patch = DocumentPatch::from_value(json!({"remove": [path]})).unwrap();
+            let patch = patch_of(json!({"remove": [path]})).unwrap();
             assert!(
                 requires_source_binding(Some(&patch), &[]),
                 "source binding omitted remove {path}"
@@ -733,7 +741,7 @@ mod tests {
                 "source binding omitted reset {path}"
             );
         }
-        let empty = DocumentPatch::from_value(json!({})).unwrap();
+        let empty = patch_of(json!({})).unwrap();
         assert!(!requires_source_binding(Some(&empty), &[]));
         assert!(!requires_source_binding(None, &[]));
     }
@@ -744,9 +752,9 @@ mod tests {
             json!({"document_patch": {"$stages": []}}),
             json!({"document_patch": {}, "providers_patch": {"$stages": []}}),
         ] {
-            assert!(serde_json::from_value::<DocumentRequest>(body).is_err());
+            assert!(request(body).is_err());
         }
-        assert!(serde_json::from_value::<DocumentRequest>(
+        assert!(request(
             json!({"document_patch": {"set": {"/pools/example/members/-": "example/model"}}})
         )
         .is_ok());
@@ -761,11 +769,11 @@ mod tests {
         assert!(is_document_request(
             br#"{"document_patch":{"set":{"/secret":"hidden"}}}"#
         ));
-        assert!(serde_json::from_value::<DocumentRequest>(json!({
+        assert!(request(json!({
             "document_patch": {}, "limits": {"request_body_max_bytes": 12}
         }))
         .is_err());
-        assert!(serde_json::from_value::<DocumentRequest>(json!({
+        assert!(request(json!({
             "document_patch": {}, "reset_document_paths": ["/listen"]
         }))
         .is_ok());
@@ -779,7 +787,7 @@ mod tests {
             ),
             ..Default::default()
         };
-        let edit = |path: &str| DocumentPatch::from_value(json!({"set": {path: 19}})).unwrap();
+        let edit = |path: &str| patch_of(json!({"set": {path: 19}})).unwrap();
         assert_eq!(
             shadowed_path(&doc, &edit("/limits/request_body_max_bytes"))
                 .unwrap()
@@ -911,7 +919,7 @@ mod tests {
     fn document_mode_schema_and_generic_route_are_published() {
         let parses = |value: &serde_json::Value| {
             if value.get("document_patch").is_some() {
-                serde_json::from_value::<DocumentRequest>(value.clone()).is_ok()
+                request(value.clone()).is_ok()
             } else {
                 serde_json::from_value::<busbar_kernel::config::overlay::RootSettings>(
                     value.clone(),

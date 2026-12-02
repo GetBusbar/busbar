@@ -488,8 +488,8 @@ fn a_private_reach_refusal_is_audited_once_per_instance_per_window() {
 fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_position() {
     let paths = fetch(&["/url", "/host", "/nodes/*"]);
     let unwritten = |operator: &str, settled: &str| {
-        let operator = json::parse_value(operator.as_bytes()).ok();
-        let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
+        let operator = SecureJson::parse(operator.as_bytes()).ok();
+        let settled = SecureJson::parse_settled(settled.as_bytes()).expect("a settled bag");
         settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
     };
     // Unchanged; the same authority as a URL; moved to another position; or moved out of the declared positions.
@@ -899,8 +899,8 @@ fn admission_overlap_walks_every_core_written_position_and_the_caller_upstreams(
 fn a_settled_bag_may_not_put_a_reference_at_a_fetch_position_the_operator_did_not() {
     let paths = fetch(&["/url", "/addr"]);
     let unwritten = |operator: &str, settled: &str| {
-        let operator = json::parse_value(operator.as_bytes()).ok();
-        let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
+        let operator = SecureJson::parse(operator.as_bytes()).ok();
+        let settled = SecureJson::parse_settled(settled.as_bytes()).expect("a settled bag");
         settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
     };
     assert_eq!(
@@ -987,12 +987,8 @@ fn a_discovered_endpoint_reaches_a_private_address_only_at_an_authority_the_oper
 /// endpoint (admission refuses one overlapping it), so the settle check never judges it and needs no exception;
 /// every declared `fetch` position is still judged, core's value there included.
 fn introduced(operator: &str, settled: &str) -> Option<String> {
-    let operator = busbar_contract::json::parse_value(operator.as_bytes())
-        .ok()
-        .unwrap();
-    let settled = busbar_contract::json::parse_value(settled.as_bytes())
-        .ok()
-        .unwrap();
+    let operator = SecureJson::parse(operator.as_bytes()).ok().unwrap();
+    let settled = SecureJson::parse_settled(settled.as_bytes()).ok().unwrap();
     let paths = fetch(&["/url", "/other"]);
     settled_unwritten_host(Some(&operator), &settled, &paths, &[])
 }
@@ -1142,8 +1138,8 @@ fn a_comma_host_list_names_each_listed_host_at_its_own_port() {
 fn a_settled_host_list_may_not_add_a_host_the_operators_list_lacks() {
     let paths = fetch(&["/url", "/host"]);
     let unwritten = |operator: &str, settled: &str| {
-        let operator = json::parse_value(operator.as_bytes()).ok();
-        let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
+        let operator = SecureJson::parse(operator.as_bytes()).ok();
+        let settled = SecureJson::parse_settled(settled.as_bytes()).expect("a settled bag");
         settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
     };
     let operator = r#"{"url":"postgres://u@a.internal:5432,b.internal:5433/d"}"#;

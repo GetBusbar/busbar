@@ -34,7 +34,7 @@ fn bag(head: &[u8], tail: &[u8]) -> SecureVec {
 }
 
 /// `resolve_refs` of the harness binder, which resolves inline.
-fn resolved(binder: &MemBinder, bound: Vec<u8>) -> SecureVec {
+fn resolved(binder: &MemBinder, bound: SecureVec) -> SecureVec {
     let refs = no_refs();
     let mut resolving = binder.resolve_refs(1, 0, bound, &*refs);
     let Poll::Ready(resolved) = resolving

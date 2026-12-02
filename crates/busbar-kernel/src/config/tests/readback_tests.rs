@@ -126,6 +126,7 @@ fn tls_is_presence_only_including_secret_reference_settings() {
         )
         .unwrap(),
         client_ca: None,
+        client_auth: Default::default(),
     };
     let view = tls_view(Some(&tls));
     assert_eq!(view["present"], true);

@@ -1671,7 +1671,8 @@ pub use busbar_kernel::config::sections::{store_required, SecretModuleCfg, Store
 
 pub use busbar_kernel::config::sections::{
     default_response_headers_server_timing, AdvancedCfg, AuditCfg, ClientAddressCfg, OutboundCfg,
-    ResponseHeadersCfg, DEFAULT_AUDIT_SEAL_EVERY_MS, DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
+    ResponseHeadersCfg, StrictTransportSecurityCfg, DEFAULT_AUDIT_SEAL_EVERY_MS,
+    DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
 };
 
 pub use busbar_kernel::config::sections::{ConfigMgmtCfg, ExportDefCfg, ExportDefs, RateEntryCfg};
@@ -2373,18 +2374,24 @@ fn resolve_advised(
     // acceptance is refused by the validation pass (`listener_acceptance::refusals`).
     let listener_acceptances = listener_acceptance::resolve(deploy, &mut errors);
 
+    for (section, tls) in [("tls", &deploy.tls), ("admin_tls", &deploy.admin_tls)] {
+        if let Some(Err(e)) = tls.as_ref().map(TlsCfg::check) {
+            errors.push(coded::config_section_invalid(format!("{section}: {e}")).into());
+        }
+    }
+
     {
         let admin_listen = &deploy.admin_listen;
         let exposed = !bind_is_loopback(admin_listen);
         let has_client_mtls = deploy
             .admin_tls
             .as_ref()
-            .is_some_and(|t| t.client_ca.is_some());
+            .is_some_and(|t| t.requires_client_cert());
         if exposed && !has_client_mtls && deploy.admin_require_mtls {
             errors.push(
                 coded::config_admin_listener_exposed(format!(
                 "admin_listen '{admin_listen}' is network-exposed but the admin plane has no mTLS \
-                 (admin_tls.client_ca is unset). Require client certificates by supplying \
+                 (admin_tls.client_ca is unset, or admin_tls.client_auth is optional). Require client certificates by supplying \
                  admin_tls.client_ca, bind admin_listen to loopback, or set admin_require_mtls: \
                  false to deliberately run a token-only admin plane (e.g. behind a mesh)."
             ))
