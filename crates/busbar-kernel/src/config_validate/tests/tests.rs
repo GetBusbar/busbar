@@ -55,6 +55,7 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
             module: "inert-store-metadata".into(),
             settings: Default::default(),
             insecure_transport: None,
+            private_reach: None,
         }),
         secrets: std::collections::BTreeMap::new(),
         global_hooks: Vec::new(),
@@ -2676,4 +2677,27 @@ fn delegated_mint_max_ttl_above_24h_is_refused() {
         ..enabled_block()
     });
     assert!(errs.is_empty(), "24h is the cap itself: {errs:?}");
+}
+
+#[test]
+fn watch_lines_enforce_the_approved_ceiling_and_memory_must_be_addressable() {
+    let mut limits = config::LimitsResolved {
+        plane_watch_lines: 4096,
+        ..Default::default()
+    };
+    let mut errors = Vec::new();
+    super::validate_limits(&limits, &mut errors);
+    assert!(errors.is_empty());
+    limits.plane_watch_lines = 4097;
+    super::validate_limits(&limits, &mut errors);
+    assert!(errors
+        .iter()
+        .any(|error| error.contains("plane_watch_lines")));
+    errors.clear();
+    limits.plane_watch_lines = 0;
+    limits.watch_memory_bytes = usize::MAX;
+    super::validate_limits(&limits, &mut errors);
+    assert!(errors
+        .iter()
+        .any(|error| error.contains("watch_memory_bytes")));
 }

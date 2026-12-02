@@ -1317,6 +1317,24 @@ pub fn decode_need(body: &[u8]) -> Result<Need<'_>, NeedErr> {
 fn decode_record<'a>(rec: &NeedRec, args: [&'a [u8]; 4]) -> Result<RecordNeed<'a>, NeedErr> {
     let [key, value, a2, a3] = args;
     ensure(rec.secret == 0 && rec.trust == 0 && a2.is_empty() && a3.is_empty())?;
+    // H-OUTBOUND-AUTHZ N1: REC_SEALED on GET, PUT or CLAIM, each otherwise exactly its plain op's shape.
+    if rec.flags & need_flag::REC_SEALED != 0 {
+        return match rec.flags & !need_flag::REC_SEALED {
+            need_flag::REC_GET => {
+                ensure(rec.a == 0 && rec.b == 0 && value.is_empty())?;
+                Ok(RecordNeed::GetSealed(key))
+            }
+            need_flag::REC_PUT => {
+                ensure(rec.b == 0)?;
+                Ok(RecordNeed::PutSealed(key, value, rec.a))
+            }
+            need_flag::REC_CLAIM => {
+                ensure(rec.b == 0)?;
+                Ok(RecordNeed::ClaimSealed(key, value, rec.a))
+            }
+            _ => Err(INVALID),
+        };
+    }
     match rec.flags {
         need_flag::REC_GET | need_flag::REC_DEL => {
             ensure(rec.a == 0 && rec.b == 0 && value.is_empty())?;
@@ -1797,6 +1815,89 @@ mod tests {
             assert_eq!(limit(class, max_body), Ok((false, max_body)));
         }
         assert_eq!(limit(class, 0), Ok((false, 0)));
+    }
+
+    /// H-OUTBOUND-AUTHZ N1: REC_SEALED decodes on GET, PUT and CLAIM to their sealed Needs, with the plain op's
+    /// arguments; on DEL, LIST or COMMIT, or beside an unknown bit, it is INVALID. The plain ops decode unchanged.
+    #[test]
+    fn rec_sealed_decodes_on_get_put_and_claim_only() {
+        use crate::need::need_flag::{
+            REC_CLAIM, REC_COMMIT, REC_DEL, REC_GET, REC_LIST, REC_PUT, REC_SEALED,
+        };
+        let decode = |flags: u32, a: u64, args: [&[u8]; 4]| {
+            let bytes = body(op::RECORD, flags, a, 0, 0, 0, args);
+            match decode_need(&bytes) {
+                Ok(Need::Record(n)) => Ok(match n {
+                    RecordNeed::GetSealed(key) => ("get-sealed", key.to_vec(), Vec::new(), 0),
+                    RecordNeed::PutSealed(key, value, ttl) => {
+                        ("put-sealed", key.to_vec(), value.to_vec(), ttl)
+                    }
+                    RecordNeed::ClaimSealed(key, value, ttl) => {
+                        ("claim-sealed", key.to_vec(), value.to_vec(), ttl)
+                    }
+                    RecordNeed::Get(key) => ("get", key.to_vec(), Vec::new(), 0),
+                    RecordNeed::Put(key, value, ttl) => ("put", key.to_vec(), value.to_vec(), ttl),
+                    RecordNeed::Claim(key, value, ttl) => {
+                        ("claim", key.to_vec(), value.to_vec(), ttl)
+                    }
+                    RecordNeed::Del(_) | RecordNeed::List(..) | RecordNeed::Commit(_) => {
+                        ("other", Vec::new(), Vec::new(), 0)
+                    }
+                }),
+                Ok(_) => Err(NeedErr::Invalid),
+                Err(error) => Err(error),
+            }
+        };
+        assert_eq!(
+            decode(REC_GET | REC_SEALED, 0, [b"k", E, E, E]),
+            Ok(("get-sealed", b"k".to_vec(), Vec::new(), 0))
+        );
+        assert_eq!(
+            decode(REC_PUT | REC_SEALED, 60, [b"k", b"v", E, E]),
+            Ok(("put-sealed", b"k".to_vec(), b"v".to_vec(), 60))
+        );
+        assert_eq!(
+            decode(REC_CLAIM | REC_SEALED, 600, [b"k", b"v", E, E]),
+            Ok(("claim-sealed", b"k".to_vec(), b"v".to_vec(), 600))
+        );
+        assert_eq!(
+            decode(REC_GET, 0, [b"k", E, E, E]),
+            Ok(("get", b"k".to_vec(), Vec::new(), 0))
+        );
+        assert_eq!(
+            decode(REC_PUT, 60, [b"k", b"v", E, E]),
+            Ok(("put", b"k".to_vec(), b"v".to_vec(), 60))
+        );
+        assert_eq!(
+            decode(REC_CLAIM, 600, [b"k", b"v", E, E]),
+            Ok(("claim", b"k".to_vec(), b"v".to_vec(), 600))
+        );
+        // A sealed GET is still a GET: no value, no TTL.
+        assert_eq!(
+            decode(REC_GET | REC_SEALED, 1, [b"k", E, E, E]),
+            Err(NeedErr::Invalid)
+        );
+        assert_eq!(
+            decode(REC_GET | REC_SEALED, 0, [b"k", b"v", E, E]),
+            Err(NeedErr::Invalid)
+        );
+        for sub in [REC_DEL, REC_LIST, REC_COMMIT] {
+            assert_eq!(
+                decode(sub | REC_SEALED, 0, [b"k", E, E, E]),
+                Err(NeedErr::Invalid),
+                "{sub}: REC_SEALED is GET/PUT/CLAIM only"
+            );
+        }
+        assert_eq!(
+            decode(REC_GET | REC_SEALED | 0x10, 0, [b"k", E, E, E]),
+            Err(NeedErr::Invalid),
+            "an unknown bit beside REC_SEALED"
+        );
+        assert_eq!(
+            decode(REC_SEALED, 0, [b"k", E, E, E]),
+            Err(NeedErr::Invalid),
+            "REC_SEALED alone names no op"
+        );
     }
 
     #[test]

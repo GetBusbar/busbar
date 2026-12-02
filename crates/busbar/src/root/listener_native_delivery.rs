@@ -469,6 +469,14 @@ impl RegisteredResponse {
         if let Some(stamp) = binding.stamp() {
             super::answer::stamp_head(&mut response, stamp);
         }
+        // `telemetry.response_headers`' security headers, on every answer's head likewise: HSTS
+        // only over TLS, and never in place of a header the answer already carries.
+        let status = response.status();
+        busbar_kernel::router::stamp_security_headers(
+            status,
+            response.headers_mut(),
+            binding.connection().tls(),
+        );
         let run = async {
             let mut response = ResponsePieces::new(response, source.clone())?;
             if let Some(admin) = response.take_admin() {

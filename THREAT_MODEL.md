@@ -163,7 +163,8 @@ containing `:` and no query string; it is not a general fuzz of path encodings.
 The control plane must not be reachable from the data port and must not be silently exposed.
 **Mitigation:** admin routes, and plugin routes declared at admin level, are mounted only on the
 admin listener (`crates/busbar/src/main.rs`, `crates/busbar-kernel/src/router.rs`). Boot is refused
-when the admin listener binds anything but loopback or `localhost` without `admin_tls.client_ca`,
+when the admin listener binds anything but loopback or `localhost` without `admin_tls.client_ca` (or with
+`admin_tls.client_auth: optional`, which lets a client without a certificate through and so is not mTLS),
 unless `admin_require_mtls: false` is set explicitly; the retired `admin_insecure` key is refused and
 the first-boot migration rewrites it (`crates/busbar-kernel/src/config/mod.rs`, `crates/busbar-migrate/src/legacy_markers.rs`). A hostname is treated as exposed without resolving
 it. The admin scope a request needs is derived from method and path only, never the body

@@ -166,6 +166,15 @@
       "kind": "struct",
       "transparent": false
     },
+    "ClientAuth": {
+      "deny_unknown_fields": false,
+      "kind": "enum",
+      "transparent": false,
+      "variants": [
+        "optional",
+        "required"
+      ]
+    },
     "ConfigMgmtCfg": {
       "deny_unknown_fields": true,
       "fields": {
@@ -762,6 +771,18 @@
         "upstream_request_timeout_secs": {
           "optional": true,
           "type": "u64"
+        },
+        "caller_watch_reauth_s": {
+          "optional": true,
+          "type": "u64"
+        },
+        "plane_watch_lines": {
+          "optional": true,
+          "type": "usize"
+        },
+        "watch_memory_bytes": {
+          "optional": true,
+          "type": "usize"
         }
       },
       "kind": "struct",
@@ -1309,6 +1330,10 @@
     "ResponseHeadersCfg": {
       "deny_unknown_fields": true,
       "fields": {
+        "content_type_options": {
+          "optional": true,
+          "type": "bool"
+        },
         "route_policy": {
           "optional": true,
           "type": "bool"
@@ -1316,6 +1341,10 @@
         "server_timing": {
           "optional": true,
           "type": "bool"
+        },
+        "strict_transport_security": {
+          "optional": true,
+          "type": "StrictTransportSecurityCfg"
         }
       },
       "kind": "struct",
@@ -1542,12 +1571,39 @@
       "kind": "struct",
       "transparent": false
     },
+    "StrictTransportSecurityCfg": {
+      "deny_unknown_fields": true,
+      "fields": {
+        "enabled": {
+          "optional": true,
+          "type": "bool"
+        },
+        "include_subdomains": {
+          "optional": true,
+          "type": "bool"
+        },
+        "max_age": {
+          "optional": true,
+          "type": "u64"
+        },
+        "preload": {
+          "optional": true,
+          "type": "bool"
+        }
+      },
+      "kind": "struct",
+      "transparent": false
+    },
     "TlsCfg": {
       "deny_unknown_fields": true,
       "fields": {
         "cert": {
           "optional": false,
           "type": "SecretRef"
+        },
+        "client_auth": {
+          "optional": true,
+          "type": "ClientAuth"
         },
         "client_ca": {
           "optional": true,

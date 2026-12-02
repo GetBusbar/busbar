@@ -257,6 +257,8 @@ pub trait NeedIo: Send + Sync + 'static {
 struct Dialer<'a, R: Resolve> {
     judge: &'a Judge<R>,
     checked: &'a NetworkPermit,
+    /// The instance's `busbar_egress_private_reach_total` cell when the permit is lifted.
+    lifted: Option<busbar_kernel::telemetry::CounterSlot>,
 }
 
 impl<R: Resolve> Admission for Dialer<'_, R> {
@@ -284,16 +286,23 @@ impl<R: Resolve> Admission for Dialer<'_, R> {
             if actual != self.checked.endpoint {
                 return Err(NeedErr::Denied);
             }
-            self.judge
+            // H-OUTBOUND-AUTHZ §3.10: a lifted permit is judged under its lifted class; the guard's metadata,
+            // obfuscated and resolved-address refusals are its own and hold at this dial as at every dial.
+            let route = self
+                .judge
                 .plan(
                     host,
                     port,
-                    self.checked.class(),
+                    self.checked.judged_class(),
                     self.checked.private_reach(),
                     secured,
                     (self.checked.instance, self.checked.registration),
                 )
-                .await
+                .await?;
+            if let Some(slot) = self.lifted {
+                slot.incr();
+            }
+            Ok(route)
         })
     }
 }
@@ -348,6 +357,8 @@ fn record_err(e: RecordsDenied) -> NeedErr {
         RecordsDenied::Quota | RecordsDenied::TooLarge => NeedErr::Limit,
         RecordsDenied::Unavailable => NeedErr::Unavailable,
         RecordsDenied::Invalid => NeedErr::Invalid,
+        // Permanent (no `store:`, no at-rest key): the one RECORD answer that is DENIED.
+        RecordsDenied::Refused => NeedErr::Denied,
     }
 }
 
@@ -409,6 +420,8 @@ where
     certs: CertDigests,
     reported: Reported,
     admitted: policy::Admitted,
+    /// `busbar_egress_private_reach_total`: the dials admitted under an instance's `private_reach` lift.
+    lifted: policy::Lifted,
 }
 
 /// Idle conns kept per key.
@@ -446,6 +459,7 @@ where
             certs: CertDigests::default(),
             reported: Reported::default(),
             admitted: policy::Admitted::default(),
+            lifted: policy::Lifted::default(),
         }
     }
 
@@ -457,6 +471,7 @@ where
         self.certs.forget(instance);
         self.reported.forget(instance);
         self.admitted.forget(instance);
+        self.lifted.forget(instance);
     }
 
     fn network(
@@ -683,6 +698,9 @@ where
         let dialer = Dialer {
             judge: &self.judge,
             checked: &checked,
+            lifted: checked
+                .lifted
+                .then(|| self.lifted.slot(cx.instance, cx.name)),
         };
         if !checked.lease.live() {
             return Err(NeedErr::Denied);
@@ -744,6 +762,34 @@ where
                 let won = self
                     .records
                     .claim(cx, scope, key, value, ttl)
+                    .await
+                    .map_err(record_err)?;
+                res.set(u64::from(won), 0);
+            }
+            RecordNeed::GetSealed(key) => {
+                let mut put = Ok(());
+                let found = self
+                    .records
+                    .get_sealed(cx, scope, key, &mut |v: &[u8]| {
+                        put = sized(v).and_then(|()| res.put0(v));
+                    })
+                    .await
+                    .map_err(record_err)?;
+                put?;
+                res.set(u64::from(found), 0);
+            }
+            RecordNeed::PutSealed(key, value, ttl) => {
+                sized(value)?;
+                self.records
+                    .put_sealed(cx, scope, key, value, ttl)
+                    .await
+                    .map_err(record_err)?;
+            }
+            RecordNeed::ClaimSealed(key, value, ttl) => {
+                sized(value)?;
+                let won = self
+                    .records
+                    .claim_sealed(cx, scope, key, value, ttl)
                     .await
                     .map_err(record_err)?;
                 res.set(u64::from(won), 0);
@@ -985,19 +1031,23 @@ where
                     ),
                     None => {
                         let (host, port) = split_dest(&dest)?;
-                        (
-                            self.judge
-                                .plan(
-                                    host,
-                                    port,
-                                    class,
-                                    checked.private_reach(),
-                                    p.bits != TLS_NONE,
-                                    (checked.instance, checked.registration),
-                                )
-                                .await?,
-                            None,
-                        )
+                        // H-OUTBOUND-AUTHZ §3.10: judged under the lifted class when the operator's
+                        // `private_reach` names the origin; every guard refusal holds unchanged.
+                        let route = self
+                            .judge
+                            .plan(
+                                host,
+                                port,
+                                checked.judged_class(),
+                                checked.private_reach(),
+                                p.bits != TLS_NONE,
+                                (checked.instance, checked.registration),
+                            )
+                            .await?;
+                        if checked.lifted {
+                            self.lifted.slot(cx.instance, cx.name).incr();
+                        }
+                        (route, None)
                     }
                 };
                 let cert = match resolved_cert {
