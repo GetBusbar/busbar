@@ -191,6 +191,14 @@ impl<M: Members + ?Sized> Members for Mapped<'_, M> {
         self.inner.connect_required()
     }
 
+    fn challenge_url(&self) -> Option<Box<str>> {
+        self.inner.challenge_url()
+    }
+
+    async fn challenged(&mut self, member: &Candidate, challenge: &str) {
+        self.inner.challenged(member, challenge).await;
+    }
+
     fn caller_carrier(&self) -> Option<Box<str>> {
         self.inner.caller_carrier()
     }

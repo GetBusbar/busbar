@@ -109,6 +109,7 @@ pub(super) fn configured(
                 name: identity.clone(),
                 config: config.into(),
                 limits: busbar_kernel::appbuild::instance_limits(cfg, SECTION, identity),
+                private_reach: Box::default(),
             })
         })
         .collect()

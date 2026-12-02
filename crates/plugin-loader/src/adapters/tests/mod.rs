@@ -12,6 +12,7 @@ mod head_read;
 mod head_span;
 mod interface_move_plane;
 mod ledger_rows;
+mod member_refusal_fact;
 mod metric_labels;
 mod mount;
 mod origin_path;

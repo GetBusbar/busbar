@@ -143,6 +143,7 @@ impl Plan {
                 kind: KindCode::Hook,
                 identity: image,
                 limits: busbar_kernel::appbuild::instance_limits(cfg, "hooks", &word),
+                private_reach: busbar_kernel::appbuild::instance_reach(cfg, "hooks", &word),
                 name: word,
                 config: b"{}".to_vec().into(),
             })
@@ -303,6 +304,7 @@ pub(super) fn configured(cfg: &RootCfg) -> Result<Vec<Configured>, String> {
                     .into_exposed(&seal)
                     .into(),
                 limits: busbar_kernel::appbuild::instance_limits(cfg, "hooks", name),
+                private_reach: busbar_kernel::appbuild::instance_reach(cfg, "hooks", name),
             })
         })
         .collect()

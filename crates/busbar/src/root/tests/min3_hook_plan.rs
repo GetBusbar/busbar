@@ -79,6 +79,7 @@ fn instance(kind: KindCode, name: &str) -> Configured {
         name: name.into(),
         config: b"{}".to_vec().into(),
         limits: Default::default(),
+        private_reach: Box::default(),
     }
 }
 

@@ -184,6 +184,14 @@ pub mod need_flag {
     /// arg0 = nested REC_PRED*, REC_PUT*, REC_DEL* (generic tags, §3): one atomic commit (§12.5). Result a =
     /// commit::APPLIED or CONFLICT, b = 0-based index of the first failed predicate (CONFLICT only).
     pub const REC_COMMIT: u32 = 6;
+    /// Core 2.1 (the core contract's second number 1; H-OUTBOUND-AUTHZ N1, kind-generic; a 2.0 image never states it).
+    /// RECORD GET, PUT and CLAIM only: core seals the value at rest (AES-256-CTR, then HMAC-SHA256 under keys
+    /// HKDF-SHA256-derived from core's at-rest key, label `busbar.records.sealed.v1`, the MAC bound to the
+    /// instance's namespace, scope and key) and opens it on a sealed GET. The plugin never holds the key. A sealed
+    /// GET of a plain record, or a plain GET/LIST/EQUALS of a sealed one, is INVALID; the bit on DEL, LIST or
+    /// COMMIT is INVALID. DENIED (permanent, never an outage) when the config names no `store:` or the node has no
+    /// at-rest key; UNAVAILABLE / TIMEOUT are transient.
+    pub const REC_SEALED: u32 = 0x8;
     /// OPEN/FETCH: the stated egress class lives in bits 16..=19 (`(class << EGRESS_SHIFT) & EGRESS_MASK`).
     pub const EGRESS_SHIFT: u32 = 16;
     pub const EGRESS_MASK: u32 = 0xF_0000;
@@ -365,6 +373,24 @@ pub mod api {
         },
         /// One atomic commit: every predicate holds, then every mutation applies; else nothing applies.
         Commit(&'a Commit<'a>),
+        /// `Get` of a record written with `PutSealed`/`ClaimSealed` (`need_flag::REC_SEALED`): core opens the
+        /// sealed value and answers it as `RecordOut::Value`. A plain record read this way is `NeedErr::Invalid`.
+        GetSealed {
+            key: &'a [u8],
+        },
+        /// `Put`, the value sealed at rest by core (`need_flag::REC_SEALED`). Answers `RecordOut::Done`.
+        PutSealed {
+            key: &'a [u8],
+            value: &'a [u8],
+            ttl_s: u64,
+        },
+        /// `Claim`, the value sealed at rest by core (`need_flag::REC_SEALED`). Answers `RecordOut::Won`; a live
+        /// record of either form under the key is taken.
+        ClaimSealed {
+            key: &'a [u8],
+            value: &'a [u8],
+            ttl_s: u64,
+        },
     }
     /// Predicates and mutations of one commit (≤ commit::MAX_OPS in total). Encoded by abi as the generic
     /// REC_PRED/REC_PUT/REC_DEL records (the same bytes a plane writes inside COMMIT, §8.6).
@@ -1321,6 +1347,18 @@ pub mod api {
                 rec(need_flag::REC_GET, 0, 0),
                 [Arg::Bytes(key), EMPTY, EMPTY, EMPTY],
             ),
+            Record::GetSealed { key } => pending(
+                rec(need_flag::REC_GET | need_flag::REC_SEALED, 0, 0),
+                [Arg::Bytes(key), EMPTY, EMPTY, EMPTY],
+            ),
+            Record::PutSealed { key, value, ttl_s } => pending(
+                rec(need_flag::REC_PUT | need_flag::REC_SEALED, ttl_s, 0),
+                [Arg::Bytes(key), Arg::Bytes(value), EMPTY, EMPTY],
+            ),
+            Record::ClaimSealed { key, value, ttl_s } => pending(
+                rec(need_flag::REC_CLAIM | need_flag::REC_SEALED, ttl_s, 0),
+                [Arg::Bytes(key), Arg::Bytes(value), EMPTY, EMPTY],
+            ),
             Record::Put { key, value, ttl_s } => pending(
                 rec(need_flag::REC_PUT, ttl_s, 0),
                 [Arg::Bytes(key), Arg::Bytes(value), EMPTY, EMPTY],
@@ -1631,9 +1669,11 @@ pub mod api {
     fn record_out(record: Record<'_>, results: &mut Results<'_>) -> Result<RecordOut, NeedErr> {
         let res = results.next(op::RECORD)?;
         Ok(match record {
-            Record::Get { .. } => RecordOut::Value((res.a == 1).then(|| res.data0.to_vec())),
-            Record::Put { .. } | Record::Del { .. } => RecordOut::Done,
-            Record::Claim { .. } => RecordOut::Won(res.a == 1),
+            Record::Get { .. } | Record::GetSealed { .. } => {
+                RecordOut::Value((res.a == 1).then(|| res.data0.to_vec()))
+            }
+            Record::Put { .. } | Record::PutSealed { .. } | Record::Del { .. } => RecordOut::Done,
+            Record::Claim { .. } | Record::ClaimSealed { .. } => RecordOut::Won(res.a == 1),
             Record::List { .. } => RecordOut::List(
                 pairs(res.data0)
                     .map(|(key, value)| (key.to_vec(), value.to_vec()))
@@ -2273,6 +2313,111 @@ pub mod api {
                 let _ = core::future::Future::poll(fut.as_mut(), &mut cx);
             });
             assert!(polled.is_err());
+        }
+
+        /// H-OUTBOUND-AUTHZ N1: `Record::GetSealed` / `PutSealed` / `ClaimSealed` write the plain sub-op with the one
+        /// added bit `REC_SEALED` and otherwise exactly the plain Need's fields and arguments; their answers read as
+        /// the plain op's.
+        #[test]
+        fn a_sealed_record_need_is_the_plain_one_plus_rec_sealed() {
+            assert_eq!(
+                need_flag::REC_SEALED,
+                0x8,
+                "the lowest bit above the sub-op"
+            );
+            for sub in [
+                need_flag::REC_GET,
+                need_flag::REC_PUT,
+                need_flag::REC_CLAIM,
+                need_flag::REC_DEL,
+                need_flag::REC_LIST,
+                need_flag::REC_COMMIT,
+            ] {
+                assert_eq!(
+                    sub & need_flag::REC_SEALED,
+                    0,
+                    "{sub}: no sub-op holds the bit"
+                );
+                assert_eq!(
+                    sub & !0x7,
+                    0,
+                    "{sub}: the sub-op is the flags word's low three bits"
+                );
+            }
+            let pairs: [(Record<'_>, Record<'_>, u32); 3] = [
+                (
+                    Record::GetSealed { key: b"reg/c1" },
+                    Record::Get { key: b"reg/c1" },
+                    need_flag::REC_GET,
+                ),
+                (
+                    Record::PutSealed {
+                        key: b"reg/c1",
+                        value: b"client-secret",
+                        ttl_s: 90,
+                    },
+                    Record::Put {
+                        key: b"reg/c1",
+                        value: b"client-secret",
+                        ttl_s: 90,
+                    },
+                    need_flag::REC_PUT,
+                ),
+                (
+                    Record::ClaimSealed {
+                        key: b"reg/c1",
+                        value: b"client-secret",
+                        ttl_s: 600,
+                    },
+                    Record::Claim {
+                        key: b"reg/c1",
+                        value: b"client-secret",
+                        ttl_s: 600,
+                    },
+                    need_flag::REC_CLAIM,
+                ),
+            ];
+            for (sealed, plain, sub) in pairs {
+                let (rec, args) = written(&Req::Record(sealed));
+                let (plain_rec, plain_args) = written(&Req::Record(plain));
+                assert_eq!(rec.op, op::RECORD);
+                assert_eq!(rec.flags, sub | need_flag::REC_SEALED);
+                assert_eq!(plain_rec.flags, sub, "the plain Need is unchanged");
+                assert_eq!(
+                    (rec.a, rec.b, rec.secret, rec.trust),
+                    (plain_rec.a, plain_rec.b, plain_rec.secret, plain_rec.trust)
+                );
+                assert_eq!(args, plain_args);
+            }
+
+            let mut w = Reply::new();
+            result(&mut w, op::RECORD, 0, 1, 0, b"client-secret", b"");
+            result(&mut w, op::RECORD, 0, 1, 0, b"", b"");
+            result(&mut w, op::RECORD, 0, 0, 0, b"", b"");
+            let bytes = w.as_bytes();
+            let mut req = Req::Record(Record::GetSealed { key: b"reg/c1" });
+            assert!(matches!(
+                record_answer(&mut req, &mut Results::at(bytes, 0, 9)),
+                Ok(RecordOut::Value(Some(ref v))) if v == b"client-secret"
+            ));
+            let mut req = Req::Record(Record::PutSealed {
+                key: b"reg/c1",
+                value: b"s",
+                ttl_s: 0,
+            });
+            assert!(matches!(
+                record_answer(&mut req, &mut Results::at(bytes, 1, 9)),
+                Ok(RecordOut::Done)
+            ));
+            let mut req = Req::Record(Record::ClaimSealed {
+                key: b"regfloor/h",
+                value: b"1",
+                ttl_s: 600,
+            });
+            assert!(matches!(
+                record_answer(&mut req, &mut Results::at(bytes, 2, 9)),
+                Ok(RecordOut::Won(false))
+            ));
         }
     }
 }

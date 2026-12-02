@@ -1,5 +1,5 @@
 generic 2 0xb80fd7004d6ec6ba
-generic.minor 0
+generic.minor 1 0xf437a64c212d7a55
 store 3 0x30d421e9e4756a50
 secret 2 0x0134a70f6eafb221
 auth 3 0x871494ba5aa6da6f
@@ -9,8 +9,8 @@ plane 1 0x9901ca484715c01f
 transport 1 0x4d311699dfb91ee3
 store.added revision=1 floor=1 minor=0 0xcbf29ce484222325
 secret.added revision=1 floor=1 minor=0 0xcbf29ce484222325
-auth.added revision=1 floor=1 minor=0 0xcbf29ce484222325
+auth.added revision=2 floor=1 minor=0 0x78f0f838e6b596b0
 hook.added revision=1 floor=1 minor=0 0xcbf29ce484222325
 export.added revision=1 floor=1 minor=0 0xcbf29ce484222325
-plane.added revision=3 floor=1 minor=0 0x1d52fcf7d5b505b1
+plane.added revision=4 floor=1 minor=0 0x836d1b98abe9cd46
 transport.added revision=1 floor=1 minor=0 0xcbf29ce484222325
