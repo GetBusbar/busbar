@@ -991,3 +991,75 @@ fn the_member_challenge_seam_takes_free_added_numbers() {
             .all(|(_, v)| *v != plane::F_MEMBER_REFUSAL)
     );
 }
+
+/// Hook revision 2 (packaged guardrails, DESIGN v12 E2): PRIOR_TAIL takes the next free call number after
+/// CONTENT; the send/output keys take free numbers after S_GROUP and skip the retired 0x115 (S_STAGE_MODEL) and
+/// 0x119 (S_PLANE); STAGE_SEND is the next S_STAGE value; no key names a plane.
+#[test]
+fn the_guardrail_items_take_free_added_numbers() {
+    use hook::tag as h;
+    assert_eq!(h::PRIOR_TAIL, 0x0117);
+    assert!(is_call(h::PRIOR_TAIL));
+    assert!(
+        h::ADDED_LIST.contains(&h::PRIOR_TAIL),
+        "PRIOR_TAIL is ADDED"
+    );
+    assert!(!h::LIST.contains(&h::PRIOR_TAIL), "PRIOR_TAIL is not BASE");
+    assert!(!hook::RETIRED_TAGS.contains(&h::PRIOR_TAIL));
+    let added = [
+        ("S_WIRE_FORMAT", hook::S_WIRE_FORMAT, 0x11A),
+        ("S_RESEND", hook::S_RESEND, 0x11B),
+        ("S_DEADLINE_MS", hook::S_DEADLINE_MS, 0x11C),
+        ("S_FINAL", hook::S_FINAL, 0x11D),
+        ("S_GRANT", hook::S_GRANT, 0x11E),
+        ("S_RELEASE_LEN", hook::S_RELEASE_LEN, 0x11F),
+        ("S_PATH", hook::S_PATH, 0x120),
+        ("S_METHOD", hook::S_METHOD, 0x121),
+        ("S_MESSAGE_KIND", hook::S_MESSAGE_KIND, 0x122),
+        ("S_HEAD_PATH", hook::S_HEAD_PATH, 0x123),
+    ];
+    let base = [
+        hook::S_BUDGET_REMAINING_MICROS,
+        hook::S_USER_SUBJECT,
+        hook::S_ATTEMPT,
+        hook::S_PREVIOUS_FAILURE,
+        hook::S_OUTCOME,
+        hook::S_STATUS,
+        hook::S_ROUTING_POLICY,
+        hook::S_SET,
+        hook::S_INGRESS_PROTOCOL,
+        hook::S_KEY_ID,
+        hook::S_KEY_NAME,
+        hook::S_REMAINING_CANDIDATES,
+        hook::S_STAGE,
+        hook::S_CONTENT_TYPE,
+        hook::S_STAGE_MEMBER,
+        hook::S_GROUP,
+    ];
+    for (i, (name, key, frozen)) in added.iter().enumerate() {
+        assert_eq!(key, frozen, "hook::{name} has its frozen number");
+        assert!(!base.contains(key), "{name} is a new key");
+        assert!(
+            hook::RETIRED_VALUES.iter().all(|(_, v)| v != key),
+            "{name} reuses no retired key"
+        );
+        assert!(
+            added[..i].iter().all(|(_, k, _)| k != key),
+            "{name} is unique"
+        );
+    }
+    assert_eq!((hook::STAGE_SEND, hook::STAGE_SEND_SINCE), (5, 2));
+    for stage in [
+        hook::STAGE_CANDIDATE,
+        hook::STAGE_ROUTING,
+        hook::STAGE_RESPONSE,
+        hook::STAGE_OUTPUT,
+    ] {
+        assert_ne!(hook::STAGE_SEND, stage);
+    }
+    assert_ne!(hook::GRANT_RO, hook::GRANT_RW);
+    assert_ne!(hook::MESSAGE_TEXT, hook::MESSAGE_BINARY);
+    // 0 is never a stated value.
+    assert_ne!(hook::GRANT_RO, 0);
+    assert_ne!(hook::MESSAGE_TEXT, 0);
+}

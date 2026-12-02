@@ -46,7 +46,9 @@ pub const SECRET_REVISION: u32 = 1;
 /// Auth revision 2: L_CHALLENGE, L_PRIOR_GRANT and STYLE_CHALLENGE (H-OUTBOUND-AUTHZ, the member-challenge seam, §12.12
 /// C1-C6).
 pub const AUTH_REVISION: u32 = 2;
-pub const HOOK_REVISION: u32 = 1;
+/// Hook revision 2: the send stage STAGE_SEND, the send/output facts and the view record PRIOR_TAIL (packaged
+/// guardrails, DESIGN v12 E2; owner ruling 1 Dec: in the rev-4 lock).
+pub const HOOK_REVISION: u32 = 2;
 pub const EXPORT_REVISION: u32 = 1;
 /// Plane revision 2: UP_ORIGIN_PATH (2A-sec ruling), the first routine ADDED item. Plane revision 3:
 /// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_MEMBER_REFUSAL (H-OUTBOUND-AUTHZ)
@@ -787,11 +789,11 @@ mod tests {
         assert_eq!(at_2.iter().collect::<Vec<_>>(), [TABLE[0]]);
         let at_3 = Additions::for_image(BASE, TABLE, 3);
         assert!(at_3.knows(0x0300) && at_3.knows(0x0301));
-        // Every kind but the plane and auth is at revision 1 with every item BASE: no image is sent an addition.
+        // Every kind but the plane, auth and the hook is at revision 1 with every item BASE: no image is sent an
+        // addition.
         for kind in [
             KindCode::Store,
             KindCode::Secret,
-            KindCode::Hook,
             KindCode::Export,
             KindCode::Transport,
         ] {
@@ -843,6 +845,22 @@ mod tests {
         let auth_2 = additions_of(KindCode::Auth, 2);
         assert_eq!(auth_2.iter().collect::<Vec<_>>(), [challenge, prior]);
         assert_eq!(auth_2.strict_unknown().count(), 0);
+        // The hook is at revision 2 (guardrails E2): PRIOR_TAIL reaches an image built at 2 and never one built at
+        // 1 (admitted all the same, floor 1); STAGE_SEND and the send/output facts are judged by the image's
+        // revision (STAGE_SEND_SINCE).
+        let tail = Added {
+            tag: crate::hook::tag::PRIOR_TAIL,
+            since: 2,
+            absent: Absent::NotStated,
+        };
+        assert_eq!(revision_of(KindCode::Hook), 2);
+        assert_eq!(crate::hook::STAGE_SEND_SINCE, 2);
+        assert_eq!(added_of(KindCode::Hook), &[tail]);
+        let hook_1 = additions_of(KindCode::Hook, 1);
+        assert!(hook_1.is_empty() && !hook_1.knows(tail.tag));
+        let hook_2 = additions_of(KindCode::Hook, 2);
+        assert_eq!(hook_2.iter().collect::<Vec<_>>(), [tail]);
+        assert_eq!(hook_2.strict_unknown().count(), 0);
         assert_eq!(Additions::NONE.revision(), 0);
         assert_eq!(added_of(KindCode::Plane), &[origin]);
         let at_1 = additions_of(KindCode::Plane, 1);
