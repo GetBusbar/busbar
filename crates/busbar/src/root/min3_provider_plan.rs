@@ -428,8 +428,15 @@ pub(crate) fn capture(
             kind: KindCode::Auth,
             identity: one.identity,
             limits: busbar_kernel::appbuild::instance_limits(cfg, "identity-providers", &one.name),
+            private_reach: busbar_kernel::appbuild::instance_reach(
+                cfg,
+                "identity-providers",
+                &one.name,
+            ),
             name: one.name,
-            config: json::to_vec(&one.config).map_err(|_| "auth config cannot be encoded")?,
+            config: json::to_vec(&one.config)
+                .map_err(|_| "auth config cannot be encoded")?
+                .into(),
         });
     }
     for implicit in &bindings.implicit {
@@ -459,8 +466,12 @@ pub(crate) fn capture(
             kind: KindCode::Auth,
             identity: implicit.module.to_string(),
             name: implicit.name.to_string(),
-            config: implicit.config_json(credential.as_deref()).into_bytes(),
+            config: implicit
+                .config_json(credential.as_deref())
+                .into_bytes()
+                .into(),
             limits: implicit_limits(cfg, implicit),
+            private_reach: Box::default(),
         });
     }
     Ok(Plan {

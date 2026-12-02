@@ -1,3 +1,67 @@
+# !3554 plane revision 5 (rc1 F4-MCP lane, owner ruling R6.15 (ii)): the additive fact F_ASK_PENDING and the kernel's screen of a gated window
+# holding an ask, re-taken on !3551: busbar-kernel 200614 -> 200622 (+8), busbar-plugin-sdk 37653 -> 37676 (+23), plugin-loader 21437 -> 21440 (+3);
+# total 437622 -> 437656 (+34), measured p76616 macos-verdict. Recorded in CORE-SIZE-PLAN Admissions; PM ACK Wed 2 Dec 03:20 PST (28 Nov ruling).
+# !3551 unbilled listener headless refusal (rc1 F4-MCP lane): a headless session is answered a failed 502 with a body and a warning, in its
+# plane's rendering when that has a head (kernel port_auth headless_refusal/headless_items; root listener_native_unbilled): busbar 55775 -> 55795 (+20),
+# busbar-kernel 200588 -> 200614 (+26); total 437576 -> 437622 (+46), measured p76675 macos-verdict. Recorded in CORE-SIZE-PLAN Admissions; PM ACK Wed 2 Dec 03:15 PST.
+# rev-4 train (!3541: !3516 F6, !3505/!3502/!3553/!3497/!3518 F2, !3542 guardrails hook r2) on the rc1 train (!3540): rows re-taken from the rebuilt
+# train's recount (p76381 macos-verdict 318905): total 435763 -> 437576 (+1813 = the +1832 PM ACKed over rows 435744, less !3550's +19 now admitted on !3540;
+# the 21:21 ACK was +1807, the excess is the rev-4 + rc1 integration: !3524 SecureJson, TLS/c7 connector). Per crate (rows -> recount): busbar 55716->55775,
+# busbar-contract 20434->20414, busbar-core-admin 22188->22189, busbar-core-connector 25988->26065, busbar-kernel 199291->200588, busbar-plugin-sdk
+# 37470->37653, busbar-ports 2561->2708, plugin-loader 21366->21437. PM ACK (main, 2 Dec 2026 PST).
+# PT2a F2 §12 (W-F2-HOLD, MR !3505): per-caller holds bound to verified principals, the caller_watch_reauth_s bound,
+# the per-subject hold cap and same-node revocation: busbar 55531 -> 55628 (+97), busbar-kernel 198766 -> 198901 (+135);
+# total 433654 -> 433886 (+232). Recorded in CORE-SIZE-PLAN Admissions; PM ACK owed (28 Nov ruling).
+# PT2a F2 C.1 PT2B review #10 (W-F2-HOLD, MR !3502): a held stream that ends at once is paced by the respawn window and
+# held off: busbar-kernel 198748 -> 198766 (+18); total 433636 -> 433654 (+18). Recorded in CORE-SIZE-PLAN Admissions; PM ACK owed.
+# PT2a F2 C.1 (W-F2-HOLD, MR !3502): the HTTP hold model (CH_WATCH holds on held-request channels, the hold body,
+# per-member and instance hold budgets, transparent reopen, plane revision 4 codec): busbar 55478 -> 55531 (+53),
+# busbar-kernel 197878 -> 198748 (+870), busbar-plugin-sdk 37412 -> 37469 (+57); total 432656 -> 433636 (+980). Recorded in
+# CORE-SIZE-PLAN Admissions; PM ACK 2 Dec (28 Nov ruling).
+# PT2a F2 C.2 (W-MCP-F2-DESIGN): the probe schedule sights members (PlaneTrust::due gets its caller, DX_RESIGHT runs a sighting):
+# busbar-kernel 197662 -> 197878 (+216), busbar 55424 -> 55478 (+54); total 432386 -> 432656 (+270).
+# Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec (28 Nov ruling).
+# PT2a F2 (W-MCP-F2-DESIGN, MR !3497): every DETACH key registers, held channels idle-close, one shared signal copy:
+# busbar-kernel 197595 -> 197662 (+67); dev drift re-taken (busbar 55429 -> 55424, busbar-core-admin 22175 -> 22174); total 432323 -> 432386 (+63).
+# Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec (28 Nov ruling).
+# rc1 train (!3540, !3550 tls flush-after-read): answer_read sends what rustls queued while reading (no_renegotiation warning, fatal alert); never
+# admitted on its member (W-ENGINE-TLS13 flagged the +19): busbar-core-connector 25969 -> 25988, total 434181 -> 434200 (+19), measured p76380 macos-verdict 318884.
+# PM ACK (main, 2 Dec 2026 PST).
+# rc1 ENGINE lane (!3540, !3550 fix): answer_read sends the session's queued records straight to the carrier (send_queued: write_tls until none is left,
+# then the carrier flush), because tokio-rustls's flush refuses once the session failed and a fatal alert's rest never left (red-proof p76317 job 318184):
+# busbar-core-connector +44 (count2 rule), total +44. PM ACK (main, 2 Dec 2026 PST).
+# PT2a c7 (!3562, W-ENGINE-EARLYCLOSE): the HTTP/2 client preface at an accepted connection's start shows it multiplexes (h2c RST_STREAM no longer closes the session):
+# busbar-core-connector 25879 -> 25907, total 432323 -> 432351 (+28, count2 rule), re-taken on the train (+28 over the rows before it). Recorded in CORE-SIZE-PLAN Admissions; PM ACK (1 Dec PST).
+# PT2a W-TLS-TICKETS (TRANSPORT-TLS T1, LINT-RULES R56/R57; tlsfuzzer session-resumption "sanity - TLS 1.2"): the listener config installs
+# its own ListenerTickets (off_path/tls.rs build_server_config_for_alpn: listener label param, ListenerTickets::new, install):
+# busbar-core-connector 25879 -> 25883, total 432323 -> 432327 (+4), re-taken on the train (+4 over the rows before it). PM ACK 21:52 (1 Dec 2026 PST).
+# rc1 train !3524 loader_bag_wipe (W-SECJSON): plugin-loader 21365 -> 21366, total 434090 -> 434091 (+1) = instance.rs admit hands the constant ErrorBook::None
+# instead of leaking a 40-byte box per admission of an image with no D_ERRORS. Counted by the core_lines.rs count_tree rule (port). CORE-SIZE-PLAN Admissions.
+# rc1 train !3524 credential typecheck (W-SECJSON): busbar 55512 -> 55517 (+5: registration_bindings reads style and settings keys in place from the bag,
+# min3_settled to_yaml builds under SecureYaml), busbar-kernel 197990 -> 197985 (-5), total 434090 unchanged. Counted by the core_lines.rs count_tree rule (port). CORE-SIZE-PLAN Admissions.
+# rc1 train lint fix (!3540, W-ENGINE-TRAIN-3): busbar-contract 20433 -> 20434, total 434089 -> 434090 (+1) = json_tree.rs `type SpellNumber<'n>`, the named
+# number-speller type clippy::type_complexity requires (lint 1/2 job 308624); no #[allow]. Counted by the core_lines.rs count_tree rule. Recorded in CORE-SIZE-PLAN Admissions.
+# PT2a rc1 engine integration train (!3540, mr/engine-rc1-train, members !3517 !3519-!3524 !3528 !3532-!3536 !3539): rows re-taken at the train tip 01d9239144
+# by the core_lines.rs count_tree rule (port reproduces CI exactly: dev 22f944723a 432318, !3521 038283871b 432448 = job 297061): total 434100 -> 434089 (-11),
+# i.e. 432323 + 1766 for the 14 members; includes !3521's +125 as CI measured (PM ACK 2 Dec). Recorded in CORE-SIZE-PLAN Admissions.
+# PT2b settled-guard duplicate keys (mr/settled-guard-duplicate-keys): total 432323 -> 432398, +75 = plugin-loader operator_hosts.rs +54 (settled_repeated_member: the first member a settled answer states twice), chains.rs +21 (the BUSBAR-6020 refusal before the settle checks read the bag); counted by the core_lines.rs rules over the diff. PM ACK pending.
+# PT2a rc1 security (H-engine-template-slots, mr/writeback-keeps-template-slots): a stamped-boot write-back keeps a `${VAR}` slot
+# (busbar-migrate templates::keep_slots, settle lifts skip a slot, proof two refuses a changed slot): busbar-migrate 11258 -> 11311 (+53),
+# total 432323 -> 432371 (+48: the exact count at dev 64b59aaf60 was 432318). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# PT2a H-engine-secret-atomic (rc1 security fix): busbar-migrate write_secrets writes each .secret file atomically (temp, fsync, rename, dir fsync):
+# busbar-migrate 11258 -> 11264, total 432323 -> 432329 (+6). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# PT2a H-engine-hooks-writeback: a plane write-back keeps each registration's own `hooks:` list (settle.rs keep_registration_hooks,
+# Settled.registrations): busbar-migrate 11258 -> 11311, busbar +2 within its row, total 432323 -> 432378 (+55). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec (28 Nov ruling).
+# PT2a H-engine-loader-wipe (W-ADV-WIPE design B r2, PM rulings 1-7): one custody JSON tree (busbar-contract secure::SecureJson) holds every
+# settings bag on the check+open path (kernel binder, document patches, Declared, root boot and settle, loader), the YAML guard moves to
+# contract (SecureYaml), the binder port hands SecureVec: busbar-contract +962, busbar-kernel +266, busbar +79, plugin-loader +71,
+# busbar-core-admin +15, busbar-plugin-sdk +1; total 432323 -> 433717 (+1394, count2 rule). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# PT2a H-engine-loader-wipe refusal-text fix (W-ADV-WIPE H1): settle builds the #430 pointer in a SecureString and prints it only through `shown`:
+# busbar-contract 19430 -> 19441, plugin-loader 21217 -> 21247, total 432323 -> 432364 (+41, count2 rule). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# PT2a K-P-http-tls (!3521): HSTS over TLS and nosniff on every answer by default (telemetry/advanced response_headers),
+# total 432323 -> 432443 (+120, as CI measured in pipeline 68945). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending.
+# PT2a K-P-http-tls (!3520): opt-in optional client certificate mode on the TLS listeners (tls/admin_tls client_auth: optional),
+# total 432323 -> 432361 (+38, as CI measured in pipeline 68942). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec.
 # PT2a A8 (!3464, --validate names the crypto features the linked backend refuses; D8 FIPS evidence): root::cli::refused_crypto_line,
 # busbar 55401 -> 55429, total 432297 -> 432323 (+26 net, as CI measured the train in 65026). Recorded in CORE-SIZE-PLAN Admissions; PM ACK 2 Dec.
 # PT2a A5 (W-ENGINE-FIX): sdk typed auth OutboundIn::records / OutboundRecord, the walk a plugin refuses a malformed outbound
@@ -121,28 +185,29 @@
 # auth native_data +15, ingress +18, governance mod +2), busbar-ports +32 (ledger preparing/adopt), busbar +4 (port_mount unpriced reason); counted
 # by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # Dev skew since the !3421 re-take (dev f8207e309e, counted by core_lines.rs count_tree): total 432204 -> 432219, +15 = busbar-core-oauth2 +9 (1dc3ed2ac7, RFC 8414 document lists private_key_jwt and ES256/PS256, merge d3fbeda0a6), busbar-ffi +9 (3e6c4837a0, aikido mac_acl AclText owning type, merge 0aa0af8474), busbar-core-admin +1 (823347b276, xdialect check 4 handlers.rs), busbar -2, busbar-migrate -2. Each merged with no engine test shard run, so the gate never saw it (dev test 260200 red on this row). Rows re-taken at that tip. PM ACK pending under the 28 Nov ruling (CORE-SIZE-PLAN admissions).
-# RC1-SECSWEEP (mr/rc1-sec-rollback-archive-pin, W2B-ADV-FETCH L1): plugin rollback holds expected_archive_sha256 through the rebuild scan (handlers.rs reviewed_archive_loaded): busbar-core-admin 22175 -> 22195, total 432323 -> 432343 (+20). Security fix; needs the CORE-SIZE-PLAN admission row.
+# W-ENGINE-TLS13 (tlsfuzzer test-tls13-keyupdate "app data split"): busbar-core-connector +8 (write_progress.rs answer_read moves a queued KeyUpdate answer to the send queue before its flush), busbar-crypto 2718 -> 2724 (+6, write_progress.rs queue_key_update_answer), total +14. Counted by the core_lines.rs count_tree rule over the diff. RFC 8446 section 4.6.3: without it the server never answers a KeyUpdate(update_requested) while waiting for its peer. CORE-SIZE-PLAN Admissions. PM ACK by 21:57 (1 Dec 2026 PST).
 # crate	lines
-busbar	55429
+busbar	55795
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
-busbar-contract	19430
-busbar-core-admin	22195
-busbar-core-connector	25879
-busbar-core-oauth2	9310
-busbar-crypto	2718
+# RC1-SECSWEEP (mr/rc1-sec-rollback-archive-pin, W2B-ADV-FETCH L1): plugin rollback holds expected_archive_sha256 through the rebuild scan (handlers.rs reviewed_archive_loaded): busbar-core-admin 22189 -> 22209, total 437656 -> 437676 (+20), re-taken on dev 5088c7ac5. Security fix; needs the CORE-SIZE-PLAN admission row.
+busbar-contract	20414
+busbar-core-admin	22209
+busbar-core-connector	26065
+busbar-core-oauth2	9312
+busbar-crypto	2724
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	197595
+busbar-kernel	200622
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
 busbar-kernel-identity	505
 busbar-kernel-ledger	2507
 busbar-kernel-wal	713
-busbar-migrate	11258
-busbar-plugin-sdk	37412
-busbar-ports	2561
+busbar-migrate	11370
+busbar-plugin-sdk	37676
+busbar-ports	2708
 busbar-seal	41
-plugin-loader	21217
-total	432343
+plugin-loader	21440
+total	437676

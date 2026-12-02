@@ -35,7 +35,7 @@
 //!   `ci/size/core-lines.tsv` and `ci/size/core-bytes.tsv` (`core_lines.rs`, `core_bytes.rs`).
 //! - `migrate-size`: the migrator's separation and anchor gates, with its sizes printed
 //!   (`migrate_size.rs`).
-//! - `fleet-manifest`: `fleet/deps.toml`'s `[min3-closure]` and `plugins.yaml`'s 33 ported repos
+//! - `fleet-manifest`: `fleet/deps.toml`'s `[min3-closure]` and `plugins.yaml`'s 34 ported repos
 //!   (IF §15 rules 1a, 1b).
 //! - `c-transport`, `export-stream`, `no-licence`, `core-scan`: source checks over core (C-TRANSPORT
 //!   test 11, C-EXPORT-STREAM, C-NO-LICENCE (a), the §15.8 core scan). `loc-report` prints per-file

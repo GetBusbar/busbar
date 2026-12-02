@@ -217,6 +217,7 @@ fn the_walk_hands_back_each_opened_transport_under_its_instance_name_and_nothing
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &[],
     };
     let specs = [
         (KindCode::Plane, spec("plane-a")),

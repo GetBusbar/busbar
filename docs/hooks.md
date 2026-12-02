@@ -228,6 +228,9 @@ startup, naming the hook: a configured output gate is never silently inert. The 
   caller's dialect at the gate's status, reported `rejected_by_gate`, and billed the usage observed
   so far. A block of a later window ends the stream with the dialect's error event; what was released
   before it stays released.
+  A window that holds an ask the caller must answer (an MCP `sampling/createMessage` or
+  `elicitation/create` its plane relays and marks `F_ASK_PENDING`, plane revision 5) is screened and
+  sent at once, as the upstream waits on the answer; the windows after it are held as before.
 - **A realtime voice session, a WebSocket session or a held session** is screened message by message
   on what its plane states of each: text, transcripts and tool calls. A message waits for its gates
   before it is sent (a tool call never reaches the caller, and so never runs, unscreened). The 101

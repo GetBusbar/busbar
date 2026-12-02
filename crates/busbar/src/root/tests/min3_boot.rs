@@ -209,7 +209,8 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         ("busbar-plane-mcp", "mcp")
     );
     assert_eq!(
-        planes[0].config, br#"{"canonical_uri":"https://tools.example"}"#,
+        planes[0].config.as_slice(),
+        br#"{"canonical_uri":"https://tools.example"}"#,
         "the plane owns its whole block: the section reaches it unchanged, canonical_uri included"
     );
     assert_eq!(
@@ -217,7 +218,7 @@ fn each_admitted_plane_image_is_one_instance_named_by_its_alias_with_its_section
         ("busbar-plane-x", "busbar-plane-x"),
         "an image with no alias is named by its identity"
     );
-    assert_eq!(planes[1].config, b"{}");
+    assert_eq!(planes[1].config.as_slice(), b"{}");
 }
 
 /// One plane's settled answer: instance index 0, its block's settled bag `settings`.
@@ -229,6 +230,7 @@ fn settled_plane(settings: &str) -> busbar_migrate::Settled {
         core_cfg: Vec::new(),
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         placement: busbar_migrate::BagPlacement::Block,
     }
 }
@@ -473,7 +475,7 @@ fn the_boot_types_only_the_declared_registration_table() {
     use busbar_kernel::upstreams::Upstreams;
     let split = busbar_kernel::upstreams::declared(
         "plane",
-        &busbar_contract::json::json!({
+        &busbar_contract::secure::SecureJson::from_value(&busbar_contract::json::json!({
             "servers": {
                 "docs": {"url": "https://docs.example/api", "auth": "corp-outbound"},
                 "local": {"command": {"argv": ["/opt/example/server"]}},
@@ -481,7 +483,8 @@ fn the_boot_types_only_the_declared_registration_table() {
             "unselected": {
                 "ignored": {"url": "https://example.invalid/api"},
             },
-        }),
+        }))
+        .unwrap(),
         &["/servers/*"],
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -503,7 +506,7 @@ fn the_boot_types_only_the_declared_registration_table() {
 
 #[test]
 fn a_plane_receives_only_its_own_resolved_credential_facts() {
-    use busbar_contract::json::{json, Value};
+    use busbar_contract::json::json;
     use busbar_kernel::auth_bindings::OperatorAuth;
     use busbar_plugin_sdk::auth::{STYLE_CALLER, STYLE_SCOPE};
     use busbar_plugin_sdk::plane::{tag::D_CALLER_UPSTREAMS_PATH, FB_UPSTREAM_BINDING_FACTS};
@@ -540,7 +543,7 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
         }});
         let mut split = busbar_kernel::upstreams::declared(
             name,
-            &authored,
+            &busbar_contract::secure::SecureJson::from_value(&authored).unwrap(),
             &["/servers/*"],
             &busbar_kernel::plugin_config::upstream_anchor,
         )
@@ -563,8 +566,9 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
             kind: KindCode::Plane,
             identity: "plane".to_owned(),
             name: name.to_owned(),
-            config: busbar_contract::json::to_vec(&split.visible_bag).unwrap(),
+            config: split.visible_bag.to_secure_vec().unwrap(),
             limits: Default::default(),
+            private_reach: Box::default(),
         });
         declarations.insert(name.to_owned(), split);
     }
@@ -591,8 +595,10 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
             json!({"caller_upstreams":callers.clone(), "token_exchange_upstreams":exchanges});
         for (bits, expected) in [(FB_UPSTREAM_BINDING_FACTS, &object), (0, &callers)] {
             description.facts = bits;
-            let mut bag: Value = busbar_contract::json::parse_value(spec.config_json).unwrap();
-            assert_eq!(bag["servers"]["shared"], json!({}));
+            let mut bag = busbar_contract::secure::SecureJson::parse(spec.config_json).unwrap();
+            assert!(bag
+                .pointer("/servers/shared")
+                .is_some_and(|shared| shared.same_value(&json!({}))));
             description
                 .write_core_values(
                     &mut bag,
@@ -603,11 +609,14 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
                     spec.name,
                 )
                 .unwrap();
-            assert_eq!(&bag["callers"], expected);
+            assert!(bag
+                .pointer("/callers")
+                .is_some_and(|callers| callers.same_value(expected)));
         }
         // A host writing the legacy array refuses an authored structured slot even with
         // matching callers. An operator cannot pass it off as the newer capability.
-        let mut bag = json!({"callers": object});
+        let mut bag =
+            busbar_contract::secure::SecureJson::from_value(&json!({"callers": object})).unwrap();
         assert!(description
             .write_core_values(
                 &mut bag,
@@ -630,7 +639,6 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
 /// credential a registration does not present.
 #[test]
 fn a_registration_naming_a_providers_entry_takes_its_connection_from_the_library() {
-    use busbar_contract::json::JsonValueTrait as _;
     use busbar_kernel::upstreams::Upstreams as _;
     use busbar_plugin_sdk::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
     let described = |items: &[(u16, &str)]| busbar_plugin_loader::instance::Described {
@@ -701,7 +709,10 @@ fn a_registration_naming_a_providers_entry_takes_its_connection_from_the_library
         library.declared(
             "mcp",
             "mcp",
-            &busbar_contract::json::Value::from(block),
+            &busbar_contract::secure::SecureJson::from_value(&busbar_contract::json::Value::from(
+                block,
+            ))
+            .unwrap(),
             &pointers,
         )
     };
@@ -715,7 +726,10 @@ fn a_registration_naming_a_providers_entry_takes_its_connection_from_the_library
         learn.url.as_deref(),
         Some("https://learn.microsoft.com/api/mcp")
     );
-    let visible = &split.visible_bag["servers"]["learn"];
+    let visible = split
+        .visible_bag
+        .pointer("/servers/learn")
+        .expect("learn is visible");
     assert!(
         visible.get("provider").is_none()
             && visible.get("url").is_none()
@@ -837,7 +851,7 @@ fn configured_secret_instances_use_bound_image_and_implicit_empty_settings() {
         .unwrap();
     assert_eq!(secret.name, "probe");
     assert_eq!(secret.identity, "fixture-secret");
-    assert_eq!(secret.config, b"{}");
+    assert_eq!(secret.config.as_slice(), b"{}");
     assert_eq!(
         crate::root::min3_candidate_secrets::reference_schemas(cfg.grammar().unwrap())[0]
             .0
@@ -1013,8 +1027,9 @@ fn actual_plane_settlement_has_its_core_owned_block_and_described_lift_authority
         kind: KindCode::Plane,
         identity: "image".to_owned(),
         name: "plane".to_owned(),
-        config: b"{}".to_vec(),
+        config: b"{}".to_vec().into(),
         limits: Default::default(),
+        private_reach: Box::default(),
     };
     let described = busbar_plugin_loader::instance::Described {
         kind: KindCode::Plane,
@@ -1050,8 +1065,9 @@ fn plugin_secret_paths_cannot_authorize_consumed_core_nonsecret_fields() {
         kind: KindCode::Plane,
         identity: "image".to_owned(),
         name: "plane".to_owned(),
-        config: b"{}".to_vec(),
+        config: b"{}".to_vec().into(),
         limits: Default::default(),
+        private_reach: Box::default(),
     };
     let described = busbar_plugin_loader::instance::Described {
         kind: KindCode::Plane,
@@ -1097,8 +1113,11 @@ fn an_auth_settlement_files_the_bindings_config_object() {
         kind: KindCode::Auth,
         identity: "busbar-auth-oauth".to_owned(),
         name: "p-outbound".to_owned(),
-        config: br#"{"style":"jwt-bearer","credential":{"env":"SA"},"settings":{}}"#.to_vec(),
+        config: br#"{"style":"jwt-bearer","credential":{"env":"SA"},"settings":{}}"#
+            .to_vec()
+            .into(),
         limits: Default::default(),
+        private_reach: Box::default(),
     };
     let described = busbar_plugin_loader::instance::Described {
         kind: KindCode::Auth,
@@ -1138,6 +1157,7 @@ fn a_config_placement_writes_the_bindings_config_key() {
         core_cfg: Vec::new(),
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         placement: busbar_migrate::BagPlacement::Config,
     }];
     let applied = busbar_migrate::apply_settled(
@@ -1150,16 +1170,21 @@ fn a_config_placement_writes_the_bindings_config_key() {
     .expect("the binding's config is filed");
     let doc: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(applied.text()).unwrap();
-    let binding = busbar_contract::json::to_value(&doc).unwrap();
+    let binding = busbar_contract::secure::SecureJson::from_value(
+        &busbar_contract::json::to_value(&doc).unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        settlement::at(&binding, "/auth/p-outbound/config/credential/file")
-            .and_then(|v| busbar_contract::json::JsonValueTrait::as_str(v)),
+        settlement::at(binding.view(), "/auth/p-outbound/config/credential/file")
+            .and_then(|v| v.as_text())
+            .map(|v| v.expose()),
         Some("sa.json")
     );
-    assert!(settlement::at(&binding, "/auth/p-outbound/settings").is_none());
+    assert!(settlement::at(binding.view(), "/auth/p-outbound/settings").is_none());
     assert_eq!(
-        settlement::at(&binding, "/auth/p-outbound/module")
-            .and_then(|v| busbar_contract::json::JsonValueTrait::as_str(v)),
+        settlement::at(binding.view(), "/auth/p-outbound/module")
+            .and_then(|v| v.as_text())
+            .map(|v| v.expose()),
         Some("auth-oauth")
     );
 }
@@ -1177,10 +1202,12 @@ fn keyfile_guard(
     original: Option<&str>,
 ) -> Result<(), String> {
     let marked = ["/credential".to_owned()];
+    let bound = busbar_contract::secure::SecureJson::from_value(&keyfile_bound()).unwrap();
+    let settled = busbar_contract::secure::SecureJson::from_value(settled).unwrap();
     settlement::guard_marked(
         "auth.p-outbound",
-        &keyfile_bound(),
-        settled,
+        bound.view(),
+        settled.view(),
         &["/credential", "/settings/client_secret"],
         &marked,
         &|pointer| {

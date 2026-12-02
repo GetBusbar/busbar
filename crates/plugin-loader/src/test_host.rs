@@ -208,7 +208,7 @@ impl busbar_ports::binder::ConfigBinder for PlainBinder {
         trust_paths: &[&str],
         dest_paths: &[&str],
         _ref_paths: &[&str],
-    ) -> Result<Vec<u8>, busbar_ports::binder::BindError> {
+    ) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> {
         if let Some(pointer) = secret_paths
             .iter()
             .chain(trust_paths)
@@ -219,19 +219,19 @@ impl busbar_ports::binder::ConfigBinder for PlainBinder {
                 pointer: (*pointer).into(),
             });
         }
-        Ok(config.to_vec())
+        Ok(busbar_contract::secure::SecureVec::from(config))
     }
     fn resolve_refs<'a>(
         &'a self,
         _instance: u64,
         _slot: u32,
-        bound: Vec<u8>,
+        bound: busbar_contract::secure::SecureVec,
         _source: &'a dyn busbar_ports::binder::RefSource,
     ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
         'a,
         Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError>,
     > {
-        Box::pin(async move { Ok(busbar_contract::secure::SecureVec::from(bound)) })
+        Box::pin(async move { Ok(bound) })
     }
     fn unbind(&self, _instance: u64) {}
     fn bind_any(
@@ -242,7 +242,7 @@ impl busbar_ports::binder::ConfigBinder for PlainBinder {
         trust_paths: &[&str],
         dest_paths: &[&str],
         ref_paths: &[&str],
-    ) -> Result<Vec<u8>, busbar_ports::binder::BindError> {
+    ) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> {
         self.bind(
             instance,
             config,
@@ -349,6 +349,7 @@ impl NativeTransports {
             token_exchange_upstreams: &[],
             route_auth: None,
             expected_units: None,
+            private_reach: &[],
         };
         let needs = Arc::new(crate::chains::DeniedNeeds);
         let refs: Arc<dyn busbar_ports::binder::RefSource> = Arc::new(crate::chains::DeniedRefs);
