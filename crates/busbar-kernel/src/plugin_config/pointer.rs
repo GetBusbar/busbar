@@ -5,7 +5,7 @@
 //! which a `*` token stands for any object key or array index. Expanded against one config into the
 //! concrete pointers present in it; an absent position binds nothing.
 
-use serde_json::Value;
+use busbar_contract::secure::{JsonKind, SecureJsonView};
 
 /// The unescaped reference tokens of `pattern` (`""` = the whole document). None = not a JSON Pointer.
 pub(super) fn tokens(pattern: &str) -> Option<Vec<String>> {
@@ -49,7 +49,7 @@ pub(super) fn escape_into(out: &mut String, token: &str) {
 }
 
 /// Every concrete pointer in `doc` that `pattern` names, in document order (array indices ascending).
-pub(super) fn expand(doc: &Value, pattern: &str, out: &mut Vec<String>) {
+pub(super) fn expand(doc: SecureJsonView<'_>, pattern: &str, out: &mut Vec<String>) {
     let Some(tokens) = tokens(pattern) else {
         return;
     };
@@ -57,39 +57,39 @@ pub(super) fn expand(doc: &Value, pattern: &str, out: &mut Vec<String>) {
     walk(doc, &tokens, &mut at, out);
 }
 
-fn walk(node: &Value, tokens: &[String], at: &mut String, out: &mut Vec<String>) {
+fn walk(node: SecureJsonView<'_>, tokens: &[String], at: &mut String, out: &mut Vec<String>) {
     let Some((head, rest)) = tokens.split_first() else {
         out.push(at.clone());
         return;
     };
     let mark = at.len();
-    match node {
-        Value::Array(items) if head == "*" => {
-            for (i, item) in items.iter().enumerate() {
+    match node.kind() {
+        JsonKind::Array if head == "*" => {
+            for (i, item) in node.items().enumerate() {
                 at.push('/');
                 at.push_str(itoa(i).as_str());
                 walk(item, rest, at, out);
                 at.truncate(mark);
             }
         }
-        Value::Array(items) => {
-            if let Some(item) = head.parse::<usize>().ok().and_then(|i| items.get(i)) {
+        JsonKind::Array => {
+            if let Some(item) = head.parse::<usize>().ok().and_then(|i| node.at(i)) {
                 at.push('/');
                 at.push_str(head);
                 walk(item, rest, at, out);
                 at.truncate(mark);
             }
         }
-        Value::Object(map) if head == "*" => {
-            for (key, child) in map {
+        JsonKind::Object if head == "*" => {
+            for (key, child) in node.members() {
                 at.push('/');
-                escape_into(at, key);
+                escape_into(at, key.expose());
                 walk(child, rest, at, out);
                 at.truncate(mark);
             }
         }
-        Value::Object(map) => {
-            if let Some(child) = map.get(head.as_str()) {
+        JsonKind::Object => {
+            if let Some(child) = node.get(head) {
                 at.push('/');
                 escape_into(at, head);
                 walk(child, rest, at, out);

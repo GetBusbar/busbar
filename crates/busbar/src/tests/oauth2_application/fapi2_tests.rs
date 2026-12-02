@@ -947,6 +947,33 @@ async fn assert_refused_with_a_page(s: &Subject, url: &str, code: &str) {
     assert!(page.contains(code), "the page names `{code}`: {page}");
 }
 
+/// RFC 6749 s4.1.2.1 (RFC 9126 s4 defers to it): once the client and its redirect URI are validated,
+/// a refusal goes BACK TO THE CLIENT as an error redirect carrying `state` and `iss`, never a code.
+async fn assert_refused_to_the_client(s: &Subject, url: &str, code: &str) {
+    let resp = s.client.get(url).send().await.expect("authorize");
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    let body = resp.text().await.expect("body");
+    assert_eq!(
+        status, 302,
+        "a refusal to a validated client is a redirect: {body}"
+    );
+    let redirect = s.reached(&headers);
+    assert!(redirect.starts_with(REDIRECT_URI), "{redirect}");
+    assert_eq!(
+        query_param(&redirect, "error").as_deref(),
+        Some(code),
+        "{redirect}"
+    );
+    assert_eq!(
+        query_param(&redirect, "state").as_deref(),
+        Some("s1"),
+        "{redirect}"
+    );
+    assert!(query_param(&redirect, "iss").is_some(), "{redirect}");
+    assert!(query_param(&redirect, "code").is_none(), "{redirect}");
+}
+
 #[tokio::test]
 async fn an_authorization_request_not_pushed_is_refused() {
     isolated!(CHILD, WITNESS);
@@ -957,7 +984,15 @@ async fn an_authorization_request_not_pushed_is_refused() {
         s.base,
         encode_component(REDIRECT_URI)
     );
-    assert_refused_with_a_page(&s, &url, "invalid_request").await;
+    assert_refused_to_the_client(&s, &url, "invalid_request").await;
+    // Never an open redirect: a redirect URI the client did not register is refused with a page.
+    let stray = format!(
+        "{}/authorize?response_type=code&client_id={CLIENT_ID}&redirect_uri={}&scope={SCOPE}\
+         &state=s1&code_challenge={CHALLENGE}&code_challenge_method=S256",
+        s.base,
+        encode_component("https://attacker.example/cb")
+    );
+    assert_refused_with_a_page(&s, &stray, "invalid_request").await;
     println!("{WITNESS}");
 }
 
@@ -967,6 +1002,7 @@ async fn a_request_uri_is_single_use_and_bound_to_its_client() {
     let s = serve(true).await;
     let dpop = Key::new("dpop");
 
+    // Another client's handle: the only redirect URI on offer is not this client's, so a page.
     let theirs = push(&s, &push_form(&s, CLIENT_ID, &s.key), &dpop).await;
     assert_refused_with_a_page(
         &s,
@@ -980,7 +1016,10 @@ async fn a_request_uri_is_single_use_and_bound_to_its_client() {
     let mut jar = Jar::new(true);
     let redirect = consent(&s, &mut jar, &authorize, "approve").await;
     assert!(query_param(&redirect, "code").is_some(), "{redirect}");
-    assert_refused_with_a_page(&s, &authorize, "invalid_request").await;
+    // The replay is refused to the client that pushed it, without a second consent screen: the
+    // spent handle is not a pending request (oauth-as PushedAuthorizationRequest::is_spent).
+    assert_refused_to_the_client(&s, &authorize, "invalid_request_uri").await;
+    assert_refused_to_the_client(&s, &authorize, "invalid_request_uri").await;
     println!("{WITNESS}");
 }
 

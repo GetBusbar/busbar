@@ -56,6 +56,7 @@ pub const ADMISSION_STATUSES: [u16; 5] = [401, 403, 404, 405, 413];
 /// The variables a runner names the dropped-in images by (`busbar-ci-checks test-libs` rows). A
 /// distribution that links the image needs none; one that does not is given the image here.
 pub const WS_TRANSPORT_IMAGE: &str = "BUSBAR_TEST_TRANSPORT_WS_CDYLIB";
+pub const GRPC_TRANSPORT_IMAGE: &str = "BUSBAR_TEST_TRANSPORT_GRPC_CDYLIB";
 pub const WEBHOOK_SIGNATURE_IMAGE: &str = "BUSBAR_TEST_AUTH_WEBHOOK_SIGNATURE_CDYLIB";
 pub const WEBREQUEST_HOOK_IMAGE: &str = "BUSBAR_TEST_HOOK_WEBREQUEST_CDYLIB";
 

@@ -145,3 +145,18 @@ fn proof_two_catches_a_lost_quote() {
     assert!(is_template(template.tree().at("port")));
     assert!(!is_template(template.tree().at("name")));
 }
+
+/// Proof two never silently accepts a template slot the chain changed to another scalar (here the
+/// slot's own resolved value): the changed text would write an environment value into the file.
+#[test]
+fn proof_two_refuses_a_changed_scalar_under_a_template_slot() {
+    let template = Template::read("port: '${P}'\nname: x\n", env, "config.yaml").unwrap();
+    let after: Value = yaml::from_str("port: '8080'\nname: x\n").unwrap();
+    let kept = template.parity("port: '8080'\nname: x\n", &after, env, "config.yaml");
+    assert!(
+        kept.as_ref().is_err_and(
+            |refused| refused.word() == "VERIFY" && refused.to_string().contains("`port`")
+        ),
+        "a changed slot was accepted: {kept:?}"
+    );
+}
