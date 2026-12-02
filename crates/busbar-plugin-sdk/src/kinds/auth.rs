@@ -336,6 +336,32 @@ crate::kind! {
         // header item: an auth instance states D_CARRIER only), 0x0129 and 0x012B (the core-made
         // login challenge and verifier: a login plugin makes its own and keeps it in its STATE).
         retired { 0x0100, 0x0101, 0x0102, 0x0129, 0x012B, 0x0180 }
+        // Auth revision 2 (H-MCP-AUTHZ, PM ABI ruling: additive): the member-challenge seam, routine
+        // ADDED items hashed into ADDITIONS_FP, never FP, so images built at revision 1 keep loading, are never
+        // sent L_CHALLENGE / L_PRIOR_GRANT and cannot state STYLE_CHALLENGE (§12.12 rules C1-C6).
+        added {
+            tags {
+                /// Auth revision 2, BEGIN input (TEXT, 1..=1024 bytes): the member's `Bearer` challenge (its
+                /// `WWW-Authenticate` text as the plane stated it in F_AUTH_CHALLENGE) the caller's connect URL was
+                /// minted with (§12.12 C5). Sent only to a caller-connection login of a style that declared
+                /// STYLE_CHALLENGE, and only when the connect row carries one. Core reads only its `error` and
+                /// `scope` parameters (C2, C3); the plugin derives what it asks for from it.
+                L_CHALLENGE = 0x012C, since = 2, absent = not_stated;
+                /// Auth revision 2, BEGIN input (bytes): the caller's stored grant for the upstream, exactly the
+                /// bytes core passes as O_CALLER_GRANT (opaque to core), so a step-up keeps what the caller already
+                /// holds (§12.12 C2). Sent only beside L_CONNECT to a style that declared STYLE_CHALLENGE, and only
+                /// when core holds a grant.
+                L_PRIOR_GRANT = 0x012D, since = 2, absent = not_stated;
+            }
+            consts {
+                /// Auth revision 2, D_STYLE_FLAGS: STYLE_CHALLENGE = connect after the member's challenge (§12.12
+                /// C1-C6). Only with STYLE_CALLER on the same style (DescribeInvalid otherwise, and from an image
+                /// built below revision 2). Core then makes one uncredentialed first-contact attempt for a caller
+                /// with no grant, hands the member's challenge to BEGIN (L_CHALLENGE, L_PRIOR_GRANT) and caps
+                /// challenged re-authorizations. Absent = today's behaviour: connect before any dial.
+                STYLE_CHALLENGE: u64 = 16, since = 2;
+            }
+        }
         /// Hot, pure compute: no Need, no allocation needed. Answer: ID_SUBJECT, ID_GROUP*, ID_CLAIM*, STRIP*,
         /// FACT(F_CACHE_S)?, FACT(F_EXPIRES_AT_S)?; or ISSUED_WANTED (request-signing-style key lookup; when the second
         /// call comes with `issued` empty, compute the same constant-time path against a dummy key and refuse
@@ -343,7 +369,8 @@ crate::kind! {
         /// Keys it needs (JWKS, token hashes) were fetched in open or refresh; an unknown key id is REFUSED
         /// KEYS_STALE (core refreshes and asks again).
         sync fn verify(&self, h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, req, out); Err(crate::fail::Fail::unsupported()) }
-        /// Interactive login. BEGIN(L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?):
+        /// Interactive login. BEGIN(L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?,
+        /// L_CHALLENGE?, L_PRIOR_GRANT? (auth revision 2, a STYLE_CHALLENGE style's connect login only)):
         /// REDIRECT + STATE. The plugin puts L_STATE_KEY in the URL's `state` parameter and L_NONCE in `nonce`
         /// where its protocol has one; a proof key its protocol needs it makes itself and keeps in STATE.
         /// COMPLETE(L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_NONCE, L_CONNECT?): it presents its own proof
@@ -401,6 +428,13 @@ crate::kind! {
         async fn verify_io(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> { let _ = (h, req); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// The auth revision that introduced STYLE_CHALLENGE (its `since`, the one ADDED constant): an image
+            /// built below it cannot state the flag (the loader judges it by the image's `Additions::revision`).
+            pub const STYLE_CHALLENGE_SINCE: u32 = ADDED_CONST_SINCE[0];
+
+            /// The longest L_CHALLENGE text (1 KiB, the plane's F_AUTH_CHALLENGE bound).
+            pub const L_CHALLENGE_MAX: usize = 1024;
+
             /// D_CHALLENGE text rule: 1..=256 bytes, and every `{`..`}` word is `{public_url}` or `{mount}`.
             pub fn challenge_ok(text: &str) -> bool {
                 if !(1..=256).contains(&text.len()) {

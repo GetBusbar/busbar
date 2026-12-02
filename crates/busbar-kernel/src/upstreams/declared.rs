@@ -92,9 +92,24 @@ pub struct DeclaredAuth {
     pub upstream: Box<str>,
     pub spec: ImplicitInstance,
     pub credential: Option<busbar_contract::secret_ref::SecretRef>,
+    /// H-MCP-AUTHZ §3.10: the implicit instance's own `private_reach` and `insecure_transport`, taken off its
+    /// `connection` form by core; empty for every other form.
+    pub implicit: crate::config::min3::ImplicitKeys,
 }
 
 impl Declared {
+    /// H-MCP-AUTHZ §3.10: each registration whose `connection` form carries its implicit instance's core keys
+    /// (`private_reach`, `insecure_transport`), as `<plane instance>.<registration>` and the keys.
+    pub fn implicit_keys(
+        &self,
+    ) -> impl Iterator<Item = (String, &crate::config::min3::ImplicitKeys)> + '_ {
+        self.parsed.iter().filter_map(move |(name, cfg)| {
+            let keys = &cfg.auth.as_ref()?.implicit;
+            (!keys.private_reach.is_empty() || keys.insecure_transport.is_some())
+                .then(|| (format!("{}.{name}", self.instance), keys))
+        })
+    }
+
     /// Resolve binding owners and mode flags against admitted descriptions before this generation opens.
     pub fn resolve_bindings(
         &mut self,
@@ -102,17 +117,22 @@ impl Declared {
         operator: &[OperatorAuth<'_>],
         flags: &dyn Fn(&str, &str) -> u64,
     ) -> Result<Vec<DeclaredAuth>, Vec<String>> {
+        // Each registration's definition, held here: the table answers an owned `Arc`, and a view borrows its url.
+        let defs: Vec<_> = self
+            .parsed
+            .keys()
+            .map(|name| self.definitions.get(name))
+            .collect();
         let views: Vec<_> = self
             .parsed
             .iter()
-            .map(|(name, cfg)| UpstreamView {
+            .zip(&defs)
+            .map(|((name, cfg), def)| UpstreamView {
                 name,
                 auth: cfg.auth.as_ref(),
                 upstream_credentials: cfg.upstream_credentials,
-                stdio: self
-                    .definitions
-                    .get(name)
-                    .is_some_and(|d| d.command.is_some()),
+                stdio: def.as_ref().is_some_and(|d| d.command.is_some()),
+                url: def.as_ref().and_then(|d| d.url.as_deref()),
             })
             .collect();
         let bindings = bind_upstreams_for(&self.instance, &views, styles, operator, flags)?;
@@ -141,12 +161,19 @@ impl Declared {
                         UpstreamAuthForm::TokenExchange { subject_token, .. } => {
                             Some(subject_token.clone())
                         }
+                        UpstreamAuthForm::Connection { credential, .. } => credential.clone(),
                         _ => None,
                     });
                 implicit.push(DeclaredAuth {
                     upstream: binding.name.clone(),
                     spec,
                     credential,
+                    implicit: self
+                        .parsed
+                        .get(&binding.name)
+                        .and_then(|cfg| cfg.auth.as_ref())
+                        .map(|auth| auth.implicit.clone())
+                        .unwrap_or_default(),
                 });
             }
             definitions.insert(binding.name, Arc::new(definition), protocol.map(Box::from));
@@ -157,8 +184,8 @@ impl Declared {
     }
 
     /// Every secret reference the declared registrations state, by config position: each form's credential
-    /// (`bearer`, `api_key.secret`, `token_exchange.subject_token`), each stdio `command.env` value and each
-    /// `tls.client_identity`. The same parse boot opens them from, so `--validate` judges what boot resolves.
+    /// (`bearer`, `api_key.secret`, `token_exchange.subject_token`, `connection.credential`), each stdio
+    /// `command.env` value and each `tls.client_identity`. The same parse boot opens them from, so `--validate` judges what boot resolves.
     pub fn secret_refs(&self) -> Vec<(String, busbar_contract::secret_ref::SecretRef)> {
         let mut refs = Vec::new();
         for (name, cfg) in &self.parsed {
@@ -175,6 +202,15 @@ impl Declared {
                         refs.push((
                             format!("{at}.auth.token_exchange.subject_token"),
                             subject_token.clone(),
+                        ));
+                    }
+                    UpstreamAuthForm::Connection {
+                        credential: Some(credential),
+                        ..
+                    } => {
+                        refs.push((
+                            format!("{at}.auth.connection.credential"),
+                            credential.clone(),
                         ));
                     }
                     UpstreamAuthForm::Instance(_) | UpstreamAuthForm::Connection { .. } => {}
@@ -770,7 +806,7 @@ pub fn core_secret_paths(
                 "bearer" => Some(""),
                 "api_key" => Some("secret"),
                 "token_exchange" => Some("subject_token"),
-                "connection" => None,
+                "connection" => Some("credential"),
                 _ => return Err(vec![format!("{path}/auth has an unknown auth form")]),
             };
             forms += 1;

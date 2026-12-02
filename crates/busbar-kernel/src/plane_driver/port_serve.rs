@@ -903,7 +903,9 @@ impl WalkEnd {
             } else {
                 members.refusal()
             },
-            connect: members.connect_required(),
+            connect: members
+                .connect_required()
+                .or_else(|| members.challenge_url()),
             carrier: members.caller_carrier(),
         }
     }

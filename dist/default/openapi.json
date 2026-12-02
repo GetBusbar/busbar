@@ -12889,6 +12889,20 @@
         },
         "noun": "config"
       },
+      "config.private_reach_granted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "config"
+      },
+      "config.private_reach_removed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "config"
+      },
       "config.reload": {
         "data_schema": {
           "additionalProperties": true,
@@ -51694,6 +51708,16 @@
             "module": {
               "type": "string"
             },
+            "private_reach": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PrivateReach"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "settings": {
               "default": {},
               "type": "object",
@@ -55665,6 +55689,18 @@
           ],
           "x-busbar-runtime-validation": "PoolsCfg requires a registered owning plane; reserved hooks are attached before per-pool hooks, and per-pool upstream_credentials replaces the section default (own when absent)."
         },
+        "PrivateReach": {
+          "description": "H-MCP-AUTHZ §3.10: the origins this instance may reach at a private or loopback address, beside its module; the instance-scoped analogue of a registration's allow_private. Each is an exact origin `https://host[:port]`, `http://` only to a loopback host, or any port on loopback (`http(s)://localhost:*`, `127.0.0.1:*`, `[::1]:*`). Absent, null or empty: no lift.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true,
+          "x-busbar-runtime-validation": [
+            "each entry is an exact origin, judged at load (BUSBAR-3166)",
+            "each entry is an origin the instance declares at check (BUSBAR-3166)"
+          ]
+        },
         "ProviderCatalogEntry": {
           "additionalProperties": true,
           "properties": {
@@ -56178,6 +56214,16 @@
                 "module": {
                   "type": "string"
                 },
+                "private_reach": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/PrivateReach"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "settings": {
                   "default": {},
                   "type": "object",
@@ -56297,6 +56343,16 @@
                 "module": {
                   "default": "",
                   "type": "string"
+                },
+                "private_reach": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/PrivateReach"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 },
                 "settings": {
                   "default": {},

@@ -1290,8 +1290,12 @@ crate::kind! {
             ATT_DECLINE: u32 = 5;
         /// Failure classes (facts; core maps them, §12.3): CONTEXT_LENGTH is not the member's fault: it never
         /// benches and the walk continues (core reads no size from it; the plane raises a W_NEEDS); BILLING
-        /// and AUTH mark the member hard-down with that reason; RATE_LIMIT and OVERLOADED use retry_after_s;
-        /// CLIENT is never retried.
+        /// and AUTH mark the member hard-down with that reason only when the attempt presented the OPERATOR's
+        /// credential: core reads every verdict through the breaker table's credential-owner column
+        /// (`busbar-kernel-breaker` `classify::owned_fault`), so on an attempt that presented the caller's own
+        /// credential (a caller-mode or Caller-source binding, `CredentialOwner::Caller`) AUTH and BILLING are the
+        /// caller's failure and never bench a member every caller shares; RATE_LIMIT and OVERLOADED use
+        /// retry_after_s; CLIENT is never retried.
             FC_NONE: u32 = 0;
             FC_CLIENT: u32 = 1;
             FC_AUTH: u32 = 2;
@@ -1501,6 +1505,16 @@ crate::kind! {
                 /// RV_ACCEPT, twice, as a FACT number, or from an image built below revision 3 it is FAULT
                 /// BadRecords. Absent = no constraint: the walk is the one it always was.
                 W_PROVIDER: u32 = 0x10A, since = 3;
+                /// Plane revision 4 (H-MCP-AUTHZ, PM ABI ruling: additive), a protocol fact (FACT_TEXT,
+                /// 1..=AUTH_CHALLENGE_MAX bytes): the member's `Bearer` challenge, stated in a
+                /// `piece(FROM_UPSTREAM)` answer beside ATTEMPT(…, FC_AUTH) on a member 401/403, at most once. Repeated
+                /// `WWW-Authenticate` headers are joined and the `Bearer` challenge chosen; a challenge longer than
+                /// AUTH_CHALLENGE_MAX is never stated, and its `error_description` is never logged. Core reads it only
+                /// for a member whose binding declared STYLE_CALLER | STYLE_CHALLENGE (§12.12 C1-C6: the caller is
+                /// sent to connect with the challenge); for any other binding it is ignored (C6). Beside any other
+                /// class, as a FACT number, twice, longer than the bound, in any other answer, or from an image built
+                /// below revision 4 it is FAULT BadRecords.
+                F_AUTH_CHALLENGE: u32 = 0x20E, since = 4;
             }
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
@@ -1678,6 +1692,13 @@ crate::kind! {
             /// The plane revision that introduced W_PROVIDER (its `since`, the one ADDED constant): an image built
             /// below it cannot state the want (the loader judges it by the image's `Additions::revision`).
             pub const W_PROVIDER_SINCE: u32 = ADDED_CONST_SINCE[0];
+
+            /// The plane revision that introduced F_AUTH_CHALLENGE (its `since`, the second ADDED constant): an
+            /// image built below it cannot state the fact.
+            pub const F_AUTH_CHALLENGE_SINCE: u32 = ADDED_CONST_SINCE[1];
+
+            /// The longest F_AUTH_CHALLENGE text (1 KiB): a longer challenge is never stated.
+            pub const AUTH_CHALLENGE_MAX: usize = 1024;
 
             /// Whether `target` is one ORIGIN-RELATIVE target (UP_ORIGIN_PATH, plane revision 2, as 2A-sec
             /// ruled): path-absolute (it begins with `/`), so it names no scheme and no authority;

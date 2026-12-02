@@ -564,14 +564,50 @@ fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
     let mut stamp = own_stamp();
     stamp.kind = KindCode::Plane as u32;
     stamp.core_abi = 2;
+    // Core 2.0 at its released fingerprint (this engine speaks 2.1, which only added REC_SEALED).
     stamp.core_minor = 0;
-    stamp.core_layout = busbar_plugin_sdk::fp::GENERIC_FP;
+    stamp.core_layout = crate::released::CORE[0].wire;
     stamp.kind_abi = 1;
     stamp.kind_minor = 0;
     stamp.layout = busbar_plugin_sdk::plane::FP;
     let accepted = agreed(&stamp, &CryptoFacts::FACADE).expect("the pre-capability plane stamp");
     assert_eq!(accepted.kind, KindCode::Plane);
     assert_eq!((accepted.core_second, accepted.kind_second), (0, 0));
+}
+
+/// PM ABI ruling (2 Dec): core 2.1 (REC_SEALED) is additive. An image built before it (core 2.0 at the released
+/// 2.0 fingerprint) still loads on this engine, which speaks 2.1, and is remembered as 2.0 (it is never taken to
+/// know a 2.1 item); a 2.0 stamp carrying the 2.1 fingerprint is refused as an altered contract.
+#[test]
+fn a_core_2_0_image_loads_on_the_core_2_1_engine() {
+    let released = crate::released::CORE[0];
+    assert_eq!(
+        (released.version.first, released.version.second),
+        (CORE_CONTRACT.speaks.first, 0),
+        "pins/core.pin's first line is core 2.0"
+    );
+    assert_eq!(
+        CORE_CONTRACT.speaks.second, 1,
+        "this engine speaks core 2.1"
+    );
+    assert_ne!(
+        released.wire, CORE_CONTRACT.wire,
+        "2.1 has its own fingerprint"
+    );
+    let mut stamp = own_stamp();
+    stamp.core_minor = 0;
+    stamp.core_layout = released.wire;
+    let accepted = agreed(&stamp, &CryptoFacts::FACADE).expect("a core 2.0 image loads");
+    assert_eq!(accepted.core_second, 0);
+    assert!(accepted.knows_core(0) && !accepted.knows_core(1));
+    let refusal = refused(|s| {
+        s.core_minor = 0;
+        s.core_layout = CORE_CONTRACT.wire;
+    });
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Layout, "core_layout")
+    );
 }
 
 /// The core fingerprint a plane image of the d72b7282 line carries, built before the interface move.
@@ -618,7 +654,7 @@ fn a_plane_image_built_before_the_move_is_refused_by_fingerprint() {
     );
     let refusal = refused(|stamp| {
         pre_move_plane(stamp);
-        stamp.core_layout = CORE_CONTRACT.wire;
+        stamp.core_layout = crate::released::CORE[0].wire;
     });
     assert_eq!(
         (refusal.code, refusal.field),
