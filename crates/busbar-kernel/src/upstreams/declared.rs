@@ -519,8 +519,8 @@ pub fn declared_with_library(
             }
         };
         let mut written = core.clone();
-        written.remove(&"max_watch_lines");
-        written.remove(&"max_resource_holds");
+        written.root_mut().remove("max_watch_lines");
+        written.root_mut().remove("max_resource_holds");
         if referrer.is_some() {
             let protocol = crate::config::providers::LIBRARY_PROTOCOL_KEY;
             if let Some(value) = value.get(protocol) {
