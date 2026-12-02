@@ -494,6 +494,39 @@ pub fn plain_refusal(refusal: &ClientRefusal) -> Vec<ToClient> {
     crate::cold::plain_refusal_items(refusal)
 }
 
+/// Core's answer to a session on a route that opens no unit that ended with neither a head nor a refusal (a plane
+/// FORWARD there has no unit and no upstream to walk and ends `NotDriven`): the request failed (502 `F_INTERNAL`), as a
+/// session that fails before its request is admitted is refused (`PortDriver::serve`), never an empty 502.
+#[cold]
+#[must_use]
+pub fn headless_refusal() -> ClientRefusal {
+    ClientRefusal {
+        status: 502,
+        code: busbar_plugin_sdk::fail::failed::F_INTERNAL,
+        text: std::borrow::Cow::Borrowed("the request failed"),
+    }
+}
+
+/// The client items of [`headless_refusal`]: the plane's rendering of it in the route's wire format
+/// (`PortDriver::render_refusal_now`), or core's own [`plain_refusal`] when the plane did not render one with a head.
+#[cold]
+#[must_use]
+pub fn headless_items(
+    rendered: Result<Vec<ToClient>, crate::plane_driver::port::ServeError>,
+    refusal: &ClientRefusal,
+) -> Vec<ToClient> {
+    match rendered {
+        Ok(items)
+            if items
+                .iter()
+                .any(|item| matches!(item, ToClient::Head { .. })) =>
+        {
+            items
+        }
+        _ => plain_refusal(refusal),
+    }
+}
+
 /// The client items of a refusal: the plane renders it in its own protocol (`render(RENDER_REFUSAL)`, arg = one
 /// REFUSAL record); when it cannot (it failed, broke the answer's shape, or the record would not encode), core's
 /// own [`plain_refusal`] is used.
