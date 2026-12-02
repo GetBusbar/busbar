@@ -60,6 +60,7 @@ busbar_build_info gauge [version] - -\n\
 busbar_caller_credential_refused_total counter [cause] - -\n\
 busbar_credential_at_rest_plain_refused_total counter [] - -\n\
 busbar_credential_issues_total counter [outcome,reason] - -\n\
+busbar_egress_private_reach_total counter [instance] - -\n\
 busbar_export_audit_integrity_failures_total counter [instance] - -\n\
 busbar_export_capture_refusals_total counter [instance,reason] - -\n\
 busbar_export_custody_total counter [instance,level,stream] - -\n\
@@ -97,6 +98,7 @@ busbar_plane_judge_rate_limited_total counter [] - -\n\
 busbar_plane_request_duration_seconds histogram [ingress_protocol,plane,pool] seconds -\n\
 busbar_plane_requests_total counter [ingress_protocol,outcome,plane,pool] - -\n\
 busbar_plane_retired_word_refusals_total counter [] - -\n\
+busbar_plane_watch_refused_total counter [reason] - -\n\
 busbar_plugin_breaker_state gauge [instance,kind] count -\n\
 busbar_plugin_breaker_trips_total counter [instance,kind] - -\n\
 busbar_plugin_inspect_cap_refusals_total counter [] - -\n\

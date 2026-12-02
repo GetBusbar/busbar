@@ -3499,3 +3499,28 @@ fn a_writing_answers_body_reaches_the_client_only_after_its_store_is_applied() {
         ["store requestState", "client body x"]
     );
 }
+
+/// IF §12.12 C3 (docs/plugins.md, C3; PT2B W2B-ADV-REV4C F2): a walk that ends with the caller's challenged
+/// re-authorizations at their cap is refused 403 `R_DENIED` with core's fixed text, never a failed request (502
+/// F_INTERNAL, which a code with no generic row would become). R_DENIED stays out of the generic rows, so an auth
+/// or port refusal stating it is answered exactly as before.
+#[test]
+fn a_walk_ended_at_the_challenge_cap_is_refused_403_r_denied() {
+    use crate::refusal::RefusalMap as _;
+    use busbar_plugin_sdk::fail::refused::{R_DENIED, R_NOT_FOUND, R_NO_ROUTE};
+    let refusals = crate::refusal::CoreRefusals::new();
+    let denied = super::walk_end_refusal(&refusals, 7, R_DENIED);
+    assert_eq!((denied.status, denied.code), (403, R_DENIED));
+    assert_eq!(&*denied.text, "the request was denied");
+    // The other ends are unchanged: a provider no member serves is 404 no_destination; the rest are core's rows.
+    assert_eq!(
+        super::walk_end_refusal(&refusals, 7, R_NOT_FOUND),
+        super::super::port_admission::no_destination_refusal()
+    );
+    assert_eq!(
+        super::walk_end_refusal(&refusals, 7, R_NO_ROUTE),
+        refusals.for_core(7, R_NO_ROUTE)
+    );
+    // R_DENIED is not a generic row: core's own map still answers it as a failed request.
+    assert_eq!(refusals.for_core(7, R_DENIED).status, 502);
+}

@@ -16,7 +16,17 @@ use busbar_plugin_sdk::need::need_flag::{TLS_NONE, TLS_REQUIRED};
 use crate::config::providers::{judge_catalog_file, Library, LibraryPlane, Referrer};
 use crate::plane_driver::port_egress::SeatMemberSet;
 use crate::plugin_config::TrustAnchor;
-use crate::upstreams::{declared, declared_with_library, Declared, Upstreams};
+use crate::upstreams::declared_tests::{secure, SonicSplit as _};
+use crate::upstreams::{Declared, Upstreams};
+
+fn declared(
+    instance: &str,
+    authored: &Value,
+    pointers: &[&str],
+    anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
+) -> Result<Declared, Vec<String>> {
+    crate::upstreams::declared(instance, &secure(authored), pointers, anchor)
+}
 
 /// The loopback mock both connections of a plane dial over plain HTTP.
 const MOCK: &str = "http://127.0.0.1:9";
@@ -53,9 +63,9 @@ fn library_plane(deployed: &Value, shipped: &Value) -> Result<Declared, Vec<Stri
         "a": {"provider": "open"},
         "b": {"provider": "shut"},
     }});
-    declared_with_library(
+    crate::upstreams::declared_with_library(
         "p",
-        &config,
+        &secure(&config),
         &["/servers/*"],
         &library,
         Some(&referrer),
@@ -99,7 +109,8 @@ fn an_entrys_acceptance_reaches_its_own_dial() {
     let accept = route_accept(&split, "a", Accept::default());
     assert_eq!(transport_verdict(accept, TLS_NONE, MOCK), Verdict::Plain);
     // The plane never sees or states the acceptance.
-    let visible = &split.visible_bag["servers"]["a"];
+    let visible = split.visible();
+    let visible = &visible["servers"]["a"];
     assert!(visible.get("insecure_transport").is_none(), "{visible}");
 }
 
@@ -148,11 +159,10 @@ fn an_inline_registrations_acceptance_reaches_its_own_dial() {
         Verdict::Refuse
     );
     // Core keeps it: out of the plane's copy, back in the document on reattach.
-    let visible = &split.visible_bag["servers"]["mock"];
+    let visible = split.visible();
+    let visible = &visible["servers"]["mock"];
     assert!(visible.get("insecure_transport").is_none(), "{visible}");
-    let back = split
-        .reattach(&split.visible_bag.clone())
-        .expect("reattach");
+    let back = split.reattach_json(&split.visible()).expect("reattach");
     assert!(back["servers"]["mock"].get("insecure_transport").is_some());
 
     // A malformed one is refused BUSBAR-3163 naming the registration's path and key.

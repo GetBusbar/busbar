@@ -197,6 +197,46 @@ pub fn encode_view<'a, F: Copy + Into<ViewFact<'a>>>(
     Ok(())
 }
 
+/// Hook revision 2 (guardrails E2): the view record PRIOR_TAIL, the last `output_overlap_bytes` already released
+/// (output) or sent (send) in the unit. Core writes it right after [`encode_view`], on a send or output call only,
+/// and only to an image at hook revision 2 or later (`Additions::knows(PRIOR_TAIL)`); an empty tail is not written.
+pub fn encode_prior_tail(w: &mut impl Writer, tail: &[u8]) -> Result<(), Full> {
+    if tail.is_empty() {
+        return Ok(());
+    }
+    w.put(tag::PRIOR_TAIL, tail)
+}
+
+/// Why an instance cannot back a send or output hook definition (guardrails E2, DESIGN v12 §7a O8), judged at bind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendOutputBind {
+    /// The image is built below hook revision 2 (`hook::STAGE_SEND_SINCE`): it knows no send stage, no
+    /// revision-2 fact and no PRIOR_TAIL.
+    Revision { image: u32 },
+    /// The image does not declare the point its role needs in D_POINTS: POINT_ROUTE for a gate, POINT_NOTIFY for a
+    /// tap.
+    Points { needs: u32 },
+}
+
+/// The bind check for a send or output definition: `points` is the instance's D_POINTS mask (as the loader
+/// decoded it at describe), `image_revision` the image's stamped hook revision, `tap` the definition's kind.
+pub fn bind_send_output(points: u32, image_revision: u32, tap: bool) -> Result<(), SendOutputBind> {
+    if image_revision < abi::STAGE_SEND_SINCE {
+        return Err(SendOutputBind::Revision {
+            image: image_revision,
+        });
+    }
+    let needs = if tap {
+        abi::POINT_NOTIFY
+    } else {
+        abi::POINT_ROUTE
+    };
+    if points & point_bit(needs) == 0 {
+        return Err(SendOutputBind::Points { needs });
+    }
+    Ok(())
+}
+
 /// The prefix of a capacity attribute's name (C_TAG_PAIR `capacity.<name>`), the operator's tag form.
 pub const CAPACITY_PREFIX: &str = "capacity.";
 

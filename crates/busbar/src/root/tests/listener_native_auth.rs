@@ -4880,6 +4880,7 @@ mod native_images {
             token_exchange_upstreams: &[],
             route_auth: None,
             expected_units: None,
+            private_reach: &[],
             store_migration: None,
         }
     }

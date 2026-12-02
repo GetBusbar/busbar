@@ -230,7 +230,7 @@ fn every_variable_a_test_reads_is_provisioned_by_a_row() {
     );
 }
 
-/// Every image build shares one cargo target directory, so a crate the twelve product images, the pack
+/// Every image build shares one cargo target directory, so a crate the thirteen product images, the pack
 /// tool and the in-tree examples have in common (busbar-ffi, serde, zerocopy, ...) compiles once per
 /// job, not once per build: one target directory per build compiled 1145 crates for 331 distinct ones
 /// (macos-native job 211615, 889 s of test-libs). Each image keeps its own file: the product images
@@ -414,4 +414,26 @@ fn the_release_candidate_provisions_the_bundle_rows() {
         _ => None,
     };
     assert!(provisions_bundle(finals), "a final tag runs them too");
+}
+
+#[test]
+fn a_source_declaring_the_engine_green_tag_matches_the_pin_that_tag_resolves_to() {
+    let sha = "64b59aaf6017e67b356160da7e41d9b3e730be80";
+    let other = "407f4613352ef2960984e4876fde31ce5a633e15";
+    assert!(declared_sdk_matches(&format!("{sha} 1.6.0\n"), sha, None));
+    assert!(declared_sdk_matches("candidate 1.6.0", sha, None));
+    assert!(declared_sdk_matches("engine-green 1.6.0\n", sha, Some(sha)));
+    assert!(
+        !declared_sdk_matches("engine-green 1.6.0", other, Some(sha)),
+        "engine-green names the tag's commit, not another pin"
+    );
+    assert!(
+        !declared_sdk_matches("engine-green 1.6.0", sha, None),
+        "an unresolvable tag matches nothing"
+    );
+    assert!(!declared_sdk_matches(
+        &format!("{other} 1.6.0"),
+        sha,
+        Some(sha)
+    ));
 }
