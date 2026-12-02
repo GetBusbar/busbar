@@ -7,7 +7,9 @@
 
 use busbar_contract::config::outbound_styles::{self as styles, Settings, UpstreamForm};
 use busbar_contract::config::{outbound_owner, UpstreamCreds};
-use busbar_plugin_sdk::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
+use busbar_plugin_sdk::auth::{
+    STYLE_CALLER, STYLE_CHALLENGE, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
+};
 
 use super::{check_style, squat_text, CredentialFrom, ImplicitInstance, OperatorAuth};
 use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm};
@@ -31,6 +33,8 @@ pub struct UpstreamView<'a> {
     pub upstream_credentials: Option<UpstreamCreds>,
     /// `command` is set (CARRIER_STDIO): a form has no carrier there.
     pub stdio: bool,
+    /// The registration's own URL: a `connection` form's `resource` when the form states none (F13).
+    pub url: Option<&'a str>,
 }
 
 /// What one upstream's binding answers.
@@ -59,7 +63,12 @@ fn url_path(url: &str) -> Option<&str> {
     Some(&path[..end])
 }
 
-fn form_parts(form: &UpstreamAuthForm) -> Option<(UpstreamForm, CredentialFrom, Settings)> {
+/// One core-vocabulary form's style class, credential source and settings. `url` = the registration's own URL,
+/// the `connection` form's `resource` when it states none.
+fn form_parts(
+    form: &UpstreamAuthForm,
+    url: Option<&str>,
+) -> Option<(UpstreamForm, CredentialFrom, Settings)> {
     Some(match form {
         UpstreamAuthForm::Instance(_) => return None,
         UpstreamAuthForm::Bearer(_) => (
@@ -89,26 +98,24 @@ fn form_parts(form: &UpstreamAuthForm) -> Option<(UpstreamForm, CredentialFrom, 
             },
         ),
         UpstreamAuthForm::Connection {
-            issuer,
-            resource,
-            client_id,
-            redirect_uri,
-            authorization_endpoint,
-            token_endpoint,
-            scopes,
-        } => (
-            UpstreamForm::Connection,
-            CredentialFrom::None,
-            Settings::Connection {
-                issuer: issuer.clone(),
-                resource: resource.clone(),
-                client_id: client_id.clone(),
-                redirect_uri: redirect_uri.clone(),
-                authorization_endpoint: authorization_endpoint.clone(),
-                token_endpoint: token_endpoint.clone(),
-                scopes: scopes.clone(),
-            },
-        ),
+            credential,
+            settings,
+            ..
+        } => {
+            let stated = settings.clone();
+            (
+                UpstreamForm::Connection,
+                if credential.is_some() {
+                    CredentialFrom::UpstreamForm("connection".into())
+                } else {
+                    CredentialFrom::None
+                },
+                match url {
+                    Some(url) => stated.with_default("resource", url),
+                    None => stated,
+                },
+            )
+        }
     })
 }
 
@@ -222,7 +229,7 @@ fn resolve_upstreams(
                 )
             }
             form => {
-                let Some((kind, credential, settings)) = form_parts(form) else {
+                let Some((kind, credential, settings)) = form_parts(form, u.url) else {
                     continue;
                 };
                 let name = match instance {
@@ -314,6 +321,8 @@ fn resolve_upstreams(
                 scoped: mask & STYLE_SCOPE != 0,
                 per_request: mask & STYLE_PER_REQUEST != 0,
                 framed: mask & STYLE_FRAME != 0,
+                // §12.12 C1-C6: only a caller-mode style may connect after the member's challenge.
+                challenge: caller && mask & STYLE_CHALLENGE != 0,
             }),
         });
     }

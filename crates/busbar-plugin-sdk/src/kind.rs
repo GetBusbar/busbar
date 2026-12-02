@@ -1872,13 +1872,37 @@ pub mod tests {
             crate::versions::revision_of(fp_a::secret::KIND)
         );
         assert_eq!(fp_d::secret::REVISION, 2);
-        // A real kind's ADDED items come from its own block: the plane, at revision 3, states one ADDED tag
-        // (UP_ORIGIN_PATH, since 2, DESIGN-RULING XD-MCP-4) and one ADDED constant (the want W_PROVIDER, since 3,
-        // RULING S-LLM-PROVIDER-MISMATCH); every other real kind is at 1 with nothing ADDED.
-        assert_eq!(crate::plane::REVISION, 3);
+        // A real kind's ADDED items come from its own block: the plane states one ADDED tag (UP_ORIGIN_PATH, since
+        // 2, DESIGN-RULING XD-MCP-4) and the ADDED constant W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH);
+        // every real kind but the plane and auth is at 1 with nothing ADDED.
+        // Plane revision 4 adds the ADDED constant F_MEMBER_REFUSAL (since 4, H-OUTBOUND-AUTHZ); auth revision 2 adds
+        // the ADDED tags L_CHALLENGE and L_PRIOR_GRANT and the ADDED constant STYLE_CHALLENGE (since 2).
+        assert_eq!(crate::plane::REVISION, 4);
         assert_eq!(
             (crate::plane::W_PROVIDER, crate::plane::W_PROVIDER_SINCE),
             (0x10A, 3)
+        );
+        assert_eq!(
+            (
+                crate::plane::F_MEMBER_REFUSAL,
+                crate::plane::F_MEMBER_REFUSAL_SINCE
+            ),
+            (0x20E, 4)
+        );
+        assert_eq!(crate::auth::REVISION, 2);
+        assert_eq!(
+            (
+                crate::auth::STYLE_CHALLENGE,
+                crate::auth::STYLE_CHALLENGE_SINCE
+            ),
+            (16, 2)
+        );
+        assert_eq!(
+            crate::auth::tag::ADDED_LIST,
+            &[
+                crate::auth::tag::L_CHALLENGE,
+                crate::auth::tag::L_PRIOR_GRANT
+            ]
         );
         assert_eq!(
             crate::plane::tag::ADDED,

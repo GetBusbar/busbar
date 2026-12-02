@@ -93,14 +93,24 @@ fn added_line(word: &str, kind: KindCode, revision: u32, additions: u64) -> Stri
     format!("{word}.added revision={revision} floor={floor} minor={minor} 0x{additions:016x}")
 }
 
-/// The pin the code computes, line for line: the generic contract (`generic`, GENERIC_FP) and the core's
-/// second number, every kind's fingerprint, every kind's `.added` line (revision, floor, second number,
-/// additions hash). Every fingerprint is the FNV of a canonical section (SDK-CRATE-DESIGN §4): the shared
-/// vocabularies are in the generic section (one alphabet, no line of their own), and no toolchain line is
-/// needed (no fingerprint depends on how the compiler spells tokens).
+/// The core's BASE fingerprint: core 2.0's, the frozen first line of the core contract and its released line
+/// (`pins/core.pin`, held equal by plugin-loader's released tests). A core second number above 0 only adds to the
+/// generic section (`tests/abi_1_6_0_growth.rs`), so this never moves within core 2, while GENERIC_FP is the
+/// fingerprint of the second number the source speaks.
+const CORE_BASE: u64 = 0xb80f_d700_4d6e_c6ba;
+
+/// The pin the code computes, line for line: the generic contract's frozen line (`generic`, the BASE: the
+/// released `<CORE>.0` fingerprint), the core's revision line (`generic.minor`: the second number the source
+/// speaks and its fingerprint, GENERIC_FP), every kind's fingerprint, every kind's `.added` line (revision,
+/// floor, second number, additions hash). Every fingerprint is the FNV of a canonical section
+/// (SDK-CRATE-DESIGN §4): the shared vocabularies are in the generic section (one alphabet, no line of their
+/// own), and no toolchain line is needed (no fingerprint depends on how the compiler spells tokens).
 fn computed() -> String {
-    let mut want = format!("generic {CORE} 0x{GENERIC_FP:016x}\n");
-    want.push_str(&format!("generic.minor {}\n", versions::CORE_MINOR));
+    let mut want = format!("generic {CORE} 0x{CORE_BASE:016x}\n");
+    want.push_str(&format!(
+        "generic.minor {} 0x{GENERIC_FP:016x}\n",
+        versions::CORE_MINOR
+    ));
     for (word, _, abi, fp, _, _) in KINDS {
         want.push_str(&format!("{word} {abi} 0x{fp:016x}\n"));
     }
@@ -256,8 +266,8 @@ fn kinds_is_every_kind_code_in_order() {
 
 /// Z6 (designer 2A-move 15:52): each kind's floor (`versions::min_revision_of`: raising one refuses old
 /// images) and its second number (`MINOR`) are on its `.added` line, the core's second number (`CORE_MINOR`)
-/// on the `generic.minor` line, and no toolchain line is left (a fingerprint is a section's FNV, whatever
-/// rustc builds it). Independent of the hash values.
+/// on the `generic.minor` line (with its fingerprint), and no toolchain line is left (a fingerprint is a
+/// section's FNV, whatever rustc builds it). Independent of the hash values.
 #[test]
 fn every_floor_and_second_number_is_pinned_and_no_toolchain_line_is() {
     let pin = read("abi.pin");
@@ -270,10 +280,10 @@ fn every_floor_and_second_number_is_pinned_and_no_toolchain_line_is() {
             "crates/busbar-plugin-sdk/abi.pin has no `{head}<ADDITIONS_FP>` line"
         );
     }
-    let core = format!("generic.minor {}", versions::CORE_MINOR);
+    let core = format!("generic.minor {} 0x", versions::CORE_MINOR);
     assert!(
-        pin.lines().any(|line| line == core),
-        "crates/busbar-plugin-sdk/abi.pin has no `{core}` line"
+        pin.lines().any(|line| line.starts_with(&core)),
+        "crates/busbar-plugin-sdk/abi.pin has no `{core}<GENERIC_FP>` line"
     );
     assert!(
         !pin.lines().any(|line| line.starts_with("rustc ")),
