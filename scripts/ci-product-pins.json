@@ -389,7 +389,7 @@
       "alias": "scim",
       "image": "libbusbar_auth_scim_plugin.so",
       "lock_sha256": "11610cee452a25d4d298980e2df31ee780bed0e792949256a48b72161fd76969",
-      "sdk": "407f4613352ef2960984e4876fde31ce5a633e15"
+      "sdk": "64b59aaf6017e67b356160da7e41d9b3e730be80"
     }
   ],
   "c_witness": {

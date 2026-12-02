@@ -493,9 +493,10 @@ pub(crate) fn declared_sdk_matches(
     pin_sdk: &str,
     engine_green: Option<&str>,
 ) -> bool {
-    let _ = engine_green;
     let declared = reference.split_whitespace().next().unwrap_or_default();
-    declared == pin_sdk || declared == "candidate"
+    declared == pin_sdk
+        || declared == "candidate"
+        || (declared == "engine-green" && engine_green == Some(pin_sdk))
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
