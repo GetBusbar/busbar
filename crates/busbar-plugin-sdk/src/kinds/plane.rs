@@ -1510,10 +1510,10 @@ crate::kind! {
                 /// the reverse, and takes the channel's CH_SERIAL as it is. In a CH_WATCH CHANNEL's tail the key may be
                 /// followed by one nested FACT_TEXT(W_UPSTREAM, name), the configured upstream of this plane instance
                 /// the hold watches (absent = the current target's), then the head (H_METHOD, H_PATH, PAIR*) and
-                /// UP_BODY* (the held request's body, at most CH_BODY_MAX bytes in all). A key holding no line feed is
-                /// the member's line hold (counted against `max_watch_lines`); a key holding one is a sub-hold
-                /// (counted against `max_resource_holds`). Core answers piece(FROM_CORE, exchange, P_CHANNEL,
-                /// CH_ATTACH{slot 0, greet 0}) once the channel's generation heard its first message (at once when
+                /// UP_BODY* (the held request's body, at most CH_BODY_MAX bytes in all). A key `<tag>\n#…` (a line feed
+                /// followed by `#`) is a resource hold, counted against `max_resource_holds`; any other key is the
+                /// member's line hold, counted against `max_watch_lines`. Core answers piece(FROM_CORE, exchange,
+                /// P_CHANNEL, CH_ATTACH{slot 0, greet 0}) once the channel's generation heard its first message (at once when
                 /// the joined generation already did), or P_ERROR when it cannot open, is refused a budget, or hears
                 /// nothing within its open time; the session is never blocked waiting for it. A graceful end of the
                 /// stream while holds remain is reopened by core; only a failed reopen gives every hold P_ERROR.
