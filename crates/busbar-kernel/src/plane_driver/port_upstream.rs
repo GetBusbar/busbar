@@ -26,9 +26,9 @@ use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_sdk::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_sdk::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_AUTH, FC_SERVER, FROM_UPSTREAM, F_MEMBER_REFUSAL,
-    F_PROBE_OK, P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_MEMBER, W_NEEDS,
-    W_PROVIDER, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_AUTH, FC_SERVER, FROM_UPSTREAM, F_ASK_PENDING,
+    F_MEMBER_REFUSAL, F_PROBE_OK, P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED,
+    W_MEMBER, W_NEEDS, W_PROVIDER, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_sdk::records::{self, Reply, Writer};
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
@@ -773,6 +773,18 @@ struct Fed {
     /// was held was dropped and the far end is read no further. The walk answers the client with this
     /// refusal as the unit's answer ([`Attempted::Blocked`]).
     blocked: Option<crate::refusal::ClientRefusal>,
+    /// F4 (plane revision 5, owner ruling R6.15 (ii)): an answer stated F_ASK_PENDING (its client output is an ask
+    /// the caller must answer): the window it is held in is due at once ([`screened`]), cut not ended. Set by
+    /// [`ask_pending`], cleared when the window is cut, so a later answer without the word is held as before.
+    ask_due: bool,
+}
+
+/// F4: one answer's `facts` stating F_ASK_PENDING 1 mark `fed`'s held window due ([`Fed::ask_due`]). The SDK walk
+/// admits the word only from a revision 5 image, once, beside client output in a piece answer; 0 is absent.
+fn ask_pending(fed: &mut Fed, facts: &[(u32, FactVal)]) {
+    fed.ask_due |= facts
+        .iter()
+        .any(|(key, value)| *key == F_ASK_PENDING && matches!(value, FactVal::U(1)));
 }
 
 fn failing(attempt: Option<&AttemptItem>) -> bool {
@@ -807,6 +819,7 @@ fn take<K: Calls + ?Sized>(
         // answer's: dropped here, a call's checkpoint wake never comes and its running usage is never judged.
         fed.wake_at = answer.wake_at;
     }
+    ask_pending(fed, &answer.facts);
     fed.client.extend(answer.client);
     fed.follow.extend(
         answer
@@ -861,9 +874,12 @@ async fn screened(fed: &mut Fed, effects: &dyn Effects, ended: bool) -> Result<b
         return Ok(true);
     }
     let end = ended || matches!(fed.client.last(), Some(ToClient::End));
-    if !end && fed.window.held(&fed.client) < effects.output_window() {
+    // F4: a window holding an ask the caller must answer is due at once (cut, not ended): held to a full window,
+    // the far end would wait for an answer the caller never saw.
+    if !end && !fed.ask_due && fed.window.held(&fed.client) < effects.output_window() {
         return Ok(false);
     }
+    fed.ask_due = false;
     fed.window.screen(effects, end).await?;
     Ok(true)
 }
