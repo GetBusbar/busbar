@@ -888,16 +888,16 @@ fn hold_limits_are_core_owned_preserved_on_reattach_and_bounded_by_integer_stora
     let anchor = |_: &str| Err("no anchor".to_owned());
     let authored = json!({"servers":{"member":{"url":"https://member.example/mcp","max_concurrent":2,"max_watch_lines":1,"max_resource_holds":7}}});
     let split = declared("plane", &authored, &["/servers/*"], &anchor).unwrap();
-    assert!(split.visible_bag["servers"]["member"]
+    assert!(split.visible()["servers"]["member"]
         .get("max_watch_lines")
         .is_none());
-    assert!(split.visible_bag["servers"]["member"]
+    assert!(split.visible()["servers"]["member"]
         .get("max_resource_holds")
         .is_none());
     let limits = split.definitions.watch_limits();
     assert_eq!(limits["member"].lists, 1);
     assert_eq!(limits["member"].resources, 7);
-    assert_eq!(split.reattach(&split.visible_bag).unwrap(), authored);
+    assert_eq!(split.reattach_json(&split.visible()).unwrap(), authored);
     let bad = json!({"servers":{"member":{"url":"https://member.example","max_watch_lines":-1}}});
     assert!(declared("plane", &bad, &["/servers/*"], &anchor).is_err());
 }
@@ -932,5 +932,5 @@ fn current_hold_settings_preserve_authored_values_and_omitted_defaults() {
         (watches["defaults"].lists, watches["defaults"].resources),
         (3, 32)
     );
-    assert_eq!(split.reattach(&split.visible_bag).unwrap(), fixture);
+    assert_eq!(split.reattach_json(&split.visible()).unwrap(), fixture);
 }
