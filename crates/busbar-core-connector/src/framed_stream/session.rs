@@ -780,6 +780,14 @@ pub struct TransportConn {
 /// stream (a peer's HTTP/2 streams are odd, RFC 9113 5.1.1). An HTTP/1.1 framer numbers its requests
 /// one after another from 1, so two of them open at once (pipelined, framed together) always include
 /// an even one: pipelining never passes for multiplexing, and the reset-closes rule (T1) still holds.
+///
+/// A connection whose first bytes are the HTTP/2 client connection preface ([`H2_PREFACE`], RFC 9113
+/// 3.4: prior knowledge over cleartext) multiplexes from its first byte, and nothing is followed. That
+/// proof is the peer's whole preface at the connection's start, read by core itself from the socket
+/// (never what a framer says), so a single request the peer resets (RST_STREAM) does not close the
+/// session as an unread HTTP/1.1 body would. An HTTP/1.1 framer refuses those bytes (`HTTP/2.0` is no
+/// HTTP/1.x request line), so they never open a request that could be followed; anything else at the
+/// start, or the preface's bytes later, proves nothing and the reset-closes rule (T1) holds.
 #[derive(Default)]
 struct Input {
     /// `begin` stated ROLE_SERVER (an accepted connection); otherwise the session is a dial.
@@ -801,7 +809,15 @@ struct Input {
     closes_after: bool,
     /// Consecutive non-empty inputs the framer took nothing of (designer 1 binding c: two is a fault).
     untaken: u8,
+    /// The connection's first bytes are still read against [`H2_PREFACE`] (a followed session only,
+    /// until they match it whole or differ from it).
+    preface_open: bool,
+    /// How many of [`H2_PREFACE`]'s bytes the connection's first bytes matched so far.
+    preface_at: u8,
 }
+
+/// The HTTP/2 client connection preface (RFC 9113 3.4).
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 impl Input {
     /// What `begin` stated: the role, and whether the session carries several streams at once.
@@ -810,7 +826,38 @@ impl Input {
         Self {
             accepted,
             follows: accepted && !multiplex,
+            preface_open: accepted && !multiplex,
             ..Self::default()
+        }
+    }
+
+    /// The connection's bytes as read from the socket, in order (never a re-offered leftover): while
+    /// its start is still open, matched against [`H2_PREFACE`]. The whole preface shows an HTTP/2 wire
+    /// by prior knowledge: from here on nothing is followed. Called before the framer frames the bytes,
+    /// so a request head in the same read is already not followed.
+    fn read(&mut self, bytes: &[u8]) {
+        if !self.preface_open || bytes.is_empty() {
+            return;
+        }
+        let want = H2_PREFACE
+            .get(usize::from(self.preface_at)..)
+            .unwrap_or_default();
+        let matched = want.iter().zip(bytes).take_while(|(a, b)| a == b).count();
+        if matched < want.len().min(bytes.len()) {
+            // A byte off the preface: this connection's start proves nothing, for good.
+            self.preface_open = false;
+            return;
+        }
+        // At most the preface's 24 bytes.
+        self.preface_at = self
+            .preface_at
+            .saturating_add(u8::try_from(matched).unwrap_or(u8::MAX));
+        if usize::from(self.preface_at) >= H2_PREFACE.len() {
+            self.preface_open = false;
+            if self.follows && !self.numbered_even {
+                self.follows = false;
+                self.answering.clear();
+            }
         }
     }
 
@@ -1069,6 +1116,7 @@ impl TransportConn {
         if bytes.is_empty() {
             self.peer_closed = true;
         }
+        self.input.read(bytes);
         self.offer(bytes, now)?;
         Ok(&mut self.answers.acts)
     }

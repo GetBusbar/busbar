@@ -1,3 +1,5 @@
+# PT2a c7 (!3562, W-ENGINE-EARLYCLOSE): the HTTP/2 client preface at an accepted connection's start shows it multiplexes (h2c RST_STREAM no longer closes the session):
+# busbar-core-connector 25879 -> 25907, total 432323 -> 432351 (+28, count2 rule), re-taken on the train (+28 over the rows before it). Recorded in CORE-SIZE-PLAN Admissions; PM ACK (1 Dec PST).
 # PT2a W-TLS-TICKETS (TRANSPORT-TLS T1, LINT-RULES R56/R57; tlsfuzzer session-resumption "sanity - TLS 1.2"): the listener config installs
 # its own ListenerTickets (off_path/tls.rs build_server_config_for_alpn: listener label param, ListenerTickets::new, install):
 # busbar-core-connector 25879 -> 25883, total 432323 -> 432327 (+4), re-taken on the train (+4 over the rows before it). PM ACK 21:52 (1 Dec 2026 PST).
@@ -158,7 +160,7 @@ busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20434
 busbar-core-admin	22189
-busbar-core-connector	25897
+busbar-core-connector	25925
 busbar-core-oauth2	9312
 busbar-crypto	2724
 busbar-crypto-backend	1406
@@ -175,4 +177,4 @@ busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21366
-total	434109
+total	434137
