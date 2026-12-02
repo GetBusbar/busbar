@@ -10,6 +10,7 @@ mod formats;
 mod growth_describe;
 mod head_read;
 mod head_span;
+mod hold_channel;
 mod interface_move_plane;
 mod ledger_rows;
 mod member_refusal_fact;

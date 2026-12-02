@@ -19,7 +19,26 @@ use crate::plugin_records::RecordsDenied;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signalled {
     pub flags: u32,
-    pub bytes: Box<[u8]>,
+    /// One copy of the signal's bytes, shared (refcounted) by every session it reaches.
+    pub bytes: bytes::Bytes,
+}
+
+/// The bytes of one signal, copied once, on the first session it reaches, and shared by the rest.
+struct Shared<'a> {
+    bytes: &'a [u8],
+    copy: Option<bytes::Bytes>,
+}
+
+impl<'a> Shared<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, copy: None }
+    }
+
+    fn get(&mut self) -> bytes::Bytes {
+        self.copy
+            .get_or_insert_with(|| bytes::Bytes::copy_from_slice(self.bytes))
+            .clone()
+    }
 }
 
 struct Member {
@@ -215,12 +234,13 @@ impl SessionSignals for SignalRegistry {
             return 0;
         };
         let mut accepted = 0;
+        let mut shared = Shared::new(bytes);
         for member in members
             .iter()
             .filter(|m| subject.is_none() || m.subject == subject)
             .take(MAX_FANOUT as usize)
         {
-            if self.send(&member.tx, flags, bytes) {
+            if self.send(&member.tx, flags, shared.get()) {
                 accepted += 1;
             }
         }
@@ -247,11 +267,12 @@ impl SessionSignals for SignalRegistry {
             return 0;
         };
         let mut accepted = 0;
+        let mut shared = Shared::new(bytes);
         for member in group.members.iter().take(MAX_FANOUT as usize) {
             if !authority.is_live() {
                 break;
             }
-            if self.send(&member.tx, flags, bytes) {
+            if self.send(&member.tx, flags, shared.get()) {
                 accepted += 1;
             }
         }
@@ -261,11 +282,8 @@ impl SessionSignals for SignalRegistry {
 
 impl SignalRegistry {
     /// Hand one signal to one session's channel. `false`: the channel was full and the drop is counted.
-    fn send(&self, tx: &mpsc::Sender<Signalled>, flags: u32, bytes: &[u8]) -> bool {
-        let signalled = Signalled {
-            flags,
-            bytes: bytes.into(),
-        };
+    fn send(&self, tx: &mpsc::Sender<Signalled>, flags: u32, bytes: bytes::Bytes) -> bool {
+        let signalled = Signalled { flags, bytes };
         if tx.try_send(signalled).is_ok() {
             true
         } else {

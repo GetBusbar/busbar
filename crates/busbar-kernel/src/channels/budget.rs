@@ -94,6 +94,7 @@ pub struct CapacityDenied;
 enum Class {
     General,
     Reply,
+    Watch,
 }
 
 struct Counts {
@@ -107,13 +108,14 @@ impl Counts {
         let (used, cap) = match class {
             Class::General => (self.general, self.cap.subtract(self.cap.reply_limit())),
             Class::Reply => (self.reply, self.cap.reply_limit()),
+            Class::Watch => (self.general, self.cap),
         };
         used.add(amount).is_some_and(|next| next.fits(cap))
     }
 
     fn used_mut(&mut self, class: Class) -> &mut Claim {
         match class {
-            Class::General => &mut self.general,
+            Class::General | Class::Watch => &mut self.general,
             Class::Reply => &mut self.reply,
         }
     }
@@ -140,6 +142,7 @@ impl Account {
 /// Construct once at process composition, then share through every instance and draining epoch.
 pub struct ChannelBudget {
     account: Arc<Account>,
+    watch: Arc<Account>,
 }
 
 impl Default for ChannelBudget {
@@ -151,6 +154,12 @@ impl Default for ChannelBudget {
 impl ChannelBudget {
     pub fn new() -> Self {
         Self {
+            watch: Account::new(Claim {
+                bytes: 16 << 20,
+                keys: usize::MAX,
+                leases: usize::MAX,
+                ..Claim::default()
+            }),
             account: Account::new(Claim {
                 bytes: 256 << 20,
                 outbound_bytes: 256 << 20,
@@ -166,6 +175,13 @@ impl ChannelBudget {
     /// One configured instance, retained across its runtime/config epochs.
     pub fn instance(&self) -> InstanceBudget {
         InstanceBudget {
+            watch_process: self.watch.clone(),
+            watch: Account::new(Claim {
+                bytes: 16 << 20,
+                keys: 256,
+                leases: usize::MAX,
+                ..Claim::default()
+            }),
             process: Arc::clone(&self.account),
             account: Account::new(Claim {
                 bytes: 64 << 20,
@@ -187,6 +203,8 @@ impl ChannelBudget {
 
 #[derive(Clone)]
 pub struct InstanceBudget {
+    watch_process: Arc<Account>,
+    watch: Arc<Account>,
     process: Arc<Account>,
     account: Arc<Account>,
 }
@@ -217,6 +235,39 @@ impl InstanceBudget {
             storage: StorageSource::new(Arc::new(ChannelStorage(scope.clone()))),
             scope,
         }
+    }
+
+    fn watch_scope(&self) -> Scope {
+        Scope {
+            process: self.watch_process.clone(),
+            instance: self.watch.clone(),
+            unit: None,
+            channel: None,
+        }
+    }
+
+    /// Holds have separate key/lease/storage limits and never spend a caller's call capacity.
+    pub(super) fn watch_reserve(&self, claim: Claim) -> Result<Charge, CapacityDenied> {
+        self.watch_scope().reserve(claim, Class::Watch)
+    }
+
+    #[cfg(test)]
+    pub(super) fn storage(&self) -> StorageSource {
+        StorageSource::new(Arc::new(WatchStorage(self.watch_scope())))
+    }
+
+    /// Update limits on the retained account; existing charges remain counted across a reload.
+    pub fn watch_limits(&self, lines: usize, bytes: usize) {
+        let mut account = self.watch.0.lock().unwrap_or_else(PoisonError::into_inner);
+        account.cap.keys = lines;
+        account.cap.bytes = bytes;
+        drop(account);
+        self.watch_process
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cap
+            .bytes = bytes;
     }
 
     /// Shared by every attachment to the same channel incarnation, not recreated for each unit.
@@ -443,6 +494,9 @@ impl Charge {
     /// Reclassify the entire retained charge immediately, or leave every account unchanged.
     /// The caller must separately pre-admit all effects before publishing a general answer.
     pub fn reclassify_general(&mut self) -> Result<(), CapacityDenied> {
+        if matches!(self.class, Class::Watch) {
+            return Err(CapacityDenied);
+        }
         if matches!(self.class, Class::General) {
             return Ok(());
         }
@@ -511,5 +565,196 @@ mod retained_instance_tests {
         assert!(account.is_shared());
         drop(unit);
         assert!(!account.is_shared());
+    }
+}
+
+#[cfg(test)]
+struct WatchStorage(Scope);
+#[cfg(test)]
+impl StorageAccount for WatchStorage {
+    fn try_reserve(&self, bytes: usize) -> Result<(), StorageDenied> {
+        self.0
+            .acquire(
+                Claim {
+                    bytes,
+                    ..Claim::default()
+                },
+                Class::Watch,
+            )
+            .map_err(|_| StorageDenied)
+    }
+    fn release(&self, bytes: usize) {
+        self.0.release(
+            Claim {
+                bytes,
+                ..Claim::default()
+            },
+            Class::Watch,
+        );
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod watch_tests {
+    use super::*;
+    #[test]
+    fn holds_have_their_own_keys_and_instance_owned_storage() {
+        let process = ChannelBudget::new();
+        let instance = process.instance();
+        instance.watch_limits(1, 1024);
+        let unit = instance.unit();
+        let calls = unit
+            .reserve(
+                Claim {
+                    keys: 64,
+                    ..Claim::default()
+                },
+                None,
+            )
+            .unwrap();
+        let hold = instance
+            .watch_reserve(Claim {
+                keys: 1,
+                ..Claim::default()
+            })
+            .unwrap();
+        assert!(instance
+            .watch_reserve(Claim {
+                keys: 1,
+                ..Claim::default()
+            })
+            .is_err());
+        let source = instance.storage();
+        drop(unit);
+        let buffer = crate::limits::output::OutputBuffer::with_source(&source, 512).unwrap();
+        assert!(crate::limits::output::OutputBuffer::with_source(&source, 1024).is_err());
+        drop(buffer);
+        drop(hold);
+        assert!(instance
+            .watch_reserve(Claim {
+                keys: 1,
+                ..Claim::default()
+            })
+            .is_ok());
+        drop(calls);
+    }
+}
+
+/// One HTTP generation's immutable storage origin. A first hold may promote its byte accounting
+/// without moving buffers; the original unit remains retained for provenance. Promotion is sticky
+/// until the generation and all outstanding frame owners retire, including after the last hold.
+pub(super) struct ChannelReadAccount {
+    original: Scope,
+    watch: Scope,
+    state: Mutex<ReadAccountState>,
+}
+struct ReadAccountState {
+    bytes: usize,
+    promoted: bool,
+}
+impl ChannelReadAccount {
+    pub(super) fn new(unit: &UnitBudget, instance: &InstanceBudget) -> Arc<Self> {
+        Arc::new(Self {
+            original: unit.scope.clone(),
+            watch: instance.watch_scope(),
+            state: Mutex::new(ReadAccountState {
+                bytes: 0,
+                promoted: false,
+            }),
+        })
+    }
+    pub(super) fn source(self: &Arc<Self>) -> StorageSource {
+        StorageSource::new(self.clone())
+    }
+    pub(super) fn promote(&self) -> Result<(), CapacityDenied> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.promoted {
+            return Ok(());
+        }
+        let claim = Claim {
+            bytes: state.bytes,
+            ..Claim::default()
+        };
+        // Reserve destination before releasing origin. Failure changes neither account nor mode.
+        // Every read-storage mutation holds this mutex, so none can race the transfer.
+        self.watch.acquire(claim, Class::Watch)?;
+        self.original.release(claim, Class::General);
+        state.promoted = true;
+        Ok(())
+    }
+}
+impl StorageAccount for ChannelReadAccount {
+    fn try_reserve(&self, bytes: usize) -> Result<(), StorageDenied> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let total = state.bytes.checked_add(bytes).ok_or(StorageDenied)?;
+        let (scope, class) = if state.promoted {
+            (&self.watch, Class::Watch)
+        } else {
+            (&self.original, Class::General)
+        };
+        scope
+            .acquire(
+                Claim {
+                    bytes,
+                    ..Claim::default()
+                },
+                class,
+            )
+            .map_err(|_| StorageDenied)?;
+        state.bytes = total;
+        Ok(())
+    }
+    fn release(&self, bytes: usize) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (scope, class) = if state.promoted {
+            (&self.watch, Class::Watch)
+        } else {
+            (&self.original, Class::General)
+        };
+        scope.release(
+            Claim {
+                bytes,
+                ..Claim::default()
+            },
+            class,
+        );
+        state.bytes -= bytes;
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod read_account_tests {
+    use super::*;
+    #[test]
+    fn promotion_rolls_back_then_transfers_once_and_retains_counts_across_reload() {
+        let process = ChannelBudget::new();
+        let instance = process.instance();
+        let unit = instance.unit();
+        let account = ChannelReadAccount::new(&unit, &instance);
+        let source = account.source();
+        let bytes = source.try_reserve(1024).unwrap();
+        assert_eq!(unit.used().bytes, 1024);
+        instance.watch_limits(10, 512);
+        assert!(account.promote().is_err());
+        assert_eq!(unit.used().bytes, 1024);
+        assert_eq!(instance.watch.used().bytes, 0);
+        instance.watch_limits(10, 2048);
+        account.promote().unwrap();
+        assert_eq!(unit.used().bytes, 0);
+        assert_eq!(instance.watch.used().bytes, 1024);
+        account.promote().unwrap();
+        assert_eq!(instance.watch.used().bytes, 1024);
+        // Reload retains the live charges and lowering the cap does not evict existing storage.
+        instance.watch_limits(10, 1024);
+        assert_eq!(instance.watch.used().bytes, 1024);
+        assert!(source.try_reserve(1).is_err());
+        drop(account);
+        drop(source);
+        assert_eq!(instance.watch.used().bytes, 1024);
+        drop(bytes);
+        assert_eq!(instance.watch.used().bytes, 0);
+        assert_eq!(unit.used().bytes, 0);
     }
 }
