@@ -26,7 +26,7 @@ use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_sdk::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_sdk::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_AUTH, FC_SERVER, FROM_UPSTREAM, F_AUTH_CHALLENGE,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_AUTH, FC_SERVER, FROM_UPSTREAM, F_MEMBER_REFUSAL,
     F_PROBE_OK, P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_MEMBER, W_NEEDS,
     W_PROVIDER, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
@@ -500,7 +500,7 @@ pub trait Members: Send {
         None
     }
     /// IF §12.12 C1-C4: the attempt just made failed FC_AUTH and its member stated `challenge`
-    /// (F_AUTH_CHALLENGE). Handed on before the walk records the failure: the member's binding alone settles
+    /// (F_MEMBER_REFUSAL). Handed on before the walk records the failure: the member's binding alone settles
     /// it (a STYLE_CALLER | STYLE_CHALLENGE member; any other ignores it, C6), and the walk continues by its own
     /// verdict. Default: nothing.
     fn challenged(
@@ -759,7 +759,7 @@ struct Fed {
     /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
     /// attempt failed in a way that continues the walk (ATT_RETRY or ATT_HARD, whatever its class).
     needs: Vec<Need>,
-    /// The member's challenge the answers stated (F_AUTH_CHALLENGE, plane revision 4): read by the walk only
+    /// The member's challenge the answers stated (F_MEMBER_REFUSAL, plane revision 4): read by the walk only
     /// when the attempt failed FC_AUTH (IF §12.12 C1-C6), and only for a STYLE_CHALLENGE caller-mode member.
     challenge: Option<Box<str>>,
     /// The exchange the replies being fed answer (0 for the attempt's first).
@@ -826,7 +826,7 @@ fn take<K: Calls + ?Sized>(
     if let Some((_, FactVal::Text(text))) = answer
         .facts
         .iter()
-        .find(|(key, _)| *key == F_AUTH_CHALLENGE)
+        .find(|(key, _)| *key == F_MEMBER_REFUSAL)
     {
         fed.challenge = Some(text.clone());
     }

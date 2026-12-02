@@ -118,7 +118,7 @@ pub struct UpstreamAuth {
     /// STYLE_FRAME: a held member exchange carries a per-attempt auth chain.
     pub framed: bool,
     /// STYLE_CALLER | STYLE_CHALLENGE (auth revision 2, IF §12.12 C1-C6): connect after the member's challenge.
-    /// A caller with no grant makes one uncredentialed first-contact attempt, the member's F_AUTH_CHALLENGE
+    /// A caller with no grant makes one uncredentialed first-contact attempt, the member's F_MEMBER_REFUSAL
     /// mints the connect URL with it and BEGIN is handed L_CHALLENGE and L_PRIOR_GRANT. Never true without
     /// `caller`.
     pub challenge: bool,
