@@ -202,3 +202,61 @@ fn auth_revision_2_adds_the_challenge_records_and_style() {
         );
     }
 }
+
+/// Hook revision 2 (packaged guardrails, DESIGN v12 E2, owner ruling 1 Dec: in the rev-4 lock): the send stage
+/// STAGE_SEND, the send/output facts S_WIRE_FORMAT, S_RESEND, S_DEADLINE_MS, S_FINAL, S_GRANT (GRANT_RO /
+/// GRANT_RW), S_RELEASE_LEN, S_PATH, S_METHOD, S_MESSAGE_KIND (MESSAGE_TEXT / MESSAGE_BINARY) and S_HEAD_PATH,
+/// and the view record PRIOR_TAIL, all since 2. The retired keys 0x115 and 0x119 are not reused and no plane
+/// fact is added. The hook BASE section is untouched; the r2 line pins the computed additions hash.
+#[test]
+fn hook_revision_2_adds_the_send_and_output_items() {
+    assert_eq!(versions::revision_of(KindCode::Hook), 2);
+    let added = read("include/busbar/hook.added.h");
+    let lines: Vec<&str> = added.lines().collect();
+    for want in [
+        "#define BBC_HOOK_STAGE_SEND ((uint64_t)0x5ull)",
+        "#define BBC_HOOK_STAGE_SEND_SINCE \"2\"",
+        "#define BBC_HOOK_S_WIRE_FORMAT ((uint32_t)0x11Au)",
+        "#define BBC_HOOK_S_RESEND ((uint32_t)0x11Bu)",
+        "#define BBC_HOOK_S_DEADLINE_MS ((uint32_t)0x11Cu)",
+        "#define BBC_HOOK_S_FINAL ((uint32_t)0x11Du)",
+        "#define BBC_HOOK_S_GRANT ((uint32_t)0x11Eu)",
+        "#define BBC_HOOK_S_RELEASE_LEN ((uint32_t)0x11Fu)",
+        "#define BBC_HOOK_S_PATH ((uint32_t)0x120u)",
+        "#define BBC_HOOK_S_METHOD ((uint32_t)0x121u)",
+        "#define BBC_HOOK_S_MESSAGE_KIND ((uint32_t)0x122u)",
+        "#define BBC_HOOK_S_HEAD_PATH ((uint32_t)0x123u)",
+        "#define BBC_HOOK_GRANT_RO ((uint64_t)0x1ull)",
+        "#define BBC_HOOK_GRANT_RW ((uint64_t)0x2ull)",
+        "#define BBC_HOOK_MESSAGE_TEXT ((uint64_t)0x1ull)",
+        "#define BBC_HOOK_MESSAGE_BINARY ((uint64_t)0x2ull)",
+        "#define BBC_HOOK_TAG_PRIOR_TAIL ((uint16_t)0x0117u)",
+        "#define BBC_HOOK_TAG_PRIOR_TAIL_SINCE \"2;not_stated\"",
+    ] {
+        assert!(lines.contains(&want), "hook.added.h states `{want}`");
+    }
+    for retired in ["0x115u", "0x119u"] {
+        assert!(
+            !added.contains(retired),
+            "hook.added.h reuses no retired key ({retired})"
+        );
+    }
+    assert!(!added.contains("PLANE"), "a hook knows no plane");
+    assert_eq!(fp_text(added.as_bytes()), abi::hook::ADDITIONS_FP);
+    assert_eq!(abi::hook::ADDITIONS_FP, 0x9daa_21c5_0de7_acdd);
+    assert_eq!(
+        fp_text(read("include/busbar/hook.h").as_bytes()),
+        0x8bda_e828_0d43_a846,
+        "the hook BASE section is untouched"
+    );
+    let line = format!(
+        "hook.added revision=2 floor=1 minor=0 0x{:016x}",
+        abi::hook::ADDITIONS_FP
+    );
+    for name in ["abi.frozen", "abi.pin"] {
+        assert!(
+            read(name).lines().any(|have| have == line),
+            "{name} pins `{line}`"
+        );
+    }
+}
