@@ -2071,9 +2071,9 @@ dependencies = [
 
 [[package]]
 name = "oauth-as"
-version = "1.1.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8704847e09c0cf9f33526b2840f18bb5f395c966a461a1db886ed3ec1c2f2a8"
+checksum = "9358909da93b5e023da7d35f2ed290796eb208c63384c2b00c784923b0bc3259"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2543,7 +2543,7 @@ dependencies = [
 [[package]]
 name = "rustls"
 version = "0.23.46"
-source = "git+https://github.com/MattJackson/rustls?rev=2530617844d44178c1cdf68b7e856146d7cd9eef#2530617844d44178c1cdf68b7e856146d7cd9eef"
+source = "git+https://github.com/MattJackson/rustls?rev=fe0faaf0504e00e2458fa8327f4fd05bbb637f37#fe0faaf0504e00e2458fa8327f4fd05bbb637f37"
 dependencies = [
  "aws-lc-rs",
  "once_cell",

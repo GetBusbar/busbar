@@ -379,6 +379,11 @@ impl AcceptedConnection {
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback())
     }
+    /// Whether the socket was accepted through TLS (its handshake was captured), from the socket
+    /// wrapper's own facts, never from a request field.
+    pub fn tls(&self) -> bool {
+        self.tls
+    }
     pub fn peer(&self) -> &str {
         &self.peer
     }

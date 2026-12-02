@@ -737,7 +737,14 @@ pub(crate) fn resolve_advised(
                 }
             }
             let projection = Value::Object(projection);
-            if let Err(refusal) = crate::plugin_config::check_projection(&projection, sugars) {
+            let bytes = json::to_vec(&projection)
+                .map_err(|_| vec![format!("providers.{name}: projection encoding failed")])?;
+            // The binder's scan reads the custody tree; the projection is read into one from its bytes.
+            let tree = busbar_contract::secure::SecureJson::parse(&bytes)
+                .map_err(|_| vec![format!("providers.{name}: projection encoding failed")])?;
+            let scanned = crate::plugin_config::check_projection(tree.view(), sugars);
+            drop(tree);
+            if let Err(refusal) = scanned {
                 let pointer = match refusal {
                     crate::plugin_config::BindError::StraySecret { pointer } => pointer,
                     _ => "".into(),
@@ -748,8 +755,6 @@ pub(crate) fn resolve_advised(
                 ));
                 continue;
             }
-            let bytes = json::to_vec(&projection)
-                .map_err(|_| vec![format!("providers.{name}: projection encoding failed")])?;
             if let Err((pointer, keyword)) = schema.check.validation_paths(&bytes) {
                 errors.push(format!(
                     "{} providers.{name}{pointer}: schema {keyword}",
