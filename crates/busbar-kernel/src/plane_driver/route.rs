@@ -341,7 +341,7 @@ pub trait FarEnd: Sync {
     }
 
     /// IF §12.12 C1-C4: the attempt in hand failed FC_AUTH and its member stated `challenge`
-    /// (F_AUTH_CHALLENGE). Only a STYLE_CALLER | STYLE_CHALLENGE member's binding acts on it (C6: any other
+    /// (F_MEMBER_REFUSAL). Only a STYLE_CALLER | STYLE_CHALLENGE member's binding acts on it (C6: any other
     /// ignores it): it settles that member alone (a connect URL minted with the challenge, kept as the walk's
     /// first; a forced refresh; or the cap reached), and the walk continues by its own verdict. Default: nothing.
     fn challenged<'a>(

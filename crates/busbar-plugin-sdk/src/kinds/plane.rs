@@ -1506,15 +1506,15 @@ crate::kind! {
                 /// BadRecords. Absent = no constraint: the walk is the one it always was.
                 W_PROVIDER: u32 = 0x10A, since = 3;
                 /// Plane revision 4 (H-OUTBOUND-AUTHZ, PM ABI ruling: additive), a protocol fact (FACT_TEXT,
-                /// 1..=AUTH_CHALLENGE_MAX bytes): the member's `Bearer` challenge, stated in a
+                /// 1..=MEMBER_REFUSAL_MAX bytes): the member's `Bearer` challenge, stated in a
                 /// `piece(FROM_UPSTREAM)` answer beside ATTEMPT(…, FC_AUTH) on a member 401/403, at most once. Repeated
                 /// `WWW-Authenticate` headers are joined and the `Bearer` challenge chosen; a challenge longer than
-                /// AUTH_CHALLENGE_MAX is never stated, and its `error_description` is never logged. Core reads it only
+                /// MEMBER_REFUSAL_MAX is never stated, and its `error_description` is never logged. Core reads it only
                 /// for a member whose binding declared STYLE_CALLER | STYLE_CHALLENGE (§12.12 C1-C6: the caller is
                 /// sent to connect with the challenge); for any other binding it is ignored (C6). Beside any other
                 /// class, as a FACT number, twice, longer than the bound, in any other answer, or from an image built
                 /// below revision 4 it is FAULT BadRecords.
-                F_AUTH_CHALLENGE: u32 = 0x20E, since = 4;
+                F_MEMBER_REFUSAL: u32 = 0x20E, since = 4;
             }
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
@@ -1693,12 +1693,12 @@ crate::kind! {
             /// below it cannot state the want (the loader judges it by the image's `Additions::revision`).
             pub const W_PROVIDER_SINCE: u32 = ADDED_CONST_SINCE[0];
 
-            /// The plane revision that introduced F_AUTH_CHALLENGE (its `since`, the second ADDED constant): an
+            /// The plane revision that introduced F_MEMBER_REFUSAL (its `since`, the second ADDED constant): an
             /// image built below it cannot state the fact.
-            pub const F_AUTH_CHALLENGE_SINCE: u32 = ADDED_CONST_SINCE[1];
+            pub const F_MEMBER_REFUSAL_SINCE: u32 = ADDED_CONST_SINCE[1];
 
-            /// The longest F_AUTH_CHALLENGE text (1 KiB): a longer challenge is never stated.
-            pub const AUTH_CHALLENGE_MAX: usize = 1024;
+            /// The longest F_MEMBER_REFUSAL text (1 KiB): a longer challenge is never stated.
+            pub const MEMBER_REFUSAL_MAX: usize = 1024;
 
             /// Whether `target` is one ORIGIN-RELATIVE target (UP_ORIGIN_PATH, plane revision 2, as 2A-sec
             /// ruled): path-absolute (it begins with `/`), so it names no scheme and no authority;

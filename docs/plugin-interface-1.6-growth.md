@@ -74,12 +74,12 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 - Target.flags (DESIGN-REFINE section 13): `TGT_CALLER_OWNED: u32 = 2` beside `TGT_SIGHT` 1: core set it because this attempt presents the caller's own credential (upstream credentials passthrough, or an outbound binding in caller mode).
 
 ### ADDED items, plane revision 4 (H-MCP-AUTHZ; PM ABI ruling: additive)
-- `F_AUTH_CHALLENGE: u32 = 0x20E` (`since = 4`; a protocol fact, FACT_TEXT 1..=1024 bytes, `plane::AUTH_CHALLENGE_MAX`):
+- `F_MEMBER_REFUSAL: u32 = 0x20E` (`since = 4`; a protocol fact, FACT_TEXT 1..=1024 bytes, `plane::MEMBER_REFUSAL_MAX`):
   the member's `Bearer` challenge, stated in a `piece(FROM_UPSTREAM)` answer beside `ATTEMPT(…, FC_AUTH)` on a member
   401/403, at most once. Repeated `WWW-Authenticate` headers are joined and the `Bearer` challenge chosen; a challenge
   over the bound is never stated; `error_description` is never logged. As a FACT number, empty, over the bound,
   twice, in any other answer, or from an image built below revision 4 it is FAULT BadRecords. Typed: the plane
-  states it with `fact_text(plane::F_AUTH_CHALLENGE, text)`. Core reads it only for a STYLE_CALLER |
+  states it with `fact_text(plane::F_MEMBER_REFUSAL, text)`. Core reads it only for a STYLE_CALLER |
   STYLE_CHALLENGE member (IF §12.12 C1-C6); every other binding ignores it (C6).
 
 ### Superseded plane items
@@ -149,13 +149,13 @@ image built at revision 1 keeps loading, is never sent them and cannot state the
 
 | Name | Num | Shape | Meaning |
 |---|---|---|---|
-| `L_CHALLENGE` | 0x012C | TEXT 1..=1024 (`auth::L_CHALLENGE_MAX`) | BEGIN input of a caller-connection login whose style states `STYLE_CHALLENGE`: the member's `Bearer` challenge (the plane's `F_AUTH_CHALLENGE`) the caller's connect URL was minted with. Sent only when the connect row carries one (IF §12.12 C5). `since = 2, absent = not_stated`. Typed: `LoginIn::challenge()`, `LoginRecord::Challenge`. |
+| `L_CHALLENGE` | 0x012C | TEXT 1..=1024 (`auth::L_CHALLENGE_MAX`) | BEGIN input of a caller-connection login whose style states `STYLE_CHALLENGE`: the member's `Bearer` challenge (the plane's `F_MEMBER_REFUSAL`) the caller's connect URL was minted with. Sent only when the connect row carries one (IF §12.12 C5). `since = 2, absent = not_stated`. Typed: `LoginIn::challenge()`, `LoginRecord::Challenge`. |
 | `L_PRIOR_GRANT` | 0x012D | bytes | BEGIN input beside `L_CONNECT` of a `STYLE_CHALLENGE` style: the caller's stored grant for the upstream, exactly the `O_CALLER_GRANT` bytes (opaque to core), when core holds one, so a step-up keeps what the caller holds (C2). `since = 2, absent = not_stated`. Typed: `LoginIn::prior_grant()`, `LoginRecord::PriorGrant`. |
 
 `STYLE_CHALLENGE: u64 = 16` (`since = 2`; D_STYLE_FLAGS: connect after the member's challenge). Only with `STYLE_CALLER`
 on the same style: DescribeInvalid (`describe.style_flags`) otherwise, as `STYLE_FRAME`'s rules are written. From an
 image built below revision 2 the bit reads as not stated (`Registry::style_flags`), so the binding keeps connecting
-before any dial. Typed: `Style::CHALLENGE`. The core rules it turns on are C1-C6 in [plugins.md](plugins.md#connect-after-the-members-challenge-auth-style_challenge-plane-fact-f_auth_challenge).
+before any dial. Typed: `Style::CHALLENGE`. The core rules it turns on are C1-C6 in [plugins.md](plugins.md#connect-after-the-members-challenge-auth-style_challenge-plane-fact-f_member_refusal).
 
 ### Superseded (auth; still in the 1.6.0 interface)
 Tags: `D_CRED_HEADER` 0x0180, `L_CODE_CHALLENGE` 0x0129, `L_CODE_VERIFIER` 0x012B.

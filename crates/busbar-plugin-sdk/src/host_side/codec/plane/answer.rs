@@ -113,10 +113,10 @@ pub struct Seen {
     /// The answering image was built below W_PROVIDER's revision (its declaration's `Additions::revision`):
     /// it cannot state the want (row 24 C), so one stated is a plane fault.
     pub provider_unknown: bool,
-    /// F_AUTH_CHALLENGE was stated (at most once, plane revision 4).
-    pub auth_challenge: bool,
-    /// The answering image was built below F_AUTH_CHALLENGE's revision: one stated is a plane fault.
-    pub auth_challenge_unknown: bool,
+    /// F_MEMBER_REFUSAL was stated (at most once, plane revision 4).
+    pub member_refusal: bool,
+    /// The answering image was built below F_MEMBER_REFUSAL's revision: one stated is a plane fault.
+    pub member_refusal_unknown: bool,
     /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
     pub raised: bool,
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
@@ -307,7 +307,7 @@ pub fn walk<'o>(
         head: matches!(call, Call::Upstream | Call::Probe),
         // Read once per answer from the image's Additions: placement judges W_PROVIDER by it.
         provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
-        auth_challenge_unknown: declaration.additions().revision() < p::F_AUTH_CHALLENGE_SINCE,
+        member_refusal_unknown: declaration.additions().revision() < p::F_MEMBER_REFUSAL_SINCE,
         ..Seen::default()
     };
     for rec in recs {
@@ -537,15 +537,15 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             if key == p::W_PROVIDER && s.provider_unknown {
                 return bad;
             }
-            // F_AUTH_CHALLENGE (plane revision 4, H-OUTBOUND-AUTHZ): the member's challenge on a failing upstream reply,
+            // F_MEMBER_REFUSAL (plane revision 4, H-OUTBOUND-AUTHZ): the member's challenge on a failing upstream reply,
             // as text within its bound, once, in a `piece(FROM_UPSTREAM)` answer, from an image that knows it.
-            if key == p::F_AUTH_CHALLENGE
-                && (s.auth_challenge_unknown
+            if key == p::F_MEMBER_REFUSAL
+                && (s.member_refusal_unknown
                     || tag != g::FACT_TEXT
                     || text.is_empty()
-                    || text.len() > p::AUTH_CHALLENGE_MAX
+                    || text.len() > p::MEMBER_REFUSAL_MAX
                     || call != Call::Piece(p::FROM_UPSTREAM)
-                    || core::mem::replace(&mut s.auth_challenge, true))
+                    || core::mem::replace(&mut s.member_refusal, true))
             {
                 return bad;
             }

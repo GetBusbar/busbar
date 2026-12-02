@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! A member's challenge to a caller-mode binding (IF §12.12 rules C1-C6, H-OUTBOUND-AUTHZ): the walk hands the
-//! F_AUTH_CHALLENGE a plane stated with FC_AUTH to [`StoreConnections::challenged`], which settles that member's
+//! F_MEMBER_REFUSAL a plane stated with FC_AUTH to [`StoreConnections::challenged`], which settles that member's
 //! binding alone.
 //!
 //! - **C6:** a binding that is not STYLE_CALLER | STYLE_CHALLENGE ignores it ([`Challenged::Ignored`]).
-//! - **No fact:** an FC_AUTH refusal with no F_AUTH_CHALLENGE (a plane below revision 4) arrives as an empty
+//! - **No fact:** an FC_AUTH refusal with no F_MEMBER_REFUSAL (a plane below revision 4) arrives as an empty
 //!   challenge: the uncredentialed first contact connects with a plain v1 row (not counted); on a presented grant
 //!   the failure stands.
 //! - **C1:** no grant was presented (the uncredentialed first contact): the caller is sent to connect with the
@@ -195,7 +195,7 @@ enum Refresh {
 }
 
 impl<R: PluginRecords> StoreConnections<R> {
-    /// IF §12.12 C1-C6: what the member's `challenge` (F_AUTH_CHALLENGE, stated with FC_AUTH) settles for
+    /// IF §12.12 C1-C6: what the member's `challenge` (F_MEMBER_REFUSAL, stated with FC_AUTH) settles for
     /// `subject`'s caller-mode binding to `upstream`, on an attempt that `presented` the caller's stored grant
     /// (`false` = the C1 uncredentialed first contact). The module doc states the rules.
     pub fn challenged<'a>(

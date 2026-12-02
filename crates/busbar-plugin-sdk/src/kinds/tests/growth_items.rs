@@ -750,7 +750,7 @@ fn the_plane_specific_wants_and_facts_are_retired_and_never_reused() {
         plane::F_PROBE_OK,
         plane::F_TRANSLATION_FROM,
         plane::F_TRANSLATION_TO,
-        plane::F_AUTH_CHALLENGE,
+        plane::F_MEMBER_REFUSAL,
     ] {
         assert!(
             plane::RETIRED_VALUES.iter().all(|(_, v)| *v != live),
@@ -948,7 +948,7 @@ fn the_upstream_carrier_item_is_retired_and_never_reused() {
 /// H-MCP-AUTHZ (PM ABI ruling: additive): the member-challenge seam is ADDED, never BASE. Auth revision 2
 /// adds the login records L_CHALLENGE 0x012C and L_PRIOR_GRANT 0x012D (call records, the next free numbers after
 /// L_NONCE 0x012A and the retired 0x012B) and the style flag STYLE_CHALLENGE 16 (the next free D_STYLE_FLAGS bit);
-/// plane revision 4 adds the protocol fact F_AUTH_CHALLENGE 0x20E (the next free fact number after
+/// plane revision 4 adds the protocol fact F_MEMBER_REFUSAL 0x20E (the next free fact number after
 /// F_TRANSLATION_TO 0x20D). None is retired, none is BASE, and none collides with a live item of its kind.
 #[test]
 fn the_member_challenge_seam_takes_free_added_numbers() {
@@ -973,21 +973,21 @@ fn the_member_challenge_seam_takes_free_added_numbers() {
         assert_eq!(auth::STYLE_CHALLENGE & other, 0, "{other}");
     }
     assert_eq!(auth::STYLE_CHALLENGE_SINCE, 2);
-    assert_eq!(plane::F_AUTH_CHALLENGE, 0x20E);
-    assert_eq!(plane::F_AUTH_CHALLENGE_SINCE, 4);
-    assert_eq!(plane::AUTH_CHALLENGE_MAX, 1024);
-    assert_eq!(auth::L_CHALLENGE_MAX, plane::AUTH_CHALLENGE_MAX);
+    assert_eq!(plane::F_MEMBER_REFUSAL, 0x20E);
+    assert_eq!(plane::F_MEMBER_REFUSAL_SINCE, 4);
+    assert_eq!(plane::MEMBER_REFUSAL_MAX, 1024);
+    assert_eq!(auth::L_CHALLENGE_MAX, plane::MEMBER_REFUSAL_MAX);
     for live in [
         plane::F_NAMED_UNIT,
         plane::F_PROBE_OK,
         plane::F_TRANSLATION_FROM,
         plane::F_TRANSLATION_TO,
     ] {
-        assert_ne!(plane::F_AUTH_CHALLENGE, live);
+        assert_ne!(plane::F_MEMBER_REFUSAL, live);
     }
     assert!(
         plane::RETIRED_VALUES
             .iter()
-            .all(|(_, v)| *v != plane::F_AUTH_CHALLENGE)
+            .all(|(_, v)| *v != plane::F_MEMBER_REFUSAL)
     );
 }

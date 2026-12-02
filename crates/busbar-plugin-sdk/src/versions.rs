@@ -49,7 +49,7 @@ pub const AUTH_REVISION: u32 = 2;
 pub const HOOK_REVISION: u32 = 1;
 pub const EXPORT_REVISION: u32 = 1;
 /// Plane revision 2: UP_ORIGIN_PATH (2A-sec ruling), the first routine ADDED item. Plane revision 3:
-/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_AUTH_CHALLENGE (H-OUTBOUND-AUTHZ).
+/// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_MEMBER_REFUSAL (H-OUTBOUND-AUTHZ).
 pub const PLANE_REVISION: u32 = 4;
 pub const TRANSPORT_REVISION: u32 = 1;
 
@@ -800,7 +800,7 @@ mod tests {
         }
         // The plane is at revision 4: its one ADDED tag, UP_ORIGIN_PATH (since 2, DESIGN-RULING XD-MCP-4), reaches an
         // image built at 2 and never one built at 1, which is admitted all the same (floor 1); its ADDED
-        // constants, the want W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH) and the fact F_AUTH_CHALLENGE
+        // constants, the want W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH) and the fact F_MEMBER_REFUSAL
         // (since 4, H-OUTBOUND-AUTHZ), are judged by the image's revision.
         let origin = Added {
             tag: crate::plane::tag::UP_ORIGIN_PATH,
@@ -809,13 +809,13 @@ mod tests {
         };
         assert_eq!(revision_of(KindCode::Plane), 4);
         assert_eq!(crate::plane::W_PROVIDER_SINCE, 3);
-        assert_eq!(crate::plane::F_AUTH_CHALLENGE_SINCE, 4);
+        assert_eq!(crate::plane::F_MEMBER_REFUSAL_SINCE, 4);
         for (revision, states) in [(1, false), (2, false), (3, true), (4, true)] {
             let at = additions_of(KindCode::Plane, revision);
             assert_eq!(at.revision(), revision);
             assert_eq!(at.revision() >= crate::plane::W_PROVIDER_SINCE, states);
             assert_eq!(
-                at.revision() >= crate::plane::F_AUTH_CHALLENGE_SINCE,
+                at.revision() >= crate::plane::F_MEMBER_REFUSAL_SINCE,
                 revision == 4
             );
         }

@@ -413,7 +413,7 @@ walk's member set is served by it, the request is refused before any member is p
 `provider_unserved`. Stated twice, as a number, beside an `RV_ACCEPT`, or by a plane built below revision 3, it
 is a fault (BadRecords). Absent, the walk is the one it always was.
 
-### Connect after the member's challenge (auth `STYLE_CHALLENGE`, plane fact `F_AUTH_CHALLENGE`)
+### Connect after the member's challenge (auth `STYLE_CHALLENGE`, plane fact `F_MEMBER_REFUSAL`)
 
 PM ABI ruling: additive. Normative core rules C1-C6 of IF §12.12 (caller connections)
 and §12.18 (bindings), H-MCP-AUTHZ. **PT2b (busbar-core-tail) must carry C1-C6**: the
@@ -422,13 +422,13 @@ and §12.18 (bindings), H-MCP-AUTHZ. **PT2b (busbar-core-tail) must carry C1-C6*
 A member of any plane that is an OAuth protected resource can be reached with a per-caller grant the member
 itself challenges for. The pieces: an auth style that states `STYLE_CALLER | STYLE_CHALLENGE` (auth revision 2;
 `STYLE_CHALLENGE` without `STYLE_CALLER` is DescribeInvalid, and from an image below revision 2 it reads as not
-stated), the plane fact `F_AUTH_CHALLENGE` (plane revision 4: the member's `Bearer` challenge, FACT_TEXT of at
+stated), the plane fact `F_MEMBER_REFUSAL` (plane revision 4: the member's `Bearer` challenge, FACT_TEXT of at
 most 1 KiB, stated beside `ATTEMPT(…, FC_AUTH)` on a member 401/403), and the BEGIN inputs `L_CHALLENGE` and
 `L_PRIOR_GRANT`. Core reads only the challenge's scheme and its `error` and `scope` parameters, and never logs it.
 
 - **C1, first contact.** The binding is `STYLE_CALLER | STYLE_CHALLENGE` and the verified caller holds no grant:
   core makes ONE uncredentialed attempt to the member (`outbound` is not called; nothing is presented). If the
-  plane states `F_AUTH_CHALLENGE`, core mints the connect URL with the challenge in its row (C5) and the exchange
+  plane states `F_MEMBER_REFUSAL`, core mints the connect URL with the challenge in its row (C5) and the exchange
   fails `R_CONNECT_REQUIRED` + `RF_CONNECT_URL`. A member that answers without a challenge serves the caller
   anonymously: the attempt stands as the member's answer, and the unit's `busbar::request` summary records
   `credential=none-unchallenged`. A caller that never connects dials such a member on every call, bounded by the
@@ -458,8 +458,8 @@ most 1 KiB, stated beside `ATTEMPT(…, FC_AUTH)` on a member 401/403), and the 
   looks up a `v2/` key: a visit it serves finds no row, answers the expired page, and the caller retries and is
   sent a new URL (no flag day). The visit's BEGIN is handed `L_CHALLENGE` (the row's challenge) and
   `L_PRIOR_GRANT` (the caller's stored grant bytes, when core holds one); core's login row is unchanged.
-- **C6.** For a binding that is not `STYLE_CALLER | STYLE_CHALLENGE`, `F_AUTH_CHALLENGE` is ignored.
-- **No fact.** An uncredentialed first contact the member refuses `FC_AUTH` without an `F_AUTH_CHALLENGE` (a plane
+- **C6.** For a binding that is not `STYLE_CALLER | STYLE_CHALLENGE`, `F_MEMBER_REFUSAL` is ignored.
+- **No fact.** An uncredentialed first contact the member refuses `FC_AUTH` without an `F_MEMBER_REFUSAL` (a plane
   built below revision 4) sends the caller to connect with a plain v1 row (not counted), as before any challenge
   existed; on a presented grant such a refusal stands as the walk reads it.
 
