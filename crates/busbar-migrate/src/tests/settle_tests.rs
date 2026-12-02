@@ -1111,22 +1111,18 @@ fn a_settled_plane_block_keeps_a_template_slot_and_never_writes_its_resolved_val
 fn a_template_slot_at_a_secret_position_is_never_lifted_to_a_file() {
     let source = "config_version: 1\nstore: {module: m}\nauth:\n  ldap: {module: l, settings: {bind_service_password: '${PW}', url: ldaps://dc}}\n";
     for explicit in [false, true] {
-        let settled = Settled {
-            placement: crate::settle::BagPlacement::Settings,
-            allowed_lifts: ["/bind_service_password".to_owned()].into_iter().collect(),
-            known_secrets: Vec::new(),
-            index: 2,
-            path: vec!["auth".to_owned(), "ldap".to_owned()],
-            registrations: Vec::new(),
-            settings: Some(busbar_contract::secure::SecureString::from(
-                r#"{"bind_service_password": "Zx9-ldap-s3cret", "url": "ldaps://dc2"}"#,
-            )),
-            core_cfg: if explicit {
-                vec![cfg(section::LIFT, "", "\"/bind_service_password\"")]
-            } else {
-                Vec::new()
-            },
+        let core_cfg = if explicit {
+            vec![cfg(section::LIFT, "", "\"/bind_service_password\"")]
+        } else {
+            Vec::new()
         };
+        let mut settled = store(
+            2,
+            Some(r#"{"bind_service_password": "Zx9-ldap-s3cret", "url": "ldaps://dc2"}"#),
+            core_cfg,
+        );
+        settled.path = vec!["auth".to_owned(), "ldap".to_owned()];
+        settled.allowed_lifts = ["/bind_service_password".to_owned()].into_iter().collect();
         let applied = apply_env(source, &[settled], false).expect("the write-back applies");
         assert!(
             applied.secrets().is_empty(),
