@@ -694,7 +694,7 @@ impl UpstreamHttp {
                 .caller_credential(upstream, request, target, owned)
                 .await
                 .map(Some)
-                .map_err(|why| refused(why));
+                .map_err(&refused);
         }
         let Some((destination, AuthBinding::Native(rows))) = self.bound.get(&*upstream.name) else {
             return Err(refused("its registration's auth binding was not opened"));
