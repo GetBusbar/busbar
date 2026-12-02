@@ -592,6 +592,20 @@ plugins:
     gitlab_ports: [tokenizers]
     needs_prompt: "ro"
     released: false
+  - repo: busbar-hook-guardrails
+    kind: hook
+    alias: guardrails
+    crate: busbar-hook-guardrails-plugin
+    version_line: "1.6"
+    service: none
+    release_gate: optional
+    gate: suite
+    description: "Busbar's packaged guardrails: deterministic PII, secrets, prompt-injection, agent-safety and content checks on the wire bytes a send or output hook sees (monitor as a tap, enforce as a gate); a busbar first-party kind:hook plugin (dlopen cdylib)."
+    # No vocabulary: "guardrails" is core's own hook word (the send/output stages, rev-4 hook revision 2), so
+    # claiming it would make core-boundary S2 refuse core. Dropped in only in 1.6.0: no dist/default row (Tier A
+    # on FIPS is work unit WF, 1.6.x; busbar-hook-guardrails docs/GUARDRAILS.md §1.2).
+    needs_prompt: "rw"
+    released: false
   - repo: busbar-hook-ranking
     kind: hook
     alias: ranking
