@@ -239,11 +239,20 @@ pub fn read_channel<'o>(rec: &Rec<'o>) -> Result<ChanRead<'o>, RecErr> {
     let (c, tail) = rec.pod_tail::<p::ChanRec>()?;
     let held = c.carrier == p::CARRIER_DEFAULT;
     check(c.carrier == p::CARRIER_STDIO || held)?;
-    check(c.flags & !(p::CH_PER_CALLER | p::CH_SERIAL) == 0 && c.framing <= p::CH_FRAME_SSE)?;
+    check(
+        c.flags & !(p::CH_PER_CALLER | p::CH_SERIAL | p::CH_WATCH) == 0
+            && c.framing <= p::CH_FRAME_SSE,
+    )?;
+    let watch = c.flags & p::CH_WATCH != 0;
+    // A hold (plane revision 4) is a held request's only, and never asks: CH_WATCH on stdio is a
+    // fault. Whether the answering image may state it at all is its revision's (`walk`).
+    check(!watch || held)?;
     let mut n = Nested::new(tail);
     let key = n.bounded(g::TEXT, 128)?;
     let head = n.rest();
-    if held {
+    if watch {
+        hold_head(head)?;
+    } else if held {
         order(
             head,
             &[
@@ -264,6 +273,54 @@ pub fn read_channel<'o>(rec: &Rec<'o>) -> Result<ChanRead<'o>, RecErr> {
         key,
         head,
     })
+}
+
+/// A hold's nested tail after its key (plane revision 4, CH_WATCH): FACT_TEXT(W_UPSTREAM, 1..=128 bytes of name)?,
+/// H_METHOD, H_PATH, PAIR*, UP_BODY* (at most `CH_BODY_MAX` bytes together).
+fn hold_head(head: Records<'_>) -> Result<(), RecErr> {
+    order(
+        head,
+        &[
+            (g::FACT_TEXT, 0, 1),
+            (g::H_METHOD, 1, 1),
+            (g::H_PATH, 1, 1),
+            (g::PAIR, 0, usize::MAX),
+            (t::UP_BODY, 0, usize::MAX),
+        ],
+    )?;
+    let mut body = 0usize;
+    for rec in head {
+        let rec = rec?;
+        match rec.tag {
+            g::FACT_TEXT => {
+                let (fact, name) = rec.pod_tail::<crate::records::FactTextRec>()?;
+                check(
+                    fact.key == p::W_UPSTREAM && fact._r == 0 && (1..=128).contains(&name.len()),
+                )?;
+                utf8(name)?;
+            }
+            t::UP_BODY => {
+                body = body.checked_add(rec.body.len()).ok_or(RecErr::Size)?;
+                check(body <= p::CH_BODY_MAX)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The configured upstream a hold's tail names (its nested FACT_TEXT(W_UPSTREAM)), if it names one. The tail was
+/// judged by [`read_channel`]; anything else reads as none.
+pub fn hold_upstream(head: Records<'_>) -> Option<&str> {
+    let first = head.into_iter().next()?.ok()?;
+    if first.tag != g::FACT_TEXT {
+        return None;
+    }
+    let (fact, name) = first.pod_tail::<crate::records::FactTextRec>().ok()?;
+    if fact.key != p::W_UPSTREAM {
+        return None;
+    }
+    utf8(name).ok()
 }
 
 /// The combinations §8.6 DemuxRec forbids (round 18).

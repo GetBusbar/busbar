@@ -1877,7 +1877,13 @@ pub mod tests {
         // every real kind but the plane and auth is at 1 with nothing ADDED.
         // Plane revision 4 adds the ADDED constant F_AUTH_CHALLENGE (since 4, H-MCP-AUTHZ); auth revision 2 adds
         // the ADDED tags L_CHALLENGE and L_PRIOR_GRANT and the ADDED constant STYLE_CHALLENGE (since 2).
+        // Plane revision 4 also adds the ADDED constant CH_WATCH (since 4, F2 §C.1): one revision 4 with
+        // F_AUTH_CHALLENGE.
         assert_eq!(crate::plane::REVISION, 4);
+        assert_eq!(
+            (crate::plane::CH_WATCH, crate::plane::CH_WATCH_SINCE),
+            (4, 4)
+        );
         assert_eq!(
             (crate::plane::W_PROVIDER, crate::plane::W_PROVIDER_SINCE),
             (0x10A, 3)
