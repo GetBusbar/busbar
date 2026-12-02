@@ -124,6 +124,14 @@ fn handshake(scheme: SignatureScheme, verify: bool) -> Result<SignatureScheme, E
 }
 
 #[test]
+fn the_keys_own_scheme_signs_the_server_key_exchange() {
+    assert_eq!(
+        handshake(SignatureScheme::ECDSA_NISTP256_SHA256, true),
+        Ok(SignatureScheme::ECDSA_NISTP256_SHA256)
+    );
+}
+
+#[test]
 fn a_p256_key_signs_with_sha384_ecdsa_when_that_is_all_the_client_offers() {
     // The facade's verifier checks ECDSA_NISTP384_SHA384 against a P-256 key as P-256 with SHA-384.
     assert_eq!(
@@ -138,4 +146,17 @@ fn a_p256_key_signs_with_sha512_ecdsa_when_that_is_all_the_client_offers() {
         handshake(SignatureScheme::ECDSA_NISTP521_SHA512, false),
         Ok(SignatureScheme::ECDSA_NISTP521_SHA512)
     );
+}
+
+#[test]
+fn sha1_and_sha224_ecdsa_alone_are_still_refused() {
+    for scheme in [
+        SignatureScheme::ECDSA_SHA1_Legacy,
+        SignatureScheme::Unknown(0x0303), // ecdsa_sha224 (RFC 9155)
+    ] {
+        assert!(
+            handshake(scheme, false).is_err(),
+            "{scheme:?} alone must not complete a handshake"
+        );
+    }
 }
