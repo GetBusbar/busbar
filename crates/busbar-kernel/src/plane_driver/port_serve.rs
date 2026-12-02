@@ -45,7 +45,7 @@ use super::usage::{Ending, SessionUsage, UsageInvalid};
 use super::AuditSink;
 use crate::media::unit::{walk_failed_resource, WalkFailed, MEDIA_SESSION_WALK_FAILED};
 use crate::plane_grants::{TicketAdmitted, TicketDenied, Tickets};
-use crate::refusal::RefusalMap;
+use crate::refusal::{ClientRefusal, RefusalMap};
 use crate::teller::UnitCtx;
 
 /// Where a session's accounting goes. Synchronous (no implementation waits); `Sync` because a session's books are
@@ -1440,11 +1440,7 @@ async fn exhausted<K: Calls + ?Sized>(
     // A walk no member of which is served by the provider its request names (W_PROVIDER, `R_NOT_FOUND`) is
     // answered as a name no route serves: 404 `no_destination`, as v1.5.5 answers an unknown member, never a
     // failed request (2A-sec W_PROVIDER ruling).
-    let mut refusal = if code == R_NOT_FOUND {
-        super::port_admission::no_destination_refusal()
-    } else {
-        drive.refusals.for_core(req.route, code)
-    };
+    let mut refusal = walk_end_refusal(drive.refusals, req.route, code);
     // A Caller-source member was refused for the caller's own key (CALLER-KEY rule 7): the one sentence names the
     // carrier (a configured field name, never a value) and the cause's published code: no key on it
     // (BUSBAR-4074), or the key on it refused (BUSBAR-4073).
@@ -1489,6 +1485,24 @@ async fn exhausted<K: Calls + ?Sized>(
     }
     stamp_retry_after(&mut ran.client[before..], wait);
     Ok(())
+}
+
+/// The client refusal of a walk's end `code` ([`exhausted`]):
+/// - `R_NOT_FOUND`, a provider no member serves (W_PROVIDER): 404 `no_destination`;
+/// - `R_DENIED`, the caller's challenged re-authorizations at their cap (IF §12.12 C3): 403 with core's fixed
+///   text. It is a walk end of core's own, never a generic row, so an auth or port refusal stating R_DENIED is
+///   answered as before;
+/// - any other code: core's row ([`RefusalMap::for_core`]).
+fn walk_end_refusal(refusals: &dyn RefusalMap, route: u32, code: u32) -> ClientRefusal {
+    match code {
+        R_NOT_FOUND => super::port_admission::no_destination_refusal(),
+        busbar_plugin_sdk::fail::refused::R_DENIED => ClientRefusal {
+            status: 403,
+            code,
+            text: "the request was denied".into(),
+        },
+        _ => refusals.for_core(route, code),
+    }
 }
 
 /// The refusal a walk that found no member ends with ([`exhausted`]'s code): the walk's own judgement, a local
