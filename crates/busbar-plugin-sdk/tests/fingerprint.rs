@@ -9,7 +9,7 @@
 use busbar_plugin_sdk as abi;
 
 use abi::fp::{GENERIC_FP, fp, fp_parts};
-use abi::versions::{CORE, ENGINE};
+use abi::versions::{CORE, CORE_MINOR, ENGINE};
 
 #[test]
 fn fp_is_fnv1a_64_over_the_non_whitespace_bytes() {
@@ -30,17 +30,18 @@ fn fp_parts_separates_its_parts() {
     assert_eq!(fp_parts(&[b"foo", b"bar"]), fp(b"foo\xFFbar"));
 }
 
-/// The FP pin test (W1-A1): `crates/busbar-plugin-sdk/abi.pin`'s `generic` line is `generic <CORE> 0x<GENERIC_FP>`, and
-/// GENERIC_FP is computed from the blocks, never the wave-0 stub value 0.
+/// The FP pin test (W1-A1): GENERIC_FP, the fingerprint of the core second number the source speaks, is pinned on
+/// `crates/busbar-plugin-sdk/abi.pin`'s `generic.minor <CORE_MINOR>` line (the `generic` line is the frozen BASE,
+/// core <CORE>.0), and it is computed from the blocks, never the wave-0 stub value 0.
 #[test]
 fn the_core_fingerprint_is_pinned_in_ci_abi_pin() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/abi.pin");
     let pin = std::fs::read_to_string(path).expect("crates/busbar-plugin-sdk/abi.pin is readable");
     let line = pin
         .lines()
-        .find(|line| line.starts_with("generic "))
-        .expect("crates/busbar-plugin-sdk/abi.pin has a generic line");
-    let want = format!("generic {CORE} 0x{GENERIC_FP:016x}");
+        .find(|line| line.starts_with("generic.minor "))
+        .expect("crates/busbar-plugin-sdk/abi.pin has a generic.minor line");
+    let want = format!("generic.minor {CORE_MINOR} 0x{GENERIC_FP:016x}");
     assert_eq!(
         line, want,
         "crates/busbar-plugin-sdk/abi.pin must pin GENERIC_FP; move the pin with the block"
@@ -48,6 +49,11 @@ fn the_core_fingerprint_is_pinned_in_ci_abi_pin() {
     assert_ne!(
         GENERIC_FP, 0,
         "GENERIC_FP is the FNV of the generic section"
+    );
+    let base = format!("generic {CORE} 0x");
+    assert!(
+        pin.lines().any(|line| line.starts_with(&base)),
+        "crates/busbar-plugin-sdk/abi.pin keeps the frozen `{base}<BASE>` line"
     );
 }
 

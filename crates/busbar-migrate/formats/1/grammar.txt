@@ -104,6 +104,7 @@ identity-providers.*.browser_login.max_failures: integer
 identity-providers.*.browser_login.failure_window: string
 identity-providers.*.settings: any
 identity-providers.*.insecure_transport: any
+identity-providers.*.private_reach: any
 identity-providers.*.provisioning: any
 identity-providers.*.issued_kinds: list
 identity-providers.*.issued_kinds[]: any
@@ -129,6 +130,7 @@ hooks.*.signals[]: string
 hooks.*.user: one of no | ro
 hooks.*.priority: integer
 hooks.*.insecure_transport: any
+hooks.*.private_reach: any
 hooks.*.child_dispatch: struct, closed
 hooks.*.child_dispatch.revision: integer
 hooks.*.child_dispatch.plane: string
@@ -235,6 +237,7 @@ export.*.fields[]: string
 export.*.durable: bool
 export.*.settings: any
 export.*.insecure_transport: any
+export.*.private_reach: any
 export.*.uninstalled: struct, closed
 export.*.uninstalled.accept: one of skip
 export.*.uninstalled.reason: string
@@ -269,6 +272,9 @@ security.allow_metadata_hosts: list
 security.allow_metadata_hosts[]: string
 security.allow_all_metadata: bool
 limits: struct, closed
+limits.caller_watch_reauth_s: integer
+limits.plane_watch_lines: integer
+limits.watch_memory_bytes: integer
 limits.upstream_request_timeout_secs: integer
 limits.request_body_max_bytes: integer
 limits.idle_conns_per_host: integer

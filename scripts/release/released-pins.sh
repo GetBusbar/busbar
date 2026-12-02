@@ -39,12 +39,17 @@ pins="$root/pins"
 [ -f "$frozen" ] || { echo "released-pins: $frozen is missing (run after the interface move's pin commit)" >&2; exit 1; }
 [ -f "$versions" ] || { echo "released-pins: $versions is missing" >&2; exit 1; }
 
-# One `pub const <name>: u32 = <n>;` (or private) in versions.rs, else fail.
+# The core's numbers (CORE, CORE_MINOR) are declared in the stamp's core block and re-exported by versions.rs.
+stamp="$root/crates/busbar-plugin-sdk/src/stamp.rs"
+
+# One `pub const <name>: u32 = <n>;` (or private) in versions.rs or stamp.rs, else fail.
 source_number() {
   local name="$1" found
-  found="$(sed -n -E "s/^(pub )?const ${name}: u32 = ([0-9]+);\$/\\2/p" "$versions")"
+  local sources=("$versions")
+  if [ -f "$stamp" ]; then sources+=("$stamp"); fi
+  found="$(sed -n -E "s/^(pub )?const ${name}: u32 = ([0-9]+);\$/\\2/p" "${sources[@]}")"
   if [ -z "$found" ] || [ "$(printf '%s\n' "$found" | wc -l | tr -d ' ')" != 1 ]; then
-    echo "released-pins: versions.rs states \`${name}: u32\` not exactly once" >&2
+    echo "released-pins: versions.rs and stamp.rs state \`${name}: u32\` not exactly once" >&2
     exit 1
   fi
   printf '%s' "$found"
@@ -84,6 +89,21 @@ for row in core:generic:CORE store:store:STORE secret:secret:SECRET auth:auth:AU
   if [ "$frozen_first" != "$first" ]; then
     echo "released-pins: ${word}: crates/busbar-plugin-sdk/abi.frozen states first number ${frozen_first}, the source speaks ${first}" >&2
     exit 1
+  fi
+  # The core's `generic` line is its frozen BASE (the <first>.0 fingerprint); a core second number above 0 is
+  # released at the fingerprint of its `generic.minor <second> 0x<fp>` revision line (core 2.1, PM ABI ruling).
+  if [ "$word" = core ]; then
+    minor_line="$(grep -E "^generic\.minor ${second} 0x[0-9a-f]{16}\$" "$frozen" || true)"
+    if [ -n "$minor_line" ]; then
+      wire="${minor_line##* }"
+    elif [ "$second" != 0 ]; then
+      echo "released-pins: core ${first}.${second}: crates/busbar-plugin-sdk/abi.frozen has no \`generic.minor ${second} 0x<16 hex>\` line" >&2
+      exit 1
+    fi
+    if [ "$wire" = "$zero" ]; then
+      echo "released-pins: core ${first}.${second}: crates/busbar-plugin-sdk/abi.frozen holds the 0x0 placeholder" >&2
+      exit 1
+    fi
   fi
   want="${first}.${second} ${wire}"
   file="$pins/${word}.pin"

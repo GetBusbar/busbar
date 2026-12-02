@@ -1310,6 +1310,28 @@ At `check`, a plugin instance declared an endpoint in a private-reach egress cla
 
 **What to do:** Write the host the instance must reach, with its port, in the endpoint setting the module documents for it: state the port, as `host:port` or as a URL with its port (only an http, https, ws or wss URL may leave its default port). If you did not expect this instance to reach a private address, do not run it: the module asked for a destination you did not give it.
 
+<a id="config-private-reach-granted"></a>
+### BUSBAR-3165 — A plugin instance runs with private_reach
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `config-private-reach-granted`
+
+An instance's `private_reach` lets its dials to the origins the line names reach a private or loopback address. Cloud-metadata addresses, obfuscated address encodings and every other origin stay refused, and each dial's resolved addresses are judged again, so a name that later resolves to a metadata address is still refused. The grant is recorded as a `config.private_reach_granted` audit row at every boot and kept reload, and each lifted dial is counted in `busbar_egress_private_reach_total`.
+
+**What to do:** Remove the instance's `private_reach` once it no longer needs to reach a private host.
+
+<a id="config-private-reach-invalid"></a>
+### BUSBAR-3166 — A private_reach entry is invalid
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-private-reach-invalid`
+
+A `private_reach` list was refused: it is not a list of text, an entry is neither an exact origin `https://host[:port]` nor the loopback any-port form (`http(s)://localhost:*`, `http(s)://127.0.0.1:*`, `http(s)://[::1]:*`) (a path, a trailing `/`, a query, userinfo, any other wildcard, a CIDR or an IP range is refused), an `http://` entry names a host that is not loopback, an origin is repeated, or (at the instance's `check`) an entry is not the origin of a FETCH or OPEN endpoint the instance declares. The line names the path, or the instance, its module and the entry.
+
+**What to do:** Write each entry as the exact origin the instance declares, `https://host:port`, once; use `http://` only for a loopback host, beside an `insecure_transport` acceptance, and the any-port form only for loopback. Remove an entry the instance does not declare.
+
 <a id="config-grammar-changed"></a>
 ### BUSBAR-3170 — A configuration word, section or style changed its owner after it was read
 

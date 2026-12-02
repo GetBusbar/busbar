@@ -80,7 +80,7 @@ fn consumed_core_prefixes_exclude_plugin_lift_authority() {
     let paths = core_field_paths(&config, &["/a~1b/*"]).unwrap();
     // Every core-owned registration key, `base_url` (the library grammar's second spelling of `url`) among them:
     // core reads it as the connection's url, so a plugin may not lift it any more than `url`.
-    assert_eq!(paths.len(), 10);
+    assert_eq!(paths.len(), 12);
     for key in [
         "provider",
         "url",
@@ -91,6 +91,8 @@ fn consumed_core_prefixes_exclude_plugin_lift_authority() {
         "upstream_credentials",
         "allow_private",
         "resource",
+        "max_watch_lines",
+        "max_resource_holds",
         "insecure_transport",
     ] {
         assert!(paths.contains(&format!("/a~1b/s/{key}")));
@@ -667,4 +669,268 @@ fn an_inline_protocol_reaches_only_a_plane_that_lends_it_and_core_keeps_it() {
             "registration_default {registration_default:?}"
         );
     }
+}
+
+// ---- F13 (H-MCP-AUTHZ §3.2): the `connection` form forwards the connection style's keys verbatim; core owns only
+// `redirect_uri` (its callback path), the `resource` default (the registration's own URL) and `credential` (the
+// secret seam).
+
+/// Declares `config` on plane `p`, binds it against one auth image owning `caller-connection` (STYLE_CALLER) and
+/// answers the one implicit binding: its settings entries, sorted by key, its credential source and the reference.
+fn bound_connection(
+    config: &Value,
+) -> (
+    Vec<(String, String)>,
+    crate::auth_bindings::CredentialFrom,
+    Option<busbar_contract::secret_ref::SecretRef>,
+) {
+    use busbar_contract::config::outbound_styles::CONNECTION;
+    let mut split = declared("p", config, &["/servers/*"], &anchor)
+        .unwrap_or_else(|refused| panic!("the connection form is accepted: {refused:?}"));
+    let mut implicit = split
+        .resolve_bindings(&[("oauth", vec![CONNECTION])], &[], &|_, style| {
+            if style == CONNECTION {
+                busbar_plugin_sdk::auth::STYLE_CALLER
+            } else {
+                0
+            }
+        })
+        .unwrap_or_else(|refused| panic!("the connection form binds: {refused:?}"));
+    assert_eq!(implicit.len(), 1, "one implicit caller-connection instance");
+    assert_eq!(split.caller_upstreams(), vec![Box::<str>::from("docs")]);
+    let one = implicit.remove(0);
+    assert_eq!(&*one.spec.style, CONNECTION);
+    let mut entries = one.spec.settings.entries();
+    entries.sort();
+    (entries, one.spec.credential, one.credential)
+}
+
+fn entry(key: &str, value: &str) -> (String, String) {
+    (key.to_owned(), value.to_owned())
+}
+
+/// RED F13-1: the discovered-mode form (no `issuer`, `client_id`, `authorization_endpoint` or `token_endpoint`)
+/// is a valid `connection` form: core requires only its own `redirect_uri`.
+#[test]
+fn f13_a_minimal_discovered_mode_connection_form_is_accepted() {
+    let config = json!({"servers": {"docs": {
+        "url": "https://docs.example/mcp",
+        "auth": {"connection": {"redirect_uri": "https://gw.example/connect/docs/cb"}},
+    }}});
+    let (entries, credential, reference) = bound_connection(&config);
+    assert!(entries.contains(&entry(
+        "redirect_uri",
+        r#""https://gw.example/connect/docs/cb""#
+    )));
+    assert_eq!(credential, crate::auth_bindings::CredentialFrom::None);
+    assert!(reference.is_none());
+    assert_eq!(
+        split_callback(&config).as_deref(),
+        Some("/connect/docs/cb"),
+        "redirect_uri stays core's: its path is the connect callback"
+    );
+    let missing = json!({"servers": {"docs": {
+        "url": "https://docs.example/mcp",
+        "auth": {"connection": {"issuers": ["https://idp.example"]}},
+    }}});
+    let refused = declared("p", &missing, &["/servers/*"], &anchor)
+        .err()
+        .expect("redirect_uri is core's and required");
+    assert!(
+        refused
+            .iter()
+            .any(|line| line.contains("auth.connection.redirect_uri")),
+        "{refused:?}"
+    );
+}
+
+fn split_callback(config: &Value) -> Option<Box<str>> {
+    let split = declared("p", config, &["/servers/*"], &anchor).ok()?;
+    split
+        .definitions
+        .get("docs")?
+        .auth
+        .as_ref()?
+        .connect_callback
+        .clone()
+}
+
+/// RED F13-2: `resource` absent defaults to the registration's own URL (core knows it); a stated one is kept.
+#[test]
+fn f13_the_connection_resource_defaults_to_the_member_url() {
+    let config = json!({"servers": {"docs": {
+        "url": "https://docs.example/mcp",
+        "auth": {"connection": {"redirect_uri": "https://gw.example/cb"}},
+    }}});
+    let (entries, _, _) = bound_connection(&config);
+    assert!(
+        entries.contains(&entry("resource", r#""https://docs.example/mcp""#)),
+        "{entries:?}"
+    );
+    let stated = json!({"servers": {"docs": {
+        "url": "https://docs.example/mcp",
+        "auth": {"connection": {"redirect_uri": "https://gw.example/cb", "resource": "https://docs.example"}},
+    }}});
+    let (entries, _, _) = bound_connection(&stated);
+    let resources: Vec<_> = entries.iter().filter(|(k, _)| k == "resource").collect();
+    assert_eq!(
+        resources,
+        [&entry("resource", r#""https://docs.example""#)],
+        "a stated resource is the operator's, never replaced"
+    );
+}
+
+/// RED F13-3: every key core does not own reaches the implicit instance's settings verbatim, untyped (the
+/// connection style's discovered-mode keys and a key no release of core knows).
+#[test]
+fn f13_forwarded_connection_keys_reach_the_implicit_settings_verbatim() {
+    let config = json!({"servers": {"docs": {
+        "url": "https://docs.example/mcp",
+        "auth": {"connection": {
+            "redirect_uri": "https://gw.example/cb",
+            "issuers": ["https://idp.example", "https://idp2.example"],
+            "issuer": "https://idp.example",
+            "client_metadata_url": "https://gw.example/client.json",
+            "client_name": "Busbar \"gw\"",
+            "scopes": ["files:read", "files:write"],
+            "a_future_key": {"n": 1, "on": true},
+        }},
+    }}});
+    let (entries, _, _) = bound_connection(&config);
+    for expected in [
+        entry("a_future_key", r#"{"n":1,"on":true}"#),
+        entry("client_metadata_url", r#""https://gw.example/client.json""#),
+        entry("client_name", r#""Busbar \"gw\"""#),
+        entry("issuer", r#""https://idp.example""#),
+        entry(
+            "issuers",
+            r#"["https://idp.example","https://idp2.example"]"#,
+        ),
+        entry("redirect_uri", r#""https://gw.example/cb""#),
+        entry("resource", r#""https://docs.example/mcp""#),
+        entry("scopes", r#"["files:read","files:write"]"#),
+    ] {
+        assert!(entries.contains(&expected), "{expected:?} in {entries:?}");
+    }
+    assert_eq!(entries.len(), 8, "nothing added but the resource default");
+}
+
+/// RED F13-4: a `credential` on the form is the connection's secret: mapped through the upstream-form seam (the
+/// plugin gets it as its instance credential, by handle), never in the settings, and a core secret position.
+#[test]
+fn f13_a_connection_credential_maps_to_the_upstream_form_seam() {
+    let config = json!({"servers": {"docs": {
+        "url": "https://docs.example/mcp",
+        "auth": {"connection": {
+            "redirect_uri": "https://gw.example/cb",
+            "issuer": "https://idp.example",
+            "credential": {"module": "env", "settings": {"key": "DOCS_CLIENT"}},
+        }},
+    }}});
+    let (entries, credential, reference) = bound_connection(&config);
+    assert_eq!(
+        credential,
+        crate::auth_bindings::CredentialFrom::UpstreamForm("connection".into())
+    );
+    assert!(reference.is_some(), "the reference is handed to the binder");
+    assert!(
+        entries.iter().all(|(key, _)| key != "credential"),
+        "the credential is never a setting: {entries:?}"
+    );
+    let split = declared("p", &config, &["/servers/*"], &anchor).unwrap();
+    assert!(split
+        .secret_refs()
+        .iter()
+        .any(|(at, _)| at == "p.docs.auth.connection.credential"));
+    assert!(core_secret_paths(&config, &["/servers/*"])
+        .unwrap()
+        .contains("/servers/docs/auth/connection/credential"));
+}
+
+/// F13-5 (guard): the full static-mode form of 1.6.0 keeps its meaning: the same seven settings, no credential.
+#[test]
+fn f13_the_old_full_connection_form_is_unchanged() {
+    let config = json!({"servers": {"docs": {
+        "url": "https://docs.example/mcp",
+        "auth": {"connection": {
+            "issuer": "https://idp.example",
+            "resource": "https://docs.example/rpc",
+            "client_id": "busbar",
+            "redirect_uri": "https://gw.example/connect/docs/cb",
+            "authorization_endpoint": "https://idp.example/authorize",
+            "token_endpoint": "https://idp.example/token",
+            "scopes": ["a", "b"],
+        }},
+    }}});
+    let (entries, credential, reference) = bound_connection(&config);
+    assert_eq!(
+        entries,
+        [
+            entry(
+                "authorization_endpoint",
+                r#""https://idp.example/authorize""#
+            ),
+            entry("client_id", r#""busbar""#),
+            entry("issuer", r#""https://idp.example""#),
+            entry("redirect_uri", r#""https://gw.example/connect/docs/cb""#),
+            entry("resource", r#""https://docs.example/rpc""#),
+            entry("scopes", r#"["a","b"]"#),
+            entry("token_endpoint", r#""https://idp.example/token""#),
+        ]
+    );
+    assert_eq!(credential, crate::auth_bindings::CredentialFrom::None);
+    assert!(reference.is_none());
+    assert_eq!(split_callback(&config).as_deref(), Some("/connect/docs/cb"));
+}
+
+#[test]
+fn hold_limits_are_core_owned_preserved_on_reattach_and_bounded_by_integer_storage() {
+    let anchor = |_: &str| Err("no anchor".to_owned());
+    let authored = json!({"servers":{"member":{"url":"https://member.example/mcp","max_concurrent":2,"max_watch_lines":1,"max_resource_holds":7}}});
+    let split = declared("plane", &authored, &["/servers/*"], &anchor).unwrap();
+    assert!(split.visible()["servers"]["member"]
+        .get("max_watch_lines")
+        .is_none());
+    assert!(split.visible()["servers"]["member"]
+        .get("max_resource_holds")
+        .is_none());
+    let limits = split.definitions.watch_limits();
+    assert_eq!(limits["member"].lists, 1);
+    assert_eq!(limits["member"].resources, 7);
+    assert_eq!(split.reattach_json(&split.visible()).unwrap(), authored);
+    let bad = json!({"servers":{"member":{"url":"https://member.example","max_watch_lines":-1}}});
+    assert!(declared("plane", &bad, &["/servers/*"], &anchor).is_err());
+}
+
+#[test]
+fn current_hold_settings_preserve_authored_values_and_omitted_defaults() {
+    let fixture: Value = busbar_contract::json::parse_str(include_str!(
+        "../config/tests/fixtures/held-notifications.json"
+    ))
+    .unwrap();
+    let limits: crate::config::LimitsCfg = busbar_contract::yaml::from_value(
+        busbar_contract::json::to_yaml(&fixture["limits"]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        (limits.plane_watch_lines, limits.watch_memory_bytes),
+        (300, 20 << 20)
+    );
+    let defaults: crate::config::LimitsCfg = busbar_contract::yaml::from_str("{}").unwrap();
+    assert_eq!(
+        (defaults.plane_watch_lines, defaults.watch_memory_bytes),
+        (256, 16 << 20)
+    );
+    let anchor = |_: &str| Err("no anchor".to_owned());
+    let split = declared("plane", &fixture, &["/servers/*"], &anchor).unwrap();
+    let watches = split.definitions.watch_limits();
+    assert_eq!(
+        (watches["member"].lists, watches["member"].resources),
+        (1, 7)
+    );
+    assert_eq!(
+        (watches["defaults"].lists, watches["defaults"].resources),
+        (3, 32)
+    );
+    assert_eq!(split.reattach_json(&split.visible()).unwrap(), fixture);
 }

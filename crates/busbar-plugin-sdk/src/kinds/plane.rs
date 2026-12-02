@@ -1290,8 +1290,12 @@ crate::kind! {
             ATT_DECLINE: u32 = 5;
         /// Failure classes (facts; core maps them, §12.3): CONTEXT_LENGTH is not the member's fault: it never
         /// benches and the walk continues (core reads no size from it; the plane raises a W_NEEDS); BILLING
-        /// and AUTH mark the member hard-down with that reason; RATE_LIMIT and OVERLOADED use retry_after_s;
-        /// CLIENT is never retried.
+        /// and AUTH mark the member hard-down with that reason only when the attempt presented the OPERATOR's
+        /// credential: core reads every verdict through the breaker table's credential-owner column
+        /// (`busbar-kernel-breaker` `classify::owned_fault`), so on an attempt that presented the caller's own
+        /// credential (a caller-mode or Caller-source binding, `CredentialOwner::Caller`) AUTH and BILLING are the
+        /// caller's failure and never bench a member every caller shares; RATE_LIMIT and OVERLOADED use
+        /// retry_after_s; CLIENT is never retried.
             FC_NONE: u32 = 0;
             FC_CLIENT: u32 = 1;
             FC_AUTH: u32 = 2;
@@ -1501,6 +1505,36 @@ crate::kind! {
                 /// RV_ACCEPT, twice, as a FACT number, or from an image built below revision 3 it is FAULT
                 /// BadRecords. Absent = no constraint: the walk is the one it always was.
                 W_PROVIDER: u32 = 0x10A, since = 3;
+                /// Plane revision 4 (H-OUTBOUND-AUTHZ, PM ABI ruling: additive), a protocol fact (FACT_TEXT,
+                /// 1..=MEMBER_REFUSAL_MAX bytes): the member's `Bearer` challenge, stated in a
+                /// `piece(FROM_UPSTREAM)` answer beside ATTEMPT(…, FC_AUTH) on a member 401/403, at most once. Repeated
+                /// `WWW-Authenticate` headers are joined and the `Bearer` challenge chosen; a challenge longer than
+                /// MEMBER_REFUSAL_MAX is never stated, and its `error_description` is never logged. Core reads it only
+                /// for a member whose binding declared STYLE_CALLER | STYLE_CHALLENGE (§12.12 C1-C6: the caller is
+                /// sent to connect with the challenge); for any other binding it is ignored (C6). Beside any other
+                /// class, as a FACT number, twice, longer than the bound, in any other answer, or from an image built
+                /// below revision 4 it is FAULT BadRecords.
+                F_MEMBER_REFUSAL: u32 = 0x20E, since = 4;
+
+                /// Plane revision 4 (F2 §C.1, Owner-Ruling ABI-CHANGE-IS-ROUTINE), a ChanRec.flags bit: this
+                /// attachment is a HOLD. A hold keeps the held request of a CARRIER_DEFAULT channel open while it
+                /// lives; it takes no slot, never greets, never writes (an EX_MSG on its exchange is FAULT
+                /// BadRecords) and is never delivered a slot's message: what the member says on that stream goes
+                /// through `demux` as on any channel (DX_BROADCAST to the DETACHed listeners). It is a per-attachment
+                /// role, never part of the channel's identity: a hold joins a participant channel of the same key and
+                /// the reverse, and takes the channel's CH_SERIAL as it is. In a CH_WATCH CHANNEL's tail the key may be
+                /// followed by one nested FACT_TEXT(W_UPSTREAM, name), the configured upstream of this plane instance
+                /// the hold watches (absent = the current target's), then the head (H_METHOD, H_PATH, PAIR*) and
+                /// UP_BODY* (the held request's body, at most CH_BODY_MAX bytes in all). A key `<tag>\n#…` (a line feed
+                /// followed by `#`) is a resource hold, counted against `max_resource_holds`; any other key is the
+                /// member's line hold, counted against `max_watch_lines`. Core answers piece(FROM_CORE, exchange,
+                /// P_CHANNEL, CH_ATTACH{slot 0, greet 0}) once the channel's generation heard its first message (at once when
+                /// the joined generation already did), or P_ERROR when it cannot open, is refused a budget, or hears
+                /// nothing within its open time; the session is never blocked waiting for it. A graceful end of the
+                /// stream while holds remain is reopened by core; only a failed reopen gives every hold P_ERROR.
+                /// CH_WATCH on CARRIER_STDIO, W_UPSTREAM or UP_BODY without it, a body over
+                /// CH_BODY_MAX, or any of it from an image built below revision 4 is FAULT BadRecords.
+                CH_WATCH: u32 = 4, since = 4;
             }
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
@@ -1678,6 +1712,20 @@ crate::kind! {
             /// The plane revision that introduced W_PROVIDER (its `since`, the one ADDED constant): an image built
             /// below it cannot state the want (the loader judges it by the image's `Additions::revision`).
             pub const W_PROVIDER_SINCE: u32 = ADDED_CONST_SINCE[0];
+
+            /// The plane revision that introduced F_MEMBER_REFUSAL (its `since`, the second ADDED constant): an
+            /// image built below it cannot state the fact.
+            pub const F_MEMBER_REFUSAL_SINCE: u32 = ADDED_CONST_SINCE[1];
+
+            /// The longest F_MEMBER_REFUSAL text (1 KiB): a longer challenge is never stated.
+            pub const MEMBER_REFUSAL_MAX: usize = 1024;
+
+            /// The plane revision that introduced CH_WATCH (its `since`, the third ADDED constant): an image built
+            /// below it cannot state a hold, its W_UPSTREAM or its body.
+            pub const CH_WATCH_SINCE: u32 = ADDED_CONST_SINCE[2];
+
+            /// The longest body a hold's held request carries (its UP_BODY* together): 64 KiB.
+            pub const CH_BODY_MAX: usize = 65_536;
 
             /// Whether `target` is one ORIGIN-RELATIVE target (UP_ORIGIN_PATH, plane revision 2, as 2A-sec
             /// ruled): path-absolute (it begins with `/`), so it names no scheme and no authority;

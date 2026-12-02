@@ -113,6 +113,10 @@ pub struct Seen {
     /// The answering image was built below W_PROVIDER's revision (its declaration's `Additions::revision`):
     /// it cannot state the want (row 24 C), so one stated is a plane fault.
     pub provider_unknown: bool,
+    /// F_MEMBER_REFUSAL was stated (at most once, plane revision 4).
+    pub member_refusal: bool,
+    /// The answering image was built below F_MEMBER_REFUSAL's revision: one stated is a plane fault.
+    pub member_refusal_unknown: bool,
     /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
     pub raised: bool,
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
@@ -303,6 +307,7 @@ pub fn walk<'o>(
         head: matches!(call, Call::Upstream | Call::Probe),
         // Read once per answer from the image's Additions: placement judges W_PROVIDER by it.
         provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
+        member_refusal_unknown: declaration.additions().revision() < p::F_MEMBER_REFUSAL_SINCE,
         ..Seen::default()
     };
     for rec in recs {
@@ -341,6 +346,12 @@ pub fn walk<'o>(
         };
         if call == Call::Channel
             && matches!(&out, PlaneOut::Channel { carrier, .. } if *carrier != p::CARRIER_STDIO)
+        {
+            return Err(misplaced(rec.tag));
+        }
+        // A hold (CH_WATCH, plane revision 4) from an image built below it: one it cannot state.
+        if matches!(&out, PlaneOut::Channel { flags, .. } if flags & p::CH_WATCH != 0)
+            && declaration.additions().revision() < p::CH_WATCH_SINCE
         {
             return Err(misplaced(rec.tag));
         }
@@ -530,6 +541,18 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             let key = fact.key;
             // The ADDED want W_PROVIDER (plane revision 3) from an image built below it: one it cannot state.
             if key == p::W_PROVIDER && s.provider_unknown {
+                return bad;
+            }
+            // F_MEMBER_REFUSAL (plane revision 4, H-OUTBOUND-AUTHZ): the member's challenge on a failing upstream reply,
+            // as text within its bound, once, in a `piece(FROM_UPSTREAM)` answer, from an image that knows it.
+            if key == p::F_MEMBER_REFUSAL
+                && (s.member_refusal_unknown
+                    || tag != g::FACT_TEXT
+                    || text.is_empty()
+                    || text.len() > p::MEMBER_REFUSAL_MAX
+                    || call != Call::Piece(p::FROM_UPSTREAM)
+                    || core::mem::replace(&mut s.member_refusal, true))
+            {
                 return bad;
             }
             if is_want(key) {

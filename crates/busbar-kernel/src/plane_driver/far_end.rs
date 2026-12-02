@@ -784,6 +784,9 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
+                caller_attempt: None,
+                challenge_url: None,
+                challenge_denied: false,
                 caller_carrier: None,
                 caller_key_refused: false,
                 attempts: 0,
@@ -816,15 +819,31 @@ impl Egress {
         destination: DestinationId,
         timeout: Duration,
     ) -> Option<EgressFarEnd<'_>> {
+        self.probe_selected_as(member_set, qualified_member, destination, timeout, false)
+    }
+
+    /// [`Self::probe_selected`] for a SIGHTING (`sighting`): a member whose selected row takes no credential is
+    /// reached too, since a sighting reads the listing and judges no credential. A caller-mode member is still never
+    /// reached (it holds no credential of its own to present).
+    pub fn probe_selected_as(
+        &self,
+        member_set: &str,
+        qualified_member: &str,
+        destination: DestinationId,
+        timeout: Duration,
+        sighting: bool,
+    ) -> Option<EgressFarEnd<'_>> {
         let route = self.routes.get(&destination)?;
         match route.auth.as_ref() {
             Some(AuthBinding::Native(bindings)) => {
-                if matches!(
-                    bindings
-                        .select(member_set, qualified_member, destination)
-                        .ok()?,
-                    crate::auth_bindings::native::SelectedCredential::None
-                ) {
+                if !sighting
+                    && matches!(
+                        bindings
+                            .select(member_set, qualified_member, destination)
+                            .ok()?,
+                        crate::auth_bindings::native::SelectedCredential::None
+                    )
+                {
                     return None;
                 }
             }
@@ -869,6 +888,9 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
+                caller_attempt: None,
+                challenge_url: None,
+                challenge_denied: false,
                 caller_carrier: None,
                 caller_key_refused: false,
                 attempts: 0,
@@ -1083,6 +1105,15 @@ struct State {
     /// §12.12): the `RF_CONNECT_URL` minted for the caller, empty when none could be. Attempt-scoped, as
     /// `credential_refused` is.
     connect_required: Option<Box<str>>,
+    /// The attempt in hand went to a caller-mode member (IF §12.12): its binding, and whether it presented the
+    /// caller's stored grant (`false` = the C1 uncredentialed first contact of a STYLE_CHALLENGE member).
+    /// Attempt-scoped, as `connect_required` is: what the member's challenge (F_MEMBER_REFUSAL) settles.
+    caller_attempt: Option<(crate::auth_bindings::native::CallerRouteBinding, bool)>,
+    /// C4: the `RF_CONNECT_URL` minted with the FIRST member challenge of the walk (empty when none could be).
+    /// Walk-scoped, never cleared by a later attempt: read only when the walk ends with no success.
+    challenge_url: Option<Box<str>>,
+    /// C3: a member challenge of the walk found the caller's challenged re-authorizations at their cap. Walk-scoped.
+    challenge_denied: bool,
     /// The attempt in hand was a Caller-source member refused for the caller's own key (CALLER-KEY rule 7): the
     /// carrier's field name. Attempt-scoped, as `credential_refused` is.
     caller_carrier: Option<Box<str>>,
@@ -2108,6 +2139,7 @@ impl EgressFarEnd<'_> {
             let mut w = self.lock();
             w.credential_refused = false;
             w.connect_required = None;
+            w.caller_attempt = None;
             w.caller_carrier = None;
             w.caller_key_refused = false;
             w.unsent = None;
@@ -3080,6 +3112,14 @@ impl EgressFarEnd<'_> {
                     native = Some(crate::auth_bindings::native::NativeCredential::Direct(
                         answer,
                     ));
+                    self.lock().caller_attempt = Some((binding.clone(), true));
+                }
+                // IF §12.12 C1: a STYLE_CHALLENGE member and a caller with no grant: one uncredentialed first
+                // contact, nothing presented. The member's challenge (F_MEMBER_REFUSAL) then sends the caller to
+                // connect with it; a member that serves it unchallenged serves it anonymously, and the unit's
+                // summary says so (`credential=none-unchallenged`).
+                CallerPresented::Uncredentialed => {
+                    self.lock().caller_attempt = Some((binding.clone(), false));
                 }
                 CallerPresented::ConnectRequired(minted) => {
                     let mut walk = self.lock();
@@ -4839,6 +4879,56 @@ impl FarEnd for EgressFarEnd<'_> {
     fn caller_key_refused(&self, _token: &Pass<Route>) -> bool {
         let w = self.lock();
         w.caller_carrier.is_some() && w.caller_key_refused
+    }
+
+    async fn challenged<'a>(&'a self, _token: &'a Pass<Route>, challenge: &'a str) {
+        use crate::connections::Challenged;
+        // Only an attempt to a caller-mode member holds a binding to settle; the binding itself ignores the
+        // challenge unless its style declared STYLE_CHALLENGE (C6).
+        let Some((binding, presented)) = self.lock().caller_attempt.clone() else {
+            return;
+        };
+        let now = dialing(&self.egress.clock);
+        let cx = busbar_ports::CallCx {
+            deadline: now.at + Duration::from_millis(self.attempt_cap(now.millis)),
+            request_id: self.route.unit.get(),
+            stack: Default::default(),
+            mono_ns: now.mono_ns,
+            ledger: busbar_ports::ledger::LedgerKey::unit(self.route.unit.get()),
+        };
+        let settled = binding
+            .grants
+            .challenged(
+                cx,
+                self.route.subject.as_deref(),
+                &binding.upstream,
+                challenge,
+                presented,
+            )
+            .await;
+        let mut w = self.lock();
+        match settled {
+            // C4: the first challenged member's URL wins.
+            Challenged::Connect(url) => {
+                if w.challenge_url.is_none() {
+                    w.challenge_url = Some(url.unwrap_or_default());
+                }
+            }
+            Challenged::Denied => w.challenge_denied = true,
+            Challenged::Refreshed | Challenged::Ignored => {}
+        }
+    }
+
+    fn challenge_url(&self, _token: &Pass<Route>) -> Option<Box<str>> {
+        self.lock().challenge_url.clone()
+    }
+
+    fn challenge_denied(&self, _token: &Pass<Route>) -> bool {
+        self.lock().challenge_denied
+    }
+
+    fn uncredentialed(&self, _token: &Pass<Route>) -> bool {
+        matches!(self.lock().caller_attempt, Some((_, false)))
     }
 
     fn need(&self, _token: &Pass<Route>, needs: &Needs) {

@@ -750,6 +750,7 @@ fn the_plane_specific_wants_and_facts_are_retired_and_never_reused() {
         plane::F_PROBE_OK,
         plane::F_TRANSLATION_FROM,
         plane::F_TRANSLATION_TO,
+        plane::F_MEMBER_REFUSAL,
     ] {
         assert!(
             plane::RETIRED_VALUES.iter().all(|(_, v)| *v != live),
@@ -942,4 +943,123 @@ fn the_upstream_carrier_item_is_retired_and_never_reused() {
     assert!(plane::RETIRED_VALUES.contains(&("D_UPSTREAM_CARRIER", 0x01CC)));
     assert!(plane::RETIRED_TAGS.contains(&0x01CC));
     assert!(!plane::tag::LIST.contains(&0x01CC));
+}
+
+/// H-MCP-AUTHZ (PM ABI ruling: additive): the member-challenge seam is ADDED, never BASE. Auth revision 2
+/// adds the login records L_CHALLENGE 0x012C and L_PRIOR_GRANT 0x012D (call records, the next free numbers after
+/// L_NONCE 0x012A and the retired 0x012B) and the style flag STYLE_CHALLENGE 16 (the next free D_STYLE_FLAGS bit);
+/// plane revision 4 adds the protocol fact F_MEMBER_REFUSAL 0x20E (the next free fact number after
+/// F_TRANSLATION_TO 0x20D). None is retired, none is BASE, and none collides with a live item of its kind.
+#[test]
+fn the_member_challenge_seam_takes_free_added_numbers() {
+    use auth::tag as a;
+    for (name, tag, frozen) in [
+        ("L_CHALLENGE", a::L_CHALLENGE, 0x012C),
+        ("L_PRIOR_GRANT", a::L_PRIOR_GRANT, 0x012D),
+    ] {
+        assert_eq!(tag, frozen, "auth::{name} has its frozen number");
+        assert!(is_call(tag), "{name}");
+        assert!(a::ADDED_LIST.contains(&tag), "{name} is ADDED");
+        assert!(!a::LIST.contains(&tag), "{name} is not BASE");
+        assert!(!auth::RETIRED_TAGS.contains(&tag), "{name} is not retired");
+    }
+    assert_eq!(auth::STYLE_CHALLENGE, 16);
+    for other in [
+        auth::STYLE_SCOPE,
+        auth::STYLE_CALLER,
+        auth::STYLE_PER_REQUEST,
+        auth::STYLE_FRAME,
+    ] {
+        assert_eq!(auth::STYLE_CHALLENGE & other, 0, "{other}");
+    }
+    assert_eq!(auth::STYLE_CHALLENGE_SINCE, 2);
+    assert_eq!(plane::F_MEMBER_REFUSAL, 0x20E);
+    assert_eq!(plane::F_MEMBER_REFUSAL_SINCE, 4);
+    assert_eq!(plane::MEMBER_REFUSAL_MAX, 1024);
+    assert_eq!(auth::L_CHALLENGE_MAX, plane::MEMBER_REFUSAL_MAX);
+    for live in [
+        plane::F_NAMED_UNIT,
+        plane::F_PROBE_OK,
+        plane::F_TRANSLATION_FROM,
+        plane::F_TRANSLATION_TO,
+    ] {
+        assert_ne!(plane::F_MEMBER_REFUSAL, live);
+    }
+    assert!(
+        plane::RETIRED_VALUES
+            .iter()
+            .all(|(_, v)| *v != plane::F_MEMBER_REFUSAL)
+    );
+}
+
+/// Hook revision 2 (packaged guardrails, DESIGN v12 E2): PRIOR_TAIL takes the next free call number after
+/// CONTENT; the send/output keys take free numbers after S_GROUP and skip the retired 0x115 (S_STAGE_MODEL) and
+/// 0x119 (S_PLANE); STAGE_SEND is the next S_STAGE value; no key names a plane.
+#[test]
+fn the_guardrail_items_take_free_added_numbers() {
+    use hook::tag as h;
+    assert_eq!(h::PRIOR_TAIL, 0x0117);
+    assert!(is_call(h::PRIOR_TAIL));
+    assert!(
+        h::ADDED_LIST.contains(&h::PRIOR_TAIL),
+        "PRIOR_TAIL is ADDED"
+    );
+    assert!(!h::LIST.contains(&h::PRIOR_TAIL), "PRIOR_TAIL is not BASE");
+    assert!(!hook::RETIRED_TAGS.contains(&h::PRIOR_TAIL));
+    let added = [
+        ("S_WIRE_FORMAT", hook::S_WIRE_FORMAT, 0x11A),
+        ("S_RESEND", hook::S_RESEND, 0x11B),
+        ("S_DEADLINE_MS", hook::S_DEADLINE_MS, 0x11C),
+        ("S_FINAL", hook::S_FINAL, 0x11D),
+        ("S_GRANT", hook::S_GRANT, 0x11E),
+        ("S_RELEASE_LEN", hook::S_RELEASE_LEN, 0x11F),
+        ("S_PATH", hook::S_PATH, 0x120),
+        ("S_METHOD", hook::S_METHOD, 0x121),
+        ("S_MESSAGE_KIND", hook::S_MESSAGE_KIND, 0x122),
+        ("S_HEAD_PATH", hook::S_HEAD_PATH, 0x123),
+    ];
+    let base = [
+        hook::S_BUDGET_REMAINING_MICROS,
+        hook::S_USER_SUBJECT,
+        hook::S_ATTEMPT,
+        hook::S_PREVIOUS_FAILURE,
+        hook::S_OUTCOME,
+        hook::S_STATUS,
+        hook::S_ROUTING_POLICY,
+        hook::S_SET,
+        hook::S_INGRESS_PROTOCOL,
+        hook::S_KEY_ID,
+        hook::S_KEY_NAME,
+        hook::S_REMAINING_CANDIDATES,
+        hook::S_STAGE,
+        hook::S_CONTENT_TYPE,
+        hook::S_STAGE_MEMBER,
+        hook::S_GROUP,
+    ];
+    for (i, (name, key, frozen)) in added.iter().enumerate() {
+        assert_eq!(key, frozen, "hook::{name} has its frozen number");
+        assert!(!base.contains(key), "{name} is a new key");
+        assert!(
+            hook::RETIRED_VALUES.iter().all(|(_, v)| v != key),
+            "{name} reuses no retired key"
+        );
+        assert!(
+            added[..i].iter().all(|(_, k, _)| k != key),
+            "{name} is unique"
+        );
+    }
+    assert_eq!((hook::STAGE_SEND, hook::STAGE_SEND_SINCE), (5, 2));
+    for stage in [
+        hook::STAGE_CANDIDATE,
+        hook::STAGE_ROUTING,
+        hook::STAGE_RESPONSE,
+        hook::STAGE_OUTPUT,
+    ] {
+        assert_ne!(hook::STAGE_SEND, stage);
+    }
+    assert_ne!(hook::GRANT_RO, hook::GRANT_RW);
+    assert_ne!(hook::MESSAGE_TEXT, hook::MESSAGE_BINARY);
+    // 0 is never a stated value.
+    assert_ne!(hook::GRANT_RO, 0);
+    assert_ne!(hook::MESSAGE_TEXT, 0);
 }

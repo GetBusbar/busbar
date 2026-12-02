@@ -428,6 +428,11 @@ pub(crate) fn capture(
             kind: KindCode::Auth,
             identity: one.identity,
             limits: busbar_kernel::appbuild::instance_limits(cfg, "identity-providers", &one.name),
+            private_reach: busbar_kernel::appbuild::instance_reach(
+                cfg,
+                "identity-providers",
+                &one.name,
+            ),
             name: one.name,
             config: json::to_vec(&one.config)
                 .map_err(|_| "auth config cannot be encoded")?
@@ -466,6 +471,7 @@ pub(crate) fn capture(
                 .into_bytes()
                 .into(),
             limits: implicit_limits(cfg, implicit),
+            private_reach: Box::default(),
         });
     }
     Ok(Plan {

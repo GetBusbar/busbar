@@ -1416,6 +1416,30 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-3165",
+    "number": 3165,
+    "class": "config",
+    "slug": "config-private-reach-granted",
+    "title": "A plugin instance runs with private_reach",
+    "severity": "actionable",
+    "summary": "An instance's `private_reach` lets its dials to the origins the line names reach a private or loopback address. Cloud-metadata addresses, obfuscated address encodings and every other origin stay refused, and each dial's resolved addresses are judged again, so a name that later resolves to a metadata address is still refused. The grant is recorded as a `config.private_reach_granted` audit row at every boot and kept reload, and each lifted dial is counted in `busbar_egress_private_reach_total`.",
+    "action": "Remove the instance's `private_reach` once it no longer needs to reach a private host.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-3166",
+    "number": 3166,
+    "class": "config",
+    "slug": "config-private-reach-invalid",
+    "title": "A private_reach entry is invalid",
+    "severity": "fatal",
+    "summary": "A `private_reach` list was refused: it is not a list of text, an entry is neither an exact origin `https://host[:port]` nor the loopback any-port form (`http(s)://localhost:*`, `http(s)://127.0.0.1:*`, `http(s)://[::1]:*`) (a path, a trailing `/`, a query, userinfo, any other wildcard, a CIDR or an IP range is refused), an `http://` entry names a host that is not loopback, an origin is repeated, or (at the instance's `check`) an entry is not the origin of a FETCH or OPEN endpoint the instance declares. The line names the path, or the instance, its module and the entry.",
+    "action": "Write each entry as the exact origin the instance declares, `https://host:port`, once; use `http://` only for a loopback host, beside an `insecure_transport` acceptance, and the any-port form only for loopback. Remove an entry the instance does not declare.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-3170",
     "number": 3170,
     "class": "config",

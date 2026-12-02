@@ -29,7 +29,9 @@ use busbar_kernel::plane_driver::provider_catalog::{CatalogPlan, ProviderAuthSel
 use busbar_kernel::plane_driver::{MemberRoute, ResponseKeep};
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamAuth, UpstreamDef};
 use busbar_kernel_egress::ports::MemberSlots;
-use busbar_plugin_sdk::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
+use busbar_plugin_sdk::auth::{
+    STYLE_CALLER, STYLE_CHALLENGE, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
+};
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
@@ -291,6 +293,7 @@ pub(crate) fn prepare(
                     scoped: false,
                     per_request: true,
                     framed: false,
+                    challenge: false,
                 }),
             )
         } else if required {
@@ -311,6 +314,8 @@ pub(crate) fn prepare(
                     scoped: style.flags & STYLE_SCOPE != 0,
                     per_request: style.flags & STYLE_PER_REQUEST != 0,
                     framed: style.flags & STYLE_FRAME != 0,
+                    challenge: style.flags & STYLE_CALLER != 0
+                        && style.flags & STYLE_CHALLENGE != 0,
                 }),
             )
         } else {

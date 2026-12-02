@@ -14,7 +14,7 @@
 //! a reference is parsed straight off the tree (`node_de.rs`) and the bound bag is written into a `SecureVec`.
 
 use busbar_ports::binder::RefSource;
-use busbar_ports::binder::{NetworkEndpoint, NetworkLease, NetworkPermit};
+use busbar_ports::binder::{NetworkEndpoint, NetworkLease, NetworkPermit, ReachOrigin};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
@@ -52,6 +52,8 @@ pub struct Binder {
 struct Entry {
     network_lease: NetworkLease,
     network: OnceLock<Box<[NetworkEndpoint]>>,
+    /// The instance's operator-written `private_reach` origins ([`ConfigBinder::lift_network`]), set once.
+    reach: OnceLock<Box<[ReachOrigin]>>,
     secrets: Vec<SecretRef>,
     secret_text: Vec<SecureJson>,
     trust: Vec<Arc<TrustAnchor>>,
@@ -130,6 +132,7 @@ impl Binder {
         let mut entry = Entry {
             network_lease: NetworkLease::new(instance),
             network: OnceLock::new(),
+            reach: OnceLock::new(),
             secrets: Vec::new(),
             secret_text: Vec::new(),
             trust: Vec::new(),
@@ -805,6 +808,24 @@ impl ConfigBinder for Binder {
         entry.network.set(frozen).map_err(|_| bad())
     }
 
+    fn lift_network(&self, instance: u64, origins: &[ReachOrigin]) -> Result<(), BindError> {
+        let bad = || BindError::BadNetwork;
+        let entry = self.entry(instance).ok_or_else(bad)?;
+        // Only after the freeze, and only to an origin the frozen check declares: the loader refuses an
+        // undeclared entry with its words first; this holds the rule wherever the binder is driven from.
+        let frozen = entry.network.get().ok_or_else(bad)?;
+        let declared = |origin: &ReachOrigin| {
+            frozen
+                .iter()
+                .filter_map(ReachOrigin::of_endpoint)
+                .any(|declared| origin.covers(&declared))
+        };
+        if !origins.iter().all(declared) {
+            return Err(bad());
+        }
+        entry.reach.set(origins.into()).map_err(|_| bad())
+    }
+
     fn admit_network(&self, instance: u64, endpoint: &NetworkEndpoint) -> Option<NetworkPermit> {
         use busbar_plugin_sdk::need::egress;
         let entry = self.entry(instance)?;
@@ -814,6 +835,11 @@ impl ConfigBinder for Binder {
         let frozen = entry.network.get()?;
         let canonical = NetworkEndpoint::new(endpoint.op, endpoint.flags, &endpoint.dest)?;
         let class = canonical.flags >> 16;
+        // H-OUTBOUND-AUTHZ §3.10: the operator's `private_reach` names this origin (exact authority and secure flag, or the loopback any-port form).
+        let lifted = entry.reach.get().is_some_and(|reach| {
+            ReachOrigin::of_endpoint(&canonical)
+                .is_some_and(|origin| reach.iter().any(|granted| granted.covers(&origin)))
+        });
         if matches!(
             class,
             egress::OPERATOR_INFRASTRUCTURE | egress::LOOPBACK_ALLOWED
@@ -824,6 +850,7 @@ impl ConfigBinder for Binder {
                 instance,
                 registration: u32::try_from(index + 1).ok()?,
                 endpoint: checked.clone(),
+                lifted,
             })
         } else {
             Some(NetworkPermit {
@@ -831,6 +858,7 @@ impl ConfigBinder for Binder {
                 instance,
                 registration: 0,
                 endpoint: canonical,
+                lifted,
             })
         }
     }
