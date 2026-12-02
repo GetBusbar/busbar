@@ -120,6 +120,25 @@ default-features = false
 repos = ["busbar-plane-llm"]
 reason = "the ONE wire-compatible hasher (PLANE-LLM-SYNTH-ID, drop-in): SipHasher13 with a zero key keeps the client-visible tool-call ids 1.5.5 synthesized (std's DefaultHasher, whose algorithm std does not promise), byte for byte. Used only in plane-llm/src/codec/tool_call_id.rs; busbar-release bad-patterns (LINT-RULES LR-159) refuses it anywhere else. No dependencies of its own."
 
+[plugin-deps.regex-automata]
+version = "0.4"
+default-features = false
+features = ["std", "syntax", "perf", "unicode", "meta", "nfa", "dfa", "hybrid"]
+repos = ["busbar-hook-guardrails"]
+reason = "the packaged guardrails' one pattern set per instance (hook-guardrails/src/compile.rs, scan.rs): the 359 detection rules (220 from Gitleaks) compiled into one meta automaton, linear time, no backtracking. Already in busbar's lock on the 0.4 line through regex, so lock parity needs no [parity-lines] row."
+
+[plugin-deps.aho-corasick]
+version = "1"
+repos = ["busbar-hook-guardrails"]
+reason = "the packaged guardrails' keyword prefilter (hook-guardrails/src/compile.rs): one automaton over every rule's keywords per instance, so patterns run only on candidates. Already in busbar's lock on the 1 line through regex."
+
+[plugin-deps.toml]
+version = "0.9"
+default-features = false
+features = ["parse", "serde"]
+repos = ["busbar-hook-guardrails"]
+reason = "BUILD ONLY: the packaged guardrails' build.rs reads the vendored Gitleaks config (third_party/gitleaks/gitleaks.toml, MIT) into generated Rust. Never in the shipped image. A new line to busbar's lock (no shared crate holds it), so parity is unaffected."
+
 # ── Git sources (GetBusbar forks of crates.io crates; Q128 ruling, 2026-10-18) ────────────────────
 # A plugin takes a crates.io crate from a git repository only through a row here: ONE repository, for
 # the plugin repos `repos` names and no other, at ONE pinned commit, with a reviewed `reason`. The key is
