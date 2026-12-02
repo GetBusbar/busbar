@@ -268,7 +268,35 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncRead for TrackedTls<IO> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.funded(|stream| stream.poll_read(cx, buf), Poll::is_pending)
+        self.funded(
+            |mut stream| {
+                let read = stream.as_mut().poll_read(cx, buf);
+                answer_read(stream, cx, read)
+            },
+            Poll::is_pending,
+        )
+    }
+}
+
+/// Send what the session queued while reading. rustls answers some records itself: a TLS 1.2
+/// renegotiation request with a no_renegotiation warning (RFC 5246 section 7.2.2), and a broken
+/// record with its fatal alert (RFC 8446 section 6.2). tokio-rustls's read path never writes the
+/// warning and makes only one best-effort write of the alert, so the answer waited for a write
+/// that a connection waiting for its peer never makes, and the peer waited for the answer.
+/// The read's own result wins: data already read is returned even if this flush fails (the next
+/// write reports the failure), and a read error is returned as it was. A read still waiting for
+/// its peer returns a failed flush, because the connection cannot answer any more.
+fn answer_read<IO: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: Pin<&mut tokio_rustls::TlsStream<IO>>,
+    cx: &mut Context<'_>,
+    read: Poll<io::Result<()>>,
+) -> Poll<io::Result<()>> {
+    if !(*stream).get_ref().1.wants_write() {
+        return read;
+    }
+    match (read, stream.as_mut().poll_flush(cx)) {
+        (Poll::Pending, Poll::Ready(Err(error))) => Poll::Ready(Err(error)),
+        (read, _) => read,
     }
 }
 
