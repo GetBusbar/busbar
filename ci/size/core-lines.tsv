@@ -1,3 +1,6 @@
+# PT2a rc1 engine integration train (!3540, mr/engine-rc1-train, members !3517 !3519-!3524 !3528 !3532-!3536 !3539): rows re-taken at the train tip 01d9239144
+# by the core_lines.rs count_tree rule (port reproduces CI exactly: dev 22f944723a 432318, !3521 038283871b 432448 = job 297061): total 434100 -> 434089 (-11),
+# i.e. 432323 + 1766 for the 14 members; includes !3521's +125 as CI measured (PM ACK 2 Dec). Recorded in CORE-SIZE-PLAN Admissions.
 # PT2b settled-guard duplicate keys (mr/settled-guard-duplicate-keys): total 432323 -> 432398, +75 = plugin-loader operator_hosts.rs +54 (settled_repeated_member: the first member a settled answer states twice), chains.rs +21 (the BUSBAR-6020 refusal before the settle checks read the bag); counted by the core_lines.rs rules over the diff. PM ACK pending.
 # PT2a rc1 security (H-engine-template-slots, mr/writeback-keeps-template-slots): a stamped-boot write-back keeps a `${VAR}` slot
 # (busbar-migrate templates::keep_slots, settle lifts skip a slot, proof two refuses a changed slot): busbar-migrate 11258 -> 11311 (+53),
@@ -140,17 +143,17 @@
 # by the core_lines.rs rules over the diff (cfg(test) items excluded), not by the tool. Needs the CORE-SIZE-PLAN row (lead).
 # Dev skew since the !3421 re-take (dev f8207e309e, counted by core_lines.rs count_tree): total 432204 -> 432219, +15 = busbar-core-oauth2 +9 (1dc3ed2ac7, RFC 8414 document lists private_key_jwt and ES256/PS256, merge d3fbeda0a6), busbar-ffi +9 (3e6c4837a0, aikido mac_acl AclText owning type, merge 0aa0af8474), busbar-core-admin +1 (823347b276, xdialect check 4 handlers.rs), busbar -2, busbar-migrate -2. Each merged with no engine test shard run, so the gate never saw it (dev test 260200 red on this row). Rows re-taken at that tip. PM ACK pending under the 28 Nov ruling (CORE-SIZE-PLAN admissions).
 # crate	lines
-busbar	55508
+busbar	55512
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
-busbar-contract	20403
-busbar-core-admin	22190
-busbar-core-connector	25879
-busbar-core-oauth2	9310
+busbar-contract	20433
+busbar-core-admin	22189
+busbar-core-connector	25885
+busbar-core-oauth2	9312
 busbar-crypto	2718
 busbar-crypto-backend	1406
 busbar-ffi	5104
-busbar-kernel	197861
+busbar-kernel	197990
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -161,5 +164,5 @@ busbar-migrate	11370
 busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
-plugin-loader	21393
-total	434100
+plugin-loader	21365
+total	434089
