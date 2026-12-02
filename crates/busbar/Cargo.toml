@@ -20,6 +20,9 @@ autoexamples = false
 # framed-duplex: the separately installed transport-ws image (owner ruling: former built-ins are separate
 # plugins), which also takes the upgraded connection of a WebSocket route; as in dist/default.
 [package.metadata.busbar.installed-carriers]
+# framed-messages: the separately installed transport-grpc image (owner ruling: former built-ins are separate plugins),
+# whose protocol word `grpc` is the one the A2A plane's gRPC leg names (T_PROTOCOL); as in dist/default.
+framed-messages = "busbar-transport-grpc"
 http = "busbar-transport-http"
 framed-duplex = "busbar-transport-ws"
 
