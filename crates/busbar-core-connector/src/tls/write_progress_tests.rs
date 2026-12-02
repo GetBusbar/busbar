@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use busbar_contract::crypto::{testing::rcgen, tls};
 use busbar_contract::response_delivery::{CarrierFault, CarrierProgressReader};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
 use super::write_progress::TrackedTls;
 
@@ -412,4 +412,174 @@ fn funded_handshake_retires_partial_state_before_refunding_on_every_exit() {
         assert!(dropped.load(Ordering::SeqCst));
         assert!(source.try_reserve(requested).is_ok());
     }
+}
+
+/// A TLS 1.2 server behind [`TrackedTls`] (scripting off: the carrier passes through), the raw
+/// carrier of its handshaken rustls client, and that client's record sealer.
+async fn established_tls12() -> (TrackedTls<ScriptIo>, DuplexStream, Sealer) {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let certificate = cert.der().clone();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(certificate.clone()).unwrap();
+    let key = rustls_pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into();
+    let server_config = tls::server_config(|builder| {
+        crate::off_path::tls::select_server_output(
+            builder
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate], key)?,
+        )
+    })
+    .unwrap();
+    // The peer is a plain rustls client on the server's own provider: TLS 1.2 only, with its
+    // traffic secrets extractable so the test can seal the records rustls will not send.
+    let mut client_config =
+        rustls::ClientConfig::builder_with_provider(server_config.crypto_provider().clone())
+            .with_protocol_versions(&[&rustls::version::TLS12])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    client_config.enable_secret_extraction = true;
+    let (client_io, server_io) = tokio::io::duplex(65536);
+    let script = Arc::new(Mutex::new(Script::default()));
+    let plan = tls::write_progress::server_plan(&server_config).unwrap();
+    let credit = super::tests::storage()
+        .try_reserve(plan.requested_bytes())
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
+    let (server, client) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (client, server) = tokio::join!(
+            connector.connect(
+                rustls_pki_types::ServerName::try_from("localhost").unwrap(),
+                client_io
+            ),
+            super::write_progress::handshake(credit, || acceptor.accept(ScriptIo {
+                io: server_io,
+                script: script.clone()
+            })),
+        );
+        let client = client.expect("the fixture client handshake must succeed");
+        let mut server = server.expect("the fixture server handshake must succeed");
+        server
+            .stream_mut()
+            .flush()
+            .await
+            .expect("the fixture server flush must succeed");
+        (server, client)
+    })
+    .await
+    .expect("the fixture TLS 1.2 handshakes and initial flush must complete");
+    let suite = client
+        .get_ref()
+        .1
+        .negotiated_cipher_suite()
+        .and_then(|suite| match suite {
+            rustls::SupportedCipherSuite::Tls12(suite) => Some(suite),
+            _ => None,
+        })
+        .expect("the fixture must negotiate TLS 1.2");
+    let (peer, connection) = client.into_inner();
+    let (seq, secrets) = connection
+        .dangerous_extract_secrets()
+        .expect("the fixture client's secrets must be extractable")
+        .tx;
+    let (key, iv) = match secrets {
+        rustls::ConnectionTrafficSecrets::Aes128Gcm { key, iv }
+        | rustls::ConnectionTrafficSecrets::Aes256Gcm { key, iv }
+        | rustls::ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv } => (key, iv),
+        _ => panic!("unexpected TLS 1.2 traffic secrets"),
+    };
+    let (fixed, explicit) = iv
+        .as_ref()
+        .split_at(suite.aead_alg.key_block_shape().fixed_iv_len);
+    let sealer = Sealer {
+        encrypter: suite.aead_alg.encrypter(key, fixed, explicit),
+        seq,
+    };
+    let (tracked, _reader) = TrackedTls::new(server, plan).unwrap();
+    (tracked, peer, sealer)
+}
+
+/// The client's next records, sealed under its extracted TLS 1.2 write keys.
+struct Sealer {
+    encrypter: Box<dyn rustls::crypto::cipher::MessageEncrypter>,
+    seq: u64,
+}
+
+impl Sealer {
+    fn seal(&mut self, typ: rustls::ContentType, payload: &[u8]) -> Vec<u8> {
+        let record = self
+            .encrypter
+            .encrypt(
+                rustls::crypto::cipher::OutboundPlainMessage {
+                    typ,
+                    version: rustls::ProtocolVersion::TLSv1_2,
+                    payload: rustls::crypto::cipher::OutboundChunks::Single(payload),
+                },
+                self.seq,
+            )
+            .unwrap();
+        self.seq += 1;
+        record.encode()
+    }
+}
+
+/// tlsfuzzer test-renegotiation-disabled timed out: a TLS 1.2 client's renegotiation ClientHello
+/// makes rustls queue a no_renegotiation warning (RFC 5246 section 7.2.2) while the server reads, and
+/// the read path never sent it. A server waiting for its peer's next request makes no write, so
+/// the peer waited for the warning until it gave up.
+#[tokio::test]
+async fn a_warning_rustls_queues_while_reading_reaches_the_peer_without_a_write() {
+    let (mut stream, mut peer, mut sealer) = established_tls12().await;
+    // A minimal well-formed ClientHello: TLS 1.2, zero random, no session id, one suite, null
+    // compression, no extensions.
+    let mut hello = vec![1, 0, 0, 41, 3, 3];
+    hello.extend_from_slice(&[0; 32]);
+    hello.extend_from_slice(&[0, 0, 2, 0xc0, 0x2b, 1, 0]);
+    peer.write_all(&sealer.seal(rustls::ContentType::Handshake, &hello))
+        .await
+        .unwrap();
+    // The request carries no plaintext: the read keeps waiting for the peer.
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+    let mut bytes = [0u8; 16];
+    let mut read = ReadBuf::new(&mut bytes);
+    assert!(Pin::new(&mut stream)
+        .poll_read(&mut cx, &mut read)
+        .is_pending());
+    assert_eq!(read.filled().len(), 0);
+    let mut header = [0u8; 5];
+    tokio::time::timeout(Duration::from_secs(5), peer.read_exact(&mut header))
+        .await
+        .expect("the no_renegotiation warning rustls queued while reading never reached the peer")
+        .unwrap();
+    assert_eq!(
+        header[..3],
+        [21, 3, 3],
+        "the answer must be an alert record"
+    );
+}
+
+/// A fatal record's alert is the session's last word: tokio-rustls makes one best-effort write of
+/// it, and a carrier that takes only part of it left the rest queued behind a read error that ends
+/// the connection.
+#[tokio::test]
+async fn a_fatal_alert_rustls_queues_while_reading_is_sent_whole() {
+    let (mut stream, _reader, script, mut peer) = established_with_peer().await;
+    // A TLS 1.3 ciphertext shorter than its authentication tag must fail packet processing.
+    peer.write_all(&[23, 3, 3, 0, 1, 0]).await.unwrap();
+    arm(&script, [Step::Bytes(1), Step::Bytes(4096)]);
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+    let mut bytes = [0u8; 16];
+    let mut read = ReadBuf::new(&mut bytes);
+    assert!(matches!(
+        Pin::new(&mut stream).poll_read(&mut cx, &mut read),
+        Poll::Ready(Err(_))
+    ));
+    let script = script.lock().unwrap();
+    assert!(
+        script.steps.is_empty(),
+        "the rest of the fatal alert stayed queued after its first byte"
+    );
+    assert!(script.written > 1);
 }
