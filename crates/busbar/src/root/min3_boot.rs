@@ -617,6 +617,8 @@ pub(crate) struct Configured {
     pub(crate) name: String,
     pub(crate) config: Vec<u8>,
     pub(crate) limits: busbar_plugin_sdk::host_side::caller::InstanceLimits,
+    /// H-MCP-AUTHZ §3.10: the instance's parsed `private_reach` (`appbuild::instance_reach`); empty = no lift.
+    pub(crate) private_reach: Box<[busbar_ports::binder::ReachOrigin]>,
 }
 
 /// The published generation's capped members, keyed by the catalog's admitted image and instance name.
@@ -769,6 +771,7 @@ pub(super) fn plane_instances(
             kind: KindCode::Plane,
             identity: image.identity.clone(),
             limits: busbar_kernel::appbuild::limits_of(accepted, name, name),
+            private_reach: Box::default(),
             name: name.to_owned(),
             config,
         });
@@ -887,6 +890,7 @@ fn configured(cfg: &RootCfg, planes: &[PlaneImage]) -> Result<Vec<Configured>, S
         name: STORE_INSTANCE.to_owned(),
         config,
         limits: instance_limits(cfg, STORE_INSTANCE, STORE_INSTANCE),
+        private_reach: busbar_kernel::appbuild::instance_reach(cfg, STORE_INSTANCE, STORE_INSTANCE),
     });
     configured_after_store(cfg, planes, out)
 }
@@ -913,6 +917,7 @@ fn configured_secrets(cfg: &RootCfg) -> Result<Vec<Configured>, String> {
             name: name.clone(),
             config,
             limits: instance_limits(cfg, "secrets", name),
+            private_reach: busbar_kernel::appbuild::instance_reach(cfg, "secrets", name),
         });
     }
     Ok(out)
@@ -949,6 +954,7 @@ fn configured_after_store(
                 .map_err(|error| format!("identity-providers.{name}: {error}"))?
                 .into_exposed(&seal),
             limits: instance_limits(cfg, "identity-providers", name),
+            private_reach: busbar_kernel::appbuild::instance_reach(cfg, "identity-providers", name),
         });
     }
     for (name, def) in &cfg.export_defs {
@@ -970,6 +976,7 @@ fn configured_after_store(
                 .map_err(|error| format!("export.{name}: {error}"))?
                 .into_exposed(&seal),
             limits: instance_limits(cfg, "export", name),
+            private_reach: busbar_kernel::appbuild::instance_reach(cfg, "export", name),
         });
     }
     Ok(out)
@@ -1591,7 +1598,17 @@ pub(crate) fn registration_bindings(
                 identity: one.spec.module.to_string(),
                 name: one.spec.name.to_string(),
                 config: one.spec.config_json(credential.as_deref()).into_bytes(),
-                limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
+                // H-MCP-AUTHZ §3.10: the implicit instance's own keys, taken off its `connection` form by core.
+                limits: busbar_plugin_sdk::host_side::caller::InstanceLimits {
+                    accept: one
+                        .implicit
+                        .insecure_transport
+                        .as_ref()
+                        .map(|accepted| accepted.accept)
+                        .unwrap_or_default(),
+                    ..Default::default()
+                },
+                private_reach: one.implicit.private_reach.clone(),
             });
         }
     }
@@ -1887,6 +1904,7 @@ impl BootSteps for BootstrapSteps<'_> {
                     token_exchange_upstreams: spec.token_exchange_upstreams,
                     route_auth: spec.route_auth,
                     expected_units: spec.expected_units,
+                    private_reach: spec.private_reach,
                 };
                 let needs = self.built.bootstrap_needs_for(self.prefix());
                 let opened = self
@@ -2825,6 +2843,7 @@ impl TransportSources {
                 && boot.identity == next.identity
                 && boot.name == next.name
                 && boot.limits == next.limits
+                && boot.private_reach == next.private_reach
                 && (boot.config == next.config
                     || transports::restart_only(&boot.config)?
                         == transports::restart_only(&next.config)?);
@@ -3229,6 +3248,7 @@ fn specifications<'a>(
                         .expected_units
                         .get(&one.name)
                         .filter(|_| one.kind == KindCode::Plane),
+                    private_reach: &one.private_reach,
                 },
             )
         })
@@ -3349,6 +3369,14 @@ fn prepare_serving_owned(
     // reference the instance resolves through custody; the plane's bag never held it.
     let (registration_auth, registration_styles) =
         registration_bindings(&registry, &instances, &authored_auth, &mut declared)?;
+    // H-MCP-AUTHZ §3.10: an implicit instance's `private_reach` and `insecure_transport` (taken off its
+    // `connection` form) are logged and audited as an authored instance's are.
+    busbar_kernel::config::min3::announce_implicit(
+        declared
+            .values()
+            .flat_map(|split| split.implicit_keys())
+            .collect::<Vec<_>>(),
+    );
     implicit_auth.extend(registration_auth.iter().map(|one| one.name.clone()));
     instances.extend(registration_auth);
     provider_plan.styles.extend(registration_styles);
@@ -3435,6 +3463,7 @@ fn prepare_serving_owned(
         if old.identity != candidate.identity
             || old.config != candidate.config
             || old.limits != candidate.limits
+            || old.private_reach != candidate.private_reach
         {
             return Err("effective configuration changes an opened bootstrap instance".into());
         }
@@ -3742,7 +3771,14 @@ pub(super) async fn finish_with_store(
         hooks.check_groups(&instances)?;
     }
     let specs = specifications(&instances, public_url.as_deref(), &plane_facts, converting);
-    let records = Arc::new(StoreRecords::new(Arc::clone(&core)));
+    // REC_SEALED records (H-MCP-AUTHZ N1) are sealed under keys derived from core's at-rest key, the node's
+    // `auth.signing_key` (as caller connections); without one, or with no `store:`, every sealed Need answers
+    // DENIED (permanent), never UNAVAILABLE (an outage).
+    let records = Arc::new(
+        StoreRecords::new(Arc::clone(&core))
+            .with_at_rest_key(core_secrets.signing_key.as_ref().map(|key| key.as_slice()))
+            .with_storeless(storeless),
+    );
     let super::provisioning::PreparedProvisioning {
         directory,
         holds,
@@ -4761,6 +4797,7 @@ impl ValidateOpened {
                 token_exchange_upstreams: &[],
                 route_auth: None,
                 expected_units: None,
+                private_reach: &one.private_reach,
             };
             let refused = |error: OpenError| {
                 format!(
@@ -4960,6 +4997,7 @@ impl ValidateOpened {
                     continue;
                 }
             };
+            let reach = busbar_kernel::appbuild::instance_reach(cfg, "export", name);
             let spec = InstanceSpec {
                 store_migration: None,
                 purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
@@ -4972,6 +5010,7 @@ impl ValidateOpened {
                 token_exchange_upstreams: &[],
                 route_auth: None,
                 expected_units: None,
+                private_reach: &reach,
             };
             if let Err(error) = registry.check_endpoints_with_refs(&spec, &refs).await {
                 refusals.push(format!(
@@ -5070,6 +5109,7 @@ impl ValidateOpened {
                 token_exchange_upstreams: &[],
                 route_auth: None,
                 expected_units: None,
+                private_reach: &[],
             };
             let described = cfg.grammar().map_or_else(
                 |_| provider.api_key.describe(),

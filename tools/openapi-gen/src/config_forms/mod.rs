@@ -57,10 +57,20 @@ pub fn schema_document() -> Value {
     insecure["x-busbar-runtime-validation"] =
         json!(["the accepted list and its reason are judged at load (BUSBAR-3163)"]);
     definitions.insert("InsecureTransport".into(), insecure);
+    let mut reach = json!({"type":"array","uniqueItems":true,"items":{"type":"string"}});
+    reach["description"] = json!(
+        "H-MCP-AUTHZ §3.10: the origins this instance may reach at a private or loopback address, beside its module; the instance-scoped analogue of a registration's allow_private. Each is an exact origin `https://host[:port]`, `http://` only to a loopback host, or any port on loopback (`http(s)://localhost:*`, `127.0.0.1:*`, `[::1]:*`). Absent, null or empty: no lift."
+    );
+    reach["x-busbar-runtime-validation"] = json!([
+        "each entry is an exact origin, judged at load (BUSBAR-3166)",
+        "each entry is an origin the instance declares at check (BUSBAR-3166)"
+    ]);
+    definitions.insert("PrivateReach".into(), reach);
     let store_object = object(json!({
         "module":{"type":"string","default":""},
         "settings":{"type":"object","default":{},"x-busbar-module-settings":true},
-        "insecure_transport":nullable(reference("InsecureTransport"))
+        "insecure_transport":nullable(reference("InsecureTransport")),
+        "private_reach":nullable(reference("PrivateReach"))
     }));
     let mut store = json!({"oneOf":[store_object,{
         "type":"array","prefixItems":[{"type":"string"},{"type":"object","x-busbar-module-settings":true}],
@@ -79,7 +89,8 @@ pub fn schema_document() -> Value {
     let mut secret_module_object = object(json!({
         "module":{"type":"string"},
         "settings":{"type":"object","default":{},"x-busbar-module-settings":true},
-        "insecure_transport":nullable(reference("InsecureTransport"))
+        "insecure_transport":nullable(reference("InsecureTransport")),
+        "private_reach":nullable(reference("PrivateReach"))
     }));
     secret_module_object["required"] = json!(["module"]);
     let mut secret_module = json!({"oneOf":[secret_module_object,{
@@ -116,7 +127,8 @@ pub fn schema_document() -> Value {
         "token":nullable(reference("SecretRef")),
         "browser_login":nullable(reference("BrowserLogin")),
         "settings":{"type":"object","default":{},"x-busbar-module-settings":true},
-        "insecure_transport":nullable(reference("InsecureTransport"))
+        "insecure_transport":nullable(reference("InsecureTransport")),
+        "private_reach":nullable(reference("PrivateReach"))
     }));
     identity["required"] = json!(["module"]);
     identity["x-busbar-runtime-validation"] = json!([

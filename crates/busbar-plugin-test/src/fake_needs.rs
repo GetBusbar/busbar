@@ -219,6 +219,9 @@ struct State {
     next_conn: BTreeMap<u64, u64>,
     next_idle: BTreeMap<u64, u64>,
     records: BTreeMap<(String, String, Vec<u8>), Vec<u8>>,
+    /// The records last written with REC_SEALED (`PutSealed`/`ClaimSealed`): a plain GET of one, or a sealed
+    /// GET of a plain one, is INVALID here as in core. A COMMIT does not change the mark.
+    sealed: std::collections::BTreeSet<(String, String, Vec<u8>)>,
     record_steps: VecDeque<RecordStep>,
     record_calls: Vec<RecordCall>,
     seen: Vec<Seen>,
@@ -619,6 +622,9 @@ impl State {
                 RecordNeed::Del(_) => "del",
                 RecordNeed::List(..) => "list",
                 RecordNeed::Commit(_) => "commit",
+                RecordNeed::GetSealed(_) => "get-sealed",
+                RecordNeed::PutSealed(..) => "put-sealed",
+                RecordNeed::ClaimSealed(..) => "claim-sealed",
             },
         });
         let mut after_commit = None;
@@ -639,25 +645,43 @@ impl State {
             }
         }
         match n {
-            RecordNeed::Get(key) => match self.records.get(&at(key)) {
-                Some(value) => {
-                    res.set(1, 0);
-                    res.put0(value)?;
+            RecordNeed::Get(key) | RecordNeed::GetSealed(key) => {
+                // Core refuses a sealed read of a plain record and a plain read of a sealed one.
+                let sealed = matches!(n, RecordNeed::GetSealed(_));
+                if self.records.contains_key(&at(key)) && self.sealed.contains(&at(key)) != sealed {
+                    return Err(NeedErr::Invalid);
                 }
-                None => res.set(0, 0),
-            },
-            RecordNeed::Put(key, value, _ttl) => {
+                match self.records.get(&at(key)) {
+                    Some(value) => {
+                        res.set(1, 0);
+                        res.put0(value)?;
+                    }
+                    None => res.set(0, 0),
+                }
+            }
+            RecordNeed::Put(key, value, _ttl) | RecordNeed::PutSealed(key, value, _ttl) => {
+                if matches!(n, RecordNeed::PutSealed(..)) {
+                    self.sealed.insert(at(key));
+                } else {
+                    self.sealed.remove(&at(key));
+                }
                 self.records.insert(at(key), value.to_vec());
                 res.set(1, 0);
             }
-            RecordNeed::Claim(key, value, _ttl) => {
+            RecordNeed::Claim(key, value, _ttl) | RecordNeed::ClaimSealed(key, value, _ttl) => {
                 let won = !self.records.contains_key(&at(key));
                 if won {
+                    if matches!(n, RecordNeed::ClaimSealed(..)) {
+                        self.sealed.insert(at(key));
+                    } else {
+                        self.sealed.remove(&at(key));
+                    }
                     self.records.insert(at(key), value.to_vec());
                 }
                 res.set(u64::from(won), 0);
             }
             RecordNeed::Del(key) => {
+                self.sealed.remove(&at(key));
                 let had = self.records.remove(&at(key)).is_some();
                 res.set(u64::from(had), 0);
             }

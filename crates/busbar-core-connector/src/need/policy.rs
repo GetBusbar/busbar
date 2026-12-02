@@ -133,6 +133,50 @@ impl Admitted {
     }
 }
 
+/// `busbar_egress_private_reach_total{instance}` (H-MCP-AUTHZ §3.10): every dial the destination guard admitted
+/// under the instance's `private_reach` lift (a permit marked `lifted`, judged as operator infrastructure or
+/// loopback-allowed). A pooled reuse dials nothing and is not counted; a refused dial is audited as every refused
+/// dial is and not counted. The cell of each instance is interned once, at its first lifted dial; after that a
+/// count is one read-locked lookup and one relaxed add, with no allocation.
+#[derive(Debug, Default)]
+pub struct Lifted {
+    slots: RwLock<HashMap<u64, CounterSlot>>,
+}
+
+impl Lifted {
+    /// The counter cell of instance `id` (configured as `name`).
+    pub fn slot(&self, id: u64, name: &str) -> CounterSlot {
+        let held = self
+            .slots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id)
+            .copied();
+        match held {
+            Some(slot) => slot,
+            None => *self
+                .slots
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(id)
+                .or_insert_with(|| {
+                    counter_slot(
+                        busbar_kernel::snapshot::EGRESS_PRIVATE_REACH_TOTAL,
+                        &[("instance", name)],
+                    )
+                }),
+        }
+    }
+
+    /// An instance is gone: drop its cell.
+    pub fn forget(&self, id: u64) {
+        self.slots
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
+    }
+}
+
 /// The once-per-(instance, endpoint) memory of the ERROR line a lazy dial refusal writes after
 /// `open` (the audit row is written every time; the log line once).
 #[derive(Debug, Default)]

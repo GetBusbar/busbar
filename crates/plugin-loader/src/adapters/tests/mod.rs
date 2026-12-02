@@ -5,6 +5,7 @@
 
 mod added_by_revision;
 mod audit_stream;
+mod auth_challenge_fact;
 mod auth_login_offered;
 mod formats;
 mod growth_describe;

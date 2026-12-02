@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! H-MCP-AUTHZ N1: REC_SEALED records. Core seals the value at rest (AES-256-CTR, then HMAC-SHA256 under keys
+//! HKDF-derived from its at-rest key, label `busbar.records.sealed.v1`), the MAC bound to (plugin, instance,
+//! scope, key); a sealed read of a plain row and a plain read of a sealed row are INVALID.
+
+use busbar_contract::Secret;
+
+use super::super::store::{scoped_key, RECORDS};
+use super::{backing, caller, clock, get, set_now, subject, START};
+use crate::plugin_records::{CommitOp, PluginRecords, RecordsDenied, Scope, StoreRecords};
+
+const AT_REST: [u8; 32] = [0x5A; 32];
+const SECRET: &[u8] = b"client-secret-0123456789-abcdefghijklmnop";
+
+async fn sealed_records() -> StoreRecords {
+    StoreRecords::with_clock(crate::real_store::core().await, clock)
+        .with_at_rest_key(Some(&AT_REST))
+}
+
+async fn get_sealed(
+    r: &impl PluginRecords,
+    who: &busbar_plugin_sdk::host_side::caller::Caller<'_>,
+    scope: Scope,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, RecordsDenied> {
+    let mut out = None;
+    let found = r
+        .get_sealed(who, scope, key, &mut |value: &[u8]| {
+            out = Some(value.to_vec())
+        })
+        .await?;
+    assert_eq!(found, out.is_some(), "found iff the sink was called");
+    Ok(out)
+}
+
+/// The backend's bytes of `key` in `scope` of `who`'s namespace, as a store operator reads them.
+async fn stored(
+    r: &StoreRecords,
+    who: &busbar_plugin_sdk::host_side::caller::Caller<'_>,
+    scope: Scope,
+    key: &[u8],
+) -> Option<Vec<u8>> {
+    let raw = backing(r, who)
+        .get(RECORDS, &scoped_key(scope, key))
+        .await
+        .expect("read")?;
+    let seal = crate::seal::lend();
+    Some(raw.expose(&seal).clone())
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[tokio::test]
+async fn a_sealed_value_is_not_the_plaintext_at_rest_and_reads_back() {
+    set_now(START);
+    let r = sealed_records().await;
+    let who = caller("auth-oauth", "mcp");
+    let s = Scope::default();
+    r.put_sealed(&who, s, b"reg/c1", SECRET, 0)
+        .await
+        .expect("put sealed");
+    let raw = stored(&r, &who, s, b"reg/c1").await.expect("stored");
+    assert_ne!(raw, SECRET);
+    assert!(!contains(&raw, SECRET), "the plaintext is not in the row");
+    assert!(
+        !contains(&raw, &SECRET[..16]),
+        "no 16-byte run of the plaintext is in the row"
+    );
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c1").await,
+        Ok(Some(SECRET.to_vec())),
+        "round trip"
+    );
+
+    // Two seals of one value differ (a fresh IV each time).
+    r.put_sealed(&who, s, b"reg/c1", SECRET, 0)
+        .await
+        .expect("put sealed again");
+    assert_ne!(stored(&r, &who, s, b"reg/c1").await.expect("stored"), raw);
+
+    // CLAIM seals too, wins once, and reads back.
+    assert_eq!(
+        r.claim_sealed(&who, s, b"regfloor/h", SECRET, 600).await,
+        Ok(true)
+    );
+    assert_eq!(
+        r.claim_sealed(&who, s, b"regfloor/h", b"other", 600).await,
+        Ok(false),
+        "a live sealed row is taken"
+    );
+    let raw = stored(&r, &who, s, b"regfloor/h").await.expect("stored");
+    assert!(!contains(&raw, SECRET));
+    assert_eq!(
+        get_sealed(&r, &who, s, b"regfloor/h").await,
+        Ok(Some(SECRET.to_vec()))
+    );
+    assert_eq!(get_sealed(&r, &who, s, b"missing").await, Ok(None));
+
+    // An expired sealed row reads absent, a CLAIM takes it again, and a sweep returns its space.
+    set_now(START + 601);
+    assert_eq!(get_sealed(&r, &who, s, b"regfloor/h").await, Ok(None));
+    assert_eq!(r.sweep_expired(&who).await, Ok(1));
+    assert_eq!(
+        r.claim_sealed(&who, s, b"regfloor/h", SECRET, 600).await,
+        Ok(true)
+    );
+    set_now(START);
+}
+
+#[tokio::test]
+async fn a_sealed_row_copied_under_another_key_scope_or_instance_does_not_open() {
+    set_now(START);
+    let r = sealed_records().await;
+    let who = caller("auth-oauth", "mcp");
+    let other = caller("auth-oauth", "mcp-2");
+    let s = Scope::default();
+    r.put_sealed(&who, s, b"reg/c1", SECRET, 0)
+        .await
+        .expect("put sealed");
+    let raw = stored(&r, &who, s, b"reg/c1").await.expect("stored");
+    let rows = backing(&r, &who);
+    // Another key of the same namespace.
+    rows.put(RECORDS, &scoped_key(s, b"reg/c2"), Secret::new(raw.clone()))
+        .await
+        .expect("copy");
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c2").await,
+        Err(RecordsDenied::Unavailable),
+        "another key: the MAC fails"
+    );
+    // The same key in a subject scope.
+    rows.put(
+        RECORDS,
+        &scoped_key(subject(3), b"reg/c1"),
+        Secret::new(raw.clone()),
+    )
+    .await
+    .expect("copy");
+    assert_eq!(
+        get_sealed(&r, &who, subject(3), b"reg/c1").await,
+        Err(RecordsDenied::Unavailable),
+        "another scope: the MAC fails"
+    );
+    // The same key of another instance.
+    backing(&r, &other)
+        .put(RECORDS, &scoped_key(s, b"reg/c1"), Secret::new(raw.clone()))
+        .await
+        .expect("copy");
+    assert_eq!(
+        get_sealed(&r, &other, s, b"reg/c1").await,
+        Err(RecordsDenied::Unavailable),
+        "another instance: the MAC fails"
+    );
+    // A flipped ciphertext bit.
+    let mut tampered = raw.clone();
+    let mid = tampered.len() / 2;
+    tampered[mid] ^= 0x01;
+    rows.put(RECORDS, &scoped_key(s, b"reg/c1"), Secret::new(tampered))
+        .await
+        .expect("tamper");
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c1").await,
+        Err(RecordsDenied::Unavailable),
+        "a tampered row: the MAC fails"
+    );
+    // Another at-rest key does not open the original.
+    rows.put(RECORDS, &scoped_key(s, b"reg/c1"), Secret::new(raw))
+        .await
+        .expect("restore");
+    let rekeyed = StoreRecords::with_clock(std::sync::Arc::clone(r.store_for_tests()), clock)
+        .with_at_rest_key(Some(&[0x11; 32]));
+    assert_eq!(
+        get_sealed(&rekeyed, &who, s, b"reg/c1").await,
+        Err(RecordsDenied::Unavailable),
+        "another at-rest key: the MAC fails"
+    );
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c1").await,
+        Ok(Some(SECRET.to_vec()))
+    );
+}
+
+#[tokio::test]
+async fn sealed_and_plain_reads_never_cross() {
+    set_now(START);
+    let r = sealed_records().await;
+    let who = caller("auth-oauth", "mcp");
+    let s = Scope::default();
+    r.put(&who, s, b"plain", b"value", 0).await.expect("put");
+    r.put_sealed(&who, s, b"sealed", SECRET, 0)
+        .await
+        .expect("put sealed");
+
+    assert_eq!(
+        get_sealed(&r, &who, s, b"plain").await,
+        Err(RecordsDenied::Invalid),
+        "a sealed read of a plain row"
+    );
+    let mut sink = |_: &[u8]| {};
+    assert_eq!(
+        r.get(&who, s, b"sealed", &mut sink).await,
+        Err(RecordsDenied::Invalid),
+        "a plain read of a sealed row"
+    );
+    assert_eq!(
+        r.list(&who, s, b"sealed", 10, &mut |_: &[u8], _: &[u8]| {})
+            .await,
+        Err(RecordsDenied::Invalid),
+        "a LIST that reaches a sealed row"
+    );
+    assert_eq!(
+        r.commit(
+            &who,
+            s,
+            &[CommitOp::Equals {
+                key: b"sealed",
+                value: SECRET,
+                caller: false,
+            }],
+        )
+        .await,
+        Err(RecordsDenied::Invalid),
+        "an EQUALS predicate never reads a sealed row"
+    );
+    // Presence is not a read of the value: ABSENT/PRESENT and DEL work on a sealed row.
+    assert_eq!(
+        r.commit(
+            &who,
+            s,
+            &[CommitOp::Present {
+                key: b"sealed",
+                caller: false,
+            }],
+        )
+        .await,
+        Ok(crate::plugin_records::CommitOutcome::Applied)
+    );
+    assert_eq!(
+        r.claim(&who, s, b"sealed", b"x", 0).await,
+        Ok(false),
+        "a live sealed row is taken for a plain CLAIM"
+    );
+    assert_eq!(
+        r.claim_sealed(&who, s, b"plain", b"x", 0).await,
+        Ok(false),
+        "a live plain row is taken for a sealed CLAIM"
+    );
+    // A plain read of the plain row and a sealed read of the sealed row still answer.
+    assert_eq!(
+        get(&r, &who, s, b"plain").await.as_deref(),
+        Some(&b"value"[..])
+    );
+    assert_eq!(
+        get_sealed(&r, &who, s, b"sealed").await,
+        Ok(Some(SECRET.to_vec()))
+    );
+    r.del(&who, s, b"sealed").await.expect("del");
+    assert_eq!(get_sealed(&r, &who, s, b"sealed").await, Ok(None));
+}
+
+/// No at-rest key is a permanent refusal (`Refused`, the plugin's DENIED), never `Unavailable` (an outage).
+#[tokio::test]
+async fn without_an_at_rest_key_a_sealed_need_is_refused_and_nothing_is_written() {
+    set_now(START);
+    let r = StoreRecords::with_clock(crate::real_store::core().await, clock);
+    let who = caller("auth-oauth", "mcp");
+    let s = Scope::default();
+    assert_eq!(
+        r.put_sealed(&who, s, b"reg/c1", SECRET, 0).await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(
+        r.claim_sealed(&who, s, b"reg/c1", SECRET, 0).await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c1").await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(stored(&r, &who, s, b"reg/c1").await, None, "nothing stored");
+    // A key shorter than 32 bytes seals nothing either.
+    let short = StoreRecords::with_clock(crate::real_store::core().await, clock)
+        .with_at_rest_key(Some(&[1; 16]));
+    assert_eq!(
+        short.put_sealed(&who, s, b"reg/c1", SECRET, 0).await,
+        Err(RecordsDenied::Refused)
+    );
+}
+
+/// A config that names no `store:` (UD-09: core runs on its process table) refuses every sealed Need
+/// (`Refused`, the plugin's DENIED) even with an at-rest key, and writes nothing; its plain records keep
+/// working for the life of the process, as before.
+#[tokio::test]
+async fn a_storeless_deployment_refuses_sealed_needs_and_keeps_plain_ones() {
+    set_now(START);
+    let r = sealed_records().await.with_storeless(true);
+    let who = caller("auth-oauth", "mcp");
+    let s = Scope::default();
+    assert_eq!(
+        r.put_sealed(&who, s, b"reg/c1", SECRET, 0).await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(
+        r.claim_sealed(&who, s, b"regfloor/h", b"1", 600).await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(
+        get_sealed(&r, &who, s, b"reg/c1").await,
+        Err(RecordsDenied::Refused)
+    );
+    assert_eq!(stored(&r, &who, s, b"reg/c1").await, None, "nothing stored");
+    r.put(&who, s, b"plain", b"value", 0)
+        .await
+        .expect("plain put");
+    assert_eq!(
+        get(&r, &who, s, b"plain").await.as_deref(),
+        Some(&b"value"[..])
+    );
+    // A named store (`with_storeless(false)`) with a key seals as usual.
+    let named = sealed_records().await.with_storeless(false);
+    assert_eq!(
+        named.put_sealed(&who, s, b"reg/c1", SECRET, 0).await,
+        Ok(())
+    );
+}

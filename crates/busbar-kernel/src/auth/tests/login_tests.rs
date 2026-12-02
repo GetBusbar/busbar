@@ -175,6 +175,7 @@ impl AuthPort for RecordingPort {
                 nonce,
                 connect,
                 scope,
+                ..
             } => Seen::Begin {
                 return_to: return_to.into(),
                 redirect_uri: redirect_uri.into(),

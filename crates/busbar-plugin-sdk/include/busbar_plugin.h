@@ -44,7 +44,7 @@
 /* A version is first.second per contract: the first number moves when something is changed or removed, the
  * second when something is added. An image carries the core's and its kind's (interface revision C.4). */
 #define BB_CORE 2u
-#define BB_CORE_MINOR 0u
+#define BB_CORE_MINOR 1u
 #define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
 /* The kind interface revision the image is built against (row 24): its items at or below it are what it knows;
@@ -54,7 +54,7 @@
 #define BB_KIND_SECRET 2u
 /* The fingerprints a stamp carries: the FNV of busbar/generic.h (core_layout) and of the kind's section (layout).
  * C-HEADER asserts each == the Rust value (GENERIC_FP, <kind>::FP). */
-#define BB_GENERIC_FP   0xb80fd7004d6ec6baull
+#define BB_GENERIC_FP   0xf437a64c212d7a55ull
 #define BB_STORE_FP     0x30d421e9e4756a50ull
 #define BB_SECRET_FP    0x0134a70f6eafb221ull
 #define BB_AUTH_FP      0x871494ba5aa6da6full
