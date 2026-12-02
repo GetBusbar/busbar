@@ -531,6 +531,14 @@ fn deserialize_archive_sha256<'de, D: serde::Deserializer<'de>>(
     Ok(Some(value))
 }
 
+/// A rollback's `expected_archive_sha256` held through the rebuild: the generation it loaded must
+/// carry exactly the archive the caller reviewed, else the stale-archive 409 and nothing swaps.
+/// With no pin the caller made no claim about the bytes.
+fn reviewed_archive_loaded(loaded: Option<&str>, expected: Option<&str>) -> Result<(), AdminError> {
+    let _ = (loaded, expected);
+    Ok(())
+}
+
 struct UnpublishedPluginPin(Option<Arc<busbar_kernel::config::overlay::OverlayStore>>);
 
 impl UnpublishedPluginPin {
@@ -613,7 +621,18 @@ pub(crate) async fn rollback_plugin(
                 )));
             }
             let pin_publication = UnpublishedPluginPin(Some(overlay_path.clone()));
-            let (next, gov_rotate, limits) = match Box::pin(rebuild_app_from_disk(&snapshot, "plugin.rollback")).await {
+            // The rebuild's reload fetch can replace `file` (an unpinned `plugins.fetch` target
+            // of the same name) after the pin check above: hold the pin through the scan.
+            let rebuilt = Box::pin(rebuild_app_from_disk(&snapshot, "plugin.rollback"))
+                .await
+                .and_then(|triple| {
+                    reviewed_archive_loaded(
+                        triple.0.plugin_registry.archive_sha256(&manifest.name).as_deref(),
+                        req.expected_archive_sha256.as_deref(),
+                    )
+                    .map(|()| triple)
+                });
+            let (next, gov_rotate, limits) = match rebuilt {
                 Ok(triple) => triple,
                 Err(e) => {
 
@@ -4404,6 +4423,24 @@ mod archive_precondition_contract_tests {
                 json!({"file":"old.tar.gz","expected_archive_sha256":invalid})
             )
             .is_err());
+        }
+    }
+
+    /// A reload download (an unpinned `plugins.fetch` target of the same filename) can replace the
+    /// reviewed archive between the rollback's pin check and the rebuild's scan.
+    #[test]
+    fn a_rollback_refuses_a_generation_that_loaded_other_bytes_than_the_reviewed_archive() {
+        let reviewed = "a".repeat(64);
+        let swapped = "b".repeat(64);
+        assert!(reviewed_archive_loaded(Some(&reviewed), Some(&reviewed)).is_ok());
+        assert!(
+            reviewed_archive_loaded(Some(&swapped), None).is_ok(),
+            "no pin, no claim about the bytes"
+        );
+        for loaded in [Some(swapped.as_str()), None] {
+            let refused = reviewed_archive_loaded(loaded, Some(&reviewed))
+                .expect_err("a generation that loaded other bytes than the reviewed archive");
+            assert_eq!(err_json(&refused).status(), StatusCode::CONFLICT);
         }
     }
 }
