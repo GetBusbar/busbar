@@ -415,3 +415,25 @@ fn the_release_candidate_provisions_the_bundle_rows() {
     };
     assert!(provisions_bundle(finals), "a final tag runs them too");
 }
+
+#[test]
+fn a_source_declaring_the_engine_green_tag_matches_the_pin_that_tag_resolves_to() {
+    let sha = "64b59aaf6017e67b356160da7e41d9b3e730be80";
+    let other = "407f4613352ef2960984e4876fde31ce5a633e15";
+    assert!(declared_sdk_matches(&format!("{sha} 1.6.0\n"), sha, None));
+    assert!(declared_sdk_matches("candidate 1.6.0", sha, None));
+    assert!(declared_sdk_matches("engine-green 1.6.0\n", sha, Some(sha)));
+    assert!(
+        !declared_sdk_matches("engine-green 1.6.0", other, Some(sha)),
+        "engine-green names the tag's commit, not another pin"
+    );
+    assert!(
+        !declared_sdk_matches("engine-green 1.6.0", sha, None),
+        "an unresolvable tag matches nothing"
+    );
+    assert!(!declared_sdk_matches(
+        &format!("{other} 1.6.0"),
+        sha,
+        Some(sha)
+    ));
+}
