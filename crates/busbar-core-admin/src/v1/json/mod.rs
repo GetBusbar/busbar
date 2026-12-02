@@ -173,7 +173,12 @@ async fn confirm_request_audit(
         let rel = generation::rel_path(req.uri().path());
         generation::matched_row(&req, rel)
             .and_then(|row| row.audit_action)
-            .map(|action| (action, rel.to_string(), generation::principal_of(&req)))
+            .map(|action| (std::borrow::Cow::Borrowed(action), rel.to_string()))
+            .or_else(|| {
+                named_map::write_audit(&named_map::routed_sections(), req.method(), rel)
+                    .map(|(action, resource)| (std::borrow::Cow::Owned(action), resource))
+            })
+            .map(|(action, resource)| (action, resource, generation::principal_of(&req)))
     };
     let confirmed = busbar_kernel::audit::auditlog::confirmed_request(async move {
         let response = next.run(req).await;
@@ -186,7 +191,7 @@ async fn confirm_request_audit(
                 } else {
                     audit::OUTCOME_REJECTED
                 };
-                audit::AUDIT.record_by(action, &resource, outcome, &principal);
+                audit::AUDIT.record_by(&action, &resource, outcome, &principal);
             }
         }
         response

@@ -166,3 +166,37 @@ async fn an_export_removal_pending_restart_returns_the_existing_metadata_pair() 
         .unwrap()
         .is_empty());
 }
+
+/// The preconditions layer refuses a named-map write's `If-Match` (428/400/409) before the handler
+/// writes its own row, and these routes have no verb row: the request audit names the row the
+/// handler would have written.
+#[test]
+fn a_named_map_write_refused_before_its_handler_is_audited_as_the_handler_names_it() {
+    use axum::http::Method;
+    let sections = [NamedMapSection::Plane("acme")];
+    let row = |method: Method, rel: &str| write_audit(&sections, &method, rel);
+    assert_eq!(
+        row(Method::PUT, "/acme/east"),
+        Some(("acme.replace".into(), "acme:east".into()))
+    );
+    assert_eq!(
+        row(Method::DELETE, "/acme/east"),
+        Some(("acme.delete".into(), "acme:east".into()))
+    );
+    assert_eq!(
+        row(Method::PATCH, "/acme/east/settings"),
+        Some(("acme.settings".into(), "acme:east".into()))
+    );
+    for (method, rel) in [
+        (Method::GET, "/acme/east"),
+        (Method::POST, "/acme/east"),
+        (Method::PUT, "/acme"),
+        (Method::PUT, "/acme/"),
+        (Method::PUT, "/acme/east/settings"),
+        (Method::PATCH, "/acme/east"),
+        (Method::DELETE, "/acmex/east"),
+        (Method::PUT, "/other/east"),
+    ] {
+        assert_eq!(row(method.clone(), rel), None, "{method} {rel}");
+    }
+}

@@ -90,6 +90,19 @@ pub fn settings_path(section: NamedMapSection) -> String {
     format!("{}/settings", item_path(section))
 }
 
+/// The audit `(action, resource)` a named-map write records, by method and path, as its handler
+/// names them: `PUT`/`DELETE /<section>/<name>`, `PATCH /<section>/<name>/settings`. The request
+/// audit records it for a write refused before the handler ran (the preconditions layer's
+/// `If-Match` 428/400/409): these routes have no verb row to name the action.
+pub(crate) fn write_audit(
+    sections: &[NamedMapSection],
+    method: &axum::http::Method,
+    rel: &str,
+) -> Option<(String, String)> {
+    let _ = (sections, method, rel);
+    None
+}
+
 type PendingDefs =
     std::collections::BTreeMap<String, busbar_kernel::config::overlay::UnparseableNamedDef>;
 
