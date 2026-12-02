@@ -1139,3 +1139,44 @@ async fn exhausted_watch_storage_refuses_only_the_new_hold_and_promotion_is_stic
 #[cfg(not(target_env = "msvc"))]
 #[path = "carrier_perf_tests.rs"]
 mod perf;
+
+/// PT2B review #10: a held stream the member answers and closes at once is reopened under the respawn pacing (an
+/// end inside the short-stream bound counts), and held off after TRIP_AT ends in the window: its holds get the end
+/// (the plane is told P_ERROR and backs off). Never a reopen every 100 ms for ever.
+#[tokio::test]
+async fn a_held_stream_that_ends_at_once_is_reopened_under_the_backoff_then_held_off() {
+    let up = Arc::new(upstream(300));
+    let mut f = fixture(up.clone()).await;
+    let mut request = req(&f.budget, &f.authority, 1, "member", HOLD_FLAG);
+    request.carrier = core_carrier::HTTP;
+    let caller = f.who.caller();
+    let pending = f.driver.attach(&caller, &up, request);
+    tokio::pin!(pending);
+    let mut first = tokio::select! {
+        result = &mut pending => panic!("hold completed before any inbound frame: {}", result.is_ok()),
+        remote = f.remotes.recv() => remote.unwrap(),
+    };
+    first.says("ack").await;
+    let mut held = timeout(WAIT, &mut pending).await.unwrap().unwrap();
+    first.exits();
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut reopened = 0usize;
+    let ended = loop {
+        tokio::select! {
+            message = held.recv() => break message,
+            remote = f.remotes.recv() => {
+                reopened += 1;
+                remote.unwrap().exits();
+            }
+            () = tokio::time::sleep_until(until) => break None,
+        }
+    };
+    assert!(
+        matches!(ended, Some(ChannelMsg::Ended)),
+        "a stream that ends at once is held off, not reopened for ever (reopened {reopened} times in 5 s)"
+    );
+    assert!(
+        reopened < super::respawn::TRIP_AT,
+        "reopens are paced 100 ms doubling and stop at the hold-off: {reopened}"
+    );
+}
