@@ -172,12 +172,15 @@ fn composed_base_names_survive_overlay_replay_without_capturing_api_resources() 
         "hooks:\n  file:\n    module: fixture-hook\n    kind: gate\ngroups:\n  file: {}\n",
     )
     .unwrap();
-    let patch = DocumentPatch::from_value(serde_json::json!({
+    let patch = DocumentPatch::parse(
+        &serde_json::to_vec(&serde_json::json!({
         "set": {
             "/hooks/patched": {"module": "fixture-hook", "kind": "gate"},
             "/groups/patched": {}
         }
-    }))
+        }))
+        .unwrap(),
+    )
     .unwrap();
     let mut loaded = load_config_from_disk_with_document_patches(
         &source.0,

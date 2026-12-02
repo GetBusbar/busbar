@@ -4,13 +4,17 @@
 //! Caller connections: per-caller outbound grants, BEGIN/STATUS/REVOKE and the caller-mode grant (IF §12.12). The
 //! frozen contract is the public methods of [`StoreConnections`] (store.rs), W1-K10's implementation, its browser callback
 //! [`StoreConnections::callback`] with the route claims in callback.rs, the grant deletion on R_CONNECT_REQUIRED
-//! [`settle_outbound`], and core's login-state minting module [`pkce`].
+//! [`settle_outbound`], and core's login-state minting module [`pkce`]. IF §12.12 C1-C6 (a member's challenge to a
+//! STYLE_CHALLENGE caller-mode binding) are [`StoreConnections::challenged`] (store/challenge.rs).
 
 mod callback;
 pub mod pkce;
 mod store;
 
 pub use callback::CallbackAnswer;
+pub use store::challenge::{
+    Challenged, CHALLENGED_AUTHORIZATIONS_MAX, CHALLENGED_TTL_S, REFRESHED_TTL_S,
+};
 pub use store::connect_url::{
     connect_required, ConnectSeats, VisitAnswer, CONNECT_PATH, CONNECT_URL_MAX,
 };

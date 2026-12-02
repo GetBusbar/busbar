@@ -6,10 +6,12 @@
 
 use std::fmt;
 
-use busbar_contract::secure::SecureString;
+use busbar_contract::secure::{
+    JsonKind, Overflow, SecretText, SecureJson, SecureJsonView as View, SecureString, SecureVec,
+    SecureYaml,
+};
 use busbar_contract::yaml::{MappingExt, Value as Yaml, ValueExt};
-use serde::Deserialize;
-use serde_json::Value;
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 use zeroize::Zeroize;
 
 #[path = "document_source.rs"]
@@ -83,13 +85,19 @@ impl SourceAdmission {
     }
 }
 
-/// A raw patch whose strings (including object keys) are wiped on drop.
+/// A raw patch held in a custody tree ([`SecureJson`]): its text (keys included) is wiped when
+/// the patch is dropped, and an edited, replaced or removed member is wiped at once.
 ///
 /// Wire form: `{"set":{"/path":value},"remove":["/other/path"]}`.
 /// Omitted fields are untouched; setting null never means removal. Paths use
 /// RFC 6901 escaping and must name a member below the document root.
 /// The kernel owns this type; it must never appear in a public config response.
-pub struct DocumentPatch(Value);
+///
+/// Serde: written as raw JSON through serde_json's raw-value token (the Store writer), and read
+/// only as a borrowed raw token (serde_json's `from_slice`, which both the Store and the admin
+/// request use); a reader that cannot hand one is refused, never read through a copying tree.
+#[derive(Clone)]
+pub struct DocumentPatch(SecureJson);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PatchError {
@@ -124,28 +132,139 @@ impl fmt::Debug for DocumentPatch {
     }
 }
 
-impl Drop for DocumentPatch {
-    fn drop(&mut self) {
-        wipe_json(&mut self.0);
-    }
-}
+/// serde_json's raw-value token (its `raw_value` protocol, on in every build: the contract crate
+/// turns the feature on). A serializer that knows it writes the string verbatim; a deserializer
+/// that knows it hands the original span of the document, borrowed.
+const RAW_TOKEN: &str = "$serde_json::private::RawValue";
 
-impl Clone for DocumentPatch {
-    fn clone(&self) -> Self {
-        Self(self.0.clone())
-    }
-}
+/// The refusal of a reader that cannot hand a borrowed raw token.
+const NOT_RAW: &str =
+    "a document patch is read only as borrowed raw JSON bytes; this reader cannot hand them";
 
 impl serde::Serialize for DocumentPatch {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(serializer)
+        use serde::ser::{Error as _, SerializeStruct as _};
+        // The tree's bytes go straight from custody into the writer: no string writer stages them.
+        let bytes = self
+            .0
+            .to_secure_vec()
+            .map_err(|_| S::Error::custom("document patch encoding failed"))?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| S::Error::custom("document patch encoding failed"))?;
+        let mut raw = serializer.serialize_struct(RAW_TOKEN, 1)?;
+        raw.serialize_field(RAW_TOKEN, text)?;
+        raw.end()
     }
 }
 
 impl<'de> serde::Deserialize<'de> for DocumentPatch {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::from_stored_value(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = raw_json(deserializer)?;
+        let tree = SecureJson::parse(raw.as_bytes())
+            .map_err(|_| <D::Error as de::Error>::custom(PatchError::Shape))?;
+        Self::from_stored(tree).map_err(de::Error::custom)
     }
+}
+
+/// The patch's original JSON span, borrowed from the reader's input.
+fn raw_json<'de, D: Deserializer<'de>>(deserializer: D) -> Result<&'de str, D::Error> {
+    deserializer.deserialize_newtype_struct(RAW_TOKEN, RawJson)
+}
+
+struct RawJson;
+impl<'de> Visitor<'de> for RawJson {
+    type Value = &'de str;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(NOT_RAW)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<&'de str, A::Error> {
+        if map.next_key::<RawKey>()?.is_none() {
+            return Err(de::Error::custom(NOT_RAW));
+        }
+        let RawText(text) = map.next_value::<RawText<'de>>()?;
+        Ok(text)
+    }
+}
+
+/// The raw-value protocol's one key.
+struct RawKey;
+impl<'de> serde::Deserialize<'de> for RawKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl<'de> Visitor<'de> for KeyVisitor {
+            type Value = RawKey;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(NOT_RAW)
+            }
+            fn visit_str<E: de::Error>(self, key: &str) -> Result<RawKey, E> {
+                if key == RAW_TOKEN {
+                    Ok(RawKey)
+                } else {
+                    Err(E::custom(NOT_RAW))
+                }
+            }
+        }
+        deserializer.deserialize_identifier(KeyVisitor)
+    }
+}
+
+/// The raw span itself: borrowed, or refused (an owned span is a copy this patch does not own).
+struct RawText<'de>(&'de str);
+impl<'de> serde::Deserialize<'de> for RawText<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TextVisitor;
+        impl<'de> Visitor<'de> for TextVisitor {
+            type Value = RawText<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(NOT_RAW)
+            }
+            fn visit_borrowed_str<E: de::Error>(self, text: &'de str) -> Result<RawText<'de>, E> {
+                Ok(RawText(text))
+            }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<RawText<'de>, E> {
+                Err(E::custom(NOT_RAW))
+            }
+        }
+        deserializer.deserialize_str(TextVisitor)
+    }
+}
+
+/// An arena that cannot grow: the patch is over its bound.
+fn overflow(_: Overflow) -> PatchError {
+    PatchError::Limit
+}
+
+/// One custody tree read back from JSON written into custody.
+fn reread(bytes: &SecureVec) -> Result<SecureJson, PatchError> {
+    SecureJson::parse(bytes).map_err(|_| PatchError::Encoding)
+}
+
+/// `{"$stages":[...]}` of `stages`, unvalidated.
+fn staged_tree(stages: &[SecureJson]) -> Result<SecureJson, PatchError> {
+    let mut out = SecureVec::new();
+    out.extend(b"{\"$stages\":[").map_err(overflow)?;
+    for (index, stage) in stages.iter().enumerate() {
+        if index > 0 {
+            out.push(b',').map_err(overflow)?;
+        }
+        stage.write_into(&mut out).map_err(overflow)?;
+    }
+    out.extend(b"]}").map_err(overflow)?;
+    reread(&out)
+}
+
+/// A JSON array of `items` (copies of other trees' nodes).
+fn array_of<'a>(items: impl Iterator<Item = View<'a>>) -> Result<SecureJson, PatchError> {
+    let mut out = SecureVec::new();
+    out.push(b'[').map_err(overflow)?;
+    for (index, item) in items.enumerate() {
+        if index > 0 {
+            out.push(b',').map_err(overflow)?;
+        }
+        item.write_into(&mut out).map_err(overflow)?;
+    }
+    out.push(b']').map_err(overflow)?;
+    reread(&out)
 }
 
 impl DocumentPatch {
@@ -156,9 +275,10 @@ impl DocumentPatch {
         root: &str,
         value: &T,
     ) -> Result<Vec<String>, PatchError> {
-        let value =
-            WipedYaml(busbar_contract::yaml::to_value(value).map_err(|_| PatchError::Encoding)?);
-        let map = value.0.as_mapping().ok_or(PatchError::Shape)?;
+        let value = SecureYaml::new(
+            busbar_contract::yaml::to_value(value).map_err(|_| PatchError::Encoding)?,
+        );
+        let map = value.as_mapping().ok_or(PatchError::Shape)?;
         map.keys()
             .map(|key| {
                 let key = key.as_str().ok_or(PatchError::Shape)?;
@@ -170,36 +290,69 @@ impl DocumentPatch {
             .collect()
     }
 
-    /// Takes ownership before validation, so rejected values are also wiped.
-    pub fn from_value(value: Value) -> Result<Self, PatchError> {
-        let patch = Self(value);
+    /// The empty patch (`{}`): it edits nothing.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self(SecureJson::object())
+    }
+
+    /// A request-shaped patch read from JSON bytes into custody, then validated (a refused
+    /// patch is wiped with its tree).
+    pub fn parse(bytes: &[u8]) -> Result<Self, PatchError> {
+        let tree = SecureJson::parse(bytes).map_err(|_| PatchError::Shape)?;
+        Self::from_secure(tree)
+    }
+
+    /// A request-shaped patch from a tree already in custody. Takes ownership before
+    /// validation, so a rejected tree is also wiped.
+    pub fn from_secure(tree: SecureJson) -> Result<Self, PatchError> {
+        let patch = Self(tree);
         patch.validate()?;
         Ok(patch)
     }
 
-    /// Public requests never accept the internal ordered Store representation.
-    pub fn deserialize_request<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        Self::from_value(Value::deserialize(de)?).map_err(serde::de::Error::custom)
+    /// A request-shaped patch core built (non-secret facts only: paths and core values).
+    pub fn from_json(value: &busbar_contract::json::Value) -> Result<Self, PatchError> {
+        Self::from_secure(SecureJson::from_value(value).map_err(overflow)?)
     }
 
-    pub fn deserialize_optional_request<'de, D: serde::Deserializer<'de>>(
+    /// Public requests never accept the internal ordered Store representation.
+    pub fn deserialize_request<'de, D: Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let raw = raw_json(de)?;
+        Self::parse(raw.as_bytes()).map_err(de::Error::custom)
+    }
+
+    pub fn deserialize_optional_request<'de, D: Deserializer<'de>>(
         de: D,
     ) -> Result<Option<Self>, D::Error> {
-        Option::<Value>::deserialize(de)?
-            .map(Self::from_value)
-            .transpose()
-            .map_err(serde::de::Error::custom)
+        struct Optional;
+        impl<'de> Visitor<'de> for Optional {
+            type Value = Option<DocumentPatch>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a document patch or null")
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_some<D: Deserializer<'de>>(self, de: D) -> Result<Self::Value, D::Error> {
+                DocumentPatch::deserialize_request(de).map(Some)
+            }
+        }
+        de.deserialize_option(Optional)
     }
 
-    fn from_stored_value(value: Value) -> Result<Self, PatchError> {
-        let patch = Self(value);
-        if let Some(stages) = patch.0.get("$stages") {
-            if patch.0.as_object().is_none_or(|map| map.len() != 1) {
+    fn from_stored(tree: SecureJson) -> Result<Self, PatchError> {
+        let patch = Self(tree);
+        let root = patch.0.view();
+        if let Some(stages) = root.get("$stages") {
+            if root.len() != 1 || !stages.is_array() {
                 return Err(PatchError::Shape);
             }
-            let stages = stages.as_array().ok_or(PatchError::Shape)?;
             patch.check_limits()?;
-            for stage in stages {
+            for stage in stages.items() {
                 validate_stage(stage)?;
                 if stage_paths(stage).next().is_none() {
                     return Err(PatchError::Shape);
@@ -211,31 +364,34 @@ impl DocumentPatch {
         Ok(patch)
     }
 
-    fn stages(&self) -> impl Iterator<Item = &Value> {
-        let staged = self.0.get("$stages").and_then(Value::as_array);
-        std::iter::once(&self.0)
+    fn is_staged(&self) -> bool {
+        self.0.view().get("$stages").is_some()
+    }
+
+    fn stages(&self) -> impl Iterator<Item = View<'_>> {
+        let root = self.0.view();
+        let staged = root.get("$stages").filter(|stages| stages.is_array());
+        std::iter::once(root)
             .filter(move |_| staged.is_none())
-            .chain(staged.into_iter().flatten())
+            .chain(staged.into_iter().flat_map(|stages| stages.items()))
+    }
+
+    /// Each stage as a tree of its own, in order.
+    fn stage_trees(&self) -> Result<Vec<SecureJson>, PatchError> {
+        self.stages()
+            .map(|stage| stage.subtree().map_err(overflow))
+            .collect()
     }
 
     fn check_limits(&self) -> Result<(), PatchError> {
         if self.paths().count() > 4096 || self.stages().count() > 4096 {
             return Err(PatchError::Limit);
         }
-        struct BoundedBytes(usize);
-        impl std::io::Write for BoundedBytes {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0 = self.0.saturating_add(bytes.len());
-                if self.0 > 1024 * 1024 {
-                    return Err(std::io::Error::other("patch size limit"));
-                }
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
+        let bytes = self.0.to_secure_vec().map_err(overflow)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err(PatchError::Limit);
         }
-        serde_json::to_writer(BoundedBytes(0), &self.0).map_err(|_| PatchError::Limit)
+        Ok(())
     }
 
     /// Compact only with the actual preprocessed operator source. Array cycles are removed
@@ -244,28 +400,10 @@ impl DocumentPatch {
         source::compact(self, yaml)
     }
 
-    fn remove_below(&mut self, prefix: &[SecureString]) -> Result<(), PatchError> {
-        let paths = self
-            .paths()
-            .filter_map(|path| {
-                pointer(path)
-                    .ok()
-                    .filter(|parts| parts.starts_with(prefix))
-                    .map(|_| SecureString::from(path))
-            })
-            .collect::<Vec<_>>();
-        for path in &paths {
-            self.remove_operation(path);
-        }
-        Ok(())
-    }
-
     /// Returns secret-bearing Store bytes under zeroizing ownership.
     #[cfg(test)]
-    pub(crate) fn to_json_bytes(&self) -> Result<busbar_contract::secure::SecureVec, PatchError> {
-        let mut bytes = busbar_contract::secure::SecureVec::new();
-        serde_json::to_writer(&mut bytes, &self.0).map_err(|_| PatchError::Encoding)?;
-        Ok(bytes)
+    pub(crate) fn to_json_bytes(&self) -> Result<SecureVec, PatchError> {
+        self.0.to_secure_vec().map_err(|_| PatchError::Encoding)
     }
 
     /// Encoded paths only. Callers must not log paths: keys may be sensitive.
@@ -303,71 +441,68 @@ impl DocumentPatch {
         }
         let mut result = self.clone();
         for path in paths {
-            result.remove_operation(path);
+            result.remove_operation(path)?;
         }
         Ok(result)
     }
 
-    fn remove_operation(&mut self, path: &str) {
-        if let Some(stages) = self.0.get_mut("$stages").and_then(Value::as_array_mut) {
-            for stage in stages {
-                let mut patch = Self(std::mem::take(stage));
-                patch.remove_operation(path);
-                *stage = std::mem::take(&mut patch.0);
+    fn remove_operation(&mut self, path: &str) -> Result<(), PatchError> {
+        if self.is_staged() {
+            let mut stages = self.stage_trees()?;
+            for stage in &mut stages {
+                remove_from_stage(stage, path)?;
             }
-            return;
+            self.0 = staged_tree(&stages)?;
+            return Ok(());
         }
-        let root = self.0.as_object_mut().expect("validated shape");
-        if let Some(set) = root.get_mut("set").and_then(Value::as_object_mut) {
-            if let Some((mut key, mut value)) = set.remove_entry(path) {
-                key.zeroize();
-                wipe_json(&mut value);
-            }
-        }
-        if let Some(remove) = root.get_mut("remove").and_then(Value::as_array_mut) {
-            if let Some(index) = remove.iter().position(|v| v.as_str() == Some(path)) {
-                let mut old = remove.remove(index);
-                wipe_json(&mut old);
-            }
-        }
+        remove_from_stage(&mut self.0, path)
+    }
+
+    /// Ordered composition: this patch's stages, then `next`'s, as one staged patch that replays
+    /// them in that order (each stage addresses the document the stages before it produced).
+    pub fn then(&mut self, next: &DocumentPatch) -> Result<(), PatchError> {
+        let stages = self
+            .stages()
+            .chain(next.stages())
+            .map(|stage| stage.subtree().map_err(overflow))
+            .collect::<Result<Vec<_>, _>>()?;
+        let composed = Self::from_stored(staged_tree(&stages)?)?;
+        *self = composed;
+        Ok(())
     }
 
     /// Preserve legacy object-only exact-path merging. Index-bearing requests use ordered
     /// stages so each request addresses the current authored document, including after restart.
     pub fn updated(&self, next: &Self) -> Result<Self, PatchError> {
-        if self.0.get("$stages").is_some()
-            || next.0.get("$stages").is_some()
-            || next.paths().any(indexed_path)
-        {
-            let mut result = Self(serde_json::json!({"$stages": []}));
-            let stages = result
-                .0
-                .get_mut("$stages")
-                .and_then(Value::as_array_mut)
-                .expect("stages");
-            stages.extend(
-                self.stages()
-                    .filter(|stage| stage_paths(stage).next().is_some())
-                    .cloned(),
-            );
+        if self.is_staged() || next.is_staged() || next.paths().any(indexed_path) {
+            let mut stages = self
+                .stages()
+                .filter(|stage| stage_paths(*stage).next().is_some())
+                .map(|stage| stage.subtree().map_err(overflow))
+                .collect::<Result<Vec<_>, _>>()?;
             for stage in next
                 .stages()
-                .filter(|stage| stage_paths(stage).next().is_some())
+                .filter(|stage| stage_paths(*stage).next().is_some())
             {
+                let stage_patch = Self(stage.subtree().map_err(overflow)?);
                 // Exact independent edits can dominate the preceding edit, but never compact
                 // across an append/removal that changes current-view indices.
-                let merged = stages
-                    .last()
-                    .filter(|prior| !shifts_indices(prior) && !shifts_indices(stage))
-                    .and_then(|prior| Self(prior.clone()).updated_flat(&Self(stage.clone())).ok());
-                if let Some(mut merged) = merged {
-                    let mut old = stages.pop().expect("last stage");
-                    wipe_json(&mut old);
-                    stages.push(std::mem::take(&mut merged.0));
-                } else {
-                    stages.push(stage.clone());
+                let merged = match stages.last() {
+                    Some(prior) if !shifts_indices(prior.view()) && !shifts_indices(stage) => {
+                        Self(prior.clone()).updated_flat(&stage_patch).ok()
+                    }
+                    _ => None,
+                };
+                match merged {
+                    Some(merged) => {
+                        // The dominated stage's tree wipes as it drops.
+                        drop(stages.pop());
+                        stages.push(merged.0);
+                    }
+                    None => stages.push(stage_patch.0),
                 }
             }
+            let mut result = Self(staged_tree(&stages)?);
             result.compact_dominated()?;
             result.check_limits()?;
             return Ok(result);
@@ -376,31 +511,25 @@ impl DocumentPatch {
     }
 
     fn compact_dominated(&mut self) -> Result<(), PatchError> {
-        let Some(stages) = self.0.get_mut("$stages").and_then(Value::as_array_mut) else {
+        if !self.is_staged() {
             return Ok(());
-        };
+        }
+        let mut stages = self.stage_trees()?;
         for index in 0..stages.len() {
-            let paths = stage_paths(&stages[index])
+            let paths = stage_paths(stages[index].view())
                 .filter(|path| !indexed_path(path))
                 .map(SecureString::from)
                 .collect::<Vec<_>>();
             for path in &paths {
                 let prefix = pointer(path)?;
                 for prior in &mut stages[..index] {
-                    let mut prior_patch = Self(std::mem::take(prior));
-                    prior_patch.remove_below(&prefix)?;
-                    *prior = std::mem::take(&mut prior_patch.0);
+                    remove_below(prior, &prefix)?;
                 }
             }
         }
-        stages.retain_mut(|stage| {
-            if stage_paths(stage).next().is_some() {
-                true
-            } else {
-                wipe_json(stage);
-                false
-            }
-        });
+        // An emptied stage's tree wipes as it drops.
+        stages.retain(|stage| stage_paths(stage.view()).next().is_some());
+        self.0 = staged_tree(&stages)?;
         Ok(())
     }
 
@@ -414,35 +543,45 @@ impl DocumentPatch {
                 }
             }
         }
-        let mut merged = self.clone();
+        let mut merged = self.0.clone();
         for path in next.paths() {
-            merged.remove_operation(path);
+            remove_from_stage(&mut merged, path)?;
         }
-        let root = merged.0.as_object_mut().expect("validated shape");
-        if let Some(set) = next.0.get("set").and_then(Value::as_object) {
-            let target = root
+        let incoming = next.0.view();
+        if let Some(set) = incoming.get("set").filter(|set| set.is_object()) {
+            let mut root = merged.root_mut();
+            let mut target = root
                 .entry("set")
-                .or_insert_with(|| Value::Object(Default::default()))
-                .as_object_mut()
-                .expect("validated shape");
-            for (path, value) in set {
-                target.insert(path.clone(), value.clone());
+                .map_err(overflow)?
+                .ok_or(PatchError::Shape)?;
+            target.make_object();
+            for (path, value) in set.members() {
+                target.insert(path.expose(), value).map_err(overflow)?;
             }
         }
-        if let Some(remove) = next.0.get("remove").and_then(Value::as_array) {
-            root.entry("remove")
-                .or_insert_with(|| Value::Array(Vec::new()))
-                .as_array_mut()
-                .expect("validated shape")
-                .extend(remove.iter().cloned());
+        if let Some(remove) = incoming.get("remove").filter(|remove| remove.is_array()) {
+            let combined = {
+                let existing = merged.view().get("remove");
+                array_of(
+                    existing
+                        .into_iter()
+                        .flat_map(|list| list.items())
+                        .chain(remove.items()),
+                )?
+            };
+            let mut root = merged.root_mut();
+            if let Some(mut slot) = root.entry("remove").map_err(overflow)? {
+                slot.set(combined.view()).map_err(overflow)?;
+            }
         }
+        let merged = Self(merged);
         merged.check_limits()?;
         Ok(merged)
     }
 
     fn validate(&self) -> Result<(), PatchError> {
         self.check_limits()?;
-        validate_stage(&self.0)
+        validate_stage(self.0.view())
     }
 
     /// Parse a patched source through the shared incremental boot reader. Both the transient
@@ -503,11 +642,11 @@ impl DocumentPatch {
             let Some(deploy) = deployments.get(parts[0].as_str()) else {
                 continue;
             };
-            let typed = WipedYaml(
+            let typed = SecureYaml::new(
                 busbar_contract::yaml::to_value(deploy.authoring(&crate::seal::acquire()))
                     .map_err(|_| PatchError::Encoding)?,
             );
-            let typed = typed.0.as_mapping().ok_or(PatchError::Encoding)?;
+            let typed = typed.as_mapping().ok_or(PatchError::Encoding)?;
             let overrides = typed
                 .iter()
                 .filter_map(|(key, value)| {
@@ -544,15 +683,14 @@ impl DocumentPatch {
         &self,
         yaml: &str,
         check_keys: impl FnOnce(&[&str]) -> Result<(), String>,
-    ) -> Result<busbar_contract::secure::SecureString, String> {
+    ) -> Result<SecureString, String> {
         let mut document = source::SourceDocument::parse(yaml)?;
         document.apply(self)?;
-        if let Some(refusal) = super::prepass::reserved_key_refusal(&document.value.0) {
+        if let Some(refusal) = super::prepass::reserved_key_refusal(&document.value) {
             return Err(refusal);
         }
         let mapping = document
             .value
-            .0
             .as_mapping()
             .ok_or_else(|| "configuration document must be an object".to_owned())?;
         let keys = mapping
@@ -565,7 +703,7 @@ impl DocumentPatch {
         check_keys(&keys)?;
         let bytes = document.to_yaml_bytes()?;
         std::str::from_utf8(&bytes)
-            .map(busbar_contract::secure::SecureString::from)
+            .map(SecureString::from)
             .map_err(|_| "patched configuration encoding failed".to_owned())
     }
 
@@ -574,74 +712,74 @@ impl DocumentPatch {
     /// descending index order after sets. Missing object parents are created; missing array
     /// indices, leading zeroes, signed indices, and traversal through `-` are refused.
     pub fn apply_to(&self, document: &mut Yaml) -> Result<(), PatchError> {
-        if self.0.get("$stages").is_some() {
-            let mut guarded = WipedYaml(document.clone());
+        if self.is_staged() {
+            let mut guarded = SecureYaml::new(document.clone());
             for stage in self.stages() {
-                Self(stage.clone())
-                    .prepare(&guarded.0)?
-                    .apply(&mut guarded.0);
+                prepare(stage, &guarded)?.apply(&mut guarded);
             }
-            wipe_yaml(document);
-            *document = std::mem::replace(&mut guarded.0, Yaml::Null);
+            SecureYaml::wipe_yaml(document);
+            *document = guarded.take();
         } else {
-            self.prepare(document)?.apply(document);
+            prepare(self.0.view(), document)?.apply(document);
         }
         Ok(())
     }
-
-    fn prepare(&self, document: &Yaml) -> Result<Prepared, PatchError> {
-        let mut prepared = Prepared {
-            set: Vec::new(),
-            remove: Vec::new(),
-        };
-        if let Some(set) = self.0.get("set").and_then(Value::as_object) {
-            for (path, value) in set {
-                let mut path = pointer(path)?;
-                check_target(document, &mut path, true)?;
-                prepared.set.push((path, WipedYaml(json_to_yaml(value)?)));
-            }
-        }
-        if let Some(remove) = self.0.get("remove").and_then(Value::as_array) {
-            for path in remove {
-                let mut path = pointer(path.as_str().ok_or(PatchError::Shape)?)?;
-                check_target(document, &mut path, false)?;
-                prepared.remove.push(path);
-            }
-        }
-        // At the first different segment, numeric order preserves original sequence indices.
-        // Object key removal order is immaterial. Ancestor overlaps were already rejected.
-        prepared.remove.sort_by(|a, b| {
-            for (a, b) in a.iter().zip(b.iter()) {
-                let order = match (sequence_index(a), sequence_index(b)) {
-                    (Ok(a), Ok(b)) => b.cmp(&a),
-                    (Ok(_), Err(_)) => std::cmp::Ordering::Less,
-                    (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
-                    (Err(_), Err(_)) => b.as_str().cmp(a.as_str()),
-                };
-                if !order.is_eq() {
-                    return order;
-                }
-            }
-            b.len().cmp(&a.len())
-        });
-        Ok(prepared)
-    }
 }
 
-fn stage_paths(value: &Value) -> impl Iterator<Item = &str> {
-    value
+/// Remove the operation on `path` from one flat stage: its `set` member (wiped by the tree) and
+/// its first `remove` entry (the list rebuilt in custody, the old one wiped).
+fn remove_from_stage(stage: &mut SecureJson, path: &str) -> Result<(), PatchError> {
+    let mut root = stage.root_mut();
+    if let Some(mut set) = root.get_mut("set") {
+        set.remove(path);
+    }
+    let rebuilt = match root.view().get("remove") {
+        Some(list) => {
+            match list
+                .items()
+                .position(|item| item.as_text().is_some_and(|text| text.eq_str(path)))
+            {
+                Some(at) => Some(array_of(
+                    list.items()
+                        .enumerate()
+                        .filter(|(index, _)| *index != at)
+                        .map(|(_, item)| item),
+                )?),
+                None => None,
+            }
+        }
+        None => None,
+    };
+    if let Some(rebuilt) = rebuilt {
+        if let Some(mut slot) = root.get_mut("remove") {
+            slot.set(rebuilt.view()).map_err(overflow)?;
+        }
+    }
+    Ok(())
+}
+
+/// Remove every operation of one flat stage at or below `prefix`.
+fn remove_below(stage: &mut SecureJson, prefix: &[SecureString]) -> Result<(), PatchError> {
+    let paths = stage_paths(stage.view())
+        .filter(|path| pointer(path).is_ok_and(|parts| parts.starts_with(prefix)))
+        .map(SecureString::from)
+        .collect::<Vec<_>>();
+    for path in &paths {
+        remove_from_stage(stage, path)?;
+    }
+    Ok(())
+}
+
+fn stage_paths<'t>(stage: View<'t>) -> impl Iterator<Item = &'t str> + 't {
+    stage
         .get("set")
-        .and_then(Value::as_object)
         .into_iter()
-        .flat_map(|map| map.keys().map(String::as_str))
-        .chain(
-            value
-                .get("remove")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str),
-        )
+        .flat_map(|set| set.members().map(|(key, _)| key.expose()))
+        .chain(stage.get("remove").into_iter().flat_map(|remove| {
+            remove
+                .items()
+                .filter_map(|item| item.as_text().map(SecretText::expose))
+        }))
 }
 
 fn indexed_path(path: &str) -> bool {
@@ -650,31 +788,29 @@ fn indexed_path(path: &str) -> bool {
         .any(|part| part == "-" || sequence_index(part).is_ok())
 }
 
-fn shifts_indices(stage: &Value) -> bool {
+fn shifts_indices(stage: View<'_>) -> bool {
     stage
         .get("set")
-        .and_then(Value::as_object)
-        .is_some_and(|map| map.keys().any(|path| path.ends_with("/-")))
-        || stage
-            .get("remove")
-            .and_then(Value::as_array)
-            .is_some_and(|paths| {
-                paths.iter().filter_map(Value::as_str).any(|path| {
-                    path.rsplit('/')
-                        .next()
-                        .is_some_and(|last| sequence_index(last).is_ok())
-                })
+        .is_some_and(|set| set.members().any(|(path, _)| path.expose().ends_with("/-")))
+        || stage.get("remove").is_some_and(|paths| {
+            paths.items().filter_map(|path| path.as_text()).any(|path| {
+                path.expose()
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|last| sequence_index(last).is_ok())
             })
+        })
 }
 
-fn validate_stage(value: &Value) -> Result<(), PatchError> {
-    let root = value.as_object().ok_or(PatchError::Shape)?;
-    if root.keys().any(|key| key != "set" && key != "remove")
-        || root.get("set").is_some_and(|v| !v.is_object())
-        || root.get("remove").is_some_and(|v| {
-            v.as_array()
-                .is_none_or(|items| items.iter().any(|v| !v.is_string()))
-        })
+fn validate_stage(value: View<'_>) -> Result<(), PatchError> {
+    if !value.is_object()
+        || value
+            .members()
+            .any(|(key, _)| !key.eq_str("set") && !key.eq_str("remove"))
+        || value.get("set").is_some_and(|v| !v.is_object())
+        || value
+            .get("remove")
+            .is_some_and(|v| !v.is_array() || v.items().any(|v| !v.is_string()))
     {
         return Err(PatchError::Shape);
     }
@@ -722,14 +858,55 @@ fn overlaps(a: &[SecureString], b: &[SecureString]) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
+/// One stage's edits, prepared against `document` before anything is mutated.
+fn prepare(stage: View<'_>, document: &Yaml) -> Result<Prepared, PatchError> {
+    let mut prepared = Prepared {
+        set: Vec::new(),
+        remove: Vec::new(),
+    };
+    if let Some(set) = stage.get("set") {
+        for (path, value) in set.members() {
+            let mut path = pointer(path.expose())?;
+            check_target(document, &mut path, true)?;
+            prepared
+                .set
+                .push((path, SecureYaml::new(json_to_yaml(value)?)));
+        }
+    }
+    if let Some(remove) = stage.get("remove") {
+        for path in remove.items() {
+            let mut path = pointer(path.as_text().ok_or(PatchError::Shape)?.expose())?;
+            check_target(document, &mut path, false)?;
+            prepared.remove.push(path);
+        }
+    }
+    // At the first different segment, numeric order preserves original sequence indices.
+    // Object key removal order is immaterial. Ancestor overlaps were already rejected.
+    prepared.remove.sort_by(|a, b| {
+        for (a, b) in a.iter().zip(b.iter()) {
+            let order = match (sequence_index(a), sequence_index(b)) {
+                (Ok(a), Ok(b)) => b.cmp(&a),
+                (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+                (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+                (Err(_), Err(_)) => b.as_str().cmp(a.as_str()),
+            };
+            if !order.is_eq() {
+                return order;
+            }
+        }
+        b.len().cmp(&a.len())
+    });
+    Ok(prepared)
+}
+
 struct Prepared {
-    set: Vec<(Vec<SecureString>, WipedYaml)>,
+    set: Vec<(Vec<SecureString>, SecureYaml)>,
     remove: Vec<Vec<SecureString>>,
 }
 impl Prepared {
     fn apply(mut self, document: &mut Yaml) {
         for (path, value) in &mut self.set {
-            set_at(document, path, &mut value.0);
+            set_at(document, path, value);
         }
         for path in &self.remove {
             remove_at(document, path);
@@ -780,7 +957,7 @@ fn set_at(document: &mut Yaml, path: &[SecureString], value: &mut Yaml) {
             if index == seq.len() {
                 seq.push(std::mem::replace(value, Yaml::Null));
             } else {
-                wipe_yaml(&mut seq[index]);
+                SecureYaml::wipe_yaml(&mut seq[index]);
                 seq[index] = std::mem::replace(value, Yaml::Null);
             }
         } else {
@@ -791,7 +968,7 @@ fn set_at(document: &mut Yaml, path: &[SecureString], value: &mut Yaml) {
     let map = document.as_mapping_mut().expect("traversal checked");
     if path.len() == 1 {
         if let Some(old) = map.get_key_mut(path[0].as_str()) {
-            wipe_yaml(old);
+            SecureYaml::wipe_yaml(old);
             *old = std::mem::replace(value, Yaml::Null);
         } else {
             map.insert_key(
@@ -818,7 +995,7 @@ fn remove_at(document: &mut Yaml, path: &[SecureString]) {
     if let Some(seq) = document.as_sequence_mut() {
         let index = sequence_index(&path[0]).expect("index checked");
         if path.len() == 1 {
-            wipe_yaml(&mut seq.remove(index));
+            SecureYaml::wipe_yaml(&mut seq.remove(index));
         } else {
             remove_at(&mut seq[index], &path[1..]);
         }
@@ -830,8 +1007,8 @@ fn remove_at(document: &mut Yaml, path: &[SecureString]) {
     if path.len() == 1 {
         for (mut key, mut value) in std::mem::take(map) {
             if key.as_str() == Some(path[0].as_str()) {
-                wipe_yaml(&mut key);
-                wipe_yaml(&mut value);
+                SecureYaml::wipe_yaml(&mut key);
+                SecureYaml::wipe_yaml(&mut value);
             } else {
                 map.push((key, value));
             }
@@ -841,92 +1018,61 @@ fn remove_at(document: &mut Yaml, path: &[SecureString]) {
     }
 }
 
-// serde_json's arbitrary_precision feature serializes numbers through a private map marker.
-// Convert the data shape directly; each partially built container stays under wiping custody.
-fn json_to_yaml(value: &Value) -> Result<Yaml, PatchError> {
-    Ok(match value {
-        Value::Null => Yaml::Null,
-        Value::Bool(value) => Yaml::Bool(*value),
-        Value::Number(value) => {
-            // The incremental bridge retains the exact numeric text separately. Its intermediate
-            // tree needs only a scalar; it must not reject or round a wider integer on the wire.
-            if let Some(value) = value.as_u64() {
-                Yaml::from(value)
-            } else if let Some(value) = value.as_i64() {
-                Yaml::from(value)
-            } else if let Some(value) = value.as_f64().filter(|value| value.is_finite()) {
-                Yaml::Float(value)
-            } else {
-                Yaml::Text(value.to_string())
+/// The YAML scalar of a number lexeme, by the rules the serde_json `arbitrary_precision` reader
+/// applied before the custody tree: `u64` when the lexeme parses as one, else `i64`, else a finite
+/// `f64`, else the lexeme as text. The incremental bridge retains the exact numeric text
+/// separately (`collect_numbers`); its intermediate tree needs only a scalar, and it must not
+/// reject or round a wider integer on the wire.
+fn number_to_yaml(lexeme: &str) -> Yaml {
+    if let Ok(value) = lexeme.parse::<u64>() {
+        Yaml::from(value)
+    } else if let Ok(value) = lexeme.parse::<i64>() {
+        Yaml::from(value)
+    } else if let Some(value) = lexeme.parse::<f64>().ok().filter(|value| value.is_finite()) {
+        Yaml::Float(value)
+    } else {
+        Yaml::Text(lexeme.to_owned())
+    }
+}
+
+// Convert the data shape directly (this is not the contract's `json::to_yaml`, whose plugin
+// migration rules refuse what an edit keeps); each partially built container stays under wiping
+// custody.
+fn json_to_yaml(value: View<'_>) -> Result<Yaml, PatchError> {
+    Ok(match value.kind() {
+        JsonKind::Null => Yaml::Null,
+        JsonKind::Bool => Yaml::Bool(value.as_bool().unwrap_or_default()),
+        JsonKind::Number => number_to_yaml(
+            value
+                .number_text()
+                .map(SecretText::expose)
+                .unwrap_or_default(),
+        ),
+        // Each text is copied once, into wiping custody, and handed to the tree being built (itself guarded).
+        JsonKind::String => Yaml::Text(
+            SecureString::from(value.as_text().map(SecretText::expose).unwrap_or_default())
+                .into_string(),
+        ),
+        JsonKind::Array => {
+            let mut result = SecureYaml::new(Yaml::Array(Vec::with_capacity(value.len())));
+            for item in value.items() {
+                let item = json_to_yaml(item)?;
+                result.as_sequence_mut().expect("sequence").push(item);
             }
+            result.take()
         }
-        Value::String(value) => Yaml::Text(value.clone()),
-        Value::Array(values) => {
-            let mut result = WipedYaml(Yaml::Array(Vec::with_capacity(values.len())));
-            for value in values {
-                result
-                    .0
-                    .as_sequence_mut()
-                    .expect("sequence")
-                    .push(json_to_yaml(value)?);
-            }
-            std::mem::replace(&mut result.0, Yaml::Null)
-        }
-        Value::Object(values) => {
-            let mut result = WipedYaml(Yaml::Map(Vec::new()));
-            for (key, value) in values {
+        JsonKind::Object => {
+            let mut result = SecureYaml::new(Yaml::Map(Vec::new()));
+            for (key, value) in value.members() {
                 let value = json_to_yaml(value)?;
-                result
-                    .0
-                    .as_mapping_mut()
-                    .expect("mapping")
-                    .insert_key(Yaml::Text(key.clone()), value);
+                result.as_mapping_mut().expect("mapping").insert_key(
+                    Yaml::Text(SecureString::from(key.expose()).into_string()),
+                    value,
+                );
             }
-            std::mem::replace(&mut result.0, Yaml::Null)
+            result.take()
         }
     })
-}
-
-struct WipedYaml(Yaml);
-impl Zeroize for WipedYaml {
-    fn zeroize(&mut self) {
-        wipe_yaml(&mut self.0);
-    }
-}
-impl Drop for WipedYaml {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
-}
-
-fn wipe_json(value: &mut Value) {
-    match value {
-        Value::String(text) => text.zeroize(),
-        Value::Array(items) => items.iter_mut().for_each(wipe_json),
-        Value::Object(map) => {
-            for (mut key, mut value) in std::mem::take(map) {
-                key.zeroize();
-                wipe_json(&mut value);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn wipe_yaml(value: &mut Yaml) {
-    match value {
-        Yaml::Text(text) => text.zeroize(),
-        Yaml::Bytes(bytes) => bytes.zeroize(),
-        Yaml::Array(items) => items.iter_mut().for_each(wipe_yaml),
-        Yaml::Map(map) => {
-            for (mut key, mut value) in std::mem::take(map) {
-                wipe_yaml(&mut key);
-                wipe_yaml(&mut value);
-            }
-        }
-        Yaml::Tag(_, value) => wipe_yaml(value),
-        _ => {}
-    }
 }
 
 #[cfg(test)]
@@ -1016,7 +1162,7 @@ mod tests {
 
     #[test]
     fn catalog_edits_use_boot_grammar_and_preserve_omitted_fields() {
-        let patch = super::DocumentPatch::from_value(serde_json::json!({
+        let patch = from_value(serde_json::json!({
             "set": {"/example/base_url": "opaque:edited"}
         }))
         .unwrap();
@@ -1028,7 +1174,7 @@ mod tests {
             .unwrap();
         assert_eq!(catalog["example"].base_url, "opaque:edited");
         assert_eq!(catalog["example"].path.as_deref(), Some("/kept"));
-        assert!(super::DocumentPatch::from_value(serde_json::json!({
+        assert!(from_value(serde_json::json!({
             "remove": ["/example/protocol"]
         }))
         .unwrap()
@@ -1045,10 +1191,8 @@ mod tests {
             "providers:\n  example:\n    api_key: {module: fixture-source, settings: {slot: PRIVATE_KEY}}\n    base_url: opaque:deployment\n",
             &super::super::Grammar::empty(),
         ).unwrap();
-        let patch = |path: &str| {
-            super::DocumentPatch::from_value(serde_json::json!({"set": {path: "opaque:catalog"}}))
-                .unwrap()
-        };
+        let patch =
+            |path: &str| from_value(serde_json::json!({"set": {path: "opaque:catalog"}})).unwrap();
         assert_eq!(
             patch("/example/base_url")
                 .shadowed_catalog_path(&deploy.providers)
@@ -1070,10 +1214,18 @@ mod tests {
         );
     }
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
+    /// A request-shaped patch from a test tree, through its JSON bytes (the public parse door).
+    fn from_value(value: Value) -> Result<DocumentPatch, PatchError> {
+        DocumentPatch::parse(&serde_json::to_vec(&value).unwrap())
+    }
+    /// A stored patch from a test tree, through the Store codec (serde_json, borrowed raw).
+    fn stored(value: Value) -> Result<DocumentPatch, serde_json::Error> {
+        serde_json::from_slice(&serde_json::to_vec(&value).unwrap())
+    }
     fn patch(value: Value) -> DocumentPatch {
-        DocumentPatch::from_value(value).unwrap()
+        from_value(value).unwrap()
     }
     fn yaml(text: &str) -> Yaml {
         busbar_contract::yaml::from_str(text).unwrap()
@@ -1190,7 +1342,7 @@ mod tests {
             json!({"set":{"":1}}),
             json!({"set":{"/bad~2":1}}),
         ] {
-            assert!(DocumentPatch::from_value(value).is_err());
+            assert!(from_value(value).is_err());
         }
         for value in [
             json!({"set":{"/a":1,"/a/b":2}}),
@@ -1198,12 +1350,9 @@ mod tests {
             json!({"remove":["/a","/a"]}),
             json!({"set":{"/a/b":1},"remove":["/a"]}),
         ] {
-            assert_eq!(
-                DocumentPatch::from_value(value).unwrap_err(),
-                PatchError::Overlap
-            );
+            assert_eq!(from_value(value).unwrap_err(), PatchError::Overlap);
         }
-        assert!(DocumentPatch::from_value(json!({"set":{"/a":1,"/ab":2}})).is_ok());
+        assert!(from_value(json!({"set":{"/a":1,"/ab":2}})).is_ok());
     }
 
     #[test]
@@ -1272,10 +1421,9 @@ mod tests {
             serde_json::to_value(doc).unwrap(),
             json!({"members": [0, 30, 4, 5, 6, 7, 8, 9, 11, 12]})
         );
-        assert!(DocumentPatch::from_value(
-            json!({"set": {"/members/1/weight": 2}, "remove": ["/members/1"]})
-        )
-        .is_err());
+        assert!(
+            from_value(json!({"set": {"/members/1/weight": 2}, "remove": ["/members/1"]})).is_err()
+        );
     }
 
     fn source_text(patch: &DocumentPatch, base: &str) -> busbar_contract::secure::SecureVec {
@@ -1464,27 +1612,20 @@ mod tests {
 
     #[test]
     fn internal_stage_wire_and_patch_budgets_are_checked() {
-        assert!(DocumentPatch::from_value(json!({"$stages": []})).is_err());
-        assert!(
-            serde_json::from_value::<DocumentPatch>(json!({"$stages": [{"$stages": []}]})).is_err()
-        );
-        assert!(serde_json::from_value::<DocumentPatch>(
-            json!({"$stages": [{"set": {"/a": 1}}], "set": {}})
-        )
-        .is_err());
+        assert!(from_value(json!({"$stages": []})).is_err());
+        assert!(stored(json!({"$stages": [{"$stages": []}]})).is_err());
+        assert!(stored(json!({"$stages": [{"set": {"/a": 1}}], "set": {}})).is_err());
         assert_eq!(
-            DocumentPatch::from_value(json!({"set": {"/a": "x".repeat(1024 * 1024)}})).unwrap_err(),
+            from_value(json!({"set": {"/a": "x".repeat(1024 * 1024)}})).unwrap_err(),
             PatchError::Limit
         );
         assert_eq!(
-            DocumentPatch::from_value(json!({"remove": vec!["/a"; 4097]})).unwrap_err(),
+            from_value(json!({"remove": vec!["/a"; 4097]})).unwrap_err(),
             PatchError::Limit
         );
         assert_eq!(
-            DocumentPatch::from_value(
-                json!({"set": {format!("/{}", vec!["a"; 129].join("/")): null}})
-            )
-            .unwrap_err(),
+            from_value(json!({"set": {format!("/{}", vec!["a"; 129].join("/")): null}}))
+                .unwrap_err(),
             PatchError::Limit
         );
     }
@@ -1586,23 +1727,40 @@ mod tests {
 
     #[test]
     fn yaml_guard_uses_recursive_wiping() {
-        let mut document = WipedYaml(yaml("secret-key: [CANARY, {inner: CANARY}]"));
+        let mut document = SecureYaml::new(yaml("secret-key: [CANARY, {inner: CANARY}]"));
         document.zeroize();
-        assert!(document.0.as_mapping().unwrap().is_empty());
+        assert!(document.as_mapping().unwrap().is_empty());
         // Drop uses the same operation and remains safe after an explicit wipe.
         drop(document);
     }
 
     #[test]
     fn recursive_wipe_clears_string_values_and_object_keys() {
-        let mut value = json!({"secret-key":["CANARY",{"inner":"CANARY"}]});
-        wipe_json(&mut value);
-        assert_eq!(value, json!({}));
         let mut value = yaml("secret-key: [CANARY, {inner: CANARY}]");
-        wipe_yaml(&mut value);
+        SecureYaml::wipe_yaml(&mut value);
         assert!(value.as_mapping().unwrap().is_empty());
-        let mut value = Value::Array(vec![Value::String("CANARY".into())]);
-        wipe_json(&mut value);
-        assert_eq!(value, json!([""]));
+        let mut value = yaml("[CANARY]");
+        SecureYaml::wipe_yaml(&mut value);
+        assert_eq!(value, Yaml::Array(vec![Yaml::Text(String::new())]));
+    }
+
+    #[test]
+    fn stores_through_a_raw_token_and_refuses_a_copying_reader() {
+        let original = patch(json!({"set":{"/secret":"CANARY"}}));
+        let wire = serde_json::to_vec(&original).unwrap();
+        assert_eq!(
+            wire.as_slice(),
+            original.to_json_bytes().unwrap().as_slice()
+        );
+        assert!(stored(json!({"set":{"/secret":"CANARY"}})).is_ok());
+        let refused = serde_json::from_value::<DocumentPatch>(json!({"set":{"/a":1}}));
+        assert!(refused.is_err());
+        let mut composed = patch(json!({"set":{"/a":1}}));
+        composed.then(&patch(json!({"set":{"/b":2}}))).unwrap();
+        assert_eq!(composed.paths().collect::<Vec<_>>(), ["/a", "/b"]);
+        assert!(composed
+            .to_json_bytes()
+            .unwrap()
+            .starts_with(b"{\"$stages\":["));
     }
 }

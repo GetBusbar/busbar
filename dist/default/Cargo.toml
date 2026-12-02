@@ -408,7 +408,8 @@ fields = "x-api-key api-key x-goog-api-key x-amz-security-token"
 # boot and every config read refuse an assigned image that is not an admitted transport with the
 # carrier's role and declared framing (D_MESSAGES). http (deletion step E3) and rtc (E10) are assigned with their rows' move to
 # `min3-images`; the framed-messages and framed-duplex transports are separate plugins this distribution does not link (owner ruling,
-# PLAN-MECHANICS section 2), so they have no row here and `busbar --list-plugins` and the boot line print `none`.
+# PLAN-MECHANICS section 2), so they have no row here: each is an installed carrier below, and `busbar --list-plugins`
+# prints it `(when installed)`.
 [package.metadata.busbar.carriers]
 http = "busbar-transport-http"
 rtc = "busbar-transport-webrtc"
@@ -418,8 +419,10 @@ rtc = "busbar-transport-webrtc"
 # supplier exactly when the deployment installs an admitted image of that identity (a ws:// provider with none
 # installed is refused at configuration); validation holds an installed image to the carrier's role as it holds a
 # linked one. framed-duplex: the transport-ws plugin (owner ruling: former built-ins are separate plugins), which also
-# takes the upgraded connection of a WebSocket route.
+# takes the upgraded connection of a WebSocket route. framed-messages: the transport-grpc plugin (the same ruling), whose
+# D_PROTOCOL `grpc` is the word the A2A plane's gRPC leg names (T_PROTOCOL), riding the http carrier's stream schemes.
 [package.metadata.busbar.installed-carriers]
+framed-messages = "busbar-transport-grpc"
 framed-duplex = "busbar-transport-ws"
 
 # The root's own unit modules (the kernel-loop halves of planes that still live in the root), each
@@ -737,7 +740,9 @@ busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-
 # negotiate h2 makes hyper's connection at its first byte, so an accepted idle conn holds none.
 # 9f38add153 (integration head): hyper's own HTTP/1.1 and HTTP/2 servers (hyper-util dropped), a cut HTTP/2 body
 # sends RST_STREAM CANCEL also after a finished answer, and a sized HTTP/2 body's one DATA carries END_STREAM.
-busbar-transport-http = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-http", rev = "85c2ce29a7961d8bb51a40e05e100523e4b841a4" }
+# 029438ab2d (rc1 hotfix on 85c2ce29, busbar-transport-http!128): an HTTP/2 dial refuses a sealed query value
+# (R_UNSUPPORTED) before hyper sees it; hyper's HTTP/2 client loses the target's sealed places (W-FORK-LABELS).
+busbar-transport-http = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-http", rev = "029438ab2d2e3f17782f70eb8f20b3d1810cb3e4" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
@@ -910,7 +915,7 @@ metrics-util = { version = "0.20.4", default-features = false }
 # The plain posture's RFC 8414 document stays the bytes it was: the server serves it with the
 # members these three add removed (`busbar_core_oauth2::plane`), so a deployment that did not ask
 # for the profile advertises none of it.
-oauth-as = { version = "1.1", default-features = false, features = [
+oauth-as = { version = "1.2", default-features = false, features = [
     "http",
     "jwt",
     "consent",
@@ -1043,8 +1048,8 @@ busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk" }
 # Exact release-line fixes submitted upstream: h2 sensitive indexed fields and WebSocket 1014.
 [patch.crates-io]
 # Adopted funded TLS output/ticket storage and actual wire provenance.
-# upstream: pending write tracking, bounded output and ticket storage: issue proposals and the VecInput release PR prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md)
-rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d44178c1cdf68b7e856146d7cd9eef" }
+# upstream: pending write tracking, bounded output and ticket storage (issue proposals, VecInput release PR) plus the TLS conformance carriers 5c5fe531 (record-layer alerts, Finished decode_error, RFC 7507 SCSV; PR text in W-FORK-ENGINE) fe0faaf0 (TLS 1.3 hello refusals, branch upstream/tls13-hello-refusals 18ff3fe2) 6d289cde and 923985ae (TLSfuzzer wrong-alert fixes, branch busbar/pin-tlsfuzzer-rc1, upstream branch upstream/tlsfuzzer-alerts) and 17067424 (handshake cap on payload not framing, ClientHello structural cap, record_overflow for plaintext over 2^14, rejected early data skipped once; branch busbar/tls-new-bugs, upstream text RUSTLS-UPSTREAM-NEW), all prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md); drop each carrier once a rustls 0.23.x release contains it
+rustls = { git = "https://github.com/MattJackson/rustls", rev = "17067424680cb3aefba8add61d64b41a0c1a770a" }
 # Native HTTP allocation projection and serializer provenance (adopted transport cohort).
 # upstream: pending HeaderMapPlan / try_from_plan and the shared name/method constructors, PRs prepared on MattJackson/http upstream/* branches (owner files them)
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }

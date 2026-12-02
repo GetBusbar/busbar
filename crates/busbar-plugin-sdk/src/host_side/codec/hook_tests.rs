@@ -449,3 +449,48 @@ fn an_empty_view_writes_nothing() {
     encode_view(&mut w, &v).unwrap();
     assert_eq!(w.len(), 0);
 }
+
+/// Guardrails E2: PRIOR_TAIL is one bytes record after the view; an empty tail writes nothing.
+#[test]
+fn the_prior_tail_is_one_bytes_record_and_an_empty_tail_is_not_written() {
+    let mut w = Reply::new();
+    encode_prior_tail(&mut w, b"").unwrap();
+    assert!(w.as_bytes().is_empty());
+    encode_prior_tail(&mut w, b"released bytes").unwrap();
+    let got: Vec<_> = Records::new(w.as_bytes()).map(|r| r.unwrap()).collect();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].tag, tag::PRIOR_TAIL);
+    assert_eq!(got[0].body, b"released bytes");
+}
+
+/// Guardrails E2 / O8: a send or output definition binds only to an image at hook revision 2 or later that
+/// declares POINT_ROUTE (a gate) or POINT_NOTIFY (a tap).
+#[test]
+fn a_send_or_output_hook_binds_only_at_revision_2_with_the_point_its_role_needs() {
+    let notify = 1 << abi::POINT_NOTIFY;
+    let both = route_mask() | notify;
+    assert_eq!(bind_send_output(both, 2, false), Ok(()));
+    assert_eq!(bind_send_output(both, 2, true), Ok(()));
+    assert_eq!(bind_send_output(route_mask(), 2, false), Ok(()));
+    assert_eq!(bind_send_output(notify, 2, true), Ok(()));
+    assert_eq!(
+        bind_send_output(notify, 2, false),
+        Err(SendOutputBind::Points {
+            needs: abi::POINT_ROUTE
+        })
+    );
+    assert_eq!(
+        bind_send_output(route_mask(), 2, true),
+        Err(SendOutputBind::Points {
+            needs: abi::POINT_NOTIFY
+        })
+    );
+    assert_eq!(
+        bind_send_output(both, 1, false),
+        Err(SendOutputBind::Revision { image: 1 })
+    );
+    assert_eq!(
+        bind_send_output(both, 0, true),
+        Err(SendOutputBind::Revision { image: 0 })
+    );
+}

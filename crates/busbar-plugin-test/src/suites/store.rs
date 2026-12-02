@@ -10,7 +10,8 @@
 //! written here are C13 and C20 plus the C-STORE-INFO checks. Every case runs on its own instance, so the
 //! `config` must open an empty dataset on every open
 //! (store-memory does; for a file-backed store write the instance name into the path with the literal token
-//! `{instance}`, which the suite replaces in `config` before each open).
+//! `{instance}`, which the suite replaces in `config` before each open; `{instance_index}` is the instance's
+//! ordinal in open order, from 1, for instances that share one server).
 //!
 //! The conformance module and the slot seal exist only under the `test-seal` feature (a plugin crate's
 //! dev-dependency opt-in, STH-ROWS D-7); without it the suite panics with that instruction.
@@ -182,15 +183,34 @@ mod cases {
         host.finish().expect("store socket target finished cleanly");
     }
 
-    /// The operator config for instance `name`: `{instance}` becomes the name.
+    /// The cases in the order the suite opens their instances (`check` is the DRY_RUN open). A case's
+    /// position from 1 is its `{instance_index}`; a case added to the suite is added here in its place.
+    const OPEN_ORDER: [&str; 11] = [
+        "check", "info", "8.1", "8.2", "8.2b", "8.2c", "8.3", "8.4", "c13", "c20", "atomic",
+    ];
+
+    /// The operator config for instance `name` (`store-<case>`): `{instance}` becomes the name and
+    /// `{instance_index}` the case's ordinal in [`OPEN_ORDER`] (1 for `check`, never 0), so instances
+    /// that share one server can be isolated by number (a database index, a schema suffix).
     fn config_for(config: &[u8], name: &str) -> Vec<u8> {
         const TOKEN: &[u8] = b"{instance}";
+        const INDEX: &[u8] = b"{instance_index}";
+        let case = name.strip_prefix("store-").unwrap_or(name);
+        let index = OPEN_ORDER
+            .iter()
+            .position(|c| *c == case)
+            .map(|position| position + 1)
+            .unwrap_or_else(|| panic!("store case `{case}` is not in OPEN_ORDER"))
+            .to_string();
         let mut out = Vec::with_capacity(config.len());
         let mut i = 0;
         while i < config.len() {
             if config[i..].starts_with(TOKEN) {
                 out.extend_from_slice(name.as_bytes());
                 i += TOKEN.len();
+            } else if config[i..].starts_with(INDEX) {
+                out.extend_from_slice(index.as_bytes());
+                i += INDEX.len();
             } else {
                 out.push(config[i]);
                 i += 1;
@@ -326,5 +346,46 @@ mod cases {
             Decision::Applied(_)
         ));
         assert_eq!(value(b, at(b"gone")).await, None);
+    }
+
+    #[cfg(test)]
+    mod config_tests {
+        use super::{config_for, OPEN_ORDER};
+
+        /// `{instance_index}` is the instance's ordinal in the suite's open order, from 1 (the DRY_RUN
+        /// check) to 11 (`atomic`), so a store whose instances share one server isolates each case by
+        /// number (a database index, a schema suffix). It is never 0: a store's own default (valkey db 0,
+        /// which the migrate cases use outside the suite) stays out of the suite, and every ordinal fits
+        /// valkey's 16 databases. `{instance}` still becomes the name.
+        #[test]
+        fn instance_index_is_the_ordinal_of_the_instance_in_open_order_from_1() {
+            assert_eq!(
+                config_for(
+                    b"url = \"redis://h/{instance_index}\", tag = \"{instance}\"",
+                    "store-c13"
+                ),
+                b"url = \"redis://h/9\", tag = \"store-c13\"".to_vec()
+            );
+            assert_eq!(
+                config_for(b"{instance_index}", "store-check"),
+                b"1".to_vec()
+            );
+            assert_eq!(
+                config_for(b"{instance_index}", "store-atomic"),
+                b"11".to_vec()
+            );
+            let ordinals: Vec<u32> = OPEN_ORDER
+                .iter()
+                .map(|case| {
+                    let out = config_for(b"{instance_index}", &format!("store-{case}"));
+                    std::str::from_utf8(&out)
+                        .expect("ordinal is utf-8")
+                        .parse()
+                        .expect("ordinal is a number")
+                })
+                .collect();
+            assert_eq!(ordinals, (1..=11).collect::<Vec<u32>>());
+            assert!(ordinals.iter().all(|n| (1..=15).contains(n)));
+        }
     }
 }

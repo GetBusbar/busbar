@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -11,6 +11,9 @@ use crate::plane_driver::port_session::Calls;
 use crate::plane_driver::route_input::HealthModeInput as HealthMode;
 
 const UNSCHEDULED: u64 = u64::MAX;
+
+/// The least time between two sightings of one member (IF §12.14): resight hints arriving faster are coalesced.
+pub const SIGHT_MIN_GAP: Duration = Duration::from_secs(1);
 
 /// One member's resolved probe settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +63,11 @@ pub struct ProbeSchedule {
     origin: tokio::time::Instant,
 
     deadlines: Vec<AtomicU64>,
+
+    /// A sighting was asked for the member (DX_RESIGHT): taken by its prober, which sights it at once.
+    sight: Vec<AtomicBool>,
+    /// Wakes the member's prober when a sighting is asked.
+    wake: Vec<tokio::sync::Notify>,
 }
 
 impl ProbeSchedule {
@@ -69,6 +77,32 @@ impl ProbeSchedule {
             generation: AtomicU64::new(0),
             origin: tokio::time::Instant::now(),
             deadlines: (0..members).map(|_| AtomicU64::new(UNSCHEDULED)).collect(),
+            sight: (0..members).map(|_| AtomicBool::new(false)).collect(),
+            wake: (0..members).map(|_| tokio::sync::Notify::new()).collect(),
+        }
+    }
+
+    /// Ask a sighting of member `i` now (its channel said its listing changed, DX_RESIGHT): its prober wakes and
+    /// sights it, at most once per [`SIGHT_MIN_GAP`]; asks made before that sighting starts are one.
+    pub fn ask_sight(&self, i: usize) {
+        if let (Some(asked), Some(wake)) = (self.sight.get(i), self.wake.get(i)) {
+            asked.store(true, Ordering::Release);
+            wake.notify_one();
+        }
+    }
+
+    /// Take member `i`'s pending sighting ask.
+    fn take_sight(&self, i: usize) -> bool {
+        self.sight
+            .get(i)
+            .is_some_and(|asked| asked.swap(false, Ordering::AcqRel))
+    }
+
+    /// Resolves when a sighting of member `i` is asked (never, for no such member).
+    async fn asked(&self, i: usize) {
+        match self.wake.get(i) {
+            Some(wake) => wake.notified().await,
+            None => std::future::pending().await,
         }
     }
 
@@ -178,7 +212,10 @@ where
 {
     let my_gen = schedule.begin();
     let mut work: Vec<ProbeWork> = Vec::new();
-    for m in members.iter().filter(|m| m.cfg.probes()) {
+    // A member gets a prober when it is health-probed, or when the instance sights its members (IF §12.14: the
+    // trust book's `due` and DX_RESIGHT are run here, on the same per-member schedule).
+    let sights = target.sights();
+    for m in members.iter().filter(|m| m.cfg.probes() || sights) {
         let deadline_ms = schedule.claim_first(m.index, m.cfg.interval);
 
         if my_gen == 1 {
@@ -197,19 +234,36 @@ where
             let mut ticker = tokio::time::interval_at(start, m.cfg.interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut owned = deadline_ms;
+            let mut last_sight: Option<tokio::time::Instant> = None;
             loop {
-                ticker.tick().await;
+                // Its tick, or a sighting asked for it (DX_RESIGHT), whichever comes first.
+                let kicked = tokio::select! {
+                    _ = ticker.tick() => false,
+                    () = schedule.asked(m.index) => true,
+                };
                 if schedule.generation() != my_gen {
                     return;
                 }
-                owned = schedule.advance(m.index, owned, m.cfg.interval);
-
                 let Some(target) = weak.upgrade() else {
                     tracing::debug!(lane = %m.name, "health prober exiting: generation replaced");
                     return;
                 };
-                if due(m.cfg.mode, target.suppressing(m.index)) {
-                    target.probe(m.index, m.cfg.timeout).await;
+                if !kicked {
+                    owned = schedule.advance(m.index, owned, m.cfg.interval);
+                    if m.cfg.probes() && due(m.cfg.mode, target.suppressing(m.index)) {
+                        target.probe(m.index, m.cfg.timeout).await;
+                    }
+                }
+                // A sighting: asked (at once), or due by the trust book (on the tick). At most one per
+                // SIGHT_MIN_GAP: asks arriving faster wait for the gap and are one.
+                let asked = schedule.take_sight(m.index);
+                if asked || (!kicked && target.sight_due(m.index)) {
+                    if let Some(at) = last_sight {
+                        tokio::time::sleep_until(at + SIGHT_MIN_GAP).await;
+                    }
+                    schedule.take_sight(m.index);
+                    last_sight = Some(tokio::time::Instant::now());
+                    target.sight(m.index, m.cfg.timeout).await;
                 }
             }
         }));

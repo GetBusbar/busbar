@@ -357,8 +357,37 @@ fn every_decode_table_row_both_ways() {
         Ok(Need::Record(RecordNeed::List(b"p", 50)))
     ));
     invalid(
-        &need(op::RECORD, 9, 0, 0, 0, 0, [b"k", E, E, E]),
-        "RECORD op 9",
+        &need(op::RECORD, 7, 0, 0, 0, 0, [b"k", E, E, E]),
+        "RECORD op 7",
+    );
+    // H-MCP-AUTHZ N1: 9 is REC_GET | REC_SEALED; the bit on any other op, or with an unknown op, is INVALID.
+    assert!(matches!(
+        decode_need(&need(
+            op::RECORD,
+            nf::REC_GET | nf::REC_SEALED,
+            0,
+            0,
+            0,
+            0,
+            [b"k", E, E, E]
+        )),
+        Ok(Need::Record(RecordNeed::GetSealed(b"k")))
+    ));
+    invalid(
+        &need(
+            op::RECORD,
+            nf::REC_DEL | nf::REC_SEALED,
+            0,
+            0,
+            0,
+            0,
+            [b"k", E, E, E],
+        ),
+        "RECORD DEL with REC_SEALED",
+    );
+    invalid(
+        &need(op::RECORD, 7 | nf::REC_SEALED, 0, 0, 0, 0, [b"k", E, E, E]),
+        "RECORD op 7 with REC_SEALED",
     );
     invalid(
         &need(op::RECORD, nf::REC_COMMIT, 0, 0, 0, 0, [E; 4]),

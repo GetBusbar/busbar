@@ -102,6 +102,8 @@ fn login_begin_writes_the_core_minted_inputs_and_the_optional_pair() {
         nonce: "n",
         connect,
         scope,
+        challenge: None,
+        prior_grant: None,
     };
     let mut w = Reply::new();
     encode_login(&mut w, &begin(None, None)).unwrap();
@@ -119,6 +121,37 @@ fn login_begin_writes_the_core_minted_inputs_and_the_optional_pair() {
     let got = recs(&w);
     assert_eq!(got[4], (t::L_CONNECT, b"up".to_vec()));
     assert_eq!(got[5], (t::L_SCOPE, b"a b".to_vec()));
+}
+
+/// Auth revision 2 (H-MCP-AUTHZ): a STYLE_CHALLENGE connect BEGIN carries the member's challenge and the caller's
+/// stored grant after L_SCOPE; a BEGIN without them writes neither.
+#[test]
+fn login_begin_writes_the_challenge_and_the_prior_grant_last() {
+    let mut w = Reply::new();
+    encode_login(
+        &mut w,
+        &LoginIn::Begin {
+            return_to: "/after",
+            redirect_uri: "https://gw/cb",
+            state_key: "sk",
+            nonce: "n",
+            connect: Some("up"),
+            scope: None,
+            challenge: Some("Bearer error=\"insufficient_scope\", scope=\"a b\""),
+            prior_grant: Some(b"\x00grant"),
+        },
+    )
+    .unwrap();
+    let got = recs(&w);
+    assert_eq!(got.len(), 7);
+    assert_eq!(
+        got[5],
+        (
+            t::L_CHALLENGE,
+            b"Bearer error=\"insufficient_scope\", scope=\"a b\"".to_vec()
+        )
+    );
+    assert_eq!(got[6], (t::L_PRIOR_GRANT, b"\x00grant".to_vec()));
 }
 
 #[test]

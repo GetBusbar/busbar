@@ -8,7 +8,7 @@
 //! assumption against the new revision, then set the constant (and only then) to that revision.
 
 /// The rustls git revision whose behaviour was last re-attested by hand (DECISIONS-LOG L1260).
-const ATTESTED_RUSTLS_REV: &str = "2530617844d44178c1cdf68b7e856146d7cd9eef";
+const ATTESTED_RUSTLS_REV: &str = "17067424680cb3aefba8add61d64b41a0c1a770a";
 
 fn locked_rustls_revs(lock: &str) -> Vec<String> {
     let mut revs = Vec::new();
@@ -29,18 +29,23 @@ fn locked_rustls_revs(lock: &str) -> Vec<String> {
 
 #[test]
 fn rustls_rev_in_cargo_lock_is_the_attested_one() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock");
-    let lock = std::fs::read_to_string(path).expect("workspace Cargo.lock is readable");
-    let revs = locked_rustls_revs(&lock);
-    assert!(
-        !revs.is_empty(),
-        "no git-sourced rustls entry in Cargo.lock: the pinned fork is gone, re-attest L1260"
-    );
-    for rev in &revs {
-        assert_eq!(
-            rev, ATTESTED_RUSTLS_REV,
-            "rustls in Cargo.lock is {rev}, attested is {ATTESTED_RUSTLS_REV}: re-check the \
-             L1260 rustls assumption by hand, then update ATTESTED_RUSTLS_REV"
+    // The workspace lock and the default distribution's lock: both link the same rustls fork.
+    for lock_path in [
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/default/Cargo.lock"),
+    ] {
+        let lock = std::fs::read_to_string(lock_path).expect("Cargo.lock is readable");
+        let revs = locked_rustls_revs(&lock);
+        assert!(
+            !revs.is_empty(),
+            "no git-sourced rustls entry in {lock_path}: the pinned fork is gone, re-attest L1260"
         );
+        for rev in &revs {
+            assert_eq!(
+                rev, ATTESTED_RUSTLS_REV,
+                "rustls in {lock_path} is {rev}, attested is {ATTESTED_RUSTLS_REV}: re-check the \
+                 L1260 rustls assumption by hand, then update ATTESTED_RUSTLS_REV"
+            );
+        }
     }
 }

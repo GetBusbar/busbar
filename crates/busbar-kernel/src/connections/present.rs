@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use busbar_plugin_sdk::fail::refused::R_CONNECT_REQUIRED;
-use busbar_plugin_sdk::host_side::caller::Caller;
+use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 use busbar_ports::auth::{OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 
@@ -35,6 +35,11 @@ pub enum CallerPresented {
     /// R_CONNECT_REQUIRED, followed by this `RF_CONNECT_URL`. `None` = no address can be minted for it (the
     /// anonymous subject, no principal, no `public_url`, or the store would not keep the row).
     ConnectRequired(Option<Box<str>>),
+    /// IF §12.12 C1: the binding's style connects after the member's challenge (STYLE_CHALLENGE) and the
+    /// subject holds no grant: the attempt goes to the member uncredentialed, once, with nothing presented. The
+    /// member's challenge then sends the caller to connect ([`SeatGrants::challenged`]); a member that answers
+    /// without one serves the caller anonymously.
+    Uncredentialed,
     /// Anything else (the store could not answer or keep the grant, the auth instance failed): the attempt is
     /// refused and nothing is sent.
     Failed,
@@ -60,6 +65,26 @@ fn named(subject: &str) -> bool {
 }
 
 impl<R: PluginRecords> SeatGrants<R> {
+    /// Subscribe before reading/presenting a grant, so a same-node revoke during the
+    /// open cannot leave the resulting stream alive. Lag fails closed; other subjects
+    /// and plane namespaces do not end this caller's stream.
+    pub fn revoked(&self, subject: &str, upstream: &str) -> BoxFut<'static, ()> {
+        let mut events = self.connections.revoked.subscribe();
+        let key = super::grant_binding(&self.who.plugin, &self.who.name, subject, upstream)
+            .map(|binding| busbar_contract::crypto::sha256(&binding));
+        Box::pin(async move {
+            let Some(key) = key else {
+                return;
+            };
+            loop {
+                match events.recv().await {
+                    Ok(revoked) if revoked != key => continue,
+                    _ => return,
+                }
+            }
+        })
+    }
+
     /// The connect-required answer for `subject`, with the address minted for it when one can be.
     async fn required(&self, plane: &Caller<'_>, subject: &str, upstream: &str) -> CallerPresented {
         CallerPresented::ConnectRequired(
@@ -92,6 +117,8 @@ impl<R: PluginRecords> SeatGrants<R> {
         }
         let grant = match self.connections.read_grant(&plane, subject, upstream).await {
             Ok(Some(grant)) => grant,
+            // C1: a STYLE_CHALLENGE binding dials first and connects after the member's challenge.
+            Ok(None) if auth.challenge => return CallerPresented::Uncredentialed,
             Ok(None) => return self.required(&plane, subject, upstream).await,
             Err(_) => return CallerPresented::Failed,
         };
@@ -124,5 +151,28 @@ impl<R: PluginRecords> SeatGrants<R> {
             }
             Err(_) => CallerPresented::Failed,
         }
+    }
+}
+
+impl<R: PluginRecords> SeatGrants<R> {
+    /// IF §12.12 C1-C6: what the member's `challenge` (F_MEMBER_REFUSAL with FC_AUTH) settles for `subject`'s
+    /// caller-mode binding to `upstream` ([`StoreConnections::challenged`]), on an attempt that `presented` the
+    /// subject's grant (`false` = the C1 uncredentialed first contact). The anonymous subject and a request with no
+    /// principal hold no connection: nothing is settled.
+    pub async fn challenged(
+        &self,
+        cx: CallCx,
+        subject: Option<&str>,
+        upstream: &str,
+        challenge: &str,
+        presented: bool,
+    ) -> super::challenge::Challenged {
+        let Some(subject) = subject.filter(|subject| named(subject)) else {
+            return super::challenge::Challenged::Ignored;
+        };
+        let plane = self.who.caller_until(cx.deadline);
+        self.connections
+            .challenged(cx, &plane, subject, upstream, challenge, presented)
+            .await
     }
 }

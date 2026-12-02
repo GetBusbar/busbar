@@ -133,6 +133,7 @@ pub mod probe;
 )]
 pub mod pump;
 pub mod registry;
+pub(crate) mod row_seal;
 pub mod seal;
 // busbar:request-path
 #[cfg_attr(
@@ -517,6 +518,7 @@ pub mod preflight;
     )
 )]
 pub mod router;
+mod security_headers;
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "fixtures")]
 #[path = "tests/tests.rs"]

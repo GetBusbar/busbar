@@ -6384,6 +6384,7 @@ mod credential_owner_split {
                 scoped: false,
                 per_request: false,
                 framed: false,
+                challenge: false,
             }),
         });
         let logins: Vec<(&str, Arc<dyn busbar_ports::auth::AuthPort>)> =

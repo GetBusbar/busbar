@@ -1044,6 +1044,32 @@ fn validate_limits_with(
                 ).into());
     }
 
+    if limits.caller_watch_reauth_s == 0
+        || std::time::Instant::now()
+            .checked_add(std::time::Duration::from_secs(limits.caller_watch_reauth_s))
+            .is_none()
+    {
+        errors.push(
+            coded::config_setting_out_of_range(
+                "limits.caller_watch_reauth_s must be a positive representable duration",
+            )
+            .into(),
+        );
+    }
+    if limits.plane_watch_lines > 4096 {
+        errors.push(
+            coded::config_setting_out_of_range("limits.plane_watch_lines must be at most 4096")
+                .into(),
+        );
+    }
+    if limits.watch_memory_bytes > isize::MAX as usize {
+        errors.push(
+            coded::config_setting_out_of_range(
+                "limits.watch_memory_bytes exceeds addressable storage",
+            )
+            .into(),
+        );
+    }
     if limits.request_body_max_bytes < REQUEST_BODY_MAX_BYTES_FLOOR {
         errors.push(coded::config_setting_out_of_range(format!(
             "limits.request_body_max_bytes ({}) is below the {REQUEST_BODY_MAX_BYTES_FLOOR}-byte floor \
@@ -1095,6 +1121,9 @@ fn validate_limits_with(
 
 fn validate_limit_ceilings(limits: &crate::config::LimitsResolved, errors: &mut Vec<String>) {
     let crate::config::LimitsResolved {
+        caller_watch_reauth_s: _,
+        plane_watch_lines: _,
+        watch_memory_bytes: _,
         upstream_request_timeout_secs,
         idle_conn_timeout_secs,
         hard_down_cooldown_secs,

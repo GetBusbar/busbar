@@ -6,7 +6,7 @@
 
 use crate::adapters::export::decode_describe;
 use crate::instance::Described;
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::secure::SecureJson;
 use busbar_plugin_sdk::export::{tag, M_DELIVER, M_RENDER, STREAM_METRICS};
 use busbar_plugin_sdk::records::{Records, Reply, Writer as _};
 use busbar_plugin_sdk::types::KindCode;
@@ -64,24 +64,29 @@ fn export_image() -> Described {
 
 #[test]
 fn core_writes_the_producer_scopes_at_d_scopes_path() {
-    let mut v = json::parse_value(br#"{"listen":"x"}"#).unwrap();
+    let mut v = SecureJson::parse(br#"{"listen":"x"}"#).unwrap();
     export_image()
         .write_core_values(&mut v, None, &[], &[], None, "prom")
         .expect("written");
     for (i, s) in PRODUCER_SCOPES.iter().enumerate() {
-        let at = |member: &str| json::pointer(&v, &format!("/scopes/{i}/{member}")).cloned();
+        let at = |member: &str| v.pointer(&format!("/scopes/{i}/{member}"));
         assert_eq!(
             at("scope").and_then(|n| n.as_u64()),
             Some(u64::from(s.scope))
         );
-        assert_eq!(at("path").as_ref().and_then(|p| p.as_str()), Some(s.path));
+        assert_eq!(
+            at("path").and_then(|p| p.as_text()).map(|p| p.expose()),
+            Some(s.path)
+        );
     }
-    assert!(json::pointer(&v, &format!("/scopes/{}", PRODUCER_SCOPES.len())).is_none());
+    assert!(v
+        .pointer(&format!("/scopes/{}", PRODUCER_SCOPES.len()))
+        .is_none());
 }
 
 #[test]
 fn the_operator_may_not_write_the_scopes_position() {
-    let mut v = json::parse_value(br#"{"scopes":[{"scope":9,"path":"/elsewhere"}]}"#).unwrap();
+    let mut v = SecureJson::parse(br#"{"scopes":[{"scope":9,"path":"/elsewhere"}]}"#).unwrap();
     assert!(export_image()
         .write_core_values(&mut v, None, &[], &[], None, "prom")
         .is_err());

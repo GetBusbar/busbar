@@ -268,7 +268,98 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncRead for TrackedTls<IO> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.funded(|stream| stream.poll_read(cx, buf), Poll::is_pending)
+        self.funded(
+            |mut stream| {
+                let read = stream.as_mut().poll_read(cx, buf);
+                answer_read(stream, cx, read)
+            },
+            Poll::is_pending,
+        )
+    }
+}
+
+/// Send what the session queued while reading. rustls answers some records itself: a TLS 1.2
+/// renegotiation request with a no_renegotiation warning (RFC 5246 section 7.2.2), and a broken
+/// record with its fatal alert (RFC 8446 section 6.2). tokio-rustls's read path never writes the
+/// warning and makes only one best-effort write of the alert, so the answer waited for a write
+/// that a connection waiting for its peer never makes, and the peer waited for the answer. A
+/// TLS 1.3 KeyUpdate(update_requested) is answered only at the next write (RFC 8446 section
+/// 4.6.3), so it is moved to the send queue first.
+/// The read's own result wins: data already read is returned even if this flush fails (the next
+/// write reports the failure), and a read error is returned as it was. A read still waiting for
+/// its peer returns a failed flush, because the connection cannot answer any more.
+fn answer_read<IO: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: Pin<&mut tokio_rustls::TlsStream<IO>>,
+    cx: &mut Context<'_>,
+    read: Poll<io::Result<()>>,
+) -> Poll<io::Result<()>> {
+    // A KeyUpdate answer waits for the next write; a server waiting for its peer makes none.
+    match stream.as_mut().get_mut() {
+        tokio_rustls::TlsStream::Client(client) => {
+            crypto::queue_key_update_answer(client.get_mut().1)
+        }
+        tokio_rustls::TlsStream::Server(server) => {
+            crypto::queue_key_update_answer(server.get_mut().1)
+        }
+    }
+    if !(*stream).get_ref().1.wants_write() {
+        return read;
+    }
+    let sent = match stream.as_mut().get_mut() {
+        tokio_rustls::TlsStream::Client(client) => {
+            let (io, session) = client.get_mut();
+            send_queued(io, &mut **session, cx)
+        }
+        tokio_rustls::TlsStream::Server(server) => {
+            let (io, session) = server.get_mut();
+            send_queued(io, &mut **session, cx)
+        }
+    };
+    match (read, sent) {
+        (Poll::Pending, Poll::Ready(Err(error))) => Poll::Ready(Err(error)),
+        (read, _) => read,
+    }
+}
+
+/// Write the session's queued records straight to the carrier until none is left. tokio-rustls's
+/// flush first flushes the session's plaintext writer, which refuses once the session has failed,
+/// so the rest of a fatal alert its read wrote in part never left.
+fn send_queued<IO: AsyncWrite + Unpin, D>(
+    io: &mut IO,
+    session: &mut rustls::ConnectionCommon<D>,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>> {
+    let mut carrier = PollWriter { io, cx };
+    while session.wants_write() {
+        match session.write_tls(&mut carrier) {
+            Ok(0) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
+            Err(error) => return Poll::Ready(Err(error)),
+        }
+    }
+    Pin::new(&mut *carrier.io).poll_flush(carrier.cx)
+}
+
+/// A carrier write in a poll: `Pending` is `WouldBlock` to rustls's `write_tls`.
+struct PollWriter<'a, 'c, IO> {
+    io: &'a mut IO,
+    cx: &'a mut Context<'c>,
+}
+
+impl<IO: AsyncWrite + Unpin> io::Write for PollWriter<'_, '_, IO> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match Pin::new(&mut *self.io).poll_write(self.cx, bytes) {
+            Poll::Ready(written) => written,
+            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match Pin::new(&mut *self.io).poll_flush(self.cx) {
+            Poll::Ready(flushed) => flushed,
+            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
+        }
     }
 }
 

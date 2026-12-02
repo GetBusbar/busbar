@@ -20,15 +20,15 @@
 //! an attachment reads as [`ChannelMsg::Ended`]). A generation nothing is attached to for the upstream's idle time
 //! is closed without counting as an end.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_sdk::plane::{
-    CARRIER_STDIO, CH_PER_CALLER, CH_SERIAL, DX_BROADCAST, DX_FINAL, DX_OUTSTANDING, DX_RESIGHT,
-    P_SIGNAL, P_TEXT,
+    CARRIER_STDIO, CH_PER_CALLER, CH_SERIAL, CH_WATCH, DX_BROADCAST, DX_FINAL, DX_OUTSTANDING,
+    DX_RESIGHT, P_SIGNAL, P_TEXT,
 };
 use busbar_ports::plane::core_carrier;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
@@ -48,6 +48,16 @@ use crate::upstreams::{UpstreamDef, DEFAULT_IDLE_S};
 /// The longest channel key (§8.6 ChanRec).
 pub const MAX_KEY: usize = 128;
 
+/// A held stream that ends cleanly sooner than this after it opened counts as an end of the channel (the respawn
+/// window paces its reopen and holds it off after the fifth): a member that answers and closes at once is not
+/// re-requested in a tight loop (PT2B review #10). A longer stream's clean end (a member's own stream lifetime) is not
+/// counted.
+const SHORT_STREAM: Duration = Duration::from_secs(10);
+
+/// How long a per-caller held request lives at most (see [`ChannelDriver::with_caller_reauth`]): a subject's
+/// revoked or expired grant stops being presented within this, on every replica (the next open re-reads it).
+pub const CALLER_REAUTH: Duration = Duration::from_secs(60);
+
 /// How many inbound messages a slot buffers before delivery drops (counted).
 pub(crate) const SLOT_QUEUE: usize = 64;
 
@@ -63,6 +73,17 @@ pub struct Wire {
 /// working directory, a `LocalProgram` pin checked before the first byte is written) or sends the held request of a
 /// held-request (core_carrier::HTTP) one (every dial judged by the connector's guard).
 pub trait Wires: Send + Sync + 'static {
+    fn available(&self, _upstream: &UpstreamDef) -> bool {
+        true
+    }
+    fn open_held<'a>(
+        &'a self,
+        upstream: &'a UpstreamDef,
+        req: &'a ChannelReq<'a>,
+        _storage: busbar_contract::storage::StorageSource,
+    ) -> BoxFut<'a, Result<Wire, RecordsDenied>> {
+        self.open(upstream, req)
+    }
     fn open<'a>(
         &'a self,
         upstream: &'a UpstreamDef,
@@ -136,10 +157,76 @@ impl ChannelEntry {
     }
 }
 
+/// The channel table and what lives under its one lock: the entries by key, each member's hold quotas (C.4 N2),
+/// and the held channels kept alive for their retry window after a failed open or a wire that failed.
+#[derive(Default)]
+struct Table {
+    entries: HashMap<ChanKey, ChannelEntry>,
+    quotas: super::watch::Budget,
+    /// (until, channel): a failed held channel's respawn history outlives its last holder for the window.
+    cooling: VecDeque<(Instant, Arc<Channel>)>,
+}
+
+/// The one lock over the [`Table`].
+type Tables = Mutex<Table>;
+
+impl Table {
+    /// Takes out the cooled channels whose window passed, for the caller to drop once the table is unlocked (a
+    /// channel's drop locks the table).
+    fn expired(&mut self, now: Instant) -> Vec<Arc<Channel>> {
+        let mut gone = Vec::new();
+        while self.cooling.front().is_some_and(|(until, _)| *until <= now) {
+            if let Some((_, channel)) = self.cooling.pop_front() {
+                gone.push(channel);
+            }
+        }
+        gone
+    }
+}
+
+/// One hold line's place in its member's quota (C.4 N2): released when the channel that reserved it is dropped.
+pub(super) struct Lease {
+    table: std::sync::Weak<Tables>,
+    member: Box<str>,
+    resource: usize,
+    /// The subject a per-caller hold counts against (its per-subject cap), if any.
+    subject: Option<[u8; 32]>,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(table) = self.table.upgrade() {
+            table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .quotas
+                .release(&self.member, self.resource, self.subject);
+        }
+    }
+}
+
 struct Channel {
     state: tokio::sync::Mutex<ChanState>,
-    _key: Charge,
     policy: JoinPolicy,
+    table: std::sync::Weak<Tables>,
+    identity: ChanKey,
+}
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        // Commands retain history until redeclaration. Held entries are weak, and remove only
+        // their own incarnation: an older generation must never delete its replacement.
+        if self.identity.command.is_some() {
+            return;
+        }
+        if let Some(table) = self.table.upgrade() {
+            let mut table = table.lock().unwrap_or_else(PoisonError::into_inner);
+            if matches!(table.entries.get(&self.identity), Some(ChannelEntry::Held(weak)) if std::ptr::eq(weak.as_ptr(), self))
+            {
+                table.entries.remove(&self.identity);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,6 +241,10 @@ struct ChanState {
     respawn: Respawn,
     live: Option<Arc<Generation>>,
     generations: u64,
+    /// The channel key a participant's unit funds (its first participant reserves it).
+    participant: Option<Charge>,
+    /// A hold's line: the instance watch account's key and the member's quota (the first hold reserves it).
+    watch: Option<(Charge, Lease)>,
 }
 
 /// One incarnation of a channel: a child or a request, until it ends.
@@ -162,6 +253,10 @@ struct Generation {
     number: u64,
     link: Arc<Link>,
     slots: Mutex<HashMap<u64, mpsc::Sender<ChannelMsg>>>,
+    read_account: Option<Arc<super::budget::ChannelReadAccount>>,
+    watched: AtomicBool,
+    first_message: AtomicBool,
+    first: Notify,
     next_slot: AtomicU64,
     alive: AtomicBool,
     stopping: AtomicBool,
@@ -183,8 +278,11 @@ impl Generation {
 pub struct ChannelDriver {
     shared: Arc<Shared>,
     wires: Arc<dyn Wires>,
-    channels: Mutex<HashMap<ChanKey, ChannelEntry>>,
+    channels: Arc<Tables>,
     held_generations: AtomicU64,
+    /// How long a per-caller (CH_PER_CALLER) held request lives before core ends it, so the next attach presents
+    /// the subject's credential afresh: the bound on a revoked or expired grant, across replicas.
+    caller_reauth: Duration,
 }
 
 impl ChannelDriver {
@@ -209,9 +307,25 @@ impl ChannelDriver {
                 events,
             }),
             wires,
-            channels: Mutex::new(HashMap::new()),
+            channels: Arc::new(Mutex::new(Table::default())),
             held_generations: AtomicU64::new(0),
+            caller_reauth: CALLER_REAUTH,
         }
+    }
+
+    pub fn with_watch_limits(self, limits: HashMap<Box<str>, super::watch::Limits>) -> Self {
+        self.channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .quotas = super::watch::Budget::new(limits);
+        self
+    }
+
+    /// Bound the lifetime of a caller-owned generation.
+    #[must_use]
+    pub fn with_caller_reauth(mut self, every: Duration) -> Self {
+        self.caller_reauth = every.min(Duration::from_secs(3600));
+        self
     }
 
     fn check_command(
@@ -237,6 +351,7 @@ impl ChannelDriver {
             .channels
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .entries
             .iter()
             .filter(|(key, _)| &*key.upstream == upstream)
             .filter_map(|(_, entry)| entry.get())
@@ -251,44 +366,90 @@ impl ChannelDriver {
         key: ChanKey,
         budget: &UnitBudget,
         policy: JoinPolicy,
+        watch: bool,
     ) -> Result<Arc<Channel>, RecordsDenied> {
-        let mut channels = self.channels.lock().unwrap_or_else(PoisonError::into_inner);
-        channels.retain(|key, entry| match entry {
-            ChannelEntry::Command(_) => key.command.as_ref().is_some_and(|proof| proof.is_live()),
-            ChannelEntry::Held(channel) => channel.strong_count() > 0,
-        });
-        if let Some(channel) = channels.get(&key).and_then(ChannelEntry::get) {
-            return if channel.policy == policy {
+        let mut table = self.channels.lock().unwrap_or_else(PoisonError::into_inner);
+        let expired = table.expired(Instant::now());
+        if let Some(channel) = table.entries.get(&key).and_then(ChannelEntry::get) {
+            drop(table);
+            drop(expired);
+            // H2: a hold's role is outside the channel's identity, and it takes the channel's CH_SERIAL as it is.
+            let joins = if watch {
+                channel.policy.carrier == policy.carrier
+                    && channel.policy.framing == policy.framing
+                    && channel.policy.flags & CH_PER_CALLER == policy.flags & CH_PER_CALLER
+            } else {
+                channel.policy == policy
+            };
+            return if joins {
                 Ok(channel)
             } else {
                 Err(RecordsDenied::Invalid)
             };
         }
-        channels.remove(&key);
-        if channels.len() >= 64 {
+        // A replaced command entry holds its channel, whose drop may lock the table: dropped once it is unlocked.
+        let replaced = table.entries.remove(&key);
+        let claim = BudgetClaim {
+            keys: 1,
+            ..BudgetClaim::default()
+        };
+        let charge = if watch {
+            None
+        } else if let Ok(charge) = budget.reserve(claim, None) {
+            Some(charge)
+        } else {
+            drop(table);
+            drop((replaced, expired));
             return Err(RecordsDenied::Unavailable);
-        }
-        let charge = budget
-            .reserve(
-                BudgetClaim {
-                    keys: 1,
-                    ..BudgetClaim::default()
-                },
-                None,
-            )
-            .map_err(|_| RecordsDenied::Unavailable)?;
+        };
         let channel = Arc::new(Channel {
-            state: tokio::sync::Mutex::new(ChanState::default()),
-            _key: charge,
+            state: tokio::sync::Mutex::new(ChanState {
+                participant: charge,
+                ..ChanState::default()
+            }),
             policy,
+            table: Arc::downgrade(&self.channels),
+            identity: key.clone(),
         });
         let entry = if key.command.is_some() {
             ChannelEntry::Command(channel.clone())
         } else {
             ChannelEntry::Held(Arc::downgrade(&channel))
         };
-        channels.insert(key, entry);
+        table.entries.insert(key, entry);
+        drop(table);
+        drop((replaced, expired));
         Ok(channel)
+    }
+
+    fn reserve_watch(
+        &self,
+        upstream: &str,
+        key: &str,
+        subject: Option<[u8; 32]>,
+    ) -> Result<(Charge, Lease), RecordsDenied> {
+        let resource = self
+            .channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .quotas
+            .reserve(upstream, key, subject)
+            .ok_or(RecordsDenied::Unavailable)?;
+        let member = Lease {
+            table: Arc::downgrade(&self.channels),
+            member: upstream.into(),
+            resource,
+            subject,
+        };
+        let charge = self
+            .shared
+            .budget
+            .watch_reserve(BudgetClaim {
+                keys: 1,
+                ..BudgetClaim::default()
+            })
+            .map_err(|_| RecordsDenied::Unavailable)?;
+        Ok((charge, member))
     }
 
     /// The live generation of `channel`, or a new one: a stdio child waits out its respawn delay and refuses
@@ -313,9 +474,14 @@ impl ChannelDriver {
             }
         }
         state.live = None;
-        if stdio {
+        if stdio || req.flags & CH_WATCH != 0 {
             loop {
-                match state.respawn.next(Instant::now()) {
+                let next = if stdio {
+                    state.respawn.next(Instant::now())
+                } else {
+                    state.respawn.next_held(Instant::now())
+                };
+                match next {
                     Spawn::Now => break,
                     Spawn::After(wait) => tokio::time::sleep(wait).await,
                     Spawn::Tripped => return Err(RecordsDenied::Unavailable),
@@ -323,16 +489,51 @@ impl ChannelDriver {
             }
         }
         self.check_command(req, upstream)?;
-        let source = req.budget.storage();
-        let framer =
-            Framer::new(framing, source.clone()).map_err(|_| RecordsDenied::Unavailable)?;
+        // An existing participant generation keeps its original account until a hold can fund
+        // promotion. A new hold reserves its separate line quota before any wire opens.
+        if req.flags & CH_WATCH != 0 && state.watch.is_none() {
+            state.watch = Some(self.reserve_watch(&upstream.name, req.key, key.subject)?);
+        }
+        let read_account = (!stdio)
+            .then(|| super::budget::ChannelReadAccount::new(req.budget, &self.shared.budget));
+        if req.flags & CH_WATCH != 0 {
+            read_account
+                .as_ref()
+                .ok_or(RecordsDenied::Invalid)?
+                .promote()
+                .map_err(|_| RecordsDenied::Unavailable)?;
+        }
+        let source = read_account
+            .as_ref()
+            .map_or_else(|| req.budget.storage(), |account| account.source());
+        let framer = Framer::bounded(
+            framing,
+            source.clone(),
+            if req.flags & CH_WATCH != 0 {
+                64 << 10
+            } else {
+                super::frame::MAX_MESSAGE
+            },
+        )
+        .map_err(|_| RecordsDenied::Unavailable)?;
         let read_buffer = OutputBuffer::with_source(&source, 16 * 1024)
             .map_err(|_| RecordsDenied::Unavailable)?;
-        let wire = match self.wires.open(upstream, req).await {
+        let opened_at = tokio::time::Instant::now();
+        let opened = if stdio {
+            self.wires.open(upstream, req).await
+        } else {
+            self.wires.open_held(upstream, req, source.clone()).await
+        };
+        let wire = match opened {
             Ok(wire) => wire,
             Err(denied) => {
-                if stdio && state.respawn.ended(Instant::now()) {
-                    self.shared.events.tripped(&upstream.name);
+                if stdio || req.flags & CH_WATCH != 0 {
+                    if state.respawn.ended(Instant::now()) {
+                        self.shared.events.tripped(&upstream.name);
+                    }
+                    if !stdio {
+                        cool(&channel.table, Arc::clone(channel));
+                    }
                 }
                 return Err(denied);
             }
@@ -361,6 +562,10 @@ impl ChannelDriver {
             number,
             link,
             slots: Mutex::new(HashMap::new()),
+            read_account,
+            watched: AtomicBool::new(req.flags & CH_WATCH != 0),
+            first_message: AtomicBool::new(false),
+            first: Notify::new(),
             next_slot: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             stopping: AtomicBool::new(false),
@@ -371,20 +576,39 @@ impl ChannelDriver {
             subject: key.subject,
         });
         state.live = Some(Arc::clone(&generation));
-        let idle = match (&upstream.command, stdio) {
-            (Some(command), true) => Some(Duration::from_secs(if command.idle_s == 0 {
-                DEFAULT_IDLE_S
-            } else {
-                command.idle_s
-            })),
-            _ => None,
-        };
+        // A generation nothing is attached to for the idle time is closed (not an end the respawn schedule
+        // counts): at the upstream's `command.idle_s` (0, or no command: the default). A stdio child has one only
+        // with a command; a held request always does, so a held stream never outlives its last attachment by more
+        // than that.
+        let idle_s =
+            upstream
+                .command
+                .as_ref()
+                .map_or(DEFAULT_IDLE_S, |command| match command.idle_s {
+                    0 => DEFAULT_IDLE_S,
+                    idle_s => idle_s,
+                });
+        let idle = (!stdio || upstream.command.is_some()).then(|| Duration::from_secs(idle_s));
         let run = Run {
+            opened_at,
             shared: Arc::clone(&self.shared),
             channel: Arc::clone(channel),
             generation: Arc::clone(&generation),
             stdio,
             idle,
+            reopen: (!stdio).then(|| HeldOpen {
+                wires: self.wires.clone(),
+                upstream: upstream.clone(),
+                budget: req.budget.clone(),
+                flags: req.flags,
+                framing: req.framing,
+                key: req.key.into(),
+                subject: req.subject,
+                principal: req.principal.map(Into::into),
+                head: req.head.rest().to_vec(),
+                storage: source.clone(),
+            }),
+            reauth: (!stdio && key.subject.is_some()).then_some(self.caller_reauth),
         };
         tokio::spawn(run.run(wire, queue, framer, read_buffer));
         Ok(generation)
@@ -398,18 +622,89 @@ impl ChannelDriver {
         framing: Framing,
         key: &ChanKey,
     ) -> Result<Attachment, RecordsDenied> {
+        if req.flags & CH_WATCH == 0 {
+            let mut state = channel.state.lock().await;
+            if state.participant.is_none() {
+                state.participant = Some(
+                    req.budget
+                        .reserve(
+                            BudgetClaim {
+                                keys: 1,
+                                ..BudgetClaim::default()
+                            },
+                            None,
+                        )
+                        .map_err(|_| RecordsDenied::Unavailable)?,
+                );
+            }
+        }
         // Reserve before a child/request can open or a greeting can be claimed. The same actual
         // unit owns this lease while waiting and after publication; cancellation drops it.
-        let lease = req
-            .budget
-            .reserve(
-                BudgetClaim {
-                    leases: 1,
-                    ..BudgetClaim::default()
+        let claim = BudgetClaim {
+            leases: 1,
+            ..BudgetClaim::default()
+        };
+        let lease = if req.flags & CH_WATCH != 0 {
+            self.shared.budget.watch_reserve(claim)
+        } else {
+            req.budget.reserve(claim, None)
+        }
+        .map_err(|_| RecordsDenied::Unavailable)?;
+        if req.flags & CH_WATCH != 0 {
+            let generation = self
+                .generation(channel, upstream, req, framing, key)
+                .await?;
+            {
+                let mut state = channel.state.lock().await;
+                let new = if state.watch.is_none() {
+                    Some(self.reserve_watch(&upstream.name, req.key, key.subject)?)
+                } else {
+                    None
+                };
+                // On refusal the temporary quota reservations drop and existing participants
+                // retain every byte of their old account. A repeated hold pays no second charge.
+                generation
+                    .read_account
+                    .as_ref()
+                    .ok_or(RecordsDenied::Invalid)?
+                    .promote()
+                    .map_err(|_| RecordsDenied::Unavailable)?;
+                if let Some(new) = new {
+                    state.watch = Some(new);
+                }
+            }
+            generation.watched.store(true, Ordering::Release);
+            let (tx, rx) = mpsc::channel(1);
+            let attachment = Attachment::linked_reserved(
+                generation.link.clone(),
+                req.budget.clone(),
+                lease,
+                super::AttachAt {
+                    generation: generation.number,
+                    slot: 0,
+                    greet: false,
                 },
-                None,
-            )
-            .map_err(|_| RecordsDenied::Unavailable)?;
+                bytes::Bytes::new(),
+                rx,
+            )?;
+            // The hold's receiver ends with the generation (or when it can no longer be held: past MAX_FANOUT).
+            if !generation.alive.load(Ordering::Acquire) || !generation.link.keep(tx) {
+                return Err(RecordsDenied::Unavailable);
+            }
+            loop {
+                // Register before testing the condition so the first frame cannot race this waiter.
+                let notified = generation.first.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !generation.alive.load(Ordering::Acquire) {
+                    return Err(RecordsDenied::Unavailable);
+                }
+                if generation.first_message.load(Ordering::Acquire) {
+                    return Ok(attachment);
+                }
+                notified.await;
+            }
+        }
         'generations: loop {
             self.check_command(req, upstream)?;
             let generation = self
@@ -498,12 +793,29 @@ impl UpstreamChannels for ChannelDriver {
             if instance != self.shared.instance || !self.shared.budget.accepts_unit(req.budget) {
                 return Err(RecordsDenied::Invalid);
             }
+            if req.flags & CH_WATCH != 0 && !self.wires.available(upstream) {
+                return Err(RecordsDenied::Unavailable);
+            }
             let framing = Framing::of(req.framing).ok_or(RecordsDenied::Invalid)?;
             if !matches!(req.carrier, CARRIER_STDIO | core_carrier::HTTP) || req.key.len() > MAX_KEY
             {
                 return Err(RecordsDenied::Invalid);
             }
+            if req.flags & CH_WATCH != 0 && req.carrier == CARRIER_STDIO {
+                return Err(RecordsDenied::Invalid);
+            }
             let subject = if req.flags & CH_PER_CALLER != 0 {
+                if req.flags & CH_WATCH != 0 {
+                    let principal = req
+                        .principal
+                        .filter(|subject| {
+                            !subject.is_empty() && *subject != crate::auth::native_chain::ANONYMOUS
+                        })
+                        .ok_or(RecordsDenied::Invalid)?;
+                    if req.subject != Some(busbar_contract::crypto::sha256(principal.as_bytes())) {
+                        return Err(RecordsDenied::Invalid);
+                    }
+                }
                 Some(req.subject.ok_or(RecordsDenied::Invalid)?)
             } else {
                 None
@@ -518,10 +830,11 @@ impl UpstreamChannels for ChannelDriver {
             };
             let policy = JoinPolicy {
                 carrier: req.carrier,
-                flags: req.flags,
+                flags: req.flags & !CH_WATCH,
                 framing: req.framing,
             };
-            let channel = self.channel(key.clone(), req.budget, policy)?;
+            let channel =
+                self.channel(key.clone(), req.budget, policy, req.flags & CH_WATCH != 0)?;
             let until = tokio::time::Instant::from_std(deadline);
             match tokio::time::timeout_at(until, self.join(&channel, upstream, &req, framing, &key))
                 .await
@@ -533,22 +846,78 @@ impl UpstreamChannels for ChannelDriver {
     }
 }
 
+/// A failed held channel keeps its retry history for the window (H8 hold-off): the table holds it until then.
+fn cool(table: &std::sync::Weak<Tables>, channel: Arc<Channel>) {
+    let Some(table) = table.upgrade() else {
+        return;
+    };
+    let now = Instant::now();
+    let mut held = table.lock().unwrap_or_else(PoisonError::into_inner);
+    held.cooling
+        .push_back((now + super::respawn::WINDOW, channel));
+    let expired = held.expired(now);
+    drop(held);
+    drop(expired);
+}
+
 /// How a generation's reader stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum End {
     /// The wire ended or failed: a child exit, a dropped request.
     Wire,
+    /// The far end closed its successful response cleanly.
+    Eof,
     /// Nothing was attached for the idle time: core closed it; not an end of the child.
     Idle,
 }
 
 /// The tasks of one generation.
 struct Run {
+    opened_at: tokio::time::Instant,
     shared: Arc<Shared>,
     channel: Arc<Channel>,
     generation: Arc<Generation>,
     stdio: bool,
     idle: Option<Duration>,
+    reauth: Option<Duration>,
+    reopen: Option<HeldOpen>,
+}
+
+struct HeldOpen {
+    wires: Arc<dyn Wires>,
+    upstream: UpstreamDef,
+    budget: UnitBudget,
+    flags: u32,
+    framing: u32,
+    key: Box<str>,
+    subject: Option<[u8; 32]>,
+    principal: Option<Box<str>>,
+    head: Vec<u8>,
+    storage: busbar_contract::storage::StorageSource,
+}
+
+impl HeldOpen {
+    async fn open(&self) -> Result<Wire, RecordsDenied> {
+        let req = ChannelReq {
+            principal: self.principal.as_deref(),
+            command: None,
+            budget: &self.budget,
+            exchange: 0,
+            carrier: core_carrier::HTTP,
+            flags: self.flags,
+            framing: self.framing,
+            key: &self.key,
+            subject: self.subject,
+            head: busbar_plugin_sdk::records::Records::new(&self.head),
+        };
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            self.wires
+                .open_held(&self.upstream, &req, self.storage.clone()),
+        )
+        .await
+        .map_err(|_| RecordsDenied::Unavailable)?
+    }
 }
 
 impl Run {
@@ -562,57 +931,137 @@ impl Run {
         let Wire {
             mut read,
             write,
-            hold,
+            mut hold,
         } = wire;
         let writer = tokio::spawn(write_loop(Arc::clone(&self.generation), write, queue));
-        let poll = self.idle.map_or(Duration::from_secs(3600), |idle| {
-            (idle / 4).clamp(Duration::from_millis(10), Duration::from_secs(5))
-        });
+        let expires = self.opened_at + self.reauth.unwrap_or(Duration::from_secs(3600 * 24 * 365));
+        let poll = self
+            .idle
+            .into_iter()
+            .chain(self.reauth)
+            .min()
+            .map_or(Duration::from_secs(3600), |every| {
+                (every / 4).clamp(Duration::from_millis(10), Duration::from_secs(5))
+            });
         let mut check = tokio::time::Instant::now() + poll;
         let mut discard_tail = false;
         // The plane's DEMUX tail of each message, written into one buffer the run reuses.
         let mut tail = Vec::new();
-        let end = 'reads: loop {
-            if self.generation.stopping.load(Ordering::Acquire) {
-                break End::Wire;
-            }
-            let loan = match buf.read_loan() {
-                Ok(loan) => loan,
-                Err(_) => break End::Wire,
-            };
-            tokio::select! {
-                got = read.read(loan) => match got {
-                    Ok(0) | Err(_) => break End::Wire,
-                    Ok(n) => {
-                        buf.truncate(n);
-                        let mut bytes = buf.as_ref();
-                        loop {
-                            match framer.feed(&mut bytes) {
-                                Ok(Some(message)) => self.deliver(message, &mut tail).await,
-                                Ok(None) => break,
-                                Err(_) => { discard_tail = true; break 'reads End::Wire; }
+        // When the stream in hand opened: an end soon after it is a failure the respawn window counts (#10).
+        let mut stream_opened = Instant::now();
+        let end = 'streams: loop {
+            let end = 'reads: loop {
+                if self.generation.stopping.load(Ordering::Acquire) {
+                    break End::Wire;
+                }
+                if self.generation.watched.load(Ordering::Acquire)
+                    && framer.limit(64 << 10).is_err()
+                {
+                    discard_tail = true;
+                    break End::Wire;
+                }
+                let loan = match buf.read_loan() {
+                    Ok(loan) => loan,
+                    Err(_) => break End::Wire,
+                };
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep_until(expires), if self.reauth.is_some() => break End::Idle,
+                    got = read.read(loan) => match got {
+                        Ok(0) => break End::Eof,
+                        Err(_) => break End::Wire,
+                        Ok(n) => {
+                            buf.truncate(n);
+                            let mut bytes = buf.as_ref();
+                            loop {
+                                match framer.feed(&mut bytes) {
+                                    Ok(Some(message)) => self.deliver(message, &mut tail).await,
+                                    Ok(None) => break,
+                                    Err(_) => { discard_tail = true; break 'reads End::Wire; }
+                                }
                             }
-                        }
+                        },
                     },
-                },
-                () = self.generation.stop.notified() => break End::Wire,
-                () = tokio::time::sleep_until(check) => {
-                    check = tokio::time::Instant::now() + poll;
-                    if self.idle.is_some_and(|idle| self.generation.link.idle() >= idle) {
-                        break End::Idle;
+                    () = self.generation.stop.notified() => break End::Wire,
+                    () = tokio::time::sleep_until(check) => {
+                        check = tokio::time::Instant::now() + poll;
+                        if self.idle.is_some_and(|idle| self.generation.link.idle() >= idle) {
+                            break End::Idle;
+                        }
+                    }
+                }
+            };
+            if matches!(end, End::Wire | End::Eof) && !discard_tail {
+                if let Ok(Some(last)) = framer.finish() {
+                    self.deliver(last, &mut tail).await;
+                }
+            }
+            let has_holders = self.generation.link.holders();
+            if end == End::Eof && has_holders {
+                if let Some(reopen) = &self.reopen {
+                    // Close the previous wire before opening its replacement.
+                    drop(std::mem::replace(&mut read, Box::new(tokio::io::empty())));
+                    drop(std::mem::replace(&mut hold, Box::new(())));
+                    // A clean stream end keeps holders and the generation identity, and never loops tight: a stream
+                    // that ended within SHORT_STREAM of its open counts as an end under the respawn window, so a member
+                    // that answers and closes at once is reopened 100 ms doubling and then held off (its holds end);
+                    // a long stream's clean end waits the first delay. A caller-owned stream still ends at its reauth.
+                    let now = Instant::now();
+                    let next = {
+                        let mut state = self.channel.state.lock().await;
+                        if now.saturating_duration_since(stream_opened) < SHORT_STREAM
+                            && state.respawn.ended(now)
+                        {
+                            self.shared.events.tripped(&self.generation.upstream);
+                        }
+                        state.respawn.next_held(now)
+                    };
+                    let wait = match next {
+                        Spawn::Now => super::respawn::delay(1).unwrap_or(Duration::ZERO),
+                        Spawn::After(wait) => wait,
+                        Spawn::Tripped => break 'streams End::Wire,
+                    };
+                    let opening = async {
+                        tokio::time::sleep(wait).await;
+                        reopen.open().await
+                    };
+                    let opened = tokio::select! {
+                        biased;
+                        () = tokio::time::sleep_until(expires), if self.reauth.is_some() => break 'streams End::Idle,
+                        opened = opening => opened,
+                    };
+                    match opened {
+                        Ok(wire) => {
+                            read = wire.read;
+                            hold = wire.hold;
+                            stream_opened = Instant::now();
+                            match Framer::bounded(
+                                self.generation.framing,
+                                reopen.storage.clone(),
+                                64 << 10,
+                            ) {
+                                Ok(next) => framer = next,
+                                Err(_) => break 'streams End::Wire,
+                            }
+                            continue 'streams;
+                        }
+                        Err(_) => break 'streams End::Wire,
                     }
                 }
             }
+            break 'streams end;
         };
-        if end == End::Wire && !discard_tail {
-            if let Ok(Some(last)) = framer.finish() {
-                self.deliver(last, &mut tail).await;
-            }
-        }
         drop(read);
         let mut state = self.channel.state.lock().await;
-        if self.stdio && end == End::Wire && state.respawn.ended(Instant::now()) {
+        if self.stdio && matches!(end, End::Wire | End::Eof) && state.respawn.ended(Instant::now())
+        {
             self.shared.events.tripped(&self.generation.upstream);
+        }
+        if self.reopen.is_some() && end == End::Wire {
+            if state.respawn.ended(Instant::now()) {
+                self.shared.events.tripped(&self.generation.upstream);
+            }
+            cool(&self.channel.table, Arc::clone(&self.channel));
         }
         self.generation.alive.store(false, Ordering::Release);
         self.generation.stopping.store(true, Ordering::Release);
@@ -622,6 +1071,7 @@ impl Run {
         // actual future has dropped every queued/in-progress payload and its account guards.
         let _ = writer.await;
         self.generation.slots().clear();
+        self.generation.first.notify_waiters();
         self.generation.link.pass_on();
         if state
             .live
@@ -640,6 +1090,13 @@ impl Run {
         let generation = &self.generation;
         if generation.stopping.load(Ordering::Acquire) {
             return;
+        }
+        // Once per generation: its first message releases the holds waiting for it (M2). Every later message pays
+        // one relaxed load.
+        if !generation.first_message.load(Ordering::Relaxed)
+            && !generation.first_message.swap(true, Ordering::AcqRel)
+        {
+            generation.first.notify_waiters();
         }
         // The plane's `demux` is one direct entry on this task (a panic answers FAULT, a stuck entry is the
         // watchdog's).

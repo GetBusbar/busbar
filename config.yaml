@@ -398,13 +398,20 @@ pools:
 #   <name>: { module: <export-plugin>, settings: { } }
 
 # ── Response headers (optional; see docs/observability.md#response-headers) ────────────────────────
-# Every busbar-INJECTED response header is an opt-in toggle under `telemetry.response_headers`,
-# default OFF (each is an in-band busbar fingerprint, off by design so none can undercut backend
-# indistinguishability). Restart-to-apply.
+# Every busbar-INJECTED response header is set under `telemetry.response_headers`. Restart-to-apply.
+# The fingerprinting headers are opt-in, default OFF (each is an in-band busbar tell, off by design
+# so none can undercut backend indistinguishability):
 #   server_timing  — emit `Server-Timing: busbar;dur=<ms>` (busbar's own added latency).
+# The standard security headers are ON by default (they name nothing about the gateway) and never
+# replace a header the answer already carries:
+#   strict_transport_security — `Strict-Transport-Security: max-age=31536000` on TLS listeners only;
+#                               `include_subdomains` / `preload` opt in, `enabled: false` sends none.
+#   content_type_options      — `X-Content-Type-Options: nosniff` on every answer.
 # telemetry:
 #   response_headers:
 #     server_timing: true
+#     strict_transport_security: { enabled: true, max_age: 31536000, include_subdomains: false, preload: false }
+#     content_type_options: true
 
 # ── Groups: the ONE limit tree (optional) ────────────────────────────────────────────────────────
 # Named enforcement buckets forming an acyclic tree (parent chains AND together). A

@@ -76,7 +76,7 @@ the file is parsed.
   `NOT_MINE` `BAD_CREDENTIAL` `EXPIRED` `SECURITY_CHECK` `KEYS_STALE`, and `OK` (0). Any other name is an error.
 - **pairs** (`headers`, `fields`, `query` in a redirect expectation): `[["name", <bytes>], ...]`; each pair has
   exactly two elements.
-- **text substitutions**: see `{canary}`, `{file:<name>}` / `{dir}`, `{env:NAME}` and `{instance}` below.
+- **text substitutions**: see `{canary}`, `{file:<name>}` / `{dir}`, `{env:NAME}` and `{instance}` / `{instance_index}` below.
 
 ## Top level
 
@@ -310,13 +310,14 @@ text = "max_entries"
 
 [[store]]
 name = "empty dataset per instance"
-# `{instance}` in the settings is replaced by each opened instance's name (a file-backed store writes it into its path).
+# `{instance}` in the settings is replaced by each opened instance's name (a file-backed store writes it into its path),
+# `{instance_index}` by its ordinal in the suite's open order, from 1 for the check, never 0 (stores sharing one server isolate by it).
 settings = { path = "target/conformance/{instance}.db" }
 ```
 
 The store suite: C-STORE-INFO (cached info, clock authority), the persistence conformance slot-row cases (commit,
 read, scan, predicates, atomic commit when FB_ATOMIC_COMMIT), C13, C20; every case opens a fresh instance. The store
-suite alone replaces `{instance}`; other cases and kinds do not.
+suite alone replaces `{instance}` and `{instance_index}`; other cases and kinds do not.
 
 ### secret
 
