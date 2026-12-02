@@ -68,6 +68,11 @@ async fn open_config_store(
             .map_err(|error| failed(error.to_string()))?
             .into_exposed(&busbar_kernel::seal::lend()),
     );
+    let reach = busbar_kernel::appbuild::instance_reach(
+        cfg,
+        busbar_kernel::appbuild::STORE_INSTANCE,
+        busbar_kernel::appbuild::STORE_INSTANCE,
+    );
     let spec = busbar_plugin_loader::instance::InstanceSpec {
         store_migration: None,
         purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
@@ -84,6 +89,7 @@ async fn open_config_store(
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &reach,
     };
     opener
         .open_store(&spec)

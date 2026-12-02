@@ -114,6 +114,7 @@ fn open(name: &str, config: &str) -> Result<(), OpenError> {
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &[],
     };
     tokio::runtime::Builder::new_current_thread()
         .enable_time()

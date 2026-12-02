@@ -137,7 +137,8 @@ fn the_release_moves_each_abi_version_exactly_once_from_1_5_5() {
             kind.word()
         );
     }
-    assert_eq!(versions::CORE_MINOR, 0, "core's 1.6.0 line is first.0");
+    // Core 1.6.0 speaks 2.1: REC_SEALED added over the released 2.0 line (PM ABI ruling, 2 Dec).
+    assert_eq!(versions::CORE_MINOR, 1, "core's 1.6.0 line is first.1");
     assert_eq!(versions::CORE_CONTRACT.speaks.first, versions::CORE);
     for (kind, module) in [
         (

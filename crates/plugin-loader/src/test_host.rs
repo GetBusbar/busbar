@@ -349,6 +349,7 @@ impl NativeTransports {
             token_exchange_upstreams: &[],
             route_auth: None,
             expected_units: None,
+            private_reach: &[],
         };
         let needs = Arc::new(crate::chains::DeniedNeeds);
         let refs: Arc<dyn busbar_ports::binder::RefSource> = Arc::new(crate::chains::DeniedRefs);

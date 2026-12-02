@@ -151,6 +151,8 @@ mod c_login_outage;
 mod c_login_pkce;
 #[path = "c_mcp_argguard.rs"]
 mod c_mcp_argguard;
+#[path = "c_mcp_challenge.rs"]
+mod c_mcp_challenge;
 #[path = "c_mcp_connect.rs"]
 mod c_mcp_connect;
 #[path = "c_metric.rs"]

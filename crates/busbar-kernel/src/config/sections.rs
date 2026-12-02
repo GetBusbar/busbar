@@ -65,6 +65,10 @@ pub struct StoreCfg {
     /// and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// `private_reach` beside `module` (H-OUTBOUND-AUTHZ §3.10): the exact origins this instance may reach at a
+    /// private or loopback address, as written; parsed and stripped by [`super::min3::parse_min3`].
+    #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
+    pub private_reach: Option<busbar_contract::yaml::Value>,
 }
 impl StoreCfg {
     /// Borrow the exact authoring representation under concrete kernel authority.
@@ -78,11 +82,14 @@ impl StoreCfg {
             settings: F0,
             #[serde(skip_serializing_if = "Option::is_none")]
             insecure_transport: Option<&'a busbar_contract::yaml::Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            private_reach: Option<&'a busbar_contract::yaml::Value>,
         }
         View {
             module: &self.module,
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
+            private_reach: self.private_reach.as_ref(),
         }
     }
 }
@@ -135,6 +142,7 @@ impl<'de> Deserialize<'de> for StoreCfg {
                     module,
                     settings,
                     insecure_transport: None,
+                    private_reach: None,
                 })
             }
         }
@@ -182,6 +190,7 @@ impl<'de> Deserialize<'de> for SecretModuleCfg {
                     module,
                     settings,
                     insecure_transport: None,
+                    private_reach: None,
                 })
             }
         }
@@ -207,6 +216,10 @@ pub struct SecretModuleCfg {
     /// and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// `private_reach` beside `module` (H-OUTBOUND-AUTHZ §3.10): the exact origins this instance may reach at a
+    /// private or loopback address, as written; parsed and stripped by [`super::min3::parse_min3`].
+    #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
+    pub private_reach: Option<busbar_contract::yaml::Value>,
 }
 impl SecretModuleCfg {
     /// Borrow the exact authoring representation under concrete kernel authority.
@@ -220,11 +233,14 @@ impl SecretModuleCfg {
             settings: F0,
             #[serde(skip_serializing_if = "Option::is_none")]
             insecure_transport: Option<&'a busbar_contract::yaml::Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            private_reach: Option<&'a busbar_contract::yaml::Value>,
         }
         View {
             module: &self.module,
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
+            private_reach: self.private_reach.as_ref(),
         }
     }
 }
@@ -1180,6 +1196,10 @@ pub struct ExportDefCfg {
     /// and stripped by [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// `private_reach` beside `module` (H-OUTBOUND-AUTHZ §3.10): the exact origins this instance may reach at a
+    /// private or loopback address, as written; parsed and stripped by [`super::min3::parse_min3`].
+    #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
+    pub private_reach: Option<busbar_contract::yaml::Value>,
     /// `uninstalled:` — the operator's explicit, reasoned acceptance that no installed export plugin
     /// may answer to this instance's `module:` (UD-36, UD-64). With it, such an instance is skipped
     /// with a warning at every resolve (it exports nothing) instead of refusing the configuration;
@@ -1251,6 +1271,8 @@ impl ExportDefCfg {
             #[serde(skip_serializing_if = "Option::is_none")]
             insecure_transport: Option<&'a busbar_contract::yaml::Value>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            private_reach: Option<&'a busbar_contract::yaml::Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             uninstalled: Option<&'a UninstalledCfg>,
         }
         View {
@@ -1260,6 +1282,7 @@ impl ExportDefCfg {
             durable: &self.durable,
             settings: self.settings.authoring(seal),
             insecure_transport: self.insecure_transport.as_ref(),
+            private_reach: self.private_reach.as_ref(),
             uninstalled: self.uninstalled.as_ref(),
         }
     }

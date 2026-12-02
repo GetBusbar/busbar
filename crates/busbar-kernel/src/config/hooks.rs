@@ -72,6 +72,10 @@ pub struct HookDefCfg {
     /// [`super::min3::parse_min3`].
     #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
     pub insecure_transport: Option<busbar_contract::yaml::Value>,
+    /// `private_reach` beside `module` (H-OUTBOUND-AUTHZ §3.10): the exact origins this instance may reach at a
+    /// private or loopback address, as written; parsed and stripped by [`super::min3::parse_min3`].
+    #[serde(default, deserialize_with = "busbar_contract::yaml::untyped_option")]
+    pub private_reach: Option<busbar_contract::yaml::Value>,
     /// DESIGN-REFINE section 23: the one child request core runs for this hook (`need::op::CHILD`),
     /// on the serving plane's root term, route and member the operator names here. Core's key, never
     /// part of `settings`; judged by [`crate::hook_child::check_grant`]. Absent = no child.
