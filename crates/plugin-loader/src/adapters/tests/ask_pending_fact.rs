@@ -8,6 +8,9 @@
 //! with any other value, twice, with no to-client record, in any other answer, or from an image built below revision 5
 //! it is a plane fault.
 //!
+//! The compatibility twin: an answer that does not state it decodes to exactly the same items at revisions 1..=4 as at
+//! revision 5 (a revision 4 plugin is untouched).
+//!
 //! The fact is named by its number here: these tests state the rule before the item exists.
 
 use crate::adapters::plane::{decode_answer, Call};
@@ -70,6 +73,20 @@ fn asking(reply: &mut Reply) {
 
 fn refused(answer: &Result<Vec<String>, FaultReason>) -> bool {
     matches!(answer, Err(FaultReason::BadRecords(_)))
+}
+
+#[test]
+fn a_revision_4_piece_without_the_word_decodes_exactly_as_before() {
+    let upstream = Call::Piece(p::FROM_UPSTREAM);
+    let at_5 = decoded(upstream, SINCE, body).expect("a plain streamed piece");
+    assert_eq!(at_5.len(), 1, "{at_5:?}");
+    for revision in 1..SINCE {
+        assert_eq!(
+            decoded(upstream, revision, body),
+            Ok(at_5.clone()),
+            "revision {revision}: the same items, in the same order"
+        );
+    }
 }
 
 #[test]
