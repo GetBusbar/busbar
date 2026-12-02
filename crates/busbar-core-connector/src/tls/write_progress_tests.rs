@@ -583,3 +583,109 @@ async fn a_fatal_alert_rustls_queues_while_reading_is_sent_whole() {
     );
     assert!(script.written > 1);
 }
+
+/// tlsfuzzer "app data split, conversation with KeyUpdate msg" timed out: the client sends part
+/// of a request, then KeyUpdate(update_requested), and waits for the server's KeyUpdate before it
+/// sends the rest. rustls answers at its next write (RFC 8446 section 4.6.3), and a server waiting
+/// for the rest of the request makes none, so each side waited for the other.
+#[tokio::test]
+async fn a_key_update_answer_reaches_the_peer_while_the_server_waits_for_the_request() {
+    let rcgen::CertifiedKey { cert, signing_key } =
+        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let certificate = cert.der().clone();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(certificate.clone()).unwrap();
+    let key = rustls_pki_types::PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into();
+    let server_config = tls::server_config(|builder| {
+        crate::off_path::tls::select_server_output(
+            builder
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate], key)?,
+        )
+    })
+    .unwrap();
+    let client_config =
+        rustls::ClientConfig::builder_with_provider(server_config.crypto_provider().clone())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    let (client_io, server_io) = tokio::io::duplex(65536);
+    let plan = tls::write_progress::server_plan(&server_config).unwrap();
+    let credit = super::tests::storage()
+        .try_reserve(plan.requested_bytes())
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
+    let (server, client) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (client, server) = tokio::join!(
+            connector.connect(
+                rustls_pki_types::ServerName::try_from("localhost").unwrap(),
+                client_io
+            ),
+            super::write_progress::handshake(credit, || acceptor.accept(server_io)),
+        );
+        let mut server = server.expect("the fixture server handshake must succeed");
+        server
+            .stream_mut()
+            .flush()
+            .await
+            .expect("the fixture server flush must succeed");
+        (
+            server,
+            client.expect("the fixture client handshake must succeed"),
+        )
+    })
+    .await
+    .expect("the fixture TLS 1.3 handshakes and initial flush must complete");
+    let (mut stream, _reader) = TrackedTls::new(server, plan).unwrap();
+    let mut client = client;
+    // Take whatever the server sent after its handshake (tickets), so the next record is new.
+    let mut sink = [0u8; 64];
+    let _ = tokio::time::timeout(Duration::from_millis(300), client.read(&mut sink)).await;
+
+    client.write_all(b"GET").await.unwrap();
+    client.get_mut().1.refresh_traffic_keys().unwrap();
+    client.flush().await.unwrap();
+    let mut cx = Context::from_waker(futures::task::noop_waker_ref());
+    let mut bytes = [0u8; 16];
+    let mut got = Vec::new();
+    loop {
+        let mut read = ReadBuf::new(&mut bytes);
+        match Pin::new(&mut stream).poll_read(&mut cx, &mut read) {
+            Poll::Ready(Ok(())) => {
+                assert!(!read.filled().is_empty(), "the server read an early end");
+                got.extend_from_slice(read.filled());
+            }
+            Poll::Ready(Err(error)) => panic!("the server read failed: {error}"),
+            Poll::Pending => break,
+        }
+    }
+    assert_eq!(got, b"GET");
+    // The server now waits for the rest of the request; its KeyUpdate must already be on the wire.
+    let raw = client.get_mut().0;
+    let mut header = [0u8; 5];
+    tokio::time::timeout(Duration::from_secs(5), raw.read_exact(&mut header))
+        .await
+        .expect("the server's KeyUpdate answer never reached the peer while it waited")
+        .unwrap();
+    assert_eq!(
+        header[..3],
+        [23, 3, 3],
+        "the answer must be a TLS 1.3 record"
+    );
+    let mut record = header.to_vec();
+    record.resize(
+        5 + usize::from(u16::from_be_bytes([header[3], header[4]])),
+        0,
+    );
+    raw.read_exact(&mut record[5..]).await.unwrap();
+    let session = client.get_mut().1;
+    let mut input = &record[..];
+    while !input.is_empty() {
+        session.read_tls(&mut input).unwrap();
+    }
+    session
+        .process_new_packets()
+        .expect("the client must accept the server's KeyUpdate answer");
+}
