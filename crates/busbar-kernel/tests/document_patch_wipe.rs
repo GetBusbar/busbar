@@ -17,8 +17,8 @@ static WATCH: Watch = Watch::new();
 
 /// The decoded secret: only a decoder's output ever holds it whole.
 const CANARY: &[u8] = b"core-patch-escaped-canary-8c41f0e2b97d5a36";
-/// [`CANARY`] as the operator wrote it: its first `-` as the JSON escape `-`.
-const CANARY_TEXT: &[u8] = br"core-patch-escaped-canary-8c41f0e2b97d5a36";
+/// [`CANARY`] as the operator wrote it: its first `-` as the JSON escape `\u002d`.
+const CANARY_TEXT: &[u8] = br"core\u002dpatch-escaped-canary-8c41f0e2b97d5a36";
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+pub use crate::security_headers::{
+    configure_security_headers, stamp_security_headers, SecurityHeaders,
+};
+
 use axum::Router;
 
 use crate::off_path::router::base_data_router_scoped;
@@ -116,10 +120,10 @@ impl ServerTiming {
 
     /// The header's value as of now: `busbar;dur=<ms>`, written on the stack.
     #[must_use]
-    pub(crate) fn value(&self) -> ServerTimingValue {
+    pub(crate) fn value(&self) -> HeaderText {
         let total_us = crate::store::monotonic_ns().saturating_sub(self.start_ns) / 1000;
         let upstream_us = self.upstream_us.load(std::sync::atomic::Ordering::Relaxed);
-        let mut value = ServerTimingValue::default();
+        let mut value = HeaderText::default();
         // `busbar;dur=` plus at most 20 integer digits and `.NNN` fits the buffer.
         let _ = std::fmt::Write::write_fmt(
             &mut value,
@@ -132,15 +136,15 @@ impl ServerTiming {
     }
 }
 
-/// A `Server-Timing` header value, written into a fixed stack buffer so a measured response
-/// allocates no string for it.
+/// A response header value (`Server-Timing` per measured response, the HSTS value once at boot),
+/// written into a fixed stack buffer so it allocates no string.
 #[derive(Clone, Copy)]
-pub(crate) struct ServerTimingValue {
+pub(crate) struct HeaderText {
     bytes: [u8; 64],
     len: usize,
 }
 
-impl Default for ServerTimingValue {
+impl Default for HeaderText {
     fn default() -> Self {
         Self {
             bytes: [0; 64],
@@ -149,7 +153,7 @@ impl Default for ServerTimingValue {
     }
 }
 
-impl ServerTimingValue {
+impl HeaderText {
     /// The value's text.
     #[must_use]
     pub(crate) fn as_str(&self) -> &str {
@@ -157,7 +161,7 @@ impl ServerTimingValue {
     }
 }
 
-impl std::fmt::Write for ServerTimingValue {
+impl std::fmt::Write for HeaderText {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         let end = self.len + s.len();
         let dst = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;

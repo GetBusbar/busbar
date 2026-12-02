@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use busbar_contract::json::{JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Map, Value};
+use busbar_contract::json::{JsonValueTrait, Map, Value};
+use busbar_contract::secure::{Overflow, SecureJson, SecureJsonView as View};
 
 use super::{ConfiguredUpstreams, UpstreamDef, Upstreams};
 use crate::auth_bindings::{bind_upstreams_for, ImplicitInstance, OperatorAuth, UpstreamView};
@@ -65,9 +66,11 @@ fn own_acceptance(
     crate::config::min3::insecure_transport_at(&at, &written).map(Some)
 }
 
-/// A plane-visible bag and its separately owned core definitions. The authored input is never mutated.
+/// A plane-visible bag and its separately owned core definitions. The authored input is never mutated. Every
+/// tree of the operator's text (the visible bag, the retained core fields, the legacy block) is a [`SecureJson`]:
+/// wiped when it drops.
 pub struct Declared {
-    pub visible_bag: Value,
+    pub visible_bag: SecureJson,
     pub definitions: ConfiguredUpstreams,
     /// Names sorted by registration, derived while resolving this plane's outbound styles.
     pub token_exchange_upstreams: Vec<Box<str>>,
@@ -75,10 +78,11 @@ pub struct Declared {
     pub parsed: BTreeMap<Box<str>, UpstreamCfg>,
     /// Each registration naming a `providers:` entry (`provider: <name>`): (its path, the entry's name).
     pub references: Vec<(String, String)>,
-    retained: BTreeMap<String, Map>,
+    /// Each retained registration's core fields (path -> an object of them).
+    retained: BTreeMap<String, SecureJson>,
     /// The operator's block as written, less every retained registration's core fields: the only source a
     /// plane's migrate may move a registration's connection values from (DESIGN-REFINE §17).
-    legacy: Value,
+    legacy: SecureJson,
     /// The library entry's plane keys added to each registration's visible copy (path -> keys): the plane reads
     /// them, but the document keeps the reference, so they are taken out again on reattach.
     lent: BTreeMap<String, Vec<String>>,
@@ -214,22 +218,22 @@ impl Declared {
     /// older shape (DESIGN-REFINE §17): its core fields are accepted only when every value is one the operator's
     /// own block holds for that registration ([`moved_from_legacy`]: a plane may move a `url`, `tls`, `command` or
     /// `auth`, it may not mint one), and the result is then judged exactly as an authored document.
-    pub fn reattach(&self, normalized_visible: &Value) -> Result<Value, Vec<String>> {
+    pub fn reattach(&self, normalized_visible: &SecureJson) -> Result<SecureJson, Vec<String>> {
         let pointers: Vec<_> = self.pointers.iter().map(String::as_str).collect();
-        let members = registrations(normalized_visible, &pointers)?;
+        let members = registrations(normalized_visible.view(), &pointers)?;
         let mut refused = Vec::new();
         let mut moved = false;
         for (name, path, value) in members {
             let retained = self.retained.contains_key(&path);
             for key in CORE_KEYS {
-                let Some(stated) = value.get(*key) else {
+                let Some(stated) = value.get(key) else {
                     continue;
                 };
                 if retained {
                     refused.push(format!(
                         "{path}/{key}: a plane cannot return a core-owned field"
                     ));
-                } else if moved_from_legacy(&self.legacy, &name, key, stated) {
+                } else if moved_from_legacy(self.legacy.view(), name, key, stated) {
                     moved = true;
                 } else {
                     refused.push(format!(
@@ -241,18 +245,21 @@ impl Declared {
         }
         let mut result = normalized_visible.clone();
         for (path, core) in &self.retained {
-            let tokens = decode(path).map_err(|e| vec![e])?;
-            let Some(member) = node_mut(&mut result, &tokens).and_then(Value::as_object_mut) else {
+            decode(path).map_err(|e| vec![e])?;
+            let Some(mut member) = result
+                .pointer_mut(path)
+                .filter(|member| member.view().is_object())
+            else {
                 refused.push(format!(
                     "{path}: a plane cannot remove or rename a registration's retained core fields"
                 ));
                 continue;
             };
             for key in self.lent.get(path).into_iter().flatten() {
-                member.remove(&key.as_str());
+                member.remove(key);
             }
-            for (key, value) in core {
-                member.insert(key, value.clone());
+            for (key, value) in core.view().members() {
+                member.insert(key.expose(), value).map_err(overflow)?;
             }
         }
         if !refused.is_empty() {
@@ -280,7 +287,7 @@ impl Declared {
 /// is a core policy word an older block also wrote once for every registration, so a member of that name anywhere
 /// in the block holding the same value is a source too. Nothing a registration's own entry does not hold is
 /// accepted: a plane never mints a destination, a credential or a policy, nor crosses one between registrations.
-fn moved_from_legacy(legacy: &Value, name: &str, key: &str, stated: &Value) -> bool {
+fn moved_from_legacy(legacy: View<'_>, name: &str, key: &str, stated: View<'_>) -> bool {
     let mut sources = Vec::new();
     entries_named(legacy, name, &mut sources);
     if key == "upstream_credentials" && member_holds(legacy, key, stated) {
@@ -290,80 +297,89 @@ fn moved_from_legacy(legacy: &Value, name: &str, key: &str, stated: &Value) -> b
 }
 
 /// Every object held under a member named `name` in `value`, at any depth.
-fn entries_named<'v>(value: &'v Value, name: &str, out: &mut Vec<&'v Value>) {
-    if let Some(map) = value.as_object() {
-        for (member, child) in map {
-            if member == name && child.is_object() {
-                out.push(child);
-            }
-            entries_named(child, name, out);
+fn entries_named<'v>(value: View<'v>, name: &str, out: &mut Vec<View<'v>>) {
+    for (member, child) in value.members() {
+        if member == name && child.is_object() {
+            out.push(child);
         }
-    } else if let Some(items) = value.as_array() {
-        for item in items.iter() {
-            entries_named(item, name, out);
-        }
+        entries_named(child, name, out);
+    }
+    for item in value.items() {
+        entries_named(item, name, out);
     }
 }
 
 /// Whether some member named `key` in `value`, at any depth, holds exactly `stated`.
-fn member_holds(value: &Value, key: &str, stated: &Value) -> bool {
-    if let Some(map) = value.as_object() {
-        map.iter().any(|(member, child)| {
-            (member == key && child == stated) || member_holds(child, key, stated)
+fn member_holds(value: View<'_>, key: &str, stated: View<'_>) -> bool {
+    if value.is_object() {
+        value.members().any(|(member, child)| {
+            (member == key && child.same(stated)) || member_holds(child, key, stated)
         })
-    } else if let Some(items) = value.as_array() {
-        items.iter().any(|item| member_holds(item, key, stated))
+    } else if value.is_array() {
+        value.items().any(|item| member_holds(item, key, stated))
     } else {
         false
     }
 }
 
 /// Whether every scalar under `value` (named by `key`, its nearest member name) is held by one of `sources`.
-fn leaves_held(value: &Value, key: &str, sources: &[&Value]) -> bool {
-    if let Some(map) = value.as_object() {
-        map.iter()
-            .all(|(member, child)| leaves_held(child, member, sources))
-    } else if let Some(items) = value.as_array() {
-        items.iter().all(|item| leaves_held(item, key, sources))
-    } else if value.is_str() {
-        sources.iter().any(|source| holds_text(source, value))
+fn leaves_held(value: View<'_>, key: &str, sources: &[View<'_>]) -> bool {
+    if value.is_object() {
+        value
+            .members()
+            .all(|(member, child)| leaves_held(child, member.expose(), sources))
+    } else if value.is_array() {
+        value.items().all(|item| leaves_held(item, key, sources))
+    } else if value.is_string() {
+        sources.iter().any(|source| holds_text(*source, value))
     } else {
         sources
             .iter()
-            .any(|source| holds_scalar(source, key, value))
+            .any(|source| holds_scalar(*source, key, value))
     }
 }
 
 /// Whether `text` is a text scalar somewhere under `value`.
-fn holds_text(value: &Value, text: &Value) -> bool {
-    if let Some(map) = value.as_object() {
-        map.iter().any(|(_, child)| holds_text(child, text))
-    } else if let Some(items) = value.as_array() {
-        items.iter().any(|item| holds_text(item, text))
+fn holds_text(value: View<'_>, text: View<'_>) -> bool {
+    if value.is_object() {
+        value.members().any(|(_, child)| holds_text(child, text))
+    } else if value.is_array() {
+        value.items().any(|item| holds_text(item, text))
     } else {
-        value == text
+        value.same(text)
     }
 }
 
 /// Whether `scalar` sits under a member named `key` (directly, or as an element of its list) in `value`.
-fn holds_scalar(value: &Value, key: &str, scalar: &Value) -> bool {
-    if let Some(map) = value.as_object() {
-        map.iter().any(|(member, child)| {
+fn holds_scalar(value: View<'_>, key: &str, scalar: View<'_>) -> bool {
+    if value.is_object() {
+        value.members().any(|(member, child)| {
             (member == key && scalar_in(child, scalar)) || holds_scalar(child, key, scalar)
         })
-    } else if let Some(items) = value.as_array() {
-        items.iter().any(|item| holds_scalar(item, key, scalar))
+    } else if value.is_array() {
+        value.items().any(|item| holds_scalar(item, key, scalar))
     } else {
         false
     }
 }
 
 /// Whether `value` is `scalar`, or a list holding it.
-fn scalar_in(value: &Value, scalar: &Value) -> bool {
-    value == scalar
-        || value
-            .as_array()
-            .is_some_and(|items| items.iter().any(|item| item == scalar))
+fn scalar_in(value: View<'_>, scalar: View<'_>) -> bool {
+    value.same(scalar) || (value.is_array() && value.items().any(|item| item.same(scalar)))
+}
+
+/// A tree that could not grow (allocation refused): the split refuses, naming no value.
+fn overflow(_: Overflow) -> Vec<String> {
+    vec!["a declared registration does not fit in memory".into()]
+}
+
+/// A core subset of a registration (its connection fields), as the sonic tree the connection grammar reads
+/// (`providers::resolve_connection` and the upstream entry grammar take one). Only core fields: never the plane's
+/// bag.
+fn connection_tree(core: &SecureJson) -> Result<Value, Vec<String>> {
+    let bytes = core.to_secure_vec().map_err(overflow)?;
+    busbar_contract::json::parse_value(&bytes)
+        .map_err(|_| vec!["a declared registration's connection fields are not JSON".into()])
 }
 
 /// Split this instance's admitted registration objects from the plane's opaque settings, outside any read: no
@@ -371,7 +387,7 @@ fn scalar_in(value: &Value, scalar: &Value) -> bool {
 /// the grammar of the read the block belongs to).
 pub fn declared(
     instance: &str,
-    authored: &Value,
+    authored: &SecureJson,
     pointers: &[&str],
     anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
 ) -> Result<Declared, Vec<String>> {
@@ -401,14 +417,14 @@ pub fn declared(
 /// Each registration's `auth:` secret reference is read under `sugars`, the grammar of the read the block belongs to.
 pub fn declared_with_library(
     instance: &str,
-    authored: &Value,
+    authored: &SecureJson,
     pointers: &[&str],
     library: &crate::config::providers::Library<'_>,
     referrer: Option<&crate::config::providers::Referrer<'_>>,
     sugars: &busbar_contract::secret_ref::Sugars,
     anchor: &dyn Fn(&str) -> Result<Arc<TrustAnchor>, String>,
 ) -> Result<Declared, Vec<String>> {
-    let members = registrations(authored, pointers)?;
+    let members = registrations(authored.view(), pointers)?;
     let mut visible_bag = authored.clone();
     let mut legacy = authored.clone();
     let mut definitions = ConfiguredUpstreams::default();
@@ -422,10 +438,10 @@ pub fn declared_with_library(
     let lend_protocol = referrer.is_some_and(|plane| plane.registration_default.is_some());
     for (name, path, value) in members {
         let at = format!("{instance}{path}");
-        let mut core = Map::new();
+        let mut core = SecureJson::object();
         for key in CORE_KEYS {
-            if let Some(value) = value.get(*key) {
-                core.insert(*key, value.clone());
+            if let Some(value) = value.get(key) {
+                core.root_mut().insert(key, value).map_err(overflow)?;
             }
         }
         // With the admitted planes known, the registration's `protocol` is the connection's too: judged against
@@ -434,13 +450,18 @@ pub fn declared_with_library(
         if referrer.is_some() {
             let protocol = crate::config::providers::LIBRARY_PROTOCOL_KEY;
             if let Some(value) = value.get(protocol) {
-                written.insert(protocol, value.clone());
+                written
+                    .root_mut()
+                    .insert(protocol, value)
+                    .map_err(overflow)?;
             }
         }
+        // The connection grammar reads a sonic tree: the core fields only, never the plane's bag.
+        let written = connection_tree(&written)?;
         let connection = match crate::config::providers::resolve_connection(
             library,
             &at,
-            &Value::from(written),
+            &written,
             referrer,
             &[],
         ) {
@@ -489,12 +510,12 @@ pub fn declared_with_library(
                 continue;
             }
         };
-        match UpstreamDef::from_config_at(&name, &at, &entry, &cfg, sugars, anchor) {
+        match UpstreamDef::from_config_at(name, &at, &entry, &cfg, sugars, anchor) {
             Ok(mut def) => {
                 def.insecure_transport = acceptance;
                 if let (Some(auth), Some(config)) = (def.auth.as_mut(), cfg.auth.as_ref()) {
                     if !matches!(config.form, UpstreamAuthForm::Instance(_)) {
-                        auth.instance = implicit_identity(instance, &name);
+                        auth.instance = implicit_identity(instance, name);
                     }
                 }
                 let target_protocol = if lend_protocol || connection.provider.is_some() {
@@ -502,13 +523,9 @@ pub fn declared_with_library(
                 } else {
                     None
                 };
-                definitions.insert(
-                    name.clone().into_boxed_str(),
-                    Arc::new(def),
-                    target_protocol,
-                );
-                parsed.insert(name.clone().into_boxed_str(), cfg);
-                origins.insert(name.into_boxed_str(), path.clone());
+                definitions.insert(Box::from(name), Arc::new(def), target_protocol);
+                parsed.insert(Box::from(name), cfg);
+                origins.insert(Box::from(name), path.clone());
                 if let Some(provider) = connection.provider {
                     references.push((at, provider));
                 }
@@ -518,37 +535,46 @@ pub fn declared_with_library(
                 continue;
             }
         }
-        let tokens = decode(&path).map_err(|e| vec![e])?;
-        if let Some(member) = node_mut(&mut legacy, &tokens).and_then(Value::as_object_mut) {
+        decode(&path).map_err(|e| vec![e])?;
+        if let Some(mut member) = legacy
+            .pointer_mut(&path)
+            .filter(|member| member.view().is_object())
+        {
             for key in CORE_KEYS {
                 member.remove(key);
             }
         }
-        if let Some(member) = node_mut(&mut visible_bag, &tokens).and_then(Value::as_object_mut) {
+        if let Some(mut member) = visible_bag
+            .pointer_mut(&path)
+            .filter(|member| member.view().is_object())
+        {
             for key in CORE_KEYS {
                 member.remove(key);
             }
             let mut keys = Vec::new();
             if let Some(lent_protocol) = protocol.filter(|_| lend_protocol) {
                 let key = crate::config::providers::LIBRARY_PROTOCOL_KEY;
-                if let Some(authored) = member.get(&key) {
-                    core.insert(key, authored.clone());
+                if let Some(authored) = member.view().get(key) {
+                    core.root_mut().insert(key, authored).map_err(overflow)?;
                 } else {
                     keys.push(key.to_owned());
                 }
-                member.insert(key, Value::from(lent_protocol.as_str()));
+                member
+                    .insert_value(key, &Value::from(lent_protocol.as_str()))
+                    .map_err(overflow)?;
             } else if referrer.is_some() {
                 // A plane that declares no D_REGISTRATION_DEFAULT_PROTOCOL takes no `protocol` key: an inline
                 // registration's authored word was core's to judge above, so core keeps it for the write-back
                 // and the plane's copy never carries it.
                 let key = crate::config::providers::LIBRARY_PROTOCOL_KEY;
-                if let Some(authored) = member.remove(&key) {
-                    core.insert(key, authored);
+                if let Some(authored) = member.view().get(key) {
+                    core.root_mut().insert(key, authored).map_err(overflow)?;
                 }
+                member.remove(key);
             }
             for (key, value) in connection.plane.iter() {
-                if member.get(&key).is_none() {
-                    member.insert(&key, value.clone());
+                if member.view().get(key).is_none() {
+                    member.insert_value(key, value).map_err(overflow)?;
                     keys.push(key.to_owned());
                 }
             }
@@ -619,12 +645,12 @@ fn decode(pointer: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn node<'a>(mut value: &'a Value, tokens: &[String]) -> Result<Option<&'a Value>, String> {
+fn node<'a>(mut value: View<'a>, tokens: &[String]) -> Result<Option<View<'a>>, String> {
     for token in tokens {
-        let Some(map) = value.as_object() else {
+        if !value.is_object() {
             return Err("a declared registration parent must be an object".into());
-        };
-        let Some(child) = map.get(&token.as_str()) else {
+        }
+        let Some(child) = value.get(token) else {
             return Ok(None);
         };
         value = child;
@@ -632,17 +658,10 @@ fn node<'a>(mut value: &'a Value, tokens: &[String]) -> Result<Option<&'a Value>
     Ok(Some(value))
 }
 
-fn node_mut<'a>(mut value: &'a mut Value, tokens: &[String]) -> Option<&'a mut Value> {
-    for token in tokens {
-        value = value.as_object_mut()?.get_mut(&token.as_str())?;
-    }
-    Some(value)
-}
-
 fn registrations<'a>(
-    authored: &'a Value,
+    authored: View<'a>,
     pointers: &[&str],
-) -> Result<Vec<(String, String, &'a Value)>, Vec<String>> {
+) -> Result<Vec<(&'a str, String, View<'a>)>, Vec<String>> {
     if pointers.len() > MAX_PATHS {
         return Err(vec![
             "at most four upstream registration paths are allowed".into()
@@ -669,12 +688,14 @@ fn registrations<'a>(
         else {
             continue;
         };
-        let Some(map) = parent.as_object() else {
+        if !parent.is_object() {
             return Err(vec![format!(
                 "{pointer}: a registration map must be an object"
             )]);
-        };
-        for (name, value) in map {
+        }
+        for (name, value) in parent.members() {
+            // A registration name is a derived fact (an upstream's name), checked before it is kept.
+            let name = name.expose();
             if name.is_empty()
                 || name.len() > super::MAX_NAME
                 || !name
@@ -683,7 +704,7 @@ fn registrations<'a>(
             {
                 return Err(vec![format!("{pointer}: a registration name must use 1..={} lowercase letters, digits, _, . or -", super::MAX_NAME)]);
             }
-            if !names.insert(name.to_string()) {
+            if !names.insert(name) {
                 return Err(vec![format!(
                     "registration '{name}' is declared more than once in this instance"
                 )]);
@@ -700,7 +721,7 @@ fn registrations<'a>(
             }
             path.push('/');
             path.push_str(&escaped(name));
-            members.push((name.to_string(), path, value));
+            members.push((name, path, value));
         }
     }
     Ok(members)
@@ -711,11 +732,11 @@ fn registrations<'a>(
 /// (prefix followed by `/`), then authorize only the exact leaves from [`core_secret_paths`].
 /// Returned paths use canonical RFC6901 escaping; no credential values are returned.
 pub fn core_field_paths(
-    authored: &Value,
+    authored: &SecureJson,
     pointers: &[&str],
 ) -> Result<BTreeSet<String>, Vec<String>> {
     let mut paths = BTreeSet::new();
-    for (_, path, _) in registrations(authored, pointers)? {
+    for (_, path, _) in registrations(authored.view(), pointers)? {
         for key in CORE_KEYS {
             paths.insert(format!("{path}/{key}"));
         }
@@ -726,21 +747,21 @@ pub fn core_field_paths(
 /// Exact core-owned secret positions admitted for migration LIFT, before literals become references.
 /// This only authorizes positions; it does not move, resolve or expose any credential value.
 pub fn core_secret_paths(
-    authored: &Value,
+    authored: &SecureJson,
     pointers: &[&str],
 ) -> Result<BTreeSet<String>, Vec<String>> {
     let mut paths = BTreeSet::new();
-    for (_, path, value) in registrations(authored, pointers)? {
+    for (_, path, value) in registrations(authored.view(), pointers)? {
         if let Some(command) = value.get("command").filter(|v| !v.is_null()) {
             if !command.is_object() {
                 return Err(vec![format!("{path}/command must be an object")]);
             }
             if let Some(env) = command.get("env").filter(|v| !v.is_null()) {
-                let Some(env) = env.as_object() else {
+                if !env.is_object() {
                     return Err(vec![format!("{path}/command/env must be an object")]);
-                };
-                for (key, _) in env {
-                    paths.insert(format!("{path}/command/env/{}", escaped(key)));
+                }
+                for (key, _) in env.members() {
+                    paths.insert(format!("{path}/command/env/{}", escaped(key.expose())));
                 }
             }
         }
@@ -755,16 +776,17 @@ pub fn core_secret_paths(
         let Some(auth) = value.get("auth").filter(|v| !v.is_null()) else {
             continue;
         };
-        if auth.is_str() {
+        if auth.is_string() {
             continue;
         }
-        let Some(auth) = auth.as_object() else {
+        if !auth.is_object() {
             return Err(vec![format!(
                 "{path}/auth must be an instance name or an auth form"
             )]);
-        };
+        }
         let mut forms = 0;
-        for (form, value) in auth {
+        for (form, value) in auth.members() {
+            let form = form.expose();
             let suffix = match form {
                 "cache_max_s" => continue,
                 "bearer" => Some(""),

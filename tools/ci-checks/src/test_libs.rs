@@ -137,13 +137,18 @@ const fn product(name: &'static str, variable: &'static str, repo: &'static str)
     }
 }
 
-pub(crate) const PRODUCTS: [Product; 12] = [
+pub(crate) const PRODUCTS: [Product; 13] = [
     product("sqlite", "BUSBAR_TEST_SQLITE_CDYLIB", "busbar-store-sqlite"),
     product("mysql", "BUSBAR_TEST_MYSQL_CDYLIB", "busbar-store-mysql"),
     product(
         "ws",
         "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
         "busbar-transport-ws",
+    ),
+    product(
+        "grpc",
+        "BUSBAR_TEST_TRANSPORT_GRPC_CDYLIB",
+        "busbar-transport-grpc",
     ),
     product(
         "webhook-signature",

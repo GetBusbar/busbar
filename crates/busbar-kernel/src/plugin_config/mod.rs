@@ -8,6 +8,7 @@ mod binder;
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "d")]
 mod network_tests;
+mod node_de;
 mod pem;
 mod pointer;
 #[cfg(test)]

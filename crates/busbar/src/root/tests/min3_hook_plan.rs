@@ -77,7 +77,7 @@ fn instance(kind: KindCode, name: &str) -> Configured {
         kind,
         identity: format!("image-{name}"),
         name: name.into(),
-        config: b"{}".to_vec(),
+        config: b"{}".to_vec().into(),
         limits: Default::default(),
     }
 }

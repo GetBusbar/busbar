@@ -230,7 +230,7 @@ fn every_variable_a_test_reads_is_provisioned_by_a_row() {
     );
 }
 
-/// Every image build shares one cargo target directory, so a crate the twelve product images, the pack
+/// Every image build shares one cargo target directory, so a crate the thirteen product images, the pack
 /// tool and the in-tree examples have in common (busbar-ffi, serde, zerocopy, ...) compiles once per
 /// job, not once per build: one target directory per build compiled 1145 crates for 331 distinct ones
 /// (macos-native job 211615, 889 s of test-libs). Each image keeps its own file: the product images

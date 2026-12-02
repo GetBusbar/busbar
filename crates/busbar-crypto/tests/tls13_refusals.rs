@@ -151,6 +151,14 @@ fn assert_refused(out: &[u8], description: u8, case: &str) {
 }
 
 #[test]
+fn a_well_formed_tls13_hello_gets_a_server_hello() {
+    let mut server = ServerConnection::new(listener()).unwrap();
+    let (accepted, out) = feed(&mut server, &Hello::new().record());
+    assert!(accepted);
+    assert_eq!(out.first(), Some(&0x16), "a ServerHello record");
+}
+
+#[test]
 fn a_legacy_version_at_or_below_ssl3_is_a_protocol_version_alert() {
     // RFC 8446 appendix D.5.
     for legacy_version in [0x0300, 0x0000, 0x0102, 0x0200] {
@@ -221,6 +229,13 @@ fn retry(reversed: bool) -> (bool, Vec<u8>) {
         ..Hello::new()
     };
     feed(&mut server, &second.record())
+}
+
+#[test]
+fn an_in_order_retry_completes() {
+    let (accepted, out) = retry(false);
+    assert!(accepted);
+    assert_eq!(out.first(), Some(&0x16), "a ServerHello record");
 }
 
 #[test]

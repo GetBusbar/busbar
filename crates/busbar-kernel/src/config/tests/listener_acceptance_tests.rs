@@ -54,6 +54,7 @@ fn resolve_admits_only_plaintext_with_a_reason_and_never_beside_tls() {
         cert: crate::config::secret::descriptor_reference("cert.pem"),
         key: crate::config::secret::descriptor_reference("key.pem"),
         client_ca: None,
+        client_auth: Default::default(),
     });
     let mut errors = Vec::new();
     let resolved = resolve(&deploy, &mut errors);

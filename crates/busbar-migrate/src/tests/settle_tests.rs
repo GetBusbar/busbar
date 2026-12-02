@@ -24,7 +24,7 @@ fn cfg(section: u32, name: &str, value: &str) -> CoreCfg {
     CoreCfg {
         section,
         name: name.to_owned(),
-        value: json(value),
+        value: json(value).into(),
     }
 }
 
@@ -37,6 +37,7 @@ fn store(index: u32, settings: Option<&str>, core_cfg: Vec<CoreCfg>) -> Settled 
         placement: crate::settle::BagPlacement::Settings,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
     }
 }
 
@@ -140,6 +141,7 @@ fn retired_named_filings_leave_equal_different_and_operator_values_unchanged() {
         placement: crate::settle::BagPlacement::Settings,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         index,
         path: vec!["auth".to_owned(), "ldap".to_owned()],
         settings: None,
@@ -204,6 +206,7 @@ fn a_lifted_literal_becomes_a_secret_file_reference_and_never_a_report_line() {
         placement: crate::settle::BagPlacement::Settings,
         allowed_lifts: ["/bind_service_password".to_owned()].into_iter().collect(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
         index: 2,
         path: vec!["auth".to_owned(), "ldap".to_owned()],
         settings: Some(busbar_contract::secure::SecureString::from(
@@ -443,6 +446,96 @@ fn a_settled_plane_bag_that_rewrites_a_core_word_is_refused() {
     assert_eq!(refused.word(), "CONFIG");
 }
 
+/// A plane section whose declared registrations (`/servers/*`) carry the operator's own `hooks:`
+/// attach lists (DESIGN-REVIEW M4): `s` names two hooks, `t` none.
+const REGISTERED_PLANE: &str = "config_version: 1\nplane:\n  old: true\n  servers:\n    s: { url: \"https://a.example/rpc\", hooks: [audit, redact] }\n    t: { url: \"https://b.example/rpc\" }\nstore: {module: m}\n";
+
+/// The plane's declared registration pointer.
+const SERVERS: &str = "/servers/*";
+
+/// The plane's settled answer for its block, filed as the boot files it.
+fn registered_plane(settings: &str) -> Settled {
+    let mut answer = plane_block(settings);
+    answer.registrations = vec![SERVERS.to_owned()];
+    answer
+}
+
+/// A stamped boot's write-back of a plane, step by step as core runs it: the read lifts each
+/// registration's `hooks:` off the block (`config::prepass`), the boot splits the registrations'
+/// core fields off the plane's bag (`declared_planes`), the plane settles its bag (here: drops
+/// `old`, adds `format`), core reattaches its fields (`Declared::reattach`) and the write-back files
+/// the result over the block (`settle_block`). Every registration keeps the operator's `hooks:` list.
+#[test]
+fn a_plane_write_back_keeps_each_registrations_hooks_list() {
+    let doc: Value = yaml::from_str(REGISTERED_PLANE).unwrap();
+    let mut section = doc.at("plane").clone();
+    let lifted = busbar_kernel::config::min3::lift_registration_hooks(
+        "plane",
+        &mut section,
+        &[SERVERS],
+        &[],
+    )
+    .expect("bare hook names");
+    assert_eq!(
+        lifted.get("plane/s").map(Vec::as_slice),
+        Some(&["audit".to_owned(), "redact".to_owned()][..])
+    );
+    let authored = busbar_contract::secure::SecureJson::parse(
+        &busbar_contract::json::to_vec(&section).unwrap(),
+    )
+    .unwrap();
+    let split = busbar_kernel::upstreams::declared(
+        "plane",
+        &authored,
+        &[SERVERS],
+        &busbar_kernel::plugin_config::upstream_anchor,
+    )
+    .expect("the registrations split");
+    assert!(
+        split.visible_bag.pointer("/servers/s/hooks").is_none(),
+        "the plane never reads a registration's `hooks:`"
+    );
+    let complete = split
+        .reattach(
+            &busbar_contract::secure::SecureJson::from_value(
+                &busbar_contract::json::json!({"format": 2, "servers": {"s": {}, "t": {}}}),
+            )
+            .unwrap(),
+        )
+        .expect("core reattaches its fields");
+    let settled = complete.to_secure_vec().unwrap();
+    let settled = std::str::from_utf8(&settled).unwrap();
+    let applied = apply(REGISTERED_PLANE, &[registered_plane(settled)], true).unwrap();
+    let doc = tree(&applied);
+    let written: Value = yaml::from_str(REGISTERED_PLANE).unwrap();
+    assert_eq!(doc.at("plane").get("format"), Some(&json("2")));
+    for member in ["s", "t"] {
+        let at = |tree: &Value| tree.at("plane").at("servers").at(member).clone();
+        assert_eq!(
+            at(&doc).get("hooks"),
+            at(&written).get("hooks"),
+            "`plane.servers.{member}.hooks` is core's and stays as written:\n{}",
+            applied.text()
+        );
+        assert_eq!(at(&doc).get("url"), at(&written).get("url"));
+    }
+}
+
+/// A plugin never authors a registration's `hooks:`: a settled bag stating one (another list for a
+/// registration that has one, or a list for one that has none) is refused, nothing written.
+#[test]
+fn a_settled_plane_bag_stating_a_registrations_hooks_is_refused() {
+    for bag in [
+        r#"{"format":2,"servers":{"s":{"url":"https://a.example/rpc","hooks":["audit"]},"t":{"url":"https://b.example/rpc"}}}"#,
+        r#"{"format":2,"servers":{"s":{"url":"https://a.example/rpc"},"t":{"url":"https://b.example/rpc","hooks":["audit"]}}}"#,
+    ] {
+        let refused = apply(REGISTERED_PLANE, &[registered_plane(bag)], true)
+            .expect_err("a plane never writes a registration's hooks");
+        assert_eq!(refused.word(), "CONFIG", "{bag}");
+        assert!(refused.to_string().contains("hooks"), "{refused}");
+    }
+}
+
 /// The settled LIMITS and ROUTE_MEDIA answers are never filed into config.yaml: the grammar has no `limits` or
 /// `routes` key, so writing one would break the next boot. The document comes out as it went in.
 #[test]
@@ -646,6 +739,7 @@ fn ldap(settings: &str, lifts: &[&str], known: &[&str]) -> Settled {
             .iter()
             .map(|s| busbar_contract::secure::SecureString::from(*s))
             .collect(),
+        registrations: Vec::new(),
         index: 2,
         path: vec!["auth".to_owned(), "ldap".to_owned()],
         settings: Some(busbar_contract::secure::SecureString::from(settings)),
@@ -743,6 +837,7 @@ fn provider_credential(settings: &str) -> Settled {
         placement: crate::settle::BagPlacement::ProviderCredential,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
     }
 }
 
@@ -823,6 +918,7 @@ fn pools_answer(bag: &str) -> Settled {
         placement: crate::settle::BagPlacement::Block,
         allowed_lifts: Default::default(),
         known_secrets: Vec::new(),
+        registrations: Vec::new(),
     }
 }
 
@@ -882,6 +978,65 @@ fn an_uncertain_rename_rewrites_no_binding() {
     assert!(applied.renamed().is_empty(), "{:?}", applied.renamed());
     assert_eq!(grant(&applied, "dev"), ["webhooks", "fast"]);
     assert_eq!(grant(&applied, "qa"), ["webhooks_pool_2", "*"]);
+}
+
+const SECRET_NAME: &str = "auth-ldap.0a1b2c3d4e5f.secret";
+
+fn secret_beside(scratch: &Scratch, bytes: &[u8]) -> crate::SecretFile {
+    crate::SecretFile {
+        path: scratch.dir().join(SECRET_NAME),
+        bytes: busbar_contract::secure::SecureVec::from(bytes.to_vec()),
+    }
+}
+
+/// 5a is atomic: a secret write that fails after its bytes are written and before they are put in
+/// place is refused, and leaves config.yaml as it was, no secret file (never a partial one a later
+/// boot would refuse as "other bytes") and no temporary.
+#[test]
+fn an_interrupted_secret_write_leaves_the_old_files_and_no_secret_or_temporary() {
+    let scratch = Scratch::new();
+    let config = scratch.config(STAMPED);
+    let secret = secret_beside(&scratch, b"hunter2");
+    super::FAIL_BEFORE_RENAME.with(|fail| fail.set(true));
+    let written = crate::write_secrets(std::slice::from_ref(&secret));
+    super::FAIL_BEFORE_RENAME.with(|fail| fail.set(false));
+    assert!(written.is_err(), "the interrupted secret write is refused");
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        STAMPED,
+        "config.yaml is left as it was"
+    );
+    assert_eq!(
+        scratch.names(),
+        ["config.yaml"],
+        "neither the secret file nor a temporary is left"
+    );
+    // The next boot writes it whole.
+    crate::write_secrets(std::slice::from_ref(&secret)).unwrap();
+    assert_eq!(std::fs::read(secret.path()).unwrap(), b"hunter2");
+}
+
+/// A written secret file holds exactly its bytes, is 0600 on Unix, and nothing else is left beside it.
+#[test]
+fn a_secret_file_is_written_whole_with_mode_0600_and_no_temporary() {
+    let scratch = Scratch::new();
+    scratch.config(STAMPED);
+    let secret = secret_beside(&scratch, b"hunter2");
+    crate::write_secrets(std::slice::from_ref(&secret)).unwrap();
+    assert_eq!(std::fs::read(secret.path()).unwrap(), b"hunter2");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(secret.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            0o600
+        );
+    }
+    assert_eq!(scratch.names(), [SECRET_NAME, "config.yaml"]);
 }
 
 /// The environment the boot interpolated: two secrets an operator keeps out of config.yaml.
@@ -956,18 +1111,22 @@ fn a_settled_plane_block_keeps_a_template_slot_and_never_writes_its_resolved_val
 fn a_template_slot_at_a_secret_position_is_never_lifted_to_a_file() {
     let source = "config_version: 1\nstore: {module: m}\nauth:\n  ldap: {module: l, settings: {bind_service_password: '${PW}', url: ldaps://dc}}\n";
     for explicit in [false, true] {
-        let core_cfg = if explicit {
-            vec![cfg(section::LIFT, "", "\"/bind_service_password\"")]
-        } else {
-            Vec::new()
+        let settled = Settled {
+            placement: crate::settle::BagPlacement::Settings,
+            allowed_lifts: ["/bind_service_password".to_owned()].into_iter().collect(),
+            known_secrets: Vec::new(),
+            index: 2,
+            path: vec!["auth".to_owned(), "ldap".to_owned()],
+            registrations: Vec::new(),
+            settings: Some(busbar_contract::secure::SecureString::from(
+                r#"{"bind_service_password": "Zx9-ldap-s3cret", "url": "ldaps://dc2"}"#,
+            )),
+            core_cfg: if explicit {
+                vec![cfg(section::LIFT, "", "\"/bind_service_password\"")]
+            } else {
+                Vec::new()
+            },
         };
-        let mut settled = store(
-            2,
-            Some(r#"{"bind_service_password": "Zx9-ldap-s3cret", "url": "ldaps://dc2"}"#),
-            core_cfg,
-        );
-        settled.path = vec!["auth".to_owned(), "ldap".to_owned()];
-        settled.allowed_lifts = ["/bind_service_password".to_owned()].into_iter().collect();
         let applied = apply_env(source, &[settled], false).expect("the write-back applies");
         assert!(
             applied.secrets().is_empty(),

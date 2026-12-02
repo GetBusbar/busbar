@@ -285,7 +285,10 @@ fn leaks(rendered: &str) -> bool {
 fn declared(yaml: &str) -> Result<crate::upstreams::Declared, Vec<String>> {
     let doc: busbar_contract::yaml::Value =
         busbar_contract::yaml::from_str(yaml).expect("the operator's YAML parses");
-    let authored = busbar_contract::json::to_value(&doc).expect("as JSON");
+    let authored = busbar_contract::secure::SecureJson::from_value(
+        &busbar_contract::json::to_value(&doc).expect("as JSON"),
+    )
+    .expect("in custody");
     crate::upstreams::declared(
         "plane",
         &authored,

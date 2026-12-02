@@ -23,12 +23,12 @@ use std::fmt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use busbar_contract::secure::{SecureString, SecureVec};
+use busbar_contract::secure::{SecureString, SecureVec, SecureYaml};
 use busbar_contract::yaml::{self, MappingExt, Pairs, Value};
 use zeroize::Zeroize;
 
 use crate::patch::{rewrite, schema_insert};
-use crate::templates::Template;
+use crate::templates::{is_template, Template};
 use crate::{Env, Refusal};
 
 /// `abi::core_cfg::*` (IF §8.8): the sections a plugin's `open` may hand back. 1, 5 and 6 are retired
@@ -43,7 +43,7 @@ pub mod section {
 pub struct CoreCfg {
     pub section: u32,
     pub name: String,
-    pub value: Value,
+    pub value: SecureYaml,
 }
 
 /// What instance `index`'s `open` settled. `path` is core's path of the instance's block in the
@@ -61,6 +61,9 @@ pub struct Settled {
     /// The 1.5.5 literal secrets the plugin was handed at its declared secret positions, as they stood
     /// before its `open`. The settled document may hold none of them in plaintext (#441).
     pub known_secrets: Vec<SecureString>,
+    /// A plane's declared registration pointers (`D_UPSTREAM_PATH`, RFC 6901, last token `*`):
+    /// where the read lifted each registration's own `hooks:` from, so the write-back keeps them.
+    pub registrations: Vec<String>,
     pub placement: BagPlacement,
 }
 
@@ -225,6 +228,63 @@ fn pointer_mut<'v>(root: &'v mut Value, pointer: &str) -> Option<&'v mut Value> 
     Some(at)
 }
 
+/// Each registration's own `hooks:` list is core's (DESIGN-REVIEW M4): the read lifts it off at
+/// the plane's declared registration pointers, so the plane never reads it and its settled bag
+/// never states it. The settled bag keeps the operator's list at every member it holds; a bag
+/// stating one is a plane writing core's configuration: refused, nothing written.
+fn keep_registration_hooks(
+    answer: &Settled,
+    block: &Pairs,
+    settled: Pairs,
+) -> Result<Pairs, Refusal> {
+    use busbar_contract::section::REGISTRATION_HOOKS_KEY as HOOKS;
+    let mut written = Value::Map(block.clone());
+    let mut settled = Value::Map(settled);
+    for pointer in &answer.registrations {
+        let parent = pointer.strip_suffix("/*").ok_or_else(|| {
+            refuse(
+                answer.index,
+                "a registration path is not a pointer ending in `/*`",
+            )
+        })?;
+        let held = match pointer_mut(&mut written, parent) {
+            Some(Value::Map(held)) => Some(&*held),
+            _ => None,
+        };
+        let Some(Value::Map(members)) = pointer_mut(&mut settled, parent) else {
+            continue;
+        };
+        for (member, entry) in members.iter_mut() {
+            let Value::Map(entry) = entry else {
+                continue;
+            };
+            if entry.contains_key(HOOKS) {
+                return Err(refuse(
+                    answer.index,
+                    &format!(
+                        "the settled settings state a registration's `{HOOKS}`, which is core's \
+                         in a plane section; a plane never writes it"
+                    ),
+                ));
+            }
+            let kept = member
+                .as_text()
+                .and_then(|name| held?.get_key(name))
+                .and_then(|written| written.as_map()?.get_key(HOOKS));
+            if let Some(list) = kept {
+                entry.insert_key(HOOKS, list.clone());
+            }
+        }
+    }
+    match settled {
+        Value::Map(settled) => Ok(settled),
+        _ => Err(refuse(
+            answer.index,
+            "a whole-block CONFIG must be an object",
+        )),
+    }
+}
+
 /// The directory beside `config` (config.yaml) that lifted secrets are written in, absolute.
 fn lift_dir(config: &Path) -> PathBuf {
     match config.parent() {
@@ -267,6 +327,7 @@ fn secret_path(dir: &Path, instance: &[String], pointer: &str) -> Result<PathBuf
 fn settle_block(
     block: &mut Pairs,
     answer: &Settled,
+    resolved: Option<&Value>,
     dir: &Path,
     report: &mut Vec<String>,
     secrets: &mut Vec<SecretFile>,
@@ -275,7 +336,7 @@ fn settle_block(
         let mut wrapped = vec![(Value::from("settings"), Value::Map(block.clone()))];
         let mut nested = answer.clone();
         nested.placement = BagPlacement::Settings;
-        settle_block(&mut wrapped, &nested, dir, report, secrets)?;
+        settle_block(&mut wrapped, &nested, resolved, dir, report, secrets)?;
         let Some(Value::Map(bag)) = wrapped.get_key("settings") else {
             return Err(refuse(
                 answer.index,
@@ -324,7 +385,7 @@ fn settle_block(
                 settled.insert_key(key, written.clone());
             }
         }
-        block.clone_from(&settled);
+        block.clone_from(&keep_registration_hooks(answer, block, settled)?);
         if let Some(limits) = wrapped.get_key("limits") {
             block.insert_key("limits", limits.clone());
         }
@@ -342,12 +403,17 @@ fn settle_block(
         "settings"
     };
     if let Some(settings) = &answer.settings {
-        let bag: Value = yaml::from_str(settings.as_str()).map_err(|_| {
+        let mut bag: Value = yaml::from_str(settings.as_str()).map_err(|_| {
             refuse(
                 index,
                 "the settled settings are not a YAML value; nothing was written",
             )
         })?;
+        // The plugin read its bag interpolated: a value it settled that equals the resolved
+        // reading of a `${VAR}` slot keeps the slot, so no environment value is written (1t).
+        if let (Some(template), Some(resolved)) = (block.get_key(bag_key), resolved) {
+            crate::templates::keep_slots(&mut bag, template, resolved);
+        }
         block.insert_key(bag_key, bag);
     }
     let mut limits_seen = false;
@@ -362,7 +428,7 @@ fn settle_block(
                     ));
                 }
                 limits_seen = true;
-                if !matches!(&frag.value, Value::Map(_)) {
+                if !matches!(&*frag.value, Value::Map(_)) {
                     return Err(refuse(index, "`limits` is not a mapping"));
                 }
                 report.push(format!(
@@ -404,6 +470,14 @@ fn settle_block(
                             &format!("the lift of `{pointer}` names no string in its settings"),
                         )
                     })?;
+                // A `${VAR}` slot is already a reference (to the environment), never a literal to
+                // lift: it stays as written.
+                if is_template(slot) {
+                    report.push(format!(
+                        "{shown}: `{pointer}` uses `${{VAR}}`, so it stays an environment reference"
+                    ));
+                    continue;
+                }
                 let file = secret_path(dir, &answer.path, pointer)?;
                 let reference = Value::Map(vec![(
                     Value::from("file"),
@@ -437,7 +511,8 @@ fn settle_block(
         let Some(slot) = pointer_mut(bag, pointer) else {
             continue;
         };
-        if !slot.as_text().is_some_and(|text| !text.is_empty()) {
+        // A `${VAR}` slot is an environment reference, not a literal: it stays as written.
+        if !slot.as_text().is_some_and(|text| !text.is_empty()) || is_template(slot) {
             continue;
         }
         let file = secret_path(dir, &answer.path, pointer)?;
@@ -769,7 +844,27 @@ pub fn apply_settled(
         })?;
         let before = (stamped && !answer.core_cfg.is_empty()).then(|| block.clone());
         let handed = (answer.placement == BagPlacement::Block).then(|| block.clone());
-        settle_block(block, answer, &dir, &mut report, &mut secrets)?;
+        // The resolved reading (I) of what sits where the settled bag goes, for keeping its slots.
+        let resolved_block = answer
+            .path
+            .iter()
+            .try_fold(template.resolved(), |at, key| match at {
+                Value::Map(pairs) => pairs.get_key(key.as_str()),
+                _ => None,
+            });
+        let resolved = match answer.placement {
+            BagPlacement::Block => resolved_block,
+            BagPlacement::Settings => resolved_block.and_then(|at| match at {
+                Value::Map(pairs) => pairs.get_key("settings"),
+                _ => None,
+            }),
+            BagPlacement::Config => resolved_block.and_then(|at| match at {
+                Value::Map(pairs) => pairs.get_key("config"),
+                _ => None,
+            }),
+            BagPlacement::ProviderCredential => None,
+        };
+        settle_block(block, answer, resolved, &dir, &mut report, &mut secrets)?;
         // A block this answer opened and left empty settles nothing: it is not written, so a document
         // the answers do not change is written back as it was read.
         let emptied = inserted && block.is_empty();
@@ -923,7 +1018,7 @@ fn file_trust_approval(
             ));
         }
         None => {
-            approvals.push((Value::from(name), frag.value.clone()));
+            approvals.push((Value::from(name), (*frag.value).clone()));
             report.push(format!(
                 "{instance}: instance {index}'s trust approval for upstream `{name}` is filed at \
                  `trust.{instance}.{name}`"
@@ -975,8 +1070,11 @@ pub(crate) fn check_secrets(first: &[SecretFile], second: &[SecretFile]) -> Resu
     Ok(())
 }
 
-/// 5a: write each planned secret file (`O_EXCL`, 0600, fsynced). A file already there with the same
-/// bytes (an interrupted upgrade's) is kept; one with other bytes is refused, nothing overwritten.
+/// 5a: write each planned secret file atomically: its bytes go to an `O_EXCL` 0600 temporary
+/// beside it (`<file>.busbar-new.<pid>`), fsynced, renamed over the file, then the directory is
+/// fsynced. A crash leaves the file absent or whole, never partial; a failure removes the
+/// temporary. A file already there with the same bytes (an interrupted upgrade's) is kept; one
+/// with other bytes is refused, nothing overwritten.
 ///
 /// # Errors
 /// CONFIG naming the file.
@@ -984,22 +1082,44 @@ pub(crate) fn check_secrets(first: &[SecretFile], second: &[SecretFile]) -> Resu
 #[inline(never)]
 pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
     for secret in secrets {
-        let shown = secret.path.display();
         if secret_exists(secret)? {
             continue;
         }
-        // 0600 on Unix. On Windows the file takes the inheritable ACEs of config.yaml's directory:
-        // readable by no one who could not already read config.yaml, which held the literal.
-        let mut file = crate::files::new_private(&secret.path).map_err(|error| {
-            Refusal::Config(format!(
-                "cannot create {shown}: {error}; nothing was renamed"
-            ))
-        })?;
-        file.write_all(&secret.bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| Refusal::Config(format!("cannot write {shown}: {error}")))?;
+        let shown = secret.path.display();
+        let temp =
+            crate::files::sibling(&secret.path, &format!(".busbar-new.{}", std::process::id()));
+        let _ = std::fs::remove_file(&temp);
+        // 0600 on Unix from creation. On Windows the file takes the inheritable ACEs of
+        // config.yaml's directory: readable by no one who could not already read config.yaml,
+        // which held the literal.
+        let written = crate::files::new_private(&temp).and_then(|mut file| {
+            file.write_all(&secret.bytes)?;
+            file.sync_all()
+        });
+        #[cfg(test)]
+        let written = written.and_then(|()| {
+            if FAIL_BEFORE_RENAME.with(std::cell::Cell::take) {
+                return Err(std::io::Error::other("test seam: failed before the rename"));
+            }
+            Ok(())
+        });
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temp);
+            return Err(Refusal::Config(format!(
+                "cannot write {shown}: {error}; nothing was renamed"
+            )));
+        }
+        // Renamed over the file (removed on failure), then the directory fsynced.
+        crate::files::replace(&temp, &secret.path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test seam: the next secret write on this thread fails after its bytes are written and
+    /// fsynced and before they are put in place (a crash or an error between the two).
+    pub(crate) static FAIL_BEFORE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
