@@ -16,6 +16,14 @@
 //!   an unknown, spent or expired id, get [`VisitAnswer::SecurityCheck`] and no login is begun: a browser
 //!   other than the caller's never binds its upstream account to the caller's subject. The subject itself runs
 //!   BEGIN and is sent to the upstream's login; the callback stores the grant.
+//! - **Challenged rows** (IF §12.12 C5, rolling-upgrade safe): a URL minted with a member's challenge (C1, C2)
+//!   keeps its row under the key `v2/<id>`: the four fields above, then a TLV tail (`tag u16 | len u32 | bytes`,
+//!   big endian, unknown tags skipped; tag 1 = the challenge, tag 2 reserved for the member index). A plain
+//!   connect-required row stays v1 (`<id>`, exactly four fields), so a replica that predates the tail never reads
+//!   one it cannot: a visit it serves finds no row and answers the expired page, and the caller is sent a new
+//!   URL. A visit of a challenged row counts one challenged re-authorization (C3) before BEGIN, which is handed
+//!   the challenge (L_CHALLENGE) and the caller's stored grant (L_PRIOR_GRANT); at the cap the visit is the
+//!   failed page.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,7 +36,8 @@ use busbar_plugin_sdk::records::{Full, Writer};
 use busbar_ports::codec::plane::encode_refusal;
 
 use super::{
-    browser_deadline, framed, named_caller, query_field, unframed, CallbackAnswer, StoreConnections,
+    browser_deadline, framed, named_caller, query_field, unframed, unframed_prefix, CallbackAnswer,
+    StoreConnections,
 };
 use crate::auth::native_chain::ANONYMOUS;
 use crate::connections::pkce;
@@ -43,6 +52,10 @@ pub const CONNECT_URL_MAX: usize = 2048;
 const URL_NAME: &str = "connect-url";
 /// The query field that carries the id.
 const ID_FIELD: &str = "id";
+/// The key prefix of a row that carries a TLV tail (C5): a reader that predates it never looks one up.
+const V2: &str = "v2/";
+/// The TLV tag of the member's challenge in a v2 row.
+const TLV_CHALLENGE: u16 = 1;
 
 /// What a visit to [`CONNECT_PATH`] answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +100,31 @@ fn named(subject: &str) -> bool {
     !subject.is_empty() && subject != ANONYMOUS
 }
 
+/// Appends one TLV entry (`tag u16 | len u32 | bytes`, big endian) to a v2 row's tail.
+fn tlv(row: &mut Vec<u8>, tag: u16, bytes: &[u8]) -> Option<()> {
+    row.extend_from_slice(&tag.to_be_bytes());
+    row.extend_from_slice(&u32::try_from(bytes.len()).ok()?.to_be_bytes());
+    row.extend_from_slice(bytes);
+    Some(())
+}
+
+/// The bytes of the first TLV entry of `tag` in a v2 row's tail, unknown tags skipped. `None` = the tail is
+/// malformed; `Some(None)` = it holds no entry of that tag.
+fn tlv_find(mut tail: &[u8], tag: u16) -> Option<Option<&[u8]>> {
+    let mut found = None;
+    while !tail.is_empty() {
+        let (head, rest) = tail.split_at_checked(6)?;
+        let at = u16::from_be_bytes([head[0], head[1]]);
+        let len = usize::try_from(u32::from_be_bytes([head[2], head[3], head[4], head[5]])).ok()?;
+        let (bytes, rest) = rest.split_at_checked(len)?;
+        if at == tag && found.is_none() {
+            found = Some(bytes);
+        }
+        tail = rest;
+    }
+    Some(found)
+}
+
 impl<R: PluginRecords> StoreConnections<R> {
     /// The `RF_CONNECT_URL` for `subject`'s connection to `upstream`, through the plane instance `plane`.
     ///
@@ -99,7 +137,36 @@ impl<R: PluginRecords> StoreConnections<R> {
         subject: &'a str,
         upstream: &'a str,
     ) -> BoxFut<'a, Result<Box<str>, RecordsDenied>> {
+        self.mint(plane, subject, upstream, None)
+    }
+
+    /// The `RF_CONNECT_URL` minted with the member's `challenge` (IF §12.12 C1, C2): its row is a v2 row (C5)
+    /// whose tail carries the challenge to the visit's BEGIN (L_CHALLENGE).
+    ///
+    /// # Errors
+    /// As [`Self::connect_url`]; `TooLarge` for a challenge past `L_CHALLENGE_MAX`.
+    pub fn connect_url_challenged<'a>(
+        &'a self,
+        plane: &'a Caller<'_>,
+        subject: &'a str,
+        upstream: &'a str,
+        challenge: &'a str,
+    ) -> BoxFut<'a, Result<Box<str>, RecordsDenied>> {
+        self.mint(plane, subject, upstream, Some(challenge))
+    }
+
+    /// One minted connect URL: a v1 row, or (with a challenge) a v2 row.
+    fn mint<'a>(
+        &'a self,
+        plane: &'a Caller<'_>,
+        subject: &'a str,
+        upstream: &'a str,
+        challenge: Option<&'a str>,
+    ) -> BoxFut<'a, Result<Box<str>, RecordsDenied>> {
         Box::pin(async move {
+            if challenge.is_some_and(|text| text.len() > busbar_plugin_sdk::auth::L_CHALLENGE_MAX) {
+                return Err(RecordsDenied::TooLarge);
+            }
             if !named(subject) || self.public_url.is_empty() || self.binding(upstream).is_none() {
                 return Err(RecordsDenied::Invalid);
             }
@@ -108,15 +175,23 @@ impl<R: PluginRecords> StoreConnections<R> {
             if url.len() > CONNECT_URL_MAX {
                 return Err(RecordsDenied::TooLarge);
             }
-            let row = framed(&[
+            let mut row = framed(&[
                 plane.plugin.as_bytes(),
                 plane.name.as_bytes(),
                 subject.as_bytes(),
                 upstream.as_bytes(),
             ])
             .ok_or(RecordsDenied::TooLarge)?;
-            let binding = url_binding(&id).ok_or(RecordsDenied::TooLarge)?;
-            self.put_sealed(URL_NAME, &id, &binding, &row, plane.deadline)
+            // C5 / N9: only a row that carries a challenge is a v2 row; a plain one stays v1.
+            let key = match challenge {
+                Some(text) => {
+                    tlv(&mut row, TLV_CHALLENGE, text.as_bytes()).ok_or(RecordsDenied::TooLarge)?;
+                    format!("{V2}{id}")
+                }
+                None => id,
+            };
+            let binding = url_binding(&key).ok_or(RecordsDenied::TooLarge)?;
+            self.put_sealed(URL_NAME, &key, &binding, &row, plane.deadline)
                 .await?;
             Ok(url.into())
         })
@@ -133,9 +208,27 @@ impl<R: PluginRecords> StoreConnections<R> {
         }
     }
 
-    /// The row `query`'s id names, taken once on any replica: a link opened by anyone is spent.
+    /// The row `query`'s id names, taken once on any replica: a link opened by anyone is spent. A v2 row (C5,
+    /// one that carries a challenge) is looked up first, then the v1 row.
     async fn take_minted(&self, query: &str, deadline: Instant) -> Option<Minted> {
         let id = query_field(query, ID_FIELD)?;
+        let v2 = format!("{V2}{id}");
+        let v2_binding = url_binding(&v2)?;
+        if let Some(plain) = self.take_sealed(URL_NAME, &v2, &v2_binding, deadline).await {
+            let (fields, tail) = unframed_prefix::<4>(plain.as_slice())?;
+            let [plugin, name, subject, upstream] = texts(fields)?;
+            let challenge = match tlv_find(tail, TLV_CHALLENGE)? {
+                Some(bytes) => Some(String::from_utf8(bytes.to_vec()).ok()?),
+                None => None,
+            };
+            return Some(Minted {
+                plugin,
+                name,
+                subject,
+                upstream,
+                challenge,
+            });
+        }
         let binding = url_binding(&id)?;
         let plain = self.take_sealed(URL_NAME, &id, &binding, deadline).await?;
         let [plugin, name, subject, upstream] = unframed::<4>(plain.as_slice()).and_then(texts)?;
@@ -144,6 +237,7 @@ impl<R: PluginRecords> StoreConnections<R> {
             name,
             subject,
             upstream,
+            challenge: None,
         })
     }
 
@@ -153,8 +247,25 @@ impl<R: PluginRecords> StoreConnections<R> {
             return VisitAnswer::SecurityCheck;
         }
         let plane = named_caller(&minted.plugin, &minted.name, deadline);
+        // C3: a visit of a challenged row is one challenged re-authorization, counted before BEGIN; at the cap
+        // nothing is begun and the visit is the failed page.
+        if let Some(challenge) = minted.challenge.as_deref() {
+            match self
+                .count_challenged(&plane, &minted.subject, &minted.upstream, challenge)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) | Err(_) => return VisitAnswer::Failed,
+            }
+        }
         match self
-            .begin(&plane, &minted.subject, &minted.upstream, None)
+            .begin_connect(
+                &plane,
+                &minted.subject,
+                &minted.upstream,
+                None,
+                minted.challenge.as_deref(),
+            )
             .await
         {
             Ok(location) => VisitAnswer::Redirect { location },
@@ -169,6 +280,8 @@ struct Minted {
     name: String,
     subject: String,
     upstream: String,
+    /// The member's challenge a v2 row carries (C5); `None` for a v1 row.
+    challenge: Option<String>,
 }
 
 impl Minted {

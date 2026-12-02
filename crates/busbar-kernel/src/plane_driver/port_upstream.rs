@@ -26,9 +26,9 @@ use busbar_contract::transport::fields::lines;
 use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_sdk::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_sdk::plane::{
-    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_MEMBER, W_NEEDS, W_PROVIDER, W_SIGHT, W_STICKY,
-    W_STREAM, W_UPSTREAM,
+    ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_AUTH, FC_SERVER, FROM_UPSTREAM, F_AUTH_CHALLENGE,
+    F_PROBE_OK, P_BODY, P_END, P_ERROR, P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_MEMBER, W_NEEDS,
+    W_PROVIDER, W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_sdk::records::{self, Reply, Writer};
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
@@ -494,6 +494,23 @@ pub trait Members: Send {
     fn connect_required(&self) -> Option<Box<str>> {
         None
     }
+    /// IF §12.12 C4: once `next` answered `None`, the `RF_CONNECT_URL` minted with the walk's FIRST member
+    /// challenge ([`Self::challenged`]; empty = none could be). `None` = no challenge was recorded (the default).
+    fn challenge_url(&self) -> Option<Box<str>> {
+        None
+    }
+    /// IF §12.12 C1-C4: the attempt just made failed FC_AUTH and its member stated `challenge`
+    /// (F_AUTH_CHALLENGE). Handed on before the walk records the failure: the member's binding alone settles
+    /// it (a STYLE_CALLER | STYLE_CHALLENGE member; any other ignores it, C6), and the walk continues by its own
+    /// verdict. Default: nothing.
+    fn challenged(
+        &mut self,
+        member: &Candidate,
+        challenge: &str,
+    ) -> impl Future<Output = ()> + Send {
+        let _ = (member, challenge);
+        async {}
+    }
     /// Once `next` answered `None`: the carrier of the last attempt, a Caller-source member whose carrier held no
     /// key (CALLER-KEY rule 7), which the exhausted 401 names. `None` = it was not (the default).
     fn caller_carrier(&self) -> Option<Box<str>> {
@@ -742,6 +759,9 @@ struct Fed {
     /// The needs the answers stated beside their verdict (W_NEEDS): raised for the later members when the
     /// attempt failed in a way that continues the walk (ATT_RETRY or ATT_HARD, whatever its class).
     needs: Vec<Need>,
+    /// The member's challenge the answers stated (F_AUTH_CHALLENGE, plane revision 4): read by the walk only
+    /// when the attempt failed FC_AUTH (IF §12.12 C1-C6), and only for a STYLE_CHALLENGE caller-mode member.
+    challenge: Option<Box<str>>,
     /// The exchange the replies being fed answer (0 for the attempt's first).
     on: u32,
     /// The exchanges the answers opened beyond exchange 0 (UP_NEW), in the order they began: each is sent
@@ -803,6 +823,13 @@ fn take<K: Calls + ?Sized>(
                 _ => None,
             }),
     );
+    if let Some((_, FactVal::Text(text))) = answer
+        .facts
+        .iter()
+        .find(|(key, _)| *key == F_AUTH_CHALLENGE)
+    {
+        fed.challenge = Some(text.clone());
+    }
     if answer.attempt.is_some() {
         fed.attempt = answer.attempt;
     }
@@ -1474,6 +1501,17 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 class: a.class,
                 retry_after_s: a.retry_after_s,
             };
+            // IF §12.12 C1-C4: a member that refused the attempt FC_AUTH and stated its challenge settles its own
+            // binding first (a caller-mode STYLE_CHALLENGE member mints the caller's connect URL with it); the walk
+            // then goes on by the verdict, and R_CONNECT_REQUIRED is answered only if it ends with no success.
+            // A member that refused FC_AUTH without stating one (a plane below revision 4) is handed on as an empty
+            // challenge: an uncredentialed first contact then connects as before any challenge existed.
+            if failure.class == FC_AUTH {
+                let challenge = fed.challenge.take();
+                members
+                    .challenged(&member, challenge.as_deref().unwrap_or_default())
+                    .await;
+            }
             // The plane's classification goes to the attempt's held reading now, by value: should it end
             // the walk, the attempt's settle still records the plane's verdict and reason.
             members.classified(&member, &failure, &a.reason);

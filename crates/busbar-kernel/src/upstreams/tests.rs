@@ -69,6 +69,7 @@ fn bearer() -> UpstreamCfg {
         auth: Some(UpstreamAuthCfg {
             form: UpstreamAuthForm::Bearer(SecretRef::None),
             cache_max_s: None,
+            implicit: Default::default(),
         }),
         upstream_credentials: None,
         resource: None,
@@ -386,6 +387,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
         &UpstreamAuthCfg {
             form: UpstreamAuthForm::Instance("corp-oauth".into()),
             cache_max_s: None,
+            implicit: Default::default(),
         },
     );
     assert_eq!(
@@ -398,6 +400,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
             scoped: false,
             per_request: false,
             framed: false,
+            challenge: false,
         }
     );
 
@@ -406,6 +409,7 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
         &UpstreamAuthCfg {
             form: UpstreamAuthForm::Bearer(SecretRef::None),
             cache_max_s: Some(300),
+            implicit: Default::default(),
         },
     );
     assert_eq!(&*implicit.instance, "upstream-planner-outbound");
@@ -418,15 +422,12 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
             "docs",
             &UpstreamAuthCfg {
                 form: UpstreamAuthForm::Connection {
-                    issuer: "https://idp.example".into(),
-                    resource: "https://docs.example/rpc".into(),
-                    client_id: "busbar".into(),
                     redirect_uri: redirect_uri.into(),
-                    authorization_endpoint: "https://idp.example/authorize".into(),
-                    token_endpoint: "https://idp.example/token".into(),
-                    scopes: None,
+                    credential: None,
+                    settings: "{}".into(),
                 },
                 cache_max_s: None,
+                implicit: Default::default(),
             },
         )
     };

@@ -17,8 +17,10 @@ mechanism! {
 /// at most once, however many changes it carries (the owner's ABI-VERSION rule; `tests/abi_1_5_5_freeze.rs`
 /// checks every number here against 1.5.5's, read from `tests/fixtures/abi-1.5.5.tsv`). Re-exported by `versions`.
 pub const CORE: u32 = 2;
-/// The core contract's second number (see `versions` for the rule every second number follows).
-pub const CORE_MINOR: u32 = 0;
+/// The core contract's second number (see `versions` for the rule every second number follows). 1 = core 2.1:
+/// the RECORD flag `need_flag::REC_SEALED` (PM ABI ruling, 2 Dec). 2.0 stays a released line (`pins/core.pin`),
+/// so a 2.0 image keeps loading; the generic section only gained lines (`tests/abi_1_6_0_growth.rs`).
+pub const CORE_MINOR: u32 = 1;
 /// An engine version as the stamp carries it (`engine_min`, `engine_max`).
 #[repr(C)]
 #[derive(

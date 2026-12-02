@@ -29,9 +29,10 @@ pub use upstream::{
 pub enum CredentialFrom {
     /// `providers.<p>.api_key`.
     ProviderApiKey(Box<str>),
-    /// The secret of `upstreams.<name>.auth`'s form (`bearer`, `api_key.secret`, `token_exchange.subject_token`).
+    /// The secret of `upstreams.<name>.auth`'s form (`bearer`, `api_key.secret`, `token_exchange.subject_token`,
+    /// `connection.credential`: the connection style's client credential, beside the caller's grant).
     UpstreamForm(Box<str>),
-    /// No credential (`connection`: the caller's grant is presented).
+    /// No credential (a `connection` form with no `credential`: only the caller's grant is presented).
     None,
 }
 

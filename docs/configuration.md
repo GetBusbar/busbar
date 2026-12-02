@@ -366,13 +366,57 @@ providers:
     auth: gh
 ```
 
+### A registration's own `auth` form
+
+A registration (an MCP server, an A2A agent) may state its binding inline, as `auth:` with exactly one form and
+an optional `cache_max_s`. Core turns the form into an implicit auth instance private to the registration, owned by
+the one admitted auth plugin that offers the form's style.
+
+| Form | Style | Keys |
+|---|---|---|
+| `bearer: <secret ref>` | `bearer` | The secret reference only. |
+| `api_key: { header, secret }` | `api-key` | `header` (where the key goes) and `secret` (a secret reference). |
+| `token_exchange: { token_url, resource, subject_token, subject_token_type? }` | `token-exchange` | RFC 8693; `subject_token` is a secret reference. |
+| `connection: { redirect_uri, credential?, ... }` | `caller-connection` | Each caller presents their own grant (`upstream_credentials: connection`). |
+
+The `connection` form's keys split in two:
+
+- **Core owns three things:**
+  - `redirect_uri` (required). Its path is the connect callback core serves.
+  - `credential` (optional), a secret reference. It reaches the plugin as its instance credential, through the
+    same secret seam as the other forms. It is never a setting, and a pasted secret is refused.
+  - The `resource` default. When the form states no `resource`, core passes the registration's own `url`.
+- **Every other key belongs to the plugin.** Core forwards it to the plugin's settings verbatim and reads none of
+  it: `issuer`, `issuers`, `client_id`, `authorization_endpoint`, `token_endpoint`, `client_metadata_url`,
+  `client_name`, `scopes`, and any key a newer plugin adds. The plugin's own schema judges them when the instance
+  opens. Which of them are required, and what discovered mode needs, is in the auth plugin's documentation.
+
+A 1.6.0 form that states all seven keys (`issuer`, `resource`, `client_id`, `redirect_uri`,
+`authorization_endpoint`, `token_endpoint`, `scopes`) means what it meant before.
+
+```yaml
+tools:
+  servers:
+    docs:
+      url: https://docs.example/mcp
+      upstream_credentials: connection
+      auth:
+        connection:
+          redirect_uri: https://busbar.example/connect/docs/callback
+          issuers: [https://login.example]
+          client_metadata_url: https://busbar.example/oauth/client.json
+          scopes: [docs:read]
+          # resource: defaults to https://docs.example/mcp
+```
+
 ### Consent: `allow_private` and `insecure_transport`
 
 Consent is the operator's and is written under `providers.<name>` in `config.yaml` only. A catalog file that
 states `api_key`, `allow_private` or `insecure_transport` is refused, naming the file, the entry and the key.
 
 - `allow_private: true` lets the entry's own origin be a private or loopback address, which the destination guard
-  refuses otherwise. Cloud metadata stays refused.
+  refuses otherwise. Cloud metadata stays refused. A plugin instance's analogue is its own `private_reach`
+  list of exact origins ([Instance private reach](#outbound)).
 - An entry's `insecure_transport: { accept: plaintext, reason: "..." }` covers that provider's data dials.
   A provider without its own acceptance inherits its plane's (for example, `pools.insecure_transport`).
   The provider's outbound auth binding uses the provider's own acceptance only for a loopback `token_url`.
@@ -2601,6 +2645,56 @@ never written back) and one warning line says so. The scheme a
 destination may use is part of the same check: an export sink or hook on the `loopback-allowed`
 class takes `https://`, or plaintext `http://` only to loopback; an `open-web` destination (a
 webhook sink, an identity provider's documents) takes `https://` only.
+
+**Instance private reach: `private_reach`.** A registration's `allow_private` grants private reach to that
+registration's route; `private_reach` is the same consent for a plugin instance (a `store`, a `secrets.<name>`,
+an `identity-providers.<name>`, a `hooks.<name>` or an `export.<name>` block). It sits beside `module`, is
+core's (never part of the plugin's settings), and lists exact origins:
+
+```yaml
+identity-providers:
+  mcp-oauth:
+    module: busbar-auth-oauth
+    private_reach: ["https://idp.internal:8443", "https://mcp.internal"]
+    settings: { ... }
+```
+
+- Absent or `[]`: no lift; the instance's dials are judged by their stated egress class, as above.
+- Each entry is an exact origin, `https://host[:port]` (the port defaults to 443): no path (not even a
+  trailing `/`), query, userinfo, wildcard, CIDR or IP range. `http://host[:port]` (port 80 by default) is
+  admitted only for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`) and needs the instance's
+  `insecure_transport: { accept: plaintext, reason: "..." }` as any plaintext dial does. A malformed or
+  repeated entry refuses the configuration (BUSBAR-3166), naming the entry's path.
+- One non-exact form exists, on loopback alone: `http://localhost:*`, `http://127.0.0.1:*` or `http://[::1]:*` (or
+  `https://`) is any port on that loopback host, for a test or development server that binds a random port.
+  Every other entry is an exact origin.
+- Each entry must be the origin of a FETCH or OPEN endpoint the instance declares at `check`; an entry it does
+  not declare refuses the instance at its open (BUSBAR-3166), naming the instance, its module and the entry.
+  A loopback any-port entry needs at least one declared target on that same host (any port) with the same
+  scheme; `http://127.0.0.1:*` with no declared `127.0.0.1` target is refused.
+- **The implicit instance of an upstream form.** `upstreams.<n>.auth: {connection: {..}}` may carry
+  `private_reach` and `insecure_transport` for the `upstream-<n>-outbound` instance Busbar opens for it. Busbar
+  takes both keys off the form (they are never forwarded to the auth module) and judges them as the same keys
+  beside a `module`; its warnings and audit rows name `<plane>.<registration>.auth.connection`.
+- **The lift.** A dial by that instance whose target, as the dial locates it (its `host:port` and whether it is
+  TLS from the first byte), equals an entry may reach a private or loopback address: an `https` origin is judged
+  in the operator-infrastructure class; an `http` origin, and any origin written on loopback (the any-port form
+  included), in the loopback-allowed class, so such a lifted dial still reaches a loopback address only. It reads "any path on a declared authority,
+  nothing else": a URL taken from a response header or a document is lifted only when it names one of these
+  exact authorities, and an endpoint discovered on another authority (a token endpoint on another host, for
+  example) keeps its stated class and the public-only rule. It is never a class a plugin can state.
+- **Never lifted.** Cloud-metadata names and addresses, an obfuscated IPv4 encoding, link-local IPv6, the
+  unspecified, broadcast and multicast addresses and the node's own listeners stay refused, by the destination
+  guard's unchanged code. Every dial judges the addresses the name resolves to at that dial, so a name that
+  starts resolving to `169.254.169.254` (DNS rebinding) is refused at its next dial.
+- **Visibility.** Every boot and kept reload logs one BUSBAR-3165 warning per instance that has a
+  `private_reach`, naming its origins, and writes one `config.private_reach_granted` audit row with resource
+  `<kind>:<instance>:reach=<origin>,<origin>`; a reload that removes the key writes one
+  `config.private_reach_removed` row (`<kind>:<instance>`). Each dial admitted under the lift is counted in
+  `busbar_egress_private_reach_total{instance}`. Changing the key is a configuration write, which takes the
+  admin's full scope, as a change to `allow_private` does.
+  An upstream form's implicit instance is logged and audited the same way, with resource
+  `registration:<plane>.<registration>:reach=<origins>`, at every boot and reload that opens it.
 
 ### Advanced settings reference
 

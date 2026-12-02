@@ -488,6 +488,7 @@ pub(crate) fn decode_described(
         style_schemas(&items)?;
         judge_credentials(&items)?;
         frame_styles(&items, methods)?;
+        challenge_styles(&items)?;
     }
     if kind == KindCode::Transport {
         busbar_ports::codec::transport::decode_listener_slots(
@@ -591,6 +592,29 @@ fn frame_styles(items: &[(u16, Vec<u8>)], methods: u64) -> Result<(), Refusal> {
             || mask & a::STYLE_PER_REQUEST == 0
             || mask & a::STYLE_CALLER != 0
         {
+            return Err(invalid(
+                "describe.style_flags",
+                String::from_utf8_lossy(style).into_owned(),
+                want,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Auth revision 2 (H-MCP-AUTHZ): a D_STYLE_FLAGS item that states STYLE_CHALLENGE is admitted only when the same
+/// style also states STYLE_CALLER (connect after the member's challenge is a caller connection's rule, IF §12.12
+/// C1-C6). Anything else is DescribeInvalid (`describe.style_flags`), as `frame_styles` judges STYLE_FRAME.
+fn challenge_styles(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
+    use busbar_plugin_sdk::auth::{self as a, tag as at};
+    use busbar_plugin_sdk::records::{MaskRec, Rec};
+    let want = "STYLE_CHALLENGE with STYLE_CALLER";
+    for (t, body) in items.iter().filter(|(t, _)| *t == at::D_STYLE_FLAGS) {
+        let rec = Rec { tag: *t, body };
+        let Ok((flags, style)) = rec.pod_tail::<MaskRec>() else {
+            continue;
+        };
+        if flags.mask & a::STYLE_CHALLENGE != 0 && flags.mask & a::STYLE_CALLER == 0 {
             return Err(invalid(
                 "describe.style_flags",
                 String::from_utf8_lossy(style).into_owned(),
@@ -851,6 +875,7 @@ pub(crate) struct OwnedSpec {
     token_exchange_upstreams: Vec<Box<str>>,
     route_auth: Option<json::Value>,
     expected_units: Option<std::collections::BTreeMap<String, f64>>,
+    private_reach: Box<[busbar_ports::binder::ReachOrigin]>,
 }
 
 impl OwnedSpec {
@@ -873,6 +898,7 @@ impl OwnedSpec {
             token_exchange_upstreams: s.token_exchange_upstreams.to_vec(),
             route_auth: s.route_auth.cloned(),
             expected_units: s.expected_units.cloned(),
+            private_reach: s.private_reach.into(),
         }
     }
 
@@ -889,6 +915,7 @@ impl OwnedSpec {
             token_exchange_upstreams: &self.token_exchange_upstreams,
             route_auth: self.route_auth.as_ref(),
             expected_units: self.expected_units.as_ref(),
+            private_reach: &self.private_reach,
         }
     }
 }
@@ -1222,6 +1249,11 @@ impl Registry {
             .collect::<Result<_, _>>()?;
         self.binder
             .freeze_network(id, &endpoints)
+            .map_err(|e| bind_error(s.name, e))?;
+        // H-MCP-AUTHZ §3.10: the operator's `private_reach`, every entry already judged a declared origin
+        // (`judge_private_reach`), handed to the binder that marks each permit to one of them `lifted`.
+        self.binder
+            .lift_network(id, s.private_reach)
             .map_err(|e| bind_error(s.name, e))?;
         Ok(declared)
     }
@@ -2157,6 +2189,31 @@ mod tests {
             frame_style(M_OUTBOUND, STYLE_FRAME | STYLE_PER_REQUEST),
             frame_style(methods, STYLE_FRAME),
             frame_style(methods, STYLE_FRAME | STYLE_PER_REQUEST | STYLE_CALLER),
+        ] {
+            let e = decode_described(KindCode::Auth, Records::new(bad.as_bytes()))
+                .err()
+                .expect("refused");
+            assert_eq!(
+                (e.code, e.field),
+                (RefusalCode::DescribeInvalid, "describe.style_flags")
+            );
+        }
+    }
+
+    /// H-MCP-AUTHZ (auth revision 2): STYLE_CHALLENGE is admitted only beside STYLE_CALLER on the same style.
+    #[test]
+    fn a_challenge_style_is_only_a_caller_style() {
+        use busbar_plugin_sdk::auth::{M_OUTBOUND, STYLE_CALLER, STYLE_CHALLENGE, STYLE_SCOPE};
+        let methods = M_OUTBOUND;
+        for ok in [
+            frame_style(methods, STYLE_CALLER | STYLE_CHALLENGE),
+            frame_style(methods, STYLE_CALLER),
+        ] {
+            decode_described(KindCode::Auth, Records::new(ok.as_bytes())).expect("admits");
+        }
+        for bad in [
+            frame_style(methods, STYLE_CHALLENGE),
+            frame_style(methods, STYLE_CHALLENGE | STYLE_SCOPE),
         ] {
             let e = decode_described(KindCode::Auth, Records::new(bad.as_bytes()))
                 .err()

@@ -14,6 +14,10 @@ pub enum RecordsDenied {
     TooLarge,
     Unavailable,
     Invalid,
+    /// Permanent for this deployment, never an outage (the plugin's `NeedErr::Denied`): a REC_SEALED Need on a
+    /// config that names no `store:` (UD-09) or on a node with no at-rest key (`auth.signing_key`). Nothing else
+    /// answers it, so a plugin tells "never here" (refuse its config) from `Unavailable` (try again).
+    Refused,
 }
 /// subject = SHA-256 of the request's ID_SUBJECT for plane LK_CALLER / REC_CALLER records, else None. Part of
 /// the key, so one caller can never read another caller's caller-bound record.
@@ -156,6 +160,43 @@ pub trait PluginRecords: Send + Sync + 'static {
         limit: u32,
         sink: &mut (dyn FnMut(u64, &[u8]) + Send),
     ) -> impl Future<Output = Result<ChainRead, RecordsDenied>> + Send;
+    /// REC_SEALED (H-MCP-AUTHZ N1; any kind): `put`, the value sealed at rest by core (AES-256-CTR, then
+    /// HMAC-SHA256 under keys HKDF-SHA256-derived from core's at-rest key, label `busbar.records.sealed.v1`,
+    /// `crate::row_seal`), the MAC bound to (plugin, instance, scope, key). A deployment with no `store:`, an owner
+    /// with no at-rest key, and this default answer `Refused` (permanent) and write nothing.
+    fn put_sealed(
+        &self,
+        _who: &Caller<'_>,
+        _scope: Scope,
+        _key: &[u8],
+        _value: &[u8],
+        _ttl_s: u64,
+    ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
+        core::future::ready(Err(RecordsDenied::Refused))
+    }
+    /// REC_SEALED `claim`: put-if-absent of a sealed value; a live record of either form under the key is taken.
+    fn claim_sealed(
+        &self,
+        _who: &Caller<'_>,
+        _scope: Scope,
+        _key: &[u8],
+        _value: &[u8],
+        _ttl_s: u64,
+    ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
+        core::future::ready(Err(RecordsDenied::Refused))
+    }
+    /// REC_SEALED `get`: `sink(plain)` of a sealed record. A plain record under the key is `Invalid` (as a plain
+    /// `get`, `list` or EQUALS of a sealed one is); a row that does not open under this namespace, scope and key
+    /// (copied, altered, or another at-rest key) is `Unavailable`, never data.
+    fn get_sealed(
+        &self,
+        _who: &Caller<'_>,
+        _scope: Scope,
+        _key: &[u8],
+        _sink: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
+        core::future::ready(Err(RecordsDenied::Refused))
+    }
 }
 /// Round 12. `broken_at` 0 = intact through `len`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -286,6 +327,35 @@ impl<R: PluginRecords> PluginRecords for std::sync::Arc<R> {
         sink: &mut (dyn FnMut(u64, &[u8]) + Send),
     ) -> impl Future<Output = Result<ChainRead, RecordsDenied>> + Send {
         (**self).chain(who, scope, chain, after, limit, sink)
+    }
+    fn put_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+    ) -> impl Future<Output = Result<(), RecordsDenied>> + Send {
+        (**self).put_sealed(who, scope, key, value, ttl_s)
+    }
+    fn claim_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+    ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
+        (**self).claim_sealed(who, scope, key, value, ttl_s)
+    }
+    fn get_sealed(
+        &self,
+        who: &Caller<'_>,
+        scope: Scope,
+        key: &[u8],
+        sink: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> impl Future<Output = Result<bool, RecordsDenied>> + Send {
+        (**self).get_sealed(who, scope, key, sink)
     }
 }
 

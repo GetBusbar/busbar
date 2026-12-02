@@ -232,6 +232,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Needs (OPEN, STARTTLS, FETCH) admitted under an instance's insecure_transport acceptance, by kind, instance and accept; pooled reuse included, not TCP dials",
     ),
     row(
+        EGRESS_PRIVATE_REACH_TOTAL,
+        Counter,
+        &["instance"],
+        None,
+        "Dials admitted under an instance's private_reach lift, by instance; a pooled reuse dials nothing and is not counted",
+    ),
+    row(
         ADMISSION_DENIED_TOTAL,
         Counter,
         &["gate"],

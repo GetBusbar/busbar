@@ -62,6 +62,7 @@ fn providers() -> IdentityProviders {
             browser_login: None,
             settings: Default::default(),
             insecure_transport: None,
+            private_reach: None,
             provisioning: None,
             issued_kinds: None,
         },

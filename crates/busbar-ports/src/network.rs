@@ -2,6 +2,7 @@
 //! Host-only direct-Need endpoint vocabulary. CHECK facts are configuration-parser output;
 //! the kernel owns freezing and admission. These types are never plugin ABI records.
 
+use busbar_contract::net::IpAddr;
 use busbar_plugin_sdk::need::{egress, need_flag, op};
 use busbar_plugin_sdk::plugin::{ENDPOINTS_MAX, ENDPOINT_DEST_MAX};
 use std::sync::{
@@ -140,14 +141,175 @@ impl NetworkEndpoint {
     }
 }
 
+/// One entry of an instance's core-owned `private_reach` (H-MCP-AUTHZ §3.10): an origin, read as the dial
+/// locates its target, its canonical `host:port` authority and whether it is reached secured. It is the
+/// instance-scoped analogue of a registration's `allow_private`: an operator's word, never a class a plugin
+/// states. One non-exact form exists, on loopback alone: any port of `localhost`, `127.0.0.1` or `[::1]`
+/// (`any_port`, its `authority` the host without a port), because a test or development server binds a
+/// random loopback port.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ReachOrigin {
+    /// The canonical `host:port` ([`busbar_contract::net::canonical_network_authority`]), a v6 host bracketed;
+    /// for an `any_port` entry the loopback host alone (`localhost`, `127.0.0.1` or `[::1]`).
+    pub authority: Box<str>,
+    /// `https` (TLS from the first byte), not `http`.
+    pub secure: bool,
+    /// The loopback any-port form (`http(s)://localhost:*`, `127.0.0.1:*`, `[::1]:*`).
+    pub any_port: bool,
+}
+
+/// The hosts the any-port form may name: loopback, as written, nothing else.
+const ANY_PORT_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+impl ReachOrigin {
+    /// One written entry: an exact origin `scheme://host[:port]` (`https` or `http`, any case; a host and an
+    /// optional port, nothing else), or the loopback any-port form `scheme://localhost:*`, `127.0.0.1:*` or
+    /// `[::1]:*`. Refused, with the reason: any other scheme, a path (a trailing `/` included), a query or
+    /// fragment, userinfo, any other wildcard, a CIDR or an IP range, a host the guard cannot read, and an
+    /// `http` origin whose host is not loopback (plaintext private reach is to loopback only).
+    ///
+    /// # Errors
+    /// The reason the entry is refused, naming the rule and never echoing the entry.
+    pub fn parse(written: &str) -> Result<Self, &'static str> {
+        if written.is_empty()
+            || written
+                .bytes()
+                .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
+            return Err("an entry is an exact origin `https://host[:port]`, with no spaces");
+        }
+        let Some((scheme, rest)) = written.split_once("://") else {
+            return Err(
+                "an entry is an exact origin `https://host[:port]` (scheme `https` or `http`)",
+            );
+        };
+        let (secure, port) = if scheme.eq_ignore_ascii_case("https") {
+            (true, 443)
+        } else if scheme.eq_ignore_ascii_case("http") {
+            (false, 80)
+        } else {
+            return Err("an entry's scheme is `https` or `http`");
+        };
+        if rest.contains('@') {
+            return Err("an entry holds no userinfo");
+        }
+        if let Some(host) = rest.strip_suffix(":*") {
+            let host = host.to_ascii_lowercase();
+            let Some(host) = ANY_PORT_HOSTS.iter().find(|known| **known == host) else {
+                return Err("only a loopback host takes any port (`localhost:*`, `127.0.0.1:*` or `[::1]:*`); every other entry is an exact origin");
+            };
+            return Ok(Self {
+                authority: (*host).into(),
+                secure,
+                any_port: true,
+            });
+        }
+        if rest.contains('*') {
+            return Err("an entry is an exact origin: no wildcard but the loopback any-port form");
+        }
+        if rest.contains(['/', '?', '#', '\\']) {
+            return Err(
+                "an entry is an origin: no path (not even a trailing `/`), query, fragment or CIDR",
+            );
+        }
+        if let Some((low, _)) = rest.split_once('-') {
+            if low.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() {
+                return Err("an entry names one host: no IP range");
+            }
+        }
+        let authority = busbar_contract::net::canonical_network_authority(rest, Some(port)).ok_or(
+            "an entry's host and port must be a host the guard reads, in its canonical form",
+        )?;
+        let origin = Self {
+            authority,
+            secure,
+            any_port: false,
+        };
+        if !secure && !origin.is_loopback() {
+            return Err("an `http` entry must name a loopback host (localhost, 127.0.0.0/8 or [::1]): plaintext private reach is to loopback only");
+        }
+        Ok(origin)
+    }
+
+    /// The origin a checked endpoint dials: a FETCH's `scheme://host:port`, an OPEN's `host:port` secured when
+    /// its TLS mode is TLS from the first byte. A `unix:` path, and an OPEN's in-band STARTTLS, are judged as
+    /// written: a `unix:` path names no origin, and an in-band upgrade starts in the clear.
+    #[must_use]
+    pub fn of_endpoint(endpoint: &NetworkEndpoint) -> Option<Self> {
+        if endpoint.op == op::FETCH {
+            let (scheme, authority) = endpoint.dest.split_once("://")?;
+            Some(Self {
+                authority: authority.into(),
+                secure: scheme == "https",
+                any_port: false,
+            })
+        } else if endpoint.op == op::OPEN && !endpoint.dest.starts_with("unix:") {
+            Some(Self {
+                authority: endpoint.dest.clone(),
+                secure: matches!(
+                    endpoint.flags & need_flag::TLS_MASK,
+                    need_flag::TLS_REQUIRED | need_flag::TLS_MUTUAL
+                ),
+                any_port: false,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Whether this entry lifts `dialled` (an endpoint's [`ReachOrigin::of_endpoint`]): the same secure flag and
+    /// the exact authority, or, for the loopback any-port form, the same loopback host at any port.
+    #[must_use]
+    pub fn covers(&self, dialled: &ReachOrigin) -> bool {
+        if dialled.any_port || self.secure != dialled.secure {
+            return false;
+        }
+        if !self.any_port {
+            return self.authority == dialled.authority;
+        }
+        dialled
+            .authority
+            .rsplit_once(':')
+            .is_some_and(|(host, port)| host == &*self.authority && !port.is_empty())
+    }
+
+    /// Whether the origin's host is written as loopback: `localhost` or a name under `.localhost`, an IPv4
+    /// address in 127.0.0.0/8, or `[::1]` (a v4-mapped loopback included).
+    #[must_use]
+    pub fn is_loopback(&self) -> bool {
+        let host = match self.authority.strip_prefix('[') {
+            Some(v6) => v6.split_once(']').map_or(v6, |(host, _)| host),
+            None => self
+                .authority
+                .rsplit_once(':')
+                .map_or(&*self.authority, |(host, _)| host),
+        };
+        match host.parse::<IpAddr>() {
+            Ok(ip) => ip.to_canonical().is_loopback(),
+            Err(_) => host == "localhost" || host.ends_with(".localhost"),
+        }
+    }
+}
+
+impl std::fmt::Display for ReachOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let scheme = if self.secure { "https" } else { "http" };
+        let any = if self.any_port { ":*" } else { "" };
+        write!(f, "{scheme}://{}{any}", self.authority)
+    }
+}
+
 /// One kernel-checked operation, retaining exact authority through all awaited network stages.
 /// `registration` is the one-based frozen endpoint ordinal, zero for restrictive ordinary use.
+/// `lifted`: the instance's operator-written `private_reach` names this endpoint's origin
+/// ([`ReachOrigin`]); set by the kernel's admission alone, never from plugin data.
 #[derive(Clone, Debug)]
 pub struct NetworkPermit {
     pub lease: NetworkLease,
     pub instance: u64,
     pub registration: u32,
     pub endpoint: NetworkEndpoint,
+    pub lifted: bool,
 }
 impl NetworkPermit {
     pub fn class(&self) -> u32 {
@@ -155,5 +317,25 @@ impl NetworkPermit {
     }
     pub fn private_reach(&self) -> bool {
         self.class() == egress::OPERATOR_INFRASTRUCTURE && self.registration != 0
+    }
+    /// The class the destination guard judges this permit's dials under. Unlifted: the stated class. Lifted
+    /// (the instance's `private_reach` names the origin) and stated in a class whose dials refuse private
+    /// addresses (default, provider, open web): operator infrastructure for a secured origin, loopback-allowed
+    /// for a plaintext one and for one written on loopback (so a loopback name reaches loopback alone). The
+    /// guard's cloud-metadata, obfuscated-encoding and per-dial resolved-address refusals hold in both,
+    /// unchanged, so a name that resolves to a metadata address is still refused at every dial. Every
+    /// other use of the class (scheme rule, trust roots, reuse key) keeps the stated one.
+    #[must_use]
+    pub fn judged_class(&self) -> u32 {
+        let class = self.class();
+        if !self.lifted || !matches!(class, egress::DEFAULT | egress::PROVIDER | egress::OPEN_WEB) {
+            return class;
+        }
+        match ReachOrigin::of_endpoint(&self.endpoint) {
+            Some(origin) if origin.secure && !origin.is_loopback() => {
+                egress::OPERATOR_INFRASTRUCTURE
+            }
+            _ => egress::LOOPBACK_ALLOWED,
+        }
     }
 }

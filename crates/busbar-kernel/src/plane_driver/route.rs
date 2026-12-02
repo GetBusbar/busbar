@@ -340,6 +340,40 @@ pub trait FarEnd: Sync {
         false
     }
 
+    /// IF §12.12 C1-C4: the attempt in hand failed FC_AUTH and its member stated `challenge`
+    /// (F_AUTH_CHALLENGE). Only a STYLE_CALLER | STYLE_CHALLENGE member's binding acts on it (C6: any other
+    /// ignores it): it settles that member alone (a connect URL minted with the challenge, kept as the walk's
+    /// first; a forced refresh; or the cap reached), and the walk continues by its own verdict. Default: nothing.
+    fn challenged<'a>(
+        &'a self,
+        token: &'a Pass<Route>,
+        challenge: &'a str,
+    ) -> impl Future<Output = ()> + Send + 'a {
+        let _ = (token, challenge);
+        async {}
+    }
+
+    /// C4: the `RF_CONNECT_URL` minted with the walk's FIRST member challenge (empty = none could be), read
+    /// only once the walk ended with no success. `None` = no challenge was recorded.
+    fn challenge_url(&self, token: &Pass<Route>) -> Option<Box<str>> {
+        let _ = token;
+        None
+    }
+
+    /// C3: a member challenge of the walk found the caller's challenged re-authorizations at their cap
+    /// (`CHALLENGED_AUTHORIZATIONS_MAX`): the walk ends R_DENIED, never R_CONNECT_REQUIRED.
+    fn challenge_denied(&self, token: &Pass<Route>) -> bool {
+        let _ = token;
+        false
+    }
+
+    /// C1 side effect: the attempt in hand was a caller-mode member's uncredentialed first contact (nothing
+    /// presented). Read when the walk records it served: the unit is served anonymously.
+    fn uncredentialed(&self, token: &Pass<Route>) -> bool {
+        let _ = token;
+        false
+    }
+
     fn stated(&self, token: &Pass<Route>, labels: busbar_kernel_egress::ports::StatedLabels) {
         let _ = (token, labels);
     }

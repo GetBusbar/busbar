@@ -55,6 +55,7 @@ fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
             module: "inert-store-metadata".into(),
             settings: Default::default(),
             insecure_transport: None,
+            private_reach: None,
         }),
         secrets: std::collections::BTreeMap::new(),
         global_hooks: Vec::new(),

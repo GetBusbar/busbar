@@ -215,15 +215,13 @@ fn an_operator_style_its_module_does_not_declare_refuses() {
 fn connection_form() -> UpstreamAuthCfg {
     UpstreamAuthCfg {
         form: UpstreamAuthForm::Connection {
-            issuer: "https://idp".into(),
-            resource: "https://api.example.com".into(),
-            client_id: "c".into(),
             redirect_uri: "https://gw.example.com/connect/cb?x=1".into(),
-            authorization_endpoint: "https://idp/a".into(),
-            token_endpoint: "https://idp/t".into(),
-            scopes: None,
+            credential: None,
+            settings: r#"{"issuer":"https://idp","resource":"https://api.example.com","client_id":"c","redirect_uri":"https://gw.example.com/connect/cb?x=1","authorization_endpoint":"https://idp/a","token_endpoint":"https://idp/t"}"#
+                .into(),
         },
         cache_max_s: Some(300),
+        implicit: Default::default(),
     }
 }
 
@@ -245,6 +243,7 @@ fn a_connection_form_binds_caller_mode_with_its_callback_path() {
         auth: Some(&cfg),
         upstream_credentials: None,
         stdio: false,
+        url: None,
     }];
     let got = bind_upstreams(&views, &styles(), &[], &flags).unwrap();
     let auth = got[0].auth.clone().unwrap();
@@ -264,6 +263,7 @@ fn a_form_on_stdio_and_an_operator_squat_refuse() {
         auth: Some(&cfg),
         upstream_credentials: None,
         stdio: true,
+        url: None,
     }];
     assert_eq!(
         bind_upstreams(&stdio, &styles(), &[], &flags)
@@ -293,12 +293,14 @@ fn the_operator_form_reads_its_instances_style_flags() {
     let cfg = UpstreamAuthCfg {
         form: UpstreamAuthForm::Instance("x".into()),
         cache_max_s: None,
+        implicit: Default::default(),
     };
     let view = [UpstreamView {
         name: "u",
         auth: Some(&cfg),
         upstream_credentials: None,
         stdio: false,
+        url: None,
     }];
     let op = [OperatorAuth {
         name: "x",
@@ -342,6 +344,7 @@ fn scoped_upstream_bindings_use_collision_free_reserved_identity() {
                 auth: Some(&cfg),
                 upstream_credentials: Some(UpstreamCreds::Connection),
                 stdio: false,
+                url: None,
             }],
             &styles(),
             &[],
@@ -366,6 +369,7 @@ fn scoped_bindings_preserve_explicit_own_bindings_and_do_not_reserve_legacy_name
     let explicit = UpstreamAuthCfg {
         form: UpstreamAuthForm::Instance("upstream-c-outbound".into()),
         cache_max_s: Some(17),
+        implicit: Default::default(),
     };
     let op = [OperatorAuth {
         name: "upstream-c-outbound",
@@ -379,12 +383,14 @@ fn scoped_bindings_preserve_explicit_own_bindings_and_do_not_reserve_legacy_name
             auth: Some(&form),
             upstream_credentials: Some(UpstreamCreds::Connection),
             stdio: false,
+            url: None,
         },
         UpstreamView {
             name: "explicit",
             auth: Some(&explicit),
             upstream_credentials: Some(UpstreamCreds::Own),
             stdio: false,
+            url: None,
         },
     ];
     let mask = |module: &str, style: &str| {
@@ -422,6 +428,7 @@ fn scoped_bindings_keep_credential_mode_and_stdio_refusals() {
         auth: Some(&cfg),
         upstream_credentials: Some(UpstreamCreds::Own),
         stdio: false,
+        url: None,
     }];
     assert!(bind_upstreams_for("plane", &own, &styles(), &[], &flags).is_err());
     let stdio = [UpstreamView {
@@ -429,6 +436,7 @@ fn scoped_bindings_keep_credential_mode_and_stdio_refusals() {
         auth: Some(&cfg),
         upstream_credentials: None,
         stdio: true,
+        url: None,
     }];
     assert!(bind_upstreams_for("plane", &stdio, &styles(), &[], &flags).is_err());
 }
@@ -564,6 +572,7 @@ fn a_frame_style_binding_refuses_passthrough_at_boot() {
         auth: Some(&cfg),
         upstream_credentials: Some(UpstreamCreds::Passthrough),
         stdio: false,
+        url: None,
     }];
     let framed = |_: &str, _: &str| {
         busbar_plugin_sdk::auth::STYLE_FRAME | busbar_plugin_sdk::auth::STYLE_PER_REQUEST
@@ -584,6 +593,7 @@ fn frame_auth_own_member_binding_is_admitted() {
         auth: Some(&cfg),
         upstream_credentials: Some(UpstreamCreds::Own),
         stdio: false,
+        url: None,
     }];
     let framed = |_: &str, _: &str| {
         busbar_plugin_sdk::auth::STYLE_FRAME | busbar_plugin_sdk::auth::STYLE_PER_REQUEST
@@ -604,6 +614,7 @@ fn frame_auth_caller_member_binding_is_refused() {
         auth: Some(&cfg),
         upstream_credentials: Some(UpstreamCreds::Connection),
         stdio: false,
+        url: None,
     }];
     let framed = |_: &str, _: &str| {
         busbar_plugin_sdk::auth::STYLE_FRAME

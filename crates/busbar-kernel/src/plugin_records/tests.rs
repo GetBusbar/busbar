@@ -25,6 +25,8 @@ use crate::persistence::scoped::ScopedStore;
 mod cancellation;
 #[path = "retain_tests.rs"]
 mod retain;
+#[path = "sealed_tests.rs"]
+mod sealed;
 #[path = "store_clock_tests.rs"]
 mod store_clock;
 #[path = "store_clock_reads_tests.rs"]
