@@ -1,3 +1,6 @@
+# PT2a W-TLS-TICKETS (TRANSPORT-TLS T1, LINT-RULES R56/R57; tlsfuzzer session-resumption "sanity - TLS 1.2"): the listener config installs
+# its own ListenerTickets (off_path/tls.rs build_server_config_for_alpn: listener label param, ListenerTickets::new, install):
+# busbar-core-connector 25879 -> 25883, total 432323 -> 432327 (+4), re-taken on the train (+4 over the rows before it). PM ACK 21:52 (1 Dec 2026 PST).
 # rc1 train !3524 loader_bag_wipe (W-SECJSON): plugin-loader 21365 -> 21366, total 434090 -> 434091 (+1) = instance.rs admit hands the constant ErrorBook::None
 # instead of leaking a 40-byte box per admission of an image with no D_ERRORS. Counted by the core_lines.rs count_tree rule (port). CORE-SIZE-PLAN Admissions.
 # rc1 train !3524 credential typecheck (W-SECJSON): busbar 55512 -> 55517 (+5: registration_bindings reads style and settings keys in place from the bag,
@@ -155,7 +158,7 @@ busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20434
 busbar-core-admin	22189
-busbar-core-connector	25893
+busbar-core-connector	25897
 busbar-core-oauth2	9312
 busbar-crypto	2724
 busbar-crypto-backend	1406
@@ -172,4 +175,4 @@ busbar-plugin-sdk	37413
 busbar-ports	2561
 busbar-seal	41
 plugin-loader	21366
-total	434105
+total	434109

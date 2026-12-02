@@ -186,8 +186,13 @@ fn supplier_server_alpn_offer_is_preserved() {
         &[&b"custom"[..], &b"h2"[..]][..],
         &[],
     ] {
-        let config = crate::off_path::tls::build_server_config_for_alpn(&tls, &resolver, offer)
-            .expect("valid listener material");
+        let config = crate::off_path::tls::build_server_config_for_alpn(
+            "supplier-listener",
+            &tls,
+            &resolver,
+            offer,
+        )
+        .expect("valid listener material");
         assert_eq!(
             config.alpn_protocols,
             offer.iter().map(|p| p.to_vec()).collect::<Vec<_>>()
