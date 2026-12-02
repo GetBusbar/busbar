@@ -92,13 +92,13 @@ pub struct DeclaredAuth {
     pub upstream: Box<str>,
     pub spec: ImplicitInstance,
     pub credential: Option<busbar_contract::secret_ref::SecretRef>,
-    /// H-MCP-AUTHZ §3.10: the implicit instance's own `private_reach` and `insecure_transport`, taken off its
+    /// H-OUTBOUND-AUTHZ §3.10: the implicit instance's own `private_reach` and `insecure_transport`, taken off its
     /// `connection` form by core; empty for every other form.
     pub implicit: crate::config::min3::ImplicitKeys,
 }
 
 impl Declared {
-    /// H-MCP-AUTHZ §3.10: each registration whose `connection` form carries its implicit instance's core keys
+    /// H-OUTBOUND-AUTHZ §3.10: each registration whose `connection` form carries its implicit instance's core keys
     /// (`private_reach`, `insecure_transport`), as `<plane instance>.<registration>` and the keys.
     pub fn implicit_keys(
         &self,

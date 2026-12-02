@@ -102,7 +102,7 @@ fn form_parts(
             settings,
             ..
         } => {
-            let stated = Settings::Stated(settings.clone());
+            let stated = settings.clone();
             (
                 UpstreamForm::Connection,
                 if credential.is_some() {

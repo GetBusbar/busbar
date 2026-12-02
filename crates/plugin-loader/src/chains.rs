@@ -602,7 +602,7 @@ fn frame_styles(items: &[(u16, Vec<u8>)], methods: u64) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Auth revision 2 (H-MCP-AUTHZ): a D_STYLE_FLAGS item that states STYLE_CHALLENGE is admitted only when the same
+/// Auth revision 2 (H-OUTBOUND-AUTHZ): a D_STYLE_FLAGS item that states STYLE_CHALLENGE is admitted only when the same
 /// style also states STYLE_CALLER (connect after the member's challenge is a caller connection's rule, IF §12.12
 /// C1-C6). Anything else is DescribeInvalid (`describe.style_flags`), as `frame_styles` judges STYLE_FRAME.
 fn challenge_styles(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
@@ -1250,7 +1250,7 @@ impl Registry {
         self.binder
             .freeze_network(id, &endpoints)
             .map_err(|e| bind_error(s.name, e))?;
-        // H-MCP-AUTHZ §3.10: the operator's `private_reach`, every entry already judged a declared origin
+        // H-OUTBOUND-AUTHZ §3.10: the operator's `private_reach`, every entry already judged a declared origin
         // (`judge_private_reach`), handed to the binder that marks each permit to one of them `lifted`.
         self.binder
             .lift_network(id, s.private_reach)
@@ -2200,7 +2200,7 @@ mod tests {
         }
     }
 
-    /// H-MCP-AUTHZ (auth revision 2): STYLE_CHALLENGE is admitted only beside STYLE_CALLER on the same style.
+    /// H-OUTBOUND-AUTHZ (auth revision 2): STYLE_CHALLENGE is admitted only beside STYLE_CALLER on the same style.
     #[test]
     fn a_challenge_style_is_only_a_caller_style() {
         use busbar_plugin_sdk::auth::{M_OUTBOUND, STYLE_CALLER, STYLE_CHALLENGE, STYLE_SCOPE};

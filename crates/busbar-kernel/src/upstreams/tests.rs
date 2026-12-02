@@ -424,7 +424,9 @@ fn the_binding_names_the_operator_instance_or_the_implicit_one() {
                 form: UpstreamAuthForm::Connection {
                     redirect_uri: redirect_uri.into(),
                     credential: None,
-                    settings: "{}".into(),
+                    settings: busbar_contract::config::outbound_styles::Settings::Stated(
+                        "{}".into(),
+                    ),
                 },
                 cache_max_s: None,
                 implicit: Default::default(),

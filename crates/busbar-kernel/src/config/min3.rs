@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use busbar_contract::config::outbound_styles::Settings;
 use busbar_contract::config::UpstreamCreds;
 use busbar_contract::json::{
     self, JsonContainerTrait as _, JsonValueTrait as _, Map as JsonMap, Value as JsonValue,
@@ -41,7 +42,7 @@ pub struct Min3Config {
     /// `<kind>.<name>.insecure_transport`, by (kind section, configured instance name) (TRANSPORT-SECURITY-POLICY
     /// §4); absent = verified TLS only. Read into `InstanceLimits.accept` by `appbuild::instance_limits`.
     pub insecure_transport: InsecureTransportMap,
-    /// `<kind>.<name>.private_reach` (H-MCP-AUTHZ §3.10), by (kind section, configured instance name): the exact
+    /// `<kind>.<name>.private_reach` (H-OUTBOUND-AUTHZ §3.10), by (kind section, configured instance name): the exact
     /// origins the instance may reach at a private or loopback address; absent = no lift. Read into
     /// `InstanceSpec::private_reach` by `appbuild::instance_reach`.
     pub private_reach: PrivateReachMap,
@@ -291,7 +292,7 @@ pub struct UpstreamCfg {
 pub struct UpstreamAuthCfg {
     pub form: UpstreamAuthForm,
     pub cache_max_s: Option<u32>,
-    /// H-MCP-AUTHZ §3.10: the implicit `upstream-<n>-outbound` instance's own core keys, written inside a
+    /// H-OUTBOUND-AUTHZ §3.10: the implicit `upstream-<n>-outbound` instance's own core keys, written inside a
     /// `connection` form and taken off it by core (never forwarded to the auth image). Empty for every other form.
     pub implicit: ImplicitKeys,
 }
@@ -330,8 +331,9 @@ pub enum UpstreamAuthForm {
     Connection {
         redirect_uri: Box<str>,
         credential: Option<SecretRef>,
-        /// Every key but `credential` (and but a `null` value), as one JSON object text.
-        settings: Box<str>,
+        /// Every key but `credential` (and but a `null` value), as one JSON object text in the opaque
+        /// carrier core hands the auth instance ([`Settings::Stated`]); core reads no key of it.
+        settings: Settings,
     },
 }
 
@@ -719,7 +721,7 @@ fn upstream_auth(at: &str, value: &JsonValue, sugars: &Sugars) -> Result<Upstrea
             }
         }
         _ => {
-            // H-MCP-AUTHZ §3.10: the implicit instance's own `private_reach` and `insecure_transport`, taken
+            // H-OUTBOUND-AUTHZ §3.10: the implicit instance's own `private_reach` and `insecure_transport`, taken
             // off the form by core and applied to the instance it opens; never part of the forwarded settings.
             implicit = implicit_keys(at, form)?;
             // Core owns `redirect_uri`, `credential`, the implicit instance's two keys above and the `resource`
@@ -756,7 +758,7 @@ fn upstream_auth(at: &str, value: &JsonValue, sugars: &Sugars) -> Result<Upstrea
             UpstreamAuthForm::Connection {
                 redirect_uri,
                 credential,
-                settings: format!("{{{}}}", entries.join(",")).into(),
+                settings: Settings::Stated(format!("{{{}}}", entries.join(",")).into()),
             }
         }
     };
@@ -902,7 +904,7 @@ fn parse_insecure_transport(deploy: &DeployCfg) -> Result<InsecureTransportMap, 
     }
 }
 
-/// Parses every instance's `private_reach` (H-MCP-AUTHZ §3.10; the instance-scoped analogue of a registration's
+/// Parses every instance's `private_reach` (H-OUTBOUND-AUTHZ §3.10; the instance-scoped analogue of a registration's
 /// `allow_private`): a list of exact origins `https://host[:port]` (or `http://` to a loopback host), each read
 /// by [`busbar_ports::binder::ReachOrigin::parse`]. Absent or `[]`: no lift. Every refusal is BUSBAR-3166 naming
 /// `<path>.private_reach[<n>]`; that each entry is an origin the instance declares at `check` is judged at its
@@ -1409,7 +1411,7 @@ pub fn announce_instances(cfg: &super::RootCfg) {
         .collect();
 }
 
-/// The audit action of an instance's `private_reach` in force at a generation build (H-MCP-AUTHZ §3.10).
+/// The audit action of an instance's `private_reach` in force at a generation build (H-OUTBOUND-AUTHZ §3.10).
 pub const PRIVATE_REACH_GRANTED: &str = "config.private_reach_granted";
 
 /// The audit action of a `private_reach` the last generation build carried and this one does not.
@@ -1461,7 +1463,7 @@ pub fn instance_reaches(cfg: &super::RootCfg) -> Vec<Announced> {
 /// The `<kind>:<instance>` of every `private_reach` the last generation build of this process announced.
 static REACH_IN_FORCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
 
-/// A generation build (every boot and every kept reload; H-MCP-AUTHZ §3.10 "Audit and metrics"): each
+/// A generation build (every boot and every kept reload; H-OUTBOUND-AUTHZ §3.10 "Audit and metrics"): each
 /// [`instance_reaches`] row is logged as its BUSBAR-3165 warning and audited as `config.private_reach_granted`,
 /// as an acceptance is ([`announce_instances`]); a `private_reach` the last build carried and this one does not
 /// is audited `config.private_reach_removed` (resource `<kind>:<instance>`). Every change to the key is a new
