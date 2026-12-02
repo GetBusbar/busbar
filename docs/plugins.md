@@ -491,6 +491,11 @@ As with every plugin kind, a configured `kind: hook` module that cannot load fai
 Which hook plugins exist, and any out-of-process forwarding they offer, is described in each
 plugin's own documentation. See [hooks.md](hooks.md) for how hooks are wired.
 
+The first-party hook plugins are listed in [Shipped hook plugins](hooks.md#shipped-hook-plugins):
+the ordering strategies, which the default distribution links, and the guardrails plugin,
+`busbar-hook-guardrails` (module `guardrails`, 1.6.0), which is dropped in. Its stages, modes and
+grants are in [The guardrails plugin](hooks.md#the-guardrails-plugin-160).
+
 ## Settings schema (`settings_schema`)
 
 Return a JSON Schema describing the plugin's `settings:` block from the native image's `describe`
