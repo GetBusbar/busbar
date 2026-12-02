@@ -135,7 +135,7 @@ impl<R: PluginRecords> SeatGrants<R> {
 }
 
 impl<R: PluginRecords> SeatGrants<R> {
-    /// IF §12.12 C1-C6: what the member's `challenge` (F_AUTH_CHALLENGE with FC_AUTH) settles for `subject`'s
+    /// IF §12.12 C1-C6: what the member's `challenge` (F_MEMBER_REFUSAL with FC_AUTH) settles for `subject`'s
     /// caller-mode binding to `upstream` ([`StoreConnections::challenged`]), on an attempt that `presented` the
     /// subject's grant (`false` = the C1 uncredentialed first contact). The anonymous subject and a request with no
     /// principal hold no connection: nothing is settled.

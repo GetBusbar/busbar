@@ -342,7 +342,7 @@ crate::kind! {
         added {
             tags {
                 /// Auth revision 2, BEGIN input (TEXT, 1..=1024 bytes): the member's `Bearer` challenge (its
-                /// `WWW-Authenticate` text as the plane stated it in F_AUTH_CHALLENGE) the caller's connect URL was
+                /// `WWW-Authenticate` text as the plane stated it in F_MEMBER_REFUSAL) the caller's connect URL was
                 /// minted with (§12.12 C5). Sent only to a caller-connection login of a style that declared
                 /// STYLE_CHALLENGE, and only when the connect row carries one. Core reads only its `error` and
                 /// `scope` parameters (C2, C3); the plugin derives what it asks for from it.
@@ -432,7 +432,7 @@ crate::kind! {
             /// built below it cannot state the flag (the loader judges it by the image's `Additions::revision`).
             pub const STYLE_CHALLENGE_SINCE: u32 = ADDED_CONST_SINCE[0];
 
-            /// The longest L_CHALLENGE text (1 KiB, the plane's F_AUTH_CHALLENGE bound).
+            /// The longest L_CHALLENGE text (1 KiB, the plane's F_MEMBER_REFUSAL bound).
             pub const L_CHALLENGE_MAX: usize = 1024;
 
             /// D_CHALLENGE text rule: 1..=256 bytes, and every `{`..`}` word is `{public_url}` or `{mount}`.

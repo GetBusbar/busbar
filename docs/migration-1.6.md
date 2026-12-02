@@ -1394,7 +1394,7 @@ the new auth fingerprint. A `STYLE_FRAME` style also states `STYLE_PER_REQUEST`,
 Auth revision 2 and plane revision 4 (H-MCP-AUTHZ) are ADDED items: an image built earlier keeps loading unchanged.
 A caller-connection style that wants to connect after the member's challenge states `STYLE_CALLER | STYLE_CHALLENGE`
 and reads `L_CHALLENGE` and `L_PRIOR_GRANT` on BEGIN; a plane states the member's `Bearer` challenge as
-`F_AUTH_CHALLENGE` beside `FC_AUTH` (see [plugins](plugins.md)).
+`F_MEMBER_REFUSAL` beside `FC_AUTH` (see [plugins](plugins.md)).
 The trait also keeps `verify_io` (`M_VERIFY_IO`, slot 6): the verify an image declares instead of `verify`
 when its check needs I/O. It receives the request as records (Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, one
 PAIR per header, Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED after an ISSUED_WANTED lookup, then FACT(F_NOW_S)) and

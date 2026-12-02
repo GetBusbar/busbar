@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! H-MCP-AUTHZ (IF §12.12 C1-C6; PM ABI ruling: additive): a plane states the member's
-//! `Bearer` challenge as the fact F_AUTH_CHALLENGE (0x20E, FACT_TEXT ≤ 1 KiB), an ADDED item of plane revision 4,
+//! `Bearer` challenge as the fact F_MEMBER_REFUSAL (0x20E, FACT_TEXT ≤ 1 KiB), an ADDED item of plane revision 4,
 //! in a `piece(FROM_UPSTREAM)` answer beside its FC_AUTH verdict, once. As a number, empty, over the bound, twice,
 //! in any other answer, or from an image built below revision 4 it is a plane fault. Core reads it as a fact.
 //!
@@ -18,11 +18,11 @@ use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::plane::PlaneOut;
 use busbar_ports::FactRef;
 
-/// F_AUTH_CHALLENGE, by number.
-const F_AUTH_CHALLENGE: u32 = 0x20E;
+/// F_MEMBER_REFUSAL, by number.
+const F_MEMBER_REFUSAL: u32 = 0x20E;
 const CHALLENGE: &str = "Bearer resource_metadata=\"https://m/.well-known/oauth-protected-resource\", scope=\"mcp:basic\"";
 
-/// The F_AUTH_CHALLENGE texts a `call` answer decodes to, judged for an image at plane revision `revision`.
+/// The F_MEMBER_REFUSAL texts a `call` answer decodes to, judged for an image at plane revision `revision`.
 fn facts(
     call: Call,
     revision: u32,
@@ -40,7 +40,7 @@ fn facts(
         declaration,
         Records::new(reply.as_bytes()),
         &mut |out: PlaneOut<'_>| {
-            if let PlaneOut::Fact(F_AUTH_CHALLENGE, FactRef::Text(text)) = out {
+            if let PlaneOut::Fact(F_MEMBER_REFUSAL, FactRef::Text(text)) = out {
                 seen.push(text.to_owned());
             }
         },
@@ -61,7 +61,7 @@ fn challenged(reply: &mut Reply, text: &str) {
             b"unauthorized",
         )
         .unwrap();
-    reply.put_fact_text(F_AUTH_CHALLENGE, text).unwrap();
+    reply.put_fact_text(F_MEMBER_REFUSAL, text).unwrap();
 }
 
 fn refused(answer: &Result<Vec<String>, FaultReason>) -> bool {
@@ -69,7 +69,7 @@ fn refused(answer: &Result<Vec<String>, FaultReason>) -> bool {
 }
 
 #[test]
-fn the_auth_challenge_fact_is_read_from_a_revision_4_upstream_piece() {
+fn the_member_refusal_fact_is_read_from_a_revision_4_upstream_piece() {
     let upstream = Call::Piece(p::FROM_UPSTREAM);
     assert_eq!(
         facts(upstream, 4, |r| challenged(r, CHALLENGE)),
@@ -82,14 +82,14 @@ fn the_auth_challenge_fact_is_read_from_a_revision_4_upstream_piece() {
 }
 
 #[test]
-fn the_auth_challenge_fact_stands_once_as_bounded_text_in_an_upstream_piece() {
+fn the_member_refusal_fact_stands_once_as_bounded_text_in_an_upstream_piece() {
     let upstream = Call::Piece(p::FROM_UPSTREAM);
     let twice = facts(upstream, 4, |r| {
         challenged(r, CHALLENGE);
-        r.put_fact_text(F_AUTH_CHALLENGE, CHALLENGE).unwrap();
+        r.put_fact_text(F_MEMBER_REFUSAL, CHALLENGE).unwrap();
     });
     assert!(refused(&twice), "{twice:?}");
-    let number = facts(upstream, 4, |r| r.put_fact(F_AUTH_CHALLENGE, 1).unwrap());
+    let number = facts(upstream, 4, |r| r.put_fact(F_MEMBER_REFUSAL, 1).unwrap());
     assert!(refused(&number), "{number:?}");
     let empty = facts(upstream, 4, |r| challenged(r, ""));
     assert!(refused(&empty), "{empty:?}");
@@ -103,7 +103,7 @@ fn the_auth_challenge_fact_stands_once_as_bounded_text_in_an_upstream_piece() {
         Ok(vec![bounded.clone()])
     );
     let from_core = facts(Call::Piece(p::FROM_CORE), 4, |r| {
-        r.put_fact_text(F_AUTH_CHALLENGE, CHALLENGE).unwrap();
+        r.put_fact_text(F_MEMBER_REFUSAL, CHALLENGE).unwrap();
     });
     assert!(refused(&from_core), "{from_core:?}");
 }

@@ -1091,7 +1091,7 @@ struct State {
     connect_required: Option<Box<str>>,
     /// The attempt in hand went to a caller-mode member (IF §12.12): its binding, and whether it presented the
     /// caller's stored grant (`false` = the C1 uncredentialed first contact of a STYLE_CHALLENGE member).
-    /// Attempt-scoped, as `connect_required` is: what the member's challenge (F_AUTH_CHALLENGE) settles.
+    /// Attempt-scoped, as `connect_required` is: what the member's challenge (F_MEMBER_REFUSAL) settles.
     caller_attempt: Option<(crate::auth_bindings::native::CallerRouteBinding, bool)>,
     /// C4: the `RF_CONNECT_URL` minted with the FIRST member challenge of the walk (empty when none could be).
     /// Walk-scoped, never cleared by a later attempt: read only when the walk ends with no success.
@@ -3099,7 +3099,7 @@ impl EgressFarEnd<'_> {
                     self.lock().caller_attempt = Some((binding.clone(), true));
                 }
                 // IF §12.12 C1: a STYLE_CHALLENGE member and a caller with no grant: one uncredentialed first
-                // contact, nothing presented. The member's challenge (F_AUTH_CHALLENGE) then sends the caller to
+                // contact, nothing presented. The member's challenge (F_MEMBER_REFUSAL) then sends the caller to
                 // connect with it; a member that serves it unchallenged serves it anonymously, and the unit's
                 // summary says so (`credential=none-unchallenged`).
                 CallerPresented::Uncredentialed => {
