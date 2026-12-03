@@ -20,7 +20,7 @@ use busbar_contract::conn::{
 };
 
 /// The framer's defaults for one attempt and the locate answer behind them, if the table carries
-/// one: `(owner, need, target, timeout_ms)`; `timeout_ms` is the attempt's remaining budget, zero
+/// one: `(owner, need, target, timeout_ms, carrier)`; `timeout_ms` is the attempt's remaining budget, zero
 /// = no deadline.
 pub type LocateHeadFn = Box<
     dyn Fn(
@@ -28,17 +28,18 @@ pub type LocateHeadFn = Box<
             NeedId,
             &str,
             u64,
+            u32,
         ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError>
         + Send
         + Sync,
 >;
 
-/// Open a connection for `need`, the opener's built head given over whole: `(caller, need, desc,
+/// Open a connection for `need`, the opener's built head given over whole: `(caller, (need, carrier), desc,
 /// head, require_secure, located)`.
 pub type OpenOwnedFn = Box<
     dyn Fn(
             InstanceId,
-            NeedId,
+            (NeedId, u32),
             &OpenDesc<'_>,
             OwnedHead,
             bool,
@@ -76,9 +77,9 @@ pub type ConnFactFn<T> = Box<dyn Fn(InstanceId, ConnId) -> T + Send + Sync>;
 /// The connection calls of the egress walk. Every field is the connector's call of that name; the
 /// methods of the same names call them.
 pub struct EgressConns {
-    /// The connector's `locate_head`.
+    /// The connector's `locate_head_on`.
     pub locate_head: LocateHeadFn,
-    /// The connector's `open_owned`.
+    /// The connector's `open_owned_on`.
     pub open_owned: OpenOwnedFn,
     /// The connector's `write`.
     pub write: WriteFn,
@@ -106,20 +107,21 @@ impl EgressConns {
         need: NeedId,
         target: &str,
         timeout_ms: u64,
+        carrier: u32,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
-        (self.locate_head)(owner, need, target, timeout_ms)
+        (self.locate_head)(owner, need, target, timeout_ms, carrier)
     }
 
     pub fn open_owned(
         &self,
         caller: InstanceId,
-        need: NeedId,
+        ride: (NeedId, u32),
         desc: &OpenDesc<'_>,
         head: OwnedHead,
         require_secure: bool,
         located: Option<&Arc<LocatedTarget>>,
     ) -> Result<ConnId, ConnError> {
-        (self.open_owned)(caller, need, desc, head, require_secure, located)
+        (self.open_owned)(caller, ride, desc, head, require_secure, located)
     }
 
     pub fn write(
