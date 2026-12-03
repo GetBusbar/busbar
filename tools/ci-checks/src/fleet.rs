@@ -10,9 +10,9 @@ use std::path::Path;
 
 use super::Outcome;
 
-/// The 34 ported OSS plugin repos (busbar-hook-headroom is discontinued). TCP and stdio are core
+/// The 35 ported OSS plugin repos (busbar-hook-headroom is discontinued). TCP and stdio are core
 /// carriers, not plugins: their two old repos have no entry.
-pub(crate) const PORTED_REPOS: usize = 34;
+pub(crate) const PORTED_REPOS: usize = 35;
 /// Never a plugin: kept in `excluded_repos` with no manifest entry.
 pub(crate) const EXCLUDED: [&str; 2] = ["hindsight-hook", "busbar-hook-headroom"];
 /// Crates a plugin's normal and build graph may not name (IF §15 rule 1a).

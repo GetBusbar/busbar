@@ -436,7 +436,7 @@ impl Table {
         let (cause, close) = (Arc::clone(self), Arc::clone(self));
         Arc::new(crate::plane_driver::EgressConns {
             locate_head: Box::new(
-                move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64| {
+                move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64, _: u32| {
                     locate
                         .head_defaults(owner, need, target, timeout_ms)
                         .map(|defaults| (defaults, None))

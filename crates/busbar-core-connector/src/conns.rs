@@ -55,6 +55,7 @@ use busbar_contract::services::codes::{DEST_NO_ADDRESSES, DEST_UNRESOLVABLE};
 // Named by tests as `crate::ConnError`.
 pub(crate) use busbar_contract::conn::ConnError;
 use busbar_contract::transport::ConnFacts;
+use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
 
 use crate::cold::conns::verdict_reason;
 use crate::reuse::{ReusePosture, ReuseSets};
@@ -970,33 +971,21 @@ impl Connector {
             .is_some_and(|s| s.plaintext_admitted(&host_of(authority)))
     }
 
-    /// The framer `owner`'s `need` rides, located at `target` (empty = the need's own, as an open
+    /// The framer's head defaults for the selected carrier on the declared need.
     fn framer_head(
         &self,
         owner: InstanceId,
         need: NeedId,
         target: &str,
+        carrier: u32,
     ) -> Result<HeadDefaults, ConnError> {
-        self.framer_located(owner, need, target)
-            .map(|(head, _)| head)
-    }
-
-    /// [`Connector::framer_head`], keeping the framer's whole locate answer for the open that
-    /// dials it ([`Conns::open_located`]). Only a framer's own locate is carried: a carrier's
-    /// answer and a datagram's rendezvous are worked out again at the open, as before.
-    fn framer_located(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        target: &str,
-    ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
         // Borrowed from the need book's one load: no lock, no `Arc` clone per head.
         let book = self.need_book.load();
         let native = book
             .need(owner, need)
             .and_then(|entry| entry.native.as_deref())
             .ok_or(ConnError::Refused)?;
-        self.native_head(native, target).map(|head| (head, None))
+        self.native_head(native, target, carrier)
     }
 
     /// Where `target` goes per the entry serving `owner`'s `need`, framed or native: `None` = no such need;
@@ -1448,7 +1437,7 @@ impl DeclaredConns for Connector {
         target: &str,
         _timeout_ms: u64,
     ) -> Result<HeadDefaults, ConnError> {
-        self.framer_head(owner, need, target)
+        self.framer_head(owner, need, target, CARRIER_DEFAULT)
     }
 
     fn framed(&self, owner: InstanceId, need: NeedId) -> bool {
@@ -1773,7 +1762,7 @@ impl PollConns for Connector {
         target: &str,
         _timeout_ms: u64,
     ) -> Result<HeadDefaults, ConnError> {
-        self.framer_head(owner, need, target)
+        self.framer_head(owner, need, target, CARRIER_DEFAULT)
     }
 
     fn locate_head(
@@ -1782,8 +1771,10 @@ impl PollConns for Connector {
         need: NeedId,
         target: &str,
         _timeout_ms: u64,
+        carrier: u32,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
-        self.framer_located(owner, need, target)
+        self.framer_head(owner, need, target, carrier)
+            .map(|head| (head, None))
     }
 
     fn poll_read(

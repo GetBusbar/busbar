@@ -20,7 +20,7 @@ use busbar_contract::conn::{
 };
 
 /// The framer's defaults for one attempt and the locate answer behind them, if the table carries
-/// one: `(owner, need, target, timeout_ms)`; `timeout_ms` is the attempt's remaining budget, zero
+/// one: `(owner, need, target, timeout_ms, carrier)`; `timeout_ms` is the attempt's remaining budget, zero
 /// = no deadline.
 pub type LocateHeadFn = Box<
     dyn Fn(
@@ -28,6 +28,7 @@ pub type LocateHeadFn = Box<
             NeedId,
             &str,
             u64,
+            u32,
         ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError>
         + Send
         + Sync,
@@ -106,8 +107,9 @@ impl EgressConns {
         need: NeedId,
         target: &str,
         timeout_ms: u64,
+        carrier: u32,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
-        (self.locate_head)(owner, need, target, timeout_ms)
+        (self.locate_head)(owner, need, target, timeout_ms, carrier)
     }
 
     pub fn open_owned(

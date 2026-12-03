@@ -80,7 +80,9 @@ use busbar_kernel_egress::{
 
 use super::hooks::{CandidateFacts, Constraint};
 use super::port_upstream::Needs;
-use super::route::{FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_MESSAGES};
+use super::route::{
+    FarEnd, FarMessage, FarPiece, OutboundRequest, Pick, RIDE_FRAMED_MESSAGES, RIDE_MESSAGES,
+};
 use super::walk_telemetry::WalkTelemetry;
 
 use busbar_contract::conn::CONTENT_LENGTH;
@@ -2769,12 +2771,14 @@ impl EgressFarEnd<'_> {
         // A request that rides the member's message transport names no need of its own: it is the member's
         // need whose transport spells the base URL `ws://` or `wss://`. A member with none bound is not sent
         // to (the walk moves on; the caller of an upgrade is answered before any 101).
-        let rides_messages = request.need == RIDE_MESSAGES;
-        let ride_named = if rides_messages {
-            route.message_ride()
-        } else {
-            Some(request.need)
+        use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
+        use busbar_ports::plane::core_carrier;
+        let (ride_named, carrier) = match request.need {
+            RIDE_MESSAGES => (route.message_ride(), CARRIER_DEFAULT),
+            RIDE_FRAMED_MESSAGES => (Some(0), core_carrier::FRAMED_MESSAGES),
+            need => (Some(need), CARRIER_DEFAULT),
         };
+        let rides_messages = request.need == RIDE_MESSAGES;
         let Some((need, base_url)) = ride_named
             .and_then(|named| route.ride(named))
             .map(|r| (r.need, r.base_url))
@@ -2902,7 +2906,7 @@ impl EgressFarEnd<'_> {
             );
             return false;
         }
-        let (located, carried) = match e.conns.locate_head(e.caller, need, url, head_ms) {
+        let (located, carried) = match e.conns.locate_head(e.caller, need, url, head_ms, carrier) {
             Ok(located) => located,
             Err(error) => {
                 tracing::warn!(?error, "the upstream connection head could not be located");
@@ -2952,12 +2956,9 @@ impl EgressFarEnd<'_> {
         } else {
             &request.body[..]
         };
-        use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
-        // The connector opens on the resolved ride's default carrier. HTTP needs an explicit
-        // identity offer because an absent field allows any coding.
-        let http = crate::config_validate::schemes::dial_scheme_of_url(url).is_ok_and(|scheme| {
-            scheme.carrier(CARRIER_DEFAULT) == Ok(busbar_ports::plane::core_carrier::HTTP)
-        });
+        // HTTP needs an explicit identity offer because an absent field allows any coding.
+        let http = crate::config_validate::schemes::dial_scheme_of_url(url)
+            .is_ok_and(|scheme| scheme.carrier(carrier) == Ok(core_carrier::HTTP));
         if http {
             #[cfg_attr(
                 not(test),
@@ -3384,6 +3385,7 @@ impl EgressFarEnd<'_> {
             need,
             &OpenDesc {
                 completed_head: None,
+                carrier,
                 target: url,
                 fields: &[],
 

@@ -13,6 +13,17 @@
       "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     },
     {
+      "repo": "busbar-auth-cors",
+      "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-cors",
+      "commit": "498b38868dc6c390fe863367bbaf97b3407bcdbe",
+      "package": "busbar-auth-cors-plugin",
+      "kind": "auth",
+      "alias": "cors",
+      "image": "libbusbar_auth_cors_plugin.so",
+      "lock_sha256": "105e685612cd475e927609dcc3bc5338f3394f3e0e79e8335f6a71cd5f154ff3",
+      "sdk": "8994c84129ac7adad2ec8a94bbe7016a8ff08b31"
+    },
+    {
       "repo": "busbar-auth-header",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-header",
       "commit": "2ec9d2df6d6799bb73d5f52d93dd407201fd7979",

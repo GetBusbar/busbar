@@ -71,6 +71,7 @@ use busbar_kernel_breaker::budget::LifetimeBudget;
 use busbar_kernel_egress::ports::{Dispatched, DurabilityUnavailable, Journal};
 use busbar_plugin_sdk::host_side::caller::{transport_verdict, Accept, BoxFut, Verdict};
 use busbar_plugin_sdk::need::need_flag::{TLS_NONE, TLS_REQUIRED};
+use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
 use busbar_ports::plane::PlanePort;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::process::Command;
@@ -831,7 +832,7 @@ impl HeldHttp for UpstreamHttp {
             let (located, _) = self
                 .table
                 .conns
-                .locate_head(self.owner, need, &target, HELD_OPEN_MS)
+                .locate_head(self.owner, need, &target, HELD_OPEN_MS, CARRIER_DEFAULT)
                 .map_err(|_| RecordsDenied::Unavailable)?;
             // Subscribe before presenting: a revoke racing the grant read/open is
             // observed by this request, not only by its next reauthentication.
