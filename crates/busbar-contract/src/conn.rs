@@ -49,6 +49,8 @@ pub struct OpenDesc<'a> {
     pub fields: &'a [(&'a str, &'a [u8])],
     /// Host-completed protocol defaults; never accepted from a plugin ABI descriptor.
     pub completed_head: Option<&'a CompletedHead>,
+    /// Host-selected carrier. Zero uses the target scheme's default.
+    pub carrier: u32,
     /// The body sent with the opening message: frozen once by the opener, so a connector that
     /// keeps it (and a retry that opens again) takes a reference, never a copy.
     pub body: Bytes,
@@ -1150,7 +1152,11 @@ pub trait PollConns: Conns {
         need: NeedId,
         target: &str,
         timeout_ms: u64,
+        carrier: u32,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
+        if carrier != busbar_plugin_sdk::plane::CARRIER_DEFAULT {
+            return Err(ConnError::Refused);
+        }
         Ok((self.head_defaults(owner, need, target, timeout_ms)?, None))
     }
 }
