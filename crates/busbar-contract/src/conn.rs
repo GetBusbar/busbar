@@ -49,6 +49,8 @@ pub struct OpenDesc<'a> {
     pub fields: &'a [(&'a str, &'a [u8])],
     /// Host-completed protocol defaults; never accepted from a plugin ABI descriptor.
     pub completed_head: Option<&'a CompletedHead>,
+    /// Host-selected carrier. Zero uses the target scheme's default.
+    pub carrier: u32,
     /// The body sent with the opening message: frozen once by the opener, so a connector that
     /// keeps it (and a retry that opens again) takes a reference, never a copy.
     pub body: Bytes,
@@ -1150,39 +1152,12 @@ pub trait PollConns: Conns {
         need: NeedId,
         target: &str,
         timeout_ms: u64,
-    ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
-        Ok((self.head_defaults(owner, need, target, timeout_ms)?, None))
-    }
-
-    /// Locate the request head on a carrier chosen by the host for this exchange.
-    fn locate_head_on(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        target: &str,
-        timeout_ms: u64,
         carrier: u32,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
         if carrier != busbar_plugin_sdk::plane::CARRIER_DEFAULT {
             return Err(ConnError::Refused);
         }
-        self.locate_head(owner, need, target, timeout_ms)
-    }
-
-    /// Open with the same host-selected carrier used to locate the request head.
-    fn open_owned_on(
-        &self,
-        caller: InstanceId,
-        (need, carrier): (NeedId, u32),
-        desc: &OpenDesc<'_>,
-        head: OwnedHead,
-        require_secure: bool,
-        located: Option<&Arc<LocatedTarget>>,
-    ) -> Result<ConnId, ConnError> {
-        if carrier != busbar_plugin_sdk::plane::CARRIER_DEFAULT {
-            return Err(ConnError::Refused);
-        }
-        self.open_owned(caller, need, desc, head, require_secure, located)
+        Ok((self.head_defaults(owner, need, target, timeout_ms)?, None))
     }
 }
 
