@@ -393,6 +393,9 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
             format!("`{kind}` is not a plugin kind ({})", KINDS.join("|")),
         ));
     }
+    // `[[jwt]]`: tokens and their JWKS are minted for this run and rendered into the text before it is read (mint.rs).
+    let minted = crate::mint::expand(text)?;
+    let text = minted.as_deref().unwrap_or(text);
     let env = env_names(text)?;
     let root = crate::node::parse(text)?;
     if root.get("suite_exempt").is_some() {
@@ -419,6 +422,7 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
     ];
     known.extend(KINDS);
     known.extend(more::TOP);
+    known.push(crate::mint::TOP);
     root.only("", &known)?;
     let format = root
         .get("format")
