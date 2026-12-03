@@ -3382,9 +3382,10 @@ impl EgressFarEnd<'_> {
         // keeps it for the dial (and wipes it) without copying it again.
         let opened = e.conns.open_owned(
             e.caller,
-            (need, carrier),
+            need,
             &OpenDesc {
                 completed_head: None,
+                carrier,
                 target: url,
                 fields: &[],
 

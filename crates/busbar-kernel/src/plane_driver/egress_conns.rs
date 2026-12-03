@@ -34,12 +34,12 @@ pub type LocateHeadFn = Box<
         + Sync,
 >;
 
-/// Open a connection for `need`, the opener's built head given over whole: `(caller, (need, carrier), desc,
+/// Open a connection for `need`, the opener's built head given over whole: `(caller, need, desc,
 /// head, require_secure, located)`.
 pub type OpenOwnedFn = Box<
     dyn Fn(
             InstanceId,
-            (NeedId, u32),
+            NeedId,
             &OpenDesc<'_>,
             OwnedHead,
             bool,
@@ -77,9 +77,9 @@ pub type ConnFactFn<T> = Box<dyn Fn(InstanceId, ConnId) -> T + Send + Sync>;
 /// The connection calls of the egress walk. Every field is the connector's call of that name; the
 /// methods of the same names call them.
 pub struct EgressConns {
-    /// The connector's `locate_head_on`.
+    /// The connector's `locate_head`.
     pub locate_head: LocateHeadFn,
-    /// The connector's `open_owned_on`.
+    /// The connector's `open_owned`.
     pub open_owned: OpenOwnedFn,
     /// The connector's `write`.
     pub write: WriteFn,
@@ -115,13 +115,13 @@ impl EgressConns {
     pub fn open_owned(
         &self,
         caller: InstanceId,
-        ride: (NeedId, u32),
+        need: NeedId,
         desc: &OpenDesc<'_>,
         head: OwnedHead,
         require_secure: bool,
         located: Option<&Arc<LocatedTarget>>,
     ) -> Result<ConnId, ConnError> {
-        (self.open_owned)(caller, ride, desc, head, require_secure, located)
+        (self.open_owned)(caller, need, desc, head, require_secure, located)
     }
 
     pub fn write(

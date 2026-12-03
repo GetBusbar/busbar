@@ -1021,7 +1021,7 @@ impl TestConns {
             ),
             open_owned: Box::new(
                 move |caller: InstanceId,
-                      (need, _): (busbar_contract::conn::NeedId, u32),
+                      need: busbar_contract::conn::NeedId,
                       desc: &OpenDesc<'_>,
                       head: busbar_contract::conn::OwnedHead,
                       require_secure: bool,
