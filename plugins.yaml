@@ -649,6 +649,16 @@ plugins:
     # `auth-webhook-signature`, default-on). First release with the core version that pins it.
     released: false
     pending_crate: true
+  - repo: busbar-auth-cors
+    kind: auth
+    alias: cors
+    crate: busbar-auth-cors-plugin
+    version_line: "1.6"
+    service: none
+    release_gate: optional
+    gate: suite
+    description: "CORS preflight responder and allowed-origin stamping, packaged as a droppable auth plugin."
+    released: false
   - repo: busbar-auth-header
     kind: auth
     alias: header
