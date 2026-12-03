@@ -3043,3 +3043,51 @@ fn each_caller_route_counts_and_names_its_own_refusals() {
         "set B's next row counts no repeat of set A's"
     );
 }
+
+#[test]
+fn an_ordinary_member_sends_first_and_further_framed_message_requests() {
+    let fake = picking(Fake::default());
+    for _ in 0..2 {
+        fake.pieces.lock().unwrap().push_back(Some(FarPiece {
+            status: Some((200, 0)),
+            last: true,
+            ..FarPiece::default()
+        }));
+    }
+    let grpc = UpExchange {
+        carrier: core_carrier::FRAMED_MESSAGES,
+        path: Some("/a2a.v1.A2AService/GetTask".into()),
+        headers: vec![(b"content-type".to_vec(), b"application/grpc".to_vec())],
+        body: vec![0, 0, 0, 0, 1, 42],
+        ..exchange()
+    };
+    with_walk(fake, |_, mut send| {
+        let member = candidate();
+        assert_eq!(
+            finish(send.open(&member, grpc.clone()))
+                .expect("the first framed message request is sent")
+                .status,
+            200
+        );
+        let further = UpExchange {
+            id: 1,
+            ..grpc.clone()
+        };
+        assert_eq!(
+            finish(send.follow(&member, further))
+                .expect("the further framed message request is sent")
+                .status,
+            200
+        );
+        let sent = send.0.far.get().unwrap().sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        for request in sent.iter() {
+            assert_eq!(request.member, "a");
+            assert_eq!(request.verb, b"POST");
+            assert_eq!(request.target, b"/a2a.v1.A2AService/GetTask");
+            assert_eq!(request.fields, grpc.headers);
+            assert_eq!(request.body, grpc.body);
+            assert!(!request.open_body);
+        }
+    });
+}
