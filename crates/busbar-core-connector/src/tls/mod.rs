@@ -21,6 +21,9 @@ mod funding_tests;
 #[cfg(test)]
 mod early_data_tests;
 
+#[cfg(test)]
+mod linger_tests;
+
 use crate::io_compat::IoCompat;
 use busbar_contract::transport::wire::{ConnectionIo, ConnectionSecurity, SecuredIo, SecuredIoFut};
 use busbar_kernel::config::secret::SecretResolver;
@@ -296,7 +299,16 @@ where
             let storage = io.storage;
             let tokio_io = IoCompat::new(io.io);
             let acceptor = tokio_rustls::TlsAcceptor::from(self.config.clone());
-            let funded = write_progress::handshake(credit, || acceptor.accept(tokio_io)).await?;
+            let accepting = std::pin::pin!(async {
+                match acceptor.accept(tokio_io).into_fallible().await {
+                    Ok(stream) => Ok(stream),
+                    Err((error, carrier)) => {
+                        linger(carrier).await;
+                        Err(error)
+                    }
+                }
+            });
+            let funded = write_progress::handshake(credit, || accepting).await?;
             let session = funded.stream().get_ref().1;
             let tls_handshake = Some(
                 busbar_contract::transport::wire::HandshakeInfo::capture(
@@ -336,6 +348,24 @@ where
                 tls_handshake,
             })
         })
+    }
+}
+
+/// A failed server handshake's close. The alert tokio-rustls wrote is followed by a FIN, and the
+/// peer's remaining bytes are read through a fixed transfer buffer and discarded until the peer
+/// closes its side. Dropping a socket with bytes unread answers them with a TCP reset, which can
+/// reach a peer still sending before it reads the alert (TLSfuzzer test-tls13-finished,
+/// transport-http p77417). Nothing read is kept. The listener runs the whole accept under its
+/// handshake deadline, so the drain ends there at the latest, and the connection keeps its
+/// connection permit and count until it ends.
+async fn linger<C>(mut carrier: C)
+where
+    C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    if carrier.shutdown().await.is_ok() {
+        let _discarded: std::io::Result<u64> =
+            tokio::io::copy(&mut carrier, &mut tokio::io::sink()).await;
     }
 }
 
