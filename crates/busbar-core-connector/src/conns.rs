@@ -55,6 +55,7 @@ use busbar_contract::services::codes::{DEST_NO_ADDRESSES, DEST_UNRESOLVABLE};
 // Named by tests as `crate::ConnError`.
 pub(crate) use busbar_contract::conn::ConnError;
 use busbar_contract::transport::ConnFacts;
+use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
 
 use crate::cold::conns::verdict_reason;
 use crate::reuse::{ReusePosture, ReuseSets};
@@ -1436,12 +1437,7 @@ impl DeclaredConns for Connector {
         target: &str,
         _timeout_ms: u64,
     ) -> Result<HeadDefaults, ConnError> {
-        self.framer_head(
-            owner,
-            need,
-            target,
-            busbar_plugin_sdk::plane::CARRIER_DEFAULT,
-        )
+        self.framer_head(owner, need, target, CARRIER_DEFAULT)
     }
 
     fn framed(&self, owner: InstanceId, need: NeedId) -> bool {
@@ -1766,7 +1762,7 @@ impl PollConns for Connector {
         target: &str,
         _timeout_ms: u64,
     ) -> Result<HeadDefaults, ConnError> {
-        self.framer_head(owner, need, target)
+        self.framer_head(owner, need, target, CARRIER_DEFAULT)
     }
 
     fn locate_head(
