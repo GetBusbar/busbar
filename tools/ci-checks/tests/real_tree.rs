@@ -472,3 +472,23 @@ fn the_jemalloc_ctl_crate_is_a_fork_pin_not_a_vendored_copy() {
         found.join("\n")
     );
 }
+
+#[test]
+fn llm_conformance_has_one_cors_pin_and_registry_alias() {
+    use busbar_contract::yaml::{self, ValueExt};
+
+    let cors_aliases = |document: &str, list: &str| {
+        let doc: yaml::Value = yaml::from_str(document).expect("the plugin inventory parses");
+        doc.at(list)
+            .as_sequence()
+            .expect("plugin inventory list")
+            .iter()
+            .filter(|row| row.at("repo").as_str() == Some("busbar-auth-cors"))
+            .map(|row| row.at("alias").as_str().expect("CORS alias").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let pins = include_str!("../../../scripts/ci-product-pins.json");
+    let registry = include_str!("../../../plugins.yaml");
+    assert_eq!(cors_aliases(pins, "products"), ["cors"]);
+    assert_eq!(cors_aliases(registry, "plugins"), ["cors"]);
+}

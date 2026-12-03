@@ -178,7 +178,7 @@ fn desc(target: &str) -> OpenDesc<'_> {
 /// What a request asks of the need's records: its head, its open, the need's state and refusal,
 /// and its close. Answers whether the head was located and the open succeeded.
 fn one_request(connector: &Connector, target: &str) -> (bool, bool) {
-    let head = connector.locate_head(OWNER, NEED, target, 0).is_ok();
+    let head = connector.locate_head(OWNER, NEED, target, 0, 0).is_ok();
     let opened = connector.open(OWNER, NEED, &desc(target));
     let _ = DeclaredConns::framed(connector, OWNER, NEED);
     let _ = DeclaredConns::declared(connector, OWNER, NEED);

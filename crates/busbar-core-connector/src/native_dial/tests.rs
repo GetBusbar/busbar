@@ -6,9 +6,11 @@
 //! image (`dist/default/tests/default_distribution_serves_from_min3_images.rs`).
 
 use super::*;
+use busbar_kernel::config_validate::schemes::SchemeRefused;
 use busbar_plugin_sdk::records::{Records, U32Rec};
 use busbar_ports::plane::core_carrier::{
-    FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, HTTP as CARRIER_HTTP,
+    FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, FRAMED_MESSAGES as CARRIER_FRAMED_MESSAGES,
+    HTTP as CARRIER_HTTP,
 };
 
 #[test]
@@ -78,6 +80,24 @@ fn every_row_of_the_scheme_table_and_its_default_port() {
         assert_eq!(located.secure, secure, "{target}");
         assert_eq!(located.carrier, carrier, "{target}");
     }
+}
+
+#[test]
+fn framed_messages_keep_the_http_destination_and_require_a_compatible_scheme() {
+    let target = "https://api.example:8443/a2a.v1.A2AService/GetTask";
+    let default = locate(target).unwrap();
+    let framed = locate_on(target, CARRIER_FRAMED_MESSAGES).unwrap();
+    assert_eq!(default.carrier, CARRIER_HTTP);
+    assert_eq!(framed.carrier, CARRIER_FRAMED_MESSAGES);
+    assert_eq!(framed.authority, default.authority);
+    assert_eq!(framed.name(), default.name());
+    assert_eq!(framed.secure, default.secure);
+    assert!(matches!(
+        locate_on("wss://api.example:8443/", CARRIER_FRAMED_MESSAGES),
+        Err(LocateRefused::Scheme(
+            SchemeRefused::CarrierNotAllowed { .. }
+        ))
+    ));
 }
 
 #[test]
