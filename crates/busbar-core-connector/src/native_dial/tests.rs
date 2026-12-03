@@ -6,6 +6,7 @@
 //! image (`dist/default/tests/default_distribution_serves_from_min3_images.rs`).
 
 use super::*;
+use busbar_kernel::config_validate::schemes::SchemeRefused;
 use busbar_plugin_sdk::records::{Records, U32Rec};
 use busbar_ports::plane::core_carrier::{
     FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, FRAMED_MESSAGES as CARRIER_FRAMED_MESSAGES,
