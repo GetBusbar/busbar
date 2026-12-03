@@ -26,3 +26,23 @@ fn a_client_case_opens_its_stream_through_e_head() {
         }],
     );
 }
+
+/// A datagram-only framer (no M_INGEST, as transport-webrtc) whose accepted session waits for the far end's
+/// offer passes the suite: core never `ingest`s a ROLE_DATAGRAM session, so the suite sends it no EOF.
+#[test]
+fn an_accepted_datagram_session_waits_for_the_offer() {
+    use busbar_plugin_sdk::transport::{CONN_ACCEPT, ROLE_DATAGRAM};
+    use busbar_plugin_test::suites::TransportConnCase;
+
+    suites::on::transport(
+        &suites::Source::Header(crate::min3_datagram::PLUGIN.plugin()),
+        b"{}",
+        &[TransportConnCase::new(TransportCase {
+            role: ROLE_DATAGRAM,
+            alpn: "",
+            input: &[],
+            expect_streams: 0,
+        })
+        .flags(CONN_ACCEPT)],
+    );
+}
