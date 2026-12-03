@@ -78,6 +78,25 @@ fn complete_fixture_replies_can_span_multiple_reads() {
     });
 }
 
+#[test]
+fn a_buffered_tls_write_finishes_before_the_socket_target_reports_success() {
+    use crate::sockets::write_and_flush;
+    run(async {
+        let mut stream = tokio::io::BufWriter::new(Vec::<u8>::new());
+        write_and_flush(&mut stream, b"fixture request")
+            .await
+            .unwrap();
+        assert_eq!(stream.get_ref().as_slice(), b"fixture request");
+
+        let (sender, receiver) = tokio::io::duplex(32);
+        drop(receiver);
+        let mut closed = tokio::io::BufWriter::new(sender);
+        assert!(write_and_flush(&mut closed, b"fixture request")
+            .await
+            .is_err());
+    });
+}
+
 async fn echo() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
