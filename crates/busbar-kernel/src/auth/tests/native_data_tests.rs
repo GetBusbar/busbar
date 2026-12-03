@@ -1269,10 +1269,10 @@ impl crate::plane_driver::port_session::Effects for DataEffects<'_> {
         panic!("no external effects in the preparatory phase")
     }
 }
-fn begin_task<'a>(
-    calls: &'a PlaneCalls,
+fn begin_task<'a, K: crate::plane_driver::port_session::Calls>(
+    calls: &'a K,
     data: &Arc<NativeDataPending>,
-) -> crate::plane_driver::port_session::Task<'a, PlaneCalls> {
+) -> crate::plane_driver::port_session::Task<'a, K> {
     let effects = DataEffects(data);
     let withheld = data.withheld();
     let (task, _) = data
@@ -2667,6 +2667,7 @@ async fn written_on_a_data_unit_of(
 /// channel (CHANNEL), and the messages a DATA unit does not drive, on it or on exchange 0.
 #[derive(Clone, Copy, Debug)]
 enum Opening {
+    MediaRelay,
     /// UP_NEW 1: a plain GET on the session's target, ended.
     Exchange,
     /// CHANNEL on exchange 1: the far end's held link (an MCP plane's stdio child, or the event
@@ -2703,6 +2704,18 @@ impl crate::plane_driver::port_channels::Held for HeldExchange {
 struct OpeningCalls(PlaneCalls, Opening);
 impl crate::plane_driver::port_session::Calls for OpeningCalls {
     type Session = ();
+    fn route_media(&self, _: u32) -> crate::plane_driver::port_session::MediaRule {
+        use crate::plane_driver::port_session::MediaRule;
+        if matches!(self.1, Opening::MediaRelay) {
+            MediaRule::Declared(busbar_ports::plane::RouteMedia {
+                accepts: 1,
+                flags: busbar_plugin_sdk::plane::MS_MIRROR_ONLY
+                    | busbar_plugin_sdk::plane::MS_REMOTE,
+            })
+        } else {
+            MediaRule::Closed
+        }
+    }
     fn resource_scoped(&self, route: u32) -> bool {
         self.0.resource_scoped(route)
     }
@@ -2713,22 +2726,30 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), PortError> {
         self.0.request(request, body, sink)?;
+        if matches!(self.1, Opening::MediaRelay) {
+            sink(busbar_ports::plane::PlaneOut::Rendezvous {
+                exchange: 1,
+                flags: busbar_plugin_sdk::plane::RV_ACCEPT,
+                description: "offer",
+            });
+            return Ok(());
+        }
         sink(busbar_ports::plane::PlaneOut::Forward { stream: false });
         Ok(())
     }
     fn piece(
         &self,
         session: &mut (),
+        from: u32,
         exchange: u32,
         flags: u32,
-        from: u32,
         bytes: &[u8],
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), PortError> {
         // Upstream items come in piece answers only (`port_session::upstream_placed`): the
         // plane opens its further exchange as it goes on from a piece.
         use busbar_ports::plane::PlaneOut;
-        self.0.piece(session, exchange, flags, from, bytes, sink)?;
+        self.0.piece(session, from, exchange, flags, bytes, sink)?;
         let new = PlaneOut::UpNew {
             exchange: 1,
             carrier: 0,
@@ -2739,6 +2760,19 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
             bytes: b"m",
         };
         match self.1 {
+            Opening::MediaRelay if bytes == b"mirror" => {
+                sink(PlaneOut::UpCarrier {
+                    carrier: busbar_plugin_sdk::plane::CARRIER_DATAGRAM,
+                    outbound: 0,
+                });
+                sink(PlaneOut::Header("mirror", b"1"));
+            }
+            Opening::MediaRelay => sink(PlaneOut::ExMsg {
+                exchange: 1 - exchange,
+                flags: 0,
+                stream: 9,
+                bytes,
+            }),
             Opening::Exchange => {
                 sink(new);
                 sink(PlaneOut::UpMethod("GET"));
@@ -2816,6 +2850,67 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), PortError> {
         self.0.upstream(session, target, sink)
+    }
+}
+
+#[tokio::test]
+async fn an_admitted_data_session_relays_between_its_held_rendezvous_legs() {
+    use busbar_plugin_sdk::plane::FROM_CORE;
+    let f = fixture_with(true, false, Vec::new());
+    let (request, wire, cx, _owner) = arrival(&f, 1);
+    let authorized = f
+        .route
+        .prepare_test(request, wire, cx)
+        .await
+        .unwrap()
+        .complete()
+        .await
+        .unwrap();
+    let mut allocation = NativeDataAllocation::register(authorized).unwrap();
+    let audit = audit_custody(&mut allocation);
+    let audit_context = audit.owner.context().clone();
+    let gov =
+        crate::governance::GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap();
+    let book = Arc::new(PlaneMoney::new(Arc::new(gov), Arc::new(Post)));
+    let pending = Arc::new(allocation.into_pending(move |receipt| {
+        let admitted = book
+            .admit_existing(
+                receipt.begin().unwrap(),
+                Arc::from(Vec::<String>::new()),
+                FeeRefund::CallerStatus,
+            )
+            .unwrap();
+        Ok(ordinary_unit(&book, admitted, Some(&audit_context)))
+    }));
+    let calls = OpeningCalls(PlaneCalls(AtomicUsize::new(0), false), Opening::MediaRelay);
+    let mut task = begin_task(&calls, &pending);
+    pending
+        .pending()
+        .admit::<crate::plane_driver::port_serve::NoWalk>(
+            None,
+            None,
+            task.request_declaration().unwrap(),
+        )
+        .unwrap();
+    task.bind_admission(pending.pending()).unwrap();
+    let effects = DataEffects(&pending);
+    task.piece(FROM_CORE, 0, 0, b"mirror", &effects).unwrap();
+    for exchange in [0, 1] {
+        task.hold_for_test(exchange, Box::new(HeldExchange(true)));
+    }
+    task.admit_member();
+    for exchange in [0, 1] {
+        let next = task
+            .piece(FROM_CORE, exchange, 0, b"hello", &effects)
+            .expect("relay to the opposite held media leg");
+        assert_eq!(next.ex_msgs.len(), 1);
+        let msg = &next.ex_msgs[0];
+        assert_eq!(
+            (msg.exchange, msg.stream, msg.bytes.as_slice()),
+            (1 - exchange, 9, &b"hello"[..])
+        );
     }
 }
 
