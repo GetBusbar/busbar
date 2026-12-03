@@ -329,7 +329,13 @@ pub(super) fn run(source: &Source, config: &[u8], cases: &[TransportConnCase<'_>
             );
         }
 
-        // Scripted input: begin, on ROLE_CLIENT the E_HEAD that opens the stream, every chunk, then EOF.
+        // Scripted input: begin, on ROLE_CLIENT the E_HEAD that opens the stream, every chunk, then EOF. Core never
+        // `ingest`s a ROLE_DATAGRAM session (its bytes arrive through `datagram`), so a datagram case scripts no
+        // input and is sent no EOF.
+        assert!(
+            case.role != ROLE_DATAGRAM || case.input.is_empty(),
+            "case {n}: a ROLE_DATAGRAM case scripts ingest input, which core never sends a datagram session"
+        );
         let c = conn(conn_case);
         let (mut session, opened) = begin(&*port, &c);
         assert!(
@@ -354,12 +360,14 @@ pub(super) fn run(source: &Source, config: &[u8], cases: &[TransportConnCase<'_>
             "case {n}: stream ids seen {seen_ids:?}, expected {}",
             case.expect_streams
         );
-        let eof = ingest(&*port, &mut session, &[]);
-        assert!(
-            eof.heads.is_empty(),
-            "case {n}: EOF opened a new stream {:?}",
-            eof.heads
-        );
+        if case.role != ROLE_DATAGRAM {
+            let eof = ingest(&*port, &mut session, &[]);
+            assert!(
+                eof.heads.is_empty(),
+                "case {n}: EOF opened a new stream {:?}",
+                eof.heads
+            );
+        }
         drop(session);
 
         // C-TRANSPORT-CLOSE: every reason, one fresh session each.
