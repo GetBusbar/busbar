@@ -208,7 +208,7 @@ pub struct Located {
     pub authority: Authority,
     /// The dial runs connection security from its first byte.
     pub secure: bool,
-    /// The carrier the scheme means when the plane says `CARRIER_DEFAULT`.
+    /// The carrier that will frame this exchange.
     pub carrier: u32,
     /// The scheme's row: `scheme.carrier(named)` checks a carrier a plane names explicitly.
     pub scheme: DialScheme,
@@ -258,11 +258,14 @@ impl std::error::Error for LocateRefused {}
 /// # Errors
 /// The refusal, its words naming the scheme or the part that is wrong.
 pub fn locate(target: &str) -> Result<Located, LocateRefused> {
+    locate_on(target, CARRIER_DEFAULT)
+}
+
+/// Locate a target and check that its scheme permits the requested carrier.
+pub(crate) fn locate_on(target: &str, carrier: u32) -> Result<Located, LocateRefused> {
     let row = dial_scheme_of_url(target).map_err(LocateRefused::Scheme)?;
     let (secure, port) = (row.secured, row.default_port);
-    let carrier = row
-        .carrier(CARRIER_DEFAULT)
-        .map_err(LocateRefused::Scheme)?;
+    let carrier = row.carrier(carrier).map_err(LocateRefused::Scheme)?;
     let rest = target.split_once("://").map_or("", |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() {
