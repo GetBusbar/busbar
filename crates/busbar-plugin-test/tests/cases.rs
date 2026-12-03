@@ -364,6 +364,8 @@ mod k10_rig;
 // Exercise the same bootstrap framing and recovery code used by the fixture images.
 #[path = "fixtures/fixture_store_bootstrap.rs"]
 mod fixture_store_bootstrap;
+#[path = "fixtures/min3_datagram.rs"]
+mod min3_datagram;
 #[path = "fixtures/min3_endpoints.rs"]
 mod min3_endpoints;
 #[path = "fixtures/min3_export.rs"]
