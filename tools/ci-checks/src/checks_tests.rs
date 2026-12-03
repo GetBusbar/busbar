@@ -13,7 +13,7 @@ use super::core_scan::{identity_hits, module_values};
 use super::core_src::{
     count_lines, export_stream_findings, licence_header, licence_rust, transport_findings,
 };
-use super::fleet::{alias_findings, fleet_findings, parse_registry, plugin_words};
+use super::fleet::{alias_findings, fleet_findings, parse_registry, plugin_words, PORTED_REPOS};
 use super::host_link::{banned_symbol, cdylib_packages, graph_findings, scan_object};
 use super::plugin_rules::{
     banned_module_path, dep_findings, fs_findings, is_plugin_crate, loopback_findings,
@@ -53,21 +53,21 @@ fn yaml_with(ported: usize) -> String {
 #[test]
 fn a_complete_fleet_manifest_is_clean() {
     assert_eq!(
-        fleet_findings(DEPS_OK, &yaml_with(34)),
+        fleet_findings(DEPS_OK, &yaml_with(PORTED_REPOS)),
         Vec::<String>::new()
     );
 }
 
 #[test]
 fn the_closure_table_is_required_and_exact() {
-    let none = fleet_findings("schema = 1\n", &yaml_with(34));
+    let none = fleet_findings("schema = 1\n", &yaml_with(PORTED_REPOS));
     assert!(
         none.iter().any(|f| f.contains("no [min3-closure]")),
         "{none:?}"
     );
     // The old closure: busbar-plugin-abi as the busbar dependency, busbar-plugin-test as the dev one.
     let old = DEPS_OK.replace("busbar-plugin-sdk", "busbar-plugin-abi");
-    let found = fleet_findings(&old, &yaml_with(34));
+    let found = fleet_findings(&old, &yaml_with(PORTED_REPOS));
     assert!(
         found.iter().any(|f| f.contains("plugin_busbar_dependency"))
             && found.iter().any(|f| f.contains("helper_busbar_dependency")),
@@ -78,7 +78,7 @@ fn the_closure_table_is_required_and_exact() {
         "forbidden_plugin_dependencies",
         "plugin_busbar_dev_dependency = \"busbar-plugin-test\"\nforbidden_plugin_dependencies",
     );
-    let found = fleet_findings(&dev, &yaml_with(34));
+    let found = fleet_findings(&dev, &yaml_with(PORTED_REPOS));
     assert!(
         found
             .iter()
@@ -87,14 +87,14 @@ fn the_closure_table_is_required_and_exact() {
     );
     for name in ["busbar-plugin-abi", "busbar-plugin-test"] {
         let open = DEPS_OK.replace(&format!(", \"{name}\""), "");
-        let found = fleet_findings(&open, &yaml_with(34));
+        let found = fleet_findings(&open, &yaml_with(PORTED_REPOS));
         assert!(
             found.iter().any(|f| f.contains(&format!("lacks {name}"))),
             "{name}: {found:?}"
         );
     }
     let open = DEPS_OK.replace("\"busbar-contract\", ", "");
-    let found = fleet_findings(&open, &yaml_with(34));
+    let found = fleet_findings(&open, &yaml_with(PORTED_REPOS));
     assert!(
         found.iter().any(|f| f.contains("lacks busbar-contract")),
         "{found:?}"
@@ -102,13 +102,19 @@ fn the_closure_table_is_required_and_exact() {
 }
 
 #[test]
-fn the_repo_list_counts_34_ported_and_no_headroom_entry() {
-    let found = fleet_findings(DEPS_OK, &yaml_with(33));
+fn the_repo_list_requires_the_full_fleet_and_no_headroom_entry() {
+    let short = PORTED_REPOS - 1;
+    let found = fleet_findings(DEPS_OK, &yaml_with(short));
     assert!(
-        found.iter().any(|f| f.contains("33 ported repos")),
+        found
+            .iter()
+            .any(|f| f.contains(&format!("{short} ported repos"))),
         "{found:?}"
     );
-    let headroom = format!("{}  - repo: busbar-hook-headroom\n", yaml_with(34));
+    let headroom = format!(
+        "{}  - repo: busbar-hook-headroom\n",
+        yaml_with(PORTED_REPOS)
+    );
     let found = fleet_findings(DEPS_OK, &headroom);
     assert!(
         found
@@ -116,7 +122,7 @@ fn the_repo_list_counts_34_ported_and_no_headroom_entry() {
             .any(|f| f.contains("must have no manifest entry")),
         "{found:?}"
     );
-    let unlisted = yaml_with(34).replace("  - busbar-hook-headroom\n", "");
+    let unlisted = yaml_with(PORTED_REPOS).replace("  - busbar-hook-headroom\n", "");
     let found = fleet_findings(DEPS_OK, &unlisted);
     assert!(
         found
@@ -156,7 +162,7 @@ fn c_alias_finds_a_header_missing_an_alias_or_a_former_name() {
         .any(|f| f.contains("excluded repo must have no manifest entry")));
 }
 
-/// The real tree: fleet/deps.toml carries the closure and plugins.yaml the 33 + headroom shape.
+/// The closure and exact inventory of the engine's registered fleet.
 #[test]
 fn the_real_fleet_manifest_is_the_min3_closure() {
     let root = repo_root();
