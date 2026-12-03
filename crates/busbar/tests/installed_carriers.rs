@@ -36,3 +36,36 @@ fn the_engine_names_transport_ws_as_its_framed_duplex_carrier() {
         "the framed-duplex carrier has no installed supplier: {duplex:?}\n{stdout}"
     );
 }
+
+#[test]
+fn the_engine_names_transport_webrtc_as_its_rtc_carrier() {
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-installed-carriers-rtc-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let out = Command::new(env!("CARGO_BIN_EXE_busbar"))
+        .arg("--list-plugins")
+        .arg("--config")
+        .arg(dir.join("absent-config.yaml"))
+        .current_dir(&dir)
+        .env_remove("BUSBAR_CONFIG")
+        .output()
+        .expect("run busbar --list-plugins");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "busbar --list-plugins failed: {:?}",
+        out.status
+    );
+    let stdout = String::from_utf8(out.stdout).expect("UTF-8 carrier listing");
+    assert!(
+        stdout.lines().any(|line| line.split_whitespace().eq([
+            "rtc",
+            "busbar-transport-webrtc",
+            "(when",
+            "installed)"
+        ])),
+        "missing installed RTC carrier in the core binary listing:\n{stdout}"
+    );
+}

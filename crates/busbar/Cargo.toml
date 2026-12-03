@@ -25,6 +25,7 @@ autoexamples = false
 framed-messages = "busbar-transport-grpc"
 http = "busbar-transport-http"
 framed-duplex = "busbar-transport-ws"
+rtc = "busbar-transport-webrtc"
 
 [[bin]]
 name = "busbar"
