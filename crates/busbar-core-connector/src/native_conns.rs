@@ -1438,7 +1438,7 @@ impl super::Connector {
         &self,
         (caller, need): (super::InstanceId, super::NeedId),
         desc: &super::OpenDesc<'_>,
-        (native, posture, owner_plaintext, carrier): (&NativeNeed, ReusePosture, bool, u32),
+        (native, posture, owner_plaintext): (&NativeNeed, ReusePosture, bool),
         (started, open_timeout): (Instant, Duration),
         require_secure: bool,
         owned: Option<super::OwnedHead>,
@@ -1450,7 +1450,7 @@ impl super::Connector {
             (named, _) => named,
         };
         crate::conns::endpoint::named(target).map_err(|_| ConnError::Refused)?;
-        let located = super::native_dial::locate_on(target, carrier).map_err(|_| {
+        let located = super::native_dial::locate_on(target, desc.carrier).map_err(|_| {
             *why = Some(NeedRefusal::Policy(super::refusal_text::UNLOCATED));
             ConnError::Refused
         })?;

@@ -42,8 +42,6 @@ pub(crate) fn egress_conns<C>(table: &Arc<C>) -> Arc<busbar_kernel::plane_driver
 where
     C: busbar_contract::conn::PollConns + ?Sized + 'static,
 {
-    use busbar_contract::conn::{ConnId, InstanceId, LocatedTarget, NeedId, OpenDesc, OwnedHead};
-
     let evidence = Arc::clone(table);
     let empty_message = Arc::clone(table);
     let (locate, open, write, read) = (
@@ -59,26 +57,15 @@ where
         Arc::clone(table),
     );
     Arc::new(busbar_kernel::plane_driver::EgressConns {
-        locate_head: Box::new(
-            move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64, carrier: u32| {
-                locate.locate_head_on(owner, need, target, timeout_ms, carrier)
-            },
-        ),
-        open_owned: Box::new(
-            move |caller: InstanceId,
-                  ride: (NeedId, u32),
-                  desc: &OpenDesc<'_>,
-                  head: OwnedHead,
-                  require_secure: bool,
-                  located: Option<&Arc<LocatedTarget>>| {
-                open.open_owned_on(caller, ride, desc, head, require_secure, located)
-            },
-        ),
-        write: Box::new(
-            move |caller: InstanceId, conn: ConnId, bytes: &[u8], end: bool, text: bool| {
-                write.write(caller, conn, bytes, end, text)
-            },
-        ),
+        locate_head: Box::new(move |owner, need, target, timeout_ms, carrier| {
+            locate.locate_head(owner, need, target, timeout_ms, carrier)
+        }),
+        open_owned: Box::new(move |caller, need, desc, head, require_secure, located| {
+            open.open_owned(caller, need, desc, head, require_secure, located)
+        }),
+        write: Box::new(move |caller, conn, bytes, end, text| {
+            write.write(caller, conn, bytes, end, text)
+        }),
         write_empty_message: Box::new(move |caller, conn, text| {
             empty_message.write_empty_message(caller, conn, text)
         }),
@@ -88,14 +75,10 @@ where
         failed_before_send: Box::new(move |caller, conn| {
             failed_before_send(|each| evidence.attempt_evidence(caller, conn, each))
         }),
-        failure_cause: Box::new(move |caller: InstanceId, conn: ConnId| {
-            cause.failure_cause(caller, conn)
-        }),
-        message_text: Box::new(move |caller: InstanceId, conn: ConnId| {
-            text.message_text(caller, conn)
-        }),
-        close_code: Box::new(move |caller: InstanceId, conn: ConnId| code.close_code(caller, conn)),
-        close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
+        failure_cause: Box::new(move |caller, conn| cause.failure_cause(caller, conn)),
+        message_text: Box::new(move |caller, conn| text.message_text(caller, conn)),
+        close_code: Box::new(move |caller, conn| code.close_code(caller, conn)),
+        close: Box::new(move |caller, conn| close.close(caller, conn)),
     })
 }
 

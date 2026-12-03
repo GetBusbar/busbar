@@ -859,7 +859,7 @@ impl HeldHttp for UpstreamHttp {
                 .conns
                 .open_owned(
                     self.owner,
-                    (need, CARRIER_DEFAULT),
+                    need,
                     &OpenDesc {
                         target: &target,
                         timeout_ms: HELD_OPEN_MS,

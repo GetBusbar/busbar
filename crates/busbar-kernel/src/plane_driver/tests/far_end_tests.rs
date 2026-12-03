@@ -444,7 +444,7 @@ impl Table {
             ),
             open_owned: Box::new(
                 move |caller: InstanceId,
-                      (need, _): (NeedId, u32),
+                      need: NeedId,
                       desc: &OpenDesc<'_>,
                       head: busbar_contract::conn::OwnedHead,
                       require_secure: bool,
