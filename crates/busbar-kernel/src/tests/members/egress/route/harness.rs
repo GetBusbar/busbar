@@ -1015,13 +1015,13 @@ impl TestConns {
         let (open, read, close) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
         Arc::new(crate::plane_driver::EgressConns {
             locate_head: Box::new(
-                |_: InstanceId, _: busbar_contract::conn::NeedId, _: &str, _: u64| {
+                |_: InstanceId, _: busbar_contract::conn::NeedId, _: &str, _: u64, _: u32| {
                     Ok((busbar_contract::conn::HeadDefaults::default(), None))
                 },
             ),
             open_owned: Box::new(
                 move |caller: InstanceId,
-                      need: busbar_contract::conn::NeedId,
+                      (need, _): (busbar_contract::conn::NeedId, u32),
                       desc: &OpenDesc<'_>,
                       head: busbar_contract::conn::OwnedHead,
                       require_secure: bool,

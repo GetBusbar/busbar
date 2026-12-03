@@ -1410,12 +1410,14 @@ impl super::Connector {
         &self,
         native: &NativeNeed,
         target: &str,
+        carrier: u32,
     ) -> Result<busbar_contract::conn::HeadDefaults, ConnError> {
         let target = match (target, native.declared_target.as_deref()) {
             ("", Some(declared)) => declared,
             (named, _) => named,
         };
-        let located = super::native_dial::locate(target).map_err(|_| ConnError::Refused)?;
+        let located =
+            super::native_dial::locate_on(target, carrier).map_err(|_| ConnError::Refused)?;
         let natives = self.native.get().ok_or(ConnError::Refused)?;
         let lines = natives
             .client_lines(located.carrier)
@@ -1436,7 +1438,7 @@ impl super::Connector {
         &self,
         (caller, need): (super::InstanceId, super::NeedId),
         desc: &super::OpenDesc<'_>,
-        (native, posture, owner_plaintext): (&NativeNeed, ReusePosture, bool),
+        (native, posture, owner_plaintext, carrier): (&NativeNeed, ReusePosture, bool, u32),
         (started, open_timeout): (Instant, Duration),
         require_secure: bool,
         owned: Option<super::OwnedHead>,
@@ -1448,7 +1450,7 @@ impl super::Connector {
             (named, _) => named,
         };
         crate::conns::endpoint::named(target).map_err(|_| ConnError::Refused)?;
-        let located = super::native_dial::locate(target).map_err(|_| {
+        let located = super::native_dial::locate_on(target, carrier).map_err(|_| {
             *why = Some(NeedRefusal::Policy(super::refusal_text::UNLOCATED));
             ConnError::Refused
         })?;

@@ -77,6 +77,9 @@ pub struct FarMessage {
 /// `ws://` or `wss://` ([`super::far_end::MemberRoute::message_ride`]); a member with none is not sent to.
 pub const RIDE_MESSAGES: u32 = u32::MAX;
 
+/// A framed request/reply exchange uses the member's own need with the framed-messages carrier.
+pub(super) const RIDE_FRAMED_MESSAGES: u32 = u32::MAX - 1;
+
 /// What the walk answers for an attempt: the member to try, or the member set's exhaustion terminal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pick {
@@ -138,8 +141,8 @@ pub struct OutboundRequest {
     pub fields: HeadFields,
     /// The body.
     pub body: Vec<u8>,
-    /// The need the request rides, as the plane named it (`OnPieceOut::need`: its declared index
-    /// plus one); `0` = the member's own.
+    /// The declared need's index plus one. `0` uses the member's own need. Core may also choose
+    /// `RIDE_MESSAGES` or `RIDE_FRAMED_MESSAGES` from the exchange's carrier.
     pub need: u32,
     /// The plane marked the request's message text (`PIECE_OUT_TEXT` on a far-bound answer): a far
     /// end whose wire tells text from binary is written it as text.

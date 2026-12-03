@@ -55,6 +55,7 @@ use busbar_contract::services::codes::{DEST_NO_ADDRESSES, DEST_UNRESOLVABLE};
 // Named by tests as `crate::ConnError`.
 pub(crate) use busbar_contract::conn::ConnError;
 use busbar_contract::transport::ConnFacts;
+use busbar_plugin_sdk::plane::CARRIER_DEFAULT;
 
 use crate::cold::conns::verdict_reason;
 use crate::reuse::{ReusePosture, ReuseSets};
@@ -977,7 +978,7 @@ impl Connector {
         need: NeedId,
         target: &str,
     ) -> Result<HeadDefaults, ConnError> {
-        self.framer_located(owner, need, target)
+        self.framer_located(owner, need, target, CARRIER_DEFAULT)
             .map(|(head, _)| head)
     }
 
@@ -989,6 +990,7 @@ impl Connector {
         owner: InstanceId,
         need: NeedId,
         target: &str,
+        carrier: u32,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
         // Borrowed from the need book's one load: no lock, no `Arc` clone per head.
         let book = self.need_book.load();
@@ -996,7 +998,8 @@ impl Connector {
             .need(owner, need)
             .and_then(|entry| entry.native.as_deref())
             .ok_or(ConnError::Refused)?;
-        self.native_head(native, target).map(|head| (head, None))
+        self.native_head(native, target, carrier)
+            .map(|head| (head, None))
     }
 
     /// Where `target` goes per the entry serving `owner`'s `need`, framed or native: `None` = no such need;
@@ -1375,7 +1378,7 @@ impl DeclaredConns for Connector {
             need,
             desc,
             (require_secure, Some(dial_timeout_ms), false),
-            (None, None),
+            (CARRIER_DEFAULT, None),
         )
     }
 
@@ -1391,7 +1394,7 @@ impl DeclaredConns for Connector {
             need,
             desc,
             (false, Some(dial_timeout_ms), true),
-            (None, None),
+            (CARRIER_DEFAULT, None),
         )
     }
 
@@ -1504,7 +1507,7 @@ impl Connector {
         need: NeedId,
         desc: &OpenDesc<'_>,
         how: (bool, Option<u64>, bool),
-        head: (Option<&Arc<LocatedTarget>>, Option<OwnedHead>),
+        head: (u32, Option<OwnedHead>),
     ) -> Result<ConnId, ConnError> {
         let book = self.need_book.load();
         let mut why = None;
@@ -1526,7 +1529,7 @@ impl Connector {
         (caller, need): (InstanceId, NeedId),
         desc: &OpenDesc<'_>,
         (require_secure, dial_timeout_ms, prepare): (bool, Option<u64>, bool),
-        (_, owned): (Option<&Arc<LocatedTarget>>, Option<OwnedHead>),
+        (carrier, owned): (u32, Option<OwnedHead>),
         why: &mut Option<NeedRefusal>,
     ) -> Result<ConnId, ConnError> {
         let started = crate::clock::now();
@@ -1574,7 +1577,7 @@ impl Connector {
         let held = self.open_native(
             (caller, need),
             desc,
-            (native, book.posture, owner_plaintext),
+            (native, book.posture, owner_plaintext, carrier),
             (started, open_timeout),
             require_secure,
             owned,
@@ -1606,7 +1609,7 @@ impl Conns for Connector {
             need,
             desc,
             (require_secure, None, false),
-            (None, None),
+            (CARRIER_DEFAULT, None),
         )
     }
 
@@ -1616,14 +1619,14 @@ impl Conns for Connector {
         need: NeedId,
         desc: &OpenDesc<'_>,
         require_secure: bool,
-        located: Option<&Arc<LocatedTarget>>,
+        _located: Option<&Arc<LocatedTarget>>,
     ) -> Result<ConnId, ConnError> {
         self.open_timed(
             caller,
             need,
             desc,
             (require_secure, None, false),
-            (located, None),
+            (CARRIER_DEFAULT, None),
         )
     }
 
@@ -1634,14 +1637,14 @@ impl Conns for Connector {
         desc: &OpenDesc<'_>,
         head: OwnedHead,
         require_secure: bool,
-        located: Option<&Arc<LocatedTarget>>,
+        _located: Option<&Arc<LocatedTarget>>,
     ) -> Result<ConnId, ConnError> {
         self.open_timed(
             caller,
             need,
             desc,
             (require_secure, None, false),
-            (located, Some(head)),
+            (CARRIER_DEFAULT, Some(head)),
         )
     }
 
@@ -1783,7 +1786,36 @@ impl PollConns for Connector {
         target: &str,
         _timeout_ms: u64,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
-        self.framer_located(owner, need, target)
+        self.framer_located(owner, need, target, CARRIER_DEFAULT)
+    }
+
+    fn locate_head_on(
+        &self,
+        owner: InstanceId,
+        need: NeedId,
+        target: &str,
+        _timeout_ms: u64,
+        carrier: u32,
+    ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
+        self.framer_located(owner, need, target, carrier)
+    }
+
+    fn open_owned_on(
+        &self,
+        caller: InstanceId,
+        (need, carrier): (NeedId, u32),
+        desc: &OpenDesc<'_>,
+        head: OwnedHead,
+        require_secure: bool,
+        _located: Option<&Arc<LocatedTarget>>,
+    ) -> Result<ConnId, ConnError> {
+        self.open_timed(
+            caller,
+            need,
+            desc,
+            (require_secure, None, false),
+            (carrier, Some(head)),
+        )
     }
 
     fn poll_read(

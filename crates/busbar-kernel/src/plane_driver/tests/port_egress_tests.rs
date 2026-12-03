@@ -541,11 +541,11 @@ fn request_of_allocates_nothing_for_a_waived_scoped_exchange() {
 
 #[test]
 fn an_exchange_this_carrier_does_not_send_is_not_a_request() {
-    let grpc = UpExchange {
-        carrier: core_carrier::FRAMED_MESSAGES,
+    let unsupported = UpExchange {
+        carrier: crate::config_validate::schemes::UNCARRIED,
         ..exchange()
     };
-    assert!(request_of(&"a".into(), &"p".into(), 1, grpc.clone()).is_none());
+    assert!(request_of(&"a".into(), &"p".into(), 1, unsupported).is_none());
     let no_path = UpExchange {
         path: None,
         ..exchange()

@@ -60,18 +60,18 @@ where
     );
     Arc::new(busbar_kernel::plane_driver::EgressConns {
         locate_head: Box::new(
-            move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64| {
-                locate.locate_head(owner, need, target, timeout_ms)
+            move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64, carrier: u32| {
+                locate.locate_head_on(owner, need, target, timeout_ms, carrier)
             },
         ),
         open_owned: Box::new(
             move |caller: InstanceId,
-                  need: NeedId,
+                  ride: (NeedId, u32),
                   desc: &OpenDesc<'_>,
                   head: OwnedHead,
                   require_secure: bool,
                   located: Option<&Arc<LocatedTarget>>| {
-                open.open_owned(caller, need, desc, head, require_secure, located)
+                open.open_owned_on(caller, ride, desc, head, require_secure, located)
             },
         ),
         write: Box::new(

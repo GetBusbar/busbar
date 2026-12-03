@@ -55,7 +55,7 @@ use super::port_upstream::{
 };
 use super::request_admission::{AdmittedRequest, RequestMemberSetReceipt, RequestWalk};
 pub(crate) use super::route::operator_name;
-use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_MESSAGES};
+use super::route::{FarEnd, FarPiece, OutboundRequest, Pick, RIDE_FRAMED_MESSAGES, RIDE_MESSAGES};
 use super::timing::{AttemptLog, AttemptOpen, AttemptTiming};
 use super::verify_step::SeatVerify;
 use crate::hooks::RequestedSignals;
@@ -1072,21 +1072,25 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 /// outbound mode is the request's `no_member_auth`. `None` = an exchange this carrier does not send
 /// (another carrier, no method or path).
 ///
-/// A framed-carrier exchange (owner decision 18) is the handshake request of a framed far end: it
+/// A framed-duplex exchange (owner decision 18) is the handshake request of a framed far end: it
 /// rides the member's framed transport ([`RIDE_MESSAGES`]), its verb is GET when the plane stated none,
 /// and it has no body (a handshake has none: an exchange that states one is not sent). The member's
 /// credential leads its head exactly as an HTTP request's does; the handshake's own lines are the
 /// transport's and are never taken from the plane's head (the connector drops them).
+/// A framed-messages exchange keeps its method and body and selects the carrier on the member's need.
 fn request_of(
     member: &Text,
     member_set: &Text,
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
-    let framed = exchange.carrier == core_carrier::FRAMED_DUPLEX;
-    if !framed && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
-        return None;
-    }
+    let need = match exchange.carrier {
+        CARRIER_DEFAULT | core_carrier::HTTP => 0,
+        core_carrier::FRAMED_MESSAGES => RIDE_FRAMED_MESSAGES,
+        core_carrier::FRAMED_DUPLEX => RIDE_MESSAGES,
+        _ => return None,
+    };
+    let duplex = need == RIDE_MESSAGES;
     let UpExchange {
         outbound,
         method,
@@ -1098,7 +1102,7 @@ fn request_of(
         origin_path,
         ..
     } = exchange;
-    if framed && !body.is_empty() {
+    if duplex && !body.is_empty() {
         return None;
     }
     let verb = match method {
@@ -1110,7 +1114,7 @@ fn request_of(
                 reason = "once per framed upstream attempt that states no method: a fixed 3-byte GET verb the outbound request owns"
             )
         )]
-        None if framed => b"GET".to_vec(),
+        None if duplex => b"GET".to_vec(),
         None => return None,
     };
     Some(OutboundRequest {
@@ -1121,7 +1125,7 @@ fn request_of(
         target: path?.into_boxed_bytes().into_vec(),
         fields,
         body,
-        need: if framed { RIDE_MESSAGES } else { 0 },
+        need,
         text: false,
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
@@ -1537,10 +1541,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let queued = std::mem::take(&mut exchange.msgs);
         let id = exchange.id;
         let request = s.request(exchange).ok_or_else(|| {
-            tracing::warn!(
-                exchange = id,
-                "a further exchange has no sendable HTTP request"
-            );
+            tracing::warn!(exchange = id, "a further exchange has no sendable request");
             SendFailed
         })?;
         // The exchange in hand was read to its end and the plane went on from it: it is judged answered, which
@@ -2033,6 +2034,7 @@ impl ProbeSender {
         self.read = None;
         if member.member_set.as_ref() != self.selected.member_set
             || member.qualified_member.as_ref() != self.selected.qualified_member
+            || exchange.carrier == core_carrier::FRAMED_MESSAGES
         {
             return Err(SendFailed);
         }
