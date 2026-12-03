@@ -3088,18 +3088,16 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // and WAKE_AT: the relay drives exactly those. Everything else a DATA unit does not drive stays
         // refused for it too.
         let messages = self.messages;
-        if self.data.is_some() {
+        if let Some(data) = &self.data {
             // A DATA unit with no resource selection drives channels as it drives its selected
             // command (`Self::command`), by the ordinary cohort's one rule
             // (`port_upstream::attempts_driven`): core attaches a CHANNEL to the session's own
             // upstream, never one the plane names (`port_channels::UpstreamHost`), under the unit's
             // channel budget; CH_READY reaches only a channel the session holds; an EX_MSG is
-            // carried only to a channel the session holds (`port_carrier::write_channels`). An
-            // EX_MSG to an exchange that holds no channel, or holds a rendezvous, stays refused.
-            let channels = super::port_upstream::attempts_driven(
-                self.data.as_ref().map(|data| data.selected().is_some()),
-            );
-            let held = &self.held;
+            // carried only to a channel the session holds (`port_carrier::write_channels`).
+            // A verified media session can also relay between its admitted member's mirror and the accepted leg.
+            let channels = super::port_upstream::attempts_driven(Some(data.selected().is_some()));
+            let verified = data.identity().subject() != crate::auth::native_chain::ANONYMOUS;
             // A run's durable work and final usage (WORK, RUN_USAGE) is the caller's own only on a
             // route whose record keeps state per caller (CALLERS_DISTINCT,
             // `NativeDataPending::owns_records`) and only for a verified subject: the anonymous
@@ -3107,17 +3105,22 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             // each to the verified principal and refuses it without one (`port_intents`'s `works`
             // and `run_caller`); the pending screen holds it until admission. Anywhere else it
             // stays refused below.
-            let custody = self.data.as_ref().is_some_and(|data| {
-                data.owns_records()
-                    && data.identity().subject() != crate::auth::native_chain::ANONYMOUS
-            });
+            let custody = data.owns_records() && verified;
             let refused = if answer.emitted {
                 Some("the answer EMITs to a carrier")
             } else if answer.ex_msgs.iter().any(|message| {
-                !channels
-                    || !held
-                        .get(&message.exchange)
-                        .is_some_and(|channel| !channel.rendezvous())
+                let exchange = message.exchange;
+                !self.held.get(&exchange).is_some_and(|held| {
+                    if !held.rendezvous() {
+                        return channels;
+                    }
+                    verified
+                        && self.admitted.is_some()
+                        && self.member_admitted
+                        && self.once.media_legs.iter().any(|&(remote, client)| {
+                            remote == exchange || client == u64::from(exchange)
+                        })
+                })
             }) {
                 Some("the answer writes messages to another exchange")
             // DETACH and WAKE_AT are driven for a DATA unit: a held stream (a legacy
@@ -3199,29 +3202,24 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             }
             // An issue outside the DATA unit's narrow rule is core's not-trusted refusal (403),
             // audited and counted; the session is dropped, so nothing it staged is applied.
-            if let Some(data) = self.data.as_ref() {
-                let caller = IssueCaller {
-                    own_seat: data.issues_as_itself(),
-                    messages,
-                    principal: data.identity().subject(),
-                };
-                if !self.once.data_issue(&answer, &caller, &super::CoreAudit) {
-                    self.session = None;
-                    tracing::warn!(
-                        audit = "credential_not_trusted",
-                        route = data.route(),
-                        "a DATA unit's issue was refused: outside its rule"
-                    );
-                    return Err(SessionError::CoreRefused(
-                        busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED,
-                    ));
-                }
+            let caller = IssueCaller {
+                own_seat: data.issues_as_itself(),
+                messages,
+                principal: data.identity().subject(),
+            };
+            if !self.once.data_issue(&answer, &caller, &super::CoreAudit) {
+                self.session = None;
+                tracing::warn!(
+                    audit = "credential_not_trusted",
+                    route = data.route(),
+                    "a DATA unit's issue was refused: outside its rule"
+                );
+                return Err(SessionError::CoreRefused(
+                    busbar_plugin_sdk::fail::refused::R_NOT_TRUSTED,
+                ));
             }
             // An append to the caller's own chain is driven for a verified subject only: the
             // anonymous caller's scope is a session handle, shared by whoever presents it.
-            let verified = self.data.as_ref().is_some_and(|data| {
-                data.identity().subject() != crate::auth::native_chain::ANONYMOUS
-            });
             if !verified
                 && answer
                     .intents
