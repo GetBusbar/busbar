@@ -12,6 +12,28 @@ use std::process::Command;
 
 const RUNNER: &str = env!("CARGO_BIN_EXE_busbar-plugin-conformance");
 
+#[test]
+fn websocket_client_checks_the_loopback_destination_and_admits_the_image() {
+    let out = scratch("ws-client");
+    let image = out.join("missing.so");
+    for (destination, reason) in [
+        ("192.0.2.1:9001", "numeric loopback address"),
+        ("127.0.0.1:9001", "the image cannot be read"),
+    ] {
+        let ran = Command::new(RUNNER)
+            .arg("ws-client")
+            .arg(&image)
+            .args([destination, "/getCaseCount"])
+            .output()
+            .expect("the runner starts");
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(ran.stdout.is_empty());
+    }
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
 /// The fixture library `name` (a busbar-plugin-test example): `BUSBAR_TEST_<VAR>_CDYLIB` as `with-test-libs` sets
 /// it, else the example beside this test binary's profile directory. Missing is a failure, never a skip.
 fn fixture(name: &str, variable: &str) -> PathBuf {
