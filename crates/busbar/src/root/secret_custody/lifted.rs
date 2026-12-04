@@ -6,7 +6,7 @@
 use busbar_contract::plugin_settings::sugar_words::SUGAR_ROLE_PATH;
 use busbar_contract::secret_ref::Sugars;
 use busbar_contract::secure::SecureJson;
-use busbar_kernel::governance::at_rest::lifted;
+use busbar_kernel::governance::at_rest::{lifted, AtRestKeys};
 use busbar_plugin_sdk::host_side::caller::BoxFut;
 use busbar_ports::secret::{SecretAnswer, SecretPort};
 use busbar_ports::{CallCx, PortError};
@@ -16,6 +16,7 @@ use std::sync::Arc;
 struct ManagedFilePort {
     source: Arc<dyn SecretPort>,
     setting: String,
+    recovery: Option<(PathBuf, AtRestKeys)>,
 }
 
 pub(in crate::root) fn for_source(
@@ -29,9 +30,17 @@ pub(in crate::root) fn for_source(
     else {
         return port;
     };
+    let recovery = std::env::var_os(lifted::KEY_ENV).and_then(|key| {
+        let config =
+            super::super::cli::resolve_config_path(super::super::cli::argv().config.as_deref());
+        let config = Path::new(&config);
+        let keys = lifted::keys(config, Path::new(&key)).ok()?;
+        Some((super::super::migrate::config_dir(config), keys))
+    });
     Arc::new(ManagedFilePort {
         source: port,
         setting: owner.setting.clone(),
+        recovery,
     })
 }
 
@@ -59,17 +68,13 @@ impl SecretPort for ManagedFilePort {
             if path.extension().and_then(|s| s.to_str()) != Some(lifted::EXTENSION) {
                 return Ok(answer);
             }
-            let key = std::env::var_os(lifted::KEY_ENV)
-                .map(PathBuf::from)
-                .ok_or_else(denied)?;
-            let path = path.to_path_buf();
-            let encrypted = answer.value;
-            answer.value =
-                tokio::task::spawn_blocking(move || lifted::open(&path, &encrypted, &key))
-                    .await
-                    .map_err(|_| denied())?
-                    .map_err(|_| denied())?
-                    .into_bytes();
+            let (dir, keys) = self.recovery.as_ref().ok_or_else(denied)?;
+            if path.parent() != Some(dir.as_path()) {
+                return Err(denied());
+            }
+            answer.value = lifted::open_with_keys(path, &answer.value, keys)
+                .map_err(|_| denied())?
+                .into_bytes();
             Ok(answer)
         })
     }
