@@ -471,11 +471,13 @@ plugin that hands one back is refused as a configuration error naming the instan
 setting, never the value, and nothing is written. Settled changes that carry no resolved secret
 are written as before.
 
-The conversion boot passes each instance's settled settings to the writer. A literal secret an
-instance lifts out of its settings is written to a `0600` `.secret` file in a directory beside config.yaml and
-replaced by a reference to it. Only what an instance lifts is externalized: review the converted
-settings, the new files and their references, and preserve the original secret sources until the
-converted deployment is verified.
+When an instance lifts a literal credential out of its settings, the conversion boot encrypts
+the value in a `.busbar-sealed` file beside the configuration.
+The file is created with mode `0600` on Unix. The converted settings refer to its absolute path.
+Keep the file at that path and mount the same external 32-byte recovery key on every restart.
+Set `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` to the path of that key. The runtime authenticates the
+credential before returning it to the instance. Existing references to externally provisioned
+secrets continue to use their configured provider.
 
 #### Transport security
 
