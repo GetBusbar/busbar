@@ -76,7 +76,7 @@ the file is parsed.
   `NOT_MINE` `BAD_CREDENTIAL` `EXPIRED` `SECURITY_CHECK` `KEYS_STALE`, and `OK` (0). Any other name is an error.
 - **pairs** (`headers`, `fields`, `query` in a redirect expectation): `[["name", <bytes>], ...]`; each pair has
   exactly two elements.
-- **text substitutions**: see `{canary}`, `{file:<name>}` / `{dir}`, `{env:NAME}` and `{instance}` / `{instance_index}` below.
+- **text substitutions**: see `{canary}`, `{file:<name>}` / `{dir}`, `{env:NAME}` and `{instance}` / `{instance_index}` below, and `{jwt:<name>}` / `{jwks:<keys>}` under `[[jwt]]`.
 
 ## Top level
 
@@ -89,6 +89,7 @@ the file is parsed.
 | `[describe]` | optional | facts the admitted image must state (below) |
 | `[source]` | optional | the R131 source scan (below) |
 | `[[files]]` | any number | file fixtures (below) |
+| `[[jwt]]` | any number | bearer tokens minted for the run, and the JWKS that verifies them (below) |
 | `[[open]]` | any number | one settings fixture and the outcome core must see |
 | `[[<kind>]]` | at least one | one run of the kind's suite; only the `--kind`'s array is allowed (a login-only auth image: below) |
 | `[[migrate]]` | any number | one run of the migration suite (any kind) |
@@ -697,6 +698,35 @@ image commit.
 Not observable through the ABI: allocation COUNTS of a plugin's internal functions (`Watch::armed_here` "decided
 without allocating", "reads into one buffer"). A dropped-in image allocates through its own allocator, which the
 runner cannot count without interposing malloc. Those stay plugin unit tests.
+
+## `[[jwt]]`: bearer tokens minted for the run
+
+A file commits no bearer token, signature or key. It states each token by its claims, and the runner mints it with an
+RSA-2048 key drawn fresh for the run through the engine's crypto; the private half never leaves the process. The
+file's text is rendered before it is parsed: every `{jwt:<name>}` becomes the compact JWS of the token `<name>`, and
+every `{jwks:<key>[,<key>...]}` the JWKS document (`{"keys":[{"kty":"RSA","kid":..,"use":"sig","alg":"RS256","n":..,"e":..}]}`)
+serving those keys in that order. Place `{jwks:..}` in a literal string (`'...'`): the document carries double quotes.
+
+```toml
+[[jwt]]
+name = "valid"            # {jwt:valid}; [A-Za-z0-9_-]+, unique
+key = "k1"                # the signing key (default "k1"), drawn on first use; the default header's kid
+claims = '{"iss":"https://idp.example.com","aud":"api://busbar","sub":"user-1","exp":1900000000}'   # verbatim JSON object
+header = '{"alg":"RS256","kid":"k1","crit":["exp"]}'   # optional; default {"alg":"RS256","typ":"JWT","kid":"<key>"}
+tamper = "signature"      # optional: the signature's last byte flipped, so it does not verify
+
+[auth.needs]
+fetch = [{ url = "https://idp.example.com/keys", status = 200, body = '{jwks:k1}' }]
+
+[[auth.cases]]
+headers = [["authorization", "Bearer {jwt:valid}"]]
+```
+
+A token signed by a key no `{jwks:..}` serves is how a file states an unknown signer (`keys-stale`). Each case runs
+in its own child process, which renders the file once: every placeholder in it comes from the same keys. Placeholders are
+rendered anywhere in the text, comments included (as `{env:..}` is checked). An unknown token name, a duplicate
+name, a missing `name` or `claims`, or claims or a header that are not a JSON object are errors at `jwt`; a key only
+`{jwks:..}` names is drawn and served all the same. The minting code is `src/jwt.rs`, which is used by the conformance runner.
 
 ## Job values: `{env:BUSBAR_TEST_*}`
 
