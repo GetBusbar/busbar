@@ -329,30 +329,17 @@ the next restart, and the answer says so the way 1.5.5 named a newly declared pl
 `reload_to_apply`. Every one of these fields is omitted when nothing is pending, so a 1.5.5
 configuration's answers are unchanged.
 
-### Behaviour identical to 1.5.5
+<a id="behaviour-identical-to-155"></a>
 
-Measured by the upgrade tests — boot refusals and warnings, `--validate`,
-the boot migration on the whole migration corpus, the admin API, the six LLM dialects buffered and
-streaming, failover, billing, `/metrics`, and the published store plugins — 1.6.0 answers a 1.5.5
-config and request exactly as 1.5.5 did, apart from the improvements and breaking changes
-named next. The first 1.6.0 boot takes a working 1.5.5 configuration to one 1.6.0 boots and
-serves the same way, and reports every change it makes; each plugin migrates its own settings
-when it opens. It cannot rebuild a third-party plugin built for 1.5.5, invent a provider
-key whose reference does not resolve (it names each one in a TODO), make a `file:` secret that is not
-a regular file into one, or repoint an identity provider whose discovery redirects to a private
-address (see [Owner-signed changes from 1.5.5](#owner-signed-changes-from-155)); the published store
-plugins in the upgrade tests ran as 1.5.5 builds against the 1.5.5 binary.
+### Compatibility with 1.5.5
 
-A request whose upstream is down is counted and billed nothing, as in 1.5.5. The published 1.5.5
-binary books it as one request with 0 cents of spend and 0 tokens (upgrade-test cell
-`billing|key-usage|upstream-down-refunded` in `testing/shadow-oracle/golden/1.5.5`), and 1.6.0 books
-the same.
+The upgrade tests cover boot, validation, configuration migration, the admin API, LLM dialects, failover, billing, metrics and Store plugins. The historical ledger preserves observations from the published 1.5.5 binary. The [change register](#owner-signed-changes-from-155) gives the expected differences and identifies the historical cells for comparison. For plugin rebuilds and configuration changes, see the [migration guide](docs/migration-1.6.md).
+
+For a request whose upstream is down, the published 1.5.5 cell `billing|key-usage|upstream-down-refunded` records one request, zero tokens and zero cents. The upgrade must preserve all three values.
 
 ### Owner-signed changes from 1.5.5
 
-Everything else in this release is identical to 1.5.5, apart from the improvements and the breaking
-register entries listed below. These are the changes an operator must act on or will notice, each
-signed by the owner (spec: `docs/design/BUSBAR-1.6.0.md`).
+Each entry identifies an operator-visible change and its decision record. The parity references give the scope of each comparison.
 
 - **A provider's completed answer bills its stated usage when a cancel overtakes it.**
   1.6.0 Changed: once the provider's answer completes (the plane said done), a cancel for any reason
@@ -580,6 +567,8 @@ Each row describes the behaviour covered by its decision. The cell column names 
 | CON6-GET-POOLS | The admin API exposed GET /pools. | The flat operation is removed. Discover the core/routing instance under /api/v1/admin/kinds. | [CON-6 / MR5](https://git.getbusbar.dev/GetBusbar/busbar/-/commit/3cd0976560466519664f1fc18b3c14f5e0d4a864) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/docs/migration-1.6.md#L580) | `admin.ops\|GetOpenapiJson\|ok` · [2 retired by SIGN-ADM05](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/testing/shadow-oracle/golden/1.5.5/retired.tsv#L82) |
 | CON6-GET-POOLS-NAME | The admin API exposed GET /pools/{name}. | The flat operation is removed. Discover the core/routing instance under /api/v1/admin/kinds. | [CON-6 / MR5](https://git.getbusbar.dev/GetBusbar/busbar/-/commit/3cd0976560466519664f1fc18b3c14f5e0d4a864) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/docs/migration-1.6.md#L580) | `admin.ops\|GetOpenapiJson\|ok` · [3 retired by SIGN-ADM05](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/testing/shadow-oracle/golden/1.5.5/retired.tsv#L79) |
 | CON6-GET-PROVIDERS | The admin API exposed GET /providers. | The flat operation is removed. Discover the core/routing instance under /api/v1/admin/kinds. | [CON-6 / MR5](https://git.getbusbar.dev/GetBusbar/busbar/-/commit/3cd0976560466519664f1fc18b3c14f5e0d4a864) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/docs/migration-1.6.md#L579) | `admin.ops\|GetOpenapiJson\|ok` · [2 retired by SIGN-ADM05](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/testing/shadow-oracle/golden/1.5.5/retired.tsv#L84) |
+| Q41-ROTATE-400 | The published key-rotation schema omitted the HTTP 400 response. | The schema documents HTTP 400 for an overlong key ID. | [Owner decision on Q41](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/4cdb9d55ec1915acb192a227c509c88f12197e31/docs/design/1.6.0-QUESTIONS.md#L78) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/dist/default/openapi.json) | `admin.ops\|GetOpenapiJson\|ok`, `admin.ops\|PostKeysIdRotate\|overlong-id` |
+| USAGE-AS-OF | The published usage handler selected a window and ignored the as_of query parameter. | The operator can select the inclusive rate-card history boundary with as_of when reading usage. | [Owner-accepted ledger reads](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L797) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/crates/busbar-core-admin/src/v1/json/handlers.rs#L871) | `admin.ops\|GetOpenapiJson\|ok`, `admin.ops\|GetUsage\|ok` |
 | F011-FIELD-FIRES-AT | The published HookView omitted fires_at. | The published HookView includes fires_at. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L65) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/dist/default/openapi.json) | `admin.ops\|GetOpenapiJson\|ok` |
 | F011-FIELD-GROUPS | The published HookView omitted groups. | The published HookView includes groups. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L65) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/dist/default/openapi.json) | `admin.ops\|GetOpenapiJson\|ok` |
 | F011-FIELD-PHASE | The published HookView omitted phase. | The published HookView includes phase. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L65) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/dist/default/openapi.json) | `admin.ops\|GetOpenapiJson\|ok` |
@@ -948,12 +937,7 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   refused as though it were not. The refund now resolves the same cell the charge did. Strictly in
   the caller's favour, reachable only on a boundary straddle, and the admission `requests` slot is
   still never refunded.
-- **The 1.6.0 ledger endpoints read money as of a rate-card history snapshot.** New reads
-  `GET /api/v1/admin/ledger/{totals,checkpoints,reconciliation,migration,openapi.json}`, a new write
-  `POST /api/v1/admin/ledger/amend-rate-history` (a plain `full`-scope admin verb), and an optional
-  `?as_of=<history_seq>` on `GET /usage`. Money stays unitless, exactly as in 1.5.5: a rate card is plain
-  numbers and busbar attaches no currency. No 1.5.5 path or field is changed; the new operations are
-  described in the one administrative OpenAPI document served at `GET /api/v1/admin/openapi.json`.
+- The admin ledger exposes totals, checkpoints, reconciliation, migration and rate history. A full admin grant can amend rate history. To repeat a usage read at its pricing boundary, pass the returned 40-hex-digit history entry key as `?as_of=<entry_key>` on `GET /api/v1/admin/usage`. See the [admin API guide](docs/admin-api.md).
 - **A stream that dies mid-flight is no longer served, and billed, as a completed one.** Two
   upstream failure shapes reached the client as a clean success in 1.5.5. An OpenAI-compatible
   backend (OpenAI, Azure, vLLM, OpenRouter) that fails after its 200 headers are on the wire sends
@@ -1358,10 +1342,7 @@ each dialect translates, field by field, is listed in the
 
 ### Upgrade
 
-- **A 1.6.0 config is a 1.5.5 config plus whichever plane sections you write.** `mcp:`, `agents:`
-  and `streams:` are new top-level keys; every 1.5.5 key keeps its 1.5.5 meaning and default, and a
-  config with none of the three new keys boots and behaves exactly as it did under 1.5.5 (see
-  [Behaviour identical to 1.5.5](#behaviour-identical-to-155) above), with one exception below.
+- The new plane sections include `mcp:`, `agents:` and `streams:`. During a 1.5.5 upgrade the engine migrates legacy configuration. Review the migration report for the changes applied to your installation and the [change register](#owner-signed-changes-from-155) for their operator impact.
 - **A present `rate_card` must name every configured model and lane, or boot refuses.** Startup,
   `--validate` and `PUT /api/v1/admin/config/settings` (400 `invalid_request`) refuse a card that
   leaves out a configured model, and print a paste-ready zero stub of exactly the missing entries,
@@ -1437,17 +1418,7 @@ each dialect translates, field by field, is listed in the
   accept backlog; a connection accepted past it is closed without a byte, counted in
   `busbar_listener_cap_refusals_total`, logged as a warning, and the listener backs off (5 ms
   doubling to 250 ms) before accepting again. See [the configuration reference](docs/configuration.md#listen).
-- **One OpenAPI document describes every administrative operation, and a node serves only what
-  it mounts.** The document is generated from the code and now also describes the 19 operations
-  1.6.0 adds — the eleven kernel verbs (eight money-governance, three trust), the five ledger views
-  and the three audit-chain reads —
-  each marked `x-busbar-since: 1.6.0`. The `tools:`/`agents:` operations are marked
-  `x-busbar-plane`, and `GET /api/v1/admin/openapi.json` serves the document filtered to the planes
-  the node configured: a plane you did not configure contributes no operation and no schema, so a
-  node running a 1.5.5 config describes no `tools`/`agents` path. A verb with no bound effect is not
-  served and the document does not describe it. Every 1.5.5 operation's entry is unchanged; `info.x-busbar-marks` explains the marks. The full,
-  unfiltered document is the release asset and is served at
-  `GET /api/v1/admin/ledger/openapi.json`. See [the admin API guide](docs/admin-api.md).
+- **Administrative OpenAPI document.** Read `GET /api/v1/admin/openapi.json` for the served API contract. The published default distribution document is [dist/default/openapi.json](dist/default/openapi.json).
 - The default distribution advertises its core admin operations in `GET /api/v1/admin/openapi.json`. Clients using the former flat models, pools, providers, export or identity-provider paths must move to kind discovery and the instance views. The old signing-key rotate endpoint is removed. See [administrative client migration](docs/migration-1.6.md#administrative-clients).
 - 1.6.0 Added: the `identity-providers` and `export` overlay sections can be reset with `DELETE /api/v1/admin/overlay/{section}`.
   An unknown section is still refused in 1.5.5's sentence, with the longer list:
