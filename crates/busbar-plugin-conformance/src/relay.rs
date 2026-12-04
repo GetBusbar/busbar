@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Loopback fixture for one upstream gRPC interop case. Both connections use the admitted
-//! transport image. The fixture routes transport records and never decodes a protobuf.
+//! Loopback fixture for one upstream interop case. Both connections use the admitted
+//! transport image, and the relay forwards records without decoding their payloads.
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -149,7 +149,7 @@ impl Leg {
 
     fn apply(&mut self, out: &Output) -> Result<(), String> {
         if out.unexpected {
-            return Err("unexpected transport record on the gRPC stream".to_owned());
+            return Err("unexpected transport record on the stream".to_owned());
         }
         if let Some(stream) = out.stream {
             self.stream = stream;
@@ -228,23 +228,24 @@ fn io(error: std::io::Error) -> String {
 }
 
 fn port_error(error: busbar_ports::PortError) -> String {
-    format!("gRPC transport: {error:?}")
+    format!("transport: {error:?}")
 }
 
 pub fn target(args: &[String]) -> Result<(), String> {
-    let [image, upstream, ready] = args else {
+    let [image, alias, upstream, ready] = args else {
         return Err(
-            "usage: busbar-plugin-conformance grpc-target IMAGE LOOPBACK_UPSTREAM READY".to_owned(),
+            "usage: busbar-plugin-conformance transport-target IMAGE ALIAS LOOPBACK_UPSTREAM READY"
+                .to_owned(),
         );
     };
     let upstream: SocketAddr = upstream
         .parse()
         .map_err(|_| "invalid upstream address".to_owned())?;
     if !upstream.ip().is_loopback() {
-        return Err("the gRPC fixture requires a loopback upstream".to_owned());
+        return Err("the relay requires a loopback upstream".to_owned());
     }
 
-    let image = crate::image::admit(Path::new(image), &["grpc".to_owned()])
+    let image = crate::image::admit(Path::new(image), std::slice::from_ref(alias))
         .map_err(|error| error.to_string())?;
     let harness =
         Harness::admit_admitted(image, FakeNeeds::new()).map_err(|error| error.to_string())?;
