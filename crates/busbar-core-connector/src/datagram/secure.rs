@@ -394,6 +394,27 @@ impl DtlsAssociation {
         self.failed.map_or(Ok(()), Err)
     }
 
+    /// Core ends the session normally: an established association sends its authenticated `close_notify`
+    /// (RFC 6347 §4.2.7) so the far end learns of the close at once, not from silence. An association that
+    /// failed or never finished its handshake on a verified far certificate sends nothing. The association is
+    /// spent either way: nothing is sealed or opened after it.
+    pub fn close(&mut self, out: &mut Vec<SecureStep>) {
+        let established = self.failed.is_none() && self.connected && self.peer_verified;
+        if established {
+            let start = out.len();
+            if let Some(dtls) = self.dtls.as_mut() {
+                if dtls.close().is_err() {
+                    self.fail(DTLS_FAILED, out, start);
+                    return;
+                }
+                self.drive(out, start);
+            }
+        }
+        self.dtls = None;
+        self.due = None;
+        self.connected = false;
+    }
+
     /// The retransmit clock.
     pub fn timeout(&mut self, now: Instant, out: &mut Vec<SecureStep>) {
         if !self.due.is_some_and(|t| t <= now) {
