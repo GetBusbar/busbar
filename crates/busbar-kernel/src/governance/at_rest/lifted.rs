@@ -77,14 +77,18 @@ pub fn seal(path: &Path, plain: &[u8], key: &Path) -> io::Result<String> {
 
 /// Authenticate a managed file response for exactly the authorized slot.
 pub fn open(path: &Path, bytes: &[u8], key: &Path) -> io::Result<SecureString> {
+    open_with_keys(path, bytes, &keys(path, key)?)
+}
+
+/// Authenticate a managed slot with the external key loaded when its source opened.
+pub fn open_with_keys(path: &Path, bytes: &[u8], keys: &AtRestKeys) -> io::Result<SecureString> {
     let meta = context(path)?;
     let sealed = std::str::from_utf8(bytes)
         .ok()
         .and_then(|s| s.strip_prefix(PREFIX))
         .and_then(|s| s.strip_prefix(AEAD))
         .ok_or_else(invalid)?;
-    keys(path, key)?
-        .open_sealed(&meta, sealed)
+    keys.open_sealed(&meta, sealed)
         .map(|(value, _)| value)
         .ok_or_else(invalid)
 }
