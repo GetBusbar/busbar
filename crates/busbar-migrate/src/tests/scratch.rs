@@ -103,6 +103,17 @@ pub(crate) const CATALOG_KEYS: [&str; 6] = [
 ];
 
 /// An environment with nothing set.
+#[path = "../../tests/support/recovery.rs"]
+mod recovery;
+pub(crate) use recovery::key as recovery_key;
+
+pub(crate) fn recovered(backup: impl AsRef<Path>) -> String {
+    crate::files::original(backup.as_ref(), &recovery_key())
+        .expect("authenticated rollback")
+        .as_str()
+        .to_owned()
+}
+
 pub(crate) fn no_env(_: &str) -> Option<String> {
     None
 }
@@ -113,6 +124,7 @@ pub(crate) fn facts() -> crate::Facts {
         open_units: Vec::new(),
         catalog_keys: CATALOG_KEYS.iter().map(|key| (*key).to_owned()).collect(),
         env: no_env,
+        recovery_key_file: Some(recovery_key()),
         providers_env: "BUSBAR_PROVIDERS",
         cwd: std::env::temp_dir(),
         ephemeral_stores: None,
