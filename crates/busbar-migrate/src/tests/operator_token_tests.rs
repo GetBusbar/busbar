@@ -159,7 +159,7 @@ fn admin_token_of_the_1_5_5_fixture_becomes_its_digest_and_the_restart_reads_it(
         "the admin chain still names the operator credential"
     );
     assert_eq!(
-        std::fs::read_to_string(backup_path(&path)).unwrap(),
+        crate::scratch::recovered(backup_path(&path)),
         FIXTURE,
         "the backup keeps the original reference"
     );

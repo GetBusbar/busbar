@@ -69,8 +69,8 @@ pub use change::Grammar;
 pub use attempt::{attempt_file, write_with_attempt, write_with_records, ATTEMPT_SUFFIX};
 pub use overlay::{Selected, SelectedBy};
 pub use settle::{
-    apply_settled, section as core_cfg_section, write_secrets, Applied, BagPlacement, CoreCfg,
-    SecretFile, Settled,
+    apply_settled, section as core_cfg_section, write_secrets, write_secrets_with_key, Applied,
+    BagPlacement, CoreCfg, SecretFile, Settled,
 };
 
 /// Count one entry of `$field` in a test build (§9 C1 (sz2)); nothing in a shipped one.
@@ -186,6 +186,31 @@ pub fn read_config(path: &Path) -> Result<String, Refusal> {
     files::read_bounded(path)
 }
 
+/// The external 32-byte recovery key used by RC1 and the standalone migrator.
+pub use busbar_kernel::governance::at_rest::lifted::KEY_ENV as RECOVERY_KEY_FILE;
+
+/// Restore the authenticated, original 1.5.5 configuration under the migration lock.
+///
+/// # Errors
+/// Refuses missing, malformed, unauthenticated or newer-format backups before replacement.
+pub fn restore_original(config: &Path, key: &Path) -> Result<(), Refusal> {
+    let _held = lock::Held::take(config)?;
+    let backup = backup_path(config);
+    let original = files::original(&backup, key)?;
+    let text = original.as_str();
+    if !matches!(
+        busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(text),
+        Ok(busbar_contract::yaml::Value::Map(_) | busbar_contract::yaml::Value::Null)
+    ) || read_version(text)? != 0
+    {
+        return Err(Refusal::Config(
+            "rollback copy is not a 1.5.5 configuration".into(),
+        ));
+    }
+    let fresh = files::create_like_at(&backup, config, text.as_bytes())?;
+    files::replace(&fresh, config)
+}
+
 /// The backup path beside `config` for an unstamped start: `config.yaml.1.5.5`.
 #[must_use]
 pub fn backup_path(config: &Path) -> PathBuf {
@@ -233,6 +258,8 @@ pub type Env = fn(&str) -> Option<String>;
 /// re-run at the write plans from the same facts.
 #[derive(Clone)]
 pub struct Facts {
+    /// External custody for the authenticated rollback copy.
+    pub recovery_key_file: Option<PathBuf>,
     /// The fallback plane's billable classes that it does not bill as a fee, without the reserved
     /// units: what a 1.5.5 `rate_card` lane, which billed them at nothing, must price (1d).
     pub open_units: Vec<String>,
@@ -276,6 +303,7 @@ impl Facts {
             open_units,
             catalog_keys,
             env,
+            recovery_key_file: std::env::var_os(RECOVERY_KEY_FILE).map(PathBuf::from),
             providers_env,
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             ephemeral_stores: None,
@@ -538,7 +566,11 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
     };
     // Refuse existing conflicts before boot opens or converts the store. Step 5 repeats
     // these checks under its lock because another writer can change the files meanwhile.
-    files::backup_absent_or_equal(&backup_of(inputs.path, from), source.as_bytes())?;
+    files::backup_absent_or_equal(
+        &backup_of(inputs.path, from),
+        source.as_bytes(),
+        inputs.facts.recovery_key_file.as_deref(),
+    )?;
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(read)?;
     }
@@ -834,14 +866,20 @@ pub(crate) fn write_attempted(
         Rerun::Ready(ready) => *ready,
     };
     let backup = plan.backup_path();
-    files::backup_absent_or_equal(&backup, now.as_bytes())?;
+    let key = plan.facts.recovery_key_file.as_deref().ok_or_else(|| {
+        Refusal::Config(format!(
+            "set {RECOVERY_KEY_FILE} to an external 32-byte recovery key before upgrading"
+        ))
+    })?;
+    files::check_recovery_key(&backup, key)?;
+    files::backup_absent_or_equal(&backup, now.as_bytes(), Some(key))?;
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(read)?;
     }
     if let Some(planned) = &again.catalog {
         catalog::check_destination(planned)?;
     }
-    settle::check_secrets(&again.secrets, applied.secrets())?;
+    settle::check_secrets(&again.secrets, applied.secrets(), key)?;
     convert(applied.renamed())?;
     if files::read_bounded(&plan.path)? != now {
         return Err(Refusal::LiveWriter(
@@ -854,13 +892,13 @@ pub(crate) fn write_attempted(
             busbar_contract::crypto::sha256_parts(&[again.text.as_bytes()]),
         )?;
     }
-    write_secrets(&again.secrets)?;
-    write_secrets(applied.secrets())?;
+    write_secrets_with_key(&again.secrets, Some(key))?;
+    write_secrets_with_key(applied.secrets(), Some(key))?;
     if let Some(planned) = &again.catalog {
         catalog::write(planned, &plan.path)?;
     }
     let fresh = files::create_like(&plan.path, again.text.as_bytes())?;
-    if let Err(error) = files::keep_backup(&plan.path, &backup, now.as_bytes()) {
+    if let Err(error) = files::keep_encrypted_backup(&plan.path, &backup, now.as_bytes(), key) {
         let _ = std::fs::remove_file(&fresh);
         return Err(error);
     }

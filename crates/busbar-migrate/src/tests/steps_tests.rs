@@ -19,7 +19,7 @@ fn upgrade(config: &str, facts: &Facts) -> (String, Vec<String>) {
     let report = planned.report().to_vec();
     assert_eq!(write(&planned, &accept), Ok(Written::Stamped));
     assert_eq!(
-        std::fs::read_to_string(crate::backup_path(&path)).unwrap(),
+        crate::scratch::recovered(crate::backup_path(&path)),
         config,
         "config.yaml.1.5.5 is byte-identical"
     );
