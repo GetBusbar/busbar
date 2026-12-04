@@ -253,30 +253,6 @@ impl FeeRefund {
             FeeRefund::PlaneFeeUnits(fees) => fees.contains(&class),
         }
     }
-
-    /// The fee units a unit's end gives back, leg by leg (reviewer 1 r1, designer 1A CHANGE (a)):
-    /// under the caller-status rule every fee on an undelivered end, else none; under the plane's
-    /// report every fee unit the unit did not report a count above zero of (`classes` names the
-    /// reported classes). An end that reports none of its fee units gives back the whole fee, as
-    /// before; one that reports some keeps those and gives back the rest.
-    fn refunds(
-        &self,
-        caller_status: u32,
-        last: &[UnitCount],
-        classes: &[String],
-    ) -> busbar_kernel_ledger::cost::FeeUnits {
-        use busbar_kernel_ledger::cost::FeeUnits;
-        match self {
-            FeeRefund::CallerStatus if delivered(caller_status) => FeeUnits::NONE,
-            FeeRefund::CallerStatus => FeeUnits::EVERY,
-            FeeRefund::PlaneFeeUnits(fees) => FeeUnits::EVERY.without(FeeUnits::of(
-                last.iter()
-                    .filter(|u| units_bill(u.source) && u.amount > 0 && fees.contains(&u.class))
-                    .filter_map(|u| classes.get(usize::try_from(u.class).ok()?))
-                    .map(String::as_str),
-            )),
-        }
-    }
 }
 
 /// Host-held provenance of a live admission. It cannot be constructed from a billing key.
@@ -787,6 +763,26 @@ impl Drop for HeldTail {
 }
 
 impl Open {
+    /// Refund every fee leg on a failed plane end. Otherwise keep the caller-status
+    /// rule or the fee legs reported for this unit. Its accepted usage stays intact.
+    fn settle_fee(&mut self, caller_status: u32) {
+        use busbar_kernel_ledger::cost::FeeUnits;
+        if self.fee.refund == FeeUnits::EVERY {
+            return;
+        }
+        self.fee.refund = match &self.money.fee {
+            FeeRefund::CallerStatus if delivered(caller_status) => FeeUnits::NONE,
+            FeeRefund::CallerStatus => FeeUnits::EVERY,
+            FeeRefund::PlaneFeeUnits(fees) => FeeUnits::EVERY.without(FeeUnits::of(
+                self.last
+                    .iter()
+                    .filter(|u| units_bill(u.source) && u.amount > 0 && fees.contains(&u.class))
+                    .filter_map(|u| self.money.classes.get(usize::try_from(u.class).ok()?))
+                    .map(String::as_str),
+            )),
+        };
+    }
+
     fn releases_request(&self, end: UnitEnd) -> bool {
         end.refused_unspent
             && !self.dialled
@@ -1482,10 +1478,7 @@ impl PlaneMoney {
         if let Some(ledger) = open.ledger.take() {
             super::ledger_post::post_unit(&self.gov, &open.money, ledger.take());
         }
-        open.fee.refund = open
-            .money
-            .fee
-            .refunds(caller_status, &open.last, &open.money.classes);
+        open.settle_fee(caller_status);
         // Its participation ends here, as before: a refund it completes is in the unit's tail.
         drop(open);
         drop(tail);
@@ -2384,6 +2377,13 @@ impl MoneySeam for PlaneMoney {
     fn finished(&self, ctx: &UnitCtx) {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
             open.finished = true;
+        }
+    }
+
+    fn failed(&self, ctx: &UnitCtx) {
+        if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
+            open.finished = true;
+            open.fee.refund = busbar_kernel_ledger::cost::FeeUnits::EVERY;
         }
     }
 
