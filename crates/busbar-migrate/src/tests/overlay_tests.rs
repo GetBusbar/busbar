@@ -881,3 +881,27 @@ fn a_failed_recovery_read_names_the_file_that_needs_repair() {
         assert!(error.contains(&source.display().to_string()), "{error}");
     }
 }
+
+#[test]
+fn historical_overlay_backup_seals_the_store_credential_and_restores_its_original_bytes() {
+    let deployment = Scratch::new();
+    let config = deployment.deployment(BASE);
+    let marker = format!(
+        "fixture-{:x}",
+        u128::from_le_bytes(busbar_contract::crypto::random().unwrap())
+    );
+    let original = format!(
+        r#"{{"version":1,"root":{{"store":{{"module":"postgres","settings":{{"url":"postgres://fixture:{marker}@localhost/db"}}}}}}}}"#
+    );
+    let path = deployment.file(DEFAULT_OVERLAY_FILENAME, &original);
+    let plan = planned(&config).expect("valid historical overlay");
+    write(&plan, &accept).unwrap();
+    let archive = std::fs::read(overlay_backup(&path)).unwrap();
+    assert!(!archive
+        .windows(marker.len())
+        .any(|bytes| bytes == marker.as_bytes()));
+    assert!(is_poison(&path));
+    crate::restore_original(&config, &crate::scratch::recovery_key()).unwrap();
+    assert!(std::fs::read(&path).unwrap() == original.as_bytes());
+    assert!(std::fs::read(&config).unwrap() == BASE.as_bytes());
+}
