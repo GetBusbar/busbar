@@ -9,6 +9,9 @@
 //! zero `cache_write_utok` at the input rate (1.5.5's "no separate write tariff"). The planned
 //! entries parse as the 1.6.0 rate card entry and price the same nanos.
 
+#[path = "support/recovery.rs"]
+mod recovery;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -133,6 +136,7 @@ fn facts_with(rows: &[(&str, &str)]) -> Facts {
         "BUSBAR_PROVIDERS",
     );
     facts.env = no_env;
+    facts.recovery_key_file = Some(recovery::key());
     facts.moves = Moves {
         terms: vec![TERM.to_owned()],
         legacy: Some(LegacyPlane {
