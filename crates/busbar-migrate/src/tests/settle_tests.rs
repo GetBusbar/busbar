@@ -1160,3 +1160,43 @@ fn a_changed_scalar_under_a_template_slot_is_refused() {
     );
     assert!(!refused.to_string().contains("s3cret"), "{refused}");
 }
+
+#[test]
+fn lifted_credentials_survive_a_restart_only_through_their_authenticated_file_reference() {
+    use busbar_contract::secure::SecureVec;
+    use busbar_kernel::governance::at_rest::lifted;
+
+    let deployment = Scratch::new();
+    let custody = Scratch::new();
+    let key = custody.dir().join("recovery");
+    let other_key = custody.dir().join("different-key");
+    for path in [&key, &other_key] {
+        std::fs::write(path, busbar_contract::crypto::random::<32>().unwrap()).unwrap();
+    }
+    let fixture = format!(
+        "fixture-{:x}",
+        u128::from_le_bytes(busbar_contract::crypto::random().unwrap())
+    );
+    let mut bytes = SecureVec::from(fixture.as_bytes());
+    let config = deployment.config(STAMPED);
+    let secret =
+        crate::SecretFile::lifted(&config, &["ldap".to_owned()], "/bind_password", &mut bytes)
+            .unwrap();
+    crate::write_secrets_with_key(std::slice::from_ref(&secret), Some(&key)).unwrap();
+    let raw = std::fs::read(secret.path()).unwrap();
+    assert!(!raw
+        .windows(fixture.len())
+        .any(|part| part == fixture.as_bytes()));
+    let restored = lifted::open(secret.path(), &raw, &key)
+        .expect("fresh runtime reads the migrated credential");
+    assert!(restored.as_bytes() == fixture.as_bytes());
+    assert!(lifted::open(secret.path(), &raw, &other_key).is_err());
+    let alternate = deployment.dir().join("other.busbar-sealed");
+    assert!(lifted::open(&alternate, &raw, &key).is_err());
+    assert!(lifted::open(secret.path(), fixture.as_bytes(), &key).is_err());
+    let mut damaged = raw.clone();
+    damaged.truncate(damaged.len() - 1);
+    assert!(lifted::open(secret.path(), &damaged, &key).is_err());
+    crate::write_secrets_with_key(std::slice::from_ref(&secret), Some(&key)).unwrap();
+    assert_eq!(std::fs::read(secret.path()).unwrap(), raw);
+}
