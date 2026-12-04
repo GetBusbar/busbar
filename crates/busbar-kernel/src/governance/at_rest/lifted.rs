@@ -25,7 +25,7 @@ pub fn keys(protected: &Path, external: &Path) -> io::Result<AtRestKeys> {
     let dir = protected
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."))
+        .unwrap_or_else(|| Path::new("."))
         .canonicalize()?;
     let key = external.canonicalize()?;
     if key.starts_with(dir) || !key.metadata()?.is_file() {
@@ -49,7 +49,7 @@ fn context(path: &Path) -> io::Result<CredentialMeta> {
         id: "config-migration".into(),
         key_id: "lifted-slot".into(),
         kind: "lifted-credential-v1".into(),
-        public_id: path.to_str().ok_or_else(invalid)?.to_owned(),
+        public_id: path.to_str().ok_or_else(invalid)?.into(),
         slot: 0,
         secret_form: SecretForm::Recoverable,
         created_at: 0,
@@ -64,14 +64,15 @@ fn context(path: &Path) -> io::Result<CredentialMeta> {
 /// Seal a planned value with its authored slot path as authenticated associated data.
 pub fn seal(path: &Path, plain: &[u8], key: &Path) -> io::Result<String> {
     let meta = context(path)?;
-    let value = keys(path, key)?.seal(&meta, plain).map_err(|_| invalid())?;
+    let mut value = keys(path, key)?.seal(&meta, plain).map_err(|_| invalid())?;
     if PREFIX.len() + value.len() > MAX_FILE_BYTES {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             "the sealed credential exceeds the file source reply limit",
         ));
     }
-    Ok(format!("{PREFIX}{value}"))
+    value.insert_str(0, PREFIX);
+    Ok(value)
 }
 
 /// Authenticate a managed file response for exactly the authorized slot.
