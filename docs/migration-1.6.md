@@ -980,7 +980,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   until revoked. Each user is issued a new key at their first 1.6 sign-in. To keep one principal
   across the change, use the cold [principal transition](operations/principal-transition.md) with
   a DN to `entryUUID` or `objectGUID` export taken before the upgrade. Install the LDAP plugin
-  built from `busbar-auth-ldap` commit `9c55b021b4` (the commit this release's
+  built from `busbar-auth-ldap` commit `29fc047ba7` (the commit this release's
   `scripts/ci-product-pins.json` pins) alongside 1.6.0; an older LDAP plugin build does not
   produce this subject form.
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
@@ -1357,7 +1357,7 @@ backup does not undo Store changes. See [rolling back](#rolling-back).
 
 ### Plugin authors: rebuild against the 1.6.0 SDK
 
-A 1.5.5 plugin does not load in 1.6.0: rebuild it against the 1.6.0 SDK, `busbar-plugin-abi`. Linked
+A 1.5.5 plugin does not load in 1.6.0: rebuild it against the 1.6.0 SDK, `busbar-plugin-sdk`. Linked
 and dropped-in plugins use the same interface. An image whose versions do not agree with the engine
 is refused at admission, before its library is loaded or the plugin opens.
 
@@ -1405,7 +1405,7 @@ answers as `verify` does.
 
 #### One header, one symbol
 
-A plugin's only busbar dependency is `busbar-plugin-abi`; its one busbar dev-dependency is the test
+A plugin's only busbar dependency is `busbar-plugin-sdk`; its one busbar dev-dependency is the test
 host, `busbar-plugin-test`. It cannot depend on another plugin, the loader, the kernel or a core
 adapter.
 
@@ -1514,7 +1514,7 @@ built against an earlier 1.6.0 development SDK changes; the identifiers and valu
 
 #### Build and test
 
-Pin `busbar-plugin-abi` and `busbar-plugin-test` to one immutable engine revision, and record it in
+Pin `busbar-plugin-sdk` and `busbar-plugin-test` to one immutable engine revision, and record it in
 `.busbar-ref`. Keep manifests and lockfiles coherent with that revision. Do not use sibling checkout
 overrides in committed plugin manifests.
 
