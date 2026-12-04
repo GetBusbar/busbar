@@ -253,27 +253,24 @@ export BUSBAR_MIGRATION_RECOVERY_KEY_FILE=/run/secrets/busbar-migration-key
 busbar --restore /etc/busbar/config.yaml
 ```
 
-A successful restore authenticates the envelope and writes the exact original configuration
-bytes at the configured path. A missing or incorrect key prevents recovery from the envelope.
+A successful restore writes the exact original configuration bytes at the configured path.
+When the upgrade folded a mutable overlay, the same command authenticates its backup and
+restores the overlay to its original path. A missing or incorrect key prevents recovery from the envelope.
 Keep the backup and current configuration intact while recovering the correct key.
 
-Restore the matching pre-upgrade Store snapshot, providers catalog, credential files,
-overlay and old launch settings before starting 1.5.5.
+Restore the matching pre-upgrade Store snapshot, providers catalog, external credential files
+and old launch settings before starting 1.5.5.
 
 Changes made after the upgrade are not carried back; this
 includes key revocations and trust demotions made under 1.6.0, which must be re-applied (see
 [backup set and order](operations.md#backup-set-and-order) and
 [restoring from a backup](operations.md#restoring-from-a-backup-what-it-undoes-and-what-to-do-next)).
 
-Recovering only the configuration does **not** undo Store migrations. Restore the old overlay
-path too: the upgrader may have replaced it with a directory containing `busbar-1.6-folded`.
-An interrupted fold can leave the original bytes at `<overlay>.busbar-folding`; a completed
-fold keeps them at `<overlay>.1.5.5`. Preserve these recovery files until rollback is complete.
-To restore the overlay path by hand, writing `<o>` for the overlay path: move `<o>.busbar-folding` back to `<o>` if it exists, else move `<o>.1.5.5` back.
-A rollback that moves only `<o>.1.5.5` back loses the overlay a crash left at `<o>.busbar-folding`.
-If both an ordinary overlay file and a folding copy exist, stop all writers and reconcile
-which snapshot to restore before booting 1.5.5. Prefer restoring the complete backup rather
-than reconstructing the deployment from individual recovery files.
+Keep the encrypted overlay backup at `<overlay>.1.5.5` and its authenticated index at
+`<config>.1.5.5.overlay-index`. The index records the original overlay location. Leave the
+`busbar-1.6-folded` guard and any `<overlay>.busbar-folding` file in place for
+`busbar --restore`. If restore reports conflicting files, stop all writers and recover
+the complete pre-upgrade snapshot before starting 1.5.5.
 
 A node refuses an amendment record whose class it does not know: the record, and everything
 that links after it, is set aside and named in the restart findings as
@@ -1354,7 +1351,7 @@ envelope at `<config>.1.5.5` retains the original configuration for explicit res
 a newer unsupported stamp refuses startup. Do not add a stamp to bypass conversion: it does
 not establish that the Store has the current format.
 
-The original overlay bytes remain at `<overlay>.1.5.5`; its old path is guarded by a directory
+The upgrade seals the original overlay bytes at `<overlay>.1.5.5`. Its old path is guarded by a directory
 containing `busbar-1.6-folded`. Keep that guard while an old executable could still launch.
 An interrupted fold can leave `<overlay>.busbar-folding`. If both an ordinary overlay file and
 a folding copy exist, stop all writers and reconcile the snapshots; do not delete one to
