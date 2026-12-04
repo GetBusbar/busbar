@@ -1536,7 +1536,7 @@ crate::kind! {
                 /// CH_BODY_MAX, or any of it from an image built below revision 4 is FAULT BadRecords.
                 CH_WATCH: u32 = 4, since = 4;
 
-                /// Plane revision 5 (F4 asks on output-gated routes; owner ruling R6.15 (ii), 1 Dec 21:10 PST: one additive
+                /// Plane revision 4 (F4 asks on output-gated routes; owner ruling R6.15 (ii), 1 Dec 21:10 PST: one additive
                 /// word), a protocol fact (FACT number): the client output of this `piece` answer (FROM_UPSTREAM, or the
                 /// FROM_CORE answer, e.g. P_COMMITTED, that writes an ask once its record exists) is an ask the caller
                 /// must answer before the far end goes on (a sampling or elicitation request the far end sent,
@@ -1546,9 +1546,9 @@ crate::kind! {
                 /// being held to full or END; the next piece answer of that unit without it (or with 0) clears it, and
                 /// the window is held as before. On any other unit it changes nothing. Stated beside the answer's
                 /// to-client records, at most once. As FACT_TEXT, with any other value, twice, with no to-client
-                /// record, in any other answer, or from an image built below revision 5 it is FAULT BadRecords. Absent
-                /// = the window is held exactly as at revision 4.
-                F_ASK_PENDING: u32 = 0x20F, since = 5;
+                /// record, in any other answer, or from an image built below revision 4 it is FAULT BadRecords. Absent
+                /// = the window is held exactly as at revision 3.
+                F_ASK_PENDING: u32 = 0x20F, since = 4;
             }
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
