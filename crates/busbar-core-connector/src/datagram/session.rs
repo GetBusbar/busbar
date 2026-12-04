@@ -661,7 +661,8 @@ impl DatagramSession {
     }
 
     /// Core ends the session: the transport's goodbye (`E_CLOSE`, CR_NORMAL; only its SEND_TOs are acted on),
-    /// then `Effect::Closed("closed")`. Nothing is called on the transport after it.
+    /// each established path security's `close_notify`, then `Effect::Closed("closed")`. Nothing is called on
+    /// the transport after it.
     pub fn close(&mut self, now: Instant, _mono_ns: u64, fx: &mut Vec<Effect>) {
         if self.closed {
             return;
@@ -1233,6 +1234,14 @@ impl DatagramSession {
                 }
             }
             self.acts = acts;
+        }
+        // After the transport's goodbye (its secured SEND_TOs still seal), each established path security sends
+        // its close_notify: the far end's DTLS learns the session ended without waiting out its liveness.
+        let mut security = std::mem::take(&mut self.security);
+        for (path, sec) in &mut security {
+            let mut steps = Vec::new();
+            sec.close(&mut steps);
+            self.steps(*path, steps, now, fx);
         }
         if audited {
             self.rules.audit.session_ended(self.rules.route, reason);
