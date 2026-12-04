@@ -137,6 +137,18 @@ fn the_frozen_lines_stay_and_core_2_1_is_a_revision_line() {
     assert_eq!(fp_text(generic.as_bytes()), GENERIC_FP);
 }
 
+#[test]
+fn the_rc1_plane_additions_share_one_revision_after_the_pre_growth_freeze() {
+    // The SDK freeze at a3f879a4 predates the rc1 additions. The v1.5.5
+    // linker contract had no plane kind.
+    const PRE_GROWTH_PLANE_REVISION: u32 = 3;
+    let release_revision = PRE_GROWTH_PLANE_REVISION + 1;
+    assert_eq!(versions::revision_of(KindCode::Plane), release_revision);
+    assert_eq!(abi::plane::F_MEMBER_REFUSAL_SINCE, release_revision);
+    assert_eq!(abi::plane::CH_WATCH_SINCE, release_revision);
+    assert_eq!(abi::plane::F_ASK_PENDING_SINCE, release_revision);
+}
+
 /// Plane revision 4 added the fact F_MEMBER_REFUSAL (since 4) and kept revision 2's UP_ORIGIN_PATH and revision 3's
 /// W_PROVIDER; revision 5 adds the fact F_ASK_PENDING (since 5) and keeps them all; the plane's BASE section is
 /// untouched; the r5 line pins the computed additions hash.
