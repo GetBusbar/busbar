@@ -28,7 +28,9 @@ the next boot finds the new stamp and has nothing to convert.
 
 ### What is kept, and how to go back
 
-Before the write, the upgrade keeps your original config beside it, byte for byte:
+Before replacing the active configuration, 1.6.0 seals its original bytes in an authenticated,
+versioned rollback envelope. It reopens the envelope and verifies those bytes before replacing
+the source. The sibling filename still identifies the starting format.
 
 | The start was | The kept copy is |
 |---|---|
@@ -41,7 +43,7 @@ have written it.
 There are no down-steps. A newer release never converts a file back. To go back:
 
 1. Stop every process of the newer release.
-2. Restore the kept config copy over `config.yaml`.
+2. For a 1.5.5 starting configuration, follow [rolling back](#rolling-back) to restore it using the recovery key. For other starting formats, use the complete pre-upgrade snapshot.
 3. Restore the store backup you took before the upgrade. The kept config does not undo a store's
    own conversion.
 4. Start the older release.
@@ -81,7 +83,7 @@ refused before anything is written:
   `nothing was written`. A config older than 1.5.5 gets the 1.5.5 route in the words operators
   already know: upgrade to 1.5.5 first, and back up every store before you do.
 - **NEWER**: the file says `config_version: N` for an N above this release's format. A newer
-  Busbar wrote it. Boot that Busbar, or restore the config it kept beside it.
+  Busbar wrote it. Boot that release, or use its restore procedure and recovery key.
 
 The window's floor is raised only by a decision at a minor release, and the release notes say so.
 
@@ -150,6 +152,7 @@ the upgrade.
   opened again as a filename.
 - Review [transport security](#transport-security) and [environment inputs](#environment-inputs).
   Preserve the working directory and mounts needed by the old deployment's relative paths.
+- Before the first migration, mount a file containing 32 raw random bytes outside the configuration directory. Set `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` in the migrating process to its absolute path, for example `/run/secrets/busbar-migration-key`. Keep the key under separate custody from the configuration and backup.
 - Make the configuration directory writable for the first boot. Migration replaces files by
   rename and keeps backups beside them. A read-only ConfigMap or a single-file mount cannot
   support that operation: migrate with the directory mounted writable, then restore the
@@ -194,7 +197,7 @@ or serving readiness. After startup, check `GET /readyz` on the configured liste
 the application flows above. `GET /livez` reports liveness; `GET /healthz` is observational.
 Listener TLS and mTLS still apply. See [health and readiness](operations.md#health--readiness).
 
-The original config is retained as `<config>.1.5.5`; the accepted config is stamped
+The encrypted original config is retained as `<config>.1.5.5`; the accepted config is stamped
 `config_version: 1`. A matching stamp skips the one-shot file migration. A format newer than
 the executable supports is refused. The config stamp does not skip a Store's own initialization
 or data-version checks. Do not add a stamp yourself to bypass migration.
@@ -240,14 +243,29 @@ prove them.
 
 ### Rolling back
 
-Stop every 1.6.0 process. Restore the complete pre-upgrade Store backup and configuration
-snapshot together, including the providers catalog, credential files, overlay and old launch
-settings. Then start 1.5.5. Changes made after the upgrade are not carried back; this
+Stop every 1.6.0 process. You can restore the complete pre-upgrade configuration snapshot.
+To recover the configuration from the upgrade-created sibling instead,
+mount the original recovery key and run the 1.6.0 restore command against the configuration
+path. For example, with the deployment mounted at `/etc/busbar`:
+
+```sh
+export BUSBAR_MIGRATION_RECOVERY_KEY_FILE=/run/secrets/busbar-migration-key
+busbar --restore /etc/busbar/config.yaml
+```
+
+A successful restore authenticates the envelope and writes the exact original configuration
+bytes at the configured path. A missing or incorrect key prevents recovery from the envelope.
+Keep the backup and current configuration intact while recovering the correct key.
+
+Restore the matching pre-upgrade Store snapshot, providers catalog, credential files,
+overlay and old launch settings before starting 1.5.5.
+
+Changes made after the upgrade are not carried back; this
 includes key revocations and trust demotions made under 1.6.0, which must be re-applied (see
 [backup set and order](operations.md#backup-set-and-order) and
 [restoring from a backup](operations.md#restoring-from-a-backup-what-it-undoes-and-what-to-do-next)).
 
-Restoring only `config.yaml.1.5.5` does **not** undo Store migrations. Restore the old overlay
+Recovering only the configuration does **not** undo Store migrations. Restore the old overlay
 path too: the upgrader may have replaced it with a directory containing `busbar-1.6-folded`.
 An interrupted fold can leave the original bytes at `<overlay>.busbar-folding`; a completed
 fold keeps them at `<overlay>.1.5.5`. Preserve these recovery files until rollback is complete.
@@ -1329,8 +1347,8 @@ can still happen after Store conversion. Preserve the Store snapshot and every r
 an unchanged `config.yaml` is not evidence that no other write occurred.
 
 After instance conversion, core-record processing and successful write-back, the accepted
-configuration carries `config_version: 1` and the process re-executes onto it. The original
-configuration remains at `<config>.1.5.5`. A matching stamp skips the one-shot file migration;
+configuration carries `config_version: 1` and the process re-executes onto it. The encrypted rollback
+envelope at `<config>.1.5.5` retains the original configuration for explicit restore. A matching stamp skips the one-shot file migration;
 a newer unsupported stamp refuses startup. Do not add a stamp to bypass conversion: it does
 not establish that the Store has the current format.
 
