@@ -117,7 +117,7 @@ pub struct Seen {
     pub member_refusal: bool,
     /// The answering image was built below F_MEMBER_REFUSAL's revision: one stated is a plane fault.
     pub member_refusal_unknown: bool,
-    /// F_ASK_PENDING was stated (at most once, plane revision 5); `ask_pending_set`: as 1.
+    /// F_ASK_PENDING was stated (at most once, plane revision 4); `ask_pending_set`: as 1.
     pub ask_pending: bool,
     pub ask_pending_set: bool,
     /// The answering image was built below F_ASK_PENDING's revision: one stated is a plane fault.
@@ -386,7 +386,7 @@ pub fn walk<'o>(
     if s.unread && !s.client {
         return Err(misplaced(t::OUTPUT_UNREAD));
     }
-    // F_ASK_PENDING (plane revision 5) says the answer's client output is an ask: with none it says nothing.
+    // F_ASK_PENDING (plane revision 4) says the answer's client output is an ask: with none it says nothing.
     if s.ask_pending_set && !s.client {
         return Err(misplaced(g::FACT));
     }
@@ -565,7 +565,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             {
                 return bad;
             }
-            // F_ASK_PENDING (plane revision 5, owner ruling R6.15 (ii)): the client output of a `piece` answer (FROM_UPSTREAM, or
+            // F_ASK_PENDING (plane revision 4, owner ruling R6.15 (ii)): the client output of a `piece` answer (FROM_UPSTREAM, or
             // the FROM_CORE answer that writes a committed ask) is an ask (1) or is not (0, as absent); a number, once,
             // from an image that knows it.
             if key == p::F_ASK_PENDING {

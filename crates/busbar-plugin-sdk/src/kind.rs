@@ -1878,14 +1878,14 @@ pub mod tests {
         // Plane revision 4 adds the ADDED constant F_MEMBER_REFUSAL (since 4, H-OUTBOUND-AUTHZ); auth revision 2 adds
         // the ADDED tags L_CHALLENGE and L_PRIOR_GRANT and the ADDED constant STYLE_CHALLENGE (since 2).
         // Plane revision 4 also adds the ADDED constant CH_WATCH (since 4, F2 §C.1): one revision 4 with
-        // F_MEMBER_REFUSAL. Plane revision 5 adds the ADDED constant F_ASK_PENDING (since 5, owner ruling R6.15 (ii)).
-        assert_eq!(crate::plane::REVISION, 5);
+        // F_MEMBER_REFUSAL. Plane revision 4 adds the ADDED constant F_ASK_PENDING (since 4, owner ruling R6.15 (ii)).
+        assert_eq!(crate::plane::REVISION, 4);
         assert_eq!(
             (
                 crate::plane::F_ASK_PENDING,
                 crate::plane::F_ASK_PENDING_SINCE
             ),
-            (0x20F, 5)
+            (0x20F, 4)
         );
         assert_eq!(
             (crate::plane::CH_WATCH, crate::plane::CH_WATCH_SINCE),
