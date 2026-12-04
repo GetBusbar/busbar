@@ -1,0 +1,32 @@
+# ref-auth.toml's first case with a bearer token minted for the run riding along (`[[jwt]]`, CASES-FORMAT.md): the
+# file commits no token or key, the runner renders `{jwt:caller}` before reading the file. The HMAC reference image
+# judges x-ref-signature and ignores the bearer. Must pass.
+format = "busbar.conformance.cases/1"
+kind = "auth"
+
+[image]
+former_names = ["ref-auth"]
+
+[describe]
+name = "reference-auth"
+
+[[jwt]]
+name = "caller"
+claims = '{"iss":"https://idp.example.com","aud":"api://busbar","sub":"reference-caller","exp":1900000000}'
+
+[[open]]
+name = "the reference key and subject open"
+settings = { key = "Jefe", subject = "reference-caller" }
+expect = "ok"
+
+[[auth]]
+name = "hmac over parts, a minted bearer alongside"
+settings = { key = "Jefe", subject = "reference-caller" }
+
+[[auth.cases]]
+method = "POST"
+path = "/hook"
+authority = "example"
+headers = [["x-ref-id", "what do ya want "], ["x-ref-signature", "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"], ["authorization", "Bearer {jwt:caller}"]]
+body = "for nothing?"
+expect = { subject = "reference-caller" }
