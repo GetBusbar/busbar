@@ -19,8 +19,8 @@ use busbar_plugin_sdk::host::HostExt;
 use busbar_plugin_sdk::plugin::__rt::LinkedPlugin;
 use busbar_plugin_sdk::records::{tag, Reply, U32Rec, Writer};
 use busbar_plugin_sdk::transport::{
-    CONN_UPGRADED, CR_DRAIN, END_SHUTDOWN, E_BODY, E_CLOSE, E_CONSUMED, MSG_BINARY, MSG_FIN,
-    MSG_TEXT, ROLE_SERVER,
+    CONN_UPGRADED, CR_DRAIN, END_SHUTDOWN, E_BODY, E_CLOSE, E_CONSUMED, E_HEAD, MSG_BINARY,
+    MSG_FIN, MSG_TEXT, ROLE_CLIENT, ROLE_SERVER,
 };
 use busbar_ports::transport::{ConnIn, EmitParts, TransportOut, TransportPort, TransportSession};
 
@@ -271,6 +271,82 @@ impl MessageStreamSubject {
             .map(|sha| sha.iter().map(|b| format!("{b:02x}")).collect::<String>())
             .ok_or(Failure::Admission)?;
         self.start(image, Some(digest), None)
+    }
+
+    /// Drive one loopback WebSocket exchange using the admitted transport's client role.
+    /// For a report-control exchange, capture the first complete text message instead of echoing it.
+    pub fn dial_admitted(
+        self,
+        image: Admitted,
+        destination: SocketAddr,
+        path: &str,
+        capture: bool,
+    ) -> Result<Option<Vec<u8>>, Failure> {
+        if !destination.ip().is_loopback()
+            || !path.starts_with('/')
+            || path.len() > self.limits.header_bytes
+            || path
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+        {
+            return Err(Failure::Framing);
+        }
+        let harness =
+            Harness::admit_admitted(image, FakeNeeds::new()).map_err(|_| Failure::Admission)?;
+        let port = harness
+            .open_transport("native-stream", &self.config)
+            .map_err(|_| Failure::Admission)?;
+        let end = Instant::now()
+            .checked_add(self.limits.run_timeout)
+            .ok_or(Failure::Limit)?;
+        let mut socket = TcpStream::connect_timeout(&destination, self.limits.io_timeout)
+            .map_err(|_| Failure::Io)?;
+        let peer = destination.to_string();
+        let local = socket.local_addr().map_err(|_| Failure::Io)?.to_string();
+        let conn = ConnIn {
+            role: ROLE_CLIENT,
+            flags: 0,
+            alpn: "http/1.1",
+            sni: "",
+            peer: &peer,
+            local: &local,
+            tls_peer_cert: &[],
+            leftover: &[],
+            head: &[],
+            local_fingerprint: "",
+            mono_ns: HOST.mono_ns(),
+        };
+        let mut head = Reply::new();
+        head.put_text(tag::H_METHOD, "GET")
+            .and_then(|()| head.put_text(tag::H_PATH, path))
+            .and_then(|()| head.put_text(tag::H_AUTHORITY, &peer))
+            .and_then(|()| head.put_text(tag::H_SCHEME, "http"))
+            .map_err(|_| Failure::Framing)?;
+        let mut driver = Driver::new(&self.limits);
+        let mut session = start_session(&*port, &conn, &mut driver, &self.limits, end)?;
+        let batch = invoke(
+            &*port,
+            &mut session,
+            Call::Open,
+            head.as_bytes(),
+            0,
+            &self.limits,
+        )?;
+        driver.batch(batch, Call::Open, &self.limits, end)?;
+        if driver.opened.is_none() {
+            return Err(Failure::Shape);
+        }
+        driver.capture_text = capture;
+        drive(
+            &mut socket,
+            &*port,
+            session,
+            &mut driver,
+            &self.limits,
+            end,
+            None,
+        )?;
+        Ok(driver.response)
     }
 
     /// Corrupt the first nonempty complete echo on each connection, after the real plugin decoded it.
@@ -738,6 +814,7 @@ enum Output {
     Write(Vec<u8>),
     Wake(u64),
     Close,
+    Opened(u64),
     Head(u64, bool),
     Body(u64, u32, Vec<u8>),
     End(u64),
@@ -781,6 +858,7 @@ impl Batch {
             }
             TransportOut::Session { multiplex, .. } => Output::Session(multiplex),
             TransportOut::Close { .. } => Output::Close,
+            TransportOut::StreamOpened(s) => Output::Opened(s),
             TransportOut::WakeAt(t) => Output::Wake(t),
             TransportOut::StreamHead {
                 stream, end_stream, ..
@@ -812,6 +890,7 @@ impl Batch {
 #[derive(Clone, Copy)]
 enum Call {
     Begin,
+    Open,
     Ingest,
     Timer,
     Emit(u64),
@@ -834,6 +913,9 @@ struct Driver {
     shutdown: bool,
     /// `begin` stated its SESSION.
     stated: bool,
+    opened: Option<u64>,
+    capture_text: bool,
+    response: Option<Vec<u8>>,
     /// The session multiplexes: it reopens a window only by the credit this host gives.
     multiplex: bool,
     /// Body bytes taken per stream and not yet given back as credit.
@@ -853,6 +935,9 @@ impl Driver {
             closed: false,
             shutdown: false,
             stated: false,
+            opened: None,
+            capture_text: false,
+            response: None,
             multiplex: false,
             owed: VecDeque::new(),
             progress: 0,
@@ -905,6 +990,11 @@ impl Driver {
                     self.closed = true;
                     self.progress = self.progress.saturating_add(1);
                 }
+                Output::Opened(id) => {
+                    if !matches!(call, Call::Open) || id == 0 || self.opened.replace(id).is_some() {
+                        return Err(Failure::Shape);
+                    }
+                }
                 Output::Head(id, ended) => {
                     self.echoes.stream(id)?;
                     if ended {
@@ -913,6 +1003,20 @@ impl Driver {
                 }
                 Output::Body(s, flags, bytes) => {
                     self.echoes.body(s, flags, &bytes)?;
+                    let control_message = if self.capture_text {
+                        self.echoes.next()
+                    } else {
+                        None
+                    };
+                    if let Some(message) = control_message {
+                        if self.response.is_some()
+                            || message.flags & MSG_TEXT == 0
+                            || message.bytes.len() > 32
+                        {
+                            return Err(Failure::Framing);
+                        }
+                        self.response = Some(message.bytes);
+                    }
                     self.progress = self.progress.saturating_add(bytes.len() as u64);
                     // The bytes are taken (held for the echo within this host's own bounds, or dropped):
                     // a multiplexing session is owed that much credit, the tail of an ended stream included.
@@ -1042,6 +1146,18 @@ fn invoke(
         batch.capture(out, limits.output_records, limits.output_bytes);
     };
     let result = match call {
+        Call::Open => port.emit(
+            session,
+            0,
+            E_HEAD,
+            0,
+            0,
+            EmitParts {
+                head: Some(bytes),
+                ..EmitParts::default()
+            },
+            &mut sink,
+        ),
         Call::Ingest => port.ingest(session, bytes, &mut sink),
         Call::Timer => port.timer(session, &mut sink),
         Call::Emit(stream) => port.emit(
@@ -1155,16 +1271,48 @@ fn connection(
         local_fingerprint: "",
         mono_ns: HOST.mono_ns(),
     };
+    let mut driver = Driver::new(limits);
+    let session = start_session(port, &conn, &mut driver, limits, end)?;
+    drive(
+        socket,
+        port,
+        session,
+        &mut driver,
+        limits,
+        end,
+        Some((shared, mutant)),
+    )
+}
+
+fn start_session(
+    port: &dyn TransportPort,
+    conn: &ConnIn<'_>,
+    driver: &mut Driver,
+    limits: &StreamLimits,
+    end: Instant,
+) -> Result<TransportSession, Failure> {
     let mut batch = Batch::default();
     due(end)?;
-    let mut session = port
-        .begin(&conn, &mut |o| {
+    let session = port
+        .begin(conn, &mut |o| {
             batch.capture(o, limits.output_records, limits.output_bytes)
         })
         .map_err(|_| Failure::Port)?;
     due(end)?;
-    let mut driver = Driver::new(limits);
     driver.batch(batch, Call::Begin, limits, end)?;
+    Ok(session)
+}
+
+fn drive(
+    socket: &mut TcpStream,
+    port: &dyn TransportPort,
+    mut session: TransportSession,
+    driver: &mut Driver,
+    limits: &StreamLimits,
+    end: Instant,
+    server: Option<(&Shared, bool)>,
+) -> Result<(), Failure> {
+    let stopping = || server.is_some_and(|(shared, _)| shared.stop.load(Ordering::Acquire));
     let mut read = vec![0u8; READ_BYTES];
     let mut read_deadline = operation_end(limits.io_timeout, end);
     let mut mutated = false;
@@ -1174,13 +1322,13 @@ fn connection(
         // CLOSE, or a stream ended END_SHUTDOWN: flush what is queued, then the connection ends.
         if driver.closed || driver.shutdown {
             while !driver.wire.is_empty() {
-                if !write_step(socket, &mut driver, end, false)? {
+                if !write_step(socket, driver, end, false)? {
                     break;
                 }
             }
             return Ok(());
         }
-        if shared.stop.load(Ordering::Acquire) {
+        if let Some((shared, _)) = server.filter(|_| stopping()) {
             // A sibling host fault quarantines the run; do not invoke any further plugin operation.
             if shared.snapshot().first_failure.is_some() {
                 return Ok(());
@@ -1189,13 +1337,13 @@ fn connection(
             due(end)?;
             driver.batch(goodbye, Call::Close, limits, end)?;
             while !driver.wire.is_empty() {
-                if !write_step(socket, &mut driver, end, false)? {
+                if !write_step(socket, driver, end, false)? {
                     break;
                 }
             }
             return Ok(());
         }
-        if !write_step(socket, &mut driver, end, true)? {
+        if !write_step(socket, driver, end, true)? {
             return Ok(());
         }
         if !driver.wake.is_some_and(|at| at <= HOST.mono_ns()) {
@@ -1203,9 +1351,7 @@ fn connection(
         }
         // Bound each turn even when a plugin makes immediate progress indefinitely.
         for _ in 0..TIMER_TURN {
-            if shared.stop.load(Ordering::Acquire)
-                || !driver.wake.is_some_and(|at| at <= HOST.mono_ns())
-            {
+            if stopping() || !driver.wake.is_some_and(|at| at <= HOST.mono_ns()) {
                 break;
             }
             due(end)?;
@@ -1225,11 +1371,11 @@ fn connection(
             if driver.closed || driver.shutdown {
                 break;
             }
-            if !write_step(socket, &mut driver, end, true)? {
+            if !write_step(socket, driver, end, true)? {
                 return Ok(());
             }
         }
-        if driver.closed || driver.shutdown || shared.stop.load(Ordering::Acquire) {
+        if driver.closed || driver.shutdown || stopping() {
             continue;
         }
         // Credit before anything more is read or echoed: a multiplexing session reopens its far end's
@@ -1245,7 +1391,9 @@ fn connection(
         // One message per turn; STREAM_FULL consumes it whole, and only subsequent messages remain queued.
         if driver.wire.is_empty() {
             if let Some(mut message) = driver.echoes.next() {
-                if mutant && !mutated && !message.bytes.is_empty() {
+                if let Some((shared, _)) =
+                    server.filter(|(_, mutant)| *mutant && !mutated && !message.bytes.is_empty())
+                {
                     message.bytes[0] ^= 1;
                     mutated = true;
                     shared.count(true);
@@ -1280,7 +1428,7 @@ fn connection(
                 if n == 0 {
                     // EOF is delivered once. Ignore timer/echo intentions afterward; only its wire is drained.
                     while !driver.wire.is_empty() {
-                        if !write_step(socket, &mut driver, end, false)? {
+                        if !write_step(socket, driver, end, false)? {
                             break;
                         }
                     }

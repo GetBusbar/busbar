@@ -615,6 +615,19 @@ read (there is no other image outside the plugin's own build). Its settings come
 `BUSBAR_CONFORMANCE_WS_SETTINGS` (default `{}`) and `BUSBAR_CONFORMANCE_FORMER_NAMES` (comma-separated header words).
 `{env:NAME}` and the cases file do not apply here.
 
+### `ws-client`
+
+The Autobahn fuzzing server drives the same admitted image in its client role. The runner opens a single
+WebSocket exchange to a numeric loopback address and echoes complete text and binary messages through the
+transport. For `/getCaseCount` it prints the case count returned by the server. The harness requests each
+case and asks Autobahn to write the report that grades the client.
+
+```
+busbar-plugin-conformance ws-client IMAGE ADDRESS PATH
+```
+
+It uses the same settings and former names as `ws-target`.
+
 ## `observe`
 
 Accepted as an inline table or `[open.observe]` / `[deliver.observe]` / `[login.observe]` / `[resolve.observe]` on
