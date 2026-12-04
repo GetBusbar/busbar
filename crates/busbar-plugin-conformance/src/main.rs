@@ -24,11 +24,11 @@
 
 mod cases;
 mod echo;
-mod grpc;
 mod image;
 mod jwt;
 mod mint;
 mod node;
+mod relay;
 mod run;
 mod scenario;
 mod verdict;
@@ -125,10 +125,10 @@ fn main() -> ExitCode {
     if let Some(target) = raw
         .first()
         .and_then(|arg| arg.to_str())
-        .filter(|arg| matches!(*arg, "ws-target" | "grpc-target"))
+        .filter(|arg| matches!(*arg, "ws-target" | "transport-target"))
     {
-        let run = if target == "grpc-target" {
-            grpc::target
+        let run = if target == "transport-target" {
+            relay::target
         } else {
             scenario::ws_target
         };
