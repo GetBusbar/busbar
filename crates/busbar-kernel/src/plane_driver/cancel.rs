@@ -31,6 +31,11 @@ pub trait MoneySeam: Send + Sync {
         let _ = ctx;
     }
 
+    /// A broken plane session finished with its accepted usage, earning no fee.
+    fn failed(&self, ctx: &UnitCtx) {
+        self.finished(ctx);
+    }
+
     fn served(&self, ctx: &UnitCtx, member: &str, provider: &str) {
         let _ = (ctx, member, provider);
     }

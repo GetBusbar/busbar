@@ -240,10 +240,6 @@ impl PlaneMoney {
                 tracing::error!(%error, unit = key.get(), "exact metering accrual refused");
             }
         }
-        let refund = open
-            .money
-            .fee
-            .refunds(end.caller_status, &open.last, &open.money.classes);
         state.terminal = Some(OrdinaryTerminalOwner {
             receipt: TerminalReceipt::Cold { committed: false },
             money,
@@ -255,7 +251,7 @@ impl PlaneMoney {
         let mut removed = all
             .remove(&key)
             .expect("verified original Open under shard lock");
-        removed.fee.refund = refund;
+        removed.settle_fee(end.caller_status);
         // SEG3 (bar 5, B2): the released request reverses the admission's charge, so it rides the
         // ONE tail that charge rides, never an earlier one (a release committed a batch before its
         // charge reads below zero, is repaired, and the charge then counts it for good). This
