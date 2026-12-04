@@ -273,7 +273,7 @@ impl MessageStreamSubject {
         self.start(image, Some(digest), None)
     }
 
-    /// Drive one loopback WebSocket exchange using the admitted transport's client role.
+    /// Drive one HTTP upgrade exchange over loopback using the admitted transport's client role.
     /// For a report-control exchange, capture the first complete text message instead of echoing it.
     pub fn dial_admitted(
         self,
