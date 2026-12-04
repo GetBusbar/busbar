@@ -1039,12 +1039,20 @@ fn upgrade(case: &Case, scratch: &Scratch) -> Result<Output, String> {
     let mut files = BTreeMap::new();
     let mut listing = Vec::new();
     let suffixes = [upgrade::backup_suffix(case.from), KEPT_SUFFIX.to_owned()];
+    let config = scratch.0.join("config.yaml");
+    busbar_migrate::restore_original(&config, &recovery::key()).map_err(|e| e.to_string())?;
     for (name, bytes) in &after {
         if name.ends_with(LOCK_SUFFIX) {
             continue;
         }
         listing.push(name.clone());
         if name.ends_with('/') {
+            continue;
+        }
+        if name == "config.yaml.1.5.5.overlay-index" {
+            if !bytes.starts_with(b"\0busbar-overlay-index-v1\0v1:aead:") {
+                return Err("missing authenticated overlay index".into());
+            }
             continue;
         }
         let original = suffixes
@@ -1056,13 +1064,13 @@ fn upgrade(case: &Case, scratch: &Scratch) -> Result<Output, String> {
                     if !bytes.starts_with(b"\0busbar-config-rollback-v1\0v1:aead:") {
                         return Err("missing authenticated config rollback envelope".to_owned());
                     }
-                    // The output map already captured the migrated config. Restore the
-                    // isolated fixture now to compare against its original bytes.
-                    let config = scratch.0.join("config.yaml");
-                    busbar_migrate::restore_original(&config, &recovery::key())
-                        .map_err(|e| e.to_string())?;
-                    if std::fs::read(config).map_err(|e| e.to_string())? != *kept {
+                    if std::fs::read(&config).map_err(|e| e.to_string())? != *kept {
                         return Err("restored config differs from its original bytes".to_owned());
+                    }
+                } else if bytes.starts_with(b"\0busbar-overlay-rollback-v1\0v1:aead:") {
+                    if std::fs::read(scratch.0.join(original)).map_err(|e| e.to_string())? != *kept
+                    {
+                        return Err("restored overlay differs from its original bytes".into());
                     }
                 } else if kept != bytes {
                     return Err(format!("{name} is not byte-identical to {original}"));
