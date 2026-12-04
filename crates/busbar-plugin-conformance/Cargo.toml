@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 busbar-contract = { path = "../busbar-contract" }
+# Base64url encoding for the bearer-token fixtures.
+base64 = { workspace = true }
 busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host"] }
 busbar-plugin-loader = { path = "../plugin-loader" }
 # The export port's answer type a `[[deliver]]` case compares.

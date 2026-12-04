@@ -25,6 +25,8 @@
 mod cases;
 mod echo;
 mod image;
+mod jwt;
+mod mint;
 mod node;
 mod run;
 mod scenario;

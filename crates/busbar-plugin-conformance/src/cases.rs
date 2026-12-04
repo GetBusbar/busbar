@@ -393,6 +393,9 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
             format!("`{kind}` is not a plugin kind ({})", KINDS.join("|")),
         ));
     }
+    // `[[jwt]]`: tokens and their JWKS are minted for this run and rendered into the text before it is read (mint.rs).
+    let minted = crate::mint::expand(text)?;
+    let text = minted.as_deref().unwrap_or(text);
     let env = env_names(text)?;
     let root = crate::node::parse(text)?;
     if root.get("suite_exempt").is_some() {
@@ -419,6 +422,7 @@ pub fn parse(text: &str, kind: &str) -> Result<Cases, Error> {
     ];
     known.extend(KINDS);
     known.extend(more::TOP);
+    known.push(crate::mint::TOP);
     root.only("", &known)?;
     let format = root
         .get("format")
@@ -1403,6 +1407,26 @@ pub mod more;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_fixtures_mint_a_fresh_bearer_each_run() {
+        let source = include_str!("../tests/data/ref-auth-jwt.toml");
+        let bearer = || {
+            let parsed = parse(source, "auth").expect("mint and read the auth fixture");
+            let SuiteBody::Auth { cases, .. } = &parsed.suites[0].body else {
+                panic!("expected an auth suite");
+            };
+            let (_, header) = cases[0]
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .expect("authorization header");
+            let token = header.strip_prefix(b"Bearer ").expect("bearer scheme");
+            assert_eq!(token.split(|byte| *byte == b'.').count(), 3);
+            token.to_vec()
+        };
+        assert!(bearer() != bearer(), "each run must sign with a fresh key");
+    }
 
     const SECRET: &str = r#"
 format = "busbar.conformance.cases/1"
