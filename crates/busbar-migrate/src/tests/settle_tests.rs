@@ -980,7 +980,7 @@ fn an_uncertain_rename_rewrites_no_binding() {
     assert_eq!(grant(&applied, "qa"), ["webhooks_pool_2", "*"]);
 }
 
-const SECRET_NAME: &str = "auth-ldap.0a1b2c3d4e5f.secret";
+const SECRET_NAME: &str = "auth-ldap.0a1b2c3d4e5f.busbar-sealed";
 
 fn secret_beside(scratch: &Scratch, bytes: &[u8]) -> crate::SecretFile {
     crate::SecretFile {
@@ -998,7 +998,10 @@ fn an_interrupted_secret_write_leaves_the_old_files_and_no_secret_or_temporary()
     let config = scratch.config(STAMPED);
     let secret = secret_beside(&scratch, b"hunter2");
     super::FAIL_BEFORE_RENAME.with(|fail| fail.set(true));
-    let written = crate::write_secrets(std::slice::from_ref(&secret));
+    let written = crate::write_secrets_with_key(
+        std::slice::from_ref(&secret),
+        Some(&crate::scratch::recovery_key()),
+    );
     super::FAIL_BEFORE_RENAME.with(|fail| fail.set(false));
     assert!(written.is_err(), "the interrupted secret write is refused");
     assert_eq!(
@@ -1012,8 +1015,19 @@ fn an_interrupted_secret_write_leaves_the_old_files_and_no_secret_or_temporary()
         "neither the secret file nor a temporary is left"
     );
     // The next boot writes it whole.
-    crate::write_secrets(std::slice::from_ref(&secret)).unwrap();
-    assert_eq!(std::fs::read(secret.path()).unwrap(), b"hunter2");
+    crate::write_secrets_with_key(
+        std::slice::from_ref(&secret),
+        Some(&crate::scratch::recovery_key()),
+    )
+    .unwrap();
+    let stored = std::fs::read(secret.path()).unwrap();
+    let opened = busbar_kernel::governance::at_rest::lifted::open(
+        secret.path(),
+        &stored,
+        &crate::scratch::recovery_key(),
+    )
+    .unwrap();
+    assert!(opened.as_bytes() == b"hunter2");
 }
 
 /// A written secret file holds exactly its bytes, is 0600 on Unix, and nothing else is left beside it.
@@ -1022,8 +1036,19 @@ fn a_secret_file_is_written_whole_with_mode_0600_and_no_temporary() {
     let scratch = Scratch::new();
     scratch.config(STAMPED);
     let secret = secret_beside(&scratch, b"hunter2");
-    crate::write_secrets(std::slice::from_ref(&secret)).unwrap();
-    assert_eq!(std::fs::read(secret.path()).unwrap(), b"hunter2");
+    crate::write_secrets_with_key(
+        std::slice::from_ref(&secret),
+        Some(&crate::scratch::recovery_key()),
+    )
+    .unwrap();
+    let stored = std::fs::read(secret.path()).unwrap();
+    let opened = busbar_kernel::governance::at_rest::lifted::open(
+        secret.path(),
+        &stored,
+        &crate::scratch::recovery_key(),
+    )
+    .unwrap();
+    assert!(opened.as_bytes() == b"hunter2");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

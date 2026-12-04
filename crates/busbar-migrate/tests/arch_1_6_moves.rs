@@ -10,6 +10,9 @@
 //! to `(lane, unit, count)` rows with identical totals; and a legacy name the plane declares no
 //! class for refuses the upgrade naming it, never dropped and never zeroed.
 
+#[path = "support/recovery.rs"]
+mod recovery;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -122,6 +125,7 @@ fn legacy_plane(map: &[(&str, &str)]) -> LegacyPlane {
 fn declared(map: &[(&str, &str)]) -> Facts {
     let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()], "BUSBAR_PROVIDERS");
     facts.env = no_env;
+    facts.recovery_key_file = Some(recovery::key());
     let adopt = |from: &[&str], into: &[&str]| Adopted {
         from: from.iter().map(|s| (*s).to_owned()).collect(),
         term: TERM.to_owned(),
@@ -397,6 +401,7 @@ fn arch_1_6_moves_nothing_without_declarations() {
     let path = dir.deployment(SOURCE);
     let mut facts = Facts::of_process(Vec::new(), vec!["protocol".to_owned()], "BUSBAR_PROVIDERS");
     facts.env = no_env;
+    facts.recovery_key_file = Some(recovery::key());
     let planned = plan(&Inputs::new(&path, &facts, &accept)).expect("plans");
     let doc: Value = yaml::from_str(planned.planned()).expect("parses");
     for root in ["models", "rate_card", "per_request_fee", "issuer"] {
