@@ -12,5 +12,5 @@ secret.added revision=1 floor=1 minor=0 0xcbf29ce484222325
 auth.added revision=2 floor=1 minor=0 0x78f0f838e6b596b0
 hook.added revision=2 floor=1 minor=0 0x9daa21c50de7acdd
 export.added revision=1 floor=1 minor=0 0xcbf29ce484222325
-plane.added revision=5 floor=1 minor=0 0xaf25a518b432794b
+plane.added revision=4 floor=1 minor=0 0xfb4d6b30149546a8
 transport.added revision=1 floor=1 minor=0 0xcbf29ce484222325

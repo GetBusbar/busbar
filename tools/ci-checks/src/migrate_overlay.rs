@@ -12,7 +12,7 @@
 //!   the overlay's key `global_hooks` is a string literal only in `src/overlay_hooks.rs`, the one
 //!   overlay-shape pass, which reads it and never writes it.
 //! - `migrate-overlay-docs` ((f2) r18, (o7)): `docs/migration-1.6.md` says the overlay is checked
-//!   only on the one upgrade boot and gives the rollback's F-first order; no sentence says a stamped
+//!   only on the one upgrade boot and keeps the fold state for authenticated restore; no sentence says a stamped
 //!   boot (or serving) refuses an overlay.
 
 use std::path::Path;
@@ -44,8 +44,10 @@ const MARKERS: &str = "crates/busbar-migrate/src/legacy_markers.rs";
 const DOCS: &str = "docs/migration-1.6.md";
 /// (f2) the sentence the upgrade page carries.
 pub(crate) const ONE_BOOT: &str = "1.6.0 checks the overlay only on this one upgrade boot";
-/// (o7) the rollback's order: F first, else B.
+/// (o7) preserve the on-disk fold state for the authenticated restore command.
 pub(crate) const ROLLBACK: &str =
+    "Leave the `busbar-1.6-folded` guard and any `<overlay>.busbar-folding` file in place for `busbar --restore`";
+const MANUAL_RENAME: &str =
     "move `<o>.busbar-folding` back to `<o>` if it exists, else move `<o>.1.5.5` back";
 
 pub(crate) fn separation(root: &Path) -> Result<Vec<String>, String> {
@@ -126,8 +128,12 @@ pub(crate) fn docs_findings(text: &str) -> Vec<String> {
     }
     if !flat.contains(ROLLBACK) {
         findings.push(format!(
-            "{DOCS}: the overlay rollback must read \"{ROLLBACK}\" (red (o7): a rollback that \
-             moves only `<o>.1.5.5` back loses the overlay a crash left at `<o>.busbar-folding`)"
+            "{DOCS}: missing the authenticated rollback instruction: {ROLLBACK}"
+        ));
+    }
+    if flat.contains(MANUAL_RENAME) {
+        findings.push(format!(
+            "{DOCS}: manual overlay rename bypasses authenticated restore"
         ));
     }
     for sentence in flat.split(". ") {

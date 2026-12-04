@@ -58,6 +58,8 @@ pub struct BaseFacts {
     pub merge_base: Option<String>,
     /// `HEAD`'s first parent.
     pub first_parent: Option<String>,
+    /// Whether `HEAD`'s tree is byte-identical to the target tip's tree (a promotion story).
+    pub same_tree_as_target: bool,
 }
 
 /// The chosen comparison base, and the target tip when the escapes ratchet also compares against it.
@@ -83,7 +85,11 @@ pub fn explicit_base(value: Option<&str>) -> Option<&str> {
 ///   line (a dev schedule, a qa/main/tag head that is a dev commit) the merge base is `HEAD`
 ///   itself, and the base is its first parent. Not the previous qa or main head: that range sums
 ///   many dev changes and would misjudge an owner-approved rise, which holds only from its exact
-///   base.
+///   base;
+/// - off dev's line, a `HEAD` whose tree is byte-identical to the `origin/dev` tip (a promotion
+///   story: a new linear history onto qa ending in the dev tip's exact tree) is that tip's content,
+///   already judged on dev, and its base is the tip itself. Its merge base is the old qa head,
+///   which may predate a register dev has since added.
 ///
 /// No fail-open: a named base that is no commit or no ancestor, a missing `origin/dev`, a missing
 /// merge base or a missing first parent each refuse.
@@ -128,6 +134,12 @@ pub fn choose_base(explicit: Option<&str>, facts: &BaseFacts) -> Result<Base, St
     };
     if *merge_base == facts.head {
         return first_parent("HEAD is on origin/dev's line");
+    }
+    if facts.same_tree_as_target {
+        return Ok(Base {
+            base: tip.clone(),
+            tip: None,
+        });
     }
     Ok(Base {
         base: merge_base.clone(),
@@ -179,12 +191,23 @@ fn gather(root: &Path, named: Option<&str>) -> Result<BaseFacts, String> {
         .as_deref()
         .and_then(|tip| git(root, &["merge-base", "HEAD", tip]));
     let first_parent = resolve("HEAD^1").or_else(|| deepened_parent(root, &head));
+    let tree = |commit: &str| {
+        git(
+            root,
+            &["rev-parse", "--verify", "-q", &format!("{commit}^{{tree}}")],
+        )
+    };
+    let same_tree_as_target = target
+        .as_deref()
+        .and_then(tree)
+        .is_some_and(|tip_tree| tree(&head).as_deref() == Some(tip_tree.as_str()));
     Ok(BaseFacts {
         head,
         explicit,
         target,
         merge_base,
         first_parent,
+        same_tree_as_target,
     })
 }
 
@@ -239,6 +262,7 @@ mod base_choice {
             target: Some(TIP.to_string()),
             merge_base: Some(MERGE_BASE.to_string()),
             first_parent: Some(PARENT.to_string()),
+            same_tree_as_target: false,
         }
     }
 
@@ -369,5 +393,34 @@ mod base_choice {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A promotion story: a new linear history onto qa whose last commit's tree is byte-identical
+    /// to origin/dev's tip. Its merge base with dev is the old qa head, which may predate a
+    /// register dev has since added; its content is exactly the dev tip, already judged there,
+    /// so the ratchets compare against that tip. A named base and dev's own line keep their rules.
+    #[test]
+    fn a_tree_twin_of_the_dev_tip_compares_against_that_tip() {
+        let twin = |facts: BaseFacts| BaseFacts {
+            same_tree_as_target: true,
+            ..facts
+        };
+        let off = choose_base(None, &twin(off_the_line())).expect("a tree twin off the line");
+        assert_eq!((off.base.as_str(), off.tip.as_deref()), (TIP, None));
+        let zeros = choose_base(Some(ZEROS), &twin(off_the_line())).expect("40 zeros are unset");
+        assert_eq!((zeros.base.as_str(), zeros.tip.as_deref()), (TIP, None));
+        let on = choose_base(None, &twin(on_the_line())).expect("dev's own line");
+        assert_eq!((on.base.as_str(), on.tip.as_deref()), (PARENT, None));
+        let explicit = choose_base(Some(BEFORE), &named(BEFORE, true, twin(off_the_line())))
+            .expect("a named ancestor");
+        assert_eq!(
+            (explicit.base.as_str(), explicit.tip.as_deref()),
+            (BEFORE, None)
+        );
+        let unresolved = BaseFacts {
+            merge_base: None,
+            ..twin(off_the_line())
+        };
+        assert!(choose_base(None, &unresolved).is_err_and(|error| error.contains("no merge base")));
     }
 }

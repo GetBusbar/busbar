@@ -50,6 +50,9 @@
 //! `BUSBAR_CORPUS_BLESS=1` writes it there instead; a released one is never rewritten. A red case
 //! is a fault for the holder of the migrate file it shows, never an edited golden.
 
+#[path = "support/recovery.rs"]
+mod recovery;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -939,6 +942,7 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
         open_units: case.facts.open_units.clone(),
         catalog_keys: case.facts.catalog_keys.clone(),
         env: case_env,
+        recovery_key_file: Some(recovery::key()),
         providers_env: "BUSBAR_PROVIDERS",
         cwd: dir.to_path_buf(),
         ephemeral_stores: case.facts.ephemeral_stores.clone(),
@@ -1035,6 +1039,8 @@ fn upgrade(case: &Case, scratch: &Scratch) -> Result<Output, String> {
     let mut files = BTreeMap::new();
     let mut listing = Vec::new();
     let suffixes = [upgrade::backup_suffix(case.from), KEPT_SUFFIX.to_owned()];
+    let config = scratch.0.join("config.yaml");
+    busbar_migrate::restore_original(&config, &recovery::key()).map_err(|e| e.to_string())?;
     for (name, bytes) in &after {
         if name.ends_with(LOCK_SUFFIX) {
             continue;
@@ -1043,12 +1049,30 @@ fn upgrade(case: &Case, scratch: &Scratch) -> Result<Output, String> {
         if name.ends_with('/') {
             continue;
         }
+        if name == "config.yaml.1.5.5.overlay-index" {
+            if !bytes.starts_with(b"\0busbar-overlay-index-v1\0v1:aead:") {
+                return Err("missing authenticated overlay index".into());
+            }
+            continue;
+        }
         let original = suffixes
             .iter()
             .find_map(|suffix| name.strip_suffix(suffix.as_str()));
         if let Some(original) = original {
             if let Some(kept) = case.inputs.get(original) {
-                if kept != bytes {
+                if original == "config.yaml" {
+                    if !bytes.starts_with(b"\0busbar-config-rollback-v1\0v1:aead:") {
+                        return Err("missing authenticated config rollback envelope".to_owned());
+                    }
+                    if std::fs::read(&config).map_err(|e| e.to_string())? != *kept {
+                        return Err("restored config differs from its original bytes".to_owned());
+                    }
+                } else if bytes.starts_with(b"\0busbar-overlay-rollback-v1\0v1:aead:") {
+                    if std::fs::read(scratch.0.join(original)).map_err(|e| e.to_string())? != *kept
+                    {
+                        return Err("restored overlay differs from its original bytes".into());
+                    }
+                } else if kept != bytes {
                     return Err(format!("{name} is not byte-identical to {original}"));
                 }
                 continue;

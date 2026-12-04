@@ -79,10 +79,7 @@ fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
              sonnet:\n    provider: anthropic\nstore:\n  module: sqlite\n"
         )
     );
-    assert_eq!(
-        std::fs::read_to_string(backup_path(&path)).unwrap(),
-        CONFIG_1_5_5
-    );
+    assert_eq!(crate::scratch::recovered(backup_path(&path)), CONFIG_1_5_5);
     assert_eq!(
         scratch.names(),
         [
@@ -90,6 +87,7 @@ fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
             "busbar-overlay.json",
             "config.yaml",
             "config.yaml.1.5.5",
+            "config.yaml.1.5.5.overlay-index",
             "config.yaml.busbar-lock",
             "providers.yaml"
         ],
@@ -202,16 +200,14 @@ fn a_crash_between_backup_and_rename_converges() {
     let plan = plan(&Inputs::new(&path, &facts(), &accept)).unwrap();
     assert_eq!(write(&plan, &accept), Ok(Written::Stamped));
     assert_eq!(read_version(&read_config(&path).unwrap()), Ok(1));
-    assert_eq!(
-        std::fs::read_to_string(backup_path(&path)).unwrap(),
-        CONFIG_1_5_5
-    );
+    assert_eq!(crate::scratch::recovered(backup_path(&path)), CONFIG_1_5_5);
     assert_eq!(
         scratch.names(),
         [
             "busbar-overlay.json",
             "config.yaml",
             "config.yaml.1.5.5",
+            "config.yaml.1.5.5.overlay-index",
             "config.yaml.busbar-lock",
             "providers.yaml"
         ],
@@ -297,16 +293,14 @@ fn two_gateways_race_and_the_second_finds_the_peer_stamp() {
             )
     );
     assert_eq!(stamped.matches("config_version").count(), 1);
-    assert_eq!(
-        std::fs::read_to_string(backup_path(&path)).unwrap(),
-        CONFIG_1_5_5
-    );
+    assert_eq!(crate::scratch::recovered(backup_path(&path)), CONFIG_1_5_5);
     assert_eq!(
         scratch.names(),
         [
             "busbar-overlay.json",
             "config.yaml",
             "config.yaml.1.5.5",
+            "config.yaml.1.5.5.overlay-index",
             "config.yaml.busbar-lock",
             "providers.yaml"
         ]

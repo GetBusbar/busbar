@@ -249,12 +249,15 @@ fn an_env_selected_overlay_is_folded_in_place() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), plan.planned());
     assert!(is_poison(&o), "the overlay path is P");
     assert_eq!(
-        std::fs::read_to_string(overlay_backup(&o)).unwrap(),
+        crate::files::Archive::Overlay
+            .open(&overlay_backup(&o), &crate::scratch::recovery_key())
+            .unwrap()
+            .as_str(),
         OVERLAY_G
     );
     assert!(!folding(&o).exists());
     assert!(!building_left(&o));
-    assert_eq!(std::fs::read_to_string(backup_path(&path)).unwrap(), BASE);
+    assert_eq!(crate::scratch::recovered(backup_path(&path)), BASE);
 
     // The same deployment booted without the variable.
     let other = Scratch::new();
@@ -631,7 +634,13 @@ fn an_overlay_write_during_the_guard_is_a_live_writer_and_nothing_is_lost() {
         .and_then(|groups| groups.get("K"))
         .is_some());
     assert_eq!(write(&next, &accept), Ok(Written::Stamped));
-    assert_eq!(std::fs::read_to_string(overlay_backup(&o)).unwrap(), LATER);
+    assert_eq!(
+        crate::files::Archive::Overlay
+            .open(&overlay_backup(&o), &crate::scratch::recovery_key())
+            .unwrap()
+            .as_str(),
+        LATER
+    );
 }
 
 /// (o4) after the upgrade, P refuses every 1.5.5 overlay write: its rename over a directory fails,
@@ -674,28 +683,6 @@ fn killed_at(path: &Path, at: u8) {
 /// The overlay rollback of docs/migration-1.6.md, step by step: remove P; move
 /// `<o>.busbar-folding` back if it exists (and drop `<o>.1.5.5`), else move `<o>.1.5.5` back;
 /// any `<o>.busbar-p.*` may go.
-fn roll_back(o: &Path) {
-    if is_poison(o) {
-        std::fs::remove_dir_all(o).unwrap();
-    }
-    if folding(o).exists() {
-        std::fs::rename(folding(o), o).unwrap();
-        let _ = std::fs::remove_file(overlay_backup(o));
-    } else if overlay_backup(o).exists() {
-        std::fs::rename(overlay_backup(o), o).unwrap();
-    }
-    let name = o.file_name().unwrap().to_string_lossy().into_owned();
-    for entry in std::fs::read_dir(o.parent().unwrap()).unwrap().flatten() {
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(&format!("{name}.busbar-p."))
-        {
-            std::fs::remove_dir_all(entry.path()).unwrap();
-        }
-    }
-}
-
 /// (o6) a kill at each 5c point (T built, `<o>` moved to F, P renamed in, F linked as B, F
 /// removed): the next boot's 1b reads either the overlay (at `<o>`, F or B) or P, folds it once,
 /// and the result equals the uninterrupted run, with P in place, B byte-identical and no F or T.
@@ -725,7 +712,10 @@ fn every_guard_crash_point_reads_back_to_the_same_upgrade() {
         );
         assert!(is_poison(&o), "point {at}");
         assert_eq!(
-            std::fs::read_to_string(overlay_backup(&o)).unwrap(),
+            crate::files::Archive::Overlay
+                .open(&overlay_backup(&o), &crate::scratch::recovery_key())
+                .unwrap()
+                .as_str(),
             OVERLAY_G,
             "point {at}"
         );
@@ -793,15 +783,11 @@ fn the_overlay_rollback_restores_1_5_5s_file_from_every_state() {
         } else {
             killed_at(&path, at);
         }
-        roll_back(&o);
-        assert_eq!(
-            std::fs::read_to_string(&o).unwrap(),
-            OVERLAY_G,
+        crate::restore_original(&path, &crate::scratch::recovery_key()).unwrap();
+        assert!(
+            std::fs::read(&o).unwrap() == OVERLAY_G.as_bytes(),
             "state {at}"
         );
-        if backup_path(&path).exists() {
-            std::fs::rename(backup_path(&path), &path).unwrap();
-        }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), BASE, "state {at}");
     }
 }
@@ -879,5 +865,51 @@ fn a_failed_recovery_read_names_the_file_that_needs_repair() {
         std::fs::write(&source, b"{").unwrap();
         let error = planned(&path).unwrap_err().to_string();
         assert!(error.contains(&source.display().to_string()), "{error}");
+    }
+}
+
+#[test]
+fn historical_overlay_backup_seals_the_store_credential_and_restores_its_original_bytes() {
+    let deployment = Scratch::new();
+    let config = deployment.deployment(BASE);
+    let marker = format!(
+        "fixture-{:x}",
+        u128::from_le_bytes(busbar_contract::crypto::random().unwrap())
+    );
+    let original = format!(
+        r#"{{"version":1,"root":{{"store":{{"module":"postgres","settings":{{"url":"postgres://fixture:{marker}@localhost/db"}}}}}}}}"#
+    );
+    let path = deployment.file(DEFAULT_OVERLAY_FILENAME, &original);
+    let plan = planned(&config).expect("valid historical overlay");
+    write(&plan, &accept).unwrap();
+    let archive = std::fs::read(overlay_backup(&path)).unwrap();
+    assert!(!archive
+        .windows(marker.len())
+        .any(|bytes| bytes == marker.as_bytes()));
+    assert!(is_poison(&path));
+    crate::restore_original(&config, &crate::scratch::recovery_key()).unwrap();
+    assert!(std::fs::read(&path).unwrap() == original.as_bytes());
+    assert!(std::fs::read(&config).unwrap() == BASE.as_bytes());
+}
+
+#[test]
+fn an_unauthenticated_overlay_or_index_leaves_both_active_paths_untouched() {
+    for damage_index in [false, true] {
+        let scratch = Scratch::new();
+        let config = scratch.deployment(BASE);
+        let path = scratch.file(DEFAULT_OVERLAY_FILENAME, OVERLAY_G);
+        write(&planned(&config).unwrap(), &accept).unwrap();
+        let stamped = std::fs::read(&config).unwrap();
+        let target = if damage_index {
+            crate::files::sibling(&config, ".1.5.5.overlay-index")
+        } else {
+            overlay_backup(&path)
+        };
+        let mut bytes = std::fs::read(&target).unwrap();
+        bytes.pop().unwrap();
+        std::fs::write(target, bytes).unwrap();
+        assert!(crate::restore_original(&config, &crate::scratch::recovery_key()).is_err());
+        assert!(std::fs::read(&config).unwrap() == stamped);
+        assert!(is_poison(&path));
     }
 }
