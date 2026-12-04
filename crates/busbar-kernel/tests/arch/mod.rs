@@ -370,4 +370,33 @@ mod base_choice {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
+
+    /// A promotion story: a new linear history onto qa whose last commit's tree is byte-identical
+    /// to origin/dev's tip. Its merge base with dev is the old qa head, which may predate a
+    /// register dev has since added; its content is exactly the dev tip, already judged there,
+    /// so the ratchets compare against that tip. A named base and dev's own line keep their rules.
+    #[test]
+    fn a_tree_twin_of_the_dev_tip_compares_against_that_tip() {
+        let twin = |facts: BaseFacts| BaseFacts {
+            same_tree_as_target: true,
+            ..facts
+        };
+        let off = choose_base(None, &twin(off_the_line())).expect("a tree twin off the line");
+        assert_eq!((off.base.as_str(), off.tip.as_deref()), (TIP, None));
+        let zeros = choose_base(Some(ZEROS), &twin(off_the_line())).expect("40 zeros are unset");
+        assert_eq!((zeros.base.as_str(), zeros.tip.as_deref()), (TIP, None));
+        let on = choose_base(None, &twin(on_the_line())).expect("dev's own line");
+        assert_eq!((on.base.as_str(), on.tip.as_deref()), (PARENT, None));
+        let explicit = choose_base(Some(BEFORE), &named(BEFORE, true, twin(off_the_line())))
+            .expect("a named ancestor");
+        assert_eq!(
+            (explicit.base.as_str(), explicit.tip.as_deref()),
+            (BEFORE, None)
+        );
+        let unresolved = BaseFacts {
+            merge_base: None,
+            ..twin(off_the_line())
+        };
+        assert!(choose_base(None, &unresolved).is_err_and(|error| error.contains("no merge base")));
+    }
 }
