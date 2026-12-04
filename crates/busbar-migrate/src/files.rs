@@ -123,7 +123,7 @@ pub(crate) fn probe_in_place(config: &Path) -> Result<(), Refusal> {
 }
 
 mod rollback;
-pub(crate) use rollback::{backup_absent_or_equal, keep_encrypted_backup, original};
+pub(crate) use rollback::{backup_absent_or_equal, keep_encrypted_backup, original, Archive};
 
 pub(crate) fn check_recovery_key(backup: &Path, path: &Path) -> Result<(), Refusal> {
     rollback::key(backup, path).map(drop)

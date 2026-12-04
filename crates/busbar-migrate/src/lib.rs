@@ -207,7 +207,14 @@ pub fn restore_original(config: &Path, key: &Path) -> Result<(), Refusal> {
             "rollback copy is not a 1.5.5 configuration".into(),
         ));
     }
+    let overlay = overlay::recovery_plan(config, text, key)?;
     let fresh = files::create_like_at(&backup, config, text.as_bytes())?;
+    if let Some(overlay) = overlay {
+        if let Err(error) = overlay.publish() {
+            let _ = std::fs::remove_file(&fresh);
+            return Err(error);
+        }
+    }
     files::replace(&fresh, config)
 }
 
@@ -561,7 +568,11 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         None
     };
     let read = match &selected {
-        Some(selected) => Some(overlay::read(selected, inputs.ignore_overlay)?),
+        Some(selected) => Some(overlay::read(
+            selected,
+            inputs.ignore_overlay,
+            inputs.facts.recovery_key_file.as_deref(),
+        )?),
         None => None,
     };
     // Refuse existing conflicts before boot opens or converts the store. Step 5 repeats
@@ -572,7 +583,12 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         inputs.facts.recovery_key_file.as_deref(),
     )?;
     if let Some(read) = &read {
-        overlay::backup_absent_or_equal(read)?;
+        overlay::backup_absent_or_equal(
+            inputs.path,
+            source.as_bytes(),
+            read,
+            inputs.facts.recovery_key_file.as_deref(),
+        )?;
     }
     match &read {
         Some(read) => {
@@ -769,7 +785,11 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
     }
     // 5R re-runs 1b from disk too: an interrupted 5c reads back to the same bytes.
     let read = match &plan.overlay {
-        Some(selected) => Some(overlay::read(selected, plan.ignore_overlay)?),
+        Some(selected) => Some(overlay::read(
+            selected,
+            plan.ignore_overlay,
+            plan.facts.recovery_key_file.as_deref(),
+        )?),
         None => None,
     };
     if plan_digest(&now, read.as_ref()) != plan.digest {
@@ -874,7 +894,7 @@ pub(crate) fn write_attempted(
     files::check_recovery_key(&backup, key)?;
     files::backup_absent_or_equal(&backup, now.as_bytes(), Some(key))?;
     if let Some(read) = &read {
-        overlay::backup_absent_or_equal(read)?;
+        overlay::backup_absent_or_equal(&plan.path, now.as_bytes(), read, Some(key))?;
     }
     if let Some(planned) = &again.catalog {
         catalog::check_destination(planned)?;
@@ -904,7 +924,7 @@ pub(crate) fn write_attempted(
     }
     if let Some(read) = &read {
         // 5c: before the stamp, so a 1.5.5 still writing the overlay is caught, never lost.
-        if let Err(refusal) = overlay::guard(read) {
+        if let Err(refusal) = overlay::guard(&plan.path, now.as_bytes(), read, key) {
             let _ = std::fs::remove_file(&fresh);
             return Err(refusal);
         }

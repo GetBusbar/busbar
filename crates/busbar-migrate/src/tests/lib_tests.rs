@@ -87,6 +87,7 @@ fn a_1_5_5_config_is_stamped_once_in_place_with_its_backup() {
             "busbar-overlay.json",
             "config.yaml",
             "config.yaml.1.5.5",
+            "config.yaml.1.5.5.overlay-index",
             "config.yaml.busbar-lock",
             "providers.yaml"
         ],
@@ -206,6 +207,7 @@ fn a_crash_between_backup_and_rename_converges() {
             "busbar-overlay.json",
             "config.yaml",
             "config.yaml.1.5.5",
+            "config.yaml.1.5.5.overlay-index",
             "config.yaml.busbar-lock",
             "providers.yaml"
         ],
@@ -298,6 +300,7 @@ fn two_gateways_race_and_the_second_finds_the_peer_stamp() {
             "busbar-overlay.json",
             "config.yaml",
             "config.yaml.1.5.5",
+            "config.yaml.1.5.5.overlay-index",
             "config.yaml.busbar-lock",
             "providers.yaml"
         ]
