@@ -56,7 +56,7 @@ fn a_planted_global_hooks_literal_is_found() {
     assert_eq!(lines, vec![2]);
 }
 
-/// (f2), (o7) the real page carries the one-boot sentence and the F-first rollback, and says no
+/// (f2), (o7) the real page carries the one-boot sentence and the authenticated rollback instruction, and says no
 /// stamped boot refuses an overlay.
 #[test]
 fn the_upgrade_page_says_the_overlay_is_checked_on_one_boot() {
@@ -68,13 +68,18 @@ fn the_upgrade_page_says_the_overlay_is_checked_on_one_boot() {
 /// overlay, fails.
 #[test]
 fn a_page_that_says_a_stamped_boot_refuses_an_overlay_fails() {
-    let good = format!("Read the line. {ONE_BOOT}. Roll back: remove P, then {ROLLBACK}.\n");
+    let good = format!("Read the line. {ONE_BOOT}. {ROLLBACK}.\n");
     assert!(
         docs_findings(&good).is_empty(),
         "{:?}",
         docs_findings(&good)
     );
     assert_eq!(docs_findings("nothing here\n").len(), 2);
+    let unsafe_guide = format!("{good}\n{}.", super::MANUAL_RENAME);
+    let findings = docs_findings(&unsafe_guide);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("manual overlay rename"));
+
     let bad = format!(
         "{good}After the upgrade, serving refuses to start while the overlay file holds settings.\n"
     );
