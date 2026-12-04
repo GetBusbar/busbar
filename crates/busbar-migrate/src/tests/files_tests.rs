@@ -65,7 +65,13 @@ fn the_backup_is_a_byte_copy_with_its_own_inode() {
     #[cfg(unix)]
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
     let backup = sibling(&path, crate::BACKUP_SUFFIX);
-    keep_backup(&path, &backup, source.as_bytes()).unwrap();
+    keep_encrypted_backup(
+        &path,
+        &backup,
+        source.as_bytes(),
+        &crate::scratch::recovery_key(),
+    )
+    .unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -83,7 +89,7 @@ fn the_backup_is_a_byte_copy_with_its_own_inode() {
         .open(&path)
         .and_then(|mut file| std::io::Write::write_all(&mut file, b"config_version: 1\n"))
         .unwrap();
-    assert_eq!(std::fs::read_to_string(&backup).unwrap(), source);
+    assert_eq!(crate::scratch::recovered(&backup), source);
     assert_eq!(scratch.names(), ["config.yaml", "config.yaml.1.5.5"]);
 }
 
@@ -125,30 +131,30 @@ fn existing_backup_must_match_through_eof() {
     let scratch = Scratch::new();
     let path = scratch.dir().join("config.yaml.1.5.5");
     let mut source = vec![b'x'; 16385];
-    assert!(backup_absent_or_equal(&path, &source).is_ok());
+    assert!(backup_absent_or_equal(&path, &source, None).is_ok());
     fs::write(&path, &source).unwrap();
-    assert!(backup_absent_or_equal(&path, &source).is_ok());
-    assert!(backup_absent_or_equal(&path, &source[..16384])
+    assert!(backup_absent_or_equal(&path, &source, None).is_ok());
+    assert!(backup_absent_or_equal(&path, &source[..16384], None)
         .unwrap_err()
         .to_string()
         .contains("holds other bytes"));
     source.push(b'x');
-    assert!(backup_absent_or_equal(&path, &source)
+    assert!(backup_absent_or_equal(&path, &source, None)
         .unwrap_err()
         .to_string()
         .contains("holds other bytes"));
     source.pop();
     source[8192] = b'y';
-    assert!(backup_absent_or_equal(&path, &source)
+    assert!(backup_absent_or_equal(&path, &source, None)
         .unwrap_err()
         .to_string()
         .contains("holds other bytes"));
     let unreadable = scratch.dir().join("directory");
     fs::create_dir(&unreadable).unwrap();
-    assert!(backup_absent_or_equal(&unreadable, &source)
+    assert!(backup_absent_or_equal(&unreadable, &source, None)
         .unwrap_err()
         .to_string()
-        .contains("cannot read"));
+        .contains("rollback copy"));
 }
 
 #[test]
@@ -167,4 +173,34 @@ fn failed_directory_sync_reports_the_visible_replacement() {
     assert!(refusal.contains("was replaced"));
     assert!(refusal.contains("replacement durability is unconfirmed"));
     assert!(refusal.contains("fixture sync failure"));
+}
+
+#[test]
+fn rollback_envelope_authenticates_before_restoring_the_legacy_config() {
+    let deployment = crate::scratch::Scratch::new();
+    let custody = crate::scratch::Scratch::new();
+    let config = deployment.config("store: {module: sqlite}\n");
+    let backup = crate::backup_path(&config);
+    let key = custody.dir().join("recovery.key");
+    std::fs::write(&key, [41_u8; 32]).unwrap();
+    let wrong = custody.dir().join("other.key");
+    std::fs::write(&wrong, [42_u8; 32]).unwrap();
+
+    let marker = format!("fixture-only-{}", std::process::id());
+    let legacy =
+        format!("store: {{module: sqlite}}\nproviders:\n  example:\n    api_key: {marker}\n");
+    std::fs::write(&config, &legacy).unwrap();
+    crate::files::keep_encrypted_backup(&config, &backup, legacy.as_bytes(), &key).unwrap();
+    let migrated = "config_version: 1\nstore: {module: sqlite}\n";
+    std::fs::write(&config, migrated).unwrap();
+    let sealed = std::fs::read(&backup).unwrap();
+    assert!(sealed.starts_with(b"\0busbar-config-rollback-v1\0v1:aead:"));
+    assert!(!sealed
+        .windows(marker.len())
+        .any(|part| part == marker.as_bytes()));
+    assert!(crate::restore_original(&config, &wrong).is_err());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), migrated);
+    crate::restore_original(&config, &key).unwrap();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), legacy);
+    assert_eq!(std::fs::read(&backup).unwrap(), sealed);
 }

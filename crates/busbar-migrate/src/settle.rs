@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use busbar_contract::secure::{SecureString, SecureVec, SecureYaml};
 use busbar_contract::yaml::{self, MappingExt, Pairs, Value};
-use zeroize::Zeroize;
+use busbar_kernel::governance::at_rest::lifted;
 
 use crate::patch::{rewrite, schema_insert};
 use crate::templates::{is_template, Template};
@@ -313,7 +313,7 @@ fn secret_path(dir: &Path, instance: &[String], pointer: &str) -> Result<PathBuf
             }
         })
         .collect();
-    let file = dir.join(format!("{slug}.{tag}.secret"));
+    let file = dir.join(format!("{slug}.{tag}.{}", lifted::EXTENSION));
     if file.to_str().is_none() {
         return Err(Refusal::Config(format!(
             "{} is not UTF-8, so a lifted secret cannot be referenced there; nothing was written",
@@ -1028,32 +1028,45 @@ fn file_trust_approval(
     Ok(())
 }
 
-fn secret_exists(secret: &SecretFile) -> Result<bool, Refusal> {
-    let shown = secret.path.display();
-    match std::fs::read(&secret.path) {
-        Ok(mut held) => {
-            let same = held.as_slice() == secret.bytes();
-            held.zeroize();
-            if same {
-                return Ok(true);
-            }
-            return Err(Refusal::Config(format!(
-                "{shown} exists and holds other bytes than the secret this upgrade lifts; move \
-                     it aside, then boot again; nothing was written"
-            )));
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(Refusal::Config(format!(
-                "cannot read {shown}: {error}; nothing was written"
-            )))
-        }
+fn conflict(secret: &SecretFile) -> Refusal {
+    Refusal::Config(format!(
+        "{} exists and does not authenticate as the expected lifted credential",
+        secret.path.display()
+    ))
+}
+
+fn secret_exists(secret: &SecretFile, key: &Path) -> Result<bool, Refusal> {
+    use std::io::{ErrorKind, Read};
+    let path = secret.path();
+    let metadata = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        other => other.map_err(|_| conflict(secret))?,
+    };
+    let limit = lifted::MAX_FILE_BYTES as u64;
+    if !metadata.is_file() || metadata.len() > limit {
+        return Err(conflict(secret));
     }
-    Ok(false)
+    let file = std::fs::File::open(path).map_err(|_| conflict(secret))?;
+    let mut raw = Vec::new();
+    let result = file.take(limit + 1).read_to_end(&mut raw);
+    let raw = SecureVec::from(raw);
+    result.map_err(|_| conflict(secret))?;
+    if raw.len() as u64 > limit {
+        return Err(conflict(secret));
+    }
+    let value = lifted::open(path, &raw, key).map_err(|_| conflict(secret))?;
+    if value.as_bytes() != secret.bytes() {
+        return Err(conflict(secret));
+    }
+    Ok(true)
 }
 
 /// Check existing destinations and collisions between the two sources of lifted secrets.
-pub(crate) fn check_secrets(first: &[SecretFile], second: &[SecretFile]) -> Result<(), Refusal> {
+pub(crate) fn check_secrets(
+    first: &[SecretFile],
+    second: &[SecretFile],
+    key: &Path,
+) -> Result<(), Refusal> {
     let mut seen = std::collections::BTreeMap::new();
     for secret in first.iter().chain(second) {
         if seen
@@ -1065,13 +1078,13 @@ pub(crate) fn check_secrets(first: &[SecretFile], second: &[SecretFile]) -> Resu
                 secret.path.display()
             )));
         }
-        secret_exists(secret)?;
+        secret_exists(secret, key)?;
     }
     Ok(())
 }
 
-/// 5a: write each planned secret file atomically: its bytes go to an `O_EXCL` 0600 temporary
-/// beside it (`<file>.busbar-new.<pid>`), fsynced, renamed over the file, then the directory is
+/// 5a: seal each planned value before opening its private, exclusive temporary
+/// beside its destination. Publish the synced temporary without overwriting a competitor, then the directory is
 /// fsynced. A crash leaves the file absent or whole, never partial; a failure removes the
 /// temporary. A file already there with the same bytes (an interrupted upgrade's) is kept; one
 /// with other bytes is refused, nothing overwritten.
@@ -1081,11 +1094,27 @@ pub(crate) fn check_secrets(first: &[SecretFile], second: &[SecretFile]) -> Resu
 #[cold]
 #[inline(never)]
 pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
+    let key = std::env::var_os(lifted::KEY_ENV).map(PathBuf::from);
+    write_secrets_with_key(secrets, key.as_deref())
+}
+
+/// Publish authenticated lifted values with the externally held deployment key.
+/// Existing external references produce no planned files and require no key here.
+pub fn write_secrets_with_key(secrets: &[SecretFile], key: Option<&Path>) -> Result<(), Refusal> {
     for secret in secrets {
-        if secret_exists(secret)? {
+        let key = key.ok_or_else(|| {
+            Refusal::Config(format!(
+                "set {} to the migration recovery key",
+                lifted::KEY_ENV
+            ))
+        })?;
+        if secret_exists(secret, key)? {
             continue;
         }
         let shown = secret.path.display();
+        let ciphertext = lifted::seal(secret.path(), secret.bytes(), key).map_err(|_| {
+            Refusal::Config(format!("cannot seal the lifted credential for {shown}"))
+        })?;
         let temp =
             crate::files::sibling(&secret.path, &format!(".busbar-new.{}", std::process::id()));
         let _ = std::fs::remove_file(&temp);
@@ -1093,7 +1122,7 @@ pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
         // config.yaml's directory: readable by no one who could not already read config.yaml,
         // which held the literal.
         let written = crate::files::new_private(&temp).and_then(|mut file| {
-            file.write_all(&secret.bytes)?;
+            file.write_all(ciphertext.as_bytes())?;
             file.sync_all()
         });
         #[cfg(test)]
@@ -1109,8 +1138,21 @@ pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
                 "cannot write {shown}: {error}; nothing was renamed"
             )));
         }
-        // Renamed over the file (removed on failure), then the directory fsynced.
-        crate::files::replace(&temp, &secret.path)?;
+        // Publish without replacing a file created concurrently. An identical authenticated
+        // winner is a successful retry; an unrelated file stays intact.
+        let publish = std::fs::hard_link(&temp, &secret.path);
+        let cleanup = std::fs::remove_file(&temp);
+        match publish {
+            Ok(()) => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AlreadyExists && secret_exists(secret, key)? => {
+            }
+            Err(e) => return Err(Refusal::Config(format!("cannot publish {shown}: {e}"))),
+        }
+        cleanup
+            .map_err(|e| Refusal::Config(format!("cannot remove temporary for {shown}: {e}")))?;
+        crate::files::sync_directory(secret.path.parent().unwrap_or(Path::new(".")))
+            .map_err(|e| Refusal::Config(format!("cannot sync the directory for {shown}: {e}")))?;
     }
     Ok(())
 }

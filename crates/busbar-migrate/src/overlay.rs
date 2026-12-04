@@ -23,6 +23,9 @@
 //! Only an unstamped boot comes here; a stamped boot reads config.yaml's one field and nothing of
 //! this module (257c).
 
+mod recovery;
+pub(crate) use recovery::recovery_plan;
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read as _, Write as _};
 #[cfg(unix)]
@@ -42,7 +45,7 @@ pub const ENV: &str = "BUSBAR_CONFIG_OVERLAY";
 /// constant, moved here: no other production source names it).
 pub const DEFAULT_OVERLAY_FILENAME: &str = "busbar-overlay.json";
 /// The most overlay bytes the upgrade reads.
-const MAX_OVERLAY_BYTES: u64 = 64 * 1024 * 1024;
+pub(crate) const MAX_OVERLAY_BYTES: u64 = 64 * 1024 * 1024;
 /// F: where 5c holds the 1.5.5 overlay between moving it off `<o>` and keeping it as B.
 pub const FOLDING_SUFFIX: &str = ".busbar-folding";
 /// The marker file inside P.
@@ -477,7 +480,11 @@ fn kind(path: &Path) -> Kind {
 /// LIVE_WRITER when F exists beside a file at `<o>` (a 1.5.5 wrote it during an upgrade); CONFIG
 /// when an overlay is pending and `--config-only` is set, or it is too large, unreadable or not
 /// JSON; NEWER when its `version` is above 1.
-pub(crate) fn read(selected: &Selected, ignore_overlay: bool) -> Result<Read, Refusal> {
+pub(crate) fn read(
+    selected: &Selected,
+    ignore_overlay: bool,
+    key: Option<&Path>,
+) -> Result<Read, Refusal> {
     let o = selected.path.as_path();
     let folding = sibling(o, FOLDING_SUFFIX);
     let backup = sibling(o, BACKUP_SUFFIX);
@@ -501,7 +508,17 @@ pub(crate) fn read(selected: &Selected, ignore_overlay: bool) -> Result<Read, Re
         }
     } else if here == Kind::Poison {
         if backup.is_file() {
-            let (bytes, _) = read_bounded(&backup)?;
+            let bytes = match key {
+                Some(key) => crate::files::Archive::Overlay
+                    .open(&backup, key)?
+                    .into_bytes()
+                    .into_vec(),
+                None => {
+                    return Err(Refusal::Config(
+                        "the external recovery key is required to read the folded overlay".into(),
+                    ))
+                }
+            };
             State::Fold {
                 bytes,
                 at: At::Backup,
@@ -861,25 +878,27 @@ fn fold_groups(
 ///
 /// # Errors
 /// CONFIG naming B when it holds other bytes; nothing written.
-pub(crate) fn backup_absent_or_equal(read: &Read) -> Result<(), Refusal> {
+pub(crate) fn backup_absent_or_equal(
+    config: &Path,
+    original: &[u8],
+    read: &Read,
+    key: Option<&Path>,
+) -> Result<(), Refusal> {
+    recovery::check(config, original, read, key)?;
     let Some(bytes) = read.bytes() else {
         return Ok(());
     };
     let backup = sibling(&read.selected.path, BACKUP_SUFFIX);
-    match crate::files::absent_or_matches(&backup, bytes) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Refusal::Config(format!(
-            "{} exists and differs from the 1.5.5 overlay being folded (a rollback whose overlay \
-             was edited since?); move one of them aside, then boot again; nothing was written",
-            backup.display()
-        ))),
-        Err(error) => Err(io_refusal(&backup, "cannot read", &error)),
-    }
+    crate::files::Archive::Overlay.check(&backup, bytes, key)
+        .map_err(|_| Refusal::Config(format!("{} exists and differs from the 1.5.5 overlay being folded or cannot be authenticated; nothing was written", backup.display())))
 }
 
 /// 5L's sweep for the overlay, under the directory lock: a dead holder's `<o>.busbar-p.*`.
 pub(crate) fn sweep(selected: &Selected) {
-    let o = selected.path.as_path();
+    sweep_path(&selected.path);
+}
+
+fn sweep_path(o: &Path) {
     let (Some(dir), Some(name)) = (o.parent(), o.file_name()) else {
         return;
     };
@@ -949,17 +968,23 @@ fn remove_building(building: &Path) {
 /// # Errors
 /// LIVE_WRITER when a 1.5.5 wrote `<o>` during the guard (nothing it wrote is lost); CONFIG for an
 /// I/O failure. config.yaml is not stamped either way.
-pub(crate) fn guard(read: &Read) -> Result<(), Refusal> {
+pub(crate) fn guard(
+    config: &Path,
+    original: &[u8],
+    read: &Read,
+    key: &Path,
+) -> Result<(), Refusal> {
     if matches!(read.state, State::NotWritable) {
         return Ok(());
     }
+    let created = recovery::prepare(config, original, read, key)?;
     let o = read.selected.path.as_path();
     let folding = sibling(o, FOLDING_SUFFIX);
     let backup = sibling(o, BACKUP_SUFFIX);
     if kind(o) == Kind::Poison {
         // A previous rename may be visible even if its parent sync failed.
         sync_parent(o)?;
-        return settle(o, &folding, &backup);
+        return settle(o, &folding, &backup, key);
     }
     let building = build(o)?;
     crash(1)?;
@@ -971,6 +996,7 @@ pub(crate) fn guard(read: &Read) -> Result<(), Refusal> {
         before_move();
         if let Err(error) = fs::rename(o, &folding) {
             remove_building(&building);
+            created.abandon(config, read, key)?;
             return Err(if error.kind() == ErrorKind::NotFound {
                 guard_live(o)
             } else {
@@ -986,13 +1012,14 @@ pub(crate) fn guard(read: &Read) -> Result<(), Refusal> {
                 let _ = fs::remove_file(&folding);
             }
             remove_building(&building);
+            created.abandon(config, read, key)?;
             return Err(guard_live(o));
         }
     }
     place(&building, o)?;
     crash(3)?;
     sync_parent(o)?;
-    settle(o, &folding, &backup)
+    settle(o, &folding, &backup, key)
 }
 
 fn guard_live(o: &Path) -> Refusal {
@@ -1050,16 +1077,16 @@ fn place(building: &Path, o: &Path) -> Result<(), Refusal> {
     })
 }
 
-/// F becomes B (a link: the same bytes), then F goes.
-fn settle(o: &Path, folding: &Path, backup: &Path) -> Result<(), Refusal> {
+/// Retire the held historical file only after the independent archive authenticates to its bytes.
+fn settle(o: &Path, folding: &Path, backup: &Path, key: &Path) -> Result<(), Refusal> {
     if !folding.is_file() {
         return Ok(());
     }
-    match fs::hard_link(folding, backup) {
-        Ok(()) => {}
-        // 5R checked an existing B holds the same bytes.
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(io_refusal(backup, "cannot keep the overlay as", &error)),
+    let archived = crate::files::Archive::Overlay.open(backup, key)?;
+    if !crate::files::absent_or_matches(folding, archived.as_bytes())
+        .map_err(|e| io_refusal(folding, "cannot compare the held overlay", &e))?
+    {
+        return Err(guard_live(o));
     }
     crash(4)?;
     sync_parent(o)?;

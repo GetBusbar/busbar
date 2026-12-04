@@ -28,7 +28,9 @@ the next boot finds the new stamp and has nothing to convert.
 
 ### What is kept, and how to go back
 
-Before the write, the upgrade keeps your original config beside it, byte for byte:
+Before replacing the active configuration, 1.6.0 seals its original bytes in an authenticated,
+versioned rollback envelope. It reopens the envelope and verifies those bytes before replacing
+the source. The sibling filename still identifies the starting format.
 
 | The start was | The kept copy is |
 |---|---|
@@ -41,7 +43,7 @@ have written it.
 There are no down-steps. A newer release never converts a file back. To go back:
 
 1. Stop every process of the newer release.
-2. Restore the kept config copy over `config.yaml`.
+2. For a 1.5.5 starting configuration, follow [rolling back](#rolling-back) to restore it using the recovery key. For other starting formats, use the complete pre-upgrade snapshot.
 3. Restore the store backup you took before the upgrade. The kept config does not undo a store's
    own conversion.
 4. Start the older release.
@@ -81,7 +83,7 @@ refused before anything is written:
   `nothing was written`. A config older than 1.5.5 gets the 1.5.5 route in the words operators
   already know: upgrade to 1.5.5 first, and back up every store before you do.
 - **NEWER**: the file says `config_version: N` for an N above this release's format. A newer
-  Busbar wrote it. Boot that Busbar, or restore the config it kept beside it.
+  Busbar wrote it. Boot that release, or use its restore procedure and recovery key.
 
 The window's floor is raised only by a decision at a minor release, and the release notes say so.
 
@@ -150,6 +152,7 @@ the upgrade.
   opened again as a filename.
 - Review [transport security](#transport-security) and [environment inputs](#environment-inputs).
   Preserve the working directory and mounts needed by the old deployment's relative paths.
+- Before the first migration, mount a file containing 32 raw random bytes outside the configuration directory. Set `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` in the migrating process to its absolute path, for example `/run/secrets/busbar-migration-key`. Keep the key under separate custody from the configuration and backup.
 - Make the configuration directory writable for the first boot. Migration replaces files by
   rename and keeps backups beside them. A read-only ConfigMap or a single-file mount cannot
   support that operation: migrate with the directory mounted writable, then restore the
@@ -194,7 +197,7 @@ or serving readiness. After startup, check `GET /readyz` on the configured liste
 the application flows above. `GET /livez` reports liveness; `GET /healthz` is observational.
 Listener TLS and mTLS still apply. See [health and readiness](operations.md#health--readiness).
 
-The original config is retained as `<config>.1.5.5`; the accepted config is stamped
+The encrypted original config is retained as `<config>.1.5.5`; the accepted config is stamped
 `config_version: 1`. A matching stamp skips the one-shot file migration. A format newer than
 the executable supports is refused. The config stamp does not skip a Store's own initialization
 or data-version checks. Do not add a stamp yourself to bypass migration.
@@ -240,22 +243,34 @@ prove them.
 
 ### Rolling back
 
-Stop every 1.6.0 process. Restore the complete pre-upgrade Store backup and configuration
-snapshot together, including the providers catalog, credential files, overlay and old launch
-settings. Then start 1.5.5. Changes made after the upgrade are not carried back; this
+Stop every 1.6.0 process. You can restore the complete pre-upgrade configuration snapshot.
+To recover the configuration from the upgrade-created sibling instead,
+mount the original recovery key and run the 1.6.0 restore command against the configuration
+path. For example, with the deployment mounted at `/etc/busbar`:
+
+```sh
+export BUSBAR_MIGRATION_RECOVERY_KEY_FILE=/run/secrets/busbar-migration-key
+busbar --restore /etc/busbar/config.yaml
+```
+
+A successful restore writes the exact original configuration bytes at the configured path.
+When the upgrade folded a mutable overlay, the same command authenticates its backup and
+restores the overlay to its original path. A missing or incorrect key prevents recovery from the envelope.
+Keep the backup and current configuration intact while recovering the correct key.
+
+Restore the matching pre-upgrade Store snapshot, providers catalog, external credential files
+and old launch settings before starting 1.5.5.
+
+Changes made after the upgrade are not carried back; this
 includes key revocations and trust demotions made under 1.6.0, which must be re-applied (see
 [backup set and order](operations.md#backup-set-and-order) and
 [restoring from a backup](operations.md#restoring-from-a-backup-what-it-undoes-and-what-to-do-next)).
 
-Restoring only `config.yaml.1.5.5` does **not** undo Store migrations. Restore the old overlay
-path too: the upgrader may have replaced it with a directory containing `busbar-1.6-folded`.
-An interrupted fold can leave the original bytes at `<overlay>.busbar-folding`; a completed
-fold keeps them at `<overlay>.1.5.5`. Preserve these recovery files until rollback is complete.
-To restore the overlay path by hand, writing `<o>` for the overlay path: move `<o>.busbar-folding` back to `<o>` if it exists, else move `<o>.1.5.5` back.
-A rollback that moves only `<o>.1.5.5` back loses the overlay a crash left at `<o>.busbar-folding`.
-If both an ordinary overlay file and a folding copy exist, stop all writers and reconcile
-which snapshot to restore before booting 1.5.5. Prefer restoring the complete backup rather
-than reconstructing the deployment from individual recovery files.
+Keep the encrypted overlay backup at `<overlay>.1.5.5` and its authenticated index at
+`<config>.1.5.5.overlay-index`. The index records the original overlay location. Leave the
+`busbar-1.6-folded` guard and any `<overlay>.busbar-folding` file in place for
+`busbar --restore`. If restore reports conflicting files, stop all writers and recover
+the complete pre-upgrade snapshot before starting 1.5.5.
 
 A node refuses an amendment record whose class it does not know: the record, and everything
 that links after it, is set aside and named in the restart findings as
@@ -453,11 +468,13 @@ plugin that hands one back is refused as a configuration error naming the instan
 setting, never the value, and nothing is written. Settled changes that carry no resolved secret
 are written as before.
 
-The conversion boot passes each instance's settled settings to the writer. A literal secret an
-instance lifts out of its settings is written to a `0600` `.secret` file in a directory beside config.yaml and
-replaced by a reference to it. Only what an instance lifts is externalized: review the converted
-settings, the new files and their references, and preserve the original secret sources until the
-converted deployment is verified.
+When an instance lifts a literal credential out of its settings, the conversion boot encrypts
+the value in a `.busbar-sealed` file beside the configuration.
+The file is created with mode `0600` on Unix. The converted settings refer to its absolute path.
+Keep the file at that path and mount the same external 32-byte recovery key on every restart.
+Set `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` to the path of that key. The runtime authenticates the
+credential before returning it to the instance. Existing references to externally provisioned
+secrets continue to use their configured provider.
 
 #### Transport security
 
@@ -980,7 +997,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   until revoked. Each user is issued a new key at their first 1.6 sign-in. To keep one principal
   across the change, use the cold [principal transition](operations/principal-transition.md) with
   a DN to `entryUUID` or `objectGUID` export taken before the upgrade. Install the LDAP plugin
-  built from `busbar-auth-ldap` commit `9c55b021b4` (the commit this release's
+  built from `busbar-auth-ldap` commit `29fc047ba7` (the commit this release's
   `scripts/ci-product-pins.json` pins) alongside 1.6.0; an older LDAP plugin build does not
   produce this subject form.
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
@@ -1329,12 +1346,12 @@ can still happen after Store conversion. Preserve the Store snapshot and every r
 an unchanged `config.yaml` is not evidence that no other write occurred.
 
 After instance conversion, core-record processing and successful write-back, the accepted
-configuration carries `config_version: 1` and the process re-executes onto it. The original
-configuration remains at `<config>.1.5.5`. A matching stamp skips the one-shot file migration;
+configuration carries `config_version: 1` and the process re-executes onto it. The encrypted rollback
+envelope at `<config>.1.5.5` retains the original configuration for explicit restore. A matching stamp skips the one-shot file migration;
 a newer unsupported stamp refuses startup. Do not add a stamp to bypass conversion: it does
 not establish that the Store has the current format.
 
-The original overlay bytes remain at `<overlay>.1.5.5`; its old path is guarded by a directory
+The upgrade seals the original overlay bytes at `<overlay>.1.5.5`. Its old path is guarded by a directory
 containing `busbar-1.6-folded`. Keep that guard while an old executable could still launch.
 An interrupted fold can leave `<overlay>.busbar-folding`. If both an ordinary overlay file and
 a folding copy exist, stop all writers and reconcile the snapshots; do not delete one to
@@ -1357,7 +1374,7 @@ backup does not undo Store changes. See [rolling back](#rolling-back).
 
 ### Plugin authors: rebuild against the 1.6.0 SDK
 
-A 1.5.5 plugin does not load in 1.6.0: rebuild it against the 1.6.0 SDK, `busbar-plugin-abi`. Linked
+A 1.5.5 plugin does not load in 1.6.0: rebuild it against the 1.6.0 SDK, `busbar-plugin-sdk`. Linked
 and dropped-in plugins use the same interface. An image whose versions do not agree with the engine
 is refused at admission, before its library is loaded or the plugin opens.
 
@@ -1395,7 +1412,7 @@ Auth revision 2 and plane revision 4 (H-MCP-AUTHZ) are ADDED items: an image bui
 A caller-connection style that wants to connect after the member's challenge states `STYLE_CALLER | STYLE_CHALLENGE`
 and reads `L_CHALLENGE` and `L_PRIOR_GRANT` on BEGIN; a plane states the member's `Bearer` challenge as
 `F_MEMBER_REFUSAL` beside `FC_AUTH` (see [plugins](plugins.md)).
-Plane revision 5 (owner ruling R6.15) is one ADDED item, the fact `F_ASK_PENDING`: a plane that relays an ask on an
+Plane revision 4 also adds the fact `F_ASK_PENDING`: a plane that relays an ask on an
 output-gated route states it so the held output is screened and handed on at once; an image built earlier keeps
 loading unchanged and its output windows are held as before.
 The trait also keeps `verify_io` (`M_VERIFY_IO`, slot 6): the verify an image declares instead of `verify`
@@ -1405,7 +1422,7 @@ answers as `verify` does.
 
 #### One header, one symbol
 
-A plugin's only busbar dependency is `busbar-plugin-abi`; its one busbar dev-dependency is the test
+A plugin's only busbar dependency is `busbar-plugin-sdk`; its one busbar dev-dependency is the test
 host, `busbar-plugin-test`. It cannot depend on another plugin, the loader, the kernel or a core
 adapter.
 
@@ -1514,7 +1531,7 @@ built against an earlier 1.6.0 development SDK changes; the identifiers and valu
 
 #### Build and test
 
-Pin `busbar-plugin-abi` and `busbar-plugin-test` to one immutable engine revision, and record it in
+Pin `busbar-plugin-sdk` and `busbar-plugin-test` to one immutable engine revision, and record it in
 `.busbar-ref`. Keep manifests and lockfiles coherent with that revision. Do not use sibling checkout
 overrides in committed plugin manifests.
 

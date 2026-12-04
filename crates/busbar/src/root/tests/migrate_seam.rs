@@ -477,8 +477,17 @@ fn a_stamped_boot_writes_a_lifted_secret_to_its_file_before_naming_it() {
         )),
         core_cfg: Vec::new(),
     }];
-    normalize_in(&config, &SecureString::from(stamped), &settled, &|_| Ok(()))
-        .expect("the stamped normalization is accepted");
+    let external = Scratch::new(concat!("external-", line!()));
+    let key = external.0.join("recovery");
+    std::fs::write(&key, busbar_contract::crypto::random::<32>().unwrap()).unwrap();
+    normalize_with_key(
+        &config,
+        &SecureString::from(stamped),
+        &settled,
+        &|_| Ok(()),
+        Some(&key),
+    )
+    .expect("the stamped normalization is accepted");
     let written = std::fs::read_to_string(&config).unwrap();
     assert!(
         !written.contains("stamped-literal-1"),
@@ -487,7 +496,7 @@ fn a_stamped_boot_writes_a_lifted_secret_to_its_file_before_naming_it() {
     // The reference is `{file: <dir>/store.<tag>.secret}` beside config.yaml.
     let named = written
         .split(|c: char| c.is_whitespace() || matches!(c, '{' | '}' | ',' | '"' | '\''))
-        .find(|word| word.ends_with(".secret"))
+        .find(|word| word.ends_with(".busbar-sealed"))
         .unwrap_or_else(|| panic!("config.yaml names no secret file: {written}"));
     let file = std::path::PathBuf::from(named);
     assert_eq!(
@@ -506,7 +515,14 @@ fn a_stamped_boot_writes_a_lifted_secret_to_its_file_before_naming_it() {
     });
     let file = file.display().to_string();
     assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{file}");
-    assert_eq!(std::fs::read(&file).unwrap(), b"stamped-literal-1");
+    let encrypted = std::fs::read(&file).unwrap();
+    let restored = busbar_kernel::governance::at_rest::lifted::open(
+        std::path::Path::new(&file),
+        &encrypted,
+        &key,
+    )
+    .unwrap();
+    assert!(restored.as_bytes() == b"stamped-literal-1");
     // The next stamped boot reads the reference, lifts nothing and keeps the file.
     normalize_in(&config, &SecureString::from(written.as_str()), &[], &|_| {
         Ok(())
@@ -541,8 +557,17 @@ fn a_stamped_boot_keeps_config_yaml_when_its_secret_file_holds_other_bytes() {
         .expect("the lift is planned");
     let target = planned.secrets()[0].path().to_path_buf();
     std::fs::write(&target, b"someone-else").unwrap();
-    normalize_in(&config, &SecureString::from(stamped), &settled, &|_| Ok(()))
-        .expect("a write-back failure keeps the authored file and boots on");
+    let external = Scratch::new(concat!("external-", line!()));
+    let key = external.0.join("recovery");
+    std::fs::write(&key, busbar_contract::crypto::random::<32>().unwrap()).unwrap();
+    normalize_with_key(
+        &config,
+        &SecureString::from(stamped),
+        &settled,
+        &|_| Ok(()),
+        Some(&key),
+    )
+    .expect_err("a conflicting credential file stops normalization");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), stamped);
     assert_eq!(std::fs::read(&target).unwrap(), b"someone-else");
 }

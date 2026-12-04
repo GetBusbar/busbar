@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! F4 asks on output-gated routes (owner ruling R6.15 (ii), 1 Dec 21:10 PST: one additive plane revision 5 word): a
+//! F4 asks on output-gated routes (owner ruling R6.15 (ii), 1 Dec 21:10 PST: one additive plane revision 4 word): a
 //! plane states that the client output of a `piece(FROM_UPSTREAM)` answer is an ask the caller must answer as the fact
 //! F_ASK_PENDING (0x20F, a FACT number, 1 = pending; 0 = not pending, the same as absent), an ADDED item of plane
-//! revision 5. It stands once, beside the answer's to-client records, in a `piece` answer (FROM_UPSTREAM, or the FROM_CORE answer that writes a committed ask) only. As text,
-//! with any other value, twice, with no to-client record, in any other answer, or from an image built below revision 5
+//! revision 4. It stands once, beside the answer's to-client records, in a `piece` answer (FROM_UPSTREAM, or the FROM_CORE answer that writes a committed ask) only. As text,
+//! with any other value, twice, with no to-client record, in any other answer, or from an image built below revision 4
 //! it is a plane fault.
 //!
-//! The compatibility twin: an answer that does not state it decodes to exactly the same items at revisions 1..=4 as at
-//! revision 5 (a revision 4 plugin is untouched).
+//! The compatibility twin: an answer that does not state it decodes to exactly the same items at revisions 1..=3 as at
+//! revision 4 (a revision 3 plugin is untouched).
 //!
 //! The fact is named by its number here: these tests state the rule before the item exists.
 
@@ -26,7 +26,7 @@ use busbar_ports::FactRef;
 /// F_ASK_PENDING, by number.
 const F_ASK_PENDING: u32 = 0x20F;
 /// The revision that adds it.
-const SINCE: u32 = 5;
+const SINCE: u32 = 4;
 /// An MCP elicitation, as an SSE event the plane hands the caller.
 const ASK: &[u8] =
     b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"elicitation/create\"}\n\n";
@@ -78,21 +78,21 @@ fn refused(answer: &Result<Vec<String>, FaultReason>) -> bool {
 #[test]
 fn a_revision_4_piece_without_the_word_decodes_exactly_as_before() {
     let upstream = Call::Piece(p::FROM_UPSTREAM);
-    let at_5 = decoded(upstream, SINCE, body).expect("a plain streamed piece");
-    assert_eq!(at_5.len(), 1, "{at_5:?}");
+    let current = decoded(upstream, SINCE, body).expect("a plain streamed piece");
+    assert_eq!(current.len(), 1, "{current:?}");
     for revision in 1..SINCE {
         assert_eq!(
             decoded(upstream, revision, body),
-            Ok(at_5.clone()),
+            Ok(current.clone()),
             "revision {revision}: the same items, in the same order"
         );
     }
 }
 
 #[test]
-fn the_ask_pending_word_is_read_from_a_revision_5_upstream_piece() {
+fn the_ask_pending_word_is_read_from_a_revision_4_upstream_piece() {
     let upstream = Call::Piece(p::FROM_UPSTREAM);
-    let read = decoded(upstream, SINCE, asking).expect("a revision 5 image states it");
+    let read = decoded(upstream, SINCE, asking).expect("a revision 4 image states it");
     assert_eq!(read.len(), 2, "{read:?}");
     assert_eq!(read[1], "fact 0x20f = 1", "{read:?}");
     // Not pending is the same as absent.

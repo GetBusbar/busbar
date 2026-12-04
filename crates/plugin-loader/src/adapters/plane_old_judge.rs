@@ -181,7 +181,7 @@ fn walk(
     if s.unread && !s.client {
         return Err(misplaced(t::OUTPUT_UNREAD));
     }
-    // F_ASK_PENDING (plane revision 5) as 1 says the answer's client output is an ask: with none it says nothing.
+    // F_ASK_PENDING (plane revision 4) as 1 says the answer's client output is an ask: with none it says nothing.
     if s.ask_pending_set && !s.client {
         return Err(misplaced(g::FACT));
     }

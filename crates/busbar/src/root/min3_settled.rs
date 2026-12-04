@@ -11,6 +11,32 @@ use busbar_contract::secure::{
 use busbar_plugin_loader::instance::{Described, Settled};
 use busbar_plugin_sdk::{records::tag, types::KindCode};
 
+/// Store connection settings can carry credentials in driver-specific URI or keyword syntax.
+/// During an upgrade, seal the whole locator wherever its owner admits both an endpoint and
+/// a secret reference. An already authored source reference remains a mapping and is preserved.
+pub(super) fn migrating_answer(
+    index: u32,
+    instance: &Configured,
+    described: &Described,
+    settled: Settled,
+) -> Result<busbar_migrate::Settled, String> {
+    let mut answer = self::answer(index, instance, described, settled)?;
+    if instance.kind == KindCode::Store {
+        let bag = SecureJson::parse(answer.settings.as_deref().unwrap_or_default().as_bytes())
+            .map_err(|_| format!("CONFIG: instance {index} returned invalid store settings"))?;
+        for path in described.paths(tag::D_REF_PATH) {
+            if described
+                .endpoint_paths()
+                .iter()
+                .any(|endpoint| endpoint.pointer.as_ref() == path)
+            {
+                expand(bag.view(), path, &mut answer.allowed_lifts)?;
+            }
+        }
+    }
+    Ok(answer)
+}
+
 pub(super) fn answer(
     index: u32,
     instance: &Configured,

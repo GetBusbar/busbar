@@ -1304,6 +1304,17 @@ fn normalize_in(
     settled: &[busbar_migrate::Settled],
     check: &dyn Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
+    let external = std::env::var_os(busbar_migrate::RECOVERY_KEY_FILE).map(PathBuf::from);
+    normalize_with_key(path, seen, settled, check, external.as_deref())
+}
+
+fn normalize_with_key(
+    path: &Path,
+    seen: &SecureString,
+    settled: &[busbar_migrate::Settled],
+    check: &dyn Fn(&str) -> Result<(), String>,
+    key: Option<&Path>,
+) -> Result<(), String> {
     let applied = busbar_migrate::apply_settled(seen.as_str(), path, settled, true, |name| {
         std::env::var(name).ok()
     })
@@ -1326,10 +1337,11 @@ fn normalize_in(
     // The secret files are written first, under the same lock and only when config.yaml is still
     // the document read: config.yaml never names a `.secret` file that was not written.
     match busbar_migrate::write_back(path, &busbar_migrate::digest(seen.as_str()), &|_| {
-        busbar_migrate::write_secrets(applied.secrets())?;
+        busbar_migrate::write_secrets_with_key(applied.secrets(), key)?;
         Ok(wanted.as_str().to_owned())
     }) {
         Ok(_) => {}
+        Err(refusal) if !applied.secrets().is_empty() => return Err(text_of(refusal)),
         Err(refusal) => tracing::warn!(
             reason = %text_of(refusal),
             "the validated normalization could not be written; the authored file is kept"
