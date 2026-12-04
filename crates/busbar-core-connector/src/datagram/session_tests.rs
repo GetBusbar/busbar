@@ -769,6 +769,41 @@ fn a_bind_of_a_path_that_is_not_verified_is_rejected() {
 }
 
 #[test]
+fn normal_close_notifies_the_peer_of_an_established_dtls_leg() {
+    let mut peer = FarEnd::new(SecureRole::Client, far(1));
+    let mut r = rig(Setup {
+        replies: vec![(
+            When::Datagram,
+            vec![
+                Out::Proven(1),
+                Out::Bind(1, None),
+                Out::Secure {
+                    path: 1,
+                    role: wire::DTLS_SERVER,
+                    digest: peer.digest(),
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.hear(peer.addr, b"check", 0);
+    peer.pump(&mut r, 0);
+    assert!(peer.seen.iter().any(|s| matches!(s, SecureStep::Keyed(_))));
+
+    let now = r.at(1);
+    r.s.close(now, 1, &mut r.fx);
+    assert!(r.s.is_closed());
+    peer.pump(&mut r, 1);
+    assert!(
+        peer.seen.iter().any(|s| matches!(
+            s,
+            SecureStep::Failed(crate::datagram::secure::CLOSED_BY_PEER)
+        )),
+        "the far peer must receive authenticated DTLS close_notify on normal close"
+    );
+}
+
+#[test]
 fn a_secured_send_to_a_path_that_is_not_bound_is_dropped() {
     // A real DTLS client at path 1's address: the session is the server and states this far end's digest.
     let mut far_end = FarEnd::new(SecureRole::Client, far(1));

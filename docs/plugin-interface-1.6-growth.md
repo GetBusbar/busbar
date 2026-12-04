@@ -82,17 +82,17 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
   states it with `fact_text(plane::F_MEMBER_REFUSAL, text)`. Core reads it only for a STYLE_CALLER |
   STYLE_CHALLENGE member (IF §12.12 C1-C6); every other binding ignores it (C6).
 
-### ADDED item, plane revision 5 (F4 asks on output-gated routes; owner ruling R6.15 (ii), 1 Dec: one additive word)
-- `F_ASK_PENDING: u32 = 0x20F` (`since = 5`; a protocol fact, FACT number): the client output of this
+### ADDED item, plane revision 4 (F4 asks on output-gated routes; owner ruling R6.15 (ii), 1 Dec: one additive word)
+- `F_ASK_PENDING: u32 = 0x20F` (`since = 4`; a protocol fact, FACT number): the client output of this
   `piece` answer (FROM_UPSTREAM, or the FROM_CORE answer, e.g. P_COMMITTED, that writes an ask once its record
   exists) is an ask the caller must answer before the far end goes on (an MCP
   `sampling/createMessage` or `elicitation/create` relayed on a route with an output gate). 1 = pending; 0 = none, the
   same as absent. Stated beside the answer's to-client records, at most once; as FACT_TEXT, any other value, twice,
-  with no to-client record, in any other answer, or from an image built below revision 5 it is FAULT BadRecords.
+  with no to-client record, in any other answer, or from an image built below revision 4 it is FAULT BadRecords.
   Typed: `fact(plane::F_ASK_PENDING, 1)`. Core reads it only on an output-gated unit: while the unit's latest piece
   answer states 1, the held output window is screened and handed on at once rather than held to a full window or
-  END; the next piece answer without it clears it. Absent, the window is held exactly as at revision 4, so an image
-  built at revision 4 or below is untouched.
+  END; the next piece answer without it clears it. Absent, the window is held exactly as at revision 3, so an image
+  built at revision 3 or below is untouched.
 
 ### Superseded plane items
 

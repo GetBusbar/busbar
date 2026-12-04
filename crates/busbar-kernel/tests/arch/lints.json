@@ -72,7 +72,6 @@
       "crates/busbar-ports/src/hook.rs": ["HookPort"],
       "crates/busbar-ports/src/ledger.rs": ["LedgerSink"],
       "crates/busbar-ports/src/plane.rs": ["PlanePort"],
-      "crates/busbar-ports/src/secret.rs": ["SecretPort"],
       "crates/busbar-ports/src/transport.rs": ["TransportPort"],
       "crates/busbar/src/root/boot/walk.rs": ["BootSteps"],
       "crates/busbar/src/root/units_admin/mod.rs": ["AuditView"],
