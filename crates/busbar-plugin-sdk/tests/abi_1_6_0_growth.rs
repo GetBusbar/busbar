@@ -9,10 +9,8 @@
 //!   back it is the 2.0 section byte for byte, so a 2.0 image (released line `2.0`) keeps loading and a 2.1 one
 //!   stamps the 2.1 fingerprint, pinned on the `generic.minor` revision line. `REC_OP_MASK` (a mask helper with
 //!   no wire meaning) is not a contract item;
-//! - **plane revision 4**, one revision: the fact `F_MEMBER_REFUSAL` (H-MCP-AUTHZ) and, from F2, the channel
-//!   `CH_WATCH`. Revisions 2 and 3 keep their items;
-//! - **plane revision 5**, one addition (owner ruling R6.15 (ii), F4 asks on output-gated routes): the fact
-//!   `F_ASK_PENDING`. Revision 4 keeps its items;
+//! - **plane revision 4**: the facts `F_MEMBER_REFUSAL` and `F_ASK_PENDING` and the channel `CH_WATCH`.
+//!   Revisions 2 and 3 keep their items;
 //! - **auth revision 2**: the login records `L_CHALLENGE` and `L_PRIOR_GRANT` and the style `STYLE_CHALLENGE`.
 //! - **hook revision 2** (packaged guardrails E2, owner ruling 1 Dec): the send stage `STAGE_SEND`, the send/output
 //!   facts and the view record `PRIOR_TAIL`.
@@ -149,17 +147,15 @@ fn the_rc1_plane_additions_share_one_revision_after_the_pre_growth_freeze() {
     assert_eq!(abi::plane::F_ASK_PENDING_SINCE, release_revision);
 }
 
-/// Plane revision 4 added the fact F_MEMBER_REFUSAL (since 4) and kept revision 2's UP_ORIGIN_PATH and revision 3's
-/// W_PROVIDER; revision 5 adds the fact F_ASK_PENDING (since 5) and keeps them all; the plane's BASE section is
-/// untouched; the r5 line pins the computed additions hash.
+/// The revision 4 additions preserve the revision 2 and 3 items and the plane BASE fingerprint.
 #[test]
-fn plane_revision_5_adds_f_ask_pending_and_keeps_revisions_2_to_4() {
-    assert_eq!(versions::revision_of(KindCode::Plane), 5);
+fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
+    assert_eq!(versions::revision_of(KindCode::Plane), 4);
     let added = read("include/busbar/plane.added.h");
     let lines: Vec<&str> = added.lines().collect();
     for want in [
         "#define BBC_PLANE_F_ASK_PENDING ((uint32_t)0x20Fu)",
-        "#define BBC_PLANE_F_ASK_PENDING_SINCE \"5\"",
+        "#define BBC_PLANE_F_ASK_PENDING_SINCE \"4\"",
         "#define BBC_PLANE_F_MEMBER_REFUSAL ((uint32_t)0x20Eu)",
         "#define BBC_PLANE_F_MEMBER_REFUSAL_SINCE \"4\"",
         "#define BBC_PLANE_TAG_UP_ORIGIN_PATH ((uint16_t)0x0205u)",
@@ -176,7 +172,7 @@ fn plane_revision_5_adds_f_ask_pending_and_keeps_revisions_2_to_4() {
         "the plane BASE section is untouched"
     );
     let line = format!(
-        "plane.added revision=5 floor=1 minor=0 0x{:016x}",
+        "plane.added revision=4 floor=1 minor=0 0x{:016x}",
         abi::plane::ADDITIONS_FP
     );
     for name in ["abi.frozen", "abi.pin"] {

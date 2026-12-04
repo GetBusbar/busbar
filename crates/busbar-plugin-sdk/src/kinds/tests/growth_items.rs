@@ -479,12 +479,12 @@ fn hook_view_names_no_plane() {
     }
 }
 
-/// Plane revision 5 (owner ruling R6.15 (ii)): the F4 ask word F_ASK_PENDING takes 0x20F, the next free fact number
-/// after F_MEMBER_REFUSAL 0x20E; it is ADDED (since 5), never retired, and collides with no live fact or want.
+/// Plane revision 4 (owner ruling R6.15 (ii)): the F4 ask word F_ASK_PENDING takes 0x20F, the next free fact number
+/// after F_MEMBER_REFUSAL 0x20E; it is ADDED (since 4), never retired, and collides with no live fact or want.
 #[test]
 fn the_ask_pending_word_takes_the_next_free_fact_number() {
     assert_eq!(plane::F_ASK_PENDING, 0x20F);
-    assert_eq!(plane::F_ASK_PENDING_SINCE, 5);
+    assert_eq!(plane::F_ASK_PENDING_SINCE, 4);
     for live in [
         plane::F_NAMED_UNIT,
         plane::F_PROBE_OK,

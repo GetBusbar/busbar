@@ -2383,14 +2383,14 @@ async fn a_streamed_answer_is_screened_one_window_at_a_time() {
     assert!(bare.seen.lock().unwrap().is_empty());
 }
 
-/// F4 (owner ruling R6.15 (ii), plane revision 5): on a screened streamed unit, a piece answer that states
+/// F4 (owner ruling R6.15 (ii), plane revision 4): on a screened streamed unit, a piece answer that states
 /// F_ASK_PENDING (its client output is an ask the caller must answer) makes the window it is held in due at
 /// once: screened (led by the overlap, not ended) and handed on, so the caller sees the ask it must answer
 /// while the far end waits for that answer. The next answer without the word is held to a full window or the
 /// END exactly as before (no second screen); a word stated 0 is the same as absent.
 #[tokio::test]
 async fn a_gated_streamed_ask_is_screened_at_once_then_windows_are_held_as_before() {
-    // F_ASK_PENDING (plane revision 5), by number: the test states the rule before the item exists.
+    // F_ASK_PENDING (plane revision 4), by number: the test states the rule before the item exists.
     const F_ASK_PENDING: u32 = 0x20F;
     struct Screening {
         seen: Mutex<Vec<Option<Vec<u8>>>>,

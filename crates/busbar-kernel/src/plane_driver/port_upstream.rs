@@ -773,14 +773,14 @@ struct Fed {
     /// was held was dropped and the far end is read no further. The walk answers the client with this
     /// refusal as the unit's answer ([`Attempted::Blocked`]).
     blocked: Option<crate::refusal::ClientRefusal>,
-    /// F4 (plane revision 5, owner ruling R6.15 (ii)): an answer stated F_ASK_PENDING (its client output is an ask
+    /// F4 (plane revision 4, owner ruling R6.15 (ii)): an answer stated F_ASK_PENDING (its client output is an ask
     /// the caller must answer): the window it is held in is due at once ([`screened`]), cut not ended. Set by
     /// [`ask_pending`], cleared when the window is cut, so a later answer without the word is held as before.
     ask_due: bool,
 }
 
 /// F4: one answer's `facts` stating F_ASK_PENDING 1 mark `fed`'s held window due ([`Fed::ask_due`]). The SDK walk
-/// admits the word only from a revision 5 image, once, beside client output in a piece answer; 0 is absent.
+/// admits the word only from a revision 4 image, once, beside client output in a piece answer; 0 is absent.
 fn ask_pending(fed: &mut Fed, facts: &[(u32, FactVal)]) {
     fed.ask_due |= facts
         .iter()
