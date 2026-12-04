@@ -122,20 +122,11 @@ pub(crate) fn probe_in_place(config: &Path) -> Result<(), Refusal> {
     outcome
 }
 
-/// 5R's precondition: a backup already present must hold exactly the source bytes (a crash after
-/// 5b's link); one with other bytes is refused, nothing written.
-pub(crate) fn backup_absent_or_equal(backup: &Path, source: &[u8]) -> Result<(), Refusal> {
-    if absent_or_matches(backup, source)
-        .map_err(|error| io_refusal(backup, "cannot read", &error))?
-    {
-        return Ok(());
-    }
-    Err(Refusal::Config(format!(
-        "{} is present and holds other bytes than config.yaml; it is the 1.5.5 backup this \
-         upgrade keeps. Move it away (it may be an earlier rollback's copy), then boot again; \
-         nothing was written",
-        backup.display()
-    )))
+mod rollback;
+pub(crate) use rollback::{backup_absent_or_equal, keep_encrypted_backup, original};
+
+pub(crate) fn check_recovery_key(backup: &Path, path: &Path) -> Result<(), Refusal> {
+    rollback::key(backup, path).map(drop)
 }
 
 /// Compare only as far as the first difference or one byte past the bounded source.
@@ -226,32 +217,6 @@ pub(crate) fn create_like_at(like: &Path, target: &Path, bytes: &[u8]) -> Result
             Err(refusal)
         }
     }
-}
-
-/// 5b: keep the source bytes as `config.yaml.1.5.5`, a byte copy (its own inode, so no later
-/// in-place rewrite of config.yaml can reach the rollback copy): written with config.yaml's mode
-/// and owner and fsynced through [`create_like_at`], then linked into place without replacing
-/// anything, and the directory fsynced, all before the stamped file is renamed over config.yaml.
-/// A backup already present was checked equal by 5R and is kept.
-pub(crate) fn keep_backup(config: &Path, backup: &Path, bytes: &[u8]) -> Result<(), Refusal> {
-    let copy = create_like_at(config, backup, bytes)?;
-    let backup_link = fs::hard_link(&copy, backup);
-    let _ = fs::remove_file(&copy);
-    match backup_link {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-            backup_absent_or_equal(backup, bytes)?;
-        }
-        Err(error) => return Err(io_refusal(backup, "cannot keep the backup", &error)),
-    }
-    let dir = directory(backup);
-    sync_directory(&dir).map_err(|error| {
-        Refusal::Config(format!(
-            "backup {} is present, but cannot fsync {}: {error}; backup durability is unconfirmed",
-            backup.display(),
-            dir.display()
-        ))
-    })
 }
 
 /// 5d: rename the new file over config.yaml, then fsync the directory.

@@ -73,6 +73,9 @@ USAGE:
                         durable namespace witness and never authorizes an ephemeral instance.
                         reauthorize requires explicit evidence that a new artifact/settings
                         vector leaves all principal outputs unchanged; never infers issuer continuity.
+    busbar --restore <config.yaml>
+                        restore the authenticated 1.5.5 rollback copy using the external key
+                        named by BUSBAR_MIGRATION_RECOVERY_KEY_FILE, then exit.
     busbar --generate-signing-key
                         mint a fresh ed25519 signing key (64 hex chars) to stdout with a paste-
                         ready auth.signing_key snippet on stderr; ZERO side effects, nothing is
@@ -306,6 +309,33 @@ pub(crate) fn early_cli_flags_of(argv: &Argv) -> Option<i32> {
         Some(OPTION_BUILD_INFO) => {
             println!("{}", build_info_line());
             Some(EXIT_SUCCESS)
+        }
+        Some("--restore") => {
+            let [_, config] = argv.words.as_slice() else {
+                eprintln!("usage: busbar --restore <config.yaml>");
+                return Some(EXIT_USAGE);
+            };
+            if argv.config.is_some() || argv.providers.is_some() || argv.ignore_overlay {
+                eprintln!("usage: busbar --restore <config.yaml>");
+                return Some(EXIT_USAGE);
+            }
+            let Some(key) = std::env::var_os(busbar_migrate::RECOVERY_KEY_FILE) else {
+                eprintln!(
+                    "set {} to the external recovery key file",
+                    busbar_migrate::RECOVERY_KEY_FILE
+                );
+                return Some(EXIT_FAILURE);
+            };
+            match busbar_migrate::restore_original(
+                std::path::Path::new(config),
+                std::path::Path::new(&key),
+            ) {
+                Ok(()) => Some(EXIT_SUCCESS),
+                Err(refusal) => {
+                    eprintln!("{refusal}");
+                    Some(EXIT_FAILURE)
+                }
+            }
         }
         Some(OPTION_GENERATE_SIGNING_KEY) => Some(generate_signing_key_command()),
         Some(OPTION_HELP | OPTION_HELP_SHORT) => {

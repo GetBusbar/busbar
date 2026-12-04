@@ -1881,6 +1881,11 @@ impl BootSteps for BootstrapSteps<'_> {
                     .registry
                     .open_secret_reserved(prepared, &needs, &prefix.refs())
                     .await?;
+                let port = super::secret_custody::lifted::for_source(
+                    port,
+                    spec.identity,
+                    &self.built.sugars,
+                );
                 let next = prefix
                     .with_opened(
                         spec.name,
@@ -4130,7 +4135,9 @@ pub(super) async fn finish_with_store(
                 // settled bag is that placeholder, never an answer to file beside the `token:`.
                 continue;
             }
-            settled.push(settlement::answer(index, instance, &described, answer)?);
+            settled.push(settlement::migrating_answer(
+                index, instance, &described, answer,
+            )?);
         }
         // Temporary planes are never composed into seats or published. Keep bootstrap owners
         // while the record/config writers run, then close them before replacing this process.
@@ -4860,6 +4867,8 @@ impl ValidateOpened {
                 .open_secret_reserved(prepared, &needs, &prefix.refs())
                 .await
                 .map_err(refused)?;
+            let port =
+                super::secret_custody::lifted::for_source(port, &one.identity, &built.sugars);
             prefix = prefix
                 .with_opened(
                     &one.name,
