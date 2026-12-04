@@ -28,6 +28,7 @@ mod image;
 mod jwt;
 mod mint;
 mod node;
+mod relay;
 mod run;
 mod scenario;
 mod verdict;
@@ -121,18 +122,27 @@ fn args(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
 
 fn main() -> ExitCode {
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if raw.first().is_some_and(|a| a == "ws-target") {
+    if let Some(target) = raw
+        .first()
+        .and_then(|arg| arg.to_str())
+        .filter(|arg| matches!(*arg, "ws-target" | "transport-target"))
+    {
+        let run = if target == "transport-target" {
+            relay::target
+        } else {
+            scenario::ws_target
+        };
         let rest: Option<Vec<String>> = raw[1..]
             .iter()
             .map(|a| a.to_str().map(str::to_owned))
             .collect();
         return match rest
-            .ok_or_else(|| "ws-target arguments are UTF-8".to_owned())
-            .and_then(|rest| scenario::ws_target(&rest))
+            .ok_or_else(|| format!("{target} arguments are UTF-8"))
+            .and_then(|rest| run(&rest))
         {
             Ok(()) => ExitCode::SUCCESS,
             Err(why) => {
-                eprintln!("busbar-plugin-conformance ws-target: {why}");
+                eprintln!("busbar-plugin-conformance {target}: {why}");
                 ExitCode::FAILURE
             }
         };

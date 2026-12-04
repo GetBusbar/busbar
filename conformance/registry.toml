@@ -155,6 +155,18 @@ label = "HTTP/2"
 verdict = "conformance-verdict-h2"
 public = "true"
 
+[[suite]]
+id = "grpc-interop"
+repo = "GetBusbar/busbar-transport-grpc"
+standard = "gRPC interoperability over HTTP/2"
+plan = "Local gRPC-Go client/server interop cases through the admitted Busbar transport on both sides of a loopback relay; plaintext HTTP/2"
+tier = "conformant"
+origin = "third-party"
+instrument = "gRPC-Go interop client and server v1.75.1"
+label = "gRPC interop"
+verdict = "conformance-verdict-grpc-interop"
+public = "true"
+
 # RELEASE EVIDENCE (owner ruling 16, 30 Nov): checks of OUR OWN that run on the qa build and publish with the release. They
 # are not conformance and not registry suites: origin `ours`, never rendered as a third-party result. `instrument` names the
 # third-party tool each one uses; the oracle (the thing that decides pass/fail) is ours.
