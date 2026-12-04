@@ -376,61 +376,47 @@ impl PortMoney {
         taken: Option<Checkpoint>,
         principal: Option<&str>,
     ) {
-        match (bill(ending, usage), ending) {
-            (Bill::Usage(values), Ending::End | Ending::Failed) => {
-                let counted = self.counted(values.into_iter(), ctx, principal);
-                // The final cumulative counts; a budget that dries after the end has nothing left to cut.
-                let verdict = taken.unwrap_or_else(|| self.seam.checkpoint(ctx, &counted.counts));
-                if verdict == Checkpoint::Unpriced {
-                    self.unread(ctx, Unread::Stated, usage, principal);
+        let billed = bill(ending, usage);
+        if let Ending::Cancel {
+            cause,
+            far_end_answered,
+            streamed,
+        } = ending
+        {
+            let (disposition, billed) = match billed {
+                Bill::Usage(values) => {
+                    let counted = self.counted(values.into_iter(), ctx, principal);
+                    (CANCEL_OK_PARTIAL, super::money::reported(&counted.counts))
                 }
-                self.plane_unread(ctx, usage, principal);
-                self.seam.finished(ctx);
-            }
-            (Bill::Estimate | Bill::Nothing, Ending::End | Ending::Failed) => {
-                self.plane_unread(ctx, usage, principal);
-                self.seam.finished(ctx);
-            }
-            (
-                billed,
-                Ending::Cancel {
+                Bill::Estimate | Bill::Nothing => (CANCEL_ABORTED, Vec::new()),
+            };
+            self.plane_unread(ctx, usage, principal);
+            self.seam.cancelled(
+                ctx,
+                &CancelBill {
                     cause,
+                    disposition,
                     far_end_answered,
                     streamed,
+                    billed,
+                    unread: None,
                 },
-            ) => {
-                let (disposition, billed) = match billed {
-                    Bill::Usage(values) => {
-                        let counted = self.counted(values.into_iter(), ctx, principal);
-                        #[cfg_attr(
-                            not(test),
-                            expect(
-                                clippy::disallowed_methods,
-                                reason = "once per cancelled unit end: at most one line per usage class the plane declared at describe (the session's kept rows, SessionUsage::declared, usage.rs: sized at open, never grown, bounded by the describe answer's bytes: SECURITY-OWED per-call row-count cap, PT2); the Vec is the cancel's billed lines"
-                            )
-                        )]
-                        let lines: Vec<_> = counted
-                            .counts
-                            .iter()
-                            .filter_map(|u| u.count().ok().map(|c| (u.class, c)))
-                            .collect();
-                        (CANCEL_OK_PARTIAL, lines)
-                    }
-                    Bill::Estimate | Bill::Nothing => (CANCEL_ABORTED, Vec::new()),
-                };
-                self.plane_unread(ctx, usage, principal);
-                self.seam.cancelled(
-                    ctx,
-                    &CancelBill {
-                        cause,
-                        disposition,
-                        far_end_answered,
-                        streamed,
-                        billed,
-                        unread: None,
-                    },
-                );
+            );
+            return;
+        }
+        if let Bill::Usage(values) = billed {
+            let counted = self.counted(values.into_iter(), ctx, principal);
+            // The final cumulative counts; a budget that dries after the end has nothing left to cut.
+            let verdict = taken.unwrap_or_else(|| self.seam.checkpoint(ctx, &counted.counts));
+            if verdict == Checkpoint::Unpriced {
+                self.unread(ctx, Unread::Stated, usage, principal);
             }
+        }
+        self.plane_unread(ctx, usage, principal);
+        if ending == Ending::Failed {
+            self.seam.failed(ctx);
+        } else {
+            self.seam.finished(ctx);
         }
     }
 
