@@ -217,7 +217,7 @@ fn a_drop_in_overlay_folds_to_1_5_5s_effective_config() {
         let path = scratch.dir().join("config.yaml");
         assert_eq!(write(&plan, &accept), Ok(Written::Stamped));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), plan.planned());
-        assert_eq!(std::fs::read_to_string(backup_path(&path)).unwrap(), base);
+        assert_eq!(crate::scratch::recovered(backup_path(&path)), base);
         assert_eq!(
             std::fs::read_to_string(scratch.dir().join("busbar-overlay.json.1.5.5")).unwrap(),
             OVERLAY_N

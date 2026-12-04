@@ -16,6 +16,7 @@ pub use caller::{
     CallerProtectedRecords, CallerRecordContext, CallerRecordError, CallerRecordKind,
 };
 
+pub mod lifted;
 #[path = "at_rest/marker.rs"]
 pub mod marker;
 

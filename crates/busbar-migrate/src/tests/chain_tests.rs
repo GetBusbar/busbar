@@ -78,7 +78,7 @@ fn the_backup_is_named_for_its_start() {
     );
     assert_eq!(write(&planned, &accept), Ok(Written::Stamped));
     assert_eq!(
-        std::fs::read_to_string(path.with_file_name("config.yaml.1.5.5")).unwrap(),
+        crate::scratch::recovered(path.with_file_name("config.yaml.1.5.5")),
         source,
         "the unstamped start is kept byte-identical under its old name"
     );

@@ -254,7 +254,7 @@ fn an_env_selected_overlay_is_folded_in_place() {
     );
     assert!(!folding(&o).exists());
     assert!(!building_left(&o));
-    assert_eq!(std::fs::read_to_string(backup_path(&path)).unwrap(), BASE);
+    assert_eq!(crate::scratch::recovered(backup_path(&path)), BASE);
 
     // The same deployment booted without the variable.
     let other = Scratch::new();
