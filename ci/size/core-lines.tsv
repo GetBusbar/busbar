@@ -1,6 +1,6 @@
 # !3873 combined RC1 at 8ebc5716: authenticated config and mutable overlay recovery, managed credential reads,
 # failed-session billing settlement and DTLS close. Total 437772 -> 438556 (+784). Per-crate counts below.
-# Recorded in CORE-SIZE-PLAN Admissions under the 28 Nov ruling. PM acknowledgment pending.
+# Recorded in CORE-SIZE-PLAN Admissions under the 28 Nov ruling. PM ACK, MAIN 4 Dec 2026 00:19 PST.
 # !3554 plane revision 5 (rc1 F4-MCP lane, owner ruling R6.15 (ii)): the additive fact F_ASK_PENDING and the kernel's screen of a gated window
 # holding an ask, re-taken on !3551: busbar-kernel 200614 -> 200622 (+8), busbar-plugin-sdk 37653 -> 37676 (+23), plugin-loader 21437 -> 21440 (+3);
 # total 437622 -> 437656 (+34), measured p76616 macos-verdict. Recorded in CORE-SIZE-PLAN Admissions; PM ACK Wed 2 Dec 03:20 PST (28 Nov ruling).
