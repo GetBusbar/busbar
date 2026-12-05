@@ -10,7 +10,7 @@ All notable changes to Busbar are documented here. The format is based on
 ### 1.6.0-rc.1 release notes
 
 - **Compatibility: the inbound TLS listener is AEAD-only and refuses obsolete TLS 1.3 curves; Java 11 to 13 clients are affected.**
-  1.6.0-rc.1 Changed: the TLS listener negotiates TLS 1.2 and TLS 1.3 only, with AEAD cipher suites only. It refuses (as `handshake_failure`): TLS 1.0 and 1.1; every CBC suite and every RSA key-exchange suite (so a client offering only CBC, or only static RSA key exchange, such as a TLSFuzzer fallback-SCSV or 0-RTT CBC-only probe, is refused); SHA-1 and SHA-224 ECDSA signature schemes; and ed448. TLS 1.3 obsolete curves are strictly refused: a ClientHello whose only key share or supported group is x448 or secp521r1 gets a `handshake_failure` alert and no fallback. Java 11 to 13 clients that pin or prefer those groups, or that cannot offer a modern group, cannot connect: run them on Java 17 or later, or restrict their groups to x25519, secp256r1 or secp384r1 (`-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` where the JDK supports the property). An empty `ticket_request` extension is refused as `decode_error`. Check a client with `openssl s_client -connect host:443 -groups X25519:P-256` before an upgrade.
+  1.6.0-rc.1 Changed: the TLS listener negotiates TLS 1.2 and TLS 1.3 only, with AEAD cipher suites only. It refuses (as `handshake_failure`): TLS 1.0 and 1.1; every CBC suite and every RSA key-exchange suite (so a client offering only CBC, or only static RSA key exchange, such as a TLSFuzzer fallback-SCSV or 0-RTT CBC-only probe, is refused); SHA-1 and SHA-224 ECDSA signature schemes; and ed448. A TLS 1.3-only ClientHello that lists an obsolete group (an RFC 8446 4.2.7 obsolete_RESERVED code point) is refused with an `illegal_parameter` alert, and a hello that also offers TLS 1.2 skips such groups. `secp521r1` (ECDH P-521) is accepted; x448 is not offered, so a hello whose only group is x448 (or any other group the listener lacks) gets `handshake_failure` for want of a common group. Java 11 to 13 clients that pin or prefer obsolete groups, or that cannot offer a modern group, cannot connect: run them on Java 17 or later, or restrict their groups to x25519, secp256r1 or secp384r1 (`-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` where the JDK supports the property). An empty `ticket_request` extension is refused as `decode_error`. Check a client with `openssl s_client -connect host:443 -groups X25519:P-256` before an upgrade.
 
 - **Release candidates ship as 1.6.0-rc.1 on `https://getbusbar.qa` only; 1.6.0-rc.1 is demo-ready.** 1.6.0-rc.1 Changed: it carries the rc1 engine train, plugin ABI revision 4 and the MCP `ask-pending` addition (below) with the current plugins, and it is the production candidate for 1.6.0. Verify it with the QA key (see [verify](docs/verify.md#a-release-candidate)).
 
@@ -295,7 +295,7 @@ All notable changes to Busbar are documented here. The format is based on
 - A same-dialect Anthropic stream cut mid-flight ends on an `error` event with `error.type: api_error`; a Bedrock ConverseStream ends on `internalServerException`.
 - A request translated between dialects no longer has an unrepresentable value substituted (an unsupported Bedrock image format relabelled `png`, Gemini `thinkingBudget: -1` sent as `medium`): the field is dropped with a warning and audit row, and a wrong-typed one is refused with the caller's own 400.
 - A chat request whose `stream_options` is not a JSON object is refused with `400`; 1.5.5 forwarded it.
-- A reserved-name configuration refusal is one generic sentence linking https://getbusbar.com/docs/configuration#reserved-names.
+- A reserved-name configuration refusal is one generic sentence linking https://getbusbar.com/docs/1.6/errors/BUSBAR-3101.
 - A store refuses a different record at an already-used task-event sequence as a fork. A store plugin refuses an `op_id` replayed with different fields (`STORE_OPID_CONFLICT`).
 - The LDAP auth plugin fails closed on a malformed reply or hostless URL, fails fast on an overrunning length, and caps inbound replies at 16 MiB.
 - A configuration apply that first writes a plane section (`mcp:`, `agents:`, `streams:`, `decisions:`) the process did not load at start is refused whole with `400` naming the section; write it in the config file and restart. A plane loaded but not opened accepts the change and lists it under `reload_to_apply`.
@@ -308,7 +308,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 - Rate cards are a dated history: a new card applies from its effective date, and spend already booked keeps the price in force when the request arrived. `GET /api/v1/admin/usage` reports `rate_card_version` and accepts `?as_of=`. Applying a config no longer reprices spend in the `/metrics` series. After a rate-card edit and a restart, key and group budget reads can differ from `/admin/usage` for the same consumption.
 - Fallback, least-bad and queue hops to an OpenAI Chat lane now bill streamed usage; expect spend to rise for traffic that fails over.
-- Gemini turns that use server-side tools bill the tool-use tokens in the input tier; every itemized Gemini count is ledgered, and an unexplained total gap is ledgered as `unitemized_tokens`.
+- Gemini turns that use server-side tools record tool-use prompt tokens separately as `tool_use_prompt_tokens`, and an unpriced tool-use class adds no charge; every itemized Gemini count is ledgered, and an unexplained total gap is ledgered as `unitemized_tokens`.
 - Every provider-reported count is ledgered under its own class: `classifications`, `web_fetch_requests`, `images`, `audio_ms` and Bedrock `guardrail_*`. An OpenAI transcription answered in its own dialect, billed nothing in 1.5.5, is now metered.
 - A stream that fails or is cancelled after its first byte keeps its charge for the tokens that streamed, and the request-budget unit is not returned.
 - A stream that dies mid-flight (an OpenAI-compatible inline error chunk, a Cohere `ERROR` finish) is no longer served and billed as a completed one; the breaker records the fault.
@@ -407,7 +407,7 @@ Each entry identifies an operator-visible change and its decision record. The pa
   1.6.0 Changed: config and boot refusals (`--validate` and startup), the first-boot migration errors and warnings, and CLI errors read `BUSBAR-NNNN: <what is wrong>. See https://getbusbar.com/docs/1.6/errors/BUSBAR-NNNN`, and admin API error responses add a top-level `code` (`BUSBAR-81xx`) beside the unchanged `error` object.
   The codes are the diagnostics catalog's (one registry: `crates/busbar-kernel/src/diagnostics/catalog.toml`), never reused, and every code has a generated page under `/docs/1.6/errors/`. A reserved-name refusal now reads ``a pool may not be named `hooks` (reserved in `pools:`)``; data-plane error bodies are unchanged (owner decision 2026-11-12).
 - **A reserved-name refusal is one generic sentence.**
-  Reserved-name refusal: a configuration that names a registration with a reserved word is refused with one generic sentence that names the word and links https://getbusbar.com/docs/configuration#reserved-names, the full list of reserved names.
+  Reserved-name refusal: a configuration that names a registration with a reserved word is refused with one generic sentence that names the word and links https://getbusbar.com/docs/1.6/errors/BUSBAR-3101, the page that lists every reserved name.
   1.5.5 spelled each reserved word's role inline (owner-signed 2026-11-12).
 - **The LDAP auth plugin differs from 1.5.5 in three ways:** a malformed reply or a hostless URL
   fails closed instead of panicking, an overrunning nested length fails fast, and inbound replies are
@@ -1176,8 +1176,9 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   said); 1.5.5 passed the request through.
 - 1.6.0 Breaking: a published 1.5.5 JSON-contract plugin no longer loads; boot refuses it with a
   message naming the rebuild against the 1.6.0 SDK (see the SDK migration note).
-- A config with no `store:` block is refused at boot and by `--validate`; the first-boot migration
-  inserts `store: {module: memory}`, the in-memory store such a config ran on in 1.5.x.
+- A 1.6.0 configuration may omit `store:` when its features need no durable records. First boot
+  of a store-less 1.5.5 configuration explicitly writes the build's single linked ephemeral
+  Store (`memory` in the standard build) to preserve its prior behavior.
 - A request translated between LLM dialects no longer has a value substituted for one the target
   dialect cannot carry: an image whose format Bedrock Converse does not accept is dropped instead
   of relabelled `png`, and a Gemini `thinkingBudget: -1` ("the model decides") is dropped on a
