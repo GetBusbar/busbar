@@ -1363,4 +1363,39 @@ mod tests {
         }
         assert_eq!(deployment_body(), DeploymentId(id), "keep-once");
     }
+
+    /// Core 2.2: the sdk's host double answers the three algorithms as the real bodies shape them, so a plugin's
+    /// test over it sees real lengths: PBKDF2-HMAC-SHA512 64 bytes, AES-CBC exactly the input's length, and a
+    /// partial block, a key that is not 32 bytes or an IV that is not 16 INVALID.
+    #[test]
+    fn the_host_double_answers_the_core_2_2_algorithms_in_their_shapes() {
+        let pbkdf2 = TestCrypto::crypto(&req(33, key_form::RAW, b"pw", b"salt", b""));
+        assert_eq!(bytes(pbkdf2).len(), 64);
+        for cbc in [100, 101] {
+            let out = bytes(TestCrypto::crypto(&req(
+                cbc,
+                key_form::RAW,
+                &[1; 32],
+                &[2; 48],
+                &[3; 16],
+            )));
+            assert_eq!(out.len(), 48);
+            assert_eq!(out, test_mix_len(cbc, &[1; 32], &[&[2; 48]], 48));
+            for (key, data, iv) in [
+                (&[1_u8; 32][..], &[2_u8; 47][..], &[3_u8; 16][..]),
+                (&[1; 16][..], &[2; 48][..], &[3; 16][..]),
+                (&[1; 32][..], &[2; 48][..], &[3; 12][..]),
+            ] {
+                let refused = TestCrypto::crypto(&req(cbc, key_form::RAW, key, data, iv));
+                assert_eq!(
+                    refused.status,
+                    status::INVALID,
+                    "{cbc}: {} {} {}",
+                    key.len(),
+                    data.len(),
+                    iv.len()
+                );
+            }
+        }
+    }
 }
