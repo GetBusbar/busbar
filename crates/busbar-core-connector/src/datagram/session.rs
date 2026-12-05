@@ -13,8 +13,8 @@
 //! * PATH_PROVEN: accepted only for a path core itself heard from since it was made (EV_PATH PATH_VERIFIED,
 //!   else PATH_REJECTED). PATH_BIND / PATH_REBIND: only a verified path is bound (PATH_BOUND, else
 //!   PATH_REJECTED); the bound path's silence past [`SILENCE_LIMIT`](super::SILENCE_LIMIT) ends the session.
-//!   A rebind moves the bound path's datagram security with it: every ICE candidate pair of the session is part
-//!   of the same DTLS association (RFC 8842 §6), so a change of the selected pair is never a new association.
+//!   A rebind moves the bound path's datagram security with it: every verified path of the session is part
+//!   of the same DTLS association (RFC 8842 §6), so a change of the selected path is never a new association.
 //! * SEND_TO: a clear datagram goes only to a known path, held to the unproven budget while the path is not
 //!   verified; a secured one only to the bound path, sealed by the session's datagram security. Anything else is
 //!   dropped and counted. On top of the budget, ONE rule for every unverified path: the bytes core sends it never
@@ -712,8 +712,8 @@ impl DatagramSession {
     }
 
     /// The path whose datagram security a record arriving on `path` belongs to: the path's own security, else,
-    /// for a verified path, the bound path's. Every ICE candidate pair of the session is part of the same DTLS
-    /// association (RFC 8842 §6): the far end may send on a newly selected pair before the transport rebinds, and
+    /// for a verified path, the bound path's. Every verified path of the session is part of the same DTLS
+    /// association (RFC 8842 §6): the far end may send on a newly selected path before the transport rebinds, and
     /// on the old one until it has moved. A path that is not verified never reaches the association.
     fn association_for(&self, path: PathId) -> Option<PathId> {
         if self.security.iter().any(|(id, _)| *id == path) {
@@ -979,7 +979,7 @@ impl DatagramSession {
     }
 
     /// PATH_BIND / PATH_REBIND: only a verified path; the silence clock restarts on it. The bound path's datagram
-    /// security moves to the new bound path (one DTLS association across the session's ICE candidate pairs,
+    /// security moves to the new bound path (one DTLS association across the session's verified paths,
     /// RFC 8842 §6), unless that path has a security of its own.
     fn bind(&mut self, path: u32, from: Option<u32>, now: Instant) {
         let before = self.paths.bound().map(|b| b.id);
