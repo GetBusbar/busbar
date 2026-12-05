@@ -217,6 +217,19 @@ impl Drop for Scratch {
     }
 }
 
+/// The deployment recovery key an operator names before an upgrade that writes (MIGRATE-ON-BOOT: step 5
+/// seals the 1.5.5 rollback copy and every lifted credential with it, and refuses CONFIG without it): 32
+/// random bytes in a directory outside config.yaml's, named by `BUSBAR_MIGRATION_RECOVERY_KEY_FILE`, which
+/// step 1 reads into the plan's facts. Each test runs in its own process (nextest), so the variable is
+/// this test's. The returned directory holds the key until it drops.
+fn recovery_key(tag: &str) -> Scratch {
+    let external = Scratch::new(&format!("external-{tag}"));
+    let key = external.0.join("recovery");
+    std::fs::write(&key, busbar_contract::crypto::random::<32>().unwrap()).unwrap();
+    std::env::set_var(busbar_migrate::RECOVERY_KEY_FILE, &key);
+    external
+}
+
 /// A 1.5.5 deployment (no stamp).
 const CONFIG_1_5_5: &str = "listen: 127.0.0.1:0\nstore: {module: memory}\n";
 
@@ -277,6 +290,7 @@ fn the_planned_document_is_checked_interpolated_as_the_boot_reads_it() {
 fn a_stamped_boot_enters_nothing_and_an_unstamped_one_plans_writes_and_execs_once() {
     use busbar_migrate::counted::entries;
 
+    let _key = recovery_key("sz2");
     let scratch = Scratch::new("sz2");
     let config = scratch.config(CONFIG_1_5_5);
     let before = entries();
@@ -531,7 +545,11 @@ fn a_stamped_boot_writes_a_lifted_secret_to_its_file_before_naming_it() {
     })
     .expect("the written document is accepted");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), written);
-    assert_eq!(std::fs::read(&file).unwrap(), b"stamped-literal-1");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        encrypted,
+        "the sealed secret file is kept as the first boot wrote it"
+    );
 }
 
 /// A `.secret` file already holding other bytes is never overwritten, and config.yaml is then kept
@@ -1182,6 +1200,7 @@ store: {module: memory}
                 granting_key_row("vk_new", r#"["discovery_pool"]"#),
             ]),
         );
+        let _key = super::recovery_key("records-renamed-pool");
         let scratch = Scratch::new("records-renamed-pool");
         let config = scratch.config(RENAMED_POOL_1_5_5);
         let plan = super::step1(&config, false, false, &super::accept)
@@ -1227,6 +1246,7 @@ store: {module: memory}
     fn operator_edit_during_record_conversion_survives_publication() {
         let rt = runtime();
         let store = store(&rt);
+        let _key = super::recovery_key("records-publication-edit");
         let scratch = Scratch::new("records-publication-edit");
         let config = scratch.config(super::CONFIG_1_5_5);
         let plan = super::step1(&config, false, false, &super::accept)
@@ -1266,6 +1286,7 @@ store: {module: memory}
     fn step5_records_and_completes_its_attempt() {
         let rt = runtime();
         let store = store(&rt);
+        let _key = super::recovery_key("records-5s");
         let scratch = Scratch::new("records-5s");
         let config = scratch.config(super::CONFIG_1_5_5);
         let plan = super::step1(&config, false, false, &super::accept)

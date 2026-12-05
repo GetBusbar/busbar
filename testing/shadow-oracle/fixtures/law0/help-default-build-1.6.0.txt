@@ -40,6 +40,9 @@ USAGE:
                         durable namespace witness and never authorizes an ephemeral instance.
                         reauthorize requires explicit evidence that a new artifact/settings
                         vector leaves all principal outputs unchanged; never infers issuer continuity.
+    busbar --restore <config.yaml>
+                        restore the authenticated 1.5.5 rollback copy using the external key
+                        named by BUSBAR_MIGRATION_RECOVERY_KEY_FILE, then exit.
     busbar --generate-signing-key
                         mint a fresh ed25519 signing key (64 hex chars) to stdout with a paste-
                         ready auth.signing_key snippet on stderr; ZERO side effects, nothing is
