@@ -45,6 +45,12 @@ const FROZEN: [&str; 8] = [
 /// tests; this crate is also tested alone, without the engine tree): core 2.0 at the frozen generic fingerprint.
 const CORE_2_0: &str = "2.0 0xb80fd7004d6ec6ba";
 
+/// Core 2.1's generic fingerprint (`stamp::CORE_2_1_FP`), restated: the `generic.minor 1` revision line.
+const CORE_2_1_FP: u64 = 0xf437_a64c_212d_7a55;
+
+/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) as the owner froze it: core 2.2 leaves it byte-identical.
+const ABI_FROZEN_FP: u64 = 0xd3b9_c534_57c9_b530;
+
 /// The lines core 2.1 adds to the generic section, and its second-number line at 2.0 and at 2.1.
 const CORE_2_1_ADDED: [&str; 1] = ["#define BBC_GENERIC_NEED_FLAG_REC_SEALED ((uint32_t)0x8u)"];
 const CORE_MINOR_AT_2_0: &str = "#define BBC_GENERIC_CORE_MINOR ((uint32_t)0x0u)";
@@ -115,11 +121,59 @@ fn core_2_1_adds_rec_sealed_over_the_released_2_0_line() {
     );
 }
 
-/// The frozen part of the pin is untouched, and core 2.1 is pinned as a revision line: `generic.minor 1` with
-/// the 2.1 fingerprint the code computes.
+/// The lines core 2.2 adds to the generic section (owner, rc1 stage 2: the host algorithms an Oracle O5LOGON login
+/// needs), and its second-number line.
+const CORE_2_2_ADDED: [&str; 3] = [
+    "#define BBC_GENERIC_ALG_AES_CBC_DECRYPT ((uint32_t)0x65u)",
+    "#define BBC_GENERIC_ALG_AES_CBC_ENCRYPT ((uint32_t)0x64u)",
+    "#define BBC_GENERIC_ALG_PBKDF2_HMAC_SHA512 ((uint32_t)0x21u)",
+];
+const CORE_MINOR_AT_2_2: &str = "#define BBC_GENERIC_CORE_MINOR ((uint32_t)0x2u)";
+
+/// The generic section with core 2.2's lines taken back: the 2.1 section.
+fn at_2_1() -> String {
+    read("include/busbar/generic.h")
+        .lines()
+        .filter(|line| !CORE_2_2_ADDED.contains(line))
+        .map(|line| {
+            if line == CORE_MINOR_AT_2_2 {
+                CORE_MINOR_AT_2_1
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<&str>>()
+        .join("\n")
+}
+
+/// Core 2.2 is three host algorithms over the 2.1 line (PBKDF2_HMAC_SHA512 = 33, AES_CBC_ENCRYPT = 100,
+/// AES_CBC_DECRYPT = 101): the source speaks second number 2; the generic section carries their three lines and the
+/// moved second number and nothing else new (with those taken back it is the 2.1 section, CORE_2_1_FP); no struct,
+/// entry or kind moves, so every kind fingerprint stays.
+#[test]
+fn core_2_2_adds_the_host_cbc_and_pbkdf2_sha512_algorithms_over_core_2_1() {
+    assert_eq!(versions::CORE_MINOR, 2, "core speaks 2.2");
+    assert_eq!(versions::CORE_CONTRACT.speaks.second, 2);
+    let generic = read("include/busbar/generic.h");
+    let lines: Vec<&str> = generic.lines().collect();
+    assert!(lines.contains(&CORE_MINOR_AT_2_2));
+    for added in CORE_2_2_ADDED {
+        assert!(lines.contains(&added), "generic.h states `{added}`");
+    }
+    assert_eq!(fp_text(at_2_1().as_bytes()), CORE_2_1_FP);
+    assert_ne!(GENERIC_FP, CORE_2_1_FP, "core 2.2 has its own fingerprint");
+    assert_eq!(
+        GENERIC_FP, 0xc6e4_ff8c_d1b3_2340,
+        "the core 2.2 fingerprint"
+    );
+}
+
+/// The frozen part of the pin is untouched, core 2.1 stays its revision line `generic.minor 1` in both files, and
+/// core 2.2 is a revision line of abi.pin alone (`generic.minor 2` with GENERIC_FP): abi.frozen stays byte-identical.
 #[test]
 fn the_frozen_lines_stay_and_core_2_1_is_a_revision_line() {
-    let minor = format!("generic.minor 1 0x{GENERIC_FP:016x}");
+    let minor = format!("generic.minor 1 0x{CORE_2_1_FP:016x}");
+    let minor_2_2 = format!("generic.minor 2 0x{GENERIC_FP:016x}");
     for name in ["abi.frozen", "abi.pin"] {
         let text = read(name);
         let lines: Vec<&str> = text.lines().collect();
@@ -130,7 +184,17 @@ fn the_frozen_lines_stay_and_core_2_1_is_a_revision_line() {
             lines.contains(&minor.as_str()),
             "{name} pins core 2.1 as `{minor}`"
         );
+        assert_eq!(
+            lines.contains(&minor_2_2.as_str()),
+            name == "abi.pin",
+            "core 2.2 is pinned in abi.pin only, as `{minor_2_2}`"
+        );
     }
+    assert_eq!(
+        fp_text(read("abi.frozen").as_bytes()),
+        ABI_FROZEN_FP,
+        "abi.frozen is byte-identical to the frozen file (whitespace aside)"
+    );
     let generic = read("include/busbar/generic.h");
     assert_eq!(fp_text(generic.as_bytes()), GENERIC_FP);
 }

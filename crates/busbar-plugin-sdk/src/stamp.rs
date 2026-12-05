@@ -476,6 +476,27 @@ const fn put_engine(dst: &mut [u8], at: usize, v: EngineVersion) {
 mod tests {
     use super::*;
 
+    /// Stamping follows use (MAIN, rc1 stage 2): an image stamps core 2.2 (the source's own line, GENERIC_FP) only
+    /// when built with the feature `core-2-2`, the one way to reach the core 2.2 host algorithms; every other image
+    /// stamps core 2.1 at the 2.1 fingerprint, so it loads on a core 2.1 Engine. `sdk-standalone` runs this both
+    /// ways (`--no-default-features` and `--all-features`).
+    #[test]
+    fn an_image_stamps_core_2_2_only_when_it_can_call_a_core_2_2_algorithm() {
+        // Core 2.1: second number 1 at its generic fingerprint (`CORE_2_1_MINOR`, `CORE_2_1_FP`).
+        const AT_2_1: (u32, u64) = (1, 0xf437_a64c_212d_7a55);
+        assert_eq!((CORE, CORE_MINOR), (2, 2), "the source speaks core 2.2");
+        assert_ne!(AT_2_1.1, crate::fp::GENERIC_FP);
+        let want = if cfg!(feature = "core-2-2") {
+            (CORE_MINOR, crate::fp::GENERIC_FP)
+        } else {
+            AT_2_1
+        };
+        let bytes = emit(&spec("busbar-secret-env", false, "host")).0;
+        let minor = u32::from_le_bytes(bytes[60..64].try_into().expect("4"));
+        let wire = u64::from_le_bytes(bytes[48..56].try_into().expect("8"));
+        assert_eq!((minor, wire), want, "the emitted stamp names that line");
+    }
+
     fn spec<'a>(name: &'a str, out_of_process: bool, crypto: &'a str) -> Spec<'a> {
         Spec {
             kind: KindCode::Secret,
