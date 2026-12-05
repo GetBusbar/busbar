@@ -390,17 +390,6 @@
       "image": "libbusbar_hook_complexity_plugin.so",
       "lock_sha256": "3b5230d32b93714d9643e3cd4948ef5c3b443b557d69b741b0d6531cd84957ab",
       "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
-    },
-    {
-      "repo": "busbar-auth-scim",
-      "url": "https://git.getbusbar.dev/GetBusbar/busbar-auth-scim",
-      "commit": "43ee848d38ca3e0a8ab71a8b1722b1cd126cf54e",
-      "package": "busbar-auth-scim-plugin",
-      "kind": "auth",
-      "alias": "scim",
-      "image": "libbusbar_auth_scim_plugin.so",
-      "lock_sha256": "11610cee452a25d4d298980e2df31ee780bed0e792949256a48b72161fd76969",
-      "sdk": "64b59aaf6017e67b356160da7e41d9b3e730be80"
     }
   ],
   "c_witness": {
