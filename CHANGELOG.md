@@ -308,7 +308,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 - Rate cards are a dated history: a new card applies from its effective date, and spend already booked keeps the price in force when the request arrived. `GET /api/v1/admin/usage` reports `rate_card_version` and accepts `?as_of=`. Applying a config no longer reprices spend in the `/metrics` series. After a rate-card edit and a restart, key and group budget reads can differ from `/admin/usage` for the same consumption.
 - Fallback, least-bad and queue hops to an OpenAI Chat lane now bill streamed usage; expect spend to rise for traffic that fails over.
-- Gemini turns that use server-side tools bill the tool-use tokens in the input tier; every itemized Gemini count is ledgered, and an unexplained total gap is ledgered as `unitemized_tokens`.
+- Gemini turns that use server-side tools record tool-use prompt tokens separately as `tool_use_prompt_tokens`, and an unpriced tool-use class adds no charge; every itemized Gemini count is ledgered, and an unexplained total gap is ledgered as `unitemized_tokens`.
 - Every provider-reported count is ledgered under its own class: `classifications`, `web_fetch_requests`, `images`, `audio_ms` and Bedrock `guardrail_*`. An OpenAI transcription answered in its own dialect, billed nothing in 1.5.5, is now metered.
 - A stream that fails or is cancelled after its first byte keeps its charge for the tokens that streamed, and the request-budget unit is not returned.
 - A stream that dies mid-flight (an OpenAI-compatible inline error chunk, a Cohere `ERROR` finish) is no longer served and billed as a completed one; the breaker records the fault.
