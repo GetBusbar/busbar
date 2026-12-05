@@ -1237,6 +1237,7 @@ mod tests {
             "fn hmac_into(",
             "fn hmac_parts_into(",
             "fn pbkdf2_sha256_into(",
+            "fn pbkdf2_sha512_into(",
         ] {
             let declared = host_ext
                 .split_once(method)

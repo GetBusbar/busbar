@@ -587,8 +587,8 @@ fn a_core_2_0_image_loads_on_the_core_2_1_engine() {
         "pins/core.pin's first line is core 2.0"
     );
     assert_eq!(
-        CORE_CONTRACT.speaks.second, 1,
-        "this engine speaks core 2.1"
+        CORE_CONTRACT.speaks.second, 2,
+        "this engine speaks core 2.2"
     );
     assert_ne!(
         released.wire, CORE_CONTRACT.wire,
@@ -966,4 +966,97 @@ fn a_stated_engine_range_that_excludes_this_engine_is_refused_and_the_default_is
         s.engine_min = busbar_plugin_sdk::versions::ENGINE_ANY_MAX;
     });
     assert_eq!(refusal.code, RefusalCode::EngineRange);
+}
+
+/// Core 2.1's second number and generic fingerprint, the line an image that uses no core 2.2 algorithm stamps
+/// (`busbar_plugin_sdk::stamp::CORE_2_1_MINOR` and `CORE_2_1_FP`, restated so this test also reads before them).
+const CORE_2_1_MINOR: u32 = 1;
+const CORE_2_1_FP: u64 = 0xf437_a64c_212d_7a55;
+
+/// Core 2.2 (owner, rc1 stage 2), stamping follows use: an image that uses no core 2.2 algorithm stamps core 2.1 at
+/// the 2.1 fingerprint, and this engine, which speaks 2.2, admits it and remembers it as 2.1 (it knows REC_SEALED,
+/// 2.1, and nothing of 2.2). A 2.1 stamp carrying another fingerprint is refused as an altered contract, and a 2.2
+/// stamp at the 2.1 fingerprint likewise. An engine built for release admits 2.1 only as a released line.
+#[test]
+fn a_core_2_1_image_loads_on_the_core_2_2_engine() {
+    assert_eq!(
+        (CORE_CONTRACT.speaks.first, CORE_CONTRACT.speaks.second),
+        (2, 2),
+        "this engine speaks core 2.2"
+    );
+    assert_eq!(CORE_2_1_MINOR, 1);
+    assert_ne!(
+        CORE_2_1_FP, CORE_CONTRACT.wire,
+        "2.2 has its own fingerprint"
+    );
+    let mut stamp = own_stamp();
+    stamp.core_minor = CORE_2_1_MINOR;
+    stamp.core_layout = CORE_2_1_FP;
+    let accepted = agreed(&stamp, &CryptoFacts::FACADE).expect("a core 2.1 image loads");
+    assert_eq!(accepted.core_second, 1);
+    assert!(accepted.knows_core(1) && !accepted.knows_core(2));
+    // The engine's own core 2.2 line loads too.
+    let mut own = own_stamp();
+    own.core_minor = 2;
+    own.core_layout = CORE_CONTRACT.wire;
+    assert_eq!(
+        agreed(&own, &CryptoFacts::FACADE).map(|a| a.core_second),
+        Ok(2)
+    );
+    for (minor, wire) in [
+        (1, CORE_CONTRACT.wire),
+        (2, CORE_2_1_FP),
+        (1, CORE_2_1_FP ^ 1),
+    ] {
+        let refusal = refused(|s| {
+            s.core_minor = minor;
+            s.core_layout = wire;
+        });
+        assert_eq!(
+            (refusal.code, refusal.field),
+            (RefusalCode::Layout, "core_layout"),
+            "core 2.{minor} at {wire:#018x}"
+        );
+    }
+    // Release: only pins/core.pin's lines; 2.1 is admitted there only once it is a released line.
+    let claims = |minor, wire| crate::agree::Claims {
+        core: crate::agree::Claim {
+            version: busbar_plugin_sdk::versions::Version {
+                first: 2,
+                second: minor,
+            },
+            wire,
+        },
+        kind: KindCode::Secret,
+        of_kind: crate::agree::Claim {
+            version: secret_contract().speaks,
+            wire: busbar_plugin_sdk::secret::FP,
+        },
+    };
+    let release = crate::agree::agree(
+        busbar_plugin_sdk::versions::Build::Release,
+        &claims(1, CORE_2_1_FP),
+        &crate::released::core(),
+        &secret_contract(),
+    );
+    let released_2_1 = crate::released::CORE
+        .iter()
+        .any(|line| line.version.second == 1 && line.wire == CORE_2_1_FP);
+    assert_eq!(release.is_ok(), released_2_1, "{release:?}");
+}
+
+/// Stamping follows use, at the source: `plugin!` stamps core 2.2 only with the sdk feature `core-2-2` (the one way
+/// to reach the core 2.2 `HostExt` methods); this workspace enables it for no plugin, so its images stamp 2.1.
+#[test]
+fn an_image_that_uses_no_core_2_2_item_stamps_core_2_1() {
+    assert_eq!(
+        CORE_CONTRACT.speaks.second, 2,
+        "this engine speaks core 2.2, above the line the image stamps"
+    );
+    let stamp = own_stamp();
+    assert_eq!(
+        (stamp.core_minor, stamp.core_layout),
+        (CORE_2_1_MINOR, CORE_2_1_FP),
+        "a plugin without the sdk feature `core-2-2` stamps core 2.1 (no workspace crate may enable it)"
+    );
 }
