@@ -287,6 +287,10 @@ struct Seat {
 }
 
 /// The registrations `members` (name -> registration) of one plane instance, owned by `owner`.
+fn sj(v: &Value) -> busbar_contract::secure::SecureJson {
+    busbar_contract::secure::SecureJson::from_value(v).expect("the settings tree fits")
+}
+
 fn seat(owner: u64, members: Value) -> Seat {
     seat_of(owner, compose(members).expect("the seat composes"))
 }
@@ -527,7 +531,7 @@ fn a_self_signed_leaf_as_its_member_root_is_reached_under_its_pin_and_refused_un
 fn compose(members: Value) -> Result<SeatMemberSet, String> {
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
-        &json!({ "members": members }),
+        &sj(&json!({ "members": members })),
         MEMBERS,
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -543,7 +547,7 @@ fn compose_with(
 ) -> Result<SeatMemberSet, String> {
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
-        &json!({ "members": members }),
+        &sj(&json!({ "members": members })),
         MEMBERS,
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -651,7 +655,7 @@ fn legacy_identity_selector_does_not_parse_member_tls_bundle() {
     });
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
-        &json!({"members": {"member": member.clone()}}),
+        &sj(&json!({"members": {"member": member.clone()}})),
         MEMBERS,
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -661,14 +665,17 @@ fn legacy_identity_selector_does_not_parse_member_tls_bundle() {
     assert!(anchors.extra_anchors.is_empty());
     assert!(anchors.client_identity.is_none());
     assert!(anchors.key_pin.is_none());
-    assert_eq!(
-        split.visible_bag["members"]["member"]["client_identity"], member["client_identity"],
+    assert!(
+        split
+            .visible_bag
+            .pointer("/members/member/client_identity")
+            .is_some_and(|v| v.same_value(&member["client_identity"])),
         "the plane's own identity text is left to the plane"
     );
-    assert_eq!(
-        split.visible_bag["members"]["member"]["ca_cert_pem"],
-        member["ca_cert_pem"]
-    );
+    assert!(split
+        .visible_bag
+        .pointer("/members/member/ca_cert_pem")
+        .is_some_and(|v| v.same_value(&member["ca_cert_pem"])));
 }
 
 /// An identity is a whole thing: a registration whose `tls.client_identity` names only a key (no certificate) does
@@ -701,7 +708,7 @@ fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections
     });
     let refused = busbar_kernel::upstreams::declared(
         INSTANCE,
-        &candidate,
+        &sj(&candidate),
         MEMBERS,
         &busbar_kernel::plugin_config::upstream_anchor,
     )
@@ -716,14 +723,17 @@ fn member_tls_rules_reject_candidate_before_apply_and_ignore_unselected_sections
     });
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
-        &unselected,
+        &sj(&unselected),
         MEMBERS,
         &busbar_kernel::plugin_config::upstream_anchor,
     )
     .expect("an unselected section is not judged");
     assert_eq!(split.definitions.len(), 0, "it makes no member");
-    assert_eq!(
-        split.visible_bag["elsewhere"], unselected["elsewhere"],
+    assert!(
+        split
+            .visible_bag
+            .pointer("/elsewhere")
+            .is_some_and(|v| v.same_value(&unselected["elsewhere"])),
         "it stays in the plane's bag as written"
     );
 }

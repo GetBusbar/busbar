@@ -142,6 +142,7 @@ async fn plane_slot_is_none_when_the_plane_is_not_configured() {
         module,
         settings: busbar_contract::json::from_value(&settings).expect("product settings object"),
         insecure_transport: None,
+        private_reach: None,
     });
     let plugin_config = plugins::trusted_config(&directory);
     let rules = Arc::new(crate::root::door_steps::Rules::default())

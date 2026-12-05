@@ -239,6 +239,7 @@ pub async fn admit_in_process(directory: &Path) -> Owner {
         token_exchange_upstreams: &[],
         route_auth: None,
         expected_units: None,
+        private_reach: &[],
     };
     let backend = stores
         .open(&spec, Arc::new(|| Box::new(busbar_kernel::seal::lend())))

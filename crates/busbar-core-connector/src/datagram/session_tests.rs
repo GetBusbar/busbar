@@ -2032,3 +2032,162 @@ fn heard_addresses_named_as_targets_count_toward_the_lifetime_cap() {
     assert!(r.audited().is_empty(), "not judged: no refusal row");
     assert_eq!(r.s.paths.targeted_made(), MAX_TARGETED_PATHS);
 }
+
+/// What the far end opened of the session's sealed sends.
+fn opened(far_end: &FarEnd) -> Vec<Vec<u8>> {
+    far_end
+        .seen
+        .iter()
+        .filter_map(|s| match s {
+            SecureStep::Opened(bytes) => Some(bytes.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the transport was handed `bytes` as an opened (secured) datagram.
+fn opened_for_transport(r: &Rig, bytes: &[u8]) -> bool {
+    r.seen()
+        .iter()
+        .any(|s| matches!(s, Seen::Datagram { secured: true, bytes: b, .. } if b == bytes))
+}
+
+#[test]
+fn the_dtls_association_follows_an_ice_rebind_to_another_verified_path() {
+    // RFC 8842 §6: every ICE candidate of a component is part of the same DTLS association, so a change of the
+    // selected candidate pair is not a new association. The far end keeps its one association while its records
+    // arrive from (and go to) whichever verified path ICE selected.
+    let mut far_end = FarEnd::new(SecureRole::Client, far(1));
+    let mut r = rig(Setup {
+        replies: vec![(
+            When::Datagram,
+            vec![
+                Out::Proven(1),
+                Out::Bind(1, None),
+                Out::Secure {
+                    path: 1,
+                    role: wire::DTLS_SERVER,
+                    digest: far_end.digest(),
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"check", 0);
+    far_end.pump(&mut r, 0);
+    assert!(far_end
+        .seen
+        .iter()
+        .any(|s| matches!(s, SecureStep::Keyed(_))));
+
+    // A second candidate pair is verified; DTLS stays on the association made on path 1.
+    r.reply(When::Datagram, vec![Out::Proven(2)]);
+    r.hear(far(2), b"check", 1);
+    assert_eq!(r.told(wire::PATH_VERIFIED).len(), 2);
+
+    // The far end moved to the new pair before the transport rebinds: its records arrive on path 2.
+    let mut out = Vec::new();
+    far_end.dtls.seal(b"from-the-new-pair", &mut out).unwrap();
+    for step in out {
+        if let SecureStep::Send(record) = step {
+            r.hear(far(2), &record, 1);
+        }
+    }
+    assert!(
+        opened_for_transport(&r, b"from-the-new-pair"),
+        "a record of the session's association that arrives on another verified path is opened"
+    );
+
+    // PATH_REBIND to path 2: a secured send there is sealed by the same association and reaches the far end.
+    r.reply(
+        When::Datagram,
+        vec![
+            Out::Bind(2, Some(1)),
+            Out::Send {
+                path: 2,
+                secured: true,
+                bytes: b"to-the-new-pair",
+            },
+        ],
+    );
+    r.hear(far(2), b"check", 2);
+    assert!(r.told(wire::PATH_BOUND).contains(&(2, far(2).to_string())));
+    let to_new = r.sends().iter().filter(|(to, _)| *to == far(2)).count();
+    assert_eq!(to_new, 1, "the sealed send went out on the rebound path");
+    far_end.addr = far(2);
+    far_end.taken = 0;
+    far_end.pump(&mut r, 2);
+    assert_eq!(opened(&far_end), vec![Vec::from(&b"to-the-new-pair"[..])]);
+
+    // During the transition a record still arriving on the old admitted path is opened too.
+    let mut out = Vec::new();
+    far_end
+        .dtls
+        .seal(b"late-on-the-old-pair", &mut out)
+        .unwrap();
+    for step in out {
+        if let SecureStep::Send(record) = step {
+            r.hear(far(1), &record, 2);
+        }
+    }
+    assert!(opened_for_transport(&r, b"late-on-the-old-pair"));
+    assert_eq!(r.s.dropped(), 0);
+    assert_eq!(r.s.security.len(), 1, "one association for the session");
+}
+
+#[test]
+fn a_record_from_an_unverified_path_never_reaches_the_sessions_association() {
+    let mut far_end = FarEnd::new(SecureRole::Client, far(1));
+    let mut r = rig(Setup {
+        replies: vec![(
+            When::Datagram,
+            vec![
+                Out::Proven(1),
+                Out::Bind(1, None),
+                Out::Secure {
+                    path: 1,
+                    role: wire::DTLS_SERVER,
+                    digest: far_end.digest(),
+                },
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.hear(far(1), b"check", 0);
+    far_end.pump(&mut r, 0);
+
+    // Path 2 is heard but never verified: what it sends is the session's own, clear, and a secured send to it
+    // (or a rebind to it) is refused.
+    let mut out = Vec::new();
+    far_end.dtls.seal(b"spoofed", &mut out).unwrap();
+    let record = out
+        .into_iter()
+        .find_map(|s| match s {
+            SecureStep::Send(record) => Some(record),
+            _ => None,
+        })
+        .unwrap();
+    r.reply(
+        When::Datagram,
+        vec![
+            Out::Bind(2, Some(1)),
+            Out::Send {
+                path: 2,
+                secured: true,
+                bytes: b"secret",
+            },
+        ],
+    );
+    r.hear(far(2), &record, 1);
+    assert!(!opened_for_transport(&r, b"spoofed"));
+    assert!(r.seen().contains(&Seen::Datagram {
+        path: 2,
+        secured: false,
+        bytes: record,
+    }));
+    assert!(r
+        .told(wire::PATH_REJECTED)
+        .contains(&(2, far(2).to_string())));
+    assert!(r.sends().iter().all(|(to, _)| *to != far(2)));
+    assert_eq!(r.s.dropped(), 1);
+}
