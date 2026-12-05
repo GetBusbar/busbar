@@ -239,12 +239,16 @@ struct Seat {
     _harness: Harness,
 }
 
+fn sj(v: &busbar_contract::json::Value) -> busbar_contract::secure::SecureJson {
+    busbar_contract::secure::SecureJson::from_value(v).expect("the settings tree fits")
+}
+
 fn seat(owner: u64, addr: SocketAddr, pki: &Pki) -> Seat {
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
-        &json!({ "members": {
+        &sj(&json!({ "members": {
             "far": {"url": format!("https://{addr}/stream"), "tls": {"trust": pki.ca_pem.as_str()}},
-        }}),
+        }})),
         MEMBERS,
         &busbar_kernel::plugin_config::upstream_anchor,
     )
