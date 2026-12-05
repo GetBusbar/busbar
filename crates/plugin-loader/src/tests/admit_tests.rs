@@ -9,7 +9,9 @@ use busbar_plugin_sdk::fail::Fail;
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::need::ChainBytes;
 use busbar_plugin_sdk::plugin::{Endpoints, Open};
-use busbar_plugin_sdk::stamp::{emit, Spec, STAMP_CORE_FP, STAMP_CORE_MINOR};
+use busbar_plugin_sdk::stamp::{
+    emit, Spec, CORE_2_1_FP, CORE_2_1_MINOR, STAMP_CORE_FP, STAMP_CORE_MINOR,
+};
 use busbar_plugin_sdk::types::Str;
 use busbar_plugin_sdk::versions::CORE_CONTRACT;
 
@@ -973,11 +975,6 @@ fn a_stated_engine_range_that_excludes_this_engine_is_refused_and_the_default_is
     });
     assert_eq!(refusal.code, RefusalCode::EngineRange);
 }
-
-/// Core 2.1's second number and generic fingerprint, the line an image that uses no core 2.2 algorithm stamps
-/// (`busbar_plugin_sdk::stamp::CORE_2_1_MINOR` and `CORE_2_1_FP`, restated so this test also reads before them).
-const CORE_2_1_MINOR: u32 = 1;
-const CORE_2_1_FP: u64 = 0xf437_a64c_212d_7a55;
 
 /// Core 2.2 (owner, rc1 stage 2), stamping follows use: an image that uses no core 2.2 algorithm stamps core 2.1 at
 /// the 2.1 fingerprint, and this engine, which speaks 2.2, admits it and remembers it as 2.1 (it knows REC_SEALED,
