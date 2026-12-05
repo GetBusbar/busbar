@@ -107,6 +107,14 @@ const CORE_BASE: u64 = 0xb80f_d700_4d6e_c6ba;
 /// own), and no toolchain line is needed (no fingerprint depends on how the compiler spells tokens).
 fn computed() -> String {
     let mut want = format!("generic {CORE} 0x{CORE_BASE:016x}\n");
+    // Every earlier core second number this source still stamps (core 2.1: stamping follows use), then the one it
+    // speaks, each at its own fingerprint.
+    for line in versions::CORE_CONTRACT.stamped {
+        want.push_str(&format!(
+            "generic.minor {} 0x{:016x}\n",
+            line.version.second, line.wire
+        ));
+    }
     want.push_str(&format!(
         "generic.minor {} 0x{GENERIC_FP:016x}\n",
         versions::CORE_MINOR
@@ -121,12 +129,39 @@ fn computed() -> String {
     want
 }
 
-/// The freeze: the pin is the frozen file, byte for byte.
+/// The freeze: the pin is the frozen file, byte for byte, but for the core revision lines (`generic.minor <n>`) the
+/// source added above the frozen file's (core 2.2, owner, rc1 stage 2: the frozen file stays byte-identical and the
+/// pin gains the line). Those appended lines are consecutive second numbers, the last the one the source speaks; with
+/// them taken out the pin is the frozen file. Nothing else may differ.
 #[test]
 fn the_pin_is_the_frozen_interface() {
+    let frozen = read("abi.frozen");
+    let minor_of = |line: &str| -> Option<u32> {
+        line.strip_prefix("generic.minor ")?
+            .split(' ')
+            .next()?
+            .parse()
+            .ok()
+    };
+    let frozen_top = frozen.lines().filter_map(minor_of).max().unwrap_or(0);
+    let pin = read("abi.pin");
+    let added: Vec<u32> = pin
+        .lines()
+        .filter_map(minor_of)
+        .filter(|&minor| minor > frozen_top)
+        .collect();
+    let want: Vec<u32> = (frozen_top + 1..=versions::CORE_MINOR).collect();
     assert_eq!(
-        read("abi.pin"),
-        read("abi.frozen"),
+        added, want,
+        "abi.pin's core revision lines above abi.frozen's are each second number up to the one the source speaks"
+    );
+    let less_added: String = pin
+        .lines()
+        .filter(|line| minor_of(line).is_none_or(|minor| minor <= frozen_top))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        less_added, frozen,
         "crates/busbar-plugin-sdk/abi.pin moved away from crates/busbar-plugin-sdk/abi.frozen: the plugin interface is frozen; an interface change moves \
          both in a commit carrying `Owner-Ruling: <inbox id>`"
     );

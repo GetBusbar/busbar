@@ -801,6 +801,52 @@ compiled-in backend would. Signing answers "is this the artifact its publisher s
 and current"; it does not sandbox the publisher. Allowlist publishers you would be willing to link
 into the binary.
 
+## Cryptography in plugins
+
+Owner rule (5 Dec 2026), binding on every first-party plugin:
+
+- **All cryptography goes through the Engine's host crypto**: `busbar_plugin_sdk::host::HostExt` and the
+  `host::alg` numbers. In a FIPS build that is the validated AWS-LC module; in every build it is the one
+  backend the Engine was built with.
+- **No direct crypto crate in a plugin's shipped graph**: no RustCrypto crate (`aes`, `cbc`, `des`, `md-5`,
+  `sha1`, `sha2`, `hmac`, `pbkdf2`, ...), no `ring`, `openssl`, `rustls` or `aws-lc-*`. A crypto crate may
+  appear only under `[dev-dependencies]`, for a host test double.
+- **A missing algorithm is an additive host extension, never a crate.** The first such extension is core 2.2
+  (below).
+- **FIPS hosts refuse non-approved algorithms** (MD5, DES, MD4). The host answers `UNAVAILABLE`
+  (`CryptoErr::Unavailable`; `?` turns it into REFUSED `R_UNSUPPORTED`), and DES and MD4 have no host
+  algorithm number at all (`INVALID` on every host). The plugin must refuse that protocol mode with a clear
+  error of its own (for example, "md5 password authentication is unavailable on a FIPS Engine; use SCRAM"),
+  never fall back to its own code.
+- Enforced by busbar-ci `templates/plugin.yml` `.crypto-graph`; the contract is busbar-ci
+  `docs/PLUGIN-PINNING.md` section 10. Exceptions only by owner decision.
+
+### Core 2.2 host algorithms (stamping follows use)
+
+Core 2.2 adds three host algorithms, additive over core 2.1 (no struct, entry or kind layout changes):
+
+| `host::alg` | Number | Request | Answer |
+|---|---|---|---|
+| `PBKDF2_HMAC_SHA512` | 33 | key = password (RAW), data = salt, param = iterations 1..=10,000,000 | 64 bytes |
+| `AES_CBC_ENCRYPT` | 100 | key = RAW 32 bytes, aux = 16-byte IV, data = whole 16-byte blocks | same length |
+| `AES_CBC_DECRYPT` | 101 | as `AES_CBC_ENCRYPT` | same length (plaintext, wiped like `aead_open_into`) |
+
+CBC is raw: no padding is added or removed, so the plugin pads. The SDK methods sit behind the SDK feature
+`core-2-2`:
+
+```rust
+fn pbkdf2_sha512_into(&self, password: &[u8], salt: &[u8], iterations: u32, out: &mut Digest) -> Result<(), CryptoErr>;
+fn aes_cbc_encrypt_into(&self, key: &[u8; 32], iv: &[u8; 16], data: &[u8], out: &mut Vec<u8>) -> Result<(), CryptoErr>;
+fn aes_cbc_decrypt_into(&self, key: &[u8; 32], iv: &[u8; 16], data: &[u8], out: &mut Vec<u8>) -> Result<(), CryptoErr>;
+```
+
+Enabling `core-2-2` is also what makes `plugin!` stamp core 2.2. A plugin built without it stamps core 2.1,
+exactly as before, and keeps loading on a 2.1 Engine; a plugin built with it needs an Engine that speaks
+core 2.2 (a 2.1 Engine refuses it at load, naming both versions). A C plugin stamps `BB_CORE_MINOR` /
+`BB_GENERIC_FP` (2.1), or `BB_CORE_MINOR_2_2` / `BB_GENERIC_FP_2_2` when it calls a core 2.2 algorithm. A
+FIPS backend applies SP 800-132 to PBKDF2-HMAC-SHA512 as it does to SHA-256 (a password of at least 14 bytes,
+a salt of at least 16 bytes, 1,000 to 10,000 iterations) and answers anything outside it `UNAVAILABLE`.
+
 ## Plugin secrets
 
 A plugin declares the opaque credential fields it needs in its settings schema. Core resolves

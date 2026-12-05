@@ -94,7 +94,7 @@ fn sha256_feed(feed: &mut Feed<'_>) -> [u8; 32] {
     hash.finish()
 }
 
-/// PBKDF2's iteration bound (§5 `alg::PBKDF2_HMAC_SHA256`).
+/// PBKDF2's iteration bound (§5 `alg::PBKDF2_HMAC_SHA256`, and core 2.2's `alg::PBKDF2_HMAC_SHA512`).
 const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 
 /// The one map from the facade's `Error` to `crypto_status` (§5.2). Round 23: a self-test failure is RNG (a
@@ -151,7 +151,8 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
     let forms: &[u32] = match r.alg {
         alg::SHA256 | alg::SHA384 | alg::SHA512 | alg::SHA1 | alg::MD5 => &[],
         alg::HMAC_SHA256 | alg::HMAC_SHA384 | alg::HMAC_SHA512 | alg::HMAC_SHA1 => &[RAW],
-        alg::PBKDF2_HMAC_SHA256 | alg::AES_CTR => &[RAW],
+        alg::PBKDF2_HMAC_SHA256 | alg::PBKDF2_HMAC_SHA512 | alg::AES_CTR => &[RAW],
+        alg::AES_CBC_ENCRYPT | alg::AES_CBC_DECRYPT => &[RAW],
         alg::AEAD_SEAL | alg::AEAD_OPEN | alg::AEAD_SEAL_EXPLICIT => &[RAW],
         alg::VERIFY_RS256
         | alg::VERIFY_RS384
@@ -181,6 +182,13 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
         alg::PBKDF2_HMAC_SHA256 => match u32::try_from(r.param) {
             Ok(iterations) if PBKDF2_ITERATIONS.contains(&iterations) => written(32, |out| {
                 crypto::pbkdf2_hmac_sha256(r.key, r.data, iterations, out)
+            }),
+            _ => CryptoOut::status(status::INVALID),
+        },
+        // Core 2.2.
+        alg::PBKDF2_HMAC_SHA512 => match u32::try_from(r.param) {
+            Ok(iterations) if PBKDF2_ITERATIONS.contains(&iterations) => written(64, |out| {
+                crypto::pbkdf2_hmac_sha512(r.key, r.data, iterations, out)
             }),
             _ => CryptoOut::status(status::INVALID),
         },
@@ -215,6 +223,24 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
             }),
             Err(_) => CryptoOut::status(status::INVALID),
         },
+        // Core 2.2: raw AES-256-CBC. The decrypted output is plaintext key material: `written`'s scratch is zeroed
+        // on drop, as AEAD_OPEN's is.
+        alg::AES_CBC_ENCRYPT => {
+            match (<&[u8; 32]>::try_from(r.key), <&[u8; 16]>::try_from(r.aux)) {
+                (Ok(key), Ok(iv)) => written(r.data.len(), |out| {
+                    crypto::aes_cbc::encrypt(key, iv, r.data, out)
+                }),
+                _ => CryptoOut::status(status::INVALID),
+            }
+        }
+        alg::AES_CBC_DECRYPT => {
+            match (<&[u8; 32]>::try_from(r.key), <&[u8; 16]>::try_from(r.aux)) {
+                (Ok(key), Ok(iv)) => written(r.data.len(), |out| {
+                    crypto::aes_cbc::decrypt(key, iv, r.data, out)
+                }),
+                _ => CryptoOut::status(status::INVALID),
+            }
+        }
         alg::RSA_OAEP_SHA1_ENCRYPT => copied(crypto::legacy::rsa_oaep_sha1_encrypt(r.key, r.data)),
         _ => CryptoOut::status(status::INVALID),
     }
