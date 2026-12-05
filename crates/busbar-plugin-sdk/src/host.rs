@@ -107,6 +107,28 @@ fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CryptoErr> {
     Ok(())
 }
 
+/// One raw AES-256-CBC call (`alg::AES_CBC_ENCRYPT` or `AES_CBC_DECRYPT`, core 2.2): whole blocks only, checked
+/// before any call; the answer, exactly as long as `data`, appended to `out` as I11 requires (wiping, so a decrypted
+/// block is never left behind in a freed allocation).
+#[cfg(feature = "core-2-2")]
+fn aes_cbc(
+    code: u32,
+    host: &Host,
+    key: &[u8; 32],
+    iv: &[u8; 16],
+    data: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), CryptoErr> {
+    if !data.len().is_multiple_of(16) {
+        return Err(CryptoErr::Invalid);
+    }
+    let r = CryptoReq {
+        aux: Bytes::new(iv),
+        ..req(code, key_form::RAW, key, data)
+    };
+    call(host, &r, |lent| append(out, sized(lent, data.len())?))
+}
+
 /// The answer block of `core_service::HMAC_PARTS` as the MAC of `len` bytes: a `crypto_status`, then, only
 /// when it is OK, exactly the tag. A block shorter than a status, and an OK status followed by a tag of
 /// any other length, are a host bug, never a short value (Err(Rng)); a non-OK status is its error whatever
@@ -142,6 +164,9 @@ pub mod alg {
     pub const HMAC_SHA1: u32 = 19;
     /// key = password, data = salt, param = iterations (1..=10_000_000). Out = 32 bytes.
     pub const PBKDF2_HMAC_SHA256: u32 = 32;
+    /// Core 2.2 (Oracle O5LOGON): key = password, data = salt, param = iterations (1..=10_000_000).
+    /// Out = 64 bytes. A FIPS backend refuses parameters outside SP 800-132 (UNAVAILABLE).
+    pub const PBKDF2_HMAC_SHA512: u32 = 33;
     // Verify: key in key_form (allowed forms per alg in §5.2), data = message, aux = signature. status OK or BAD.
     pub const VERIFY_RS256: u32 = 48;
     pub const VERIFY_RS384: u32 = 49;
@@ -170,6 +195,11 @@ pub mod alg {
     /// AES-CTR keystream XOR (SRTP AES-CM): key = 16 or 32 bytes, aux = 16-byte initial counter block,
     /// data = in. Out = same length.
     pub const AES_CTR: u32 = 99;
+    /// Core 2.2 (Oracle O5LOGON): raw AES-256-CBC encrypt, no padding (the caller pads). key = RAW
+    /// 32 bytes, aux = 16-byte IV, data = a whole number of 16-byte blocks. Out = same length.
+    pub const AES_CBC_ENCRYPT: u32 = 100;
+    /// Core 2.2: raw AES-256-CBC decrypt, as AES_CBC_ENCRYPT. Out = plaintext (key material: wiped).
+    pub const AES_CBC_DECRYPT: u32 = 101;
     /// RSA-OAEP with SHA-1 and MGF1-SHA1, encrypt only (a database full password auth over plaintext
     /// TCP): key = SPKI_DER public key, data = plaintext. Out = ciphertext. Facade `legacy::rsa_oaep_sha1_encrypt`.
     pub const RSA_OAEP_SHA1_ENCRYPT: u32 = 112;
@@ -562,6 +592,18 @@ pub trait HostExt {
         iterations: u32,
         out: &mut Digest,
     ) -> Result<(), CryptoErr>;
+    /// Core 2.2 (feature `core-2-2`, which makes `plugin!` stamp core 2.2): PBKDF2-HMAC-SHA512, 64 bytes written in
+    /// place like `pbkdf2_sha256_into`. `iterations` outside 1..=10,000,000 is Err(Invalid) from the host; a FIPS
+    /// backend refuses parameters outside SP 800-132 (a salt under 16 bytes, for one) with Err(Unavailable). A
+    /// core 2.1 Engine answers Err(Invalid): it has no such algorithm.
+    #[cfg(feature = "core-2-2")]
+    fn pbkdf2_sha512_into(
+        &self,
+        password: &[u8],
+        salt: &[u8],
+        iterations: u32,
+        out: &mut Digest,
+    ) -> Result<(), CryptoErr>;
     /// rc.2 HOSTDIGEST: a running digest the host keeps for this instance (`alg::DIGEST_START`), fed with
     /// [`HashStream::update`] as bytes arrive, over any number of calls and entries, and ended with
     /// [`HashStream::finish_into`]. `Md5` is Err(Invalid) before any call; past `digest_stream::MAX_OPEN`
@@ -610,6 +652,27 @@ pub trait HostExt {
     fn aes_ctr_into(
         &self,
         key: &[u8],
+        iv: &[u8; 16],
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), CryptoErr>;
+    /// Core 2.2 (feature `core-2-2`): appends raw AES-256-CBC encryption of `data` to `out` (I11), no padding: the
+    /// caller pads. `data` that is not a whole number of 16-byte blocks is Err(Invalid) before any call.
+    #[cfg(feature = "core-2-2")]
+    fn aes_cbc_encrypt_into(
+        &self,
+        key: &[u8; 32],
+        iv: &[u8; 16],
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), CryptoErr>;
+    /// Core 2.2 (feature `core-2-2`): appends raw AES-256-CBC decryption of `data` to `out` (I11), wiping any block
+    /// it leaves behind, as `aead_open_into`: the plaintext is key material. No padding is removed. `data` that is
+    /// not a whole number of 16-byte blocks is Err(Invalid) before any call.
+    #[cfg(feature = "core-2-2")]
+    fn aes_cbc_decrypt_into(
+        &self,
+        key: &[u8; 32],
         iv: &[u8; 16],
         data: &[u8],
         out: &mut Vec<u8>,
@@ -783,6 +846,21 @@ impl HostExt for Host {
         };
         call(self, &r, |lent| out.fill(lent, 32))
     }
+    #[cfg(feature = "core-2-2")]
+    fn pbkdf2_sha512_into(
+        &self,
+        password: &[u8],
+        salt: &[u8],
+        iterations: u32,
+        out: &mut Digest,
+    ) -> Result<(), CryptoErr> {
+        out.wipe();
+        let r = CryptoReq {
+            param: u64::from(iterations),
+            ..req(alg::PBKDF2_HMAC_SHA512, key_form::RAW, password, salt)
+        };
+        call(self, &r, |lent| out.fill(lent, 64))
+    }
     fn hash_stream(&self, h: Hash) -> Result<HashStream<'_>, CryptoErr> {
         if h == Hash::Md5 {
             return Err(CryptoErr::Invalid);
@@ -930,6 +1008,26 @@ impl HostExt for Host {
             ..req(alg::AES_CTR, key_form::RAW, key, data)
         };
         call(self, &r, |lent| append(out, sized(lent, data.len())?))
+    }
+    #[cfg(feature = "core-2-2")]
+    fn aes_cbc_encrypt_into(
+        &self,
+        key: &[u8; 32],
+        iv: &[u8; 16],
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), CryptoErr> {
+        aes_cbc(alg::AES_CBC_ENCRYPT, self, key, iv, data, out)
+    }
+    #[cfg(feature = "core-2-2")]
+    fn aes_cbc_decrypt_into(
+        &self,
+        key: &[u8; 32],
+        iv: &[u8; 16],
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), CryptoErr> {
+        aes_cbc(alg::AES_CBC_DECRYPT, self, key, iv, data, out)
     }
     fn rsa_oaep_sha1_encrypt(
         &self,
@@ -1275,6 +1373,79 @@ mod tests {
         );
         assert_eq!(out, [1, 2], "nothing is appended on Err");
         assert_eq!(seen().len(), 5);
+    }
+
+    /// Core 2.2 (feature `core-2-2`): each method is one `crypto` call with the request the alg defines, its answer
+    /// copied out before return (the arena is overwritten first); a partial CBC block is Err(Invalid) before any
+    /// call; an answer of another length is Err(Rng) and leaves nothing; a host without the algorithms (core 2.1)
+    /// answers INVALID, which is Err(Invalid).
+    #[cfg(feature = "core-2-2")]
+    #[test]
+    fn core_2_2_methods_marshal_one_request_and_copy_the_answer_out() {
+        let lent: Vec<u8> = (1..=64).collect();
+        reply(crypto_status::OK, &lent);
+        let mut out = Digest::empty();
+        assert_eq!(
+            HOST.pbkdf2_sha512_into(b"pw", b"salt", 4096, &mut out),
+            Ok(())
+        );
+        let req = one();
+        assert_eq!(
+            out.as_slice(),
+            &lent[..],
+            "intact after the arena is overwritten"
+        );
+        assert_eq!(
+            (req.alg, req.key_form, req.param, req.key, req.data, req.aux),
+            (
+                alg::PBKDF2_HMAC_SHA512,
+                key_form::RAW,
+                4096,
+                b"pw".to_vec(),
+                b"salt".to_vec(),
+                vec![]
+            )
+        );
+        reply(crypto_status::OK, &[7; 32]);
+        assert_eq!(
+            HOST.pbkdf2_sha512_into(b"pw", b"salt", 4096, &mut out),
+            Err(CryptoErr::Rng)
+        );
+        seen();
+        assert!(out.as_slice().is_empty(), "a short answer leaves nothing");
+
+        let (key, iv) = ([1_u8; 32], [2_u8; 16]);
+        for (cbc, code) in [(true, alg::AES_CBC_ENCRYPT), (false, alg::AES_CBC_DECRYPT)] {
+            let call = |data: &[u8], out: &mut Vec<u8>| {
+                if cbc {
+                    HOST.aes_cbc_encrypt_into(&key, &iv, data, out)
+                } else {
+                    HOST.aes_cbc_decrypt_into(&key, &iv, data, out)
+                }
+            };
+            let mut out = vec![9];
+            reply(crypto_status::OK, &[5; 32]);
+            assert_eq!(call(&[4; 32], &mut out), Ok(()));
+            let req = one();
+            assert_eq!(out[0], 9, "appended after what `out` held");
+            assert_eq!(out[1..], [5; 32]);
+            assert_eq!(
+                (req.alg, req.key_form, req.key, req.data, req.aux),
+                (code, key_form::RAW, key.to_vec(), vec![4; 32], iv.to_vec())
+            );
+            assert_eq!(call(&[4; 31], &mut out), Err(CryptoErr::Invalid));
+            assert!(seen().is_empty(), "a partial block never reaches the host");
+            reply(crypto_status::OK, &[5; 16]);
+            assert_eq!(call(&[4; 32], &mut out), Err(CryptoErr::Rng));
+            seen();
+            assert_eq!(out.len(), 33, "nothing is appended on Err");
+            reply(crypto_status::INVALID, &[]);
+            assert_eq!(call(&[4; 16], &mut out), Err(CryptoErr::Invalid));
+            seen();
+            reply(crypto_status::UNAVAILABLE, &[]);
+            assert_eq!(call(&[4; 16], &mut out), Err(CryptoErr::Unavailable));
+            seen();
+        }
     }
 
     #[test]

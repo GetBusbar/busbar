@@ -154,3 +154,72 @@ pub mod aes_ctr {
         Ok(())
     }
 }
+
+/// Raw AES-256-CBC (NIST SP 800-38A §6.2), no padding (the caller pads): a legacy database login
+/// (Oracle O5LOGON) only.
+pub mod aes_cbc {
+    use aws_lc_rs::cipher::{
+        DecryptingKey, DecryptionContext, EncryptingKey, EncryptionContext, UnboundCipherKey,
+        AES_256,
+    };
+    use aws_lc_rs::iv::FixedLength;
+    use zeroize::Zeroize as _;
+
+    use crate::Error;
+
+    /// The length rule both directions share: whole 16-byte blocks, `out` exactly as long.
+    fn lengths(input: &[u8], out: &[u8]) -> Result<(), Error> {
+        if !input.len().is_multiple_of(16) {
+            return Err(Error::Invalid(
+                "AES-CBC input is not a whole number of 16-byte blocks",
+            ));
+        }
+        if out.len() != input.len() {
+            return Err(Error::Invalid("AES-CBC output is not as long as the input"));
+        }
+        Ok(())
+    }
+
+    /// `input` encrypted under `key` from `iv`, into `out`. On `Err` `out` holds no input.
+    pub fn encrypt(
+        key: &[u8; 32],
+        iv: &[u8; 16],
+        input: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), Error> {
+        lengths(input, out)?;
+        let k = UnboundCipherKey::new(&AES_256, key)
+            .and_then(EncryptingKey::cbc)
+            .map_err(|_| Error::Invalid("AES-CBC key"))?;
+        out.copy_from_slice(input);
+        if k.less_safe_encrypt(out, EncryptionContext::Iv128(FixedLength::from(iv)))
+            .is_err()
+        {
+            out.zeroize();
+            return Err(Error::Invalid("AES-CBC"));
+        }
+        Ok(())
+    }
+
+    /// `input` decrypted under `key` from `iv`, into `out`. On `Err` `out` holds no input and no
+    /// plaintext.
+    pub fn decrypt(
+        key: &[u8; 32],
+        iv: &[u8; 16],
+        input: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), Error> {
+        lengths(input, out)?;
+        let k = UnboundCipherKey::new(&AES_256, key)
+            .and_then(DecryptingKey::cbc)
+            .map_err(|_| Error::Invalid("AES-CBC key"))?;
+        out.copy_from_slice(input);
+        if k.decrypt(out, DecryptionContext::Iv128(FixedLength::from(iv)))
+            .is_err()
+        {
+            out.zeroize();
+            return Err(Error::Invalid("AES-CBC"));
+        }
+        Ok(())
+    }
+}

@@ -435,3 +435,15 @@ core writes CAT_MEMBER and RF_CONNECT_URL into the plane's `render` input.
 - Ports (R9): `busbar_ports::transport::{DeclaredScheme, TransportDeclares}`; `TransportPort::{schemes,
   upgrade_words, messages, owned_head}` (default empty; the loader's adapter answers them from
   `codec::transport::decode_declares`, judged at open).
+
+## Core 2.2: host crypto for legacy database logins (owner, rc1 stage 2)
+
+Three host algorithms, so a plugin's Oracle O5LOGON login runs on the Engine's crypto (the validated module
+in a FIPS build): `alg::PBKDF2_HMAC_SHA512` (33), `alg::AES_CBC_ENCRYPT` (100) and `alg::AES_CBC_DECRYPT`
+(101), carried by the existing `crypto` entry. The generic section gains their three `BBC_GENERIC_ALG_*` lines
+and moves `BBC_GENERIC_CORE_MINOR` to 2; with those taken back it is the core 2.1 section byte for byte.
+`abi.pin` adds the revision line `generic.minor 2 0xc6e4ff8cd1b32340` after `generic.minor 1 0xf437a64c212d7a55`;
+the frozen `generic 2` line and `abi.frozen` are unchanged. Stamping follows use: only an image built with the
+SDK feature `core-2-2` stamps 2.2; every other image stamps 2.1, and a 2.2 Engine admits both (a dev Engine
+admits the 2.1 line it still stamps; an Engine built for release admits the lines in `pins/core.pin`). See
+`docs/plugins.md`, "Cryptography in plugins".

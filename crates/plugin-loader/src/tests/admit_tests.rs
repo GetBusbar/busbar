@@ -9,7 +9,7 @@ use busbar_plugin_sdk::fail::Fail;
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::need::ChainBytes;
 use busbar_plugin_sdk::plugin::{Endpoints, Open};
-use busbar_plugin_sdk::stamp::{emit, Spec};
+use busbar_plugin_sdk::stamp::{emit, Spec, STAMP_CORE_FP, STAMP_CORE_MINOR};
 use busbar_plugin_sdk::types::Str;
 use busbar_plugin_sdk::versions::CORE_CONTRACT;
 
@@ -132,12 +132,14 @@ fn a_compiled_in_image_is_admitted_on_its_static() {
     assert!(matches!(&*admitted.image, Image::Linked));
     assert_eq!(admitted.sha256(), None);
     assert_eq!(admitted.stamp.layout, busbar_plugin_sdk::secret::FP);
-    assert_eq!(admitted.stamp.core_layout, CORE_CONTRACT.wire);
+    // Stamping follows use: the fixture enables no core 2.2 item, so it states the core line `plugin!` stamps
+    // without the sdk feature `core-2-2`: 2.1.
+    assert_eq!(admitted.stamp.core_layout, STAMP_CORE_FP);
     let agreed = admitted.agreed();
     assert_eq!(agreed.kind, KindCode::Secret);
     assert_eq!(
         (agreed.core_second, agreed.kind_second),
-        (CORE_CONTRACT.speaks.second, secret_contract().speaks.second)
+        (STAMP_CORE_MINOR, secret_contract().speaks.second)
     );
     assert_eq!(admitted.plugin().kind(), Some(KindCode::Secret));
     // Step 6 never looks past "host" for a Rust plugin: a backend that loads no external plugin admits it.
@@ -690,7 +692,7 @@ fn a_kind_second_number_above_the_engines_is_refused_naming_both() {
 #[test]
 fn a_core_second_number_above_the_engines_is_refused_naming_both() {
     let speaks = CORE_CONTRACT.speaks;
-    let refusal = refused(|s| s.core_minor += 1);
+    let refusal = refused(|s| s.core_minor = speaks.second + 1);
     assert_eq!(refusal.code, RefusalCode::Mechanism);
     assert_eq!(refusal.field, "core_abi");
     assert_eq!(
@@ -926,7 +928,11 @@ fn an_engine_built_for_release_loads_this_stamp_only_at_a_released_line() {
     let secret = secret_contract();
     assert!(crate::agree::agree(Build::Dev, &claims, &core, &secret).is_ok());
     let release = crate::agree::agree(Build::Release, &claims, &core, &secret);
-    let core_released = crate::released::speaks_a_released_line(&core);
+    // Stamping follows use: the stamp names the core line it was built for (2.1 here, below the 2.2 this engine
+    // speaks), so what a release engine needs released is that line.
+    let core_released = crate::released::CORE
+        .iter()
+        .any(|line| line.version == claims.core.version && line.wire == claims.core.wire);
     let secret_released = crate::released::speaks_a_released_line(&secret);
     if core_released && secret_released {
         release.expect("a release engine loads a stamp at its released lines");
@@ -936,7 +942,7 @@ fn an_engine_built_for_release_loads_this_stamp_only_at_a_released_line() {
     let (is_core, speaks) = if core_released {
         (false, secret.speaks)
     } else {
-        (true, core.speaks)
+        (true, claims.core.version)
     };
     assert_eq!(no.is_core, is_core, "the core is judged first");
     assert_eq!(no.why, Disagree::Unreleased { version: speaks });
