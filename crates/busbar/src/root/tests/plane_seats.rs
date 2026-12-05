@@ -1641,6 +1641,7 @@ async fn channel_drivers_across_generations_share_the_retained_instance_account(
         first_admission.caller.clone(),
         Arc::new(Quiet),
         None,
+        Arc::new(SightAsks::default()),
     );
     let second = channels_of(
         &shared,
@@ -1649,6 +1650,7 @@ async fn channel_drivers_across_generations_share_the_retained_instance_account(
         second_admission.caller.clone(),
         Arc::new(Quiet),
         None,
+        Arc::new(SightAsks::default()),
     );
     // This is capacity from the same actual instance, held across both generation drivers.
     let held: Vec<_> = (0..32)
