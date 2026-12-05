@@ -266,14 +266,36 @@ fn every_pin_file_stands_against_the_frozen_value() {
             "crates/busbar-plugin-sdk/abi.frozen `{frozen_word}` is the first number the source speaks"
         );
         // The core's `generic` line is its frozen BASE (the released `<first>.0` fingerprint); the fingerprint of
-        // the second number the source speaks is on the `generic.minor <second> 0x<fp>` revision line (PM ABI
-        // ruling, core 2.1).
+        // the second number the source speaks is on its `generic.minor <second> 0x<fp>` revision line (PM ABI
+        // ruling, core 2.1): abi.frozen's once that line is frozen, abi.pin's until then (core 2.2: abi.frozen
+        // stays byte-identical and abi.pin gains the line). An rc or final build releases only a frozen line.
         let wire = if frozen_word == "generic" {
-            let (second, wire) = frozen(&frozen_text, "generic.minor");
-            assert_eq!(
-                second, contract.speaks.second,
-                "crates/busbar-plugin-sdk/abi.frozen `generic.minor` is the second number the source speaks"
-            );
+            let spoken = |text: &str| {
+                text.lines().find_map(|line| {
+                    let (second, wire) = line.strip_prefix("generic.minor ")?.split_once(' ')?;
+                    if second.parse::<u32>().ok()? != contract.speaks.second {
+                        return None;
+                    }
+                    u64::from_str_radix(wire.strip_prefix("0x")?, 16).ok()
+                })
+            };
+            let wire = match spoken(&frozen_text) {
+                Some(wire) => wire,
+                None => {
+                    assert!(
+                        !bound,
+                        "an rc or final build releases core {}: crates/busbar-plugin-sdk/abi.frozen has no `generic.minor {}` line",
+                        contract.speaks,
+                        contract.speaks.second
+                    );
+                    spoken(&read("crates/busbar-plugin-sdk/abi.pin")).unwrap_or_else(|| {
+                        panic!(
+                            "crates/busbar-plugin-sdk/abi.pin has a `generic.minor {}` line",
+                            contract.speaks.second
+                        )
+                    })
+                }
+            };
             if let Some(released) = lines.iter().find(|line| line.version.second == 0) {
                 assert_eq!(
                     released.wire, base,
@@ -392,6 +414,7 @@ fn a_contract_speaks_a_released_line_only_with_its_version_and_fingerprint() {
         speaks,
         wire,
         released: &LINES,
+        stamped: &[],
     };
     assert!(speaks_a_released_line(&at(V30, 0xA)));
     assert!(
@@ -496,6 +519,8 @@ fn a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp() {
     let at_label = Contract {
         speaks: next,
         wire: core_last.wire,
+        // A contract at the label, on its own: it stamps no earlier unreleased line.
+        stamped: &[],
         ..core
     };
     let dev_stamp = Claims {

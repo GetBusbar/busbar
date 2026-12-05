@@ -662,7 +662,7 @@ pub(crate) const fn test_out_len(number: u32) -> usize {
     match number {
         alg::SHA1 | alg::HMAC_SHA1 => 20,
         alg::SHA384 | alg::HMAC_SHA384 => 48,
-        alg::SHA512 | alg::HMAC_SHA512 => 64,
+        alg::SHA512 | alg::HMAC_SHA512 | alg::PBKDF2_HMAC_SHA512 => 64,
         _ => 32,
     }
 }
@@ -687,7 +687,18 @@ fn test_lane(alg: u32, key: &[u8], parts: &[&[u8]], lane: usize) -> u64 {
 #[cfg(test)]
 impl HostCrypto for TestCrypto {
     fn crypto(r: &Req<'_>) -> CryptoOut {
-        let mix = test_mix_len(r.alg, r.key, &[r.data], test_out_len(r.alg));
+        // Core 2.2 raw AES-CBC answers exactly as many bytes as it was given (whole blocks), as the real body does;
+        // a partial block or a key or IV of the wrong length is INVALID.
+        let len = match r.alg {
+            alg::AES_CBC_ENCRYPT | alg::AES_CBC_DECRYPT => {
+                if !r.data.len().is_multiple_of(16) || r.key.len() != 32 || r.aux.len() != 16 {
+                    return CryptoOut::status(status::INVALID);
+                }
+                r.data.len()
+            }
+            _ => test_out_len(r.alg),
+        };
+        let mix = test_mix_len(r.alg, r.key, &[r.data], len);
         CryptoOut::written(mix.len(), |out| {
             out.copy_from_slice(&mix);
             Ok(())

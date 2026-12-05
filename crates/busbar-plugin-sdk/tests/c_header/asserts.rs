@@ -230,13 +230,16 @@ pub fn generate() -> String {
 
     // Constants.
     eq("BB_CORE", versions::CORE.into());
-    eq("BB_CORE_MINOR", versions::CORE_MINOR.into());
+    // Stamping follows use: the default stamp pair is core 2.1's, the `_2_2` pair the line the source speaks.
+    eq("BB_CORE_MINOR", abi::stamp::CORE_2_1_MINOR.into());
+    eq("BB_CORE_MINOR_2_2", versions::CORE_MINOR.into());
     eq("BB_SECRET_MINOR", abi::secret::MINOR.into());
     eq("BB_SECRET_REVISION", abi::secret::REVISION.into());
     eq("BB_SECRET_ABI", versions::SECRET.into());
     eq("BB_SECRET_ABI", abi::secret::ABI.into());
     eq("BB_KIND_SECRET", KindCode::Secret as u64);
-    eq("BB_GENERIC_FP", abi::fp::GENERIC_FP);
+    eq("BB_GENERIC_FP", abi::stamp::CORE_2_1_FP);
+    eq("BB_GENERIC_FP_2_2", abi::fp::GENERIC_FP);
     eq("BB_STORE_FP", abi::store::FP);
     eq("BB_SECRET_FP", abi::secret::FP);
     eq("BB_AUTH_FP", abi::auth::FP);

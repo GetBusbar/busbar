@@ -222,6 +222,7 @@ mod tests {
                 wire: 0xC1,
             },
         ],
+        stamped: &[],
     };
 
     /// Transport as a release engine speaks it: 2.0 to 2.3 released.
@@ -230,6 +231,7 @@ mod tests {
         speaks: v(2, 3),
         wire: 0x73,
         released: &RELEASED,
+        stamped: &[],
     };
 
     /// Transport at the label: 2.4 is the next unreleased version.
@@ -238,6 +240,7 @@ mod tests {
         speaks: v(2, 4),
         wire: 0x7D,
         released: &RELEASED,
+        stamped: &[],
     };
 
     const RELEASED: [Line; 4] = [

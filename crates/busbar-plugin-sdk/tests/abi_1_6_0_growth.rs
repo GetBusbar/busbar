@@ -64,23 +64,18 @@ fn hex(word: &str) -> u64 {
     u64::from_str_radix(digits, 16).unwrap_or_else(|error| panic!("`{word}`: {error}"))
 }
 
-/// Core 2.1 is REC_SEALED over the released 2.0 line: the source speaks second number 1; the generic section
+/// Core 2.1 is REC_SEALED over the released 2.0 line: the 2.1 section (the generic section less core 2.2's lines)
 /// carries the flag and the moved second number and nothing else new (with both taken back it hashes to the
 /// released 2.0 fingerprint); REC_OP_MASK is no contract item; the 2.1 fingerprint is a line of its own.
 #[test]
 fn core_2_1_adds_rec_sealed_over_the_released_2_0_line() {
-    assert_eq!(
-        versions::CORE_MINOR,
-        1,
-        "core speaks 2.1: REC_SEALED through the core's second number"
-    );
-    assert_eq!(
-        versions::CORE_CONTRACT.speaks.second,
-        1,
-        "the core contract this source speaks is 2.1"
-    );
-    let generic = read("include/busbar/generic.h");
+    let generic = at_2_1();
     let lines: Vec<&str> = generic.lines().collect();
+    assert_eq!(
+        fp_text(generic.as_bytes()),
+        CORE_2_1_FP,
+        "the generic section less core 2.2's lines is the 2.1 section: CORE_2_1_FP"
+    );
     assert!(
         lines.contains(&CORE_MINOR_AT_2_1),
         "generic.h states `{CORE_MINOR_AT_2_1}`"
@@ -115,7 +110,7 @@ fn core_2_1_adds_rec_sealed_over_the_released_2_0_line() {
         "generic.h less core 2.1's lines is the released 2.0 section byte for byte: only additions"
     );
     assert_ne!(
-        GENERIC_FP,
+        CORE_2_1_FP,
         hex(wire),
         "core 2.1 has its own fingerprint, never the released 2.0 one"
     );
@@ -165,6 +160,35 @@ fn core_2_2_adds_the_host_cbc_and_pbkdf2_sha512_algorithms_over_core_2_1() {
     assert_eq!(
         GENERIC_FP, 0xc6e4_ff8c_d1b3_2340,
         "the core 2.2 fingerprint"
+    );
+}
+
+/// Core 2.2's numbers are the proposal's, the stamp's 2.1 line is the pinned one, and the core contract still
+/// stamps 2.1, so a dev Engine admits the images that use no core 2.2 algorithm.
+#[test]
+fn core_2_2_numbers_and_the_2_1_line_still_stamped() {
+    assert_eq!(
+        (
+            abi::host::alg::PBKDF2_HMAC_SHA512,
+            abi::host::alg::AES_CBC_ENCRYPT,
+            abi::host::alg::AES_CBC_DECRYPT
+        ),
+        (33, 100, 101)
+    );
+    assert_eq!(
+        (abi::stamp::CORE_2_1_MINOR, abi::stamp::CORE_2_1_FP),
+        (1, CORE_2_1_FP)
+    );
+    assert_eq!(
+        versions::CORE_CONTRACT.stamped,
+        &[versions::Line {
+            version: versions::Version {
+                first: 2,
+                second: 1
+            },
+            wire: CORE_2_1_FP,
+        }],
+        "the core 2.1 line is still stamped, so a dev Engine admits it"
     );
 }
 

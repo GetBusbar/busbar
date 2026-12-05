@@ -448,6 +448,10 @@ pub struct Contract {
     /// The fingerprint of `speaks` as this source computes it.
     pub wire: u64,
     pub released: &'static [Line],
+    /// The earlier, unreleased lines this source still stamps (core 2.1 beside core 2.2: stamping follows use), each
+    /// at its own fingerprint. A dev engine admits an image of one of them as it admits the version it speaks; an
+    /// engine built for release admits released lines only. Empty for every kind.
+    pub stamped: &'static [Line],
 }
 
 /// Why an image and an engine do not agree on a contract (interface revision C.4). The loader's refusal
@@ -510,7 +514,22 @@ impl Contract {
             }
             i += 1;
         }
-        // No released line names this version: it is the unreleased one this source speaks, or nothing.
+        // No released line names this version: it is the unreleased one this source speaks, an earlier one it still
+        // stamps, or nothing.
+        if let Build::Dev = build {
+            let mut i = 0;
+            while i < self.stamped.len() {
+                let line = self.stamped[i];
+                if line.version.first == image.first && line.version.second == image.second {
+                    return if line.wire == wire {
+                        Ok(())
+                    } else {
+                        Err(Disagree::Fingerprint { version: image })
+                    };
+                }
+                i += 1;
+            }
+        }
         match build {
             Build::Dev if image.second == self.speaks.second => {
                 if wire == self.wire {
@@ -539,6 +558,13 @@ pub const CORE_CONTRACT: Contract = Contract {
     },
     wire: crate::fp::GENERIC_FP,
     released: &[],
+    stamped: &[Line {
+        version: Version {
+            first: CORE,
+            second: crate::stamp::CORE_2_1_MINOR,
+        },
+        wire: crate::stamp::CORE_2_1_FP,
+    }],
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -585,6 +611,7 @@ pub const fn contract_of(kind: KindCode, wire: u64) -> Contract {
         speaks: version_of(kind),
         wire,
         released: &[],
+        stamped: &[],
     }
 }
 impl AbiVersion {
@@ -637,6 +664,7 @@ mod tests {
             version: V20,
             wire: 0xA,
         }],
+        stamped: &[],
     };
 
     #[test]

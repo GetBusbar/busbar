@@ -37,10 +37,13 @@ fn fp_parts_separates_its_parts() {
 fn the_core_fingerprint_is_pinned_in_ci_abi_pin() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/abi.pin");
     let pin = std::fs::read_to_string(path).expect("crates/busbar-plugin-sdk/abi.pin is readable");
+    // One revision line per core second number above 0 (core 2.1, then 2.2): the one for the number the source
+    // speaks pins GENERIC_FP.
+    let at = format!("generic.minor {CORE_MINOR} ");
     let line = pin
         .lines()
-        .find(|line| line.starts_with("generic.minor "))
-        .expect("crates/busbar-plugin-sdk/abi.pin has a generic.minor line");
+        .find(|line| line.starts_with(&at))
+        .expect("crates/busbar-plugin-sdk/abi.pin has a generic.minor line for the second number the source speaks");
     let want = format!("generic.minor {CORE_MINOR} 0x{GENERIC_FP:016x}");
     assert_eq!(
         line, want,
