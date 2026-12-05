@@ -20,9 +20,9 @@
 # providers.yaml over HTTPS from the release source for older binary-only packages.
 #
 # WHAT IT VERIFIES, before anything is installed (any failure refuses; nothing is replaced):
-#   1. the release's SHA256SUMS carries a valid signature by the Busbar release key below (the
-#      cosign bundle SHA256SUMS.sigstore.json): `cosign verify-blob` when cosign is installed, else
-#      openssl checks the same ECDSA P-256 signature over SHA256SUMS against the same key;
+#   1. the release's SHA256SUMS carries a valid signature by the Busbar release key below (the QA key
+#      for BUSBAR_STAGE=qa) in its Sigstore bundle SHA256SUMS.sigstore.json: `cosign verify-blob` when
+#      cosign is installed, else openssl checks the bundle's ECDSA P-256 signature over SHA256SUMS;
 #   2. the archive's SHA-256 is the one SHA256SUMS lists for it;
 #   3. the binary starts (`--version`) and reports the requested version for an explicit pin.
 # Neither cosign nor openssl on the machine: it refuses. The SLSA provenance
@@ -42,13 +42,21 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7yh8s4NJYAzeF13c0ucTn2xXHley
 H+Sv3IqC0fBOXLCu7i0wBua2q5xuO9LLqusKyIlRRVQkacDVGgvHtHx/hg==
 -----END PUBLIC KEY-----'
 
+# The QA release-candidate key (release/engine-artifacts.qa.pub): release candidates (BUSBAR_STAGE=qa, published
+# only on getbusbar.qa) are signed with it, never with the key above. A rotation changes this block and the
+# engine's committed key together (marketing src/data/release-keys.mjs pins the same bytes).
+RELEASE_KEY_QA='-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAELgfDoFWtGuMmanUIYQpH63MY7asu
+ebjXgkpAv9YzM7axV3SNIV6xOKqP8r6ETzkef8i60+o1Nrlxw0U7GXjrdw==
+-----END PUBLIC KEY-----'
+
 say() { printf '\033[1;36mbusbar\033[0m %s\n' "$1"; }
 err() { printf '\033[1;31mbusbar: %s\033[0m\n' "$1" >&2; exit 1; }
 
 stage="${BUSBAR_STAGE-main}"
 case "$stage" in
   main) ;;
-  qa) DOWNLOAD="https://getbusbar.qa/download/busbar" ;;
+  qa) DOWNLOAD="https://getbusbar.qa/download/busbar"; RELEASE_KEY="$RELEASE_KEY_QA" ;;
   *) err "BUSBAR_STAGE must be main or qa; refusing unknown stage '$stage'" ;;
 esac
 
@@ -204,7 +212,8 @@ if command -v cosign >/dev/null 2>&1; then
     || err "SHA256SUMS of $tag does not carry a valid signature by the Busbar release key (cosign verify-blob failed). Refusing to install."
   say "SHA256SUMS signature verified (cosign)"
 elif command -v openssl >/dev/null 2>&1; then
-  sig="$(tr -d '\n' < "$tmp/SHA256SUMS.sigstore.json" | sed -n 's/.*"base64Signature"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9+/=]*\)".*/\1/p')"
+  # The release job's Sigstore v0.3 bundle: messageSignature.signature is the base64 DER signature over SHA256SUMS.
+  sig="$(tr -d '\n' < "$tmp/SHA256SUMS.sigstore.json" | sed -n 's/.*"messageSignature"[[:space:]]*:.*"signature"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9+/=]*\)".*/\1/p')"
   [ -n "$sig" ] || err "the signature bundle of $tag holds no signature. Refusing to install."
   printf '%s' "$sig" | openssl base64 -d -A > "$tmp/SHA256SUMS.sig" 2>/dev/null || err "the signature of $tag is not valid base64. Refusing to install."
   openssl dgst -sha256 -verify "$tmp/release.pub" -signature "$tmp/SHA256SUMS.sig" "$tmp/SHA256SUMS" >/dev/null 2>&1 \
