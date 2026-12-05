@@ -1,3 +1,6 @@
+# !3908 (rc1 WebRTC DTLS rebind fix, MAIN ruling 5 Dec 2026: into rc1 if proven by a RED test; red-proof 390035): the DTLS association
+# follows a path rebind (RFC 8842 s6, datagram/session.rs association_for and bind): busbar-core-connector 26104 -> 26125 (+21);
+# total 438556 -> 438577 (+21), measured p90976 macos-native core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions.
 # !3873 combined RC1 at 8ebc5716: authenticated config and mutable overlay recovery, managed credential reads,
 # failed-session billing settlement and DTLS close. Total 437772 -> 438556 (+784). Per-crate counts below.
 # Recorded in CORE-SIZE-PLAN Admissions under the 28 Nov ruling. PM ACK, MAIN 4 Dec 2026 00:19 PST.
@@ -199,7 +202,7 @@ busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
 busbar-core-admin	22238
-busbar-core-connector	26104
+busbar-core-connector	26125
 busbar-core-oauth2	9312
 busbar-crypto	2724
 busbar-crypto-backend	1454
@@ -216,4 +219,4 @@ busbar-plugin-sdk	37676
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21440
-total	438556
+total	438577
