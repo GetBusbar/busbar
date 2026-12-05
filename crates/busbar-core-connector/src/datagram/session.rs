@@ -13,8 +13,10 @@
 //! * PATH_PROVEN: accepted only for a path core itself heard from since it was made (EV_PATH PATH_VERIFIED,
 //!   else PATH_REJECTED). PATH_BIND / PATH_REBIND: only a verified path is bound (PATH_BOUND, else
 //!   PATH_REJECTED); the bound path's silence past [`SILENCE_LIMIT`](super::SILENCE_LIMIT) ends the session.
+//!   A rebind moves the bound path's datagram security with it: every verified path of the session is part
+//!   of the same DTLS association (RFC 8842 §6), so a change of the selected path is never a new association.
 //! * SEND_TO: a clear datagram goes only to a known path, held to the unproven budget while the path is not
-//!   verified; a secured one only to the bound path, sealed by that path's datagram security. Anything else is
+//!   verified; a secured one only to the bound path, sealed by the session's datagram security. Anything else is
 //!   dropped and counted. On top of the budget, ONE rule for every unverified path: the bytes core sends it never
 //!   exceed its grant plus [`REFLECTION_FACTOR`] times the bytes core received from it on this session. The grant
 //!   is [`TARGET_GRANT`](super::TARGET_GRANT) for a path made by an admitted PATH_TARGET (on a dial core sends the
@@ -63,8 +65,9 @@ const MAX_LINES: usize = 64;
 /// stated (`SecureStep::Failed(FINGERPRINT_MISMATCH)`): the session audits `dtls_fingerprint_mismatch` for it.
 pub const FINGERPRINT_MISMATCH: &str = super::secure::FINGERPRINT_MISMATCH;
 
-/// The first byte of a datagram-security record (content types 20..=63): on a path whose security runs, such
-/// a datagram is the security's; anything else is the session's own.
+/// The first byte of a datagram-security record (content types 20..=63): on a path whose security runs, or on any
+/// verified path while the bound path's security runs (RFC 8842 §6), such a datagram is the security's; anything
+/// else is the session's own.
 const SECURITY_RECORD: std::ops::RangeInclusive<u8> = 20..=63;
 
 pub use super::REFLECTION_FACTOR;
@@ -208,7 +211,7 @@ pub struct DatagramSession {
     budgets: Vec<(PathId, UnprovenBudget)>,
     /// The session's own window over every datagram to any of its unverified paths.
     window: SessionWindow,
-    /// The datagram security of each path SECURE ran on.
+    /// The datagram security of each path SECURE ran on (a rebind moves the bound path's to the new bound path).
     security: Vec<(PathId, DtlsAssociation)>,
     silence: Liveness,
     events: VecDeque<Ev>,
@@ -513,15 +516,20 @@ impl DatagramSession {
         }
         let record = bytes.first().is_some_and(|b| SECURITY_RECORD.contains(b));
         let mut steps = Vec::new();
-        let secured = match self.security_of(id) {
-            Some(sec) if record => {
+        let owner = if record {
+            self.association_for(id)
+        } else {
+            None
+        };
+        let secured = match owner.and_then(|owner| self.security_of(owner)) {
+            Some(sec) => {
                 sec.input(bytes, now, &mut steps);
                 true
             }
-            _ => false,
+            None => false,
         };
-        if secured {
-            self.steps(id, steps, now, fx);
+        if let (true, Some(owner)) = (secured, owner) {
+            self.steps(owner, steps, now, fx);
         } else {
             self.events.push_back(Ev::Datagram {
                 path: id,
@@ -701,6 +709,20 @@ impl DatagramSession {
             .iter_mut()
             .find(|(id, _)| *id == path)
             .map(|(_, sec)| sec)
+    }
+
+    /// The path whose datagram security a record arriving on `path` belongs to: the path's own security, else,
+    /// for a verified path, the bound path's. Every verified path of the session is part of the same DTLS
+    /// association (RFC 8842 §6): the far end may send on a newly selected path before the transport rebinds, and
+    /// on the old one until it has moved. A path that is not verified never reaches the association.
+    fn association_for(&self, path: PathId) -> Option<PathId> {
+        if self.security.iter().any(|(id, _)| *id == path) {
+            return Some(path);
+        }
+        let verified = self.paths.get(path).is_some_and(|p| p.verified);
+        let bound = self.paths.bound().map(|b| b.id)?;
+        let secured = self.security.iter().any(|(id, _)| *id == bound);
+        (verified && secured).then_some(bound)
     }
 
     /// Call the transport once and apply its answer. A failed call ends the session (audited).
@@ -956,9 +978,18 @@ impl DatagramSession {
         }
     }
 
-    /// PATH_BIND / PATH_REBIND: only a verified path; the silence clock restarts on it.
+    /// PATH_BIND / PATH_REBIND: only a verified path; the silence clock restarts on it. The bound path's datagram
+    /// security moves to the new bound path (one DTLS association across the session's verified paths,
+    /// RFC 8842 §6), unless that path has a security of its own.
     fn bind(&mut self, path: u32, from: Option<u32>, now: Instant) {
+        let before = self.paths.bound().map(|b| b.id);
         if self.paths.bind(path, from).is_ok() {
+            let own = self.security.iter().any(|(id, _)| *id == path);
+            if let (Some(old), false) = (before.filter(|old| *old != path), own) {
+                if let Some(entry) = self.security.iter_mut().find(|(id, _)| *id == old) {
+                    entry.0 = path;
+                }
+            }
             self.silence.rebound(now);
             self.tell(path, wire::PATH_BOUND);
         } else {
@@ -1039,7 +1070,8 @@ impl DatagramSession {
     }
 
     /// SEND_TO: clear to a known path (budgeted while it is not verified), secured only to the bound path
-    /// through its security. Anything else is dropped and counted.
+    /// through its security (the session's one association, which a rebind moved with it). Anything else is
+    /// dropped and counted.
     fn send_to(
         &mut self,
         path: u32,

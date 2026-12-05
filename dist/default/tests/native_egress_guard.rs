@@ -939,6 +939,7 @@ impl AuthRig {
             route_auth: None,
             store_migration: None,
             expected_units: None,
+            private_reach: &[],
         }
     }
 

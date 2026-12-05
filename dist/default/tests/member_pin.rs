@@ -141,13 +141,17 @@ fn custody(leaf: Option<&Issued>) -> busbar_kernel::config::secret::SecretResolv
 
 /// The registrations `members` of the plane instance split by core and composed with each `tls.client_identity`
 /// resolved through `custody`, as the root composes a seat over its secret custody.
+fn sj(v: &Value) -> busbar_contract::secure::SecureJson {
+    busbar_contract::secure::SecureJson::from_value(v).expect("the settings tree fits")
+}
+
 fn compose(
     members: Value,
     custody: &dyn busbar_contract::secret::SecretResolve,
 ) -> Result<SeatMemberSet, String> {
     let split = busbar_kernel::upstreams::declared(
         INSTANCE,
-        &json!({ "members": members }),
+        &sj(&json!({ "members": members })),
         MEMBERS,
         &busbar_kernel::plugin_config::upstream_anchor,
     )
