@@ -42,6 +42,7 @@ pub fn exe() -> &'static str {
                     .expect("the product binary path is UTF-8")
                     .to_owned()
             });
+        name_recovery_key();
         let out = Command::new(&path)
             .arg("--version")
             .output()
@@ -54,6 +55,34 @@ pub fn exe() -> &'static str {
         );
         path
     })
+}
+
+/// The deployment recovery key an operator names before an upgrade that writes (MIGRATE-ON-BOOT step 5
+/// seals the 1.5.5 rollback copy and every lifted credential with it, and refuses CONFIG without it): 32
+/// random bytes in a private directory of their own under the temp dir, never a config.yaml's directory,
+/// named by `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` for every `busbar` child this test process starts. Set once,
+/// before the first child, by [`exe`]; a key the runner already names is kept.
+fn name_recovery_key() {
+    if std::env::var_os(busbar_migrate::RECOVERY_KEY_FILE).is_some() {
+        return;
+    }
+    let id = u128::from_le_bytes(
+        busbar_contract::crypto::random().expect("the recovery key directory's id"),
+    );
+    let dir = std::env::temp_dir().join(format!("busbar-test-recovery-{id:032x}"));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(&dir)
+        .expect("the recovery key's private directory");
+    let key = dir.join("key");
+    std::fs::write(
+        &key,
+        busbar_contract::crypto::random::<32>().expect("the test recovery key"),
+    )
+    .expect("write the test recovery key");
+    std::env::set_var(busbar_migrate::RECOVERY_KEY_FILE, &key);
 }
 
 pub fn free_port() -> u16 {
