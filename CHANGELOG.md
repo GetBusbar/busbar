@@ -30,6 +30,8 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **A WebRTC call keeps its data channels when the browser changes ICE candidate pair.** 1.6.0-rc.1 Fixed: core keeps one DTLS association per datagram session across its verified ICE candidate pairs (RFC 8842 §6): a record the far end sends on a newly selected pair is opened, and after a path rebind secured sends are sealed by the same association on the new pair instead of dropped. Chromium, which migrates the selected pair after DTLS, no longer loses a data channel close or messages sent after the switch. No wire or configuration change.
 
+- **The plugin watchdog sets up its state when it starts.** 1.6.0-rc.1 Fixed: the process plugin watchdog creates its process-lifetime state and runs its first tick before its start returns, so none of that state is allocated while a plugin's settings are open. No wire or configuration change.
+
 ### 1.6.0-rc.1.1 release notes (delta over rc.1; skeleton, fill at the rc.1.1 cut)
 
 - **Plugins and Console.** 1.6.0-rc.1 Added: the packaged guardrails plugin `busbar-hook-guardrails` (45 deterministic guardrails, 359 detection rules, 7 packs; monitor as a tap, enforce as a gate that masks, strips or blocks and fails closed; OpenAI, Anthropic, Gemini, Bedrock, Cohere, MCP and A2A formats, plain and streamed), configured from Console.
