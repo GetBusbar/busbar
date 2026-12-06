@@ -1,0 +1,77 @@
+{
+  "registry_sha256": "386968f7d64cc91c2736bb9e92f9ce650390dc87824b1e7cb747b400dc5e8901",
+  "schema": "busbar.conformance.ci-coverage/1",
+  "scope": "Execution coverage only; suite verdicts and issued certifications are separate. Each suite carries origin: third-party (an outside project supplies the judge, run as provided) or ours (our own spec battery or evidence check: a test, never a certification)",
+  "suites": {
+    "otel-semconv-weaver": {
+      "check": "conformance",
+      "command": "bash testing/weaver-conformance/run.sh",
+      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
+      "origin": "third-party",
+      "repo": "GetBusbar/busbar-export-otlp",
+      "script": "testing/weaver-conformance/run.sh",
+      "script_sha256": "a84817ed713bfd7217cf2c2e3ee5f90b025ad4b1fe15ca02253b561c445bf916",
+      "source_commit": "0f189d4ad640151531829e4f82352e1708a3df7b",
+      "stage": "qa"
+    },
+    "otlp": {
+      "check": "conformance",
+      "command": "bash testing/otlp-conformance/run.sh",
+      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
+      "origin": "ours",
+      "instrument": "opentelemetry-collector-contrib as receiver; pass/total from our check.rs",
+      "repo": "GetBusbar/busbar-export-otlp",
+      "script": "testing/otlp-conformance/run.sh",
+      "script_sha256": "f0d50049c68cdf7237be9a4e6a2e17f014bdc58ba157399cc60fcbe8ad2f5122",
+      "source_commit": "0f189d4ad640151531829e4f82352e1708a3df7b",
+      "stage": "qa"
+    },
+    "sbom": {
+      "check": "conformance",
+      "command": "bash testing/sbom/sbom.sh",
+      "core_pin": "checkout",
+      "origin": "ours",
+      "instrument": "cargo-cyclonedx and cyclonedx-cli; oracle is our crosscheck.py",
+      "kind": "release-evidence",
+      "repo": "GetBusbar/busbar",
+      "script": "testing/sbom/sbom.sh",
+      "script_sha256": "30a50cc2e0d7aeec6e0bd3f1b9eafb7436788b513f48befd005d32ae35e8c3f8",
+      "source_commit": "checkout",
+      "stage": "dev"
+    },
+    "sigstore": {
+      "check": "main/certify-sigstore",
+      "command": "python3 -I testing/conformance/sigstore.py --require",
+      "core_pin": "checkout",
+      "origin": "third-party",
+      "repo": "GetBusbar/busbar",
+      "script": "testing/conformance/sigstore.py",
+      "script_sha256": "719dd993b2a2c5510f0e1b93b3678d3a912a6102df1b97beb0e477244d202c18",
+      "source_commit": "checkout",
+      "stage": "main"
+    },
+    "webrtc-browser": {
+      "check": "conformance",
+      "command": "bash testing/conformance/webrtc-browser.sh",
+      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
+      "origin": "ours",
+      "instrument": "Playwright 1.64.0 as browser driver only; checks are ours",
+      "repo": "GetBusbar/busbar-transport-webrtc",
+      "script": "testing/conformance/webrtc-browser.sh",
+      "script_sha256": "6dcecda6607a9dad570835d58c056ff39257eafce9134fb8356633e031f6fdd6",
+      "source_commit": "e617421a065365d26f167e2e14ec9c6e19376ade",
+      "stage": "qa"
+    },
+    "ws": {
+      "check": "conformance",
+      "command": "bash testing/conformance/ws.sh",
+      "core_pin": "de53a7b85b706ff189c5ced07ee224d7924d12fa",
+      "origin": "third-party",
+      "repo": "GetBusbar/busbar-transport-ws",
+      "script": "testing/conformance/ws.sh",
+      "script_sha256": "8707a3109eff463d7a9cd9948e723aaad2d68eb24a99aa003719a028b5a6a523",
+      "source_commit": "09ccbef73a2315201a2fbc2a896d9756785bf39e",
+      "stage": "qa"
+    }
+  }
+}
