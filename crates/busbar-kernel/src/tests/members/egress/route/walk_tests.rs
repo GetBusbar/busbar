@@ -941,6 +941,48 @@ fn test_forward_once_fallback_5xx_fault_trips_and_releases_probe() {
     assert_eq!(real.cell("", b).state(), BreakerState::Closed);
 }
 
+/// PR2-D1: a non-2xx on a fallback hop records the breaker outcome by its status class exactly as
+/// the primary hop does, and the upstream's own Retry-After (7 s) floors the fallback pool cell's
+/// cooldown.
+#[test]
+fn test_forward_once_fallback_transient_honours_the_upstream_retry_after_floor() {
+    let (node, real) = fallback_probe_rig(Script::Frames(vec![
+        frame_with_upstream(
+            Some(WireStatusClass::CallerFault),
+            Some(WireStatus::new("test-status", 429)),
+            Some(WireFault::Transient),
+            Some(7),
+            "slow down",
+        ),
+        frame(Some(WireStatusClass::CallerFault), "end"),
+    ]));
+    let b = DestinationId::new(1);
+
+    let _ = route_over(&node, &real_egress(&node, &real), "primary");
+
+    assert_eq!(
+        real.outcomes("fb", b),
+        vec![Outcome::Transient {
+            retry_after: Some(7)
+        }],
+        "the fallback hop records the transient with the upstream's own wait"
+    );
+    let now = node.clock.now_secs();
+    let token = Pass::<busbar_contract::caps::Route>::mint(&crate::seal::acquire());
+    assert!(
+        real.cooldown_remaining("fb", b, now, &token) >= 7,
+        "the fb POOL cell cools down for at least the upstream's Retry-After"
+    );
+    assert!(
+        real.unit.try_admit("fb", b, now).is_err(),
+        "the fb POOL cell admits nothing inside the floor"
+    );
+    assert!(
+        real.outcomes("", b).is_empty(),
+        "the default cell is untouched"
+    );
+}
+
 #[test]
 fn test_forward_once_fallback_client_4xx_does_not_trip_breaker() {
     let (node, real) = fallback_probe_rig(Script::Frames(answer(400)));
