@@ -314,7 +314,7 @@ All notable changes to Busbar are documented here. The format is based on
 - Every provider-reported count is ledgered under its own class: `classifications`, `web_fetch_requests`, `images`, `audio_ms` and Bedrock `guardrail_*`. An OpenAI transcription answered in its own dialect, billed nothing in 1.5.5, is now metered.
 - A stream that fails or is cancelled after its first byte keeps its charge for the tokens that streamed, and the request-budget unit is not returned.
 - A stream that dies mid-flight (an OpenAI-compatible inline error chunk, a Cohere `ERROR` finish) is no longer served and billed as a completed one; the breaker records the fault.
-- A failed request's flat fee is refunded from the window bucket it was charged to, even after the window rolled.
+- A request or session that fails (the plane or the session broke) has its flat fee refunded from the window bucket it was charged to, even after the window rolled. A session Busbar itself ends on purpose (a budget cut, a core-decided cut, an admission revoked mid-session) keeps the fee its plane reported.
 - A request that asks for a stream gets a stream in the caller's dialect, even when the upstream answers with one whole body (audited as `egress.stream_synthesized`).
 - An upstream that is down is counted and billed nothing, as in 1.5.5.
 
