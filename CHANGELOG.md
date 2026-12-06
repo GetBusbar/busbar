@@ -32,7 +32,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **The plugin watchdog sets up its state when it starts.** 1.6.0-rc.1 Fixed: the process plugin watchdog creates its process-lifetime state and runs its first tick before its start returns, so none of that state is allocated while a plugin's settings are open. No wire or configuration change.
 
-- **Plugins and Console.** 1.6.0-rc.1 Added: the packaged guardrails plugin `busbar-hook-guardrails` (45 deterministic guardrails, 359 detection rules, 7 packs; monitor as a tap, enforce as a gate that masks, strips or blocks and fails closed; OpenAI, Anthropic, Gemini, Bedrock, Cohere, MCP and A2A formats, plain and streamed), configured from Console.
+- **Guardrails plugin.** 1.6.0-rc.1 Added: the packaged guardrails plugin `busbar-hook-guardrails` (45 deterministic guardrails, 359 detection rules, 7 packs; monitor as a tap, enforce as a gate that masks, strips or blocks and fails closed; OpenAI, Anthropic, Gemini, Bedrock, Cohere, MCP and A2A formats, plain and streamed), configured from Console.
 
 - **Oracle is available in the standard edition, with its password login on the Engine's crypto.** 1.6.0-rc.1 Added: the packaged `busbar-store-oracle` store ships in the standard edition, and its Oracle O5LOGON login (PBKDF2-HMAC-SHA512 and AES-256-CBC) runs on the host crypto the Engine offers plugins from core ABI 2.2, which is the validated AWS-LC module in a FIPS build. Core 2.2 is additive: a plugin that does not ask for it keeps stamping core 2.1 and loads on 2.1 and 2.2 Engines. The FIPS edition ships no Oracle store (see Oracle is not available in the FIPS edition, below).
 
