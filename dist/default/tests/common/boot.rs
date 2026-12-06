@@ -85,6 +85,16 @@ fn name_recovery_key() {
     std::env::set_var(busbar_migrate::RECOVERY_KEY_FILE, &key);
 }
 
+/// The recovery key [`exe`] named for every `busbar` child (`BUSBAR_MIGRATION_RECOVERY_KEY_FILE`): what an
+/// upgrade sealed with it (a lifted credential, the 1.5.5 rollback copy) is opened through the product's own
+/// open, as an operator's restore does.
+pub fn recovery_key() -> std::path::PathBuf {
+    let _ = exe();
+    std::env::var_os(busbar_migrate::RECOVERY_KEY_FILE)
+        .map(std::path::PathBuf::from)
+        .expect("exe() names the test recovery key")
+}
+
 pub fn free_port() -> u16 {
     static HELD: std::sync::Mutex<Vec<(std::fs::File, Option<socket2::Socket>)>> =
         std::sync::Mutex::new(Vec::new());
