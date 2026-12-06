@@ -35,6 +35,31 @@ fn opened(points: u32, facts: u64, words: &[&str]) -> OpenedHook {
     }
 }
 
+/// `hooks.<name>.on_empty` defaults to `reject`: a hook that writes none binds as fail-closed.
+#[test]
+fn a_hook_that_writes_no_on_empty_binds_as_reject() {
+    let bare: HookCfg =
+        busbar_contract::json::parse_str(r#"{"kind":"gate","module":"image","timeout_ms":37}"#)
+            .unwrap();
+    assert!(bare.on_empty.is_none());
+    let hooks = [("guard".into(), bare)].into_iter().collect();
+    let ports = [(
+        "guard".into(),
+        opened(1 << POINT_ROUTE, FB_WANTS_CONTENT, &[]),
+    )]
+    .into_iter()
+    .collect();
+    let words = BTreeMap::new();
+    let call = Calls {
+        hooks: &hooks,
+        opened: &ports,
+        words: &words,
+    }
+    .named("guard", POINT_ROUTE)
+    .unwrap();
+    assert_eq!(call.on_empty, PolicyOnError::Reject);
+}
+
 #[test]
 fn named_binding_preserves_the_opened_port_grants_and_error_policy() {
     let hooks = [("guard".into(), definition())].into_iter().collect();
