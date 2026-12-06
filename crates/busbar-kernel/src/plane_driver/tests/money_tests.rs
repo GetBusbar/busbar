@@ -382,6 +382,41 @@ async fn a_failed_plane_end_refunds_a_reported_fee_and_keeps_the_request() {
 }
 
 #[tokio::test]
+async fn a_core_ended_session_keeps_its_reported_fee_and_its_request() {
+    use crate::plane_driver::port_money::PortMoney;
+    use crate::plane_driver::usage::{Ending, SessionUsage};
+    use crate::plane_driver::CoreAudit;
+    use busbar_contract::plane::PER_REQUEST;
+
+    let r = rig_with(None, 5, plane_fees()).await;
+    admit(&r);
+    assert_eq!(usage(&r).await.1, 5, "admission charged the fee");
+    let money = Arc::new(r.money);
+    let port = PortMoney::new(money.clone(), r.unit.classes, Arc::new(CoreAudit));
+    let ctx = ctx(1);
+    let mut report = SessionUsage::declaring(&[PER_REQUEST]);
+    report.ledger(PER_REQUEST, 1_000_000).unwrap();
+    assert_eq!(port.running(&ctx, &report), Checkpoint::Continue);
+    // Core ended it (a budget cut, a withdrawn admission): not the plane's failure.
+    port.ended(&ctx, Ending::CoreEnded, &report, Some(&r.key.id));
+    money.settle_end_as(ctx.key, ended(502, true));
+
+    let settled = r
+        .gov
+        .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
+        .await
+        .expect("settled usage");
+    assert_eq!(
+        settled.requests, 1,
+        "the positive report keeps the request counted"
+    );
+    assert_eq!(
+        settled.spend_cents, 5,
+        "the fee the plane reported stays charged when core ended the session"
+    );
+}
+
+#[tokio::test]
 async fn a_refused_end_that_reported_units_keeps_its_request_count() {
     let r = rig_with(None, 5, plane_fees()).await;
     admit(&r);
