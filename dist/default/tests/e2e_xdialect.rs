@@ -332,7 +332,9 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
     // is a fault; with it, or with no unreadable count stated, it holds.
     let unbilled = xdialect::case_of(
         "unbilled",
-        &DOCUMENTED.replace(r#""units":{"input":2,"output":1}"#, r#""units":{}"#),
+        &DOCUMENTED
+            .replace(r#""id":"documented""#, r#""id":"unbilled""#)
+            .replace(r#""units":{"input":2,"output":1}"#, r#""units":{}"#),
     );
     let unreadable_env = tree(r#"{"body":{"output":"ok","usage":{"input_tokens":-1,"total_tokens":-1}}}"#);
     let unread_row = tree(&format!(
