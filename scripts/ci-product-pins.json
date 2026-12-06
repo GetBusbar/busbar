@@ -390,6 +390,17 @@
       "image": "libbusbar_hook_complexity_plugin.so",
       "lock_sha256": "3b5230d32b93714d9643e3cd4948ef5c3b443b557d69b741b0d6531cd84957ab",
       "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+    },
+    {
+      "repo": "busbar-hook-guardrails",
+      "url": "https://git.getbusbar.dev/GetBusbar/busbar-hook-guardrails",
+      "commit": "0000000000000000000000000000000000000000",
+      "package": "busbar-hook-guardrails-plugin",
+      "kind": "hook",
+      "alias": "guardrails",
+      "image": "libbusbar_hook_guardrails_plugin.so",
+      "lock_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
     }
   ],
   "c_witness": {
