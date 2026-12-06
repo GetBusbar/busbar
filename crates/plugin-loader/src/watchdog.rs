@@ -90,20 +90,32 @@ pub(crate) struct Watchdog {
 }
 
 impl Watchdog {
+    /// The thread's process-lifetime state exists when `start` returns (S0), never later: its arc-swap debt node
+    /// (taken on the first slot read, leaked by arc-swap by design) is taken before the first tick, and the first
+    /// tick (whose locks box their pthread mutexes on first use on Apple targets) has run. Created later, it would
+    /// land in whatever the process measures at that moment: a custody test's allocation watch counted it as a
+    /// live block of its scope (loader_bag_wipe, dev pipeline 92096, macOS).
     pub(crate) fn start(table: Arc<SlotTable>) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
+        let (ready, started) = std::sync::mpsc::sync_channel::<()>(0);
         let thread = std::thread::Builder::new()
             .name("busbar-plugin-watchdog".into())
             .spawn(move || {
+                drop(arc_swap::ArcSwapOption::<()>::empty().load_full());
+                let mut ready = Some(ready);
                 while !stopping.load(Ordering::Acquire) {
                     scan_once(&table);
                     #[cfg(feature = "crossing-witness")]
                     crate::abi_crossings::tick();
+                    // The first tick has run: `start` returns (the sender's drop is the signal).
+                    drop(ready.take());
                     std::thread::park_timeout(Duration::from_millis(100));
                 }
             })
             .map_err(|error| format!("plugin watchdog thread: {error}"))?;
+        // Err only when the thread ended before its first tick: it never runs ticks, as before.
+        let _ = started.recv();
         Ok(Self {
             stop,
             thread: Some(thread),

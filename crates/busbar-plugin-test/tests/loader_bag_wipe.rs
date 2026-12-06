@@ -74,6 +74,48 @@ mod fixture {
     busbar_plugin_sdk::plugin!(Hook, UrlHook, name: "fixture-url-hook");
 }
 
+/// A hook like `fixture::UrlHook` whose `open` holds its entry for 350 ms once `SLOW` is set: long enough for the
+/// process watchdog (one tick every 100 ms, its own thread) to see the entry running and read its slot.
+mod slow_fixture {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints};
+
+    /// Set after the unarmed run: only the armed run's `open` is slow.
+    pub static SLOW: AtomicBool = AtomicBool::new(false);
+
+    pub struct SlowHook;
+
+    impl busbar_plugin_sdk::plugin::Open for SlowHook {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            if SLOW.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+            }
+            Ok(SlowHook)
+        }
+
+        fn check(_h: &Host, _config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            ends.fetch(
+                "https://hooks.example/in",
+                busbar_plugin_sdk::need::egress::LOOPBACK_ALLOWED,
+            );
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#)
+                .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/url");
+        }
+    }
+
+    impl busbar_plugin_sdk::Hook for SlowHook {}
+
+    busbar_plugin_sdk::plugin!(Hook, SlowHook, name: "fixture-slow-url-hook");
+}
+
 fn binder() -> Arc<dyn ConfigBinder> {
     let mut sugars = Sugars::default();
     sugars
@@ -152,4 +194,40 @@ fn an_escaped_password_in_a_settings_url_is_in_no_freed_block_after_check_and_op
         let freed = WATCH.armed(needle, || check_and_open(&admit, ESCAPED));
         assert_clean(freed, needle);
     }
+}
+
+/// The process watchdog is not part of the flow: it runs on its own thread for the life of the process and reads
+/// slot state, never a config. Its first tick takes its locks (on macOS each `std::sync::Mutex` boxes its pthread
+/// mutex on first lock) and its first look at a running entry takes its thread's arc-swap debt node; both live for
+/// the process. Neither may land inside a custody scope, where the watch counts every thread (dev pipeline 92096,
+/// macos-native: "the scope left blocks it allocated live, unscanned", 2 blocks, the watchdog's tick inside the
+/// armed run). Here the armed `open` runs 350 ms, so the watchdog sees the entry running at least once inside the
+/// scope: the scope must still end with no block it allocated live.
+#[test]
+fn the_watchdog_seeing_a_running_entry_leaves_no_block_live_in_the_scope() {
+    let admit = || {
+        Harness::admit_with_binder(slow_fixture::PLUGIN.plugin(), FakeNeeds::new(), binder())
+            .unwrap_or_else(|refusal| panic!("the fixture is admitted: {refusal}"))
+    };
+    check_and_open(&admit, CANARY);
+    slow_fixture::SLOW.store(true, std::sync::atomic::Ordering::SeqCst);
+    let freed = WATCH.armed(CANARY, || check_and_open(&admit, CANARY));
+    assert_clean(freed, CANARY);
+}
+
+/// The watchdog's first tick has run when the process resources exist: a scope armed straight after them, spanning
+/// two idle ticks, counts no block (on macOS the first tick's lock boxes, otherwise allocated inside whichever
+/// custody scope the tick happens to fall in).
+#[test]
+fn the_watchdog_has_ticked_once_when_the_process_resources_exist() {
+    let process = busbar_plugin_loader::test_host::shared_process();
+    assert!(process.is_ok(), "the process resources start");
+    let freed = WATCH.armed(CANARY, || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    });
+    assert_eq!(
+        (freed.allocs, freed.alloc_bytes),
+        (0, 0),
+        "idle watchdog ticks allocate nothing: {freed:?}"
+    );
 }
