@@ -1512,6 +1512,16 @@ fn held_session_opening(
     cut_at: Option<usize>,
     opens: &[u32],
 ) -> (Result<Ran, SessionError>, Vec<SentExchange>, Handed) {
+    held_session_booked(effects, cut_at, opens, &NoBooks)
+}
+
+/// [`held_session_opening`], the unit booked on `books`.
+fn held_session_booked(
+    effects: &Metered,
+    cut_at: Option<usize>,
+    opens: &[u32],
+    books: &dyn Books,
+) -> (Result<Ran, SessionError>, Vec<SentExchange>, Handed) {
     let rig = rig(
         FakeChannels {
             preload: Mutex::new(vec![
@@ -1570,7 +1580,7 @@ fn held_session_opening(
         protocol: "x",
         refusals: &refusals,
         effects,
-        books: &NoBooks,
+        books,
         carrier: Some(&session),
     };
     let ran = finish(run_session(&plane, &req(), b"{}", drive));
@@ -1622,6 +1632,38 @@ fn a_held_session_whose_unit_was_cut_sends_no_further_exchange() {
         ),
         "the session ends on its cut: {:?}",
         ran.map(|r| statuses(&r.client))
+    );
+}
+
+/// SECURITY-MONEY: a session core ended at its budget cut (`R_BUDGET`) is booked as core ended it, never as a
+/// plane failure: a failed plane end gives back every fee leg (!3860), while the fee of a session core cut stays
+/// charged as its plane reported it (e2e_live_dialects' budget cuts, e2e_realtime_ticket's dried hard budget).
+#[test]
+fn a_held_session_cut_at_its_budget_is_booked_core_ended_not_as_a_plane_failure() {
+    let effects = Metered::default();
+    let books = Endings::default();
+    let (ran, _, _) = held_session_booked(&effects, Some(4), &[2], &books);
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::CoreRefused(
+                busbar_plugin_sdk::fail::refused::R_BUDGET
+            ))
+        ),
+        "the session ends on its cut: {:?}",
+        ran.map(|r| statuses(&r.client))
+    );
+    let endings: Vec<String> = books
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|ending| format!("{ending:?}"))
+        .collect();
+    assert_eq!(
+        endings,
+        ["CoreEnded"],
+        "a budget cut is core's end of the unit, booked once"
     );
 }
 
