@@ -196,10 +196,29 @@ fn a_1_5_5_provider_url_userinfo_boots_migrated_and_presents_the_same_basic_head
         .at("file")
         .as_str()
         .unwrap_or_else(|| panic!("the credential is a file reference:\n{migrated}"));
-    assert_eq!(
-        std::fs::read_to_string(file).expect("the lifted secret file"),
-        PASSWORD,
-        "the file holds exactly the URL's password"
+    // The lifted password is sealed at rest with the deployment recovery key (aee062fd): the file never
+    // holds the literal, and the product's own open restores exactly the URL's password from it.
+    let sealed = std::fs::read(file).expect("the lifted secret file");
+    assert!(
+        sealed.starts_with(b"busbar-lift-v1:v1:aead:"),
+        "the lifted secret file is sealed: {}",
+        String::from_utf8_lossy(&sealed)
+    );
+    assert!(
+        !sealed
+            .windows(PASSWORD.len())
+            .any(|window| window == PASSWORD.as_bytes()),
+        "the lifted secret file never holds the password in the clear"
+    );
+    let opened = busbar_kernel::governance::at_rest::lifted::open(
+        std::path::Path::new(file),
+        &sealed,
+        &common::boot::recovery_key(),
+    )
+    .expect("the sealed secret opens with the deployment recovery key");
+    assert!(
+        opened.as_bytes() == PASSWORD.as_bytes(),
+        "the file holds exactly the URL's password, sealed"
     );
     assert_eq!(
         std::fs::metadata(file)

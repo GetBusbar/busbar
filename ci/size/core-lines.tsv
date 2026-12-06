@@ -1,7 +1,10 @@
 # Core 2.2 host crypto (rc1 stage 2, owner-approved PROPOSAL-HOST-CBC-PBKDF2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC through the facade,
 # both backends, the loader's three arms, the SDK HostExt methods and the stamp that follows use, and the facade conformance vectors:
 # busbar-crypto 2724 -> 2834 (+110), busbar-crypto-backend 1454 -> 1527 (+73), busbar-plugin-sdk 37676 -> 37859 (+183), plugin-loader
-# 21440 -> 21463 (+23); total 438577 -> 438966 (+389), measured p90063 macos-native. Recorded in CORE-SIZE-PLAN Admissions; PM ACK, MAIN 5 Dec 2026 (28 Nov ruling).
+# 21440 -> 21463 (+23); total 438589 -> 438978 (+389), measured p90063 macos-native. Recorded in CORE-SIZE-PLAN Admissions; PM ACK, MAIN 5 Dec 2026 (28 Nov ruling).
+# !3931 (rc1 billing fix, MAIN approval 5 Dec 2026; red-proof in its MR pipeline 91525): a session core ends on purpose (budget cut
+# R_BUDGET, core-decided cut, withdrawn admission) ends Ending::CoreEnded and keeps its reported fee (port_serve failed, usage Ending):
+# busbar-kernel 200692 -> 200704 (+12); total 438577 -> 438589 (+12), measured p91525 macos core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions.
 # !3908 (rc1 WebRTC DTLS rebind fix, MAIN ruling 5 Dec 2026: into rc1 if proven by a RED test; red-proof 390035): the DTLS association
 # follows a path rebind (RFC 8842 s6, datagram/session.rs association_for and bind): busbar-core-connector 26104 -> 26125 (+21);
 # total 438556 -> 438577 (+21), measured p90976 macos-native core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions.
@@ -211,7 +214,7 @@ busbar-core-oauth2	9312
 busbar-crypto	2834
 busbar-crypto-backend	1527
 busbar-ffi	5104
-busbar-kernel	200692
+busbar-kernel	200704
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1732
 busbar-kernel-egress	2377
@@ -223,4 +226,4 @@ busbar-plugin-sdk	37859
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21463
-total	438966
+total	438978

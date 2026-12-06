@@ -534,7 +534,7 @@ async fn run_session_once<K: Calls + ?Sized, M: Members, S: UpSend>(
         Ok(ran) => Ok(ran),
         Err(error) => {
             media_refused(drive.books, &mut task);
-            failed(drive.books, task.usage(), &error);
+            failed(drive.books, &task, &error);
             Err(error)
         }
     }
@@ -565,8 +565,6 @@ pub(super) fn issued_walk(
     Err(SessionError::CoreRefused(R_BAD_CREDENTIAL))
 }
 
-/// A session that broke after it began: a USAGE it refused is audited (never billed), then it ends `Failed`,
-/// which bills the usage it accepted before it broke, once (P087B).
 /// A session its route's media rule dropped (`Once::media`): its `media_session_refused` row on `books`, once.
 fn media_refused<K: Calls + ?Sized>(books: &dyn Books, task: &mut Task<'_, K>) {
     if let Some(row) = task.take_media_refusal() {
@@ -574,11 +572,24 @@ fn media_refused<K: Calls + ?Sized>(books: &dyn Books, task: &mut Task<'_, K>) {
     }
 }
 
-fn failed(books: &dyn Books, usage: &SessionUsage, error: &SessionError) {
+/// A session that ended after it began with no answer of its own: a USAGE it refused is audited (never billed),
+/// then it ends once, billing the usage it accepted before it ended (P087B). An end core decided (a running-unit
+/// refusal such as the budget cut `R_BUDGET`, the client side's core-decided cut, or an admission core withdrew)
+/// is `CoreEnded`, whose fee the plane reported stays charged; every other end is the plane's or the session's
+/// break, `Failed`, which gives back every fee leg (!3860).
+fn failed<K: Calls + ?Sized>(books: &dyn Books, task: &Task<'_, K>, error: &SessionError) {
+    let usage = task.usage();
     if let SessionError::Violation(Violation::Usage(why)) = error {
         books.refused(*why, usage);
     }
-    books.ended(Ending::Failed, usage);
+    let core_ended = matches!(error, SessionError::CoreRefused(_) | SessionError::Cut)
+        || task.admission_withdrawn();
+    let ending = if core_ended {
+        Ending::CoreEnded
+    } else {
+        Ending::Failed
+    };
+    books.ended(ending, usage);
 }
 
 async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
@@ -644,7 +655,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 Some(_) if hooked => {
                     return Err(at("an answer-first walk on a hooked route")(
                         SessionError::HookPrerequisite,
-                    ))
+                    ));
                 }
                 accepted => accepted,
             },
@@ -744,7 +755,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     .await;
     if let Err(error) = &outcome {
         media_refused(drive.books, &mut task);
-        failed(drive.books, task.usage(), error);
+        failed(drive.books, &task, error);
     }
     outcome
 }
@@ -827,7 +838,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     .await;
     if let Err(error) = &outcome {
         media_refused(drive.books, &mut task);
-        failed(drive.books, task.usage(), error);
+        failed(drive.books, &task, error);
     }
     outcome
 }
