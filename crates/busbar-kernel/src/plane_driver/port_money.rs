@@ -359,8 +359,10 @@ impl PortMoney {
     /// [`Self::ended`], where `taken` is the money's answer to the session's last running checkpoint when it
     /// was taken of exactly `usage` ([`Self::running`]); `None` asks the money now.
     ///
-    /// An `End` or a `Failed` session bills exactly the usage it accepted, once, at its owner's settlement
-    /// (P087B): its bill's values reach the money as its final checkpoint and the unit is finished. A final
+    /// An `End`, a `Failed` or a `CoreEnded` session bills exactly the usage it accepted, once, at its owner's
+    /// settlement (P087B): its bill's values reach the money as its final checkpoint and the unit is finished. A
+    /// `Failed` end (the plane or the session broke) gives back every fee leg; an `End` or a `CoreEnded` one (core
+    /// ended it: a budget cut, a withdrawn admission) keeps the fee units the plane reported. A final
     /// report the money cannot price (`Unpriced`) is not billed, neither as 0 nor at an invented price: the
     /// money keeps the last report it accepted, the unit is left unread and audited
     /// ([`Self::unread`]).
