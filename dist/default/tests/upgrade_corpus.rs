@@ -446,11 +446,21 @@ mod corpus {
             Ok(busbar_contract::upgrade::CONFIG_FORMAT),
             "the first boot stamped the document:\n{text}"
         );
-        assert_eq!(
-            after.get("config.yaml.1.5.5"),
-            case.inputs.get("config.yaml"),
-            "the original is kept byte-identical"
+        // The original is kept as the sealed rollback copy (aee062fd: sealed with the deployment recovery key,
+        // never the plaintext), and the product's own restore brings back exactly its bytes (below).
+        let kept = after
+            .get("config.yaml.1.5.5")
+            .expect("the original is kept beside config.yaml");
+        assert!(
+            kept.starts_with(b"\0busbar-config-rollback-v1\0v1:aead:"),
+            "the kept original is the sealed rollback copy: {}",
+            String::from_utf8_lossy(kept)
         );
+        let original = case
+            .inputs
+            .get("config.yaml")
+            .expect("the case's config.yaml");
+        assert_ne!(kept, original, "the original is never kept in the clear");
         // What the upgrade wrote before the stamped document (a planned catalog, lifted secrets),
         // and the attempt's mark beside config.yaml.
         let written_first: BTreeMap<&String, &Vec<u8>> = after
@@ -464,6 +474,17 @@ mod corpus {
         let mark = after
             .iter()
             .find(|(name, _)| name.ends_with(".busbar-attempt"));
+        // The node is stopped: the operator's restore opens the sealed copy with the recovery key and puts the
+        // original back byte-identical.
+        let config = dir.join("config.yaml");
+        busbar_migrate::restore_original(&config, &common::boot::recovery_key()).unwrap_or_else(
+            |why| panic!("the sealed rollback copy opens with the deployment recovery key: {why}"),
+        );
+        assert_eq!(
+            std::fs::read(&config).ok().as_ref(),
+            Some(original),
+            "the restored original is byte-identical"
+        );
         let _ = std::fs::remove_dir_all(&dir);
 
         for point in 0..4 {
@@ -496,6 +517,12 @@ mod corpus {
             assert!(
                 !again.contains_key(DEAD_TEMP),
                 "{SERVED}, crash at write point {point}: the dead holder's temporary is removed"
+            );
+            assert!(
+                again
+                    .get("config.yaml.1.5.5")
+                    .is_some_and(|kept| kept.starts_with(b"\0busbar-config-rollback-v1\0v1:aead:")),
+                "{SERVED}, crash at write point {point}: the kept original is the sealed rollback copy"
             );
             let _ = std::fs::remove_dir_all(&dir);
         }
