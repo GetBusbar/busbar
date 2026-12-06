@@ -773,7 +773,9 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   material rather than to a filename — reaches the file read holding the RS256 signing key. 1.5.5
   interpolated that argument into the failure, so the key was published to `busbar --validate`'s
   report, to the admin config dry-run's response, and to the panic a boot or a config apply raises
-  on the same path. The message now names the io failure only. Nothing else about the refusal
+  on the same path. 1.6.0 reads no file there: such a value is refused as `not a service-account
+  key`, and a 1.5.5 key-file reference that names no existing key file as `was not converted to an
+  existing key file`; neither refusal echoes the value. Nothing else about the refusal
   moves: same exit code, same surrounding `config validation failed:` frame, and the lane and the
   secret's configured source are still named by the caller, so a misconfiguration is exactly as
   diagnosable as before.
@@ -970,8 +972,9 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   now answers the RFC 9728 document: the plane's audience as `resource` and
   `bearer_methods_supported: ["header"]`, the same document the MCP route serves.
 - **A wedged hook comes back.** A hook that wedged is no longer lost until restart: it is
-  quarantined, backed off from 1 s doubling to 30 s, and then given one trial call on a fresh
-  instance, and a successful trial returns it to service. 1.5.5 had no quarantine to exit.
+  quarantined after three faults in a row, backed off from 15 s doubling to 120 s (each failed
+  trial doubles it; `plugins.breakers.<instance>` tunes both), and then its next call is one trial
+  call, and a successful trial returns it to service. 1.5.5 had no quarantine to exit.
 
 ### Breaking
 
