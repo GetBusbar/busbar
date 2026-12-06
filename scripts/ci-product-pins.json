@@ -164,13 +164,13 @@
     {
       "repo": "busbar-transport-grpc",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-transport-grpc",
-      "commit": "ededf97dd4948f6b901f373cca0b75c089530790",
+      "commit": "2bdaed7d46458d9cfebb2bcd1cf323cacf79ee96",
       "package": "busbar-transport-grpc-plugin",
       "kind": "transport",
       "alias": "grpc",
       "image": "libbusbar_transport_grpc_plugin.so",
-      "lock_sha256": "7433e50b30395e803741d4f38933357830935188aca491ff4cd400e3f75e4ec5",
-      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+      "lock_sha256": "310d30c3c4ae90d911f4d05b957b7bae00ade5897c264ecdb3b26b799204d8c6",
+      "sdk": "407f4613352ef2960984e4876fde31ce5a633e15"
     },
     {
       "repo": "busbar-transport-http",
