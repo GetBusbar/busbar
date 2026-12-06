@@ -1,3 +1,6 @@
+# !3936 (rc1 custody-test determinism, RC1-ENGINE ACK 6 Dec 2026; red-proof in its MR pipeline): the plugin watchdog's
+# process-lifetime state (arc-swap debt node, first-tick lock boxes on Apple) exists when Watchdog::start returns, never inside
+# a custody scope (loader_bag_wipe flake, dev 92096 macOS): plugin-loader 21440 -> 21445 (+5); total 438589 -> 438594 (+5).
 # !3931 (rc1 billing fix, MAIN approval 5 Dec 2026; red-proof in its MR pipeline 91525): a session core ends on purpose (budget cut
 # R_BUDGET, core-decided cut, withdrawn admission) ends Ending::CoreEnded and keeps its reported fee (port_serve failed, usage Ending):
 # busbar-kernel 200692 -> 200704 (+12); total 438577 -> 438589 (+12), measured p91525 macos core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions.
@@ -221,5 +224,5 @@ busbar-migrate	11929
 busbar-plugin-sdk	37676
 busbar-ports	2708
 busbar-seal	41
-plugin-loader	21440
-total	438589
+plugin-loader	21445
+total	438594
