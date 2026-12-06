@@ -1,7 +1,12 @@
+# Merge of dev (!3936) into Core 2.2 (!3932): both admissions below apply and touch different plugin-loader code: plugin-loader
+# 21440 -> 21468 (+23 +5); total 438589 -> 438983 (+389 +5).
 # Core 2.2 host crypto (rc1 stage 2, owner-approved PROPOSAL-HOST-CBC-PBKDF2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC through the facade,
 # both backends, the loader's three arms, the SDK HostExt methods and the stamp that follows use, and the facade conformance vectors:
 # busbar-crypto 2724 -> 2834 (+110), busbar-crypto-backend 1454 -> 1527 (+73), busbar-plugin-sdk 37676 -> 37859 (+183), plugin-loader
 # 21440 -> 21463 (+23); total 438589 -> 438978 (+389), measured p90063 macos-native. Recorded in CORE-SIZE-PLAN Admissions; PM ACK, MAIN 5 Dec 2026 (28 Nov ruling).
+# !3936 (rc1 custody-test determinism, RC1-ENGINE ACK 6 Dec 2026; red-proof in its MR pipeline): the plugin watchdog's
+# process-lifetime state (arc-swap debt node, first-tick lock boxes on Apple) exists when Watchdog::start returns, never inside
+# a custody scope (loader_bag_wipe flake, dev 92096 macOS): plugin-loader 21440 -> 21445 (+5); total 438589 -> 438594 (+5).
 # !3931 (rc1 billing fix, MAIN approval 5 Dec 2026; red-proof in its MR pipeline 91525): a session core ends on purpose (budget cut
 # R_BUDGET, core-decided cut, withdrawn admission) ends Ending::CoreEnded and keeps its reported fee (port_serve failed, usage Ending):
 # busbar-kernel 200692 -> 200704 (+12); total 438577 -> 438589 (+12), measured p91525 macos core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions.
@@ -225,5 +230,5 @@ busbar-migrate	11929
 busbar-plugin-sdk	37859
 busbar-ports	2708
 busbar-seal	41
-plugin-loader	21463
-total	438978
+plugin-loader	21468
+total	438983
