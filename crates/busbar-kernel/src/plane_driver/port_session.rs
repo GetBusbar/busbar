@@ -984,7 +984,7 @@ pub trait ClientSink: Send + Sync {
 /// A running session goes on only while its unit is within budget: once the money cut the unit at its spend
 /// ceiling ([`Effects::budget_cut`]) the session ends here, refused `R_BUDGET` (as a selected attempt's
 /// running checkpoint is), so nothing after the crossing report is served or billed. The usage accepted up
-/// to and including that report bills once, through the session's `Failed` end (P087B).
+/// to and including that report bills once, through the session's `CoreEnded` end (P087B), its reported fee kept.
 ///
 /// # Errors
 /// `CoreRefused(R_BUDGET)` once the unit was cut.
@@ -1316,7 +1316,7 @@ impl Once {
                 RV_ACCEPT => return Err("the answer states more accepts than the route declares"),
                 RV_REMOTE if !remote_leg => return Err("the route declares no remote leg"),
                 RV_REMOTE if self.media_accepted.is_empty() => {
-                    return Err("the answer states a remote answer before any accept")
+                    return Err("the answer states a remote answer before any accept");
                 }
                 RV_REMOTE => {}
                 _ => return Err("the answer states a rendezvous flag word the route cannot take"),
@@ -1347,7 +1347,7 @@ impl Once {
                 // An opening a dial cannot read is the plane task's FAULT downstream; on a mirror-only route it
                 // is refused here first, as lines are.
                 _ if policy.flags & MS_MIRROR_ONLY != 0 => {
-                    return Err("a datagram leg on a mirror-only route opens by lines")
+                    return Err("a datagram leg on a mirror-only route opens by lines");
                 }
                 _ => {}
             }
@@ -2973,6 +2973,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// The last USAGE per (class, source) any answer of this session stated (IF §12.4).
     pub fn usage(&self) -> &SessionUsage {
         &self.usage
+    }
+
+    /// Whether core withdrew this DATA unit's admission while it ran (its credential or grant no longer
+    /// stands, or core drained it): the session then ends because core ended it, not because its plane broke.
+    pub fn admission_withdrawn(&self) -> bool {
+        self.data.as_ref().is_some_and(|data| !data.is_live())
     }
 
     /// The `media_session_refused` row of the media refusal that dropped this session ([`Once::media`]), once:

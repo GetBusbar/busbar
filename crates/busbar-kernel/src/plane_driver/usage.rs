@@ -289,8 +289,13 @@ pub enum Ending {
         streamed: bool,
     },
     /// A plane FAULT, a quarantine, a failed `end` or a USAGE the session refused: it bills the
-    /// far-end usage the session accepted before it broke (P087B).
+    /// far-end usage the session accepted before it broke (P087B), and gives back every fee leg.
     Failed,
+    /// Core ended a running session on its own decision, with no answer of the plane's to end on (a
+    /// running-unit refusal such as the budget cut `R_BUDGET`, the client side's core-decided cut, an
+    /// admission core withdrew): it bills as [`Self::Failed`] does, and the fee units the plane reported
+    /// stay charged, as at an `End`.
+    CoreEnded,
 }
 
 /// The kept values a bill posts, read in place from the session's own list: every kept value
@@ -370,7 +375,7 @@ pub enum Bill<'a> {
 #[must_use]
 pub fn bill(ending: Ending, usage: &SessionUsage) -> Bill<'_> {
     match ending {
-        Ending::Failed => {
+        Ending::Failed | Ending::CoreEnded => {
             let billed = Billed {
                 kept: &usage.last,
                 billing_sources_only: true,
