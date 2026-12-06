@@ -681,6 +681,8 @@ get code executed, and a compromised or replayed plugin must not load.
    `allow_untrusted` says. Busbar's own release loads there only when its release seal also
    attests that the crypto-graph and fips-verify gates ran for it for that backend; otherwise it is
    refused `crypto_unattested` (BUSBAR-6002, the same audit record).
+   **Oracle is not available in the FIPS edition**: it ships no Oracle store, and a dropped-in
+   `busbar-store-oracle` is refused here. Use the standard edition for Oracle.
    Compiled-in plugins are built in the same build and
    are unaffected.
 3. **Anti-downgrade.** A validly-signed but OLD release is still a signed artifact an attacker can
