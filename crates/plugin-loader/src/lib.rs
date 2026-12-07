@@ -10,7 +10,6 @@ pub mod boot;
 
 mod cold;
 
-// Each submodule but the path-pinned `durable_documents` (its unsafe is registered in unsafe.yaml) denies unsafe code.
 mod off_path;
 
 // busbar:request-path

@@ -144,6 +144,8 @@ required-features = ["config", "net"]
 
 # The workspace's lint rows, spelled here so a copy of this directory builds alone.
 [lints.rust]
+# The unsafe rule: this crate holds no unsafe; busbar-ffi is the one crate that may.
+unsafe_code = "forbid"
 # cfg(loom): the slot model check. cfg(busbar_abi_test_bare_current): C-STALE-PANIC's bare-store negative control.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)", "cfg(busbar_abi_test_bare_current)"] }
 
