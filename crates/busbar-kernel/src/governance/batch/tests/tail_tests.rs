@@ -377,3 +377,72 @@ fn segments_mirror_today_s_usage_segments_one_to_one() {
         ]
     );
 }
+
+fn tail_of_meters(n: usize) -> MoneyTail {
+    let mut tail = MoneyTail::new();
+    for i in 0..n {
+        tail.add_meter(
+            meter(&format!("vk_{i:03}"), None),
+            MeterDelta {
+                pricing: None,
+                requests: 1,
+                usage_units: BTreeMap::new(),
+            },
+        )
+        .unwrap();
+    }
+    tail
+}
+
+/// A tail carries at most 64 metering rows: 64 encode and decode, 65 are refused on encode, and an encoding
+/// that declares 65 is refused on decode.
+#[test]
+fn max_tail_meters_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_TAIL_METERS, 64);
+    let at = tail_of_meters(64);
+    let bytes = encoded(&at);
+    assert_eq!(MoneyTail::decode(&bytes), Ok(at));
+    let over = tail_of_meters(65);
+    let mut out = vec![0xCC];
+    assert_eq!(over.encode_into(&mut out), Err(TailError::TooLarge));
+    assert_eq!(
+        out,
+        [0xCC],
+        "a refused encoding leaves the buffer as it was"
+    );
+    // No cells: version u8, cell count u32 = 0, then the meter count u32.
+    let mut forged = bytes.clone();
+    forged[5..9].copy_from_slice(&65u32.to_be_bytes());
+    assert_eq!(MoneyTail::decode(&forged), Err(TailError::TooLarge));
+    let mut exact = bytes;
+    exact[5..9].copy_from_slice(&64u32.to_be_bytes());
+    assert!(MoneyTail::decode(&exact).is_ok());
+}
+
+fn meter_of_classes(n: usize) -> (MeterIdentity, MeterDelta) {
+    (
+        meter("vk_widgets", None),
+        MeterDelta {
+            pricing: None,
+            requests: 1,
+            usage_units: (0..n)
+                .map(|i| (format!("class-{i:03}"), Count::ONE))
+                .collect(),
+        },
+    )
+}
+
+/// One metering row carries at most 256 unit classes: 256 are admitted and round-trip, 257 are refused.
+#[test]
+fn max_meter_units_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_METER_UNITS, 256);
+    let mut at = MoneyTail::new();
+    let (identity, delta) = meter_of_classes(256);
+    at.add_meter(identity, delta)
+        .expect("256 classes are admitted");
+    assert_eq!(MoneyTail::decode(&encoded(&at)), Ok(at));
+    let mut over = MoneyTail::new();
+    let (identity, delta) = meter_of_classes(257);
+    assert_eq!(over.add_meter(identity, delta), Err(TailError::TooLarge));
+    assert!(over.is_empty());
+}

@@ -76,6 +76,8 @@ struct Double {
     gate: Mutex<Option<Receiver<()>>>,
     pending: bool,
     rendered: Mutex<Vec<Rendered>>,
+    /// Each call's `(deadline, mono_ns)` as the pump set it.
+    cxs: Mutex<Vec<(Instant, u64)>>,
 }
 
 impl Double {
@@ -94,6 +96,7 @@ impl Double {
             gate: Mutex::new(None),
             pending: false,
             rendered: Mutex::new(Vec::new()),
+            cxs: Mutex::new(Vec::new()),
         });
         (d, rx)
     }
@@ -121,12 +124,13 @@ impl ExportPort for Double {
     }
     fn deliver<'a>(
         &'a self,
-        _cx: CallCx,
+        cx: CallCx,
         stream: u32,
         delivery: u64,
         attempt: u32,
         lines: &'a [&'a [u8]],
     ) -> BoxFut<'a, Result<Delivered, PortError>> {
+        self.cxs.lock().unwrap().push((cx.deadline, cx.mono_ns));
         let answer = self
             .script
             .lock()
@@ -536,6 +540,7 @@ fn facts_and_ceiling_are_read_through_the_port() {
         gate: Mutex::new(None),
         pending: false,
         rendered: Mutex::new(Vec::new()),
+        cxs: Mutex::new(Vec::new()),
     });
     let door = open(port, Disk::at(0).bound());
     assert!(door.takes_span_records());
@@ -2359,4 +2364,116 @@ fn a_full_disk_counts_every_append_failure_and_drops_the_lines() {
     );
     assert_eq!(door.dropped(), 1);
     assert_eq!(door.delivered(), 0);
+}
+
+/// Queue `lines` on one stream before the pump starts, then start it and return the size of every line set it
+/// delivered (and that nothing more was delivered).
+fn delivered_set_sizes(lines: &[String]) -> Vec<usize> {
+    let (port, rx) = Double::new(&[x::STREAM_LOGS]);
+    let door = PortDoor::prepare(
+        "batch",
+        port,
+        Disk::at(0).bound(),
+        &InstanceLimits::default(),
+        Arc::new(Observations::default()),
+        clock(),
+    );
+    for line in lines {
+        send(&door, x::STREAM_LOGS, line);
+    }
+    door.start().expect("publication starts the prepared pump");
+    let (mut sizes, mut total) = (Vec::new(), 0);
+    while total < lines.len() {
+        let call = next(&rx);
+        total += call.lines.len();
+        sizes.push(call.lines.len());
+    }
+    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    assert!(door.stop_until(Instant::now() + WAIT).clean());
+    sizes
+}
+
+#[test]
+fn max_batch_lines_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_BATCH_LINES, 256);
+    let lines = |n: usize| (0..n).map(|i| format!("l{i}")).collect::<Vec<_>>();
+    assert_eq!(delivered_set_sizes(&lines(256)), vec![256]);
+    assert_eq!(delivered_set_sizes(&lines(257)), vec![256, 1]);
+}
+
+#[test]
+fn max_batch_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_BATCH_BYTES, 1_048_576);
+    // A line set is counted as each line plus its newline: two lines of 524_287 bytes frame to exactly
+    // 1_048_576 bytes and go together; one more byte splits them.
+    let line = |n: usize| "b".repeat(n);
+    assert_eq!(
+        delivered_set_sizes(&[line(524_287), line(524_287)]),
+        vec![2]
+    );
+    assert_eq!(
+        delivered_set_sizes(&[line(524_287), line(524_288)]),
+        vec![1, 1]
+    );
+    // A single line larger than the bound still goes alone.
+    assert_eq!(delivered_set_sizes(&[line(1_048_577)]), vec![1]);
+}
+
+#[test]
+fn default_deliver_timeout_fires_at_its_published_value() {
+    assert_eq!(super::DEFAULT_DELIVER_TIMEOUT, Duration::from_secs(30));
+    let (port, rx) = Double::new(&[x::STREAM_LOGS]);
+    let (clock, _manual) =
+        busbar_contract::clock::HostClock::manual(busbar_contract::clock::Reading {
+            wall_ns: 1_700_000_000_000_000_000,
+            mono_ns: 1_000_000_000_000,
+        });
+    // `timeout_ms` 0: no instance cap, so the default deadline applies.
+    let door = PortDoor::prepare(
+        "deadline",
+        port.clone(),
+        Disk::at(0).bound(),
+        &InstanceLimits::default(),
+        Arc::new(Observations::default()),
+        clock,
+    );
+    door.start().expect("starts");
+    send(&door, x::STREAM_LOGS, "x");
+    next(&rx);
+    let (deadline, mono_ns) = port.cxs.lock().unwrap()[0];
+    let after = |s: u64| {
+        door.shared
+            .clock
+            .instant(busbar_contract::clock::Deadline::at(
+                mono_ns + s * 1_000_000_000,
+            ))
+    };
+    assert_eq!(deadline, after(30), "the deadline is exactly 30 s out");
+    assert!(deadline > after(29), "29 s is before the deadline");
+    assert!(deadline < after(31), "31 s is after the deadline");
+    assert!(door.stop_until(Instant::now() + WAIT).clean());
+}
+
+#[test]
+fn resend_cap_is_exactly_its_published_value() {
+    use busbar_contract::retry::Backoff;
+    assert_eq!(super::RESEND_CAP, Duration::from_secs(60));
+    let backoff = Backoff::new(super::RESEND_BASE, super::RESEND_CAP);
+    // 250 ms doubles per failure: failure 8 is 32 s (below the cap), failure 9 would be 64 s and is held at 60 s.
+    assert_eq!(backoff.ceiling(8), Duration::from_secs(32));
+    assert_eq!(backoff.ceiling(9), Duration::from_secs(60));
+    assert_eq!(backoff.ceiling(u32::MAX), Duration::from_secs(60));
+    assert_eq!(backoff.delay(8, 1.0), Duration::from_secs(32));
+    assert_eq!(backoff.delay(9, 1.0), Duration::from_secs(60));
+    // The pump's own wait never passes the cap whatever the attempt, and a Retry-After of exactly the cap is
+    // honoured to the second.
+    for attempt in [9, 10, 100, u32::MAX] {
+        for _ in 0..32 {
+            assert!(super::Shared::resend_wait(attempt, None) <= Duration::from_secs(60));
+        }
+        assert_eq!(
+            super::Shared::resend_wait(attempt, Some(60)),
+            Duration::from_secs(60)
+        );
+    }
 }
