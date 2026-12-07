@@ -22,7 +22,9 @@ use busbar_plugin_sdk::plane::{
 };
 use busbar_ports::plane::core_carrier;
 
-use super::{request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
+use super::{
+    header_affinity, request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend,
+};
 use crate::plane_driver::far_end::{dial_admitted, UnitRoute};
 use crate::plane_driver::port_session::{finish, UpExchange};
 use crate::plane_driver::port_upstream::{
