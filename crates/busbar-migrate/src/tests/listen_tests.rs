@@ -77,3 +77,50 @@ fn another_bind_error_is_skipped() {
         Ok(())
     );
 }
+
+/// LIM-EVERY (listen): the probe tries an address in use again every second: a holder that lets go after
+/// 100 ms is seen at the second try, one second after the first.
+#[test]
+fn every_in_listen_fires_at_its_published_value() {
+    assert_eq!(EVERY, Duration::from_secs(1));
+    let serving = TcpListener::bind("127.0.0.1:0").expect("a 1.5.5 stand-in serves");
+    let address = serving.local_addr().expect("its address").to_string();
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(serving);
+        });
+        assert_eq!(probe_within(&[&address], BOUND, EVERY), Ok(()));
+    });
+    let took = started.elapsed();
+    assert!(took >= EVERY, "no retry before a second: {took:?}");
+    assert!(took < EVERY * 2, "the retry came at one second: {took:?}");
+}
+
+/// LIM-BOUND (listen): an address in use for 10 s is a live writer; one that frees before then is not.
+#[test]
+fn bound_in_listen_fires_at_its_published_value() {
+    assert_eq!(BOUND, Duration::from_secs(10));
+    let serving = TcpListener::bind("127.0.0.1:0").expect("a 1.5.5 stand-in serves");
+    let address = serving.local_addr().expect("its address").to_string();
+    let started = Instant::now();
+    let refused = probe_within(&[&address], BOUND, EVERY).unwrap_err();
+    let took = started.elapsed();
+    assert_eq!(refused.word(), "LIVE_WRITER");
+    assert!(took >= BOUND, "refused before 10 s: {took:?}");
+    assert!(took < BOUND + EVERY * 2, "refused at 10 s: {took:?}");
+    drop(serving);
+
+    let serving = TcpListener::bind("127.0.0.1:0").expect("a 1.5.5 stand-in serves");
+    let address = serving.local_addr().expect("its address").to_string();
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(8_500));
+            drop(serving);
+        });
+        assert_eq!(probe_within(&[&address], BOUND, EVERY), Ok(()));
+    });
+    assert!(started.elapsed() < BOUND, "freed before 10 s, so passed");
+}

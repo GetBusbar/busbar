@@ -159,3 +159,7 @@ pub fn write_with_records(
     }
     written
 }
+
+#[cfg(test)]
+#[path = "tests/attempt_tests.rs"]
+mod tests;

@@ -129,3 +129,24 @@ fn on_windows_only_the_held_handle_reads_config_yaml_during_the_lock() {
     drop(held);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "listen: x\n");
 }
+
+/// LIM-RETRY: a held lock is tried again every 250 ms: a holder that lets go after 100 ms is seen at the
+/// second try, 250 ms after the first.
+#[test]
+fn retry_is_exactly_its_published_value() {
+    assert_eq!(RETRY, Duration::from_millis(250));
+    let scratch = Scratch::new();
+    let path = scratch.config("listen: x\n");
+    let held = Held::take(&path).expect("first holder");
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        assert!(Held::take_within(&path, Duration::from_secs(5)).is_ok());
+    });
+    let took = started.elapsed();
+    assert!(took >= RETRY, "no retry before 250 ms: {took:?}");
+    assert!(took < RETRY * 2, "the retry came at 250 ms: {took:?}");
+}

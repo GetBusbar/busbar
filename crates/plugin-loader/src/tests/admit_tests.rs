@@ -1063,3 +1063,23 @@ fn an_image_that_uses_no_core_2_2_item_stamps_core_2_1() {
         "a plugin without the sdk feature `core-2-2` stamps core 2.1 (no workspace crate may enable it)"
     );
 }
+
+/// LIM-MAX_IMAGE_BYTES: an image of exactly 256 MiB passes step 1 (and is turned away at step 2, the sha256 its
+/// manifest does not name); one byte more is refused at step 1 as a file over the bound.
+#[cfg(any(unix, windows))]
+#[test]
+fn max_image_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_IMAGE_BYTES, 268_435_456);
+    let manifest = SignedManifest::default();
+    let trust = crate::test_host::test_trust("busbar-admit-fixture");
+    let verdict = |len: usize| {
+        verify_bytes(vec![0u8; len], &manifest, &trust, &CryptoFacts::FACADE)
+            .err()
+            .map(|r| (r.code, r.field))
+    };
+    assert_eq!(
+        verdict(268_435_456),
+        Some((RefusalCode::Integrity, "sha256"))
+    );
+    assert_eq!(verdict(268_435_457), Some((RefusalCode::Integrity, "file")));
+}
