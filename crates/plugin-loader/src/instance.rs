@@ -3227,6 +3227,36 @@ mod l2_tests {
         drop(inert);
         assert_eq!(table.alloc(rec(), &row).slot(), slot);
     }
+
+    /// LIM-SLOTS_MAX: the slot table leases indices below 2^24, the watch word's field: index 16,777,215 is
+    /// leased, the next lease is refused (the table is exhausted).
+    #[test]
+    fn slots_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(SLOTS_MAX, 16_777_216);
+        let table = Arc::new(SlotTable::new());
+        let rec = || SlotRecord {
+            kind: KindCode::Store,
+            name: Arc::from("s"),
+            scrub: Arc::new(Scrub::new()),
+            errors: &ErrorBook::None,
+            undeclared_warned: AtomicBool::new(false),
+        };
+        let row = [7u32; 64];
+        table.cold.lock().unwrap_or_else(PoisonError::into_inner).1 = SLOTS_MAX - 1;
+        let last = table.alloc(rec(), &row);
+        assert_eq!(last.slot(), 16_777_215);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            table.alloc(rec(), &row).slot()
+        }));
+        let payload = refused.expect_err("the 16,777,217th slot is refused");
+        let text = payload
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        assert!(text.contains("plugin slot table exhausted"), "{text}");
+        drop(last);
+    }
 }
 
 /// What `add` decodes from the kind's own describe items (validated: a bad item is `DescribeInvalid`), kept only
