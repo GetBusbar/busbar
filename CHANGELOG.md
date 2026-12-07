@@ -1206,11 +1206,9 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   IdP outage answers `503`, never `401`. **Migration:** a client that retries a `503` after its
   `Retry-After` needs no change. A client that treated a `401` from a failing IdP as "discard the
   token" now keeps a valid token through the outage.
-- 1.6.0 Breaking: the destination guard now also judges an A2A peer's fetches, a streaming upstream and a duplex or WebSocket dial, so a private, loopback or cloud-metadata destination there is refused unless the configuration allows it, as a private provider host is.
+- 1.6.0 Breaking: the destination guard now also judges an A2A peer's fetches, a streaming upstream and a duplex or WebSocket dial, so a private or loopback destination there is refused unless its own registration sets `allow_private: true`, as a private provider host is; cloud metadata is refused whatever is written.
   **Migration:** set `allow_private: true` on the internal peer's or upstream's own declared registration; there is no global allowlist.
-- 1.6.0 Breaking: `tools.<server>.allow_private` and `agents.<agent>.allow_private` are retired and refused (BUSBAR-3135); private reach is declared on each registration (`allow_private`), judged for that registration alone.
-  The first-boot migration removes the key and lists exactly the hosts that registration dials
-  (BUSBAR-3410). The MCP and A2A planes admit plaintext `http://` to a loopback host only; a host a
+- 1.6.0 Changed: `allow_private` on a `tools.<server>` or `agents.<agent>` registration is core's own boolean, judged for that registration's selected route alone. BUSBAR-3135 and BUSBAR-3410 are retired: nothing emits them, and the first-boot migration keeps the key and writes no `advanced.allow_destinations` entries (that key is removed; a configuration that still carries it loads, the key is ignored and one warning line says so). The MCP and A2A planes admit plaintext `http://` to a loopback host only; a host a
   tool argument names is never admitted to a private address.
 - 1.6.0 Breaking: `security.allow_metadata_hosts`, `security.allow_all_metadata` and `providers.<p>.allow_metadata_hosts` are retired and refused at startup (BUSBAR-3136); cloud metadata is refused for every outbound connection and no configuration admits it.
   The first-boot migration removes the keys and names each removed entry (BUSBAR-3411). An
