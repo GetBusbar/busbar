@@ -109,7 +109,7 @@ pools:
     failover:
       timeout_secs: 30
       max_hops: 3
-    on_exhausted: { fallback_pool: overflow }
+    on_exhausted: { fallback_set: overflow }
 
   overflow:
     members:

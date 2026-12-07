@@ -268,18 +268,22 @@ same bare-name lists, with the same additive combine:
 
 ```yaml
 tools:
+  format: 2
   hooks: [pii-screen]                      # RESERVED all-MCP attach: fires for EVERY server
-  filesystem:
-    url: https://mcp.internal/fs
-    pin: { mechanism: cert_spki, key: "sha256/…" }   # SPKI SHA-256: `sha256/<base64>` canonical, plain `<base64>` accepted
-    hooks: [fs-policy]                     # this server only; ADDS to the section list
+  servers:
+    filesystem:
+      url: https://mcp.internal/fs
+      pin: { mechanism: cert_spki, key: "sha256/…" }   # SPKI SHA-256: `sha256/<base64>` canonical, plain `<base64>` accepted
+      hooks: [fs-policy]                     # this server only; ADDS to the section list
 
 agents:
+  format: 2
   hooks: [pii-screen]                      # RESERVED all-agent attach
-  planner:
-    url: https://planner.agent.internal/a2a
-    pin: { mechanism: unpinned }
-    hooks: [plan-policy]
+  agents:
+    planner:
+      url: https://planner.agent.internal/a2a
+      pin: { mechanism: unpinned }
+      hooks: [plan-policy]
 ```
 
 A `cert_spki` pin is checked on top of certificate chain validation, not instead of it; to pin a
