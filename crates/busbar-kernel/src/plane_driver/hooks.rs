@@ -386,4 +386,67 @@ mod tests {
         }
         assert_eq!(cases, 11 * 11 * 11);
     }
+
+    /// What a restrict that leaves no member logs: whether the walk proceeds and every event written.
+    fn empty_restrict(
+        by_policy: bool,
+        on_empty: PolicyOnError,
+    ) -> (bool, Vec<crate::tests::diag_lines::Line>) {
+        let (lines, _guard) = crate::tests::diag_lines::record();
+        let held = members(&[&["silver"]]);
+        let lent: Vec<(usize, &[String])> = vec![(0, held[0].as_slice())];
+        let constraint = Constraint {
+            restricts: vec![Restrict {
+                by_policy,
+                ..restrict(&["gold"], on_empty)
+            }],
+            ..Constraint::default()
+        };
+        let proceeds = constraint.enforce(&lent.iter().copied()).is_ok();
+        (proceeds, lines.all())
+    }
+
+    /// BUSBAR-5020: a decision gate's restrict naming no eligible lane, `on_empty: weighted`, is passed over
+    /// (the weighted walk proceeds) and says so at debug under 5020.
+    #[test]
+    fn a_gate_restrict_with_no_eligible_lane_and_weighted_on_empty_logs_busbar_5020() {
+        let (proceeds, lines) = empty_restrict(false, PolicyOnError::Weighted);
+        assert!(proceeds, "the weighted walk proceeds past the restrict");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].diag.as_deref(), Some("BUSBAR-5020"));
+        assert_eq!(lines[0].level, tracing::Level::DEBUG);
+    }
+
+    /// BUSBAR-5021: a decision gate's restrict naming no eligible lane, `on_empty: reject`, fails the walk
+    /// under 5021.
+    #[test]
+    fn a_gate_restrict_with_no_eligible_lane_and_reject_logs_busbar_5021() {
+        let (proceeds, lines) = empty_restrict(false, PolicyOnError::Reject);
+        assert!(!proceeds, "the request is refused");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].diag.as_deref(), Some("BUSBAR-5021"));
+        assert_eq!(lines[0].level, tracing::Level::DEBUG);
+    }
+
+    /// BUSBAR-5023: the routing policy's restrict naming no eligible lane, `on_empty: weighted`, is passed
+    /// over under 5023.
+    #[test]
+    fn a_policy_restrict_with_no_eligible_lane_and_weighted_on_empty_logs_busbar_5023() {
+        let (proceeds, lines) = empty_restrict(true, PolicyOnError::Weighted);
+        assert!(proceeds, "the weighted walk proceeds past the restrict");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].diag.as_deref(), Some("BUSBAR-5023"));
+        assert_eq!(lines[0].level, tracing::Level::DEBUG);
+    }
+
+    /// BUSBAR-5024: the routing policy's restrict naming no eligible lane, `on_empty: reject`, fails the walk
+    /// under 5024.
+    #[test]
+    fn a_policy_restrict_with_no_eligible_lane_and_reject_logs_busbar_5024() {
+        let (proceeds, lines) = empty_restrict(true, PolicyOnError::Reject);
+        assert!(!proceeds, "the request is refused");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].diag.as_deref(), Some("BUSBAR-5024"));
+        assert_eq!(lines[0].level, tracing::Level::DEBUG);
+    }
 }
