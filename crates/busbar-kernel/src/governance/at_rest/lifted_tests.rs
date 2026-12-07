@@ -107,3 +107,35 @@ fn a_link_swapped_in_after_the_check_never_reads_the_protected_directory() {
         "{leaked} of {loads} loads read the key planted in the protected directory"
     );
 }
+
+/// The protected file is itself a symlink (a mounted ConfigMap, an /etc link into a release
+/// directory): a key beside its REAL target shares the protected directory and must be refused,
+/// not judged against the link's directory.
+#[cfg(unix)]
+#[test]
+fn a_key_beside_the_real_target_of_a_symlinked_protected_file_is_refused() {
+    let root = scratch("linked");
+    let real = root.join("real");
+    let linked = root.join("linked");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(&linked).unwrap();
+    let real_config = real.join("config.yaml");
+    std::fs::write(&real_config, "{}\n").unwrap();
+    let linked_config = linked.join("config.yaml");
+    std::os::unix::fs::symlink(&real_config, &linked_config).unwrap();
+    let beside_target = real.join("recovery");
+    std::fs::write(&beside_target, [0x55; 32]).unwrap();
+    let elsewhere = root.join("custody");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let outside = elsewhere.join("recovery");
+    std::fs::write(&outside, [0x55; 32]).unwrap();
+
+    let refused = keys(&linked_config, &beside_target).is_err();
+    let accepted = keys(&linked_config, &outside).is_ok();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        refused,
+        "a key beside the symlink target of the protected file is inside the protected directory"
+    );
+    assert!(accepted, "a key outside both directories still loads");
+}
