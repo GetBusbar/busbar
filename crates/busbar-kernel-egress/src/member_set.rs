@@ -104,6 +104,9 @@ pub struct MemberSet {
     pub on_exhausted: OnExhausted,
     /// The weighted floor's rotation memory over this member set's members.
     pub floor: WeightedFloor,
+    /// The request header (lowercase) whose value is a walk's session-affinity key (`affinity.header_name`,
+    /// default `x-session-id`); `None`: the set configures no affinity.
+    pub affinity_header: Option<Box<str>>,
 }
 
 impl Member {
