@@ -994,6 +994,51 @@ fn echo_limits(run_timeout: Duration) -> busbar_plugin_test::native_stream::Stre
     }
 }
 
+/// Exercise the admitted transport's client role against a local Autobahn server.
+/// # Errors
+/// An invalid destination, an admission refusal, or a host exchange failure.
+pub fn ws_client(args: &[std::ffi::OsString]) -> Result<(), String> {
+    use busbar_plugin_test::native_stream::MessageStreamSubject;
+
+    let [image, address, path] = args else {
+        return Err("usage: busbar-plugin-conformance ws-client IMAGE ADDRESS PATH".to_owned());
+    };
+    let destination = address
+        .to_str()
+        .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
+        .filter(|addr| addr.ip().is_loopback() && addr.port() != 0)
+        .ok_or_else(|| "ADDRESS must be a numeric loopback address with a port".to_owned())?;
+    let path = path
+        .to_str()
+        .ok_or_else(|| "PATH must be UTF-8".to_owned())?;
+    let settings =
+        std::env::var("BUSBAR_CONFORMANCE_WS_SETTINGS").unwrap_or_else(|_| "{}".to_owned());
+    let former: Vec<String> = std::env::var("BUSBAR_CONFORMANCE_FORMER_NAMES")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let admitted = crate::image::admit(Path::new(image), &former).map_err(|err| err.to_string())?;
+    let capture = path == "/getCaseCount";
+    let response = MessageStreamSubject::over_admitted(
+        settings.as_bytes(),
+        echo_limits(Duration::from_secs(180)),
+    )
+    .and_then(|subject| subject.dial_admitted(admitted, destination, path, capture))
+    .map_err(|failure| format!("client exchange: {failure:?}"))?;
+    if capture {
+        let count = response
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .and_then(|text| text.parse::<u32>().ok())
+            .filter(|count| *count != 0)
+            .ok_or_else(|| "Autobahn returned no positive case count".to_owned())?;
+        println!("{count}");
+    }
+    Ok(())
+}
+
 /// `busbar-plugin-conformance ws-target <linked|signed-drop-in> IMAGE READY STOP REPORT <normal|mutant>`: the
 /// transport repository's former native target (the third-party Autobahn suite's subject and mutant legs) over the
 /// image admitted through the loader (trust: this image). It serves the echo on a numeric loopback listener,
