@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! `runtime-graph` (owner rulings DEPENDENCY HEALTH and PROD vs TEST DEPS, 7 Dec): no shipped graph
+//! reaches a crate the owner ruled unmaintained. jsonschema's regex engine, fancy-regex, pins bit-set 0.8
+//! and so bit-vec 0.8 (CVE-2026-68510) and has not taken the fix in five months: jsonschema may stay in
+//! test code (dev-dependencies, the test harness, build-time tools) and nowhere else.
+//!
+//! Shipped are the engine binary (`busbar`), the plugin pack CLI (`busbar-plugin-loader`, feature `pack`)
+//! and the plugin sdk every plugin image links (`busbar-plugin-sdk`). Their feature-resolved graph (every
+//! feature and target, normal and build edges: what links into a release binary) builds none of
+//! [`TEST_ONLY`]; dev edges do not count.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use super::{cargo_tree_edges, reached, Outcome};
+
+/// The packages whose graphs ship.
+pub(crate) const SHIPPED: [&str; 3] = ["busbar", "busbar-plugin-loader", "busbar-plugin-sdk"];
+/// Crates allowed in test code only.
+pub(crate) const TEST_ONLY: [&str; 4] =
+    ["jsonschema", "jsonschema-regex", "fancy-regex", "bit-set"];
+
+pub(crate) fn runtime_graph(root: &Path) -> Outcome {
+    let mut select = Vec::new();
+    for package in SHIPPED {
+        select.extend(["--package", package]);
+    }
+    let tree = cargo_tree_edges(root, &select, "normal,build")?;
+    Ok(runtime_reached(&tree))
+}
+
+/// Each test-only crate in a `cargo tree --prefix depth` listing, with the path that reaches it.
+pub(crate) fn runtime_reached(tree: &str) -> Vec<String> {
+    reached(
+        tree,
+        &TEST_ONLY,
+        "on a shipped (normal or build) edge, where only maintained crates may be",
+        &BTreeMap::new(),
+    )
+    .0
+}
