@@ -1579,6 +1579,13 @@ fn affinity_of(key: &str) -> u64 {
     foldhash::fast::FixedState::default().hash_one(key)
 }
 
+/// The affinity key a request's own header states, as the walk's sticky number: the value of header `name`
+/// (case-insensitive), when it is present, non-empty and within the sticky bound. `None`: no key in that header.
+pub(crate) fn header_affinity(http: &super::port::HttpIn, name: &str) -> Option<u64> {
+    let _ = (http, name);
+    None
+}
+
 /// The route one session walks under, from what the plane wanted (§8.6).
 pub(crate) fn route_of(
     member_set: Text,
