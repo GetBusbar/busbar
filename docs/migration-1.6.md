@@ -2051,9 +2051,10 @@ at its first position. **SCALARS OVERRIDE**. A pool's own `upstream_credentials:
 all-pools default outright. `hooks` and `upstream_credentials` are therefore RESERVED names at the
 `pools:` level: a pool may not be called either.
 
-**One deliberate exemption:** `secrets:` stays keyed BY MODULE, not by instance name. It configures a
+**One deliberate exemption:** in 1.5.5 `secrets:` was keyed BY MODULE, not by instance name. It configures a
 secret plugin's `open()`: the delivery path (address, namespace, CA) that is a property of the
-module itself, not an instance of one. It is the one block that is not a named-definition map, on
+module itself, not an instance of one. In 1.6.0 each `secrets:` entry names its plugin with `module:` (the
+upgrade writes it from the 1.5.5 key; an entry without `module` is refused). It is the one block that is not a named-definition map, on
 purpose.
 
 **Terminology:** "auth module" is now "identity provider" throughout config and docs.
