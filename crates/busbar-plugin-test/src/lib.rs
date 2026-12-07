@@ -68,6 +68,12 @@ mod socket_tests;
 #[path = "host_target/sockets.rs"]
 pub mod sockets;
 
+/// The live FETCH target: a case's loopback origins reached through the engine's own FETCH transport, with the
+/// trust anchors the binder bound (busbar-plugin-conformance `needs.fetch_live`).
+#[cfg(feature = "target-fetch")]
+#[path = "host_target/live_fetch.rs"]
+pub mod live_fetch;
+
 /// Typed live store test requests and harness; never exports a production KernelSeal.
 #[cfg(feature = "test-seal")]
 pub mod store;
