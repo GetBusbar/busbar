@@ -1369,6 +1369,71 @@ fn every_admin_trust_resolution_warns_about_a_malformed_floor() {
     );
 }
 
+/// The diagnostics `usage_refusal` emits for `error`, as the fmt layer prints them.
+fn usage_refusal_log(error: &busbar_kernel::cost::MoneyError) -> (AdminError, String) {
+    #[derive(Clone)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = Captured(captured.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let refusal = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        usage_refusal("usage.price", error)
+    });
+    let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    (refusal, log)
+}
+
+#[test]
+fn an_unpriced_usage_409_logs_no_store_failure() {
+    use busbar_kernel::cost::MoneyError;
+    let banner = busbar_kernel::diagnostics::ADMIN_STORE_OPERATION_FAILED
+        .banner()
+        .to_string();
+    let (refusal, log) = usage_refusal_log(&MoneyError::ClassUnpriced {
+        rate_card_seq: None,
+        lane: "lane".into(),
+        class: "class".into(),
+    });
+    assert!(matches!(refusal, AdminError::UnpricedClass { .. }));
+    assert!(!log.contains(&banner), "{log}");
+    let (refusal, log) = usage_refusal_log(&MoneyError::LaneUnpriced {
+        rate_card_seq: None,
+        lane: "lane".into(),
+    });
+    assert!(matches!(refusal, AdminError::UnpricedClass { .. }));
+    assert!(!log.contains(&banner), "{log}");
+}
+
+#[test]
+fn an_internal_usage_refusal_still_logs_the_store_failure() {
+    use busbar_kernel::cost::MoneyError;
+    let banner = busbar_kernel::diagnostics::ADMIN_STORE_OPERATION_FAILED
+        .banner()
+        .to_string();
+    for error in [
+        MoneyError::NoRateCardInForce { at: 1 },
+        MoneyError::Overflow,
+    ] {
+        let (refusal, log) = usage_refusal_log(&error);
+        assert!(matches!(refusal, AdminError::Internal));
+        assert!(log.contains(&banner), "{log}");
+    }
+}
+
 #[test]
 fn an_admin_view_shows_only_declared_public_setting_values() {
     let public = |module: &str| -> std::collections::BTreeSet<String> {
