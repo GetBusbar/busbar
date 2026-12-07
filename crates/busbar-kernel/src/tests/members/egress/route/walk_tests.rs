@@ -1013,6 +1013,42 @@ fn test_forward_once_fallback_client_4xx_does_not_trip_breaker() {
     assert_eq!(real.cell("", b).state(), BreakerState::Closed);
 }
 
+/// PR2-AUTH: a hard-down answer (the credential refused, 401) on a fallback hop is recorded as a
+/// hard-down against the fallback pool's cell exactly as on the primary hop, so a dead lane is not
+/// left available, and the plane still receives the answer to relay.
+#[test]
+fn test_forward_once_fallback_hard_down_is_recorded_and_the_cell_admits_nothing() {
+    let (node, real) = fallback_probe_rig(Script::Frames(vec![
+        frame_with_upstream(
+            Some(WireStatusClass::CallerFault),
+            Some(WireStatus::new("test-status", 401)),
+            Some(WireFault::Hard),
+            None,
+            "unauthorized",
+        ),
+        frame(Some(WireStatusClass::CallerFault), "end"),
+    ]));
+    let b = DestinationId::new(1);
+
+    let outcome = route_over(&node, &real_egress(&node, &real), "primary");
+
+    assert!(
+        matches!(&outcome, Routed::Delivered(d)
+            if d.pool == "fb" && d.status.map(|(code, _)| code) == Some(401)),
+        "the fallback hop's refused-credential answer reaches the plane: {outcome:?}"
+    );
+    assert_eq!(
+        real.outcomes("fb", b),
+        vec![Outcome::HardDown],
+        "the fallback hop records the hard-down"
+    );
+    let now = node.clock.now_secs();
+    assert!(
+        real.unit.try_admit("fb", b, now).is_err(),
+        "the dead lane admits nothing inside its cooldown"
+    );
+}
+
 #[test]
 fn test_max_requests_budget_caps_lane_and_counts_ok() {
     let lane = DestinationId::new(0);
