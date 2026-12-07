@@ -2210,3 +2210,22 @@ mod tests;
 #[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_attempt_timing_tests.rs"]
 mod attempt_timing_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn provider_word_logged_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(PROVIDER_WORD_LOGGED_MAX, 128);
+        let at_limit = "p".repeat(128);
+        assert_eq!(bounded_word(&at_limit), at_limit);
+        let over = "p".repeat(129);
+        assert_eq!(bounded_word(&over), "p".repeat(128));
+        // A character straddling the bound is dropped whole, never cut.
+        let straddling = format!("{}é", "p".repeat(127));
+        assert_eq!(straddling.len(), 129);
+        assert_eq!(bounded_word(&straddling), "p".repeat(127));
+    }
+}
