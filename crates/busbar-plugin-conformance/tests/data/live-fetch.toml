@@ -1,4 +1,4 @@
-# needs.fetch_live (GAP-021-13): a case's loopback origin, from the job (`{env:BUSBAR_TEST_*}`), is read, held to the
+# needs.fetch_live (GAP-021-13): a case's loopback origin, from the job (a BUSBAR_TEST_ variable), is read, held to the
 # loopback-literal rule and carried by the live FETCH target. The reference export opens without a FETCH, so the
 # origin is only stated here; the FETCH itself is proven by busbar-plugin-test's C-FETCH-LIVE. Must pass.
 format = "busbar.conformance.cases/1"

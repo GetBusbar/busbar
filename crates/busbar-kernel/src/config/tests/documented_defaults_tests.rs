@@ -257,8 +257,8 @@ fn an_unwritten_provider_deployment_inherits_the_catalog_entry() {
         Some("proto-a")
     );
     assert_eq!(
-        p.table.get("error_map"),
-        Some(&serde_json::json!({"a": "x"})),
+        p.table.get("error_map").map(ToString::to_string).as_deref(),
+        Some(r#"{"a":"x"}"#),
         "the catalog's error_map stands under an unwritten one"
     );
     assert!(p.allow_metadata_hosts.is_empty());

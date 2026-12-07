@@ -4,7 +4,7 @@
 //! `runtime-graph` (owner rulings DEPENDENCY HEALTH and PROD vs TEST DEPS, 7 Dec): no shipped graph
 //! reaches a crate the owner ruled unmaintained. jsonschema's regex engine, fancy-regex, pins bit-set 0.8
 //! and so bit-vec 0.8 (CVE-2026-68510) and has not taken the fix in five months: jsonschema may stay in
-//! test code (dev-dependencies, the test harness, build-time tools) and nowhere else.
+//! test code (dev-dependencies, the test harness, build-time utilities) and nowhere else.
 //!
 //! Shipped are the engine binary (`busbar`), the plugin pack CLI (`busbar-plugin-loader`, feature `pack`)
 //! and the plugin sdk every plugin image links (`busbar-plugin-sdk`). Their feature-resolved graph (every
