@@ -129,6 +129,10 @@ All notable changes to Busbar are documented here. The format is based on
 - **Planes are named by their noun: `models`, `tools`, `agents`, `streams`, `decisions`.**
   1.6.0 Changed: the plane keys (and aliases) `llm`, `mcp`, `a2a`, `streaming` and `decision` are now `models`, `tools`, `agents`, `streams` and `decisions`, and the plane repositories and crates follow (`busbar-plane-models`, `busbar-plane-tools`, `busbar-plane-agents`, `busbar-plane-streams`). The key is the value of the `plane` label on `busbar_plane_requests_total` / `busbar_plane_request_duration_seconds`. Unchanged: every config section (`pools:` and `models:` stay the models plane's, `tools:`, `mcp:`, `agents:`, `agent_push:`, `streams:`, `decisions:`), the dialect labels (`mcp`, `a2a`, `openai_realtime`), the mount paths (`/mcp`, `/a2a`, `/v1/realtime`) and diagnostic numbers. See the [migration guide](docs/migration-1.6.md#plane-names-in-integrations) for plugin-specific prefixes and the stdio credential variable. **Upgrading from 1.5.5 needs nothing:** 1.5.5 had only the models plane, and its lanes and metering rows never carried the plane key. **1.6.0-dev testers wipe their stores:** the tools, agents, streams and decisions planes' lanes, fee lanes, plane rate cards, metering rows and plane-owned records carry the plane key, so a store written by an earlier 1.6.0-dev build holds them under the old key; there is no migration for 1.6.0-dev data.
 
+- **busbar-crypto-backend API 6: PBKDF2-HMAC-SHA512 and raw AES-256-CBC, for core 2.2's host crypto.**
+  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 6` and provides `pbkdf2_hmac_sha512` and `aes_cbc::{encrypt, decrypt}` (AES-256, no padding, whole 16-byte blocks, the output exactly as long as the input, nothing of the input left in it on an error); any other API fails to compile with "busbar-crypto-backend API must be 6". The conformance suite checks NIST SP 800-38A F.2.5/F.2.6 and PBKDF2-HMAC-SHA512 known answers (c = 1 with a 4-byte salt is the optional refusal site 3, as for SHA-256).
+- **Plugins: core 2.2 host crypto, and stamping follows use.**
+  1.6.0 Added: the host algorithms `PBKDF2_HMAC_SHA512` (33), `AES_CBC_ENCRYPT` (100) and `AES_CBC_DECRYPT` (101), and the SDK methods `HostExt::pbkdf2_sha512_into`, `aes_cbc_encrypt_into` and `aes_cbc_decrypt_into` behind the SDK feature `core-2-2`, so a legacy database login (Oracle O5LOGON) runs on the Engine's crypto. Only a plugin built with `core-2-2` stamps core 2.2 and needs a 2.2 Engine; every other plugin stamps core 2.1 and keeps loading on 2.1 and 2.2 Engines. An Engine without them answers the three numbers INVALID.
 - **busbar-crypto-backend API 5: the incremental SHA-384 and SHA-512 (Sha384State, Sha512State) a plugin digest stream runs on.**
   1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 5` and provides `Sha384State` and `Sha512State` (`new`, `update`, `finish`) beside `Sha256State`; any other API fails to compile with "busbar-crypto-backend API must be 5". The host's digest streams (plugin `HashStream`, crypto `alg::DIGEST_START`..`DIGEST_ABORT`) run on them, so a plugin hashes bytes that arrive over many calls through the engine's crypto, buffering nothing; SHA-1 stays one-shot only.
 
@@ -241,8 +245,8 @@ All notable changes to Busbar are documented here. The format is based on
 - Cross-dialect Anthropic answers omit unrepresentable citations with a named warning and audit record instead of inventing source indices.
 - Cross-dialect Bedrock citations use source web locations without reinterpreting answer offsets as source-document coordinates.
 - Cross-dialect Anthropic delivery refuses malformed tool arguments with a native error while retaining provider-reported work.
-- Gemini-dialect clients on reasoning backends: `candidatesTokenCount` counts the answer only and the
-  thinking is reported as `thoughtsTokenCount`, per Google's `UsageMetadata` (total = prompt +
+- Gemini-dialect clients on reasoning backends: on a chat turn, `candidatesTokenCount` counts the answer
+  only and the thinking is reported as `thoughtsTokenCount`, per Google's `UsageMetadata` (total = prompt +
   candidates + thoughts + toolUsePrompt). `totalTokenCount` and Busbar billing are unchanged. If an
   upstream reports more reasoning than output, no split is written: candidates keeps the full output,
   `thoughtsTokenCount` is omitted and a warning is logged.
@@ -977,7 +981,7 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
 
 The accepted-differences register for this release has exactly eight entries of kind `breaking`
 presented here: two confined to the fallback/least-bad/queue hop (the primary hop's behaviour is
-unchanged in both), one field removed from the hook view, one Gemini turn's server-side-tool tokens now billed, one key-rotate
+unchanged in both), one field removed from the hook view, one Gemini turn's server-side-tool tokens now metered, one key-rotate
 endpoint that now refuses an overlong id like its siblings, one where rate cards become a dated
 history so a card's own effective date bounds what it reprices, one provider credential that no
 longer degrades to an empty key, and one Bedrock budget refusal that now answers an error Converse
@@ -1038,7 +1042,8 @@ minted secret carries over.
   integer count the pinned Gemini wire lock declares under `usageMetadata`, on the buffered, streamed
   and truncated-recovery paths. `totalTokenCount` is Google's sum, never a unit: when it exceeds the
   itemized counts, busbar logs a WARN naming the gap and ledgers it under the open class
-  `unitemized_tokens`, which the rate card prices (a pre-release build billed that gap as output). A translated response or stream reports the same
+  `unitemized_tokens`, which bills nothing until the rate card prices it (a pre-release build billed
+  that gap as output). A translated response or stream reports the same
   itemized counts it ledgers. **Migration:** none.
 - Hook views expose `fires_at` (effective stages), `phase` (configured stages), and `groups`.
   The retired `at` field is removed. See [the migration guide](docs/migration-1.6.md) for client
@@ -1645,25 +1650,32 @@ each dialect translates, field by field, is listed in the
   the candidate route-cost signal. A pool whose ordering policy makes no choice while no member has a
   known cost (so the walk falls back to weighted round-robin) now logs BUSBAR-5050 once per policy
   and pool; gates never log it.
-- **Billing change: Gemini transcriptions bill every token Google reports.** A transcription
+- **Billing change: Gemini transcriptions are metered like a Gemini chat turn.** A transcription
   (`generateContent` with inline audio) served same-dialect, from a Gemini caller to a Gemini
   upstream, was not billed at all: no usage, no ledger line, no cap or budget charge. It is now
   billed. On every route, a transcription now ledgers `usageMetadata` the way a Gemini chat turn
-  does: `promptTokenCount` less `cachedContentTokenCount` is input; `toolUsePromptTokenCount` is
-  the price-optional `tool_use_prompt_tokens`; `cachedContentTokenCount` is cache read, priced at the cache-read rate; `candidatesTokenCount` plus
-  `thoughtsTokenCount` is output, since Google prices output including thinking. Previously only
-  the prompt and candidates counts were billed and the rest were recorded as unbilled residuals.
-  Thinking now counts against token caps and budgets. In the response, a Gemini caller's
-  `candidatesTokenCount` now includes thinking tokens, `promptTokenCount` still includes cached
-  tokens but never tool-use prompt tokens (their own class; a transcription carries no tools), and
-  `cachedContentTokenCount` is echoed. An
+  does: `promptTokenCount` less `cachedContentTokenCount` is input; `cachedContentTokenCount` is
+  cache read, priced at the cache-read rate; `candidatesTokenCount` plus `thoughtsTokenCount` is
+  output, since Google prices output including thinking; `toolUsePromptTokenCount` is the
+  price-optional `tool_use_prompt_tokens` and any gap to Google's `totalTokenCount` is
+  `unitemized_tokens`, both always recorded and billed nothing until the rate card prices them (a
+  transcription carries no tools). 1.5.5 metered a transcription from a Gemini upstream only when
+  it was translated for another dialect's caller, billing the whole `promptTokenCount` (cached
+  tokens included) as input and `candidatesTokenCount` as output, and never read the other counts.
+  Thinking now counts against token caps and budgets. In the response, a Gemini caller served
+  same-dialect receives Google's `usageMetadata` unchanged. A Gemini caller whose transcription is
+  served by another dialect gets the upstream's output count as `candidatesTokenCount` (a
+  transcription writes no `thoughtsTokenCount` split), `promptTokenCount` with cached tokens inside
+  it, and `cachedContentTokenCount` when the upstream reported a cache read. An
   OpenAI-shaped caller on a Gemini upstream sees `output_tokens` and `total_tokens` rise by the
   thinking tokens, and `input_tokens` keep cached tokens inside them and add tool-use prompt
   tokens, so `input_tokens + output_tokens == total_tokens`. A count Google sends unreadable is
   echoed as `null` and refused in the audit trail rather than dropped. **Migration:** expect
-  higher recorded spend on Gemini transcriptions that think or use tools and lower spend on cached
-  prompts. A caller that reconciled against the old figures must use the new ones. No config
-  change is needed.
+  higher recorded spend on Gemini transcriptions that think and lower spend on cached prompts;
+  same-dialect Gemini transcriptions now appear in usage, caps and budgets. A caller that
+  reconciled against the old figures must use the new ones. No config change is needed; price
+  `tool_use_prompt_tokens` or `unitemized_tokens` only if your invoice bills them (see
+  [the 1.6 migration guide](docs/migration-1.6.md#usage-and-rate-cards)).
 - **`oauth_as:` could not mint an authorization code at all.** The consent session cookie was
   scoped to a sibling path of the endpoint that reads it, so the browser never sent it and every
   authorization-code flow bounced between `/authorize` and the consent screen forever. The cookie
