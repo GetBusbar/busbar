@@ -797,6 +797,32 @@ mod tests {
         assert!(!failed.cause.outbound);
     }
 
+    /// The published proxy stage is cause stage 9 (`stage::PROXY` = `CAUSE_PROXY`): a proxy failure
+    /// is reported at exactly 9 and read as the proxy's; stage 10 is not the proxy's, and no other
+    /// published stage shares 9.
+    #[test]
+    fn proxy_stage_is_cause_nine_and_only_nine_is_the_proxys() {
+        assert_eq!(super::super::stage::PROXY, 9);
+        assert_eq!(CAUSE_PROXY, 9);
+        let failed = proxy_failure(ProxyFailure("the proxy refused the tunnel".into()));
+        assert_eq!(failed.cause.stage, 9);
+        assert_eq!(ended_of(&failed, None, false), Ended::Proxy);
+        assert_eq!(ended_of(&failure(9, false), None, true), Ended::Proxy);
+        assert_eq!(
+            ended_of(&failure(10, false), None, true),
+            Ended::Connection,
+            "stage 10 is not the proxy's"
+        );
+        for other in [
+            stage::CONNECT,
+            stage::SECURITY,
+            stage::DEADLINE,
+            stage::FRAMER,
+        ] {
+            assert_ne!(other, 9, "no other published stage is 9");
+        }
+    }
+
     /// THE DIAL DRIVEN TO A REAL FAR END (P095-36): a native dial of a loopback far end with a framer whose
     /// answers the test states (`TransportConn::lean`) in place of the session `begin` makes.
     mod far_end {
