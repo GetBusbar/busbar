@@ -20,7 +20,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **Plugin and upstream carriers.** 1.6.0-rc.1 Fixed: the engine's installed carriers include `busbar-transport-ws` (framed-duplex, so WebSocket upstreams are dialled instead of refused `503` after 0 attempts) and `busbar-transport-grpc` (framed-messages, so gRPC-only A2A agents are dialled). An HTTP/2 dial no longer sends a sealed query value as filler in a Huffman-coded `:path` (the transport-http pin moves to 029438ab2d).
 
-- **Configuration write-back is safe and keeps what you wrote.** 1.6.0-rc.1 Fixed: a stamped boot's write-back no longer drops each registration's `hooks:` list, no longer replaces `${VAR}` slots with their resolved secrets, and writes lifted credentials atomically as authenticated `.busbar-sealed` files. The runtime opens these files with the deployment recovery key. A plugin's settled answer that states a member twice is refused (BUSBAR-6020), the settle refusal never prints a resolved value, and every settings bag on the check and open path is held in one self-wiping tree.
+- **Configuration write-back is safe and keeps what you wrote.** 1.6.0-rc.1 Fixed: a stamped boot's write-back no longer drops each registration's `hooks:` list, no longer replaces `${VAR}` slots with their resolved secrets, and writes lifted credentials atomically as authenticated `.busbar-sealed` files. The runtime opens these files with the deployment recovery key. A plugin's settled answer that names a host, port or origin the operator did not write is refused (BUSBAR-6020), the settle refusal never prints a resolved value, and every settings bag on the check and open path is held in one self-wiping tree.
 
 - **Sign-in and conformance.** 1.6.0-rc.1 Changed: the OAuth authorization server is oauth-as 1.2, which answers FAPI2 refusals to a validated client with a redirect (`error=invalid_request`, with `state` and `iss`) and a page only for an unregistered redirect URI or another client's handle; a replayed `request_uri` is refused twice without a second consent screen. Plugin authors: the store conformance suite adds an `{instance_index}` placeholder beside `{instance}`; the SDK has a `billing` feature (still under `count` in rc.1).
 
@@ -158,7 +158,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 
 - **busbar-crypto-backend API 4: VALIDATION (Option, None until a certificate reference), the checked operations, no DTLS provider; contract frozen by ci/crypto-api.pin.**
-  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 4` and `VALIDATION` (validated mode derives from it alone), and its `Error` and `rsa::Scheme` variants are frozen; any other API fails to compile with "busbar-crypto-backend API must be 4". API 4 drops API 3's DTLS provider and per-session certificate (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) and the facade's `dtls` module: core never called them, and the DTLS crate behind them (dimpl) drew record nonces, its cookie secret and the handshake Random from its own RNG instead of the backend's (#288). The facade and backend now link no third-party random source, which `busbar-ci-checks crypto-graph` holds. The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
+  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `VALIDATION` (validated mode derives from it alone) from API 4 on, and its `Error` and `rsa::Scheme` variants are frozen; the contract now states `API = 5` (the API 5 entry above) and any other API fails to compile with "busbar-crypto-backend API must be 5". API 4 drops API 3's DTLS provider and per-session certificate (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) and the facade's `dtls` module: core never called them, and the DTLS crate behind them (dimpl) drew record nonces, its cookie secret and the handshake Random from its own RNG instead of the backend's (#288). The facade and backend now link no third-party random source, which `busbar-ci-checks crypto-graph` holds. The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
 
 - **busbar-crypto-backend DTLS_API 2: the DTLS provider is back beside the backend contract, drawing only the backend RNG; contract frozen by its own `dtls` line in ci/crypto-api.pin.**
   1.6.0 Added: the facade's `dtls` module (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) is always present; its `dtls` cargo feature, on in the default build, reaches a backend's `DTLS_API = 2` items on dimpl 0.9.0 plus the provider-random change, taken from the MattJackson/dimpl fork at an exact revision (upstream as algesten/dimpl#219, merged, unreleased; no vendored copy ships in the tree; DTLS_API 2 moved the pinned dimpl from 0.7.6, which no release carried, to 0.9.0, so rand 0.9 and der 0.7 leave its graph) that draws every random byte (handshake Random, cookie secret, GCM explicit nonce, timer jitter) through the provider's `SecureRandom`, which the software backend backs with its DRBG (#288). Without the feature, or with a backend that states no DTLS (FIPS), both calls answer `ProviderUnavailable`. The backend contract stays API 4: a backend without DTLS items builds unchanged, and the feature asks a backend for no cargo feature beyond `tls`.
@@ -294,7 +294,7 @@ All notable changes to Busbar are documented here. The format is based on
   `auth.chain`. [Login-capable auth plugins](docs/plugins.md#login-capable-auth-plugins)
 - A hook with `on_error: reject` whose transform fails answers `503`; 1.5.5 passed the request through.
 - A plugin signed by a retired Busbar release key is refused as `retired_key`, including when the key is listed under another publisher or `allow_untrusted` is enabled.
-- `POST /api/v1/admin/keys` with `issue: ["sigv4"]` (1.5.5's `issue_aws_credential: true`) and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
+- `POST /api/v1/admin/keys` with `issue: ["sigv4"]` (1.5.5's `issue_aws_credential: true`, which 1.6.0 refuses as an unknown field with `400`) and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
 - `POST /api/v1/admin/ledger/amend-rate-history` needs only a `full` admin grant. `auth.operator_pub` is gone; drop it, and stop signing corrections.
 - `POST /api/v1/admin/keys/{id}/rotate` answers `400 invalid_request` for an id over 64 characters, not `404`.
 - There is no `POST /api/v1/admin/adjust`: the count-correction verb was removed before 1.6.0 shipped (1.5.5 had none). A role binding naming `adjust` in `verbs:` fails validation.
@@ -773,7 +773,9 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   material rather than to a filename — reaches the file read holding the RS256 signing key. 1.5.5
   interpolated that argument into the failure, so the key was published to `busbar --validate`'s
   report, to the admin config dry-run's response, and to the panic a boot or a config apply raises
-  on the same path. The message now names the io failure only. Nothing else about the refusal
+  on the same path. 1.6.0 reads no file there: such a value is refused as `not a service-account
+  key`, and a 1.5.5 key-file reference that names no existing key file as `was not converted to an
+  existing key file`; neither refusal echoes the value. Nothing else about the refusal
   moves: same exit code, same surrounding `config validation failed:` frame, and the lane and the
   secret's configured source are still named by the caller, so a misconfiguration is exactly as
   diagnosable as before.
@@ -974,9 +976,9 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   now answers the RFC 9728 document: the plane's audience as `resource` and
   `bearer_methods_supported: ["header"]`, the same document the MCP route serves.
 - **A wedged hook comes back.** A hook that wedged is no longer lost until restart: it is
-  quarantined (its breaker opens), cooled down from 15 s, doubling to 120 s on each failed trial,
-  and then given one trial call, and a successful trial returns it to service. 1.5.5 had no
-  quarantine to exit.
+  quarantined after three faults in a row, backed off from 15 s doubling to 120 s (each failed
+  trial doubles it; `plugins.breakers.<instance>` tunes both), and then its next call is one trial
+  call, and a successful trial returns it to service. 1.5.5 had no quarantine to exit.
 
 ### Breaking
 
@@ -1208,11 +1210,9 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   IdP outage answers `503`, never `401`. **Migration:** a client that retries a `503` after its
   `Retry-After` needs no change. A client that treated a `401` from a failing IdP as "discard the
   token" now keeps a valid token through the outage.
-- 1.6.0 Breaking: the destination guard now also judges an A2A peer's fetches, a streaming upstream and a duplex or WebSocket dial, so a private, loopback or cloud-metadata destination there is refused unless the configuration allows it, as a private provider host is.
+- 1.6.0 Breaking: the destination guard now also judges an A2A peer's fetches, a streaming upstream and a duplex or WebSocket dial, so a private or loopback destination there is refused unless its own registration sets `allow_private: true`, as a private provider host is; cloud metadata is refused whatever is written.
   **Migration:** set `allow_private: true` on the internal peer's or upstream's own declared registration; there is no global allowlist.
-- 1.6.0 Breaking: `tools.<server>.allow_private` and `agents.<agent>.allow_private` are retired and refused (BUSBAR-3135); private reach is declared on each registration (`allow_private`), judged for that registration alone.
-  The first-boot migration removes the key and lists exactly the hosts that registration dials
-  (BUSBAR-3410). The MCP and A2A planes admit plaintext `http://` to a loopback host only; a host a
+- 1.6.0 Changed: `allow_private` on a `tools.<server>` or `agents.<agent>` registration is core's own boolean, judged for that registration's selected route alone. BUSBAR-3135 and BUSBAR-3410 are retired: nothing emits them, and the first-boot migration keeps the key and writes no `advanced.allow_destinations` entries (that key is removed; a configuration that still carries it loads, the key is ignored and one warning line says so). The MCP and A2A planes admit plaintext `http://` to a loopback host only; a host a
   tool argument names is never admitted to a private address.
 - 1.6.0 Breaking: `security.allow_metadata_hosts`, `security.allow_all_metadata` and `providers.<p>.allow_metadata_hosts` are retired and refused at startup (BUSBAR-3136); cloud metadata is refused for every outbound connection and no configuration admits it.
   The first-boot migration removes the keys and names each removed entry (BUSBAR-3411). An
@@ -1229,11 +1229,11 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   `auth.operator_pub` key is gone and the request's `operator_fingerprint` and `signature` members
   are not read. **Migration:** a config that set `auth.operator_pub` must drop it (it is now an
   unknown key, as it was in 1.5.5); a client stops signing corrections.
-- 1.6.0 Breaking: minting a key with `issue: ["sigv4"]` (1.5.5's `issue_aws_credential: true`) needs `auth.signing_key`; without one, `POST /api/v1/admin/keys` answers `409 conflict` and writes nothing.
+- 1.6.0 Breaking: minting a key with `issue: ["sigv4"]` (1.5.5's `issue_aws_credential: true`, which 1.6.0 refuses as an unknown field with `400`) needs `auth.signing_key`; without one, `POST /api/v1/admin/keys` answers `409 conflict` and writes nothing.
   1.5.5 minted it and stored the secret access key in the clear. 1.6.0 stores it sealed
   (AES-256-GCM) under a key derived from `auth.signing_key` (HKDF-SHA256), and every legacy row is
   re-sealed under it at boot and on reload. A credential minted by 1.5.5 still authenticates and
-  is re-sealed once a signing key is configured. A bearer-only mint needs no signing key. **Migration:**
+  is re-sealed once a signing key is configured. A mint that names no `issue` kind needs no at-rest key. **Migration:**
   give every node that shares the store the same `auth.signing_key`. Rotating the signing key also
   retires the credentials sealed under it (re-mint them).
 
@@ -1307,8 +1307,9 @@ answers it through the SDK's store door.
   `server_public_key_sha256=<SHA-256 of the server's public key DER, 64 hex digits>` to the URL
   (`openssl pkey -pubin -in public_key.pem -outform der | openssl dgst -sha256`), or connect over the
   server's unix socket.
-- **MySQL, `mysql_clear_password` and `mysql_old_password`:** still refused unless the URL sets
-  `enable_cleartext_plugin=true` or `secure_auth=false`, as in 1.5.5.
+- **MySQL, `mysql_clear_password` and `mysql_old_password`:** `mysql_clear_password` is still
+  refused unless the URL sets `enable_cleartext_plugin=true`, and even then it is sent only over TLS
+  or a unix socket. `mysql_old_password` is gone: `secure_auth=false` is refused as unsupported.
 
 **Every plugin response now carries an observability envelope**, and the `export` kind's payload
 schema moves to v3 because of it. A plugin answers `{ result, metrics[], diagnostics[] }`: `result`
@@ -1438,9 +1439,10 @@ each dialect translates, field by field, is listed in the
   An unknown section is still refused in 1.5.5's sentence, with the longer list:
   "expected `groups`, `hooks`, `root`, `plugin_versions`, `identity-providers`, or `export`"
   (`tools` and `agents` join the list when their plane is configured). **Migration:** none.
-- 1.6.0 Added: a rate-card entry takes a `units:` map that prices each billable class a plane declares beyond the four `*_utok` token tiers.
-  A rate card must configure every billable class its plane declares, so a 1.5.5 card adds a
-  `units:` map with every LLM open class at 0 (0 keeps each free). A rate-card entry with a key busbar does not
+- 1.6.0 Added: a rate-card entry takes a `units:` map that prices each billable class a plane declares.
+  A card may leave a class unpriced: it validates and boots, and that class bills nothing. The four
+  `*_utok` keys of a 1.5.5 card are read once by the first-boot upgrade and refused elsewhere
+  (unknown field, with the upgrade remedy). A rate-card entry with a key busbar does not
   know is still refused in 1.5.5's sentence, with `units` now among the expected fields. Money stays
   unitless: a `currency` key is refused, as in 1.5.5.
 - 1.6.0 Changed: a provider entry (in `config.yaml` and in the `providers.yaml` catalog) takes the provider's own request headers and query parameters under their wire names (`OpenAI-Organization`, `api-version`, `x-goog-user-project`, ...) beside busbar's keys, which include the lane-capability keys `max_output_key`, `anthropic_adaptive_thinking`, `native_structured_output` and `model_capabilities`; any other key is refused at startup: "providers.<p>: unknown key `x`: it is not a busbar provider key and not an option of the provider's dialect; the <d> dialect accepts ...".
@@ -1457,19 +1459,21 @@ each dialect translates, field by field, is listed in the
   on an Anthropic or Bedrock upstream instead of sending `{type: disabled}`); the shipped catalog sets
   them for GPT-5.1 / GPT-5.2 and for Claude Opus 5.5 / Fable 5. See
   [Lane capabilities](docs/providers.md#lane-capabilities). **Migration:** none.
-- 1.6.0 Added: a model entry takes `protocol`, an optional override of the dialect its provider's `protocol` sets.
-  Omitted, the model speaks its provider's protocol, as in 1.5.5. A model key busbar does not know
-  is still refused in 1.5.5's sentence, with `protocol` now among the expected fields.
+- 1.6.0 Added: a provider entry states the dialect with `protocol`; a model naming `provider:` states no `protocol` and speaks its provider's.
+  A restated word of the plane is dropped by the migration with one report line; any other model key
+  is refused: "does not read: unknown field `<key>`". To serve a model in another dialect, add a second
+  `providers:` entry with that `protocol`.
   **Migration:** none.
 - 1.6.0 Added: `GET /api/v1/admin/audit/keys` publishes the node's ed25519 public verifying key.
   The key set was empty before this release, because nothing was signed. With `data_dir` set, the
-  keyset is minted at the first boot and kept in a `0600` file under `data_dir`, so the published
-  key survives a restart. Without `data_dir`, a configured store keeps the
-  key and every later boot reads it back; with neither a `data_dir` nor a store, a new key is minted
-  at each boot, and a signature made under a previous boot cannot be re-verified. **Migration:**
-  none; back up `data_dir` (or the store) with the rest of the node's state.
-- 1.6.0 Added: audit records and ledger checkpoints carry an ed25519 signature made by the node at seal time.
-  The signature is verifiable against the key served at `GET /api/v1/admin/audit/keys`. Signing proves
+  keyset is minted at the first boot and kept, sealed under `auth.signing_key`, in the configured
+  store (not in a file under `data_dir`), so the published key survives a restart. With no store, a
+  new key is minted at each boot, and a signature made under a previous boot cannot be re-verified.
+  **Migration:** none; back up the store with the rest of the node's state.
+- 1.6.0 Added: audit pages carry an ed25519 signature made by the node at seal time: each page's stamp is signed
+  (by the deployment key or a per-boot notary key it certifies on the chain), and a record's own
+  signature is null. The signature is verifiable against the key served at
+  `GET /api/v1/admin/audit/keys`. No ledger checkpoint is sealed or signed. Signing proves
   the node sealed the record. It does not prove the chain was never rewritten by someone holding
   the key; that takes a head recorded off the node. **Migration:** none; every 1.5.5 audit field is
   unchanged.
@@ -1504,18 +1508,16 @@ each dialect translates, field by field, is listed in the
   invoice cut from the response names the card behind it. `null` when no history entry priced a
   row (no rows, or no rate card). Every 1.5.5 member is unchanged. The per-record version is on
   each audit-chain record served by `GET /api/v1/admin/audit/range`. **Migration:** none.
-- 1.6.0 Added: a model entry's `protocol: bedrock-invoke` serves an Anthropic model over Amazon Bedrock's `InvokeModel` and `InvokeModelWithResponseStream`.
+- 1.6.0 Added: a provider entry's `protocol: bedrock-invoke` serves an Anthropic model over Amazon Bedrock's `InvokeModel` and `InvokeModelWithResponseStream`.
   The request and answer are the Anthropic Messages API's own bodies and events, so an Anthropic
   caller's request is relayed inside the envelope, with `model` and `stream` moved off the body,
   `anthropic_version: bedrock-2023-05-31` stated, and `anthropic-beta` carried as `anthropic_beta`.
-  The answer, its stream and its usage read exactly as on an Anthropic provider. The model's provider
-  is a Bedrock provider and keeps its SigV4 credential; a provider cannot default to
-  `bedrock-invoke`, and `protocol:` on a provider still lists 1.5.5's six protocols. **Migration:**
+  The answer, its stream and its usage read exactly as on an Anthropic provider. The provider
+  is a Bedrock provider and keeps its SigV4 credential; `bedrock-invoke` is one of the words the
+  loaded planes declare for a provider's `protocol:`, and the unknown-protocol refusal lists it. **Migration:**
   none.
 - The admin info response lists the built-in `keys` module in `build.auth_modules`. To discover installed auth plugins, use the admin plugin inventory. The webhook-signature plugin verifies Twilio and Standard Webhooks signatures when configured for the corresponding variant.
-- 1.6.0 Added: `GET /api/v1/admin/ledger/checkpoints` lists sealed checkpoints, sealed every 10,000 journal records or every 60 seconds with a change, whichever comes first.
-  The read serves the latest 1,024 seals, oldest first; the journal keeps every seal. A node that
-  has not reached either threshold serves an empty list. **Migration:** none.
+- 1.6.0 Added: `GET /api/v1/admin/ledger/checkpoints` lists sealed checkpoints. This node seals none yet: the read always answers `{"checkpoints":[]}`. **Migration:** none.
 - **Two 64-bit ARM Linux builds, one release.** The default arm64 artifacts (the
   `busbar-aarch64-unknown-linux-gnu.tar.gz` download and the multi-arch image's `linux/arm64` entry)
   stay the ARMv8.0 baseline, which runs on every arm64 Linux host, Raspberry Pi 4 class boards
@@ -1718,7 +1720,9 @@ each dialect translates, field by field, is listed in the
   purge instead, and that purge put every memory arena back to the global setting. The arena that
   holds allocations over 8 MiB runs with a different setting, and forcing the global one onto it made
   the allocator abort. So the first quiet 15 seconds after any request or plugin load over 8 MiB could
-  kill the process. This was present in 1.5.5. Each arena now returns to its own setting.
+  kill the process. This was present in 1.5.5. 1.6.0 runs no idle purge at all (BUSBAR-9010 is
+  retired: nothing starts a purge helper on any target), so the abort cannot occur; freed memory
+  returns under jemalloc's own decay settings.
 
 ## [1.5.5], 2026-08-20
 

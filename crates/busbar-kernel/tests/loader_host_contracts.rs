@@ -114,6 +114,49 @@ async fn records_refuse_an_instance_the_host_never_admitted() {
     );
 }
 
+/// 1.6.0 "Host services refuse oversize plugin arguments": a record key or list prefix over the
+/// 1024-byte key cap is refused at the service's entry (before admission is even asked), and one
+/// exactly at the cap passes the size check (it reaches the admission refusal instead).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_record_key_or_list_prefix_over_the_key_cap_is_refused_at_the_service_entry() {
+    use busbar_kernel::host_services::{KEY_TOO_LARGE, MAX_GUEST_KEY};
+    assert_eq!(MAX_GUEST_KEY, 1024, "the documented key cap");
+    let h = admitted().await;
+    let c = caller("never-admitted");
+    for len in [MAX_GUEST_KEY + 1, 4 * MAX_GUEST_KEY] {
+        let (l, rx) = later();
+        let s = answer(h.records_get(&c, "tasks", &vec![b'k'; len], l), &rx);
+        assert_eq!(
+            (s.outcome, s.error),
+            (Outcome::Refused, KEY_TOO_LARGE),
+            "get of a {len}-byte key: {s:?}"
+        );
+        let (l, rx) = later();
+        let list = RecordsList {
+            kind: "tasks".into(),
+            prefix: vec![b'p'; len],
+            after: None,
+            limit: 0,
+        };
+        let s = answer(h.records_list(&c, list, l), &rx);
+        assert_eq!(
+            (s.outcome, s.error),
+            (Outcome::Refused, KEY_TOO_LARGE),
+            "list under a {len}-byte prefix: {s:?}"
+        );
+    }
+    let (l, rx) = later();
+    let s = answer(
+        h.records_get(&c, "tasks", &vec![b'k'; MAX_GUEST_KEY], l),
+        &rx,
+    );
+    assert_eq!(
+        (s.outcome, s.error),
+        (Outcome::Refused, NOT_ADMITTED),
+        "a key at the cap passes the size check and meets the admission refusal: {s:?}"
+    );
+}
+
 fn get(h: &Host, c: &Caller, kind: &str, key: &str) -> Stored {
     let (l, rx) = later();
     answer(h.records_get(c, kind, key.as_bytes(), l), &rx)

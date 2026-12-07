@@ -259,3 +259,62 @@ fn a_chain_naming_the_webhook_signature_plugin_resolves_to_the_linked_row() {
     );
     assert_eq!(upstream.posts(""), 0, "nothing reached a provider");
 }
+
+/// A node with the verifier bound to the route and the receiver's own switch set to `receiving`
+/// (`pools: { webhooks: { openai_responses: <receiving> } }`).
+fn receiver(tag: &str, upstream: &Scripted, receiving: bool) -> Node {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let block = format!(
+        "{}  webhooks: {{ openai_responses: {receiving} }}\n",
+        bound_routes()
+    );
+    llm_with(tag, upstream, None, &block)
+        .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
+        .identity(
+            "openai-webhooks",
+            &format!(
+                "{{ module: webhook-signature, settings: {{ variant: standard-webhooks, \
+                 signing_secret: {{ env: {SECRET_ENV} }} }} }}"
+            ),
+        )
+        .env(SECRET_ENV, &format!("whsec_{}", b64.encode(SECRET)))
+        .boot()
+}
+
+/// CHANGELOG 1.6.0 (the OpenAI Responses webhook receiver): a verified delivery is acknowledged
+/// `200 {"received":true,"response_id":"resp_…","type":"response.completed"}` and bills nothing; a
+/// signed body that is not a Responses event is a `400`.
+#[test]
+fn a_verified_delivery_is_acknowledged_and_a_signed_non_event_is_a_400() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = receiver("webhook-receiving", &upstream, true);
+
+    let reply = deliver(&node, &signature_headers("msg_e2e_ack", EVENT), EVENT);
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(
+        reply.text(),
+        r#"{"received":true,"response_id":"resp_e2e_1","type":"response.completed"}"#
+    );
+
+    let not_an_event: &[u8] = br#"{"hello":"world"}"#;
+    let refused = deliver(
+        &node,
+        &signature_headers("msg_e2e_not_event", not_an_event),
+        not_an_event,
+    );
+    assert_eq!(refused.status, 400, "{}", refused.text());
+    assert_eq!(upstream.posts(""), 0, "a delivery bills and spends nothing");
+}
+
+/// The receiver is off by default: a signed delivery to a node whose `webhooks:` block does not
+/// switch it on is not acknowledged.
+#[test]
+fn a_signed_delivery_is_not_acknowledged_where_the_receiver_is_not_switched_on() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = receiver("webhook-receiver-off", &upstream, false);
+
+    let reply = deliver(&node, &signature_headers("msg_e2e_off", EVENT), EVENT);
+    assert_ne!(reply.status, 200, "{}", reply.text());
+    assert!(!reply.text().contains("\"received\""), "{}", reply.text());
+    assert_eq!(upstream.posts(""), 0);
+}

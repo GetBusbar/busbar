@@ -2927,3 +2927,23 @@ auth:
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// CHANGELOG 1.6.0 (a model entry): a model naming `provider:` takes its connection from that
+/// entry, so any other key on the model is refused: "unknown field `<key>`".
+#[cfg(all(linked_section_decisions, linked_section_pools))]
+#[test]
+fn a_model_naming_its_provider_states_no_other_protocol_and_no_unknown_key() {
+    let dir = fixture_dir("model-unknown-key");
+    write_decisions_configs(&dir, "anthropic", "");
+    let mut config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    assert!(!config.contains("\npools:"), "{config}");
+    config.push_str("pools:\n  models:\n    test-model:\n      provider: mock\n      frobnicate: 1\n");
+    std::fs::write(dir.join("config.yaml"), config).unwrap();
+    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(code, 1, "an unknown model key fails validate: {stderr}");
+    assert!(
+        stderr.contains("unknown field `frobnicate`"),
+        "the refusal names the key: {stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
