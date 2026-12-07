@@ -1,3 +1,5 @@
+# rc1 Aikido rcgen-out (DEPENDENCY HEALTH, bit-vec CVE-2026-68510): the DTLS session certificate on `der` + AWS-LC, no rcgen in a shipped graph:
+# busbar-crypto-backend 1527 -> 1584 (+57); total 438983 -> 439040 (+57), counted by the core_lines rule (CI measures). Recorded in CORE-SIZE-PLAN Admissions; PM ACK pending (28 Nov ruling).
 # Merge of dev (!3936) into Core 2.2 (!3932): both admissions below apply and touch different plugin-loader code: plugin-loader
 # 21440 -> 21468 (+23 +5); total 438589 -> 438983 (+389 +5).
 # Core 2.2 host crypto (rc1 stage 2, owner-approved PROPOSAL-HOST-CBC-PBKDF2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC through the facade,
@@ -217,7 +219,7 @@ busbar-core-admin	22238
 busbar-core-connector	26125
 busbar-core-oauth2	9312
 busbar-crypto	2834
-busbar-crypto-backend	1527
+busbar-crypto-backend	1584
 busbar-ffi	5104
 busbar-kernel	200704
 busbar-kernel-audit	8433
@@ -231,4 +233,4 @@ busbar-plugin-sdk	37859
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21468
-total	438983
+total	439040
