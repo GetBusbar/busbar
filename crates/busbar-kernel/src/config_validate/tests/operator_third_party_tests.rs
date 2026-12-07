@@ -97,3 +97,49 @@ fn unreferenced_walk() {
         "the inert claimant leaves its audit row: {held:?}"
     );
 }
+
+#[test]
+fn an_auth_plugin_stating_the_operator_credential_but_not_first_party_is_inert_busbar_3030() {
+    own_process(
+        "an_auth_plugin_stating_the_operator_credential_but_not_first_party_is_inert_busbar_3030",
+        inert_advisory_walk,
+    );
+}
+
+fn inert_advisory_walk() {
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    install_inert();
+    let sink = Sink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let errors = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        errors_of("identity-providers:\n  idp: { module: some-idp }\n")
+    });
+    assert!(
+        errors.iter().all(|e| !e.contains(NOT_FIRST_PARTY)),
+        "an unreferenced claimant is inert, not refused: {errors:?}"
+    );
+    let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        text.matches("diag=BUSBAR-3030").count(),
+        1,
+        "the inert claimant raises one BUSBAR-3030 advisory: {text:?}"
+    );
+    assert!(text.contains("rogue-op"), "{text:?}");
+}

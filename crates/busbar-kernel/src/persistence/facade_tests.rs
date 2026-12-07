@@ -566,3 +566,63 @@ async fn queue_capacity_is_bounded_by_max_slots() {
         Err(AccessError::InvalidLimits)
     ));
 }
+
+/// BUSBAR-1010: the submission that finds every slot held is refused and warns once, with the
+/// slot states the full queue held at that moment.
+#[tokio::test]
+async fn a_full_inflight_queue_warns_busbar_1010_with_slot_state_counts() {
+    #[derive(Clone, Default)]
+    struct Said(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (_backend, store) = store_with(
+        vec![
+            unknown(),
+            unknown(),
+            unknown(),
+            unknown(),
+            // settle pass, in slot order 0..4
+            applied(),
+            Some(Ok(Decision::Fenced)),
+            unknown(),
+            unknown(),
+        ],
+        4,
+    )
+    .await;
+    for operation in 1..=4 {
+        store.submit(candidate(&store, operation, 0)).await.unwrap();
+    }
+    assert_eq!(store.settle_in_doubt(SETTLE_PER_TICK).await.unwrap(), 4);
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let refused = {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        store.submit(candidate(&store, 9, 0)).await
+    };
+    assert!(
+        matches!(refused, Err(AccessError::Overloaded)),
+        "the new write is refused"
+    );
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-1010").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(text.contains("in_doubt=2"), "{text:?}");
+    assert!(text.contains("resolved_uncollected=1"), "{text:?}");
+    assert!(text.contains("reconcile=1"), "{text:?}");
+    assert!(text.contains("starts=true"), "{text:?}");
+}

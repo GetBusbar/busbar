@@ -682,3 +682,180 @@ fn refused_kids_cap_admits_n_and_refuses_n_plus_one() {
     }
     assert_eq!(REFUSED_PLAIN.lock().unwrap().len(), 64);
 }
+
+/// What `f` logs on this thread, at every level, as the node's own formatter writes it.
+fn logged<T>(f: impl FnOnce() -> T) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let sink = Sink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let out = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        f()
+    });
+    let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    (out, text)
+}
+
+#[tokio::test]
+async fn the_credential_at_rest_legacy_plain_diagnostic_is_logged_with_busbar_8025() {
+    let (store, public_id, secret) = legacy_store().await;
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    let (got, text) = logged(|| read(&g, &public_id));
+    assert_eq!(got, (secret, true), "the legacy row still authenticates");
+    assert_eq!(text.matches("diag=BUSBAR-8025").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+}
+
+#[tokio::test]
+async fn the_credential_at_rest_plain_refused_diagnostic_is_logged_with_busbar_8039() {
+    let (store, public_id, _) = legacy_store().await;
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    g.refuse_plain_at_rest();
+    let (got, text) = logged(|| read(&g, &public_id));
+    assert_eq!(
+        got,
+        (String::new(), false),
+        "a planted plain row authenticated"
+    );
+    assert_eq!(text.matches("diag=BUSBAR-8039").count(), 1, "{text:?}");
+    let (_, again) = logged(|| read(&g, &public_id));
+    assert!(
+        !again.contains("diag=BUSBAR-8039"),
+        "reported once per credential: {again:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_row_sealed_under_an_unknown_key_does_not_authenticate_and_logs_busbar_8023() {
+    let store = crate::real_store::core().await;
+    let (public_id, secret) = mint(&node(store.clone(), 1, None).await).await;
+    let stranger = node(store.clone(), 3, Some(4)).await;
+    let (got, text) = logged(|| read(&stranger, &public_id));
+    assert!(!got.1, "the row does not authenticate");
+    assert_ne!(got.0, secret);
+    assert_eq!(text.matches("diag=BUSBAR-8023").count(), 1, "{text:?}");
+    assert!(text.contains(keys(1, None).kid()), "{text:?}");
+}
+
+/// A store whose reads and scans fail while `down` is set.
+struct Outage {
+    inner: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl busbar_contract::persistence::PersistenceBackend for Outage {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.inner.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        Box::pin(async move {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(busbar_contract::persistence::Failure::Unavailable);
+            }
+            self.inner.read(request).await
+        })
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        Box::pin(async move {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(busbar_contract::persistence::Failure::Unavailable);
+            }
+            self.inner.scan(request).await
+        })
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.inner.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.inner.clock(dataset)
+    }
+}
+
+/// BUSBAR-8024: a boot re-seal pass that does not complete says so once, and the node keeps
+/// accepting a credential stored in the clear until its next boot.
+#[tokio::test]
+async fn a_boot_rewrap_pass_that_does_not_complete_warns_busbar_8024_once_and_keeps_plain() {
+    let (legacy, public_id, secret) = legacy_store().await;
+    let rows = legacy.identity().list_credentials_since(0).await.unwrap();
+    let key = legacy
+        .identity()
+        .get_key(&rows[0].meta.key_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let outage = Arc::new(Outage {
+        inner: crate::real_store::native_backend().await,
+        down: std::sync::atomic::AtomicBool::new(false),
+    });
+    let store = crate::real_store::core_over(outage.clone()).await;
+    store.identity().put_key(&key).await.unwrap();
+    store.identity().put_credential(&rows[0]).await.unwrap();
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    outage.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_guard, said) = {
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let writer = said.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || Sink(writer.clone()))
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        (guard, said)
+    };
+    let pass = g.boot_rewrap_credentials_async(now()).await;
+    assert!(pass.is_err(), "the pass did not complete: {pass:?}");
+    let text = String::from_utf8(said.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-8024").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert_eq!(
+        read(&g, &public_id),
+        (secret, true),
+        "the credential stored in the clear is still accepted"
+    );
+}

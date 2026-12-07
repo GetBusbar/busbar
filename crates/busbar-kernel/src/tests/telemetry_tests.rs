@@ -1770,3 +1770,59 @@ fn each_plane_labels_its_own_series_with_its_own_words() {
         3
     );
 }
+
+#[test]
+fn a_full_telemetry_slot_table_warns_busbar_9003_and_falls_back_to_the_macros() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let table: SlotTable<u8> = SlotTable::new();
+    let (first, second, over, over_again) = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        (
+            table.intern("busbar_slot_table_probe", &[("series", "a")], 2),
+            table.intern("busbar_slot_table_probe", &[("series", "b")], 2),
+            table.intern("busbar_slot_table_probe", &[("series", "c")], 2),
+            table.intern("busbar_slot_table_probe", &[("series", "d")], 2),
+        )
+    });
+    assert_eq!(
+        (first, second),
+        (Some(0), Some(1)),
+        "the table fills to its cap"
+    );
+    assert_eq!(
+        over, None,
+        "past the cap the caller falls back to the metrics macros"
+    );
+    assert_eq!(over_again, None);
+    assert_eq!(
+        table.intern("busbar_slot_table_probe", &[("series", "a")], 2),
+        Some(0),
+        "a label set already interned keeps its slot"
+    );
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        text.matches("diag=BUSBAR-9003").count(),
+        1,
+        "warned once, however many label sets overflow: {text:?}"
+    );
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(text.contains("cap=2"), "{text:?}");
+}
