@@ -110,6 +110,11 @@ fn head(path: &str) -> Head {
 }
 
 pub(crate) fn app() -> Arc<App> {
+    app_with(None)
+}
+
+/// [`app`], whose governance runtime is `governance`.
+pub(crate) fn app_with(governance: Option<Arc<crate::governance::GovState>>) -> Arc<App> {
     let registry: Arc<dyn busbar_contract::plugin_rows::PluginRows> =
         Arc::new(busbar_plugin_loader::registry::PluginRegistry::empty());
     let resolver = Arc::new(crate::config::secret::SecretResolver::builtins_only());
@@ -154,7 +159,7 @@ pub(crate) fn app() -> Arc<App> {
         config_version: 0,
         max_keys_per_principal: 0,
         max_auto_provisioned_groups: 0,
-        governance: None,
+        governance,
         secret_resolver: resolver,
         cost: Arc::new(crate::cost::CostBasis::flat(1)),
         plugins_dir: Default::default(),

@@ -7811,3 +7811,46 @@ async fn the_opt_in_signals_are_read_for_a_hook_that_declared_them_and_only_then
         "only what was declared is read"
     );
 }
+
+/// BUSBAR-5052: the host's own outbound framer fault before the answer leaves exactly one line under the
+/// published code, at error, naming the framer's text; the walk is refused as the internal error it is.
+#[tokio::test]
+async fn a_local_framer_failure_logs_busbar_5052() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let r = rig(
+        &[(
+            "a.test",
+            Script::ReadFault(ConnCause {
+                stage: CAUSE_FRAMER,
+                text: "stream 1 already carries a request".into(),
+                outbound: true,
+                untrusted: None,
+            }),
+        )],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    let _ = far.member(&t, 1).await;
+    assert!(far.send(&t, request()).await);
+    let _ = far.next(&t).await;
+    assert_eq!(
+        far.member(&t, 2).await,
+        Pick::Exhausted {
+            status: 500,
+            retry_after: None,
+            detail: busbar_kernel_egress::wire::DETAIL_INTERNAL_ERROR,
+        },
+    );
+    assert_eq!(far.unsent(&t), Some(RefusalCode::Internal));
+    let logged = lines.with("BUSBAR-5052");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::ERROR);
+    assert!(
+        logged[0]
+            .text
+            .contains("stream 1 already carries a request"),
+        "{logged:?}"
+    );
+}

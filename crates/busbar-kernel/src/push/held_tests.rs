@@ -1908,3 +1908,174 @@ fn the_anonymous_set_refusal_writes_its_audit_row_with_its_count() {
         "the repeat of the window is folded into the next report"
     );
 }
+
+/// The warning a held-push refusal leaves: exactly one line under `banner`, at warn, whose `why` is `word`.
+fn assert_one_refusal_line(lines: &crate::tests::diag_lines::Lines, banner: &str, word: &str) {
+    let logged = lines.with(banner);
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(
+        logged[0].text.contains(&format!("why=\"{word}\"")),
+        "{logged:?}"
+    );
+}
+
+/// BUSBAR-7121: a held push naming a reference this node does not hold is refused as unknown (not found) and
+/// logged once under 7121.
+#[tokio::test]
+async fn a_held_push_naming_an_unheld_reference_logs_busbar_7121() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7121", 1);
+    let table = q.held_table(&who);
+    let refusal = table
+        .admit(&held_push(
+            "00000000000000000000000000000000",
+            "task-1",
+            b"{}",
+        ))
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::Unknown);
+    assert_eq!(refusal.status(), R_NOT_FOUND);
+    assert_one_refusal_line(&lines, "BUSBAR-7121", "unknown_reference");
+}
+
+/// BUSBAR-7122: a held push naming a held target's reference with another task is refused (denied) and logged
+/// once under 7122.
+#[tokio::test]
+async fn a_held_push_naming_a_task_its_target_was_not_set_for_logs_busbar_7122() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7122", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-set"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let refusal = q
+        .held_table(&who)
+        .admit(&held_push(&reference, "task-other", b"{}"))
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::Mismatch);
+    assert_eq!(refusal.status(), R_DENIED);
+    assert_one_refusal_line(&lines, "BUSBAR-7122", "task_mismatch");
+}
+
+/// BUSBAR-7123: a SET past the per-subject bound (64 live targets) is refused (rate limited) and logged once
+/// under 7123.
+#[tokio::test]
+async fn the_push_held_over_bound_diagnostic_is_logged_with_busbar_7123() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7123", 1);
+    for n in 0..held::PER_SUBJECT {
+        q.set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, &format!("bound-{n}")),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    }
+    assert!(
+        lines.with("BUSBAR-7123").is_empty(),
+        "nothing is over its bound yet"
+    );
+    let refusal = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "bound-over"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::OverCap);
+    assert_eq!(refusal.status(), R_RATE_LIMITED);
+    assert_one_refusal_line(&lines, "BUSBAR-7123", "over_bound");
+}
+
+/// BUSBAR-7124: a SET whose subject no longer stands is refused (authentication required) and logged once under
+/// 7124.
+#[tokio::test]
+async fn a_push_target_whose_subject_has_no_standing_is_refused_with_busbar_7124() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let revoked = Arc::new(AtomicBool::new(true));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7124", 1);
+    let refusal = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-1"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::NotStanding);
+    assert_eq!(refusal.status(), R_AUTH_REQUIRED);
+    assert_one_refusal_line(&lines, "BUSBAR-7124", "not_standing");
+}
+
+/// BUSBAR-7125: a SET the node cannot keep (it holds no custody key to seal the credential under), and one whose
+/// address core does not deliver to, are each refused and logged once under 7125.
+#[tokio::test]
+async fn a_push_target_the_custody_refuses_logs_busbar_7125() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let keyless =
+        StorePushQueue::with_clock(crate::real_store::core().await, Arc::new(Once_), clock)
+            .with_custody(None, Some(standing(&revoked)))
+            .with_audit(rows.sink());
+    let who = caller("p", "held-7125-keyless", 1);
+    let refusal = keyless
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-1"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::Address);
+    assert_eq!(refusal.status(), R_DENIED);
+    assert_one_refusal_line(&lines, "BUSBAR-7125", "address");
+
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7125-plaintext", 1);
+    let refusal = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set("http://hook.example/cb", "task-2"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::Address);
+    assert_eq!(
+        lines.with("BUSBAR-7125").len(),
+        2,
+        "each queue's table reports its own first refusal: {:?}",
+        lines.all()
+    );
+}
