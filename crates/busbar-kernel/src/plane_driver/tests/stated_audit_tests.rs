@@ -1035,3 +1035,61 @@ fn many_core_written_refusals_before_admission_write_one_row_and_count_the_rest(
         "the window's 999 repeats are counted on the next row: 1 written + 999 counted = 1,000"
     );
 }
+
+static CLOCK_WINDOW: AtomicU64 = AtomicU64::new(T0);
+
+fn clock_window() -> u64 {
+    CLOCK_WINDOW.load(Ordering::Relaxed)
+}
+
+/// An identical stated rejected row is written once in a 60-second window: a repeat 59 s into the window is
+/// counted, not written; the same row 60 s in opens the next window, is written, and carries the count.
+#[test]
+fn an_identical_stated_rejected_row_is_written_once_in_sixty_seconds_and_again_at_the_sixtieth() {
+    assert_eq!(STATED_WINDOW_SECS, 60);
+    CLOCK_WINDOW.store(T0, Ordering::Relaxed);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_window);
+    let unbilled = AuditOnly {
+        sink: &*rows,
+        principal: None,
+    };
+    let books = Stated {
+        books: &unbilled,
+        limiter: &limiter,
+        sink: &*rows,
+        principal: None,
+    };
+    let repeated = Refusing::rejected("call", "agent-a");
+
+    refuse(&repeated, &books, &[], b"");
+    assert_eq!(
+        rows.take(),
+        vec![row("call", "agent-a", OUTCOME_REJECTED, &anonymous())],
+        "the first row of the window is written"
+    );
+
+    CLOCK_WINDOW.store(T0 + STATED_WINDOW_SECS - 1, Ordering::Relaxed);
+    refuse(&repeated, &books, &[], b"");
+    assert_eq!(
+        rows.take(),
+        Vec::<Row>::new(),
+        "59 s in, the repeat is counted and nothing is written"
+    );
+
+    CLOCK_WINDOW.store(T0 + STATED_WINDOW_SECS, Ordering::Relaxed);
+    refuse(&repeated, &books, &[], b"");
+    assert_eq!(
+        rows.take(),
+        vec![
+            row(
+                ACTION_STATED_SUPPRESSED,
+                "1",
+                OUTCOME_REJECTED,
+                &anonymous_limiter()
+            ),
+            row("call", "agent-a", OUTCOME_REJECTED, &anonymous()),
+        ],
+        "60 s in, the next window is open: the one counted repeat, then the row, are written"
+    );
+}

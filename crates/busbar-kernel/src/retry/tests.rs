@@ -240,3 +240,28 @@ fn push_is_bounded_and_a_probe_keeps_trying() {
         Retry::Stop
     );
 }
+
+/// The jitter a push wait carries on top of its base is up to 20% of it: a draw of 0 adds none, a draw of
+/// 1 adds the whole 20%, a draw above 1 is clamped to it, and a draw between scales the share.
+#[test]
+fn a_push_wait_carries_up_to_twenty_percent_jitter_and_never_more() {
+    assert!((PUSH_JITTER - 0.2).abs() < f64::EPSILON);
+    let e = failed_with(F_UNAVAILABLE, None);
+    let wait = |policy: Policy, attempt: u32| match policy.next(RetrySite::PlanePush, attempt, &e) {
+        Retry::After(wait) => wait,
+        other => panic!("a transient push failure waits, not {other:?}"),
+    };
+    let within = |got: Duration, want_micros: u64| {
+        let want = Duration::from_micros(want_micros);
+        let slack = Duration::from_micros(2);
+        assert!(
+            got + slack >= want && got <= want + slack,
+            "{got:?} is not {want:?}"
+        );
+    };
+    within(wait(low(), 1), 250_000);
+    within(wait(Policy::with_draw(|| 0.5), 1), 275_000);
+    within(wait(high(), 1), 300_000);
+    within(wait(Policy::with_draw(|| 4.0), 1), 300_000);
+    within(wait(high(), 2), 600_000);
+}

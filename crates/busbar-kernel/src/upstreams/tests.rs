@@ -496,3 +496,16 @@ fn the_table_answers_by_name_and_collects_every_refusal() {
     assert!(why[1].contains("`upstreams.b`"), "{why:?}");
     assert!(why[2].contains("`upstreams.ghost`"), "{why:?}");
 }
+
+#[test]
+fn an_upstream_name_of_64_bytes_is_typed_and_65_is_refused() {
+    assert_eq!(super::MAX_NAME, 64);
+    let entry = || json!({"url": "https://agent.example/rpc"});
+    let at = "a".repeat(64);
+    assert!(typed(&at, entry()).is_ok(), "a name of 64 bytes is typed");
+    let past = refusals(&"a".repeat(65), entry());
+    assert!(
+        past.contains("an upstream name is 1 to 64"),
+        "a name of 65 bytes is refused: {past}"
+    );
+}

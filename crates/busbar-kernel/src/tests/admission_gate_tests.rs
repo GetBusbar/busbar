@@ -588,3 +588,20 @@ fn a_plugin_call_or_a_store_round_trip_inside_authorize_panics() {
         tally(each);
     }
 }
+
+/// An admission that finds a publication section open spins 64 times before it waits on the section's
+/// turn (one under loom, which explores each spin): the bound is pinned, and an admission on a gate with no
+/// section open does not spin at all.
+#[cfg(not(feature = "loom"))]
+#[test]
+fn an_admission_spins_sixty_four_times_on_an_open_section_before_it_waits() {
+    assert_eq!(super::SPINS_BEFORE_WAIT, 64);
+    let gate = AdmissionGate::default();
+    let at = gate.begin();
+    assert_eq!(
+        at & 1,
+        0,
+        "no section is open: the admission decides at once"
+    );
+    assert!(gate.unchanged(at));
+}
