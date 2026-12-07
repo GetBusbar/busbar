@@ -3091,3 +3091,65 @@ fn an_ordinary_member_sends_first_and_further_framed_message_requests() {
         }
     });
 }
+
+/// `affinity.header_name` (default `x-session-id`) is honored: a request carrying a non-empty value in that header
+/// walks under that value's sticky number (the same number the plane's own `W_STICKY` would give it); another
+/// header, an empty value and an over-long one state none. The header name matches case-insensitively.
+#[test]
+fn the_affinity_header_a_request_carries_is_its_sticky_key() {
+    use crate::plane_driver::port::{HttpHead, HttpIn};
+    let head = |fields: &[(&str, &str)]| {
+        HttpIn::new(
+            HttpHead::Text {
+                method: "POST".into(),
+                path: "/v1/chat".into(),
+                query: String::new(),
+                headers: fields
+                    .iter()
+                    .map(|(n, v)| ((*n).to_owned(), v.as_bytes().to_vec()))
+                    .collect(),
+            },
+            bytes::Bytes::new(),
+            1,
+        )
+    };
+    let one = header_affinity(&head(&[("X-Session-Id", "s-1")]), "x-session-id")
+        .expect("the header names a session");
+    assert_eq!(
+        Some(one),
+        header_affinity(&head(&[("x-session-id", "s-1")]), "x-session-id"),
+        "case-insensitive name, same key"
+    );
+    assert_eq!(
+        Some(one),
+        route_of(
+            "pool".into(),
+            busbar_contract::UnitKey::new(1),
+            Accept::default(),
+            &Wants {
+                sticky: Some("s-1".into()),
+                ..Wants::default()
+            }
+        )
+        .affinity,
+        "the same number the plane's own W_STICKY of that value gives"
+    );
+    assert_ne!(
+        Some(one),
+        header_affinity(&head(&[("x-session-id", "s-2")]), "x-session-id")
+    );
+    assert_eq!(
+        header_affinity(&head(&[("x-other", "s-1")]), "x-session-id"),
+        None
+    );
+    assert_eq!(
+        header_affinity(&head(&[("x-session-id", "")]), "x-session-id"),
+        None
+    );
+    let long = "k".repeat(257);
+    assert_eq!(
+        header_affinity(&head(&[("x-session-id", &long)]), "x-session-id"),
+        None
+    );
+    assert!(header_affinity(&head(&[("x-sess", "s-1")]), "x-sess").is_some());
+}
