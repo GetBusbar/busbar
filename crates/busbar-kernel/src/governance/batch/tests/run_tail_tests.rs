@@ -1027,3 +1027,68 @@ fn the_binding_and_the_receipt_are_version_one() {
         );
     }
 }
+
+fn chain_of(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("group:bucket-{i}@day")).collect()
+}
+
+/// A payer chain names at most 64 buckets: 64 is admitted (and round-trips), 65 is refused as a chain.
+#[test]
+fn max_run_chain_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_RUN_CHAIN, 64);
+    let at = RunBinding::new(chain_of(64), LANE, MEMBER).expect("64 buckets are admitted");
+    assert_eq!(RunBinding::decode(&at.encode()), Ok(at));
+    assert_eq!(
+        RunBinding::new(chain_of(65), LANE, MEMBER),
+        Err(RunError::Chain)
+    );
+}
+
+fn run_numbered(n: usize) -> RunId {
+    let mut reference = [0u8; 16];
+    reference[..8].copy_from_slice(&u64::try_from(n).unwrap().to_be_bytes());
+    RunId::new(INSTANCE, reference).unwrap()
+}
+
+/// One money candidate boards at most 256 run entries, oldest first: 256 held board together, a 257th waits
+/// for the next candidate.
+#[test]
+fn max_runs_per_candidate_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_RUNS_PER_CANDIDATE, 256);
+    let mut book = RunBook::new();
+    for n in 0..256 {
+        assert!(book.bind(run_numbered(n), binding()));
+    }
+    assert_eq!(book.board().len(), 256);
+    assert!(
+        book.board().is_empty(),
+        "nothing is left for a next candidate"
+    );
+
+    let mut book = RunBook::new();
+    for n in 0..257 {
+        assert!(book.bind(run_numbered(n), binding()));
+    }
+    assert_eq!(
+        book.board().len(),
+        256,
+        "the 257th does not ride this candidate"
+    );
+    assert_eq!(book.board().len(), 1, "it rides the next one");
+}
+
+/// A run receipt is exactly 75 bytes (version, mark, reason, digest 32, evidence 32, node 8): 75 decodes,
+/// 74 and 76 are refused as corrupt.
+#[test]
+fn receipt_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(RECEIPT_BYTES, 1 + 1 + 1 + 32 + 32 + 8);
+    assert_eq!(RECEIPT_BYTES, 75);
+    let receipt = *stated(1, 3_000_000, 0, 7).receipt();
+    let bytes = receipt.encode();
+    assert_eq!(bytes.len(), 75);
+    assert_eq!(RunReceipt::decode(&bytes), Ok(receipt));
+    assert_eq!(RunReceipt::decode(&bytes[..74]), Err(RunError::Corrupt));
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(RunReceipt::decode(&longer), Err(RunError::Corrupt));
+}
