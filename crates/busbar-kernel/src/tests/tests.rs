@@ -14,6 +14,9 @@ use crate::router::{
 use axum::Router;
 use busbar_contract::json::{self, JsonValueTrait};
 
+#[path = "diag_lines.rs"]
+pub(crate) mod diag_lines;
+
 #[cfg(busbar_unit_tests = "c")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_inbound_concurrency_layer_added_only_when_positive() {

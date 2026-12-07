@@ -2037,3 +2037,99 @@ async fn a_rewrite_naming_a_key_the_plane_did_not_declare_is_refused_before_the_
         );
     }
 }
+
+/// BUSBAR-5019: a decision gate that rejects refuses the request at its own status, and the rejection is
+/// logged once under 5019 naming the gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decision_gate_reject_logs_busbar_5019() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let order = Order::default();
+    let request = request(&order);
+    let refusing = gate(Hook::answering(
+        "errk2-gate-5019",
+        &order,
+        Ok(verdict(abi::VERB_REJECT, Some(409))),
+    ));
+    let result = Box::pin(serve_hooked(
+        &answering_locally(),
+        &request,
+        &selecting(Vec::new(), vec![refusing], Vec::new()),
+    ))
+    .await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 409),
+        other => panic!("a rejecting gate refuses the request: {other:?}"),
+    }
+    let logged = lines.with("BUSBAR-5019");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert!(logged[0].text.contains("errk2-gate-5019"), "{logged:?}");
+}
+
+/// BUSBAR-5022: the member set's routing policy rejecting the request refuses it at the policy's status, and
+/// the rejection is logged once under 5022 naming the policy's hook.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_routing_policy_reject_logs_busbar_5022() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let order = Order::default();
+    let request = request(&order);
+    let mut selected = selecting(Vec::new(), Vec::new(), Vec::new());
+    selected.policy = Some(gate(Hook::answering(
+        "errk2-policy-5022",
+        &order,
+        Ok(verdict(abi::VERB_REJECT, Some(409))),
+    )));
+    let result = Box::pin(serve_hooked(&answering_locally(), &request, &selected)).await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 409),
+        other => panic!("a rejecting routing policy refuses the request: {other:?}"),
+    }
+    let logged = lines.with("BUSBAR-5022");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert!(logged[0].text.contains("errk2-policy-5022"), "{logged:?}");
+    assert!(
+        lines.with("BUSBAR-5019").is_empty(),
+        "a policy's rejection is not a gate's"
+    );
+}
+
+/// BUSBAR-6021: a hook REWRITE naming a key its plane did not declare rewritable is refused before the plane:
+/// the plane is never handed the body, the refusal counter moves once, and one warning carries 6021 and the
+/// hook's name (never the body).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_rewrite_naming_an_undeclared_key_is_refused_before_the_plane_with_busbar_6021() {
+    let meter = crate::plane_driver::port_hooks::tests::Meter::default();
+    let _recorder = metrics::set_default_local_recorder(&meter);
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let order = Order::default();
+    let request = request(&order);
+    let plane = projecting(b"card 4111-1111", false);
+    let mut call = rewriter(
+        &order,
+        br#"{"messages":["[REDACTED]"],"tools":[]}"#,
+        PolicyOnError::Reject,
+    );
+    Arc::get_mut(&mut call).unwrap().name = Arc::from("errk2-rewrite-6021");
+    let (result, _records) =
+        Box::pin(serve_recorded(&plane, &request, vec![call], Vec::new())).await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 503),
+        other => panic!("an undeclared key refuses the request: {other:?}"),
+    }
+    assert!(
+        plane.rewrites.lock().unwrap().is_empty(),
+        "nothing reached the plane"
+    );
+    assert_eq!(
+        meter.get(&format!(
+            "{}{{}}",
+            crate::snapshot::HOOK_REWRITE_REFUSED_TOTAL
+        )),
+        1,
+        "the refusal is counted once"
+    );
+    let logged = lines.with("BUSBAR-6021");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(logged[0].text.contains("errk2-rewrite-6021"), "{logged:?}");
+    assert!(!logged[0].text.contains("REDACTED"), "never the body");
+}
