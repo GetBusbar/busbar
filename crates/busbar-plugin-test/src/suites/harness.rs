@@ -569,7 +569,27 @@ impl MemBinder {
             &mut bound.secrets,
             &|at, node| secret_node(at, node, any),
         )?;
+        #[cfg(not(feature = "target-fetch"))]
         replace(&mut doc, paths[1], TRUST, &mut bound.trust, &present)?;
+        // The live FETCH target binds each `$trust` handle's anchor: the concrete pointers, in handle order.
+        #[cfg(feature = "target-fetch")]
+        let trust_at = {
+            let at = std::cell::RefCell::new(Vec::new());
+            replace(
+                &mut doc,
+                paths[1],
+                TRUST,
+                &mut bound.trust,
+                &|pointer, node| {
+                    let bind = present(pointer, node)?;
+                    if bind {
+                        at.borrow_mut().push(pointer.to_owned());
+                    }
+                    Ok(bind)
+                },
+            )?;
+            at.into_inner()
+        };
         record_refs(&mut doc, paths[3], &mut bound.refs)?;
         bound.ref_paths = paths[3].iter().map(|p| (*p).to_owned()).collect();
         #[cfg(feature = "target-sockets")]
@@ -592,6 +612,26 @@ impl MemBinder {
                     .bind_sockets(instance, values)
                     .map_err(|_| bad_reference("", "socket trust binding refused"))?;
             }
+        }
+        #[cfg(feature = "target-fetch")]
+        if let Some(live) = self.needs.as_ref().and_then(|needs| needs.live_fetch()) {
+            let mut pems = Vec::with_capacity(trust_at.len());
+            for (i, (at, node)) in trust_at.iter().zip(&bound.trust).enumerate() {
+                // A trust anchor is public: its text leaves the lifted strings as a plain `String`.
+                let pem = node
+                    .as_str()
+                    .and_then(|node| text_of(node, STRINGS, &bound.strings))
+                    .and_then(|text| std::str::from_utf8(text).ok())
+                    .ok_or_else(|| BindError::BadPem {
+                        pointer: at.as_str().into(),
+                    })?;
+                let handle = u32::try_from(i + 1).map_err(|_| BindError::TooMany)?;
+                pems.push((at.clone(), handle, pem.to_owned()));
+            }
+            live.bind(instance, &pems)
+                .map_err(|pointer| BindError::BadPem {
+                    pointer: pointer.into(),
+                })?;
         }
         self.table().insert(instance, bound);
         // Custody to the end: `resolve_refs` takes this owner as is.
@@ -701,6 +741,10 @@ impl ConfigBinder for MemBinder {
         #[cfg(feature = "target-sockets")]
         if let Some(needs) = &self.needs {
             needs.unbind_sockets(instance);
+        }
+        #[cfg(feature = "target-fetch")]
+        if let Some(live) = self.needs.as_ref().and_then(|needs| needs.live_fetch()) {
+            live.unbind(instance);
         }
         self.table().remove(&instance);
     }

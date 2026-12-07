@@ -65,6 +65,10 @@ pub(crate) fn dialled_host(target: &str) -> String {
 pub mod tlsconf;
 pub mod unix;
 
+/// The kernel's reader of an operator PEM CA into the trust anchor a Need binds: the one the config binder uses for a
+/// D_TRUST_PATH node, under the crypto facade's trust-anchor rule. A test host that binds `$trust` handles without the
+/// kernel (busbar-plugin-test's live FETCH target) reads them here, so its anchors are the binder's own.
+pub use busbar_kernel::plugin_config::upstream_anchor;
 use certs::{custody_err, CertDigests};
 use judge::{split_dest, Judge};
 use key::{NeedKey, NeedReuse, Pooled, Tls};

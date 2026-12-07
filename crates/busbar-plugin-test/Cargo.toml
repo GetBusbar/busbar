@@ -246,6 +246,9 @@ path = "tests/widgets_plane_describe.rs"
 # [dev-dependencies]. Every crate here is already in core's lock.
 target-native-stream = ["dep:httparse"]
 target-sockets = ["tokio/net", "tokio/io-util", "tokio/macros", "busbar-contract/tls", "dep:rustls", "dep:tokio-rustls", "dep:busbar-core-connector"]
+# The live FETCH target (busbar-plugin-conformance `needs.fetch_live`): a case's loopback origins over the engine's own
+# FETCH transport (busbar-core-connector, already behind `target-sockets`).
+target-fetch = ["target-sockets"]
 # STH-ROWS D-7: the contract's caller seal for a plugin repository's test host, a loud dev-only opt-in on
 # its `busbar-plugin-test` DEV edge (the guard `test_seal_is_dev_only` allows this forward, never a normal edge).
 test-seal = ["busbar-contract/test-seal"]
@@ -291,7 +294,7 @@ busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "confor
 busbar-core-admin = { path = "../busbar-core-admin" }
 axum = { workspace = true }
 # The facade's own tests drive its targets; CI's test and red-proof jobs pass none of its features.
-busbar-plugin-test = { path = ".", features = ["target-sockets", "target-native-stream", "test-seal"] }
+busbar-plugin-test = { path = ".", features = ["target-sockets", "target-fetch", "target-native-stream", "test-seal"] }
 # C-WEBRTC-ICE-RESTART runs its session over `tokio::io::duplex` (io-util).
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "io-util"] }
 
