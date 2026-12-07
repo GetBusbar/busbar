@@ -122,6 +122,15 @@ fn args(mut raw: impl Iterator<Item = OsString>) -> Result<Args, String> {
 
 fn main() -> ExitCode {
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if raw.first().is_some_and(|a| a == "ws-client") {
+        return match scenario::ws_client(&raw[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("busbar-plugin-conformance ws-client: {why}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(target) = raw
         .first()
         .and_then(|arg| arg.to_str())
