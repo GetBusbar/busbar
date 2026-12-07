@@ -22,7 +22,7 @@ const SUCCESS: &str =
 
 type Seen = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
-fn far_end() -> (u16, Seen) {
+fn far_end(answer: &'static str) -> (u16, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind the far end");
     let port = listener.local_addr().unwrap().port();
     let seen: Seen = Arc::default();
@@ -37,8 +37,8 @@ fn far_end() -> (u16, Seen) {
                     use std::io::Write as _;
                     let _ = write!(
                         conn,
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{SUCCESS}",
-                        SUCCESS.len()
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                        answer.len()
                     );
                 }
             });
@@ -59,11 +59,11 @@ fn fixture_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn write_configs(dir: &Path, upstream: u16, data: u16, admin: u16) {
+fn write_configs(dir: &Path, upstream: u16, data: u16, admin: u16, protocol: &str, model: &str) {
     let admin_sha256 = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     std::fs::write(
         dir.join("providers.yaml"),
-        format!("typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:{upstream}\"\n"),
+        format!("typesafe:\n  protocol: {protocol}\n  base_url: \"http://127.0.0.1:{upstream}\"\n"),
     )
     .unwrap();
     let signing_key = Command::new(common::boot::exe())
@@ -101,14 +101,14 @@ decisions:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
   # This date is the release of this synthetic relay fixture, not a provider model.
   catalog:
-    jev-1:
+    {model}:
       description: "Busbar Decisions HTTP relay test fixture (not a provider model)"
       release_date: "2026-11-09"
   models:
-    jev-1:
+    {model}:
       provider: typesafe
   rate_card:
-    jev-1: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}
+    {model}: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}
 "#,
             signing = dir.join("signing.key").display()
         ),
@@ -163,10 +163,10 @@ fn wait_for(budget: Duration, mut cond: impl FnMut() -> bool) -> bool {
 
 #[test]
 fn a_booted_busbar_serves_post_v1_systemone() {
-    let (far, seen) = far_end();
+    let (far, seen) = far_end(SUCCESS);
     let dir = fixture_dir("one-model");
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    write_configs(&dir, far, data, admin);
+    write_configs(&dir, far, data, admin, "jev", "jev-1");
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
     let log_err = log.try_clone().unwrap();
@@ -272,6 +272,105 @@ fn a_booted_busbar_serves_post_v1_systemone() {
     assert_eq!(
         body.as_slice(),
         REQUEST.as_bytes(),
+        "the far end receives the caller's bytes"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A NanoJev request naming the configured model, as `/docs/decisions/#endpoints` states it.
+const NANOJEV_REQUEST: &str = "{\"model\":\"nano-1\",\"states\":[{\"id\":\"s1\",\"state\":\"I was charged twice.\",\
+\"questions\":{\"billing\":{\"type\":\"boolean\",\"instructions\":\"Is this message about billing?\"}}}]}";
+
+/// The NanoJev far end's answer (the plane's `nanojev-predicate` xdialect case).
+const NANOJEV_SUCCESS: &str =
+    "{\"schema_version\":\"openjev-toy-inference-v1\",\"execution\":{\"states\":1,\
+\"questions\":1},\"states\":[{\"id\":\"s1\",\"answers\":{\"billing\":{\"type\":\"boolean\",\
+\"probabilities\":{\"false\":0.1,\"true\":0.9},\"p_true\":0.9,\"value\":true}}}]}";
+
+/// `POST /api/evaluate` to a `nanojev` model is relayed (docs/decisions.md, "Which endpoint reaches
+/// which model's dialect"): the far end is asked once at its own path with the caller's bytes, and
+/// the caller receives the far end's 200 bytes.
+#[test]
+fn a_booted_busbar_relays_post_api_evaluate_to_a_nanojev_model() {
+    let (far, seen) = far_end(NANOJEV_SUCCESS);
+    let dir = fixture_dir("nanojev");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    write_configs(&dir, far, data, admin, "nanojev", "nano-1");
+    let log_path = dir.join("out.log");
+    let log = std::fs::File::create(&log_path).unwrap();
+    let log_err = log.try_clone().unwrap();
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("JEV_PROVIDER_KEY", PROVIDER_KEY)
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
+    let _dump = common::boot::DumpOnPanic(&log_path);
+    let read = || std::fs::read_to_string(&log_path).unwrap_or_default();
+    let booted = wait_for(Duration::from_secs(30), || {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!(
+                "busbar exited before listening ({status:?}); log:\n{}",
+                read()
+            );
+        }
+        common::boot::healthz_answers(data)
+    });
+    assert!(
+        booted,
+        "busbar did not reach 'listening' in 30s; log:\n{}",
+        read()
+    );
+    let (_, minted) = http_request(
+        &format!("127.0.0.1:{admin}"),
+        "POST",
+        "/api/v1/admin/keys",
+        Some(r#"{"name":"decisions-nanojev","allowed_pools":["*"],"allowed_decisions":["*"]}"#),
+        Some(ADMIN_TOKEN),
+    );
+    let token = minted
+        .split("\"token\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("the admin API must mint a key: {minted}"))
+        .to_string();
+    let served = http_request(
+        &format!("127.0.0.1:{data}"),
+        "POST",
+        "/api/evaluate",
+        Some(NANOJEV_REQUEST),
+        Some(&token),
+    );
+    let _ = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status();
+    if !wait_for(Duration::from_secs(15), || {
+        child.try_wait().expect("try_wait").is_some()
+    }) {
+        let _ = child.kill();
+    }
+    let seen = seen.lock().unwrap().clone();
+
+    assert_eq!(
+        served,
+        (200, NANOJEV_SUCCESS.to_string()),
+        "the caller receives the nanojev far end's 200 bytes"
+    );
+    assert_eq!(seen.len(), 1, "exactly one request reached the far end");
+    let (head, body) = &seen[0];
+    assert!(
+        head.starts_with("POST /api/evaluate "),
+        "the far end is asked at NanoJev's own path: {head}"
+    );
+    assert_eq!(
+        body.as_slice(),
+        NANOJEV_REQUEST.as_bytes(),
         "the far end receives the caller's bytes"
     );
     let _ = std::fs::remove_dir_all(&dir);
