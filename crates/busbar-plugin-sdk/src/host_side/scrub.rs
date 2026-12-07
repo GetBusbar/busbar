@@ -942,10 +942,11 @@ mod tests {
         let [pass, token, key, sig, bearer, basic] =
             ["pass", "token", "key", "sig", "bearer", "basic"].map(draw);
         let s = Scrub::new();
-        let out = s.text(&format!(
+        let text = format!(
             "GET https://alice:{pass}@example.com/x?token={token}&b=1&API_KEY={key};sig={sig}#f code=9 \
              Authorization: Bearer {bearer}\nProxy-Authorization: Basic {basic}\r\nnext",
-        ));
+        );
+        let out = s.text(&text);
         assert_eq!(
             out,
             "GET https://***@example.com/x?token=***&b=1&API_KEY=***;sig=***#f code=9 \
