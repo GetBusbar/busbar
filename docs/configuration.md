@@ -396,6 +396,7 @@ A 1.6.0 form that states all seven keys (`issuer`, `resource`, `client_id`, `red
 
 ```yaml
 tools:
+  format: 2
   servers:
     docs:
       url: https://docs.example/mcp
@@ -724,6 +725,7 @@ A provider declaring `api_key: none` (a keyless local upstream) is not probed re
 
 ```yaml
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "TLS terminates at the load balancer" }   # or add `tls:`; a non-loopback listen needs one (BUSBAR-3172)
 ```
 
 | Field | Type | Default |
@@ -1564,8 +1566,10 @@ Circuit-breaker tuning for one target. On the models plane a target is a `(pool,
 
 ```yaml
 tools:
-  search-eu: { url: "https://eu.example/mcp", pin: { mechanism: unpinned } }
-  search-us: { url: "https://us.example/mcp", pin: { mechanism: unpinned } }
+  format: 2
+  servers:
+    search-eu: { url: "https://eu.example/mcp", pin: { mechanism: unpinned } }
+    search-us: { url: "https://us.example/mcp", pin: { mechanism: unpinned } }
   pools:                                   # the tools plane's failover pools
     search:
       members: [search-eu, search-us]      # first = primary
@@ -1894,7 +1898,7 @@ An entry is a partial overlay: every field is optional, and a field it omits kee
 
 ### `secrets`
 
-Module-level `open()` configuration for `kind: secret` plugins, keyed by module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
+Module-level `open()` configuration for `kind: secret` plugins: each entry names its plugin with `module:` (a 1.5.5 module-keyed entry gets `module:` written from its key by the upgrade; an entry without `module` is refused, BUSBAR-3015) and is conventionally keyed by that module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
 
 ### `trust`
 
@@ -1988,7 +1992,7 @@ that registers named entries), a few words belong to Busbar, not to you. A regis
 of them is refused at startup with this message, which names the offending word:
 
 ```text
-BUSBAR-3101: a pool may not be named `hooks` (reserved in `pools:`). See https://getbusbar.com/docs/1.6/errors/BUSBAR-3101
+[error] BUSBAR-3101: config.yaml: invalid YAML: pools.hooks: a pool may not be named `hooks` (reserved in `pools:`). See https://getbusbar.com/docs/1.6/errors/BUSBAR-3101
 ```
 
 Rename the registration; any other name works.
