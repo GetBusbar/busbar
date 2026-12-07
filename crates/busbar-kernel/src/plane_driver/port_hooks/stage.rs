@@ -1778,8 +1778,8 @@ mod tests {
     /// 1.6.0 (BUSBAR-5050): a pool whose routing policy makes no choice while no member has a known
     /// routing cost logs BUSBAR-5050 once per policy and pool; a priced pool never logs it, and a
     /// policy that ranks the pool again re-arms the warning.
-    #[test]
-    fn an_abstaining_policy_over_unpriced_members_warns_5050_once_per_policy_and_pool() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_abstaining_policy_over_unpriced_members_warns_5050_once_per_policy_and_pool() {
         use super::super::tests::{configured, Fixture};
         use super::super::{CandidateFacts, CandidateView, Candidates, Projection, Quantities};
         use super::{unpriced, Stage};
@@ -1838,7 +1838,7 @@ mod tests {
 
         let fixture = Fixture::new();
         let card =
-            serde_json::from_value(serde_json::json!({"plane/priced":{"units":{"units":"0.5"}}}))
+            busbar_contract::json::parse_str(r#"{"plane/priced":{"units":{"units":"0.5"}}}"#)
                 .unwrap();
         let cost = Arc::new(crate::cost::CostBasis::resolve_parts(
             Some(&card),
