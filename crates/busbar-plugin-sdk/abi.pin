@@ -1,5 +1,6 @@
 generic 2 0xb80fd7004d6ec6ba
 generic.minor 1 0xf437a64c212d7a55
+generic.minor 2 0xc6e4ff8cd1b32340
 store 3 0x30d421e9e4756a50
 secret 2 0x0134a70f6eafb221
 auth 3 0x871494ba5aa6da6f
