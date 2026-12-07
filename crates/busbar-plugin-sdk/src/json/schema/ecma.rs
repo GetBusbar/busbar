@@ -5,7 +5,7 @@
 //!
 //! The regex crate matches in linear time (no backtracking, so no pattern is a ReDoS) and has no
 //! lookaround or backreference; a pattern that needs one, or any construct whose meaning differs
-//! between the two dialects and is not rewritten here, is refused, never approximated:
+//! between the two syntaxes and is not rewritten here, is refused, never approximated:
 //!
 //! - `\d` `\w` `\s` (and negations) are ECMA's sets: ASCII digits and word characters, ECMA's white
 //!   space and line terminators (the regex crate's are Unicode-wide);

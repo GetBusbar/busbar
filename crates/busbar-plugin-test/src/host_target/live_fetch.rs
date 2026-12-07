@@ -97,12 +97,14 @@ impl Admission for Loopback {
     }
 }
 
+/// Per instance: (trust handle, anchor), as the binder numbered them.
+type Anchors = HashMap<u64, Vec<(u32, Arc<TrustAnchor>)>>;
+
 /// The live FETCH target of one case: its origins, the anchors bound per instance, and the network owner, made on
 /// the first live FETCH on the runtime that drives it.
 pub struct LiveFetch {
     origins: Vec<Origin>,
-    /// Per instance: (trust handle, anchor), as the binder numbered them.
-    anchors: Mutex<HashMap<u64, Vec<(u32, Arc<TrustAnchor>)>>>,
+    anchors: Mutex<Anchors>,
     io: OnceLock<ConnectorIo>,
 }
 
@@ -136,7 +138,7 @@ impl LiveFetch {
         origin_of(url).is_some_and(|one| self.origins.contains(&one))
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, Vec<(u32, Arc<TrustAnchor>)>>> {
+    fn lock(&self) -> MutexGuard<'_, Anchors> {
         self.anchors.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
