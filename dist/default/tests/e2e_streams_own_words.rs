@@ -7,7 +7,7 @@
 //! 1. a streams-only deployment (no llm plane block, no `pools:`, no outer `models:`) whose one
 //!    member is on an `openai_realtime` provider is valid: the plane needs no other plane's block
 //!    (I24);
-//! 2. a member whose provider speaks `openai` is refused: that word is the llm plane's, and an entry
+//! 2. a member whose provider speaks `openai` or `gemini` is refused: that word is the llm plane's, and an entry
 //!    belongs to the plane declaring its protocol;
 //! 3. a member whose provider speaks `twilio_media_streams` is refused: that word names the ingress
 //!    a caller speaks, never a provider the plane dials.
@@ -37,7 +37,7 @@ fn a_streams_only_deployment_on_an_openai_realtime_provider_validates() {
 #[test]
 fn a_member_on_a_provider_speaking_another_planes_or_an_ingress_word_is_refused() {
     let mut accepted = Vec::new();
-    for word in ["openai", "twilio_media_streams"] {
+    for word in ["openai", "gemini", "twilio_media_streams"] {
         let (valid, printed) = Deployment::new(&format!("streams-word-{word}"))
             .non_llm_provider("rt", word, FAR_END)
             .section(&realtime_section(""))
