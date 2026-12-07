@@ -7,7 +7,7 @@
 # Fold (A3, ENGINE FINAL'' !3961, fold pipeline 96836 core_lines_tests): the folded inputs' product lines, counted per file by the core_lines rule over da88826d..fold: total 439176 -> 440484 (+1308) =
 # Aikido batch jsonschema-out d9e4c6fa7 (sdk json/schema compile.rs +433, ecma.rs +221, eval.rs +709, schema.rs -68; plugin-loader integer_token.rs -47 via the sdk seam) + lifted.rs path traversal (kernel +7); fold clippy fix 00969f729 eval.rs -3;
 # !3948 affinity header (kernel port_egress.rs +25, kernel-egress member_set.rs +1 and off_path/member_set.rs +1, busbar root/plane_seats.rs +8); !3952 changelog promises (kernel-breaker lib.rs +3, busbar root/adapters.rs +3); !3949 migrate patch.rs +12;
-# !3956 core-admin v1/service.rs +2; !3971 core-connector need.rs +1. Rows: busbar 55936, core-admin 22240, core-connector 26126, kernel 200736, breaker 1735, egress 2379, migrate 11941, plugin-sdk 39151, plugin-loader 21421. CORE-SIZE-PLAN Admissions; PM ACK pending.
+# !3956 core-admin v1/service.rs +2; !3971 core-connector need.rs +1. Rows: busbar 55936, core-admin 22240, core-connector 26126, kernel 200736, breaker 1735, egress 2379, migrate 11941, plugin-sdk 39151, plugin-loader 21421. CORE-SIZE-PLAN Admissions; PM ACK: MAIN 2026-12-07T23:07:35Z (NOW/status/MAIN.md line 192).
 # Merge of dev (!3936) into Core 2.2 (!3932): both admissions below apply and touch different plugin-loader code: plugin-loader
 # 21440 -> 21468 (+23 +5); total 438589 -> 438983 (+389 +5).
 # Core 2.2 host crypto (rc1 stage 2, owner-approved PROPOSAL-HOST-CBC-PBKDF2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC through the facade,
