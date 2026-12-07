@@ -1,3 +1,6 @@
+# P-PQTLS (!3887, owner ruling 4 Dec 2026, Engine change approved; rc1 per §7.7): ML-KEM hybrids first in TLS; SecP384r1MLKEM1024 composed in the
+# software backend from rustls aws-lc-rs P-384 + ML-KEM-1024, merged over Core 2.2: busbar-crypto-backend 1527 -> 1663 (+136); total
+# 438983 -> 439119 (+136), checked by core_lines on the !3887 MR pipeline. Recorded in CORE-SIZE-PLAN Admissions.
 # Merge of dev (!3936) into Core 2.2 (!3932): both admissions below apply and touch different plugin-loader code: plugin-loader
 # 21440 -> 21468 (+23 +5); total 438589 -> 438983 (+389 +5).
 # Core 2.2 host crypto (rc1 stage 2, owner-approved PROPOSAL-HOST-CBC-PBKDF2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC through the facade,
@@ -217,7 +220,7 @@ busbar-core-admin	22238
 busbar-core-connector	26125
 busbar-core-oauth2	9312
 busbar-crypto	2834
-busbar-crypto-backend	1527
+busbar-crypto-backend	1663
 busbar-ffi	5104
 busbar-kernel	200704
 busbar-kernel-audit	8433
@@ -231,4 +234,4 @@ busbar-plugin-sdk	37859
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21468
-total	438983
+total	439119
