@@ -1172,6 +1172,7 @@ mod hosted_login_docs;
 /// verify-only signing keys default.
 #[path = "configuration_reference_docs.rs"]
 mod configuration_reference_docs;
+
 /// The CHANGELOG's pointer sentence names pages and anchors that exist.
 #[path = "changelog_pointer_links.rs"]
 mod changelog_pointer_links;
