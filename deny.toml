@@ -102,7 +102,7 @@ deny = [
     { crate = "ed25519-dalek", wrappers = ["busbar-crypto-backend"], reason = "Ed25519 is AWS-LC's, through the facade" },
     { crate = "ed25519", wrappers = ["busbar-crypto-backend", "ed25519-dalek"], reason = "Ed25519 is AWS-LC's, through the facade" },
     { crate = "curve25519-dalek", wrappers = ["busbar-crypto-backend", "ed25519-dalek"], reason = "the backend's pinned-key point check only (QE-BOOT-KEYCHECK); Ed25519 signing and verification are AWS-LC's" },
-    { crate = "rcgen", wrappers = ["busbar-crypto-backend", "busbar-system-hammer"], reason = "certificates are minted by the crypto backend; busbar-system-hammer, the test-only hammer, mints its mock TLS and card certificates on AWS-LC (#247, busbar#429)" },
+    { crate = "rcgen", wrappers = ["busbar-crypto-backend", "busbar-system-hammer"], reason = "test certificates only: the crypto backend's `test-support` (the shipped DTLS certificate is DER on `der`, signed by AWS-LC; crates/busbar/tests/release_graph_has_no_rcgen.rs) and busbar-system-hammer, the test-only hammer, which mints its mock TLS and card certificates on AWS-LC (#247, busbar#429)" },
     { crate = "x509-parser", wrappers = ["busbar-crypto-backend", "rcgen"], reason = "only rcgen's verifier carries it" },
     { crate = "der-parser", wrappers = ["x509-parser"], reason = "only x509-parser carries it" },
     { crate = "num-bigint", wrappers = ["der-parser", "num", "num-rational"], reason = "no bignum outside protocol parsers (224: BigUint RSA-OAEP deleted)" },
