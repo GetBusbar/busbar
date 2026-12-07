@@ -826,3 +826,8 @@ impl Reader<'_> {
         Some((count, digest))
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/cursor_tests.rs"]
+mod tests;

@@ -286,3 +286,8 @@ fn push_string(out: &mut String, s: &str) {
     }
     out.push('"');
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/canonical_tests.rs"]
+mod tests;

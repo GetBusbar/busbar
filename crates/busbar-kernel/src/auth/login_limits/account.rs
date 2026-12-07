@@ -155,3 +155,8 @@ pub(crate) async fn saturate(
     while let Reserved::Held(_) = reserve(store, fingerprint, limit, now).await? {}
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "../tests/login_limits_account_tests.rs"]
+mod tests;

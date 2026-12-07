@@ -966,3 +966,63 @@ async fn a_first_mint_outage_between_definitive_answers_confirms_nothing() {
         }
     );
 }
+
+/// LIM-STOP_WINDOW: a source whose retry policy answers `Stop` is not asked again for exactly 300
+/// seconds: at 299 s the stored failure answers with no fetch; at 300 s the next mint runs.
+#[tokio::test(start_paused = true)]
+async fn stop_window_is_exactly_its_published_value() {
+    let audits = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&audits);
+    let cache = CredCache::new(
+        CredPolicy::DEFAULT,
+        |_, _| Retry::Stop,
+        move |_, event| sink.lock().expect("audits").push(event),
+    );
+    let endpoint = Endpoint::new(
+        &[Reply::Down(1), Reply::Token("tok-1", 600)],
+        Duration::ZERO,
+    );
+    let detached = Arc::new(AtomicUsize::new(0));
+    let detach = detacher(&endpoint, &detached);
+    let failed = settled(cache.get(key(1), false, now(), minter(&endpoint), &detach)).await;
+    assert!(matches!(failed, Err(PortError::Failed { .. })));
+    assert_eq!(endpoint.fetches(), 1);
+    tokio::time::advance(Duration::from_secs(299)).await;
+    assert!(
+        ready(cache.get(key(1), false, now(), minter(&endpoint), &detach)).is_err(),
+        "299 s after a Stop: the stored failure, no fetch"
+    );
+    assert_eq!(endpoint.fetches(), 1);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let ok = settled(cache.get(key(1), false, now(), minter(&endpoint), &detach)).await;
+    assert_eq!(
+        token(&ok.expect("at 300 s the source is asked again")),
+        b"tok-1"
+    );
+    assert_eq!(endpoint.fetches(), 2);
+}
+
+/// LIM-REPORT_WINDOW: an outbound credential source is reported at most once a 60-second window
+/// (BUSBAR-8026): a second report 59 s after the first is held back and counted; at 60 s the next
+/// one passes, stating what was held back.
+#[test]
+fn report_window_is_exactly_its_published_value() {
+    assert_eq!(super::REPORT_WINDOW, Duration::from_secs(60));
+    let gate = crate::refresh::Throttle::new(super::REPORT_WINDOW);
+    let t0 = Instant::now();
+    assert_eq!(
+        gate.pass("source-a", t0),
+        Some(0),
+        "the first report passes"
+    );
+    assert_eq!(
+        gate.pass("source-a", t0 + Duration::from_secs(59)),
+        None,
+        "59 s on: held back"
+    );
+    assert_eq!(
+        gate.pass("source-a", t0 + Duration::from_secs(60)),
+        Some(1),
+        "at 60 s the next report passes, counting the one held back"
+    );
+}

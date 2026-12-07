@@ -909,3 +909,67 @@ fn ticket_cap_configured_bounds_are_checked() {
     .checked()
     .is_ok());
 }
+
+/// LIM-PLANE_RECORD_MAX: a plane may store a record of exactly 65,536 - 16,384 = 49,152 bytes with
+/// a ticket; one byte more is refused as too large before any ticket row is written.
+#[tokio::test]
+async fn plane_record_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(BINDING_ROOM, 16_384);
+    assert_eq!(PLANE_RECORD_MAX, 65_536 - BINDING_ROOM);
+    assert_eq!(PLANE_RECORD_MAX, 49_152);
+    let core = crate::real_store::core().await;
+    let issuers = Issuers::new();
+    let book = Arc::new(Book::default());
+    let bound = Arc::new(IssuerBound::new(
+        Counting {
+            inner: SealedTickets::new(StoreRecords::with_clock(core, clock), &[7u8; 32], clock)
+                .expect("a 32-byte key"),
+            mints: AtomicUsize::new(0),
+        },
+        Arc::clone(&issuers),
+        book.standing(),
+        clock,
+    ));
+    let issuer = key("key-record-bound", "g1");
+    book.put(&issuer);
+    let plane = who(NAME);
+    let mint = |record: Vec<u8>| {
+        let serving = issuers.enter(INSTANCE, "record-bound", &issuer);
+        let bound = Arc::clone(&bound);
+        let plane = plane.clone();
+        async move {
+            let minted = bound
+                .mint(
+                    &plane.caller(),
+                    TicketMint {
+                        subject: "record-bound",
+                        scope: "realtime",
+                        audience: DOOR,
+                        ttl_s: 600,
+                        once: true,
+                        prefix: "ek_",
+                        record: &record,
+                    },
+                )
+                .await;
+            drop(serving);
+            minted.map(|_| ())
+        }
+    };
+    assert_eq!(
+        mint(vec![b'r'; 49_152]).await,
+        Ok(()),
+        "a 49,152-byte plane record is stored with its ticket"
+    );
+    let written = bound.inner.mints.load(Ordering::SeqCst);
+    assert_eq!(
+        mint(vec![b'r'; 49_153]).await,
+        Err(RecordsDenied::TooLarge),
+        "a 49,153-byte plane record is refused as too large"
+    );
+    assert_eq!(
+        bound.inner.mints.load(Ordering::SeqCst),
+        written,
+        "the refused mint wrote no ticket row"
+    );
+}

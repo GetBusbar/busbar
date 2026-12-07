@@ -468,3 +468,41 @@ fn an_open_admin_auth_instance_driven_through_the_chain_admits_no_one() {
         "Retry-After is stated: {after:?}"
     );
 }
+
+/// LIM-ADMIN_ADMISSION_WAIT: with every admin admission permit held, an admin auth call waits for
+/// one for exactly 5 seconds: at 4 seconds it still waits, at 5 it is denied (fail closed).
+#[test]
+fn admin_admission_wait_fires_at_its_published_value() {
+    assert_eq!(ADMIN_ADMISSION_WAIT, Duration::from_secs(5));
+    let since = std::time::Instant::now();
+    while ADMIN_ADMISSION_PERMITS.available_permits() < ADMIN_ADMISSION_MAX_INFLIGHT
+        && since.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let held = ADMIN_ADMISSION_PERMITS
+                .acquire_many(ADMIN_ADMISSION_MAX_INFLIGHT as u32)
+                .await
+                .expect("the admin admission budget");
+            let waiting = tokio::spawn(async { admin_admission_permit().await.is_ok() });
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(4)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                !waiting.is_finished(),
+                "4 seconds on, the admin call still waits for a permit"
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert!(
+                !waiting.await.expect("the waiting call ends"),
+                "at 5 seconds it is denied without a permit"
+            );
+            drop(held);
+        });
+}
