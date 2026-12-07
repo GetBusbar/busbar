@@ -930,16 +930,31 @@ mod tests {
 
     #[test]
     fn c_scrub_masks_url_userinfo_credential_params_and_authorization() {
+        // Every credential is drawn for this run (none is committed) and none is registered, so only the URL,
+        // query and header heuristics can mask it.
+        let draw = |slot: &str| {
+            use std::hash::BuildHasher as _;
+            format!(
+                "{slot}{:016x}",
+                std::collections::hash_map::RandomState::new().hash_one(slot)
+            )
+        };
+        let [pass, token, key, sig, bearer, basic] =
+            ["pass", "token", "key", "sig", "bearer", "basic"].map(draw);
         let s = Scrub::new();
-        let out = s.text(
-            "GET https://alice:pw@example.com/x?token=abc&b=1&API_KEY=k1;sig=zz#f code=9 \
-             Authorization: Bearer xyz\nProxy-Authorization: Basic qqq\r\nnext",
+        let text = format!(
+            "GET https://alice:{pass}@example.com/x?token={token}&b=1&API_KEY={key};sig={sig}#f code=9 \
+             Authorization: Bearer {bearer}\nProxy-Authorization: Basic {basic}\r\nnext",
         );
+        let out = s.text(&text);
         assert_eq!(
             out,
             "GET https://***@example.com/x?token=***&b=1&API_KEY=***;sig=***#f code=9 \
              Authorization: ***\nProxy-Authorization: ***\r\nnext"
         );
+        for drawn in [&pass, &token, &key, &sig, &bearer, &basic] {
+            assert!(!out.contains(drawn.as_str()), "{drawn} survived: {out}");
+        }
     }
 
     #[test]
