@@ -1436,9 +1436,10 @@ each dialect translates, field by field, is listed in the
   An unknown section is still refused in 1.5.5's sentence, with the longer list:
   "expected `groups`, `hooks`, `root`, `plugin_versions`, `identity-providers`, or `export`"
   (`tools` and `agents` join the list when their plane is configured). **Migration:** none.
-- 1.6.0 Added: a rate-card entry takes a `units:` map that prices each billable class a plane declares beyond the four `*_utok` token tiers.
-  A rate card must configure every billable class its plane declares, so a 1.5.5 card adds a
-  `units:` map with every LLM open class at 0 (0 keeps each free). A rate-card entry with a key busbar does not
+- 1.6.0 Added: a rate-card entry takes a `units:` map that prices each billable class a plane declares.
+  A card may leave a class unpriced: it validates and boots, and that class bills nothing. The four
+  `*_utok` keys of a 1.5.5 card are read once by the first-boot upgrade and refused elsewhere
+  (unknown field, with the upgrade remedy). A rate-card entry with a key busbar does not
   know is still refused in 1.5.5's sentence, with `units` now among the expected fields. Money stays
   unitless: a `currency` key is refused, as in 1.5.5.
 - 1.6.0 Changed: a provider entry (in `config.yaml` and in the `providers.yaml` catalog) takes the provider's own request headers and query parameters under their wire names (`OpenAI-Organization`, `api-version`, `x-goog-user-project`, ...) beside busbar's keys, which include the lane-capability keys `max_output_key`, `anthropic_adaptive_thinking`, `native_structured_output` and `model_capabilities`; any other key is refused at startup: "providers.<p>: unknown key `x`: it is not a busbar provider key and not an option of the provider's dialect; the <d> dialect accepts ...".
@@ -1455,19 +1456,21 @@ each dialect translates, field by field, is listed in the
   on an Anthropic or Bedrock upstream instead of sending `{type: disabled}`); the shipped catalog sets
   them for GPT-5.1 / GPT-5.2 and for Claude Opus 5.5 / Fable 5. See
   [Lane capabilities](docs/providers.md#lane-capabilities). **Migration:** none.
-- 1.6.0 Added: a model entry takes `protocol`, an optional override of the dialect its provider's `protocol` sets.
-  Omitted, the model speaks its provider's protocol, as in 1.5.5. A model key busbar does not know
-  is still refused in 1.5.5's sentence, with `protocol` now among the expected fields.
+- 1.6.0 Added: a provider entry states the dialect with `protocol`; a model naming `provider:` states no `protocol` and speaks its provider's.
+  A restated word of the plane is dropped by the migration with one report line; any other model key
+  is refused: "does not read: unknown field `<key>`". To serve a model in another dialect, add a second
+  `providers:` entry with that `protocol`.
   **Migration:** none.
 - 1.6.0 Added: `GET /api/v1/admin/audit/keys` publishes the node's ed25519 public verifying key.
   The key set was empty before this release, because nothing was signed. With `data_dir` set, the
-  keyset is minted at the first boot and kept in a `0600` file under `data_dir`, so the published
-  key survives a restart. Without `data_dir`, a configured store keeps the
-  key and every later boot reads it back; with neither a `data_dir` nor a store, a new key is minted
-  at each boot, and a signature made under a previous boot cannot be re-verified. **Migration:**
-  none; back up `data_dir` (or the store) with the rest of the node's state.
-- 1.6.0 Added: audit records and ledger checkpoints carry an ed25519 signature made by the node at seal time.
-  The signature is verifiable against the key served at `GET /api/v1/admin/audit/keys`. Signing proves
+  keyset is minted at the first boot and kept, sealed under `auth.signing_key`, in the configured
+  store (not in a file under `data_dir`), so the published key survives a restart. With no store, a
+  new key is minted at each boot, and a signature made under a previous boot cannot be re-verified.
+  **Migration:** none; back up the store with the rest of the node's state.
+- 1.6.0 Added: audit pages carry an ed25519 signature made by the node at seal time: each page's stamp is signed
+  (by the deployment key or a per-boot notary key it certifies on the chain), and a record's own
+  signature is null. The signature is verifiable against the key served at
+  `GET /api/v1/admin/audit/keys`. No ledger checkpoint is sealed or signed. Signing proves
   the node sealed the record. It does not prove the chain was never rewritten by someone holding
   the key; that takes a head recorded off the node. **Migration:** none; every 1.5.5 audit field is
   unchanged.
@@ -1502,18 +1505,16 @@ each dialect translates, field by field, is listed in the
   invoice cut from the response names the card behind it. `null` when no history entry priced a
   row (no rows, or no rate card). Every 1.5.5 member is unchanged. The per-record version is on
   each audit-chain record served by `GET /api/v1/admin/audit/range`. **Migration:** none.
-- 1.6.0 Added: a model entry's `protocol: bedrock-invoke` serves an Anthropic model over Amazon Bedrock's `InvokeModel` and `InvokeModelWithResponseStream`.
+- 1.6.0 Added: a provider entry's `protocol: bedrock-invoke` serves an Anthropic model over Amazon Bedrock's `InvokeModel` and `InvokeModelWithResponseStream`.
   The request and answer are the Anthropic Messages API's own bodies and events, so an Anthropic
   caller's request is relayed inside the envelope, with `model` and `stream` moved off the body,
   `anthropic_version: bedrock-2023-05-31` stated, and `anthropic-beta` carried as `anthropic_beta`.
-  The answer, its stream and its usage read exactly as on an Anthropic provider. The model's provider
-  is a Bedrock provider and keeps its SigV4 credential; a provider cannot default to
-  `bedrock-invoke`, and `protocol:` on a provider still lists 1.5.5's six protocols. **Migration:**
+  The answer, its stream and its usage read exactly as on an Anthropic provider. The provider
+  is a Bedrock provider and keeps its SigV4 credential; `bedrock-invoke` is one of the words the
+  loaded planes declare for a provider's `protocol:`, and the unknown-protocol refusal lists it. **Migration:**
   none.
 - The admin info response lists the built-in `keys` module in `build.auth_modules`. To discover installed auth plugins, use the admin plugin inventory. The webhook-signature plugin verifies Twilio and Standard Webhooks signatures when configured for the corresponding variant.
-- 1.6.0 Added: `GET /api/v1/admin/ledger/checkpoints` lists sealed checkpoints, sealed every 10,000 journal records or every 60 seconds with a change, whichever comes first.
-  The read serves the latest 1,024 seals, oldest first; the journal keeps every seal. A node that
-  has not reached either threshold serves an empty list. **Migration:** none.
+- 1.6.0 Added: `GET /api/v1/admin/ledger/checkpoints` lists sealed checkpoints. This node seals none yet: the read always answers `{"checkpoints":[]}`. **Migration:** none.
 - **Two 64-bit ARM Linux builds, and the default one got faster.** The default arm64 artifacts
   (the `busbar-aarch64-unknown-linux-gnu.tar.gz` download and the multi-arch image's `linux/arm64`
   entry) now target ARMv8.1+, using the CPU's native atomic instructions instead of the baseline's
