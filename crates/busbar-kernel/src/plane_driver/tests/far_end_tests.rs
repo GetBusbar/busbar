@@ -2204,6 +2204,62 @@ async fn the_least_bad_terminals_answer_is_relayed_and_an_ordinary_attempts_is_n
     assert_eq!(relayed.bytes, b"down");
 }
 
+/// CHANGELOG 1.6.0 (a degraded hop is accounted like a primary hop): the least-bad terminal's
+/// non-2xx answer records its breaker outcome by status class, honouring the upstream's
+/// `Retry-After`, exactly as the walk's own attempt on the same member did.
+#[tokio::test]
+async fn the_least_bad_terminals_answer_is_recorded_as_a_primary_attempts_is() {
+    let r = rig(
+        &[("a.test", Script::Answer(529, Some(7), vec![b"overloaded"]))],
+        OnExhausted::LeastBad,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    assert!(far.next(&t).await.expect("a piece").fail_over);
+    let primary = r.book.observed.lock().unwrap().clone();
+    assert_eq!(
+        primary,
+        vec![(
+            DestinationId::new(1),
+            Outcome::Transient {
+                retry_after: Some(7)
+            }
+        )],
+        "the walk's own attempt"
+    );
+    assert!(
+        matches!(far.member(&t, 2).await, Pick::Member { .. }),
+        "the least-bad terminal takes the member again"
+    );
+    assert!(far.send(&t, request()).await);
+    let relayed = far.next(&t).await.expect("a piece");
+    assert!(relayed.relayed && !relayed.fail_over, "{relayed:?}");
+    assert_eq!(relayed.status.map(|(s, _)| s), Some(529));
+    far.judged(&t, FAULT_NONE);
+    read_out(&far, &t).await;
+    assert_eq!(
+        *r.book.observed.lock().unwrap(),
+        vec![
+            (
+                DestinationId::new(1),
+                Outcome::Transient {
+                    retry_after: Some(7)
+                }
+            ),
+            (
+                DestinationId::new(1),
+                Outcome::Transient {
+                    retry_after: Some(7)
+                }
+            ),
+        ],
+        "the degraded hop records the same outcome, its Retry-After the cooldown floor"
+    );
+}
+
 #[tokio::test]
 async fn a_caller_fault_is_relayed_as_it_came() {
     let r = rig(

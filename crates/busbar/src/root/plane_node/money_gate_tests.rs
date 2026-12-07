@@ -306,3 +306,63 @@ async fn a_core_flusher_that_stops_leaves_billable_opens_admitted() {
     assert!(journal.refuses_money().is_none());
     assert!(node.money_gate(tokio::time::Instant::now()).is_ok());
 }
+
+/// CHANGELOG 1.6.0 (a core audit flusher that ends unexpectedly): the moment the flusher panics,
+/// a request that needs a record is answered 503 `durability_unavailable` (the plane's unavailable
+/// failure), and `DURABILITY_STALLED` (BUSBAR-2060) is logged once, with its reason.
+#[tokio::test]
+async fn a_core_flusher_that_panics_is_logged_durability_stalled_and_refused_durability_unavailable(
+) {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (journal, node) = fixture(885).await;
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    // A current-thread test runtime polls the flusher task on this thread, so its watch's log
+    // is captured.
+    let flusher = tokio::spawn(Arc::clone(&node).watched(async {
+        panic!("the core flusher panicked");
+    }));
+    assert!(flusher.await.expect_err("the flusher died").is_panic());
+    let refusal = node
+        .money_gate(tokio::time::Instant::now())
+        .expect_err("no billable unit opens with no flusher");
+    drop(guard);
+    let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    assert!(journal.refuses_money().is_some());
+    assert_eq!(refusal.status, 503, "{refusal:?}");
+    assert_eq!(
+        refusal.code,
+        busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
+        "durability_unavailable renders as the plane's unavailable failure"
+    );
+    let banner = busbar_kernel::diagnostics::DURABILITY_STALLED
+        .banner()
+        .to_string();
+    assert_eq!(
+        text.matches(banner.as_str()).count(),
+        1,
+        "the flusher's early end is logged DURABILITY_STALLED once: {text}"
+    );
+    assert!(
+        text.contains("the audit flusher ended before its stop"),
+        "the log states why: {text}"
+    );
+}
