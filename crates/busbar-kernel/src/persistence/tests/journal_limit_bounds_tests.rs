@@ -82,7 +82,7 @@ fn keep_bytes_admits_n_and_refuses_n_plus_one() {
 /// The journal's rows after each of four cuts, beginning with the rows before any.
 async fn cut_states(
     backend: &Arc<Backend>,
-    owner: &RuntimeJournal,
+    owner: &Arc<RuntimeJournal>,
 ) -> Vec<BTreeMap<Address, Secret<Vec<u8>>>> {
     let mut states = vec![backend.state.lock().unwrap().rows.clone()];
     let mut cut = owner.cutter().expect("an Ephemeral journal has one cut");
