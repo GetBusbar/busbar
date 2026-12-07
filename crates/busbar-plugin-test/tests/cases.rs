@@ -117,6 +117,8 @@ mod c_export_streams;
 mod c_fail_facts;
 #[path = "c_fail_reset.rs"]
 mod c_fail_reset;
+#[path = "c_fetch_live.rs"]
+mod c_fetch_live;
 #[path = "c_fetch_status.rs"]
 mod c_fetch_status;
 #[path = "c_gen_wrap.rs"]
@@ -396,6 +398,8 @@ mod ref_hook;
 mod ref_secret;
 #[path = "fixtures/ref_status_fetch.rs"]
 mod ref_status_fetch;
+#[path = "fixtures/ref_trust_fetch.rs"]
+mod ref_trust_fetch;
 
 /// Every `tests/*.rs` is wired: a module of this binary or a `[[test]]` target of the manifest
 /// (`autotests = false`, so an unwired file would never run).
