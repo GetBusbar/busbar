@@ -1462,6 +1462,59 @@ async fn test_admin_v1_config_settings_unopened_plane_write_refused_on_ephemeral
     println!("{WITNESS}");
 }
 
+/// CHANGELOG 1.6.0 (plane sections): a configuration apply that writes the section of a plane the
+/// process loaded but did not open is accepted on a durable Store, and the plane is listed under
+/// `reload_to_apply`, in the apply's own answer and in `GET /config`.
+#[tokio::test]
+async fn test_admin_v1_config_settings_unopened_plane_write_on_a_durable_store_lists_reload_to_apply(
+) {
+    const CHILD: &str = "BUSBAR_ADMIN_SETTINGS_DURABLE_PLANE_CHILD";
+    const WITNESS: &str = "durable unopened plane assertions completed";
+    if ran_in_child(CHILD, WITNESS) {
+        return;
+    }
+    let fixture = configured_admin(
+        "admin-settings-durable-plane",
+        |inner| Arc::new(PlaneOnMarker { inner }) as Arc<dyn busbar_kernel::appbuild::RootRules>,
+        false,
+    )
+    .await;
+    let client = crate::root::test_plugins::operator_client();
+    let endpoint = format!("http://{}/api/v1/admin/config/settings", fixture.addr);
+    let response = put(
+        &client,
+        &endpoint,
+        &current_etag(&client, &endpoint).await,
+        &patch("/limits/request_body_max_bytes", json::json!(PLANE_MARKER)),
+    )
+    .await;
+    let status = response.status();
+    let body = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a loaded but unopened plane's section is accepted on a durable Store: {body}"
+    );
+    assert!(
+        body["reload_to_apply"]
+            .as_array()
+            .is_some_and(|paths| paths.contains(&json::json!("zz-unopened-plane"))),
+        "the apply lists the plane under reload_to_apply: {body}"
+    );
+    let config = get(
+        &client,
+        &format!("http://{}/api/v1/admin/config", fixture.addr),
+    )
+    .await;
+    assert_eq!(
+        config["reload_to_apply"],
+        json::json!(["zz-unopened-plane"]),
+        "GET /config lists the unopened plane: {config}"
+    );
+    drop(fixture);
+    println!("{WITNESS}");
+}
+
 /// SEC-01 follow-up (2): a document edit that writes `upstream_credentials: passthrough` on a plane
 /// that does not take a caller's own upstream key (the agents plane) is refused by resolve, and the
 /// operator is told why: the 4xx names `upstream_credentials: passthrough`, not only generic text.
