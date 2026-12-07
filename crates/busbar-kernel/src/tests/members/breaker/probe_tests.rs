@@ -234,3 +234,33 @@ fn a_transient_probe_failure_is_recorded_under_each_pools_own_configuration() {
     assert_eq!(unit.cell(POOL, d).err_count(), 1);
     assert_eq!(unit.cell("", d).err_count(), 0);
 }
+
+#[test]
+fn a_callers_fault_answer_is_counted_beside_the_breaker_and_never_charges_it() {
+    let unit = BreakerUnit::new();
+    let d = DestinationId::new(1);
+    let cell = unit.cell(POOL, d);
+    let cfg = BreakerCfg::default();
+    for _ in 0..3 {
+        let tripped = unit.observe_attempt(
+            POOL,
+            d,
+            busbar_kernel_breaker::AttemptOutcome {
+                outcome: Outcome::RecordNothing,
+                probe_epoch: None,
+                reason: None,
+            },
+            &cfg,
+            NOW,
+            &route_token(),
+        );
+        assert!(!tripped, "a caller's fault never trips the breaker");
+    }
+    assert_eq!(
+        unit.client_faults(d),
+        3,
+        "each caller-fault answer increments the client_fault counter"
+    );
+    assert_eq!(cell.outcomes_in_window(NOW, 60), (0, 0));
+    assert!(!unit.suppressing(d, NOW));
+}

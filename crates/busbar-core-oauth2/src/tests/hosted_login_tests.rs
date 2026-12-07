@@ -70,6 +70,17 @@ fn the_same_origin_refresh_rule_against_1_5_5s() {
     }
 }
 
+/// AUTH-REFRESH: the hosted handler's rule as shipped rotates a key only on a same-origin
+/// navigation. A cross-site, same-site, typed (`none`) or header-less `refresh=1` does not rotate.
+#[test]
+fn the_shipped_refresh_rule_rotates_only_on_a_same_origin_navigation() {
+    for site in [Some("cross-site"), Some("same-site"), Some("none"), None] {
+        assert!(!refresh_rotates(true, site), "{site:?}");
+    }
+    assert!(refresh_rotates(true, Some("same-origin")));
+    assert!(!refresh_rotates(false, Some("same-origin")));
+}
+
 #[test]
 fn begin_with_an_unrepresentable_authorize_url_fails_closed_not_panics() {
     for bad in [
