@@ -92,3 +92,8 @@ pub fn open_with_keys(path: &Path, bytes: &[u8], keys: &AtRestKeys) -> io::Resul
         .map(|(value, _)| value)
         .ok_or_else(invalid)
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+#[path = "lifted_tests.rs"]
+mod tests;
