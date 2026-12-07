@@ -1244,3 +1244,32 @@ async fn a_per_caller_hold_cannot_use_only_an_anonymous_or_forged_scope() {
     );
     assert_eq!(f.wires.opened.load(Ordering::SeqCst), 0);
 }
+
+/// LIM-MAX_KEY (channels/carrier.rs): a channel key of exactly 128 bytes attaches; one of 129 bytes
+/// is refused as invalid before any wire is opened.
+#[tokio::test]
+async fn max_key_in_carrier_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::carrier::MAX_KEY, 128);
+    let up = Arc::new(upstream(300));
+    let f = fixture(up.clone()).await;
+    let over = "k".repeat(129);
+    assert!(
+        matches!(
+            attach(&f, &up, req(&f.budget, &f.authority, 1, &over, 0)).await,
+            Err(RecordsDenied::Invalid)
+        ),
+        "a 129-byte channel key is refused"
+    );
+    assert_eq!(
+        f.wires.opened.load(Ordering::SeqCst),
+        0,
+        "the refused key opened no wire"
+    );
+    let fits = "k".repeat(128);
+    let attached = attach(&f, &up, req(&f.budget, &f.authority, 2, &fits, 0)).await;
+    assert!(
+        attached.is_ok(),
+        "a 128-byte channel key attaches: {:?}",
+        attached.as_ref().err()
+    );
+}

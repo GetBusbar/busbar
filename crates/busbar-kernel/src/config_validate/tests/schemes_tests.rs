@@ -312,3 +312,33 @@ fn before_the_declared_table_every_word_is_uncarried() {
         assert_ne!(UNCARRIED, kept, "a carrier number the interface keeps");
     }
 }
+
+/// LIM-UNCARRIED: the uncarried sentinel is exactly `u32::MAX`; a word no transport declares
+/// resolves to it, while the largest real carrier number (`u32::MAX - 1`) is a carrier like any.
+#[test]
+fn uncarried_sentinel_is_distinct_and_pinned() {
+    assert_eq!(UNCARRIED, u32::MAX);
+    assert_eq!(UNCARRIED, 4_294_967_295);
+    let schemes = [declared("x-stream", false, 7080)];
+    let words: [Box<str>; 1] = [Box::from("x-largest")];
+    let table = SchemeTable::from_declared(&[DeclaredCarrier {
+        carrier: 11,
+        schemes: &schemes,
+        rides_streams: false,
+        messages: false,
+    }])
+    .expect("a valid declaration")
+    .with_protocols([(u32::MAX - 1, &words[..])])
+    .expect("the largest real carrier number declares a protocol");
+    assert_eq!(
+        table.carrier_of_protocol("x-largest"),
+        Some(4_294_967_294),
+        "u32::MAX - 1 is a real carrier"
+    );
+    assert_eq!(table.carrier_of_protocol("x-undeclared"), None);
+    assert_eq!(
+        carrier_of_protocol("x-f3-never-declared"),
+        4_294_967_295,
+        "a word no transport declares rides the uncarried sentinel"
+    );
+}
