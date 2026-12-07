@@ -240,7 +240,7 @@ All notable changes to Busbar are documented here. The format is based on
 - Cross-dialect Bedrock document requests use a neutral attachment label when the source filename is not a valid native document name.
 - Cross-dialect Anthropic answers omit unrepresentable citations with a named warning and audit record instead of inventing source indices.
 - Cross-dialect Bedrock citations use source web locations without reinterpreting answer offsets as source-document coordinates.
-- Cross-dialect Anthropic delivery refuses malformed tool arguments with a native error while retaining provider-reported work.
+- Cross-dialect Anthropic delivery refuses malformed tool arguments with a native error. The provider-reported usage is retained for observation on the record; the undelivered translation is not billed.
 - Gemini-dialect clients on reasoning backends: on a chat turn, `candidatesTokenCount` counts the answer
   only and the thinking is reported as `thoughtsTokenCount`, per Google's `UsageMetadata` (total = prompt +
   candidates + thoughts + toolUsePrompt). `totalTokenCount` and Busbar billing are unchanged. If an
@@ -1600,7 +1600,7 @@ each dialect translates, field by field, is listed in the
   caller's answer is written back to the child under its request id; the child no longer
   receives a `-32001` "no satisfier" reply. An ungranted ask is still refused (`ask_ungranted`).
 - **An upstream's `notifications/resources/updated` is relayed to subscribed clients**, gated on
-  the subscriber's own grant, and `server/discover` now declares `resources.subscribe: true`.
+  the subscriber's own grant, and `server/discover` over HTTP now declares `resources.subscribe: true` (the `busbar --mcp-stdio` line carrier keeps no watch set: it refuses `resources/subscribe` and does not advertise it).
 - **Busbar serves A2A over gRPC** at `/lf.a2a.v1.A2AService/*`, on the same data port and data
   plane as everything else — no second port, no second TLS configuration — and the agent card advertises
   `protocolBinding: "GRPC"`. It is the same admission path, task store, budget and audit chain as
@@ -1612,8 +1612,8 @@ each dialect translates, field by field, is listed in the
 - **A push notification now arrives when the agent finishes**, not only when Busbar happens to be
   holding a request open. Busbar registers a callback of its own with the backend and relays to
   yours, so the backend never learns your receiver address and never holds your webhook secret.
-- **`ListTasks` refreshes from the agent** rather than answering from Busbar's store alone, so a
-  task the agent moved out of band is no longer invisible until somebody reads it.
+- **`ListTasks` is answered from Busbar's own task records**, paged, filtered and sorted over the caller's tasks; it dials no agent
+  and never refreshes from one, so a task an agent moved out of band shows when the task is next read or updated.
 - **Hooks fire on MCP tool calls and on A2A submissions.** The `tools.hooks:` /
   `tools.<server>.hooks:` and `agents.hooks:` / `agents.<agent>.hooks:` grammar parsed since 1.5.3
   and did nothing; the same `hooks:` definitions you attach to a pool now attach to a registered
