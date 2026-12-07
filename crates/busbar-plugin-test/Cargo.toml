@@ -258,9 +258,12 @@ rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 # The socket target answers STARTTLS with the one channel-binding function the real host uses (never a copy).
 busbar-core-connector = { path = "../busbar-core-connector", optional = true }
-# `schema`: the cross-dialect readers (`spec`) check messages against pinned JSON Schema and OpenAPI
-# documents through the contract's one offline validator (`json::SchemaCheck`); tests only.
-busbar-contract = { path = "../busbar-contract", features = ["test-support", "schema"] }
+busbar-contract = { path = "../busbar-contract", features = ["test-support"] }
+# The cross-dialect readers (`spec`) check messages against pinned vendor JSON Schema and OpenAPI documents, which
+# use the whole language (`format`, draft 4, `$ref` into components): jsonschema, offline (no default features).
+# Test-only: this crate is a dev-dependency of every plugin and never ships (PROD vs TEST DEPS). The shipped
+# validator is the sdk's in-house subset (`json::SchemaCheck`), which refuses those documents by design.
+jsonschema = { workspace = true }
 busbar-plugin-loader = { path = "../plugin-loader", features = ["test-support"] }
 # The MIN-3 interface the conformance harness drives (IF §14): `FakeNeeds` implements its host-side `Needs`.
 # The allocation watch (`ffi::test_watch`: `Watch`, `Freed`, `Block`) a plugin's tests install as their global

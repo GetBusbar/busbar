@@ -79,7 +79,7 @@ pub mod integer_token;
 /// Ungated, as `pack_native`: it reads the stamp and the admitted describe only.
 pub mod native_statement;
 // Ungated (no `pack` dependency: it reads the stamp and header only): the root's admission and inspect
-// judge whether an upload is a native image with `is_native`. `jsonschema` stays behind `pack`.
+// judge whether an upload is a native image with `is_native`. `integer_token` stays behind `pack`.
 pub mod pack_native;
 pub mod settings_schema;
 pub mod sign;

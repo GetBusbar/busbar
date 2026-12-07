@@ -495,3 +495,24 @@ fn a_dependency_is_found_by_key_table_and_rename_and_nowhere_else() {
         Some(vec!["x".to_string(), "y".to_string()])
     );
 }
+
+/// DEPENDENCY HEALTH (owner, 7 Dec; CVE-2026-68510): the shipped graphs (the engine, the pack CLI, the
+/// plugin sdk; every feature and target, normal and build edges) build no jsonschema, fancy-regex or
+/// bit-set. Test code (dev-dependencies, the test harness, build-time tools) may keep them.
+#[test]
+fn the_shipped_graph_builds_no_jsonschema_fancy_regex_or_bit_set() {
+    let findings = super::runtime_graph::runtime_graph(&repo_root())
+        .expect("cargo tree resolves the shipped packages");
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+/// The check names the path that reaches a test-only crate, and a dev-only reach is not in its listing.
+#[test]
+fn a_shipped_path_to_fancy_regex_is_named() {
+    let tree = "0busbar v1.6.0\n1busbar-kernel v1.6.0\n2busbar-plugin-sdk v1.6.0\n3jsonschema v0.49.9\n4fancy-regex v0.19.0\n5bit-set v0.8.0\n";
+    let findings = super::runtime_graph::runtime_reached(tree);
+    assert_eq!(findings.len(), 3, "{findings:?}");
+    assert!(findings[1]
+        .contains("busbar -> busbar-kernel -> busbar-plugin-sdk -> jsonschema -> fancy-regex"));
+    assert!(super::runtime_graph::runtime_reached("0busbar v1.6.0\n1regex v1.12.3\n").is_empty());
+}

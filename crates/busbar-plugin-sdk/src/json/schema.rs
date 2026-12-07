@@ -1,37 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `json::SchemaCheck`: JSON Schema 2020-12 over bytes (SERDE-JSON-EXIT §2).
+//! `json::SchemaCheck`: a closed subset of JSON Schema 2020-12 over bytes (SERDE-JSON-EXIT §2).
 //!
-//! jsonschema builds a validator only from its own JSON tree, so schema and instance both enter
-//! through [`super::parse_foreign`] (binary64); no caller names that tree. Tooling and tests only:
-//! the engine's normal graph keeps no jsonschema (feature `schema`).
+//! In-house, on the regex crate (linear-time matching): the shipped engine judges plugin-declared
+//! schemas (secret reference schemas, plane provider schemas) with no third-party JSON Schema
+//! engine in its graph (jsonschema's fancy-regex pins an unmaintained bit-set; owner ruling
+//! DEPENDENCY HEALTH). `compile` lists the subset; a schema using anything outside it is refused
+//! when it compiles, never accepted and checked by less than it says. Schema and instance are both
+//! read as a typed field reads them (`json::parse_typed`: `u64`, else `i64`, else finite binary64;
+//! the last of duplicate keys), so `1.0` is a number that is an integer, and `1e400` is no document.
 
-use jsonschema::{ValidationError, Validator};
+mod compile;
+mod ecma;
+mod eval;
 
-use keyword::IntegerToken;
+use compile::{Compiled, Mode};
 
-use super::{Error, parse_foreign};
+use super::{Error, JsonContainerTrait as _, JsonValueTrait as _, parse_typed};
 
 /// The settings-profile keyword's name and the one profile busbar defines.
 const PROFILE: &str = "x-busbar-settings-profile";
 const INTEGER_TOKEN_V1: &str = "integer-token-v1";
-const INTEGER_TOKEN: &str = "x-busbar-integer-token";
 
 /// A compiled JSON Schema that checks JSON documents given as bytes.
 #[derive(Debug)]
-pub struct SchemaCheck(Validator);
+pub struct SchemaCheck(Compiled);
 
 impl SchemaCheck {
-    /// Compile a standard JSON Schema (the draft its `$schema` names, else 2020-12).
+    /// Compile a standard JSON Schema (2020-12; `$schema`, when present, names it).
     ///
     /// # Errors
-    /// A schema that is not JSON, or not a valid JSON Schema.
+    /// A schema that is not JSON, not a valid JSON Schema, or uses a keyword, a `$ref` form or a
+    /// pattern construct outside the supported subset.
     pub fn new(schema: &[u8]) -> Result<Self, Error> {
-        let document = parse_foreign(schema)?;
-        jsonschema::validator_for(&document)
-            .map(Self)
-            .map_err(|_| Error::refused("invalid JSON Schema"))
+        let document = parse_typed(schema)?;
+        compiled(&document, Mode::Standard)
     }
 
     /// Compile a schema under busbar's settings profile: when the schema declares
@@ -43,74 +47,33 @@ impl SchemaCheck {
     /// # Errors
     /// A schema that is not JSON, an unknown profile, the keyword without the profile or on a type
     /// other than `integer` (or `integer`/`null`), a keyword value other than `signed` or
-    /// `unsigned`, or a schema that is not a valid JSON Schema.
+    /// `unsigned`, or a schema [`SchemaCheck::new`] refuses.
     pub fn with_settings_profile(schema: &[u8]) -> Result<Self, Error> {
-        let document = parse_foreign(schema)?;
-        // Inspect the same decoded document that will be handed to the validator.
-        let root: <jsonschema::json::SerdeJson as jsonschema::json::Json>::Node<'_> = &document;
-        let profile = match root.get(PROFILE) {
-            None => false,
-            Some(value) if value.as_str() == Some(INTEGER_TOKEN_V1) => true,
+        let document = parse_typed(schema)?;
+        let mode = match document.as_object().and_then(|root| root.get(&PROFILE)) {
+            None => Mode::Undeclared,
+            Some(value) if value.as_str() == Some(INTEGER_TOKEN_V1) => Mode::Profile,
             Some(_) => return Err(Error::refused("unknown Busbar settings profile")),
         };
-        jsonschema::options()
-            .with_keyword(INTEGER_TOKEN, move |parent, value, _| {
-                if !profile {
-                    return Err(ValidationError::schema(
-                        "x-busbar-integer-token requires integer-token-v1 settings profile",
-                    ));
-                }
-                let kind = parent.get("type");
-                let nullable = if kind.and_then(|kind| kind.as_str()) == Some("integer") {
-                    false
-                } else if let Some(kinds) = kind.and_then(|kind| kind.as_array()).filter(|kinds| {
-                    kinds.iter().any(|kind| kind.as_str() == Some("integer"))
-                        && kinds
-                            .iter()
-                            .all(|kind| matches!(kind.as_str(), Some("integer" | "null")))
-                }) {
-                    kinds.iter().any(|kind| kind.as_str() == Some("null"))
-                } else {
-                    return Err(ValidationError::schema(
-                        "x-busbar-integer-token requires integer or integer/null type",
-                    ));
-                };
-                let signed = match value.as_str() {
-                    Some("signed") => true,
-                    Some("unsigned") => false,
-                    _ => {
-                        return Err(ValidationError::schema(
-                            "x-busbar-integer-token must be signed or unsigned",
-                        ));
-                    }
-                };
-                Ok(Box::new(IntegerToken { signed, nullable }))
-            })
-            .build(&document)
-            .map(Self)
-            .map_err(|_| Error::refused("invalid JSON Schema"))
+        compiled(&document, mode)
     }
 
     /// Whether `instance` is a JSON document the schema accepts (one that does not parse is not).
     pub fn is_valid(&self, instance: &[u8]) -> bool {
-        match parse_foreign(instance) {
-            Ok(document) => self.0.is_valid(&document),
-            Err(_) => false,
-        }
+        parse_typed(instance).is_ok_and(|document| self.0.is_valid(&document))
     }
 
-    /// Check `instance`; a refusal is jsonschema's text, after the instance path when there is one.
+    /// Check `instance`; a refusal is the first reason, after the instance path when there is one.
     ///
     /// # Errors
     /// An instance that does not parse, or one the schema refuses.
     pub fn validate(&self, instance: &[u8]) -> Result<(), String> {
-        let document = parse_foreign(instance).map_err(|error| error.to_string())?;
-        self.0.validate(&document).map_err(|error| {
-            let path = error.instance_path().as_str();
-            if path.is_empty() {
-                error.to_string()
+        let document = parse_typed(instance).map_err(|error| error.to_string())?;
+        self.0.validate(&document).map_err(|failure| {
+            if failure.instance_path.is_empty() {
+                failure.message
             } else {
-                format!("{path}: {error}")
+                format!("{}: {}", failure.instance_path, failure.message)
             }
         })
     }
@@ -119,47 +82,15 @@ impl SchemaCheck {
     /// The two pointers identify the instance position and failing schema keyword.
     pub fn validation_paths(&self, instance: &[u8]) -> Result<(), (String, String)> {
         let document =
-            parse_foreign(instance).map_err(|_| (String::new(), String::from("/parse")))?;
-        self.0.validate(&document).map_err(|error| {
-            (
-                error.instance_path().to_string(),
-                error.schema_path().to_string(),
-            )
-        })
+            parse_typed(instance).map_err(|_| (String::new(), String::from("/parse")))?;
+        self.0
+            .validate(&document)
+            .map_err(|failure| (failure.instance_path, failure.schema_path))
     }
 }
 
-/// The keyword, apart from the facade's tree traits: its instance is jsonschema's node.
-mod keyword {
-    use jsonschema::json::{Json, JsonNumber, Node};
-    use jsonschema::{Keyword, ValidationError};
-
-    /// `x-busbar-integer-token`: the instance is an integer token (or an allowed `null`).
-    pub(super) struct IntegerToken {
-        pub(super) signed: bool,
-        pub(super) nullable: bool,
-    }
-
-    impl<'i, F: Json> Keyword<'i, F> for IntegerToken {
-        fn validate(&self, instance: F::Node<'i>) -> Result<(), ValidationError<'i>> {
-            if <Self as Keyword<'i, F>>::is_valid(self, instance) {
-                Ok(())
-            } else {
-                Err(ValidationError::custom("expected a Busbar integer token"))
-            }
-        }
-
-        fn is_valid(&self, instance: F::Node<'i>) -> bool {
-            if self.nullable && instance.is_null() {
-                return true;
-            }
-            instance.as_number().is_some_and(|number| {
-                if self.signed {
-                    number.as_i64().is_some()
-                } else {
-                    number.as_u64().is_some()
-                }
-            })
-        }
-    }
+fn compiled(document: &super::Value, mode: Mode) -> Result<SchemaCheck, Error> {
+    compile::compile(document, mode)
+        .map(SchemaCheck)
+        .map_err(|reason| Error::refused(format_args!("invalid JSON Schema: {reason}")))
 }
