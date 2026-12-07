@@ -251,5 +251,4 @@ const fn parse<const N: usize>(text: &str) -> [Line; N] {
 
 #[cfg(test)]
 #[path = "tests/released_tests.rs"]
-#[deny(unsafe_code)]
 mod tests;
