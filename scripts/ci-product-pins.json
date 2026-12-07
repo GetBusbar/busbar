@@ -394,13 +394,13 @@
     {
       "repo": "busbar-hook-guardrails",
       "url": "https://git.getbusbar.dev/GetBusbar/busbar-hook-guardrails",
-      "commit": "0000000000000000000000000000000000000000",
+      "commit": "3b4c3e2478fa28fcbfd4e6baaa81fb6a40d3d60b",
       "package": "busbar-hook-guardrails-plugin",
       "kind": "hook",
       "alias": "guardrails",
       "image": "libbusbar_hook_guardrails_plugin.so",
-      "lock_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
-      "sdk": "fe200f873340ed8a8b55c4f52b14a17684e107fa"
+      "lock_sha256": "488aa5539fcc00662ffd13157794fec795b72a372e54d9879ae40cc311d2e673",
+      "sdk": "64b59aaf6017e67b356160da7e41d9b3e730be80"
     }
   ],
   "c_witness": {
