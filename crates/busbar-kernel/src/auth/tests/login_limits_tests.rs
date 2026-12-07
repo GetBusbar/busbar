@@ -2058,3 +2058,251 @@ async fn a_full_gates_unlatched_subject_rows_never_pass_the_credential_submissio
         "beside the success latches, only the credential submission ceiling's exempt row latched"
     );
 }
+
+// ---- the published diagnostics of the credential limiter: each under its own code -------------
+
+/// The warns of `diag` in `warns`.
+fn warns_with(
+    warns: &[std::collections::BTreeMap<String, String>],
+    diag: &str,
+) -> Vec<std::collections::BTreeMap<String, String>> {
+    warns
+        .iter()
+        .filter(|w| w.get("diag").is_some_and(|d| d == diag))
+        .cloned()
+        .collect()
+}
+
+fn current_thread_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a test runtime")
+}
+
+/// BUSBAR-4035: a limiter that cannot reach the core store refuses the sign-in without calling the
+/// plugin and warns once; a second outage in the same stretch logs no warn.
+#[test]
+fn a_limiter_store_outage_warns_busbar_4035_and_refuses_signins() {
+    let runtime = current_thread_runtime();
+    let guard = LoginGuard::with_sink(no_audit);
+    let door = Fake::answering(reject());
+    let warns = warns_of(|| {
+        let verdict = runtime.block_on(run(
+            &guard,
+            None,
+            &door,
+            attempt("alice", "203.0.113.1"),
+            T0,
+        ));
+        assert!(
+            matches!(verdict, CredentialVerdict::Unavailable { .. }),
+            "{verdict:?}"
+        );
+    });
+    assert_eq!(door.calls(), 0, "the plugin is not called");
+    assert_eq!(
+        warns_with(&warns, "BUSBAR-4035").len(),
+        1,
+        "the first outage warns: {warns:?}"
+    );
+    let again = warns_of(|| {
+        let verdict = runtime.block_on(run(
+            &guard,
+            None,
+            &door,
+            attempt("alice", "203.0.113.1"),
+            T0 + 1,
+        ));
+        assert!(matches!(verdict, CredentialVerdict::Unavailable { .. }));
+    });
+    assert!(
+        warns_with(&again, "BUSBAR-4035").is_empty(),
+        "a second outage inside the window logs no warn: {again:?}"
+    );
+}
+
+/// BUSBAR-4036: a client address busbar cannot tell warns once, with its reason.
+#[test]
+fn an_unknown_client_address_warns_busbar_4036_once() {
+    let guard = LoginGuard::with_sink(no_audit);
+    let warns = warns_of(|| {
+        let first = guard.source_of(None, &axum::http::HeaderMap::new());
+        assert_eq!(first, ClientSource::Unknown(UnknownSource::NoPeer));
+        let second = guard.source_of(None, &axum::http::HeaderMap::new());
+        assert_eq!(second, ClientSource::Unknown(UnknownSource::NoPeer));
+    });
+    let said = warns_with(&warns, "BUSBAR-4036");
+    assert_eq!(said.len(), 1, "one warn, the repeat is debug: {warns:?}");
+    assert_eq!(said[0].get("reason").map(String::as_str), Some("NoPeer"));
+}
+
+/// BUSBAR-4039: a credential sign-in with no limiter key is refused, warning first and quiet after.
+#[test]
+fn a_credential_signin_with_no_limiter_key_is_refused_with_busbar_4039() {
+    let runtime = current_thread_runtime();
+    let guard = LoginGuard::with_sink(no_audit);
+    let door = Fake::answering(reject());
+    let signin = |now: u64| {
+        runtime.block_on(judge(
+            Context {
+                guard: &guard,
+                store: None,
+                keyer: None,
+                door: &door,
+                now,
+            },
+            attempt("alice", "203.0.113.1"),
+        ))
+    };
+    let warns = warns_of(|| {
+        assert!(matches!(signin(T0), CredentialVerdict::Unavailable { .. }));
+    });
+    let said = warns_with(&warns, "BUSBAR-4039");
+    assert_eq!(said.len(), 1, "{warns:?}");
+    assert_eq!(said[0].get("method").map(String::as_str), Some("corp-ad"));
+    let again = warns_of(|| {
+        assert!(matches!(
+            signin(T0 + 1),
+            CredentialVerdict::Unavailable { .. }
+        ));
+    });
+    assert!(
+        warns_with(&again, "BUSBAR-4039").is_empty(),
+        "the repeat is debug, not warn: {again:?}"
+    );
+    assert_eq!(door.calls(), 0, "the plugin is never called");
+}
+
+/// BUSBAR-4040: the breaker opening on a method's fifth outage warns once, naming the method.
+#[test]
+fn the_login_provider_breaker_open_diagnostic_is_logged_with_busbar_4040() {
+    let runtime = current_thread_runtime();
+    let store = runtime.block_on(store());
+    let guard = LoginGuard::with_sink(no_audit);
+    let door = Fake::answering(LoginJudged::Plugin(LoginOutcome::Outage {
+        retry_after_secs: None,
+    }));
+    let warns = warns_of(|| {
+        for i in 0..6 {
+            runtime.block_on(run(
+                &guard,
+                Some(&store),
+                &door,
+                attempt(&format!("u{i}"), "203.0.113.12"),
+                T0,
+            ));
+        }
+    });
+    let said = warns_with(&warns, "BUSBAR-4040");
+    assert_eq!(said.len(), 1, "{warns:?}");
+    assert_eq!(said[0].get("method").map(String::as_str), Some("corp-ad"));
+    assert_eq!(door.calls(), 5, "the sixth is answered by the open breaker");
+}
+
+/// BUSBAR-4041: an account throttled in more than four consecutive windows warns once on the
+/// fifth, with the method and the account's key.
+#[test]
+fn the_login_account_throttle_sustained_diagnostic_is_logged_with_busbar_4041() {
+    let runtime = current_thread_runtime();
+    let store = runtime.block_on(store());
+    let guard = LoginGuard::with_sink(no_audit);
+    let door = Fake::answering(reject());
+    let window = guard.policy().account_for("corp-ad").window_secs;
+    let mut per_window = Vec::new();
+    for k in 0..5u64 {
+        let at = T0 + k * window;
+        per_window.push(warns_of(|| {
+            if k == 0 {
+                for i in 0..3 {
+                    runtime.block_on(run(
+                        &guard,
+                        Some(&store),
+                        &door,
+                        attempt("sustained-victim", &format!("203.0.113.{}", 100 + i)),
+                        at,
+                    ));
+                }
+            }
+            let verdict = runtime.block_on(run(
+                &guard,
+                Some(&store),
+                &door,
+                attempt("sustained-victim", &format!("198.51.100.{}", 100 + k)),
+                at,
+            ));
+            assert!(
+                matches!(verdict, CredentialVerdict::Throttled { .. }),
+                "window {k}: {verdict:?}"
+            );
+        }));
+    }
+    for (k, warns) in per_window.iter().enumerate().take(4) {
+        assert!(
+            warns_with(warns, "BUSBAR-4041").is_empty(),
+            "window {k} is not yet sustained: {warns:?}"
+        );
+    }
+    let said = warns_with(&per_window[4], "BUSBAR-4041");
+    assert_eq!(said.len(), 1, "the fifth window warns: {:?}", per_window[4]);
+    assert_eq!(said[0].get("method").map(String::as_str), Some("corp-ad"));
+    assert!(
+        said[0].get("key").is_some_and(|k| k.starts_with("fp:")),
+        "{said:?}"
+    );
+}
+
+/// BUSBAR-4034: failures past the global alarm rate warn once as the alarm trips, with the method
+/// and the rate.
+#[test]
+fn a_burst_of_failures_past_the_global_threshold_warns_busbar_4034() {
+    let runtime = current_thread_runtime();
+    let store = runtime.block_on(store());
+    let guard = LoginGuard::with_sink(no_audit);
+    let mut policy = LoginLimitsPolicy::default();
+    policy.global.failures_per_minute = 3;
+    guard.configure(policy);
+    let door = Fake::answering(reject());
+    let warns = warns_of(|| {
+        for i in 0..6 {
+            runtime.block_on(run(
+                &guard,
+                Some(&store),
+                &door,
+                attempt(&format!("burst-{i}"), &format!("203.0.113.{}", 150 + i)),
+                T0,
+            ));
+        }
+    });
+    let said = warns_with(&warns, "BUSBAR-4034");
+    assert_eq!(said.len(), 1, "once for the window: {warns:?}");
+    assert_eq!(said[0].get("method").map(String::as_str), Some("corp-ad"));
+    assert_eq!(
+        said[0].get("failures_per_minute").map(String::as_str),
+        Some("3")
+    );
+}
+
+/// BUSBAR-4038: the admin refusal that spends a source's budget warns once, naming the source.
+#[test]
+fn the_admin_auth_throttled_source_diagnostic_is_logged_with_busbar_4038() {
+    let guard = LoginGuard::with_sink(no_audit);
+    let source = ClientSource::Known("203.0.113.8".parse().unwrap());
+    let warns = warns_of(|| {
+        for i in 0..50 {
+            guard.admin_refused(source, T0 + i);
+        }
+    });
+    let said = warns_with(&warns, "BUSBAR-4038");
+    assert_eq!(
+        said.len(),
+        1,
+        "the refusal that spends the budget warns once: {warns:?}"
+    );
+    assert!(
+        said[0]
+            .get("source")
+            .is_some_and(|s| s.contains("203.0.113")),
+        "the warn names the source: {said:?}"
+    );
+}

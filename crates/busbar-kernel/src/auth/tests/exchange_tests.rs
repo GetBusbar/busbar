@@ -1117,3 +1117,42 @@ fn the_headless_minted_key_is_never_in_a_log_line_or_its_debug() {
     );
     assert!(!logged.contains(KEY), "the key was logged: {logged}");
 }
+
+#[derive(Clone, Default)]
+struct MintLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for MintLog {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// BUSBAR-4001: a self-serve mint that fails is logged once as an error naming the failure, and
+/// the caller is answered 500 "could not issue a key" (the detail never reaches the caller).
+#[test]
+fn a_failed_self_serve_mint_logs_busbar_4001_and_answers_500() {
+    let log = MintLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let response = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        refusal(&ExchangeError::MintFailed("store said no".into()), true)
+    });
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-4001").count(), 1, "{text:?}");
+    assert!(text.contains("ERROR"), "{text:?}");
+    assert!(text.contains("store said no"), "{text:?}");
+}

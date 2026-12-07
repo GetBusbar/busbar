@@ -584,3 +584,62 @@ async fn a_losing_closer_never_drops_the_winners_retained_close() {
     assert_eq!(records_for(&records, rig.writer), 1, "{records:?}");
     assert_eq!(rig.store.fence_applies(rig.writer), 1);
 }
+
+/// BUSBAR-9021: a closed writer whose `shutdown.drain_incomplete` record the full admin queue
+/// refuses is logged once as an error, held, and queued by a retry once the queue drains.
+#[tokio::test]
+async fn a_drain_incomplete_record_that_cannot_be_queued_logs_busbar_9021_and_is_retried() {
+    #[derive(Clone, Default)]
+    struct Said(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let _guard = ledger_test_guard().await;
+    let hold = crate::audit::auditlog::hold_admin_drain();
+    undrained_records().close_retry_task();
+    let rig = rig(false).await;
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let listening = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    settle_races_a_driving_retire(&rig, || {
+        assert_eq!(
+            fill_admin_queue(),
+            crate::audit::auditlog::MAX_PENDING_AUDIT - crate::audit::auditlog::OPERATOR_AUDIT_ROOM
+        );
+    })
+    .await;
+    drop(listening);
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-9021").count(), 1, "{text:?}");
+    assert!(text.contains("ERROR"), "{text:?}");
+    assert!(text.contains(&hex::encode(rig.writer)), "{text:?}");
+    assert_eq!(
+        placement(rig.writer),
+        Placement {
+            record_failed: true,
+            ..Placement::default()
+        },
+        "refused and held, never counted as recorded"
+    );
+    drop(hold);
+    assert!(crate::audit::auditlog::flush_pending().await.is_ok());
+    assert!(undrained_records().retry_unrecorded() >= 1);
+    let recorded = placement(rig.writer);
+    assert!(
+        recorded.recorded.is_some() && !recorded.record_failed,
+        "the retry queued the record: {recorded:?}"
+    );
+}
