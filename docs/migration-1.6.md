@@ -34,11 +34,12 @@ the source. The sibling filename still identifies the starting format.
 
 | The start was | The kept copy is |
 |---|---|
-| unstamped (format 0, 1.5.x) | `config.yaml.1.5.5` |
-| stamped format N | `config.yaml.vN` |
+| unstamped, or a literal `config_version: 0` (format 0, 1.5.x) | `config.yaml.1.5.5` |
+| stamped format N, for N of 1 or more | `config.yaml.vN` |
 
 A stamped start is named for its format, not a release, because any release of that format may
-have written it.
+have written it. Format 0 was written only by 1.5.x, so its copy keeps the 1.5.5 name whether or
+not the file carries the stamp.
 
 There are no down-steps. A newer release never converts a file back. To go back:
 
