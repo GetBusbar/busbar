@@ -44,7 +44,12 @@
 /* A version is first.second per contract: the first number moves when something is changed or removed, the
  * second when something is added. An image carries the core's and its kind's (interface revision C.4). */
 #define BB_CORE 2u
+/* Stamping follows use: BB_CORE_MINOR and BB_GENERIC_FP are the core 2.1 line, which every image that calls no core 2.2
+ * algorithm stamps (it loads on a 2.1 Engine). An image that calls BBC_GENERIC_ALG_PBKDF2_HMAC_SHA512,
+ * BBC_GENERIC_ALG_AES_CBC_ENCRYPT or BBC_GENERIC_ALG_AES_CBC_DECRYPT stamps BB_CORE_MINOR_2_2 and BB_GENERIC_FP_2_2
+ * instead (it needs an Engine that speaks core 2.2; a 2.1 Engine answers those algorithms INVALID). */
 #define BB_CORE_MINOR 1u
+#define BB_CORE_MINOR_2_2 2u
 #define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
 /* The kind interface revision the image is built against (row 24): its items at or below it are what it knows;
@@ -52,9 +57,11 @@
  * bb_stamp.kind_revision: a stamp stating 0 is refused. */
 #define BB_SECRET_REVISION 1u
 #define BB_KIND_SECRET 2u
-/* The fingerprints a stamp carries: the FNV of busbar/generic.h (core_layout) and of the kind's section (layout).
- * C-HEADER asserts each == the Rust value (GENERIC_FP, <kind>::FP). */
+/* The fingerprints a stamp carries: the core line's (core_layout) and the FNV of the kind's section (layout).
+ * BB_GENERIC_FP_2_2 is the FNV of busbar/generic.h (core 2.2); BB_GENERIC_FP is core 2.1's, that section less its
+ * 2.2 lines. C-HEADER asserts each == the Rust value (CORE_2_1_FP, GENERIC_FP, <kind>::FP). */
 #define BB_GENERIC_FP   0xf437a64c212d7a55ull
+#define BB_GENERIC_FP_2_2 0xc6e4ff8cd1b32340ull
 #define BB_STORE_FP     0x30d421e9e4756a50ull
 #define BB_SECRET_FP    0x0134a70f6eafb221ull
 #define BB_AUTH_FP      0x871494ba5aa6da6full

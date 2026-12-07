@@ -15,6 +15,18 @@
 //! adds core's side (§10). Feature `memio` adds the in-memory IO adapter (§9) transports use: the hyper helper
 //! of the labelled output shape (WIRE-022), off by default. Feature `json` adds the strict document check.
 //!
+//! **Cryptography (owner rule, 5 Dec 2026).** Every first-party plugin does ALL of its cryptography through the
+//! Engine's host crypto: `host::HostExt` and `host::alg`, including core 2.2's `alg::PBKDF2_HMAC_SHA512`,
+//! `alg::AES_CBC_ENCRYPT` and `alg::AES_CBC_DECRYPT` (`HostExt::pbkdf2_sha512_into`, `aes_cbc_encrypt_into`,
+//! `aes_cbc_decrypt_into`, feature `core-2-2`). No crypto crate (RustCrypto `aes`, `cbc`, `des`, `md-5`, `sha1`, `sha2`,
+//! `hmac`, `pbkdf2` and the like, `ring`, `openssl`, `rustls`, `aws-lc-*`) is in a plugin's shipped graph; a crypto
+//! crate may only be a `[dev-dependencies]` entry for a host test double. A protocol that needs an algorithm the host
+//! lacks gets an additive host extension, never a crate. A FIPS Engine refuses non-approved algorithms (MD5, DES, MD4;
+//! status UNAVAILABLE, `CryptoErr::Unavailable`): the plugin then refuses that protocol mode with a clear error of
+//! its own and never falls back. Enforced by busbar-ci `templates/plugin.yml` `.crypto-graph` (contract: busbar-ci
+//! `docs/PLUGIN-PINNING.md` section 10); exceptions only by owner decision. Feature `core-2-2` is also what makes
+//! `plugin!` stamp core 2.2 (stamping follows use): without it an image stamps core 2.1 and loads on a 2.1 Engine.
+//!
 //! Wave 0 (W0-ABI) landed every frozen signature as a compiling stub; each wave-1 task replaces the stubs in
 //! the files it owns. W1-A1 owns this file, `types.rs`, `records.rs`, `fail.rs`, `fp.rs`, `versions.rs` and the
 //! `mechanism!` block. The crate has no `unsafe` (owner ruling, `forbid(unsafe_code)`): every IF item that needs it

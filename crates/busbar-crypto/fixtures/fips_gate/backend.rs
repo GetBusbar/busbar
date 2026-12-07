@@ -8,7 +8,8 @@
 //! `EXTERNAL_PLUGINS` is false, and every operation is refused. MD5 and RSA-OAEP-SHA1 are refused on
 //! purpose, as the deny list's own answer (`DENIED`, naming the alg), whatever else is switched on.
 //! Feature `api1` keeps the pre-H0b contract number, `api2` the pre-authority one and `api3` the one
-//! that still carried the DTLS provider, `api4` the one before the incremental SHA-384 and SHA-512;
+//! that still carried the DTLS provider, `api4` the one before the incremental SHA-384 and SHA-512,
+//! `api5` the one before PBKDF2-HMAC-SHA512 and raw AES-256-CBC;
 //! feature `silent` leaves `EXTERNAL_PLUGINS` out;
 //! feature `missing` leaves `VALIDATION` out. Each must fail to compile against the facade.
 //! `fill` answers what `BUSBAR_STUB_FILL` asks for: `crngt` a self-test failure, `rng` a generator
@@ -18,7 +19,19 @@
 //! `ecdsa_p256::from_pkcs8` accepts any key. Unset, both are refused like everything else.
 
 /// The contract version this stub states.
-#[cfg(not(any(feature = "api1", feature = "api2", feature = "api3", feature = "api4")))]
+#[cfg(not(any(
+    feature = "api1",
+    feature = "api2",
+    feature = "api3",
+    feature = "api4",
+    feature = "api5"
+)))]
+pub const API: u32 = 6;
+/// The contract before PBKDF2-HMAC-SHA512 and raw AES-256-CBC (core 2.2).
+#[cfg(all(
+    feature = "api5",
+    not(any(feature = "api1", feature = "api2", feature = "api3", feature = "api4"))
+))]
 pub const API: u32 = 5;
 /// The contract before the incremental SHA-384 and SHA-512.
 #[cfg(all(
@@ -316,6 +329,16 @@ pub fn pbkdf2_hmac_sha256(
     Err(REFUSED)
 }
 
+/// Refused.
+pub fn pbkdf2_hmac_sha512(
+    _password: &[u8],
+    _salt: &[u8],
+    _iterations: u32,
+    _out: &mut [u8],
+) -> R<()> {
+    Err(REFUSED)
+}
+
 macro_rules! gcm {
     ($name:ident, $n:literal) => {
         /// Not a key.
@@ -375,6 +398,21 @@ pub mod aes_ctr {
 
     /// Refused.
     pub fn apply(_key: &[u8], _iv: &[u8; 16], _input: &[u8], _out: &mut [u8]) -> R<()> {
+        Err(REFUSED)
+    }
+}
+
+/// Refused.
+pub mod aes_cbc {
+    use super::{R, REFUSED};
+
+    /// Refused.
+    pub fn encrypt(_key: &[u8; 32], _iv: &[u8; 16], _input: &[u8], _out: &mut [u8]) -> R<()> {
+        Err(REFUSED)
+    }
+
+    /// Refused.
+    pub fn decrypt(_key: &[u8; 32], _iv: &[u8; 16], _input: &[u8], _out: &mut [u8]) -> R<()> {
         Err(REFUSED)
     }
 }
