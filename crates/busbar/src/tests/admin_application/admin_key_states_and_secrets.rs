@@ -1032,7 +1032,7 @@ async fn an_issued_kind_mint_without_a_signing_key_answers_409_and_writes_nothin
     )
     .unwrap();
     assert_eq!(
-        listed["items"].as_array().map(Vec::len),
+        listed["items"].as_array().map(|items| items.len()),
         Some(0),
         "the refused mint wrote no key: {listed}"
     );
