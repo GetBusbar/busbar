@@ -13,6 +13,9 @@
 pub use busbar_contract::canary_scan;
 pub mod errors;
 pub mod fake_needs;
+/// The full JSON Schema validator (jsonschema) for test code: vendor and admin documents use the whole
+/// language, which the shipped in-house subset (`busbar_contract::json::SchemaCheck`) refuses by design.
+pub mod full_schema;
 /// The wire golden recorder: an image's answers, byte for byte, over its real entries.
 pub mod golden;
 /// The cross-protocol table readers (DESIGN-REFINE §24.3): pinned documents, `cells.tsv`,
