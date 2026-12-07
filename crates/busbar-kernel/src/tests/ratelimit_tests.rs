@@ -364,3 +364,31 @@ fn the_four_budgets_are_the_spec_defaults_and_forbidden_admits_nothing() {
     assert!(MutationClass::Config.limit() < MutationClass::PluginInspect.limit());
     assert!(MutationClass::PluginInspect.limit() < MutationClass::Crud.limit());
 }
+
+/// The limiter keeps one budget per mutation class, and there are exactly four classes: each class has its own
+/// slot, and spending one class's budget leaves the other three as they were.
+#[test]
+fn the_limiter_keeps_exactly_four_class_budgets_one_per_mutation_class() {
+    assert_eq!(CLASS_COUNT, 4);
+    let slots = [
+        MutationClass::Config,
+        MutationClass::Crud,
+        MutationClass::PluginInspect,
+        MutationClass::Forbidden,
+    ]
+    .map(MutationClass::slot);
+    assert_eq!(slots, [0, 1, 2, 3]);
+
+    let l = MutationLimiter::new();
+    let t = 1_000_000;
+    for _ in 0..MutationClass::Config.limit() {
+        assert!(l.check("a", MutationClass::Config, t).admitted());
+    }
+    assert!(
+        !l.check("a", MutationClass::Config, t).admitted(),
+        "the config budget is spent"
+    );
+    assert!(l.check("a", MutationClass::Crud, t).admitted());
+    assert!(l.check("a", MutationClass::PluginInspect, t).admitted());
+    assert!(!l.check("a", MutationClass::Forbidden, t).admitted());
+}

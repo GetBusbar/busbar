@@ -3155,3 +3155,24 @@ fn the_affinity_header_a_request_carries_is_its_sticky_key() {
     );
     assert!(header_affinity(&head(&[("x-sess", "s-1")]), "x-sess").is_some());
 }
+
+/// A framed-duplex exchange rides the member's own message transport, named by `u32::MAX` alone; a
+/// framed-messages exchange is named by the value below it, and a plain one by the member's own need (0).
+#[test]
+fn only_u32_max_names_the_member_message_transport_and_the_value_below_it_is_framed_messages() {
+    use crate::plane_driver::route::RIDE_MESSAGES;
+    assert_eq!(RIDE_MESSAGES, u32::MAX);
+    let need = |carrier: u32, body: &[u8]| {
+        let exchange = UpExchange {
+            carrier,
+            body: body.to_vec(),
+            ..exchange()
+        };
+        request_of(&"a".into(), &"p".into(), 1, exchange)
+            .expect("a request")
+            .need
+    };
+    assert_eq!(need(core_carrier::FRAMED_DUPLEX, b""), u32::MAX);
+    assert_eq!(need(core_carrier::FRAMED_MESSAGES, b"{}"), u32::MAX - 1);
+    assert_eq!(need(core_carrier::HTTP, b"{}"), 0);
+}

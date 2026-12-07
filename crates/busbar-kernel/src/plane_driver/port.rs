@@ -3827,3 +3827,8 @@ mod forward_span {
         assert!(summaries.0.lock().unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+#[path = "tests/port_limits_tests.rs"]
+mod limits_tests;

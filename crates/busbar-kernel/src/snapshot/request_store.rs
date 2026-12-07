@@ -736,3 +736,8 @@ pub(crate) fn intern_bank(labels: &[(&str, &str)]) -> Result<u32, usize> {
     });
     Ok(slot)
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "../tests/request_store_capacity_tests.rs"]
+mod capacity_tests;

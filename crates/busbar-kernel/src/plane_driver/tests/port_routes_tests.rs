@@ -750,3 +750,18 @@ fn a_plane_declares_the_config_budget_for_its_own_admin_route() {
         "/registrations/{name}/connect",
     );
 }
+
+/// IF §8.6: the plane has exactly 30 s to answer one admin call: the deadline it is handed is the
+/// clock reading core took for the call plus 30 s.
+#[test]
+fn an_admin_call_deadline_is_exactly_thirty_seconds_after_its_clock_reading() {
+    use std::time::Duration;
+    assert_eq!(super::ADMIN_GRACE, Duration::from_secs(30));
+    let cx = super::admin_cx();
+    let read = busbar_contract::mono_instant::instant_at(cx.mono_ns);
+    assert!(
+        cx.deadline > read + Duration::from_secs(29),
+        "29 s in, the admin call's time is not up"
+    );
+    assert_eq!(cx.deadline.duration_since(read), Duration::from_secs(30));
+}
