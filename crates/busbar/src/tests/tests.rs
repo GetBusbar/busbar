@@ -1168,6 +1168,10 @@ mod docs_terms;
 #[path = "hosted_login_docs.rs"]
 mod hosted_login_docs;
 
+/// The CHANGELOG's pointer sentence names pages and anchors that exist.
+#[path = "changelog_pointer_links.rs"]
+mod changelog_pointer_links;
+
 /// SDK rc.2 M2: the docs do not state the retired price-required refusal.
 #[path = "docs_unpriced_rule.rs"]
 mod docs_unpriced_rule;

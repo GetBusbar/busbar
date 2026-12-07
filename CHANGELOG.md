@@ -20,7 +20,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **Plugin and upstream carriers.** 1.6.0-rc.1 Fixed: the engine's installed carriers include `busbar-transport-ws` (framed-duplex, so WebSocket upstreams are dialled instead of refused `503` after 0 attempts) and `busbar-transport-grpc` (framed-messages, so gRPC-only A2A agents are dialled). An HTTP/2 dial no longer sends a sealed query value as filler in a Huffman-coded `:path` (the transport-http pin moves to 029438ab2d).
 
-- **Configuration write-back is safe and keeps what you wrote.** 1.6.0-rc.1 Fixed: a stamped boot's write-back no longer drops each registration's `hooks:` list, no longer replaces `${VAR}` slots with their resolved secrets, and writes lifted credentials atomically as authenticated `.busbar-sealed` files. The runtime opens these files with the deployment recovery key. A plugin's settled answer that states a member twice is refused (BUSBAR-6020), the settle refusal never prints a resolved value, and every settings bag on the check and open path is held in one self-wiping tree.
+- **Configuration write-back is safe and keeps what you wrote.** 1.6.0-rc.1 Fixed: a stamped boot's write-back no longer drops each registration's `hooks:` list, no longer replaces `${VAR}` slots with their resolved secrets, and writes lifted credentials atomically as authenticated `.busbar-sealed` files. The runtime opens these files with the deployment recovery key. A plugin's settled answer that names a host, port or origin the operator did not write is refused (BUSBAR-6020), the settle refusal never prints a resolved value, and every settings bag on the check and open path is held in one self-wiping tree.
 
 - **Sign-in and conformance.** 1.6.0-rc.1 Changed: the OAuth authorization server is oauth-as 1.2, which answers FAPI2 refusals to a validated client with a redirect (`error=invalid_request`, with `state` and `iss`) and a page only for an unregistered redirect URI or another client's handle; a replayed `request_uri` is refused twice without a second consent screen. Plugin authors: the store conformance suite adds an `{instance_index}` placeholder beside `{instance}`; the SDK has a `billing` feature (still under `count` in rc.1).
 
@@ -154,7 +154,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 
 - **busbar-crypto-backend API 4: VALIDATION (Option, None until a certificate reference), the checked operations, no DTLS provider; contract frozen by ci/crypto-api.pin.**
-  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 4` and `VALIDATION` (validated mode derives from it alone), and its `Error` and `rsa::Scheme` variants are frozen; any other API fails to compile with "busbar-crypto-backend API must be 4". API 4 drops API 3's DTLS provider and per-session certificate (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) and the facade's `dtls` module: core never called them, and the DTLS crate behind them (dimpl) drew record nonces, its cookie secret and the handshake Random from its own RNG instead of the backend's (#288). The facade and backend now link no third-party random source, which `busbar-ci-checks crypto-graph` holds. The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
+  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `VALIDATION` (validated mode derives from it alone) from API 4 on, and its `Error` and `rsa::Scheme` variants are frozen; the contract now states `API = 5` (the API 5 entry above) and any other API fails to compile with "busbar-crypto-backend API must be 5". API 4 drops API 3's DTLS provider and per-session certificate (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) and the facade's `dtls` module: core never called them, and the DTLS crate behind them (dimpl) drew record nonces, its cookie secret and the handshake Random from its own RNG instead of the backend's (#288). The facade and backend now link no third-party random source, which `busbar-ci-checks crypto-graph` holds. The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
 
 - **busbar-crypto-backend DTLS_API 2: the DTLS provider is back beside the backend contract, drawing only the backend RNG; contract frozen by its own `dtls` line in ci/crypto-api.pin.**
   1.6.0 Added: the facade's `dtls` module (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) is always present; its `dtls` cargo feature, on in the default build, reaches a backend's `DTLS_API = 2` items on dimpl 0.9.0 plus the provider-random change, taken from the MattJackson/dimpl fork at an exact revision (upstream as algesten/dimpl#219, merged, unreleased; no vendored copy ships in the tree; DTLS_API 2 moved the pinned dimpl from 0.7.6, which no release carried, to 0.9.0, so rand 0.9 and der 0.7 leave its graph) that draws every random byte (handshake Random, cookie secret, GCM explicit nonce, timer jitter) through the provider's `SecureRandom`, which the software backend backs with its DRBG (#288). Without the feature, or with a backend that states no DTLS (FIPS), both calls answer `ProviderUnavailable`. The backend contract stays API 4: a backend without DTLS items builds unchanged, and the feature asks a backend for no cargo feature beyond `tls`.
@@ -1303,8 +1303,9 @@ answers it through the SDK's store door.
   `server_public_key_sha256=<SHA-256 of the server's public key DER, 64 hex digits>` to the URL
   (`openssl pkey -pubin -in public_key.pem -outform der | openssl dgst -sha256`), or connect over the
   server's unix socket.
-- **MySQL, `mysql_clear_password` and `mysql_old_password`:** still refused unless the URL sets
-  `enable_cleartext_plugin=true` or `secure_auth=false`, as in 1.5.5.
+- **MySQL, `mysql_clear_password` and `mysql_old_password`:** `mysql_clear_password` is still
+  refused unless the URL sets `enable_cleartext_plugin=true`, and even then it is sent only over TLS
+  or a unix socket. `mysql_old_password` is gone: `secure_auth=false` is refused as unsupported.
 
 **Every plugin response now carries an observability envelope**, and the `export` kind's payload
 schema moves to v3 because of it. A plugin answers `{ result, metrics[], diagnostics[] }`: `result`
@@ -1715,7 +1716,9 @@ each dialect translates, field by field, is listed in the
   purge instead, and that purge put every memory arena back to the global setting. The arena that
   holds allocations over 8 MiB runs with a different setting, and forcing the global one onto it made
   the allocator abort. So the first quiet 15 seconds after any request or plugin load over 8 MiB could
-  kill the process. This was present in 1.5.5. Each arena now returns to its own setting.
+  kill the process. This was present in 1.5.5. 1.6.0 runs no idle purge at all (BUSBAR-9010 is
+  retired: nothing starts a purge helper on any target), so the abort cannot occur; freed memory
+  returns under jemalloc's own decay settings.
 
 ## [1.5.5], 2026-08-20
 
