@@ -160,3 +160,18 @@ fn proof_two_refuses_a_changed_scalar_under_a_template_slot() {
         "a changed slot was accepted: {kept:?}"
     );
 }
+
+/// LIM-MAX_NODES: a document of exactly 262,144 YAML nodes is read, one node more is refused.
+#[test]
+fn max_nodes_admits_n_and_refuses_n_plus_one() {
+    use busbar_contract::yaml::Value;
+    assert_eq!(super::MAX_NODES, 262_144);
+    let nodes = |count: usize| Value::Array(vec![Value::Null; count - 1]);
+    assert_eq!(super::budget(&nodes(262_144), "config.yaml"), Ok(()));
+    let refused = super::budget(&nodes(262_145), "config.yaml").unwrap_err();
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(
+        refused.to_string().contains("more than 262144 YAML nodes"),
+        "{refused}"
+    );
+}

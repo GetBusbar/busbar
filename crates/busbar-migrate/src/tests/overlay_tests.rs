@@ -913,3 +913,28 @@ fn an_unauthenticated_overlay_or_index_leaves_both_active_paths_untouched() {
         assert!(is_poison(&path));
     }
 }
+
+/// LIM-MAX_OVERLAY_BYTES: an overlay of exactly 64 MiB is read, one byte more is refused.
+#[test]
+fn max_overlay_bytes_admits_n_and_refuses_n_plus_one() {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    assert_eq!(super::MAX_OVERLAY_BYTES, LIMIT);
+    let scratch = Scratch::new();
+    let path = scratch.dir().join(DEFAULT_OVERLAY_FILENAME);
+    let sized = |len: u64| {
+        std::fs::File::create(&path)
+            .expect("an overlay")
+            .set_len(len)
+            .expect("sized");
+        super::read_bounded(&path).map(|(bytes, _)| bytes.len() as u64)
+    };
+    assert_eq!(sized(LIMIT), Ok(LIMIT));
+    let refused = sized(LIMIT + 1).unwrap_err();
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(
+        refused
+            .to_string()
+            .contains("is larger than 67108864 bytes"),
+        "{refused}"
+    );
+}
