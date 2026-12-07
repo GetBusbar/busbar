@@ -3862,3 +3862,39 @@ mod accept_read_screen_tests;
 
 #[path = "emit_after_writes_tests.rs"]
 mod emit_after_writes_tests;
+
+/// §8.6 round 16: the highest egress class a JUDGE may name is 4: a JUDGE in class 4 is asked of the host, one
+/// in class 5 is the plane's fault (BadJudge) and asks nothing.
+#[test]
+fn judge_in_egress_class_four_is_asked_and_in_class_five_is_the_planes_fault() {
+    let at_four = Script {
+        request: vec![It::Judge {
+            dest: "http://10.0.0.5/",
+            class: 4,
+            flags: 0,
+        }],
+        ..Script::default()
+    };
+    let host = Host {
+        verdict: DEST_INTERNAL,
+        ..Host::default()
+    };
+    run(&at_four, &host, None).unwrap();
+    assert_eq!(host.seen().len(), 1, "class 4 is judged");
+
+    let past = Script {
+        request: vec![It::Judge {
+            dest: "http://10.0.0.5/",
+            class: 5,
+            flags: 0,
+        }],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let err = run(&past, &host, None).unwrap_err();
+    assert!(
+        matches!(err, SessionError::Violation(Violation::BadJudge)),
+        "class 5: {err:?}"
+    );
+    assert!(host.seen().is_empty(), "class 5 asks the host nothing");
+}

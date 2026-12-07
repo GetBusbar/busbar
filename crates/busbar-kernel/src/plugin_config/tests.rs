@@ -684,3 +684,38 @@ fn a_decodable_but_unusable_certificate_is_refused_as_a_trust_anchor_at_boot_and
         }
     }
 }
+
+#[test]
+fn exactly_max_bindings_secrets_bind_and_one_more_is_too_many() {
+    assert_eq!(MAX_BINDINGS, 1024);
+    let b = binder("unused");
+    let secrets = |count: usize| {
+        let keys: Vec<_> = (0..count).map(|_| json!({"env": "K"})).collect();
+        bytes(&json!({ "keys": keys }))
+    };
+    let out = read(
+        &b.bind(1, &secrets(1024), &["/keys/*"], &[], &[], &[])
+            .expect("1,024 bindings are the most one instance binds"),
+    );
+    let handles: Vec<_> = (1..=1024).map(|n| json!({"$secret": n})).collect();
+    assert_eq!(out, json!({ "keys": handles }));
+    assert!(matches!(
+        b.bind(2, &secrets(1025), &["/keys/*"], &[], &[], &[]),
+        Err(BindError::TooMany)
+    ));
+}
+
+#[test]
+fn a_file_destination_keeps_at_most_sixty_four_rotated_files() {
+    assert_eq!(crate::host_disk::MAX_KEEP, 64);
+    let b = binder("unused");
+    let at = json!({"sink": {"path": "/x", "keep": 64}});
+    b.bind(5, &bytes(&at), &[], &[], &["/sink"], &[])
+        .expect("keep 64 binds");
+    assert_eq!(b.dest(5, 1).expect("bound").keep, 64);
+    let past = json!({"sink": {"path": "/x", "keep": 65}});
+    assert!(matches!(
+        b.bind(6, &bytes(&past), &[], &[], &["/sink"], &[]),
+        Err(BindError::BadDest { pointer }) if &*pointer == "/sink"
+    ));
+}

@@ -1054,3 +1054,17 @@ fn security_headers_stamp_hsts_over_tls_only_and_never_replace_an_answers_own() 
     );
     assert!(off.is_empty(), "both switched off send nothing: {off:?}");
 }
+
+/// A request that dispatched no upstream call records `u64::MAX` as its round trip: only that value reads as
+/// none (its `Server-Timing` is the whole time), and the largest value below it is a real round trip.
+#[cfg(busbar_unit_tests = "c")]
+#[test]
+fn only_u64_max_reads_as_no_upstream_round_trip() {
+    assert_eq!(NO_UPSTREAM_RTT, u64::MAX);
+    assert!((server_timing_dur_ms(57, u64::MAX) - 0.057).abs() < 1e-9);
+    assert_eq!(
+        server_timing_dur_ms(57, u64::MAX - 1),
+        0.0,
+        "u64::MAX - 1 is a real round trip, longer than the whole time"
+    );
+}

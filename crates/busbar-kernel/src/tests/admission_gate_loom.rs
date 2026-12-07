@@ -139,3 +139,10 @@ fn loom_two_decisions_beside_a_publication_each_see_one_generation() {
         publisher.join().expect("the publication completes");
     });
 }
+
+/// Under loom an admission that finds a publication section open spins once before it waits on the
+/// section's turn, so the model explores each spin.
+#[test]
+fn loom_an_admission_spins_once_on_an_open_section_before_it_waits() {
+    assert_eq!(super::SPINS_BEFORE_WAIT, 1);
+}
