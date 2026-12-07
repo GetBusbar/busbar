@@ -662,7 +662,7 @@ pub(crate) const fn test_out_len(number: u32) -> usize {
     match number {
         alg::SHA1 | alg::HMAC_SHA1 => 20,
         alg::SHA384 | alg::HMAC_SHA384 => 48,
-        alg::SHA512 | alg::HMAC_SHA512 => 64,
+        alg::SHA512 | alg::HMAC_SHA512 | alg::PBKDF2_HMAC_SHA512 => 64,
         _ => 32,
     }
 }
@@ -687,7 +687,18 @@ fn test_lane(alg: u32, key: &[u8], parts: &[&[u8]], lane: usize) -> u64 {
 #[cfg(test)]
 impl HostCrypto for TestCrypto {
     fn crypto(r: &Req<'_>) -> CryptoOut {
-        let mix = test_mix_len(r.alg, r.key, &[r.data], test_out_len(r.alg));
+        // Core 2.2 raw AES-CBC answers exactly as many bytes as it was given (whole blocks), as the real body does;
+        // a partial block or a key or IV of the wrong length is INVALID.
+        let len = match r.alg {
+            alg::AES_CBC_ENCRYPT | alg::AES_CBC_DECRYPT => {
+                if !r.data.len().is_multiple_of(16) || r.key.len() != 32 || r.aux.len() != 16 {
+                    return CryptoOut::status(status::INVALID);
+                }
+                r.data.len()
+            }
+            _ => test_out_len(r.alg),
+        };
+        let mix = test_mix_len(r.alg, r.key, &[r.data], len);
         CryptoOut::written(mix.len(), |out| {
             out.copy_from_slice(&mix);
             Ok(())
@@ -1362,5 +1373,40 @@ mod tests {
             assert!(std::panic::catch_unwind(|| set_deployment([1; 16])).is_err());
         }
         assert_eq!(deployment_body(), DeploymentId(id), "keep-once");
+    }
+
+    /// Core 2.2: the sdk's host double answers the three algorithms as the real bodies shape them, so a plugin's
+    /// test over it sees real lengths: PBKDF2-HMAC-SHA512 64 bytes, AES-CBC exactly the input's length, and a
+    /// partial block, a key that is not 32 bytes or an IV that is not 16 INVALID.
+    #[test]
+    fn the_host_double_answers_the_core_2_2_algorithms_in_their_shapes() {
+        let pbkdf2 = TestCrypto::crypto(&req(33, key_form::RAW, b"pw", b"salt", b""));
+        assert_eq!(bytes(pbkdf2).len(), 64);
+        for cbc in [100, 101] {
+            let out = bytes(TestCrypto::crypto(&req(
+                cbc,
+                key_form::RAW,
+                &[1; 32],
+                &[2; 48],
+                &[3; 16],
+            )));
+            assert_eq!(out.len(), 48);
+            assert_eq!(out, test_mix_len(cbc, &[1; 32], &[&[2; 48]], 48));
+            for (key, data, iv) in [
+                (&[1_u8; 32][..], &[2_u8; 47][..], &[3_u8; 16][..]),
+                (&[1; 16][..], &[2; 48][..], &[3; 16][..]),
+                (&[1; 32][..], &[2; 48][..], &[3; 12][..]),
+            ] {
+                let refused = TestCrypto::crypto(&req(cbc, key_form::RAW, key, data, iv));
+                assert_eq!(
+                    refused.status,
+                    status::INVALID,
+                    "{cbc}: {} {} {}",
+                    key.len(),
+                    data.len(),
+                    iv.len()
+                );
+            }
+        }
     }
 }

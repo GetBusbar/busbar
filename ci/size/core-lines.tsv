@@ -1,3 +1,12 @@
+# P-PQTLS (!3887, owner ruling 4 Dec 2026, Engine change approved; rc1 per §7.7): ML-KEM hybrids first in TLS; SecP384r1MLKEM1024 composed in the
+# software backend from rustls aws-lc-rs P-384 + ML-KEM-1024, merged over Core 2.2: busbar-crypto-backend 1527 -> 1663 (+136); total
+# 438983 -> 439119 (+136), checked by core_lines on the !3887 MR pipeline. Recorded in CORE-SIZE-PLAN Admissions.
+# Merge of dev (!3936) into Core 2.2 (!3932): both admissions below apply and touch different plugin-loader code: plugin-loader
+# 21440 -> 21468 (+23 +5); total 438589 -> 438983 (+389 +5).
+# Core 2.2 host crypto (rc1 stage 2, owner-approved PROPOSAL-HOST-CBC-PBKDF2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC through the facade,
+# both backends, the loader's three arms, the SDK HostExt methods and the stamp that follows use, and the facade conformance vectors:
+# busbar-crypto 2724 -> 2834 (+110), busbar-crypto-backend 1454 -> 1527 (+73), busbar-plugin-sdk 37676 -> 37859 (+183), plugin-loader
+# 21440 -> 21463 (+23); total 438589 -> 438978 (+389), measured p90063 macos-native. Recorded in CORE-SIZE-PLAN Admissions; PM ACK, MAIN 5 Dec 2026 (28 Nov ruling).
 # !3936 (rc1 custody-test determinism, RC1-ENGINE ACK 6 Dec 2026; red-proof in its MR pipeline): the plugin watchdog's
 # process-lifetime state (arc-swap debt node, first-tick lock boxes on Apple) exists when Watchdog::start returns, never inside
 # a custody scope (loader_bag_wipe flake, dev 92096 macOS): plugin-loader 21440 -> 21445 (+5); total 438589 -> 438594 (+5).
@@ -7,9 +16,6 @@
 # !3908 (rc1 WebRTC DTLS rebind fix, MAIN ruling 5 Dec 2026: into rc1 if proven by a RED test; red-proof 390035): the DTLS association
 # follows a path rebind (RFC 8842 s6, datagram/session.rs association_for and bind): busbar-core-connector 26104 -> 26125 (+21);
 # total 438556 -> 438577 (+21), measured p90976 macos-native core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions.
-# P-PQTLS (!3887, owner ruling 4 Dec 2026, Engine change approved): ML-KEM hybrids first in TLS; SecP384r1MLKEM1024 composed in the
-# software backend from rustls aws-lc-rs P-384 + ML-KEM-1024: busbar-crypto-backend 1454 -> 1590 (+136); total 438594 -> 438730 (+136),
-# measured p89630 macos-verdict. Recorded in CORE-SIZE-PLAN Admissions.
 # !3873 combined RC1 at 8ebc5716: authenticated config and mutable overlay recovery, managed credential reads,
 # failed-session billing settlement and DTLS close. Total 437772 -> 438556 (+784). Per-crate counts below.
 # Recorded in CORE-SIZE-PLAN Admissions under the 28 Nov ruling. PM ACK, MAIN 4 Dec 2026 00:19 PST.
@@ -213,8 +219,8 @@ busbar-contract	20419
 busbar-core-admin	22238
 busbar-core-connector	26125
 busbar-core-oauth2	9312
-busbar-crypto	2724
-busbar-crypto-backend	1590
+busbar-crypto	2834
+busbar-crypto-backend	1663
 busbar-ffi	5104
 busbar-kernel	200704
 busbar-kernel-audit	8433
@@ -224,8 +230,8 @@ busbar-kernel-identity	505
 busbar-kernel-ledger	2507
 busbar-kernel-wal	713
 busbar-migrate	11929
-busbar-plugin-sdk	37676
+busbar-plugin-sdk	37859
 busbar-ports	2708
 busbar-seal	41
-plugin-loader	21445
-total	438730
+plugin-loader	21468
+total	439119
