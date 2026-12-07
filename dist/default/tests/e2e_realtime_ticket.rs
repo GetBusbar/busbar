@@ -477,3 +477,45 @@ fn a_sibling_requests_deadline_on_the_same_connection_never_cuts_a_held_call() {
         "a sibling request's deadline cut the held call; log:\n{log}"
     );
 }
+
+/// REALTIME-METADATA: a node serving the realtime plane answers the RFC 9728 protected-resource
+/// document at the path its 401 challenge names: the plane's audience as `resource`, and the
+/// `Authorization` header as the one bearer method.
+#[test]
+fn the_realtime_plane_serves_its_protected_resource_metadata() {
+    let provider = provider();
+    let deployment = calls_deployment(Deployment::new("realtime-prm"), &provider, "");
+    let public_url = deployment.public_url();
+    let node = deployment.boot();
+
+    let answer = e2e_support::send(
+        node.data,
+        "GET",
+        "/.well-known/oauth-protected-resource/v1/realtime",
+        &[],
+        b"",
+    );
+    assert_eq!(
+        answer.status,
+        200,
+        "the document is served ({}); log:\n{}",
+        answer.text(),
+        node.log()
+    );
+    let document = answer.json();
+    assert_eq!(
+        document["resource"].as_str(),
+        Some(format!("{public_url}/v1/realtime").as_str()),
+        "the resource is the plane's audience: {document}"
+    );
+    assert_eq!(
+        document["bearer_methods_supported"]
+            .as_array()
+            .map(|methods| methods
+                .iter()
+                .map(|m| m.as_str().unwrap_or(""))
+                .collect::<Vec<_>>()),
+        Some(vec!["header"]),
+        "{document}"
+    );
+}

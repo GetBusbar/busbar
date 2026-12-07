@@ -163,6 +163,106 @@ fn a_spill_reaches_the_other_pools_healthy_member() {
 }
 
 #[test]
+fn a_transport_error_on_a_spill_hop_emits_the_primary_hops_failure_and_failover_series() {
+    use busbar_contract::conn::ConnError;
+    use busbar_kernel_egress::ports::{disposition, net};
+
+    let mut primary = Node::with_lanes(&["a"]);
+    primary.pool("primary", vec![member(DestinationId::new(0), "a")]);
+    primary
+        .conns
+        .script("a", Script::DialError(ConnError::Refused));
+    let _ = primary.route("primary");
+    let primary_failures = primary.telemetry.failures.lock().unwrap().clone();
+    let primary_failovers = primary.telemetry.failovers.lock().unwrap().clone();
+    assert!(
+        !primary_failures.is_empty(),
+        "the primary hop counts its failure"
+    );
+    assert!(primary_failures.iter().all(|f| *f
+        == (
+            "primary".to_string(),
+            DestinationId::new(0),
+            disposition::TRANSIENT
+        )));
+    assert!(primary_failovers
+        .iter()
+        .all(|f| *f == ("primary".to_string(), net::CONNECT)));
+    assert_eq!(primary_failovers.len(), primary_failures.len());
+
+    let node = spill_node();
+    node.conns
+        .script("b", Script::DialError(ConnError::Refused));
+    let _ = node.route("primary");
+    let failures = node.telemetry.failures.lock().unwrap().clone();
+    let failovers = node.telemetry.failovers.lock().unwrap().clone();
+    assert!(
+        !failures.is_empty(),
+        "a refused dial on the spill hop counts an upstream failure"
+    );
+    assert!(
+        failures.iter().all(|f| *f
+            == (
+                "overflow".to_string(),
+                DestinationId::new(1),
+                disposition::TRANSIENT
+            )),
+        "the spill hop's failure carries the primary hop's disposition: {failures:?}"
+    );
+    assert_eq!(
+        failovers.len(),
+        failures.len(),
+        "and each failure is followed by its failover: {failovers:?}"
+    );
+    assert!(
+        failovers
+            .iter()
+            .all(|f| *f == ("overflow".to_string(), net::CONNECT)),
+        "with the primary hop's connect reason: {failovers:?}"
+    );
+}
+
+#[test]
+fn a_spill_hop_honors_its_members_attempt_timeout_override() {
+    let mut node = Node::with_lanes(&["a", "b"]);
+    node.pool("primary", vec![member(DestinationId::new(0), "a")]);
+    let mut spare = member(DestinationId::new(1), "b");
+    spare.attempt_timeout_ms = Some(500);
+    node.pool("overflow", vec![spare]);
+    node.tune("primary", |p| {
+        p.on_exhausted = OnExhausted::FallbackMemberSet("overflow".to_string());
+    });
+    node.breaker.set(
+        DestinationId::new(0),
+        Health {
+            cooldown: 60,
+            ..Health::default()
+        },
+    );
+    node.conns.script("b", Script::Hang);
+    let started = node.clock.now_millis();
+
+    let _ = node.route("primary");
+
+    let elapsed = node.clock.now_millis() - started;
+    assert!(
+        elapsed < u128::from(node.timeout_secs * 1000),
+        "the member's 500 ms cap, not the walk's budget, ends the degraded attempt: {elapsed} ms"
+    );
+    let failures = node.telemetry.failures.lock().unwrap().clone();
+    assert!(!failures.is_empty(), "the hung spill attempt is counted");
+    assert!(
+        failures.iter().all(|f| *f
+            == (
+                "overflow".to_string(),
+                DestinationId::new(1),
+                busbar_kernel_egress::ports::disposition::ATTEMPT_TIMEOUT
+            )),
+        "the degraded attempt ended under the member's own attempt_timeout_ms: {failures:?}"
+    );
+}
+
+#[test]
 fn a_spill_that_comes_back_round_terminates() {
     let mut node = spill_node();
 
