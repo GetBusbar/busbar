@@ -393,6 +393,23 @@ fn a_relinked_record_is_a_link_break() {
 }
 
 #[test]
+fn a_reordered_entry_is_a_break_and_the_chain_is_still_answered() {
+    // Two honest records with their bodies swapped between their keys: each body is a real sealed record, but
+    // the chain read in key order no longer links from genesis.
+    let mut rows = stored();
+    let first = rows[0].1.clone();
+    rows[0].1 = std::mem::replace(&mut rows[1].1, first);
+    let read = verified("inst", EV, rows, LP_SCOPED);
+    assert_eq!(
+        read[0].0,
+        SCOPE.as_bytes(),
+        "the reordered chain is named as broken, not served as intact"
+    );
+    assert!(!read[0].1.is_empty(), "the break says what broke");
+    assert_eq!(read.len(), 3, "and both records are still answered");
+}
+
+#[test]
 fn a_stored_body_round_trips_and_a_foreign_one_is_none() {
     let (e1, e2) = sealed();
     let body = encode(&e2).unwrap();
