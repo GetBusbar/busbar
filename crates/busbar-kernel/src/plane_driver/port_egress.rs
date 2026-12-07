@@ -44,6 +44,7 @@ use busbar_plugin_sdk::plane::{
     FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
 };
 use busbar_ports::plane::core_carrier;
+use busbar_ports::plane::wants::STICKY_KEY_MAX;
 
 use super::far_end::{Egress, UnitRoute};
 use super::port_probes::ProbeFar;
@@ -1582,8 +1583,17 @@ fn affinity_of(key: &str) -> u64 {
 /// The affinity key a request's own header states, as the walk's sticky number: the value of header `name`
 /// (case-insensitive), when it is present, non-empty and within the sticky bound. `None`: no key in that header.
 pub(crate) fn header_affinity(http: &super::port::HttpIn, name: &str) -> Option<u64> {
-    let _ = (http, name);
-    None
+    let mut key = None;
+    http.each_header(|field, value| {
+        if key.is_none() && field.eq_ignore_ascii_case(name) {
+            key = std::str::from_utf8(value)
+                .ok()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && v.len() <= STICKY_KEY_MAX)
+                .map(affinity_of);
+        }
+    });
+    key
 }
 
 /// The route one session walks under, from what the plane wanted (§8.6).
@@ -1736,6 +1746,19 @@ impl PortEgress {
             wants,
         );
         route.subject.clone_from(&facts.subject);
+        // `affinity.header_name` is honored: the set's configured header, when the request carries one, is the
+        // walk's sticky key (a plane's own W_STICKY stays when the header is absent).
+        if let Some(key) = head
+            .zip(
+                self.egress
+                    .member_sets
+                    .get(route.member_set.as_str())
+                    .and_then(|walked| walked.affinity_header.as_deref()),
+            )
+            .and_then(|(http, name)| header_affinity(http, name))
+        {
+            route.affinity = Some(key);
+        }
         // CALLER-KEY rule 5 (designer 2A-sec P1): what the walk holds of the head is a fact of its ROUTE, fixed at
         // assembly: only a walk of a Caller-source member set captures the carrier lines its members read, copied
         // once into wiped bytes (`AdmittedHead`), shared by its attempts and wiped with the route. A walk of any
