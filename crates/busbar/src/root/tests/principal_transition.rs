@@ -391,3 +391,44 @@ fn record_bootstrap_is_explicit_and_only_allowed_on_same_open_fresh_start() {
     duplicate.extend([RECORD_BOOTSTRAP_FLAG, "another"]);
     assert!(parse(&duplicate).is_err());
 }
+
+/// MAX_INPUT_BYTES is 8 MiB (8388608): an input file of exactly 8 * 1024 * 1024 bytes is read in
+/// full, one of 8 * 1024 * 1024 + 1 bytes is refused as exceeding 8 MiB.
+#[test]
+fn max_input_bytes_reads_8_mib_and_refuses_8_mib_plus_one() {
+    assert_eq!(MAX_INPUT_BYTES, 8_388_608);
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-transition-input-cap-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    let input = dir.join("input.json");
+
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(8 * 1024 * 1024)
+        .unwrap();
+    let bytes = bounded_bytes(&input).expect("exactly 8 MiB is read");
+    assert_eq!(bytes.len(), 8 * 1024 * 1024);
+
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(8 * 1024 * 1024 + 1)
+        .unwrap();
+    assert_eq!(
+        bounded_bytes(&input).unwrap_err(),
+        "transition/config input exceeds 8 MiB",
+        "8 MiB + 1 byte is refused"
+    );
+}

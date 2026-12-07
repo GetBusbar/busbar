@@ -2437,3 +2437,30 @@ mod child_grants {
         );
     }
 }
+
+/// NEST_REPLY_MAX is 16 MiB (16777216): a nested reply gathering exactly 16 * 1024 * 1024 bytes is
+/// answered, one byte more overflows it and the child's answer is unread.
+#[test]
+fn nest_reply_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(NEST_REPLY_MAX, 16_777_216);
+    let head = || ToClient::Head {
+        status: 200,
+        fields: vec![],
+    };
+    let at_cap = reply(NEST_REPLY_MAX);
+    assert!(at_cap.items(vec![head(), ToClient::Body(vec![0; 16_777_216])]));
+    assert!(
+        matches!(at_cap.answer(), NestReply::Answered { status: 200, .. }),
+        "a reply of exactly 16 MiB is answered"
+    );
+    let over = reply(NEST_REPLY_MAX);
+    assert!(!over.items(vec![head(), ToClient::Body(vec![0; 16_777_217])]));
+    assert_eq!(over.answer(), NestReply::Failed(NEST_UNREAD));
+    let split = reply(NEST_REPLY_MAX);
+    assert!(split.items(vec![head(), ToClient::Body(vec![0; 16_777_216])]));
+    assert!(
+        !split.items(vec![ToClient::Body(vec![0; 1])]),
+        "one byte past 16 MiB"
+    );
+    assert_eq!(split.answer(), NestReply::Failed(NEST_UNREAD));
+}
