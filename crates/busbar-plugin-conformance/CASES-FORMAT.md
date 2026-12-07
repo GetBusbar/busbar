@@ -222,6 +222,7 @@ suite case except `[[transport]]` (the transport suite scripts its conns in its 
 | `grants = [{ subject, grant }]`, `rendezvous = [{ offer, answer }]`, `issued = [{ kind, id, value }]`, `channels = [{ upstream, key, script }]`, `trust = [{ party, item, verdict }]` | kernel answers for plane and auth intents (`value` is bytes, `verdict` an integer, `script` as in `conns`) |
 | `records = [{ instance, key, value, plugin? }]` | RECORD rows present before the case (`plugin` defaults to the image's name) |
 | `park = { method, url }` | one FETCH that never answers (below); `[[deliver]]` and `[[login]]` only |
+| `fetch_live = ["https://127.0.0.1:8200"]` | the loopback origins whose FETCHes go to the real server (below); `{env:NAME}` is replaced |
 | `[...needs.sockets]` | real loopback socket targets (below) |
 
 ### `sockets`: transport targets for database stores and network clients
@@ -240,6 +241,34 @@ targets = [
 `server_name` (required), `alpn` (optional list), exactly one of `trust_pointer` (a bound D_TRUST_PATH anchor) or
 `roots_pem`, and optional `client_pointer` (a bound client identity). A socket target and a `conns` script may not
 name the same address.
+
+### `fetch_live`: FETCHes to a live service
+
+```toml
+[[secret]]
+name = "a KV v2 read from the service leg, its private CA bound"
+settings = { addr = "{env:BUSBAR_TEST_VAULT_ADDR}", token = { module = "fixture-source", settings = { name = "t" } }, ca_cert_pem = "{env:BUSBAR_TEST_VAULT_CA_PEM}" }
+known = [{ reference = { json = { path = "secret/data/busbar-conformance#api_key" } }, value = "..." }]
+absent = [{ json = { path = "secret/data/busbar-suite-no-such-secret#api_key" } }]
+[secret.needs]
+secrets = [{ pointer = "/token", value = "{env:BUSBAR_TEST_VAULT_TOKEN}" }]
+fetch_live = ["{env:BUSBAR_TEST_VAULT_ADDR}"]
+```
+
+Each origin is `http://` or `https://`, a loopback IP literal and its port (`https://127.0.0.1:8200`, `http://[::1]:8200/`),
+stated once; anything else (a host name, another address, no port, a path) fails the case naming `needs.fetch_live`.
+A FETCH whose URL has one of these origins (same scheme, address and port) leaves the test host for the real server
+through the engine's own FETCH transport (busbar-core-connector): its one-connection HTTP exchange (no redirect
+followed, no credential added, no retry, core's header and body caps, the call's deadline) and its TLS client, which
+trusts the bundled public roots, or, when the plugin names a `$trust` handle, only the anchor bound for it. That
+anchor is read from the settings' PEM at the D_TRUST_PATH by the kernel's own reader when the settings are bound, so a
+PEM core refuses fails the open (`R_CONFIG`, "is not PEM certificates"). The one route admitted is the origin's own
+address (it stands in for the destination guard's judgement of a service leg's loopback port); the class rules core
+holds a FETCH to still apply, and a client certificate is not carried. Every live FETCH is in `observe.fetches` and
+`observe.seen` like a scripted one. Every other FETCH stays scripted; a `fetch` or `park` on a live origin fails the
+case (a URL is live or scripted, never both). Secrets for a live case belong in the job (`{env:..}` in
+`needs.secrets`), not in the file. A FETCH to a live origin passes core's transport gate first: `http://` needs the
+instance's `accept: plaintext`, as in core.
 
 ### `park`: cancelled at a parked FETCH
 
@@ -749,6 +778,7 @@ Where it is replaced:
 - the settings of any case, and `[[migrate]]` `bag` (and an auth suite's `migrate.bag`);
 - `needs.secrets` values, `needs.fetch` bodies, `[[files]]` `contents`, `[[transport.cases]]` `input` pieces, and
   `[[resolve]]` `reference` and expected `value`;
+- `needs.fetch_live` origins;
 - `needs.sockets` targets: `addr`, `tls.server_name`, `tls.roots_pem` and `tls.trust_pointer`. (`instance`, `alpn`
   and `tls.client_pointer` are literal.)
 
