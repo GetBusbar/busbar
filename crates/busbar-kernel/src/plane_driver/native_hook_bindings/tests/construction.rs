@@ -1238,3 +1238,26 @@ fn an_output_gate_binds_where_the_plane_states_output_and_costs_nothing_elsewher
         assert_eq!(names(&chosen.gates), ["guard"]);
     }
 }
+
+/// 1.6.0: a strategy word (`strategy: cheapest`, `hooks: [cheapest]`) is granted the candidate
+/// route-cost signal, so it can rank by card price; a gate hook is not granted it by that word.
+#[test]
+fn a_strategy_word_is_granted_the_candidate_route_cost_signal() {
+    let hooks = [("rank".into(), definition())].into_iter().collect();
+    let ports = [("rank".into(), opened(1 << POINT_ROUTE, 0, &["rank"]))]
+        .into_iter()
+        .collect();
+    let words = [("image".into(), vec![Box::from("rank")])]
+        .into_iter()
+        .collect();
+    let calls = Calls {
+        hooks: &hooks,
+        opened: &ports,
+        words: &words,
+    };
+    let call = calls.strategy("rank").unwrap();
+    assert!(call
+        .signals
+        .wants(busbar_contract::signal::Signal::CandidateRouteCost));
+    assert_eq!(call.strategy.as_deref(), Some("rank"));
+}
