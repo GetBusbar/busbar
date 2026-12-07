@@ -20,8 +20,9 @@ crossing-witness = []
 # the unreleased version at the label (a dev build) is refused. The release distribution enables it;
 # every other build is a dev engine.
 release-engine = []
-# Tooling only: `jsonschema` must never reach the engine's graph. Build the CLI with `--features pack`.
-pack = ["dep:jsonschema"]
+# The pack CLI (`--features pack`). Its settings-profile check is the sdk's `json::SchemaCheck`, the one
+# JSON Schema seam; no crate but the sdk names a JSON Schema engine (source_rules/schema_seam).
+pack = ["busbar-plugin-sdk/json-schema"]
 
 [[bin]]
 name = "busbar-plugin-pack"
@@ -77,8 +78,6 @@ tracing = { workspace = true }
 zeroize = { workspace = true }
 tar = { workspace = true }
 flate2 = { workspace = true }
-# `pack` feature only.
-jsonschema = { workspace = true, optional = true }
 
 [dev-dependencies]
 busbar-artifact-verifier = { path = "../busbar-artifact-verifier", features = ["test-support"] }
