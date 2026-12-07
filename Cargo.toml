@@ -152,8 +152,8 @@ sseer = { version = "0.3.1", default-features = false }
 # Constant-time byte equality (`redacted::constant_time_eq`); already linked through rustls.
 subtle = { version = "2.6", default-features = false }
 syn = { version = "2", features = ["full", "visit", "parsing", "printing"] }
-# Calendar dates and RFC 3339 (busbar-contract `civil`, release-document times); already linked
-# through rcgen. Members pick their own features.
+# Calendar dates and RFC 3339 (busbar-contract `civil`, release-document times). Members pick their
+# own features.
 time = { version = "0.3.49", default-features = false }
 # No `xattr`: the loader unpacks in memory.
 tar = { version = "0.4", default-features = false }
