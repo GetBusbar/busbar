@@ -31,6 +31,11 @@ fn kdf_known_answers() {
 }
 
 #[test]
+fn aes_cbc_known_answers() {
+    c::aes_cbc();
+}
+
+#[test]
 fn random_draws_differ() {
     c::rng();
 }
