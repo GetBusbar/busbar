@@ -39,6 +39,10 @@ enum Fail {
 
 type Outcome = Result<(), Fail>;
 
+/// One numeric bound check: the bound, its keyword, whether the comparison passes, and the refusal text.
+type Passes = fn(Ordering) -> bool;
+type NumericCheck = (Option<Num>, &'static str, Passes, &'static str);
+
 /// One segment of a JSON Pointer, linked to its parent on the stack.
 #[derive(Clone, Copy)]
 enum Segment<'a> {
@@ -361,12 +365,7 @@ impl Compiled {
         sp: &Path<'_>,
         cx: &mut Cx,
     ) -> Outcome {
-        let checks: [(
-            Option<Num>,
-            &'static str,
-            fn(Ordering) -> bool,
-            &'static str,
-        ); 4] = [
+        let checks: [NumericCheck; 4] = [
             (
                 k.minimum,
                 "minimum",
