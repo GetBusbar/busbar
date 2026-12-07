@@ -85,7 +85,7 @@ fn an_unwritten_pool_member_takes_the_documented_defaults() {
         assert!(member.tags.is_empty());
         assert!(member.attempt_timeout_ms.is_none());
         assert!(
-            member.attrs.get("reasoning").is_none() && member.attrs.get("context_max").is_none(),
+            !member.attrs.contains_key("reasoning") && !member.attrs.contains_key("context_max"),
             "no member override unless written: {:?}",
             member.attrs
         );
@@ -214,12 +214,12 @@ fn an_unwritten_provider_catalog_entry_takes_the_documented_defaults() {
     assert!(def.auth.is_none());
     assert!(def.allow_metadata_hosts.is_empty());
 
-    let no_base = crate::config::providers::catalog_from_str(
+    let Err(no_base) = crate::config::providers::catalog_from_str(
         "p: {protocol: x}\n",
         &crate::config::Grammar::empty(),
-    )
-    .err()
-    .expect("a catalog entry with no base_url (and no command) is refused");
+    ) else {
+        panic!("a catalog entry with no base_url (and no command) is refused");
+    };
     assert!(no_base.to_string().contains("base_url"), "{no_base}");
 }
 
