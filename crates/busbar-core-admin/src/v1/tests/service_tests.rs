@@ -1075,6 +1075,45 @@ mod dated_rate_card_history {
              in the report"
         );
     }
+
+    #[tokio::test]
+    async fn the_usage_response_names_the_newest_entry_it_used_and_null_when_none_priced_a_row() {
+        let (_, monthly, today) = windows();
+        let noon = (today + DAY / 2) * 1_000;
+        let mut history = History::opening(card(10.0), 0);
+        history.append(PriceEntryDraft {
+            effective_from: noon,
+            effective_until: None,
+            rate_card: card(1.0),
+            appended_at: noon,
+            author: Author::Config { policy_epoch: 1 },
+        });
+        let src = source(history);
+        let newest = src.entries()[1].key();
+        let gov = metering_rows(&[(today, 0), (today, noon)]);
+
+        let split = read(gov.clone(), src, today).await;
+        assert_eq!(
+            split.total.spend_micros, 11_000,
+            "both history entries priced a row of the day"
+        );
+        assert_eq!(
+            split.rate_card_version,
+            Some(newest.hex()),
+            "the version is the newest history entry used, not the first"
+        );
+
+        let unpriced = read(gov, src, monthly).await;
+        assert_eq!(
+            unpriced.rate_card_version, None,
+            "a read where no row was priced names no version, though a history exists"
+        );
+        let wire = serde_json::to_value(&unpriced).expect("a usage view serializes");
+        assert!(
+            wire["rate_card_version"].is_null(),
+            "and the wire carries null"
+        );
+    }
 }
 
 #[cfg(test)]
