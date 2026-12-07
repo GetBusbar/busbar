@@ -279,7 +279,7 @@ All notable changes to Busbar are documented here. The format is based on
 ### Breaking changes
 
 - A provider whose `api_key` reference does not resolve refuses boot (`BUSBAR-8020`) and refuses an admin apply or reload. A keyless local upstream must declare `api_key: none` (not with `jwt-bearer` or `oauth-client-credentials`); migration does not insert it.
-- Provider and identity-provider addresses that resolve to a private network are refused unless allowlisted (`advanced.block_private_addresses` defaults to `true`). The destination guard also covers A2A peers, streaming upstreams and WebSocket dials; a registration that must reach a private target sets `allow_private: true` on its own declared registration (`advanced.allow_destinations` is removed).
+- Provider and identity-provider addresses that resolve to a private network are refused unless allowlisted (`outbound.block_private_addresses` defaults to `true`; it was `advanced.block_private_addresses` in 1.5.5). The destination guard also covers A2A peers, streaming upstreams and WebSocket dials; a registration that must reach a private target sets `allow_private: true` on its own declared registration (`advanced.allow_destinations` is removed).
 - An identified principal that earns no governance key (no roles, or unbound roles) is refused with `401`; 1.5.5 admitted it ungoverned and booked its spend to `anonymous`. Bind its roles in `role_bindings`.
 - A request whose key row has a passed `expires_at` is refused with `401`, and the refusal is audited.
 - When an auth plugin's `max_inflight` is full, or an inbound auth plugin's `verify` gives no verdict (for example an OIDC key set that is unavailable), a request is answered `503` with `Retry-After: 1` instead of `401`. A rejected credential is still `401`.
@@ -290,7 +290,7 @@ All notable changes to Busbar are documented here. The format is based on
   `auth.chain`. [Login-capable auth plugins](docs/plugins.md#login-capable-auth-plugins)
 - A hook with `on_error: reject` whose transform fails answers `503`; 1.5.5 passed the request through.
 - A plugin signed by a retired Busbar release key is refused as `retired_key`, including when the key is listed under another publisher or `allow_untrusted` is enabled.
-- `POST /api/v1/admin/keys` with `issue_aws_credential: true` and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
+- `POST /api/v1/admin/keys` with `issue: ["sigv4"]` (1.5.5's `issue_aws_credential: true`) and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
 - `POST /api/v1/admin/ledger/amend-rate-history` needs only a `full` admin grant. `auth.operator_pub` is gone; drop it, and stop signing corrections.
 - `POST /api/v1/admin/keys/{id}/rotate` answers `400 invalid_request` for an id over 64 characters, not `404`.
 - There is no `POST /api/v1/admin/adjust`: the count-correction verb was removed before 1.6.0 shipped (1.5.5 had none). A role binding naming `adjust` in `verbs:` fails validation.
@@ -392,8 +392,9 @@ Each entry identifies an operator-visible change and its decision record. The pa
   **Migration:** install the 1.6.0 releases and rebuild any third-party plugin; see
   [the SDK migration note](docs/migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk) and [the plugin guide](docs/plugins.md).
 - **Provider and identity-provider addresses that resolve to a private network are refused unless
-  allowlisted.** `advanced.block_private_addresses` defaults to `true`; a provider or IdP on an
-  internal DNS name needs an entry in the allowlist (spec lines 616-620, "the default-true change from
+  allowlisted.** `outbound.block_private_addresses` (`advanced.block_private_addresses` in 1.5.5) defaults to
+  `true`; a provider or IdP on an internal DNS name sets `allow_private: true` on its own declared
+  registration (`advanced.allow_destinations` is removed; spec lines 616-620, "the default-true change from
   1.5.5 is signed off").
 - **A hook with `on_error: reject` whose transform fails answers 503, and a hook granted
   `prompt: ro|rw` sees tool-call arguments and tool results** (spec line 1358, the two owner-signed
@@ -674,9 +675,9 @@ Each row describes the behaviour covered by its decision. The cell column names 
   version line rather than the engine's, and a name busbar has never loaded carries no floor, so a
   first install is not treated as a downgrade. A genuinely-signed older artifact is refused with a
   boot refusal that names the floor and the way past it. The way past it is the existing audited
-  `plugins.rollback` action, whose pin replaces the floor for that plugin name and no other. With a
-  fleet data directory the marks persist beneath it; without one busbar writes no file and the floor
-  is held in memory for the process lifetime.
+  `plugins.rollback` action, whose pin replaces the floor for that plugin name and no other. The marks
+  belong to the configured Store, keyed by host and plugin name; a durable Store keeps the floor across
+  restarts and an ephemeral memory Store loses it on restart. Busbar writes no local file for it.
 
 - **The same token lifetime now holds on the A2A plane that serves the binary, and its deadline no
   longer depends on traffic.** The fix above landed over the composition root; the shipped plane
@@ -1224,7 +1225,7 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   `auth.operator_pub` key is gone and the request's `operator_fingerprint` and `signature` members
   are not read. **Migration:** a config that set `auth.operator_pub` must drop it (it is now an
   unknown key, as it was in 1.5.5); a client stops signing corrections.
-- 1.6.0 Breaking: minting a key with `issue_aws_credential: true` needs `auth.signing_key`; without one, `POST /api/v1/admin/keys` answers `409 conflict` and writes nothing.
+- 1.6.0 Breaking: minting a key with `issue: ["sigv4"]` (1.5.5's `issue_aws_credential: true`) needs `auth.signing_key`; without one, `POST /api/v1/admin/keys` answers `409 conflict` and writes nothing.
   1.5.5 minted it and stored the secret access key in the clear. 1.6.0 stores it sealed
   (AES-256-GCM) under a key derived from `auth.signing_key` (HKDF-SHA256), and every legacy row is
   re-sealed under it at boot and on reload. A credential minted by 1.5.5 still authenticates and
@@ -1394,9 +1395,9 @@ each dialect translates, field by field, is listed in the
   `cache_read_input_tokens`; a Cohere client through the translated writer sees `tokens` 940/90,
   no `cached_tokens`, and `billed_units` as reported. Same-dialect Cohere answers are passed
   through byte for byte, `cached_tokens` included.
-- **The first-boot migration leaves your 1.5.5 pool members exactly as written.** Only the four
-  retired spellings named under [Breaking](#breaking) above are rewritten; nothing else in a pool,
-  provider or model block is touched.
+- **The first-boot migration keeps your 1.5.5 pool and model settings as written.** It moves the pools and
+  models under the models plane and renames each pool member's `model:` key to `name:`; weights, tiers,
+  failover, `on_exhausted`, passthrough and every model limit are carried unchanged.
 - **The store plugin ABI is exactly version 3.** A published 1.5.5 store plugin (`abi_version: 2`,
   e.g. the sqlite, postgres, mysql or valkey plugin) is refused at boot, naming the rebuild against
   the 1.6.0 SDK. See [Plugins](#plugins) above.
