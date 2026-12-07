@@ -1533,3 +1533,38 @@ fn the_lane_state_gauge_reads_two_while_tripped_and_one_in_half_open() {
         "a lane benched by a hard-down cooldown reads tripped"
     );
 }
+
+/// The `busbar_lane_state` gauge reads the pool's OWN breaker cell: 2 while it is tripped, 1 only
+/// during a real half-open probe, 0 otherwise; a sibling pool's cell is its own.
+#[test]
+fn the_lane_state_gauge_reads_the_pools_own_breaker_cell_and_reports_2_when_tripped() {
+    use crate::store::{BreakerState, HealthState, LaneData, LaneRuntime as _};
+    let store = HealthState::new(vec![LaneData::for_test("model-0", "provider-0", 4)]);
+    let now = crate::store::now();
+    let read = |set: &str| {
+        lane_state_value(
+            store.breaker_state_snapshot_in(set, 0),
+            store.cooldown_remaining_in(set, 0, now),
+            now,
+        )
+    };
+    assert_eq!(read("pool-a"), 0.0, "an untouched cell reads closed");
+    store.force_open_in("pool-a", 0, now + 600);
+    assert_eq!(read("pool-a"), 2.0, "a tripped member reads 2");
+    assert_eq!(
+        read("pool-b"),
+        0.0,
+        "a sibling in another pool reads its own cell"
+    );
+    assert_eq!(lane_state_value(BreakerState::HalfOpen, 0, now), 1.0);
+    assert_eq!(
+        lane_state_value(BreakerState::Open { until: now + 1 }, 0, now),
+        2.0
+    );
+    assert_eq!(
+        lane_state_value(BreakerState::Open { until: now }, 0, now),
+        0.0,
+        "an elapsed trip with no cooldown reads closed"
+    );
+    assert_eq!(lane_state_value(BreakerState::Closed, 30, now), 2.0);
+}
