@@ -613,17 +613,14 @@ Each row describes the behaviour covered by its decision. The cell column names 
   1.6.0: `--print-metadata-blocklist` now also lists `fd00:ec2::23` (EC2 task metadata) and `fe80::/10` (IPv6 link-local), which the guard already refused; the eleven 1.5.5 lines are unchanged and in the same order.
   Exit status and stderr are unchanged (owner-signed 2026-10-30).
 - **The OIDC auth plugin no longer follows a redirect into a private network or a metadata service.**
-  1.6.0 Changed: the OIDC auth plugin refuses a discovery or JWKS redirect to a cloud metadata or IPv6 link-local host from any host, and a redirect to a private or loopback host (an IP literal, or the localhost name) unless the hop that sent it is itself on a private or loopback host; each hop is judged by the host that redirected, so a chain that leaves through a public host cannot come back into the private network. The check reads the literal host only, with no DNS lookup, so an identity provider reached by any other DNS name counts as public.
-  The refusal names the URL that was asked, not the redirect target:
-  `request to {asked URL} failed: a redirect to a private or loopback address is not allowed` or
-  `request to {asked URL} failed: a redirect to a cloud metadata address is not allowed`. An identity
-  provider on a private IP or at `localhost` may redirect to private or loopback hosts. One reached by
-  any other DNS name (e.g. `keycloak.corp`) counts as public, so its redirect to a private or loopback
-  host is refused, where 1.5.5 followed it. A redirect to a DNS name that resolves privately is
-  followed, and the dial guard judges it. A public-to-public https redirect is still followed. 1.5.5
-  followed up to 10 https redirects with no address check; every other error text is 1.5.5's
-  (owner-approved 2026-10-21; the DNS-name rule owner-approved 2026-10-22).
-
+  1.6.0 Changed: the OIDC auth plugin follows no redirect at all. Its discovery and JWKS requests go
+  through the host's outbound fetch, which treats a 3xx answer as the answer and never requests the
+  `Location` target, and the plugin treats any non-2xx answer as a provider outage, so the login fails
+  closed and a redirect cannot steer it to a private, loopback, link-local or cloud metadata host.
+  1.5.5 followed up to 10 https redirects with no address check, so such a redirect was followed. An
+  identity provider that answers with a redirect is now an outage, where 1.5.5 followed it
+  (redirect rule owner-approved 2026-10-21; the shipped behaviour is stricter than the by-host rule
+  first approved).
 - **Two admin key rotations could share one idempotency key, and the second was told the first's
   answer.** A rotate's replay key joined the key id and the `Idempotency-Key` header on a colon,
   and both halves are caller-supplied free text: rotating `a:b` under header `c` and rotating `a`
@@ -689,11 +686,9 @@ Each row describes the behaviour covered by its decision. The cell column names 
   rule never ran, and each replay re-notified the caller's webhook and appended another link to that
   task's durable provenance chain. Both planes now ask one predicate of one fact — is this token's
   task still non-terminal — at mint time and at present time.
-
-  A token retires when its task ends, and at no idle deadline: the retention sweep touches only
-  settled tasks, so an idle ACTIVE task is never cancelled or evicted and keeps its token until it
-  ends. The 24h abandonment ceiling is gone (THE DESIGN §1, "an active work handle is never
-  evicted").
+  A token retires when its task ends, or 24 hours after its push registration was set, whichever
+  comes first (the bound runs on the plane's own monotonic clock, so it does not depend on traffic);
+  the retention sweep touches only settled tasks, so an idle ACTIVE task is never cancelled or evicted.
 
 - **An A2A hop refusal no longer names the backend to the caller.** Nine refusal arms rendered
   operator-facing detail into the JSON-RPC error body a client reads: the backend's URL, the address
@@ -796,9 +791,11 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
 - `openapi.json`'s overlay-section `delete` endpoint documents the grown section list in its `400`
   response and a new `409` cross-section-reference guard (deleting a definition another config
   section still references by bare name is refused).
-- **Top-level validation messages keep 1.5.5's key list.** An `expected one of` list names
-  exactly the keys 1.5.5 named; the plane keys (`mcp`, `oauth_as`, `tools`, `agents`, `streams`, `decisions`, …)
-  parse but are not named in it.
+- **Top-level validation messages name the core sections.** An unknown top-level key's `expected one of`
+  list names the core sections (including `config_version`, `identity-providers`, `pricing`, `node`,
+  `client_address`, `outbound`, `export`, `plugins`, `security` and `trust`) and ends with `plane sections
+  are:` and the admitted planes' sections; the plane keys (`mcp`, `tools`, `agents`, `streams`,
+  `decisions`, …) parse but are not in the core list.
 - **Group-limit validation messages keep 1.5.5's metric names and key-list prefix.** The
   no-metric-key sentence and the `expecting` line still name `requests | tokens | budget |
   concurrent`. The unknown-key list keeps 1.5.5's keys first; it names neither the removed
@@ -1512,18 +1509,17 @@ each dialect translates, field by field, is listed in the
 - 1.6.0 Added: `GET /api/v1/admin/ledger/checkpoints` lists sealed checkpoints, sealed every 10,000 journal records or every 60 seconds with a change, whichever comes first.
   The read serves the latest 1,024 seals, oldest first; the journal keeps every seal. A node that
   has not reached either threshold serves an empty list. **Migration:** none.
-- **Two 64-bit ARM Linux builds, and the default one got faster.** The default arm64 artifacts
-  (the `busbar-aarch64-unknown-linux-gnu.tar.gz` download and the multi-arch image's `linux/arm64`
-  entry) now target ARMv8.1+, using the CPU's native atomic instructions instead of the baseline's
-  per-operation helper calls — which were measuring about 12% of self-time under concurrent load
-  on ARM servers. Every 2016+ arm64 core qualifies (AWS Graviton, Ampere, Google Axion, Apple,
-  Raspberry Pi 5). For ARMv8.0 boards (Raspberry Pi 4 class), a first-class compat build ships
-  alongside it in every release: `busbar-aarch64-unknown-linux-gnu-armv8.0.tar.gz` and the
-  `getbusbar/busbar:armv8.0` image tag (pin `:X.Y.Z-armv8.0`) — byte-for-byte the previous arm64
-  recipe, built, PGO-trained, verified, signed and attested by the same pipeline. `busbar
-  --build-info` now reports `target-features=` (`+lse` on the default arm64 build, `default`
-  otherwise) so a running binary identifies which one it is. See "Running on 64-bit ARM" in
-  [the operations guide](docs/operations.md).
+- **Two 64-bit ARM Linux builds, one release.** The default arm64 artifacts (the
+  `busbar-aarch64-unknown-linux-gnu.tar.gz` download and the multi-arch image's `linux/arm64` entry)
+  stay the ARMv8.0 baseline, which runs on every arm64 Linux host, Raspberry Pi 4 class boards
+  included. A second build for ARMv8.1+ ships in every release as
+  `busbar-aarch64-unknown-linux-gnu-armv8.1.tar.gz` (an archive; the multi-arch image carries only the
+  baseline). It uses the CPU's native atomic instructions instead of the baseline's per-operation
+  helper calls, which were measuring about 12% of self-time under concurrent load on ARM servers; run
+  it on AWS Graviton2+, Ampere, Google Axion, Raspberry Pi 5 or Apple Silicon under Linux. Both are
+  PGO-trained, verified, signed and attested by the same pipeline. `busbar --build-info` reports
+  `target-features=` (`+lse` on the `-armv8.1` build, `default` on the baseline) so a running binary
+  identifies which one it is. See "Running on 64-bit ARM" in [the operations guide](docs/operations.md).
 - **MCP and A2A traffic is on `/metrics`** as `busbar_plane_requests_total` and
   `busbar_plane_request_duration_seconds`, labelled `plane` (`tools` / `agents`), `ingress_protocol` and
   `pool`; the counter also carries `outcome`, with the same vocabulary as model traffic (`ok`,
@@ -1706,9 +1702,10 @@ each dialect translates, field by field, is listed in the
   console process), a closing console and a machine shutdown all bypassed the drain and killed the
   process mid-request.
 - **The Windows platform gaps are written down.** [The operations guide](docs/operations.md) now
-  states plainly that the `0600`/`0700` modes protecting the config overlay, the signing key and
-  the plugin staging directory do not exist on Windows, that `BUSBAR_CONFIG` is effectively
-  required there, and what an `env_clear`ed stdio child needs named explicitly.
+  states plainly that Unix mode bits do not protect operator-supplied config and secret files or the plugin
+  staging directory on Windows (use filesystem ACLs), that a config path must be chosen there (`-c` or
+  `BUSBAR_CONFIG`; the default `/etc/busbar/config.yaml` is not a Windows path), and what an
+  `env_clear`ed stdio child needs named explicitly.
 - **An idle busbar no longer crashes after serving a large body.** On a build without jemalloc's
   background purge threads — macOS, and the static-musl release binaries — busbar runs its own idle
   purge instead, and that purge put every memory arena back to the global setting. The arena that
