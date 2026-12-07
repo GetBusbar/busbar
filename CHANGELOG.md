@@ -241,8 +241,8 @@ All notable changes to Busbar are documented here. The format is based on
 - Cross-dialect Anthropic answers omit unrepresentable citations with a named warning and audit record instead of inventing source indices.
 - Cross-dialect Bedrock citations use source web locations without reinterpreting answer offsets as source-document coordinates.
 - Cross-dialect Anthropic delivery refuses malformed tool arguments with a native error while retaining provider-reported work.
-- Gemini-dialect clients on reasoning backends: `candidatesTokenCount` counts the answer only and the
-  thinking is reported as `thoughtsTokenCount`, per Google's `UsageMetadata` (total = prompt +
+- Gemini-dialect clients on reasoning backends: on a chat turn, `candidatesTokenCount` counts the answer
+  only and the thinking is reported as `thoughtsTokenCount`, per Google's `UsageMetadata` (total = prompt +
   candidates + thoughts + toolUsePrompt). `totalTokenCount` and Busbar billing are unchanged. If an
   upstream reports more reasoning than output, no split is written: candidates keeps the full output,
   `thoughtsTokenCount` is omitted and a warning is logged.
@@ -977,7 +977,7 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
 
 The accepted-differences register for this release has exactly eight entries of kind `breaking`
 presented here: two confined to the fallback/least-bad/queue hop (the primary hop's behaviour is
-unchanged in both), one field removed from the hook view, one Gemini turn's server-side-tool tokens now billed, one key-rotate
+unchanged in both), one field removed from the hook view, one Gemini turn's server-side-tool tokens now metered, one key-rotate
 endpoint that now refuses an overlong id like its siblings, one where rate cards become a dated
 history so a card's own effective date bounds what it reprices, one provider credential that no
 longer degrades to an empty key, and one Bedrock budget refusal that now answers an error Converse
@@ -1038,7 +1038,8 @@ minted secret carries over.
   integer count the pinned Gemini wire lock declares under `usageMetadata`, on the buffered, streamed
   and truncated-recovery paths. `totalTokenCount` is Google's sum, never a unit: when it exceeds the
   itemized counts, busbar logs a WARN naming the gap and ledgers it under the open class
-  `unitemized_tokens`, which the rate card prices (a pre-release build billed that gap as output). A translated response or stream reports the same
+  `unitemized_tokens`, which bills nothing until the rate card prices it (a pre-release build billed
+  that gap as output). A translated response or stream reports the same
   itemized counts it ledgers. **Migration:** none.
 - Hook views expose `fires_at` (effective stages), `phase` (configured stages), and `groups`.
   The retired `at` field is removed. See [the migration guide](docs/migration-1.6.md) for client
@@ -1645,25 +1646,32 @@ each dialect translates, field by field, is listed in the
   the candidate route-cost signal. A pool whose ordering policy makes no choice while no member has a
   known cost (so the walk falls back to weighted round-robin) now logs BUSBAR-5050 once per policy
   and pool; gates never log it.
-- **Billing change: Gemini transcriptions bill every token Google reports.** A transcription
+- **Billing change: Gemini transcriptions are metered like a Gemini chat turn.** A transcription
   (`generateContent` with inline audio) served same-dialect, from a Gemini caller to a Gemini
   upstream, was not billed at all: no usage, no ledger line, no cap or budget charge. It is now
   billed. On every route, a transcription now ledgers `usageMetadata` the way a Gemini chat turn
-  does: `promptTokenCount` less `cachedContentTokenCount` is input; `toolUsePromptTokenCount` is
-  the price-optional `tool_use_prompt_tokens`; `cachedContentTokenCount` is cache read, priced at the cache-read rate; `candidatesTokenCount` plus
-  `thoughtsTokenCount` is output, since Google prices output including thinking. Previously only
-  the prompt and candidates counts were billed and the rest were recorded as unbilled residuals.
-  Thinking now counts against token caps and budgets. In the response, a Gemini caller's
-  `candidatesTokenCount` now includes thinking tokens, `promptTokenCount` still includes cached
-  tokens but never tool-use prompt tokens (their own class; a transcription carries no tools), and
-  `cachedContentTokenCount` is echoed. An
+  does: `promptTokenCount` less `cachedContentTokenCount` is input; `cachedContentTokenCount` is
+  cache read, priced at the cache-read rate; `candidatesTokenCount` plus `thoughtsTokenCount` is
+  output, since Google prices output including thinking; `toolUsePromptTokenCount` is the
+  price-optional `tool_use_prompt_tokens` and any gap to Google's `totalTokenCount` is
+  `unitemized_tokens`, both always recorded and billed nothing until the rate card prices them (a
+  transcription carries no tools). 1.5.5 metered a transcription from a Gemini upstream only when
+  it was translated for another dialect's caller, billing the whole `promptTokenCount` (cached
+  tokens included) as input and `candidatesTokenCount` as output, and never read the other counts.
+  Thinking now counts against token caps and budgets. In the response, a Gemini caller served
+  same-dialect receives Google's `usageMetadata` unchanged. A Gemini caller whose transcription is
+  served by another dialect gets the upstream's output count as `candidatesTokenCount` (a
+  transcription writes no `thoughtsTokenCount` split), `promptTokenCount` with cached tokens inside
+  it, and `cachedContentTokenCount` when the upstream reported a cache read. An
   OpenAI-shaped caller on a Gemini upstream sees `output_tokens` and `total_tokens` rise by the
   thinking tokens, and `input_tokens` keep cached tokens inside them and add tool-use prompt
   tokens, so `input_tokens + output_tokens == total_tokens`. A count Google sends unreadable is
   echoed as `null` and refused in the audit trail rather than dropped. **Migration:** expect
-  higher recorded spend on Gemini transcriptions that think or use tools and lower spend on cached
-  prompts. A caller that reconciled against the old figures must use the new ones. No config
-  change is needed.
+  higher recorded spend on Gemini transcriptions that think and lower spend on cached prompts;
+  same-dialect Gemini transcriptions now appear in usage, caps and budgets. A caller that
+  reconciled against the old figures must use the new ones. No config change is needed; price
+  `tool_use_prompt_tokens` or `unitemized_tokens` only if your invoice bills them (see
+  [the 1.6 migration guide](docs/migration-1.6.md#usage-and-rate-cards)).
 - **`oauth_as:` could not mint an authorization code at all.** The consent session cookie was
   scoped to a sibling path of the endpoint that reads it, so the browser never sent it and every
   authorization-code flow bounced between `/authorize` and the consent screen forever. The cookie
