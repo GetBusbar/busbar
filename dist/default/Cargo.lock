@@ -936,6 +936,7 @@ dependencies = [
  "busbar-plugin-loader",
  "busbar-plugin-sdk",
  "busbar-ports",
+ "jsonschema",
  "tokio",
  "tracing",
  "zeroize",
