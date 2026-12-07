@@ -219,3 +219,23 @@ mod two_replicas {
         assert!(!holds(&b, "bob"));
     }
 }
+
+/// LIM-MAX_CLIENTS: a provisioning block may name 64 principals; a 65th is refused, naming the key
+/// and the bound.
+#[test]
+fn max_clients_admits_n_and_refuses_n_plus_one() {
+    let with = |n: usize| {
+        let mut c = cfg();
+        c.clients = (0..n).map(|i| format!("scim-client-{i}").into()).collect();
+        check_provisioning("scim", &c, OK, &|name| name == "example-auth")
+    };
+    assert!(with(64).is_ok(), "64 principals are accepted");
+    let refused = with(65).expect_err("a 65th principal is refused");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r
+                == "identity-providers.scim.provisioning.clients: 1 to 64 principals required"),
+        "{refused:?}"
+    );
+}

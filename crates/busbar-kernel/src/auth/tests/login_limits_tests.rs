@@ -2058,3 +2058,18 @@ async fn a_full_gates_unlatched_subject_rows_never_pass_the_credential_submissio
         "beside the success latches, only the credential submission ceiling's exempt row latched"
     );
 }
+
+/// LIM-AUDIT_SWEEP: the refresher sweeps the login guard's audit gates every 60 seconds exactly.
+#[test]
+fn audit_sweep_reschedules_in_exactly_sixty_seconds() {
+    use crate::refresh::Refreshable as _;
+    assert_eq!(AUDIT_SWEEP, std::time::Duration::from_secs(60));
+    let guard = LoginGuard::default();
+    let now = std::time::Instant::now();
+    let next = guard.refresh(now);
+    assert_eq!(
+        next.duration_since(now),
+        std::time::Duration::from_secs(60),
+        "the next sweep is due exactly 60 seconds on"
+    );
+}
