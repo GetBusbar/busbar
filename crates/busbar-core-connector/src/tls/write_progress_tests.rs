@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use busbar_contract::crypto::{testing::rcgen, tls};
 use busbar_contract::response_delivery::{CarrierFault, CarrierProgressReader};
+use rustls::ConnectionTrafficSecrets as Traffic;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
 use super::write_progress::TrackedTls;
@@ -485,9 +486,9 @@ async fn established_tls12() -> (TrackedTls<ScriptIo>, DuplexStream, Sealer) {
         .expect("the fixture client's secrets must be extractable")
         .tx;
     let (key, iv) = match secrets {
-        rustls::ConnectionTrafficSecrets::Aes128Gcm { key, iv }
-        | rustls::ConnectionTrafficSecrets::Aes256Gcm { key, iv }
-        | rustls::ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv } => (key, iv),
+        Traffic::Aes128Gcm { key, iv }
+        | Traffic::Aes256Gcm { key, iv }
+        | Traffic::Chacha20Poly1305 { key, iv } => (key, iv),
         _ => panic!("unexpected TLS 1.2 traffic secrets"),
     };
     let (fixed, explicit) = iv
