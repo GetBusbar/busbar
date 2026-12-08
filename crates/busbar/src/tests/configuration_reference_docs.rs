@@ -89,3 +89,24 @@ fn signing_keys_verify_only_is_optional_with_an_empty_default() {
         "the rotation limits are in Notes: {cells:?}"
     );
 }
+
+#[test]
+fn provider_health_secs_rows_say_zero_is_refused_not_floored() {
+    for prefix in [
+        "| `interval_secs` | integer | `30` |",
+        "| `timeout_secs` | integer | `5` |",
+    ] {
+        let line = CONFIGURATION_MD
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no health row starting {prefix}"));
+        assert!(
+            !line.contains("Floored at 1"),
+            "the product refuses 0 rather than flooring it: {line}"
+        );
+        assert!(
+            line.contains("BUSBAR-3123"),
+            "the row must name the refusal code BUSBAR-3123: {line}"
+        );
+    }
+}
