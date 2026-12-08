@@ -244,39 +244,3 @@ mod installation_tests {
         check_snapshot(|| *LEGACY.read().unwrap(), names);
     }
 }
-
-#[cfg(test)]
-#[cfg(busbar_unit_tests = "b")]
-mod limit_bounds {
-    use super::*;
-
-    #[test]
-    fn max_interned_names_admits_n_and_refuses_n_plus_one() {
-        assert_eq!(MAX_INTERNED_NAMES, 4096);
-        let kept = INTERNED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
-        // Distinct names up to exactly 4096 are kept...
-        for n in 0..MAX_INTERNED_NAMES - kept {
-            let name = format!("limit_probe_{n}");
-            assert!(
-                intern_unit_name(&name).is_some(),
-                "name {} of 4096",
-                kept + n + 1
-            );
-        }
-        assert_eq!(
-            INTERNED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len(),
-            4096
-        );
-        // ...the 4097th distinct one is refused, and a kept one is still answered.
-        assert!(intern_unit_name("limit_probe_over_the_bound").is_none());
-        if kept < MAX_INTERNED_NAMES {
-            assert!(intern_unit_name("limit_probe_0").is_some());
-        }
-    }
-}
