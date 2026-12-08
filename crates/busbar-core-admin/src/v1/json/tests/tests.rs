@@ -677,3 +677,75 @@ async fn malformed_if_match_names_the_generation_etag() {
     headers.clear();
     assert_eq!(if_match_version(&headers).unwrap(), None);
 }
+
+/// A plugin's text is scrubbed to 512 chars: 512 survive whole, the 513th is cut. The cap counts
+/// chars, not bytes.
+#[test]
+fn max_chars_admits_512_and_refuses_513() {
+    assert_eq!(envelope::scrubbed(&"x".repeat(511)).chars().count(), 511);
+    assert_eq!(envelope::scrubbed(&"x".repeat(512)), "x".repeat(512));
+    assert_eq!(envelope::scrubbed(&"x".repeat(513)), "x".repeat(512));
+    let wide = "\u{e9}".repeat(513);
+    assert_eq!(envelope::scrubbed(&wide), "\u{e9}".repeat(512));
+}
+
+fn retry_after_field(value: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    vec![(b"Retry-After".to_vec(), value.as_bytes().to_vec())]
+}
+
+/// Core writes a plane's `Retry-After` up to 300 s: 300 is written, 301 is dropped.
+#[test]
+fn plane_retry_after_max_s_holds_at_its_boundary() {
+    assert_eq!(PLANE_RETRY_AFTER_MAX_S, 300);
+    assert_eq!(plane_retry_after(&retry_after_field("299")), Some(299));
+    assert_eq!(plane_retry_after(&retry_after_field("300")), Some(300));
+    assert_eq!(plane_retry_after(&retry_after_field("301")), None);
+    for (status, value, written) in [(503, "300", Some("300")), (503, "301", None)] {
+        let response = plane_admin_refusal(status, &retry_after_field(value), b"busy");
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            written,
+            "a plane's Retry-After of {value}"
+        );
+    }
+}
+
+/// A plane admin request may carry 1 MiB: exactly 1 << 20 bytes pass the body bound (and reach
+/// the seats, none of which serves it), one byte more is refused as over the plane admin limit.
+#[tokio::test]
+async fn plane_admin_body_max_admits_1_mib_and_refuses_one_more_byte() {
+    use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    assert_eq!(PLANE_ADMIN_BODY_MAX, 1_048_576);
+    let admission = ProcessAdmission::new(8);
+    let answer = |len: usize| {
+        let lease = admission
+            .try_enter(AdmissionClass::Operator)
+            .expect("the operator class is admitted");
+        let mut request = axum::http::Request::new(axum::body::Body::from(vec![b'a'; len]));
+        request
+            .extensions_mut()
+            .insert(busbar_kernel::auth::AuthPrincipal(Some(
+                busbar_contract::auth::Principal::from_id("key:vk_x"),
+            )));
+        request.extensions_mut().insert(lease);
+        let (parts, body) = request.into_parts();
+        async move { port_admin_response(&[], 1, parts, body).await }
+    };
+    let (status, _, body) = parts(answer(1 << 20).await).await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "1 << 20 bytes pass the body bound and reach the (empty) seats: {body}"
+    );
+    let (status, _, body) = parts(answer((1 << 20) + 1).await).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("over the plane admin limit")),
+        "{body}"
+    );
+}

@@ -36,6 +36,12 @@ pub trait MoneySeam: Send + Sync {
         self.finished(ctx);
     }
 
+    /// The far end of an accepted session failed (C-45). A unit that has recorded no metered unit by now has its
+    /// hold released: every fee leg comes back at its end. One that has is settled as any other. Default: nothing.
+    fn far_end_failed(&self, ctx: &UnitCtx) {
+        let _ = ctx;
+    }
+
     fn served(&self, ctx: &UnitCtx, member: &str, provider: &str) {
         let _ = (ctx, member, provider);
     }
