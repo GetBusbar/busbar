@@ -105,7 +105,8 @@ traffic there. **Mitigation, two layers:**
   `crates/busbar-core-connector/src/tests/need_exchange_tests.rs`).
 
 **Limit:** an export plugin's webhook URL that the guard refuses disables that exporter with a
-diagnostic rather than refusing boot. Plugin fetch allows plain `http` to loopback and private hosts.
+diagnostic rather than refusing boot. Plugin fetch refuses plain `http` on every host, loopback and
+private hosts included (`crates/busbar-kernel/src/preflight.rs`).
 
 ### T2: Front-door authentication bypass (boundary 1)
 **Mitigation:** the auth chain fails **closed**: a request no auth method accepts is denied
@@ -115,9 +116,12 @@ generation (`crates/busbar-kernel/src/governance/signing.rs`); plane tokens are 
 Admin token comparison is constant-time over SHA-256 digests, folding both carriers without a
 short-circuit (`busbar-auth-admin-tokens` plugin). SigV4 ingress compares the signature in constant
 time and answers an unknown access-key-id with a dummy secret, so it is indistinguishable from a bad
-signature (`busbar-auth-sigv4` plugin; `crates/busbar/src/root/credentials.rs`). Refusals are
-reason-agnostic: missing, wrong and disabled credentials get the same answer
-(`crates/busbar-kernel/src/auth/mod.rs`, `unauthorized_response`).
+signature (`busbar-auth-sigv4` plugin; `crates/busbar/src/root/credentials.rs`). A data-plane
+caller that is not verified gets one answer whatever was wrong: no credential, or one that does not
+verify (wrong, expired, or issued for another audience), gets the same 401 status and body
+(`crates/busbar-kernel/src/auth/core_answer.rs`). As RFC 6750 requires, a presented credential that
+was refused adds `error="invalid_token"` to the `WWW-Authenticate` challenge, so a caller learns that
+it presented something, not why it was refused.
 
 **Limit:** a native 1.6.0 configuration with missing `auth:` or an empty `auth.chain` is refused.
 An explicit `auth.chain: [anonymous]` lets callers use the resources granted by its role bindings
@@ -143,7 +147,11 @@ never the assertion or secret (`busbar-auth-oauth` plugin). Credential-type head
 are stripped before any plane sees the request (`crates/busbar-kernel/src/plane_driver/port.rs`,
 `is_withheld_by_core`: core's `authorization`, `proxy-authorization` and `cookie`, plus the fields the
 distribution states in `[package.metadata.busbar.client-credentials]` and its retired operator header, in every
-build whatever planes it links; a build stating none does not start), so a caller's credential is never relayed upstream. On cross-dialect routes upstream
+build whatever planes it links; a build stating none does not start), so a caller's credential is never relayed upstream,
+except where a pool member opts in: a bring-your-own-key member (`upstream_credentials: passthrough`)
+sends the caller's own key to that member's provider, in the provider's own carrier and nowhere else,
+and a `connection` member sends the grant the caller connected for that provider
+(`crates/busbar-kernel/src/plane_driver/far_end.rs`; see `pools` in docs/configuration.md). On cross-dialect routes upstream
 errors are re-enveloped, not relayed (the `busbar-plane-llm` repository, `plane-llm/src/exchange/reply/failure.rs`).
 
 **Limits:** on same-dialect LLM routes, and on the decisions plane, caller headers other than
@@ -165,8 +173,10 @@ The control plane must not be reachable from the data port and must not be silen
 admin listener (`crates/busbar/src/main.rs`, `crates/busbar-kernel/src/router.rs`). Boot is refused
 when the admin listener binds anything but loopback or `localhost` without `admin_tls.client_ca` (or with
 `admin_tls.client_auth: optional`, which lets a client without a certificate through and so is not mTLS),
-unless `admin_require_mtls: false` is set explicitly; the retired `admin_insecure` key is refused and
-the first-boot migration rewrites it (`crates/busbar-kernel/src/config/mod.rs`, `crates/busbar-migrate/src/legacy_markers.rs`). A hostname is treated as exposed without resolving
+unless `admin_require_mtls: false` is set explicitly; the retired `admin_insecure` key is refused,
+never rewritten: a 1.6.0 configuration holding it fails the strict parse as an unknown key, and the
+first-boot migration refuses an unstamped configuration that still holds it, naming its inverted
+replacement `admin_require_mtls` (`crates/busbar-kernel/src/config/mod.rs`, `crates/busbar-migrate/src/legacy_markers.rs`). A hostname is treated as exposed without resolving
 it. The admin scope a request needs is derived from method and path only, never the body
 (`crates/busbar-kernel/src/admin/scope.rs`, `admin_required_scope`): `GET` and `HEAD` need read-only,
 every other method outside two named dry-run paths needs full.
@@ -189,8 +199,11 @@ under the same held locks as the charge (`crates/busbar-kernel/src/governance/st
 already-exhausted budget is refused and no estimate is reserved, so concurrent in-flight requests
 can each overshoot a cap by up to one request (more for streams). **Rewrite failure has distinct outcomes.** An optional
 transform failure can retain the original content; `on_error: reject` converts a transform
-failure to refusal. A returned rewrite that cannot be projected onto the protocol is refused,
-not silently replaced by the original body. A not-applicable transform or content omitted from
+failure to refusal. A returned rewrite that cannot be projected onto the protocol is that call's
+failure: the hook's fallbacks are heard (one that refuses refuses the request), then its `on_error`
+decides. `reject`, the default for a hook granted to rewrite the prompt, refuses the request; any
+other `on_error` sends the original body unchanged
+(`crates/busbar-kernel/src/plane_driver/port_hooks/stage.rs`). A not-applicable transform or content omitted from
 the hook's view is a separate case: it does not establish that redaction occurred
 (`crates/busbar-kernel/src/hooks/mod.rs`, `crates/busbar-kernel/src/plane_driver/hooks.rs`). Mandatory redaction must
 select rejection on failure and cover every content path it intends to protect.
@@ -209,8 +222,10 @@ Timeouts bound connect and overall duration (`upstream_request_timeout_secs`, de
 **Limit:** a per-attempt time-to-first-byte bound applies only where a pool member sets
 `attempt_timeout_ms`; otherwise the first byte is bounded by the remaining overall budget.
 
-The Hyper HTTP listener has an absolute 30-second first-complete-header deadline after
-plaintext IO becomes available, including protocol detection. After the first request,
+The native listener has an absolute first-complete-header deadline,
+`limits.request_body_read_timeout_secs` (default 30 s), from when plaintext IO becomes available
+(after the TLS handshake, which `limits.tls_handshake_timeout_secs`, default 10 s, bounds), including
+protocol detection (`crates/busbar/src/root/listener_native.rs`). After the first request,
 HTTP/2 connections close after 30 seconds with no active handler or unfinished request/response
 body. Control frames cannot extend either deadline. Owned deadline closure drops transport IO
 directly, including when writes block. Normal shutdown and read-drain share a 30-second total
