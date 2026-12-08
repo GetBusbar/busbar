@@ -1770,3 +1770,54 @@ fn each_plane_labels_its_own_series_with_its_own_words() {
         3
     );
 }
+
+/// BUSBAR-9003: a slot table at its cap refuses the next label set (the caller falls back to the
+/// metrics macros) and warns once, with the code, however many label sets are refused.
+#[test]
+fn a_full_slot_table_warns_busbar_9003_once_and_refuses_each_new_label_set() {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let text = |buf: &Buf| String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        let table: SlotTable<metrics::Counter> = SlotTable::new();
+        assert_eq!(table.intern("pd_err2b_full", &[("k", "a")], 2), Some(0));
+        assert_eq!(table.intern("pd_err2b_full", &[("k", "b")], 2), Some(1));
+        assert!(
+            !text(&buf).contains("diag=BUSBAR-9003"),
+            "nothing is warned while the table has room"
+        );
+        assert_eq!(table.intern("pd_err2b_full", &[("k", "c")], 2), None);
+        let first = text(&buf);
+        assert!(first.contains("diag=BUSBAR-9003"), "coded: {first}");
+        assert!(first.contains("pd_err2b_full"), "names the metric: {first}");
+        assert_eq!(table.intern("pd_err2b_full", &[("k", "d")], 2), None);
+        assert_eq!(
+            text(&buf).matches("diag=BUSBAR-9003").count(),
+            1,
+            "warned once per table, never per registration"
+        );
+        assert_eq!(
+            table.intern("pd_err2b_full", &[("k", "a")], 2),
+            Some(0),
+            "a label set already held still resolves"
+        );
+    });
+}
