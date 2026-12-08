@@ -12,15 +12,16 @@ core's own records, and every difference an operator will see is listed in the
 
 - Verifiable release assurance: signed releases, provenance and an SBOM per release, and
   verify-it-yourself commands ([verify a release](verify.md)).
-- Rate and token limits enforced against the model a fallback actually selects, with per-attempt
-  model accounting.
+- A fallback re-holds the request's budget at the price of the model it selects, and a fallback
+  whose hold does not fit is refused before any upstream work. Request, token and budget limits stay
+  scoped to the key's group or to a pool, not to the selected model. Every attempt is recorded.
 - Correlated diagnostics through logs and the authorized admin API and Console, without new
   diagnostic headers or body fields on client responses.
 - Decisions on Gemini, a matrix of the major providers, and shared adapters for the agreed gaps.
-- Model discovery from the caller's authorized inventory, with truthful capabilities, across the
-  major clients (Codex, Claude Code, Gemini CLI, OpenCode, Cursor, Cline and the standard OpenAI,
-  Anthropic and Gemini clients). Discovery and inference compatibility are separate claims, and
-  Busbar claims neither for a client or version it has not tested.
+- Model discovery from the caller's authorized inventory on the OpenAI, Gemini and `jev` model
+  list routes: a key is shown only the pools and models it is granted, and every name it is shown
+  can be called. Busbar makes no discovery, capability or inference claim for a named client or
+  client version it has not tested.
 - An admin API that speaks kinds rather than plugins: discover a kind, then its instances, then each
   instance's schema, state and data.
 
