@@ -21,6 +21,11 @@ const FIRST_RETRY: Duration = Duration::from_millis(1);
 const MAX_RETRY: Duration = Duration::from_secs(1);
 const ALERT_AFTER: u32 = 3;
 
+/// The wait after `backoff`: doubled, never past [`MAX_RETRY`].
+fn next_retry(backoff: Duration) -> Duration {
+    (backoff * 2).min(MAX_RETRY)
+}
+
 /// Work retained by the own-node phase. An uncertain staged run stays exactly that run;
 /// retrying its signature would append a duplicate terminal record.
 #[derive(Clone)]
@@ -97,7 +102,7 @@ impl BootPreparation {
                             reason = %reason, "audit boot signing or confirmation failed; live pages remain blocked");
                     }
                     tokio::time::sleep(self.backoff).await;
-                    self.backoff = (self.backoff * 2).min(MAX_RETRY);
+                    self.backoff = next_retry(self.backoff);
                 }
             }
         }
@@ -278,6 +283,31 @@ mod tests {
             journal_failure(JournalOperation::Stage, RuntimeError::Budget, None),
             BootFailure::Retry(_)
         ));
+    }
+
+    /// MAX_RETRY (1 s): a backoff that doubles to exactly 1 s is kept; one that would double past
+    /// it (1.002 s) is held to 1 s, and the walk from FIRST_RETRY never waits longer.
+    #[test]
+    fn the_boot_retry_backoff_reaches_max_retry_and_never_passes_it() {
+        assert_eq!(MAX_RETRY, Duration::from_secs(1));
+        assert_eq!(next_retry(Duration::from_millis(500)), MAX_RETRY);
+        assert_eq!(
+            next_retry(Duration::from_millis(501)),
+            MAX_RETRY,
+            "1002 ms is held to 1 s"
+        );
+        assert_eq!(next_retry(MAX_RETRY), MAX_RETRY);
+        let mut backoff = FIRST_RETRY;
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            backoff = next_retry(backoff);
+            waits.push(backoff.as_millis());
+        }
+        assert_eq!(
+            waits,
+            [2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1000, 1000],
+            "1024 ms is held to 1 s"
+        );
     }
 
     #[test]
