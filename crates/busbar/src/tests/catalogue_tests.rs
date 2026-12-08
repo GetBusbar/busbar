@@ -963,3 +963,33 @@ fn every_published_admin_problem_type_has_its_documented_status_code_and_retryab
         Some("service_unavailable")
     ));
 }
+
+/// PD-ERR1: BUSBAR-2049's page names every `reason` the product logs under it, so an operator who
+/// greps the field finds what it means and what to do: the journal cut (`truncate`), journal staging
+/// closed before the notary stopped (`closed`) and a Bootstrap signer that exited or was never
+/// handed over (`bootstrap_signer_panic`), besides the stamp failures.
+#[test]
+fn the_audit_stamp_page_names_every_reason_it_is_logged_with() {
+    let d = &busbar_kernel::diagnostics::AUDIT_STAMP_FAILED;
+    for reason in [
+        "reason=signer",
+        "signer_panic",
+        "reason=panic",
+        "reason=closed",
+        "reason=truncate",
+        "reason=bootstrap_signer_panic",
+    ] {
+        assert!(
+            d.summary.contains(reason),
+            "BUSBAR-2049 says when it is logged with {reason}: {}",
+            d.summary
+        );
+    }
+    for reason in ["truncate", "closed", "bootstrap_signer_panic"] {
+        assert!(
+            d.action.contains(reason),
+            "BUSBAR-2049 says what to do for {reason}: {}",
+            d.action
+        );
+    }
+}
