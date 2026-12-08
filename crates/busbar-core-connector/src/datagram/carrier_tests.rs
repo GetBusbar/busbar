@@ -28,12 +28,16 @@ use busbar_ports::PortError;
 
 use crate::guard::Guard;
 
-use super::super::port::{Sessions, LINE_MEMORY_EXHAUSTED, OUTBOX_MAX, PIECES_MAX};
+use super::super::port::{
+    Sessions, LINE_MEMORY_EXHAUSTED, MAX_DATAGRAM, OUTBOX_MAX, PIECES_MAX, PIECE_BYTES_MAX,
+};
 use super::super::secure::DtlsHostCert;
 use super::super::session::{DatagramSession, Deps, Effect, Side};
 use super::super::target::EgressTargets;
 use super::super::DatagramAudit;
-use super::{ConnectorDatagramCarrier, Leg, MediaListeners, Open, RENDEZVOUS_TIMEOUT};
+use super::{
+    ConnectorDatagramCarrier, Leg, MediaListeners, Open, RENDEZVOUS_TIMEOUT, RENDEZVOUS_WAIT,
+};
 
 const ROUTE: u32 = 7;
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -690,4 +694,147 @@ fn the_outbox_drops_the_newest_past_its_bound_and_counts_them() {
     assert_eq!(state.queued(), OUTBOX_MAX);
     assert_eq!(state.outbox_dropped, 5);
     assert!(state.ended.is_none(), "a full outbox ends nothing");
+}
+
+/// The published rendezvous wait is 10 s: a session that never states its description is still being waited for
+/// one second before it (9 s: nothing closed, nothing audited) and is closed `Unavailable` with
+/// `rendezvous_timeout` once ten seconds have passed, not before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rendezvous_wait_is_exactly_its_published_value() {
+    assert_eq!(RENDEZVOUS_WAIT, Duration::from_secs(10));
+    let (carrier, seen, audit) = fake(Some(LOOPBACK), true);
+    assert_eq!(
+        carrier.wait,
+        Duration::from_secs(10),
+        "the carrier's own wait"
+    );
+    let started = Instant::now();
+    let mut accepting = carrier.accept(ROUTE, "offer");
+    tokio::select! {
+        biased;
+        _ = &mut accepting => panic!("answered before ten seconds"),
+        () = tokio::time::sleep(Duration::from_secs(9)) => {}
+    }
+    assert_eq!(
+        seen.closes.load(Ordering::SeqCst),
+        0,
+        "still waiting at 9 s"
+    );
+    assert!(audit.ended().is_empty(), "nothing ended at 9 s");
+    let answered = tokio::time::timeout(BOUND, accepting)
+        .await
+        .expect("answered once the wait passed");
+    assert!(matches!(answered, Err(RecordsDenied::Unavailable)));
+    assert!(
+        started.elapsed() >= Duration::from_secs(10),
+        "not before ten seconds: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(seen.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(audit.ended(), vec![ended_row(RENDEZVOUS_TIMEOUT)]);
+}
+
+/// The published session bound is 1024 per carrier: with 1023 slots of the production carrier's own bound held,
+/// the 1024th session is admitted (a real session on its own port), the 1025th is refused as capacity before
+/// any port is bound, and a slot given back admits the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn max_datagram_sessions_admits_1024_and_refuses_1025() {
+    assert_eq!(crate::datagram::MAX_DATAGRAM_SESSIONS, 1024);
+    let (carrier, seen, _) = fake(Some(LOOPBACK), false);
+    let mut held: Vec<_> = (0..1023)
+        .map(|_| carrier.sessions.admit().expect("a slot under the bound"))
+        .collect();
+    let leg = accepted(&carrier).await;
+    assert_eq!(
+        seen.begun.load(Ordering::SeqCst),
+        1,
+        "the 1024th session began"
+    );
+    assert!(matches!(
+        carrier.accept(ROUTE, "offer").await,
+        Err(RecordsDenied::Quota)
+    ));
+    assert!(matches!(
+        carrier.dial(ROUTE, b"opening").await,
+        Err(RecordsDenied::Quota)
+    ));
+    assert_eq!(
+        seen.begun.load(Ordering::SeqCst),
+        1,
+        "the 1025th began nothing"
+    );
+    drop(held.pop());
+    let next = accepted(&carrier).await;
+    assert_eq!(seen.begun.load(Ordering::SeqCst), 2);
+    drop(next);
+    drop(held);
+    drop(leg);
+}
+
+/// The published read size is 65 536 bytes, the whole UDP payload range: the largest datagram IPv4 can carry
+/// (65 507 bytes, below 65 536, so no datagram can exceed the read) reaches the plane whole, untruncated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn max_datagram_reads_the_largest_udp_payload_whole() {
+    assert_eq!(MAX_DATAGRAM, 65_536);
+    let (carrier, _, _) = fake(Some(LOOPBACK), false);
+    let leg = accepted(&carrier).await;
+    let far = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )
+    .expect("a far socket");
+    far.set_send_buffer_size(1 << 20).expect("room to send it");
+    far.bind(&SocketAddr::new(LOOPBACK, 0).into())
+        .expect("bound");
+    let far: UdpSocket = far.into();
+    let largest = vec![0x5a_u8; 65_507];
+    assert_eq!(far.send_to(&largest, leg.local).expect("sent"), 65_507);
+    assert_eq!(message(&leg).await, largest, "read whole");
+    drop(leg);
+}
+
+/// The published bound on bytes held for the plane is 4 MiB (4 194 304): 512 untaken pieces of exactly 8 192
+/// bytes (4 194 304 in all) are held and the session runs; one more byte-carrying piece crosses it and the
+/// session closes with `line_memory_exhausted`, still holding the 512.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn piece_bytes_max_admits_4_mib_and_refuses_past_it() {
+    // 512 pieces stay well under the count bound (PIECES_MAX): only the byte bound can end the session here.
+    assert_eq!(PIECE_BYTES_MAX, 4 << 20);
+    assert_eq!(PIECE_BYTES_MAX, 4_194_304);
+    let (carrier, _, audit) = fake(Some(LOOPBACK), false);
+    let leg = accepted(&carrier).await;
+    let far = UdpSocket::bind((LOOPBACK, 0)).unwrap();
+    // The line's head and a first message, taken: nothing is held after them.
+    far.send_to(b"first", leg.local).unwrap();
+    assert_eq!(message(&leg).await, b"first");
+    assert_eq!(leg.shared.lock().held(), 0);
+    // Each piece is the 8-byte stream id and the datagram: 8 + 8 184 = 8 192 bytes.
+    let payload = vec![0x33_u8; 8_184];
+    for n in 1..=512 {
+        far.send_to(&payload, leg.local).unwrap();
+        tokio::time::timeout(BOUND, async {
+            while leg.shared.lock().held() < n {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("piece {n} was held"));
+    }
+    assert_eq!(leg.shared.lock().held(), 512);
+    assert!(
+        leg.shared.lock().ended.is_none(),
+        "exactly 4 194 304 bytes held: the session runs"
+    );
+    far.send_to(b"x", leg.local).unwrap();
+    tokio::time::timeout(BOUND, async {
+        while leg.shared.lock().ended.is_none() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("one byte past the bound ends the session");
+    assert_eq!(leg.shared.lock().ended, Some(LINE_MEMORY_EXHAUSTED));
+    assert_eq!(leg.shared.lock().held(), 512);
+    assert_eq!(audit.ended(), vec![ended_row(LINE_MEMORY_EXHAUSTED)]);
 }
