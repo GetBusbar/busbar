@@ -328,7 +328,7 @@ async fn boot_retry_backoff_starts_at_one_millisecond_and_doubles_to_one_second(
     let millis: Vec<u128> = waits.iter().map(Duration::as_millis).collect();
     assert_eq!(
         millis,
-        vec![1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1000],
+        [1u128, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1000],
         "1 ms first, doubling, held at 1 s"
     );
 }
