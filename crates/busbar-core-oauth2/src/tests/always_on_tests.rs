@@ -643,3 +643,50 @@ async fn an_unsettled_generation_fails_closed_and_settles_once() {
         "a second settlement naming other resources is refused"
     );
 }
+
+/// BUSBAR-4025: an issuer with no `issuer.signing_key` signs with the key generated for the
+/// deployment and warns once (its tokens do not outlive the core store's key); an issuer holding a
+/// configured key emits no such warning.
+#[tokio::test]
+async fn an_issuer_without_a_signing_key_warns_busbar_4025() {
+    use base64::Engine as _;
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    {
+        let (_guard, captured) = crate::capture_logs::capture_logs();
+        let _generated = generation(awake(
+            None,
+            vec![RESOURCE.to_string()],
+            None,
+            memory_store().await,
+        ))
+        .await;
+        let logged = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logged.matches("BUSBAR-4025").count(),
+            1,
+            "one WARN BUSBAR-4025 for the generated key: {logged}"
+        );
+        assert!(logged.contains("WARN"), "{logged}");
+    }
+    let (_guard, captured) = crate::capture_logs::capture_logs();
+    let der = crate::signer::Es256Key::generate_pkcs8().expect("generate a key");
+    let key = base64::engine::general_purpose::STANDARD.encode(&der);
+    let keyed = block_of(busbar_contract::json::json!({
+        "signing_key": { "module": "fixture-source", "settings": { "slot": "AS_SIGNING_KEY" } },
+    }));
+    let _configured = crate::testkit::built(IssuerBuild {
+        block: Some(keyed),
+        secrets: vec![(
+            crate::config::SIGNING_KEY_PATH.to_string(),
+            busbar_contract::secure::SecureString::from(key.as_str()),
+        )],
+        ..awake(None, vec![RESOURCE.to_string()], None, memory_store().await)
+    })
+    .await
+    .expect("a configured key builds");
+    let logged = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert!(
+        !logged.contains("BUSBAR-4025"),
+        "a configured signing key emits no BUSBAR-4025: {logged}"
+    );
+}

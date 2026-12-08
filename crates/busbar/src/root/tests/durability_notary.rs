@@ -933,3 +933,84 @@ async fn certificate_only_prefix_is_the_retained_audit_tail() {
     assert_eq!(tail.node_seq, certificate_seq);
     assert_eq!(tail.fp, record.fingerprint.0);
 }
+
+/// A signer whose every signature fails, as a KMS that is down.
+struct FailingNotary {
+    inner: busbar_contract::crypto::LocalSigner,
+    attempts: Arc<std::sync::atomic::AtomicU64>,
+}
+impl busbar_contract::crypto::Signer for FailingNotary {
+    fn public_key(&self) -> &busbar_contract::crypto::PublicKey {
+        busbar_contract::crypto::Signer::public_key(&self.inner)
+    }
+    fn sign(
+        &self,
+        _msg: &[u8],
+        _out: &mut Vec<u8>,
+    ) -> Result<(), busbar_contract::crypto::SignError> {
+        self.attempts
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+        Err(busbar_contract::crypto::SignError::Unavailable(
+            "the key service is down".into(),
+        ))
+    }
+}
+
+/// BUSBAR-2049 reason `signer`: after three consecutive failed signatures the notary logs one
+/// ERROR diagnostic naming the reason and the first unstamped line, and does not repeat it while
+/// the signer keeps failing.
+#[tokio::test]
+async fn a_signer_that_keeps_failing_logs_busbar_2049_reason_signer() {
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let fixture = NativeFixture::new(41).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let attempts = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let task = notary_over_signer(
+        &book,
+        1,
+        None,
+        LiveSigner::Delegated(Box::new(FailingNotary {
+            inner: busbar_contract::crypto::LocalSigner::from_seed(&SEED).unwrap(),
+            attempts: attempts.clone(),
+        })),
+    );
+    seal_n(&book, 1, 1).await;
+    let mut logged = String::new();
+    for _ in 0..500 {
+        logged = crate::root::test_plugins::captured_text(&captured);
+        if logged.contains("BUSBAR-2049") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // More failures after the alert: it is raised once, not per failure.
+    let at_alert = attempts.load(std::sync::atomic::Ordering::Acquire);
+    for _ in 0..500 {
+        if attempts.load(std::sync::atomic::Ordering::Acquire) >= at_alert + 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let after = crate::root::test_plugins::captured_text(&captured);
+    let _ = tokio::time::timeout(Duration::from_secs(5), task.stop()).await;
+    drop(guard);
+    assert!(
+        at_alert >= 3,
+        "the alert waits for three consecutive failures, saw {at_alert}"
+    );
+    let line = logged
+        .lines()
+        .find(|line| line.contains("BUSBAR-2049"))
+        .unwrap_or_else(|| panic!("no BUSBAR-2049 line: {logged}"));
+    assert!(line.contains("ERROR"), "{line}");
+    assert!(line.contains("reason=\"signer\""), "{line}");
+    assert!(line.contains("unstamped_from=1"), "{line}");
+    assert_eq!(
+        after
+            .lines()
+            .filter(|line| line.contains("BUSBAR-2049") && line.contains("reason=\"signer\""))
+            .count(),
+        1,
+        "the alert is raised once while the signer keeps failing: {after}"
+    );
+}
