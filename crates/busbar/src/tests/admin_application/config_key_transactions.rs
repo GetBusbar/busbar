@@ -1312,3 +1312,90 @@ impl busbar_kernel::appbuild::RootRules for SlowCheck {
         self.inner.unloaded_plane_refusal(keys)
     }
 }
+
+/// BUSBAR-1008: a group delete whose check for bound keys cannot read the keys is refused with a
+/// generic 500 `internal`, the group is kept, and the failure is logged with the code and the
+/// group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_1008_a_group_delete_that_cannot_read_keys_logs_the_code() {
+    const CHILD: &str = "BUSBAR_ADMIN_KEY_TRANSACTION_CHILD";
+    const WITNESS: &str = "group delete key read failure assertions completed";
+    isolated!(CHILD, WITNESS, own_dispatcher);
+    let logs = crate::distribution::rig::LogCapture::install_global();
+    crate::dist_root_install::install();
+    let failing = Arc::new(AtomicBool::new(false));
+    let layer = Arc::clone(&failing);
+    let served = crate::distribution::rig::native_admin::serve(
+        team_serving("admin-group-delete-key-read")
+            .decorate_store(move |backend| FailingKeyScan::new(backend, Arc::clone(&layer))),
+    )
+    .await;
+    let handle = Arc::clone(served.handle());
+    let (addr, server, _kept) = served.into_parts();
+    assert!(handle.load().groups_registry.contains_key("team"));
+    failing.store(true, Ordering::SeqCst);
+    let (status, body) = delete_team_with_body(addr).await;
+    failing.store(false, Ordering::SeqCst);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let body = json::parse_value(body.as_bytes()).expect("an error envelope");
+    assert_eq!(body["error"]["code"], "internal");
+    assert!(
+        handle.load().groups_registry.contains_key("team"),
+        "the refused delete keeps the group"
+    );
+    let line = logs.line_with(&busbar_kernel::diagnostics::GROUP_DELETE_KEY_READ_FAILED);
+    assert!(line.contains("group=team"), "{line}");
+    assert!(
+        line.contains("group delete: cannot read keys to check bindings"),
+        "{line}"
+    );
+    // The control: with the keys readable again the same delete succeeds.
+    let (status, body) = delete_team_with_body(addr).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    server.abort();
+    println!("{WITNESS}");
+}
+
+/// `inner` whose key scans of the identity namespace fail while `failing` is set.
+struct FailingKeyScan {
+    inner: Arc<dyn PersistenceBackend>,
+    failing: Arc<AtomicBool>,
+}
+impl FailingKeyScan {
+    #[allow(clippy::new_ret_no_self)] // a constructor returning the backend trait object
+    fn new(
+        inner: Arc<dyn PersistenceBackend>,
+        failing: Arc<AtomicBool>,
+    ) -> Arc<dyn PersistenceBackend> {
+        Arc::new(Self { inner, failing })
+    }
+}
+impl PersistenceBackend for FailingKeyScan {
+    fn info(&self) -> BackendInfo {
+        self.inner.info()
+    }
+    fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+        self.inner.clock(dataset)
+    }
+    fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+        Box::pin(async move {
+            if request.namespace.0 == *b"busbar.identity1"
+                && request.prefix.first() == Some(&b'K')
+                && self.failing.load(Ordering::SeqCst)
+            {
+                return Err(Failure::Unavailable);
+            }
+            self.inner.scan(request).await
+        })
+    }
+    fn commit(
+        &self,
+        candidate: PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> Call<'_, Decision> {
+        self.inner.commit(candidate, key)
+    }
+}
