@@ -34,11 +34,14 @@ pub enum UsageView {
         usage: Arc<UsageFold>,
     },
 }
-mod observations;
-pub(crate) use observations::budget_id as observation_budget_id;
-pub use observations::{ObservationPolicy, ObservationRuntimeError};
 
 const NANOS_PER_MICRO: u128 = 1_000;
+
+/// Stable, collision-free identity for a dated enforcement cell.
+pub(crate) fn observation_budget_id(bucket: &str, window: u64) -> String {
+    // JSON array framing distinguishes arbitrary bucket strings and window boundaries.
+    busbar_contract::json::to_string(&(bucket, window)).expect("strings and integers serialize")
+}
 
 /// The audit action of a live session or stream unit whose priced usage crossed an `on_exhaustion:
 /// finish` budget limit it was let run past (SESSION-BUDGET-CUT): one row per unit and limit.
@@ -651,15 +654,6 @@ impl Drop for FeeParticipation {
 pub(super) struct Open {
     ordinary_terminal: Option<Arc<NativeOrdinaryTerminalSlot>>,
     spend_ceiling_micros: Option<u64>,
-    observation: Option<Arc<crate::persistence::observations::BoundScope>>,
-    observation_started: bool,
-    // A committed create remains recoverable until all attachment reads succeed.
-    observation_created: Option<busbar_contract::observation::ScopeId>,
-    observation_binding: Option<Arc<crate::persistence::observations::Binding>>,
-    // One exact pending operation per unit; serialize across backend awaits.
-    observation_lock: Option<Arc<tokio::sync::Mutex<()>>>,
-    observation_pending: Option<observations::PendingObservation>,
-    pub(super) observation_classes: std::collections::BTreeSet<u32>,
     checkpoint_id: [u8; 16],
     /// The unit's last captured audit facts, shared with every checkpoint taken from them.
     checkpoint_audit: Option<AuditFacts>,
@@ -800,13 +794,6 @@ impl Open {
             ordinary_terminal: None,
             ledger: None,
             spend_ceiling_micros: None,
-            observation: None,
-            observation_started: false,
-            observation_created: None,
-            observation_binding: None,
-            observation_lock: None,
-            observation_pending: None,
-            observation_classes: Default::default(),
             checkpoint_id: crate::door::op_id().0,
             checkpoint_audit,
             identity: Arc::new(()),
@@ -2132,11 +2119,7 @@ impl MoneySeam for PlaneMoney {
         let Some(open) = all.get_mut(&ctx.key) else {
             return Checkpoint::Continue;
         };
-        if !adds_up(&open.money.classes, units)
-            || units.iter().any(|u| {
-                units_bill(u.source) && u.amount != 0 && open.observation_classes.contains(&u.class)
-            })
-        {
+        if !adds_up(&open.money.classes, units) {
             return Checkpoint::Unpriced;
         }
         // M10 B2b: a held session publishes each accepted report as it comes. A report that
