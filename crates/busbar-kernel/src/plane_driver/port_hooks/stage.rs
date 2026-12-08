@@ -251,9 +251,9 @@ impl Stage {
                 Ok((_, answer)) if answer.verb == abi::VERB_ABSTAIN => {}
                 // A restrict, an order, a rewrite or a verb this core does not know has no meaning on
                 // what was already answered: the gate did not allow it, so it refuses (fail closed).
+                // That is a failed gate, not a rejection: its line carries no BUSBAR-5019.
                 Ok((called, answer)) => {
-                    crate::diag_debug!(
-                        crate::diagnostics::DECISION_GATE_REJECTED,
+                    tracing::debug!(
                         hook = &*called.name,
                         verb = answer.verb,
                         "an output gate answered a verb other than reject or abstain: refused"
