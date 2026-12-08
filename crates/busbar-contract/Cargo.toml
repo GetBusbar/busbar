@@ -40,8 +40,8 @@ tracing = { workspace = true }
 [dev-dependencies]
 # The test binary's observing global allocator (`alloc_counter`): busbar-ffi's, the one unsafe crate.
 busbar-ffi = { path = "../busbar-ffi", features = ["test-support"] }
-# The integration tests under `tests/` read `test_support` and `canary_scan`.
-busbar-contract = { path = ".", features = ["test-support"] }
+# The integration tests under `tests/` read `test_support` and `canary_scan`, and `schema` (tests/schema_subset.rs).
+busbar-contract = { path = ".", features = ["test-support", "schema"] }
 # The one audited test allocator (busbar-plugin-sdk `ffi::test_watch::Watch`, re-exported there) for
 # tests/kept_allocations.rs.
 busbar-plugin-test = { path = "../busbar-plugin-test" }
@@ -59,8 +59,8 @@ quote = { workspace = true }
 syn = { workspace = true }
 
 [features]
-# Enables `json::SchemaCheck` for JSON Schema validation over bytes. The kernel uses it in the
-# secret-reference binder and plane provider catalog. Conformance tooling and tests also use it.
+# Enables `json::SchemaCheck`: the sdk's in-house, fail-closed subset of JSON Schema 2020-12 over bytes (no
+# third-party JSON Schema engine). The kernel uses it in the secret-reference binder and plane provider catalog.
 schema = ["busbar-plugin-sdk/json-schema"]
 
 # `json::Body`: a JSON answer over axum (axum's own `Json` is serde_json's; its `json` stays off).

@@ -709,3 +709,184 @@ async fn a_document_at_an_address_is_still_fetched() {
         assert!(found.is_some(), "the document at `{url}` is known");
     }
 }
+
+/// A `client_id` of exactly 2048 bytes still names a document; one byte more names none.
+#[test]
+fn max_client_id_url_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_CLIENT_ID_URL_BYTES, 2048);
+    let prefix = "https://client.example/";
+    let at = format!("{prefix}{}", "a".repeat(2048 - prefix.len()));
+    assert_eq!(at.len(), 2048);
+    assert!(
+        is_cimd_client_id(&at),
+        "a 2048-byte identifier is inside the bound"
+    );
+    let over = format!("{at}a");
+    assert_eq!(over.len(), 2049);
+    assert!(
+        !is_cimd_client_id(&over),
+        "a 2049-byte identifier is over the bound"
+    );
+}
+
+/// One site holds at most 2 document fetches at once: the third is refused while the two are held,
+/// another site still gets its own, and a share released is a share free again.
+#[test]
+fn max_fetches_per_site_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_FETCHES_PER_SITE, 2);
+    let documents = super::Documents::default();
+    let first = documents.site_share("https://a.attacker.example/doc");
+    let second = documents.site_share("https://b.attacker.example/doc");
+    assert!(first.is_some(), "the site's first fetch");
+    assert!(second.is_some(), "the site's second fetch");
+    assert!(
+        documents
+            .site_share("https://c.attacker.example/doc")
+            .is_none(),
+        "a third fetch of one site while two are held"
+    );
+    assert!(
+        documents.site_share("https://other.example/doc").is_some(),
+        "another site has its own two"
+    );
+    drop(first);
+    assert!(
+        documents
+            .site_share("https://c.attacker.example/doc")
+            .is_some(),
+        "a released share is free again"
+    );
+    drop(second);
+}
+
+fn held_until(documents: &super::Documents, url: &str) -> std::time::Instant {
+    documents
+        .held
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(url)
+        .expect("the document is held")
+        .1
+}
+
+/// 1024 held documents are all kept; the 1025th lets the oldest go and the count stays 1024.
+#[test]
+fn max_cached_documents_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_CACHED_DOCUMENTS, 1024);
+    let documents = super::Documents::default();
+    let client = Arc::new(materialized(&document()).expect("valid"));
+    let url = |i: usize| format!("https://client{i}.example/doc");
+    for i in 0..1024 {
+        documents.hold(&url(i), Some(&client));
+    }
+    for i in 0..1024 {
+        assert!(
+            documents.held(&url(i)).is_some(),
+            "document {i} of 1024 is held"
+        );
+    }
+    {
+        // The first document, unambiguously the oldest.
+        let mut held = documents.held.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = held.get_mut(&url(0)).expect("held");
+        entry.1 = entry
+            .1
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("an instant a second back");
+    }
+    documents.hold(&url(1024), Some(&client));
+    let count = documents
+        .held
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .len();
+    assert_eq!(count, 1024, "the 1025th document keeps the count at 1024");
+    assert!(documents.held(&url(1024)).is_some(), "the newest is held");
+    assert!(
+        documents.held(&url(0)).is_none(),
+        "the oldest was let go for it"
+    );
+    for i in 1..1024 {
+        assert!(documents.held(&url(i)).is_some(), "document {i} is kept");
+    }
+}
+
+/// A held document answers for 300 s from when it was held: 299 s on it is still served without a
+/// fetch, at 300 s it is not.
+#[test]
+fn document_ttl_fires_at_its_published_value() {
+    assert_eq!(super::DOCUMENT_TTL, std::time::Duration::from_secs(300));
+    let ttl = std::time::Duration::from_secs(300);
+    let documents = super::Documents::default();
+    let client = Arc::new(materialized(&document()).expect("valid"));
+    let before = std::time::Instant::now();
+    documents.hold(URL, Some(&client));
+    let after = std::time::Instant::now();
+    let until = held_until(&documents, URL);
+    assert!(
+        until >= before + ttl && until <= after + ttl,
+        "a document is held until 300 s after it was held"
+    );
+    // As if it had been held `secs` ago.
+    let held_ago = |secs: u64| {
+        let now = std::time::Instant::now();
+        let mut held = documents.held.lock().unwrap_or_else(|p| p.into_inner());
+        held.get_mut(URL).expect("held").1 = (now + ttl)
+            .checked_sub(std::time::Duration::from_secs(secs))
+            .expect("an instant in range");
+    };
+    held_ago(299);
+    assert!(
+        documents.held(URL).is_some(),
+        "299 s after it was held the document still answers"
+    );
+    held_ago(300);
+    assert!(
+        documents.held(URL).is_none(),
+        "300 s after it was held the document has lapsed"
+    );
+}
+
+/// With every fetch permit held, a fetch waits for one for exactly 1 s: still waiting at 999 ms,
+/// and at 1000 ms it gives up and the client is unknown, never fetched.
+#[tokio::test(start_paused = true)]
+async fn permit_wait_is_exactly_its_published_value() {
+    assert_eq!(super::PERMIT_WAIT, std::time::Duration::from_secs(1));
+    let fetch = Arc::new(Counting {
+        fetches: std::sync::atomic::AtomicUsize::new(0),
+        held: false,
+    });
+    let handle: Arc<Counting> = Arc::clone(&fetch);
+    let store = CimdStore::new(ceiling(), handle, Vec::new()).await;
+    let every = u32::try_from(super::MAX_CONCURRENT_FETCHES).expect("a small bound");
+    let all = store
+        .documents
+        .permits
+        .acquire_many(every)
+        .await
+        .expect("the permits are open");
+    let waiting = store.fetch_document(URL);
+    tokio::pin!(waiting);
+    assert!(
+        futures::poll!(&mut waiting).is_pending(),
+        "the fetch waits for a permit"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(999)).await;
+    assert!(
+        futures::poll!(&mut waiting).is_pending(),
+        "999 ms in, the fetch still waits for a permit"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    match futures::poll!(&mut waiting) {
+        std::task::Poll::Ready(found) => {
+            assert!(found.is_none(), "at the wait's end the client is unknown")
+        }
+        std::task::Poll::Pending => panic!("at 1000 ms the fetch still waited for a permit"),
+    }
+    assert_eq!(
+        fetch.fetches.load(Ordering::SeqCst),
+        0,
+        "nothing was fetched without a permit"
+    );
+    drop(all);
+}

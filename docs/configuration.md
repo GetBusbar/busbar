@@ -4,11 +4,11 @@ Busbar reads **two YAML files** at startup:
 
 | File | Default path | Override | Purpose |
 |---|---|---|---|
-| Provider catalog | `providers.yaml` next to config.yaml | `--providers <path>` flag, or `providers_file:` in config.yaml | Shipped map of provider names → protocol, base URL, error map. Operators rarely edit this. |
+| Provider catalog | `providers.yaml` next to config.yaml | `--providers <path>` flag, a nonempty `BUSBAR_PROVIDERS` launcher variable (1.5.5 form), or `providers_file:` in config.yaml | Shipped map of provider names → protocol, base URL, error map. Operators rarely edit this. |
 | Deployment config | `/etc/busbar/config.yaml` | `-c`/`--config <path>` flag, or `BUSBAR_CONFIG` env | Your site's providers (with secret references for credentials), models, pools, auth, groups, pricing, store, and telemetry export. |
 
 **Flag-first (1.6.0).** The config path resolves **`-c`/`--config` flag > `BUSBAR_CONFIG` env >
-`/etc/busbar/config.yaml`**; the provider-catalog path resolves **`--providers` flag > `providers_file:`
+`/etc/busbar/config.yaml`**; the provider-catalog path resolves **`--providers` flag > nonempty `BUSBAR_PROVIDERS` > `providers_file:`
 in config.yaml > `providers.yaml` next to the resolved config.yaml**.
 
 Both files support `${VAR}` environment interpolation before YAML is parsed. A missing or malformed env var reference is a fatal startup error, Busbar refuses to boot rather than run with an incomplete config.
@@ -210,6 +210,7 @@ streams:
   is sent to it. Each refusal is an audit row: `datagram_target_denied`, `dtls_fingerprint_mismatch`
   (the far certificate did not match the digest its session stated) and `datagram_session_ended` (core
   ended the session, with its reason).
+- DTLS peer certificates are limited to 2,048 bytes of DER; a larger one ends the handshake with the reason `peer_cert_too_large` (a session failure, not an audit row).
 
 ---
 
@@ -396,6 +397,7 @@ A 1.6.0 form that states all seven keys (`issuer`, `resource`, `client_id`, `red
 
 ```yaml
 tools:
+  format: 2
   servers:
     docs:
       url: https://docs.example/mcp
@@ -653,7 +655,7 @@ In `config.yaml`, a provider entry may selectively override the catalog's `proto
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `api_key` | secret reference | **yes** | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. `none` is rejected with `auth: jwt-bearer` and `auth: oauth-client-credentials`, which mint their token FROM the credential. Omitting `api_key` is still an error. |
+| `api_key` | secret reference | Required unless `auth` names the credential instance | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. `none` is rejected with `auth: jwt-bearer` and `auth: oauth-client-credentials`, which mint their token FROM the credential. For an MCP or A2A registration that binds a credential-holding `identity-providers:` instance through `auth: <instance>`, omit `api_key` from the provider entry. Otherwise supply a reference or explicitly declare `api_key: none` if the upstream is keyless. |
 | `protocol` | string | no | Catalog value | Override the catalog protocol. Rarely needed. An omitted value takes the catalog entry's `protocol`, which is required there. |
 | `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host also needs `allow_private: true` on the entry. Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
 | `error_map` | map<string, string> | no | `{}` merged onto catalog | Merged with the catalog's `error_map`; deployment entries win per code. |
@@ -724,6 +726,7 @@ A provider declaring `api_key: none` (a keyless local upstream) is not probed re
 
 ```yaml
 listen: "0.0.0.0:8080"
+listen_insecure_transport: { accept: [plaintext], reason: "TLS terminates at the load balancer" }   # or add `tls:`; a non-loopback listen needs one (BUSBAR-3172)
 ```
 
 | Field | Type | Default |
@@ -867,7 +870,7 @@ auth:
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
 | `signing_key` | secret reference | **when `keys` is in the chain** | none | The ed25519 key Busbar signs + verifies virtual-key tokens with, as a secret reference (the canonical `{ module: <secret-plugin>, settings: {…} }` form, or a shorthand an admitted secret module declares; never an inline literal). Fleet-shared (every node verifying the same tokens resolves the same key). **Required whenever the data-plane chain names the built-in `keys` verifier**; its absence there fails `--validate`/boot. Busbar does **not** auto-generate one. Generate a key with `busbar --generate-signing-key`. Rotating it revokes every outstanding key. |
-| `signing_keys_verify_only` | list of secret references | none | At most 2 older delegate-signing keys, each parsed like `signing_key`. A delegated credential (`bbd_...`) verifies against `signing_key` plus these; minting uses `signing_key` only. Refused at load when a key equals `signing_key`, when more than 2 are listed, or when `signing_key` is absent. Used for rotation (see [Rotating the signing key](#rotating-the-signing-key-with-delegated-credentials)). |
+| `signing_keys_verify_only` | list of secret references | no | `[]` | At most 2 older delegate-signing keys, each parsed like `signing_key`. A delegated credential (`bbd_...`) verifies against `signing_key` plus these; minting uses `signing_key` only. Refused at load when a key equals `signing_key`, when more than 2 are listed, or when `signing_key` is absent. Used for rotation (see [Rotating the signing key](#rotating-the-signing-key-with-delegated-credentials)). |
 | `chain` | list of provider NAMES | **yes** | none | The ordered DATA-PLANE authentication chain: the **sole** authority over whether a data-plane request needs a credential (the admin token never gates the data plane; see the axis note below). Each entry is a bare NAME: a built-in (`keys`, or `anonymous` for callers presenting no credential) or a key of the top-level `identity-providers:` map. A name that is neither is a **hard startup error** (fail-closed: never a silently-skipped identity provider). An empty chain, or a config with no `auth:` block, is refused at boot: an open relay is written explicitly as `chain: [anonymous]`, granted under `role_bindings.anonymous`. When the chain names `keys`, a **usable admin mint path** must exist (an `admin-tokens` provider with its `settings`, or an admin provider granting `full`). Otherwise no virtual key could ever be minted and the data plane would reject every request, so it is a **hard startup error**. A configured auth plugin that cannot be loaded (missing/untrusted tarball, wrong kind, `plugins.enabled: false`, or an ABI failure) is likewise a **hard startup error**. |
 | `admin_auth` | list of provider NAMES | no | `[admin-tokens, keys]` | The chain gating `/api/v1/admin/*`, same bare-name references as `chain`. The `admin-tokens` provider carries the operator credential as the SHA-256 of the admin token in its `settings` (`settings: { sha256: "<64 lower-case hex>" }`). `[]` is refused at boot: there is no open admin posture. |
 | `role_bindings` | map | no | `{}` | Role policy, NESTED BY PROVIDER NAME: `role_bindings.<provider>.<role> -> { allowed_pools?, group?, admin_scope?, verbs?, allow_caller_credential? }`. Keying by NAME (not by the backing plugin's own name) is what lets two named providers share one module and still hold independent grants. See below. |
@@ -1300,7 +1303,8 @@ internal`; no figure moves, only the status and code the caller sees change.
 > (MCP) = `tool_calls`, `bytes`; `agents` (A2A) = `bytes`; `decisions` = `decision`, `request`, `input_tokens`,
 > `output_tokens`; `streams` (voice) = `audio_tokens_in`, `audio_tokens_out`, `text_tokens_in`,
 > `text_tokens_out`, `audio_seconds_in`, `tool_calls`, `image_tokens_in`, `video_tokens_in`,
-> `session_ms` (the session's duration in whole milliseconds from the far end's acceptance),
+> `session_ms` (the session's duration in whole milliseconds from when its session fee becomes owed: the far end's
+> acceptance, or on the Gemini Live door the moment the caller's `setup` is sent to it),
 > `unitemized_tokens` (the part of a stated Gemini Live total the itemized counts do not reach;
 > a `streams.rate_card` lane that does not price it bills it nothing) and
 > `tool_use_prompt_tokens` (Gemini Live's tool-use prompt count; always recorded, and a lane that
@@ -1564,8 +1568,10 @@ Circuit-breaker tuning for one target. On the models plane a target is a `(pool,
 
 ```yaml
 tools:
-  search-eu: { url: "https://eu.example/mcp", pin: { mechanism: unpinned } }
-  search-us: { url: "https://us.example/mcp", pin: { mechanism: unpinned } }
+  format: 2
+  servers:
+    search-eu: { url: "https://eu.example/mcp", pin: { mechanism: unpinned } }
+    search-us: { url: "https://us.example/mcp", pin: { mechanism: unpinned } }
   pools:                                   # the tools plane's failover pools
     search:
       members: [search-eu, search-us]      # first = primary
@@ -1894,7 +1900,7 @@ An entry is a partial overlay: every field is optional, and a field it omits kee
 
 ### `secrets`
 
-Module-level `open()` configuration for `kind: secret` plugins, keyed by module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
+Module-level `open()` configuration for `kind: secret` plugins: each entry names its plugin with `module:` (a 1.5.5 module-keyed entry gets `module:` written from its key by the upgrade; an entry without `module` is refused, BUSBAR-3015) and is conventionally keyed by that module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
 
 ### `trust`
 
@@ -1988,7 +1994,7 @@ that registers named entries), a few words belong to Busbar, not to you. A regis
 of them is refused at startup with this message, which names the offending word:
 
 ```text
-BUSBAR-3101: a pool may not be named `hooks` (reserved in `pools:`). See https://getbusbar.com/docs/1.6/errors/BUSBAR-3101
+[error] BUSBAR-3101: config.yaml: invalid YAML: pools.hooks: a pool may not be named `hooks` (reserved in `pools:`). See https://getbusbar.com/docs/1.6/errors/BUSBAR-3101
 ```
 
 Rename the registration; any other name works.

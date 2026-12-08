@@ -747,3 +747,56 @@ mod owner_policies;
 #[cfg(busbar_unit_tests = "c")]
 #[path = "tests/inbound_fields_custody.rs"]
 mod fields_custody;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn field_descriptor_is_the_size_of_one_field_line_pair() {
+        assert_eq!(FIELD_DESCRIPTOR, std::mem::size_of::<(String, Vec<u8>)>());
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(FIELD_DESCRIPTOR, 48);
+        }
+        // A head of N field lines is charged exactly its name and value bytes plus N descriptors.
+        for lines in [1usize, 3, 7] {
+            let owned: Vec<(String, Vec<u8>)> = (0..lines)
+                .map(|n| (format!("name-{n}"), vec![b'v'; 5 + n]))
+                .collect();
+            let bytes: usize = owned
+                .iter()
+                .map(|(name, value)| name.len() + value.len())
+                .sum();
+            let fields = Fields::from(owned);
+            assert_eq!(fields.len(), lines);
+            let per_line = if cfg!(target_pointer_width = "64") {
+                48
+            } else {
+                FIELD_DESCRIPTOR
+            };
+            assert_eq!(fields.charge(), Some(bytes + lines * per_line));
+        }
+    }
+
+    #[test]
+    fn line_lengths_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(LINE_LENGTHS, 8);
+        // Exactly the 8 length bytes fit an empty line in a room of 8.
+        let mut at_limit = Fields::with_room(1, 0).expect("room of exactly 8");
+        assert!(at_limit.push("", b"").is_some(), "8 bytes fit a room of 8");
+        assert_eq!(at_limit.len(), 1);
+        // One more byte (a 1-byte name) needs 9 and is refused, nothing appended.
+        let mut over = Fields::with_room(1, 0).expect("room of exactly 8");
+        assert!(
+            over.push("a", b"").is_none(),
+            "9 bytes do not fit a room of 8"
+        );
+        assert!(over.is_empty());
+        // The prefix of a stored line is exactly 8 bytes: name length then value length, u32 LE.
+        let mut one = Fields::with_room(1, 3).expect("room of 11");
+        assert!(one.push("n", b"vv").is_some());
+        assert_eq!(one.bytes.len(), 8 + 3);
+        assert_eq!(&one.bytes[..8], &[1, 0, 0, 0, 2, 0, 0, 0]);
+    }
+}

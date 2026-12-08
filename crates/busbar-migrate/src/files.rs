@@ -125,8 +125,13 @@ pub(crate) fn probe_in_place(config: &Path) -> Result<(), Refusal> {
 mod rollback;
 pub(crate) use rollback::{backup_absent_or_equal, keep_encrypted_backup, original, Archive};
 
-pub(crate) fn check_recovery_key(backup: &Path, path: &Path) -> Result<(), Refusal> {
-    rollback::key(backup, path).map(drop)
+/// Refuse a recovery key inside a directory that holds `protected`, its symbolic links resolved. Every route
+/// that seals asks this for config.yaml itself, whose real file may be elsewhere than what it seals.
+///
+/// # Errors
+/// CONFIG naming `protected`, never the key, when the key cannot be used; nothing is written.
+pub fn check_recovery_key(protected: &Path, key: &Path) -> Result<(), Refusal> {
+    rollback::key(protected, key).map(drop)
 }
 
 /// Compare only as far as the first difference or one byte past the bounded source.

@@ -232,3 +232,107 @@ fn a_malformed_approval_refuses_with_cores_text_verbatim() {
         .expect_err("the kernel refuses it too");
     assert_eq!(refused, expected);
 }
+
+/// A table of configured upstreams, as `unrooted_items` reads them.
+struct Table(BTreeMap<&'static str, Arc<UpstreamDef>>);
+
+impl Upstreams for Table {
+    fn get(&self, name: &str) -> Option<Arc<UpstreamDef>> {
+        self.0.get(name).cloned()
+    }
+}
+
+fn upstream(pin_spki: Vec<[u8; 32]>, command: Option<ProgramPin>) -> Arc<UpstreamDef> {
+    Arc::new(UpstreamDef {
+        name: "tools".into(),
+        resource: None,
+        allow_private: false,
+        url: Some("https://tools.example".into()),
+        command: command.map(|pin| busbar_kernel::upstreams::StdioCommand {
+            argv: vec!["prog".into()],
+            env: Vec::new(),
+            cwd: None,
+            pin,
+            idle_s: 0,
+        }),
+        tls: busbar_kernel::upstreams::UpstreamTls {
+            pin_spki,
+            client_identity: None,
+            trust: None,
+        },
+        auth: None,
+        insecure_transport: None,
+    })
+}
+
+/// `trust.mcp` as the operator writes it for `tools`: only the item approvals, or those plus the root.
+fn item_approvals(with_root: bool) -> BTreeMap<String, TrustEntry> {
+    let root = if with_root {
+        format!(
+            "  root:\n    mechanism: jws_issuer_key\n    key: \"{}\"\n",
+            key_info(&key(7))
+        )
+    } else {
+        String::new()
+    };
+    trust_entries(
+        "mcp",
+        &written(&format!(
+            "tools:\n{root}  items:\n    search: \"sha256:{}\"\n",
+            "ab".repeat(32)
+        )),
+    )
+    .expect("the approval reads")
+}
+
+#[test]
+fn an_unpinned_upstream_cannot_have_its_tools_approved() {
+    let table = Table(BTreeMap::from([("tools", upstream(Vec::new(), None))]));
+    let refused = unrooted_items("mcp", &table, Some(&item_approvals(false)))
+        .expect_err("an item approved on an upstream with no authenticity root is refused");
+    assert!(refused.contains("trust.mcp.tools.items"), "{refused}");
+    assert!(refused.contains("unpinned"), "{refused}");
+    assert!(
+        !refused.contains("sha256") && !refused.contains(&"ab".repeat(32)),
+        "the refusal names the key, never a digest: {refused}"
+    );
+
+    // An upstream that is not configured at all has no root either.
+    let none = Table(BTreeMap::new());
+    assert!(unrooted_items("mcp", &none, Some(&item_approvals(false))).is_err());
+
+    // A stdio program with no pin is just as unrooted.
+    let stdio = Table(BTreeMap::from([(
+        "tools",
+        upstream(Vec::new(), Some(ProgramPin::Unpinned)),
+    )]));
+    assert!(unrooted_items("mcp", &stdio, Some(&item_approvals(false))).is_err());
+}
+
+#[test]
+fn a_rooted_upstream_or_an_approval_with_its_own_root_may_approve_tools() {
+    let approvals = item_approvals(false);
+    let key_pinned = Table(BTreeMap::from([("tools", upstream(vec![[1; 32]], None))]));
+    assert_eq!(unrooted_items("mcp", &key_pinned, Some(&approvals)), Ok(()));
+
+    let program_pinned = Table(BTreeMap::from([(
+        "tools",
+        upstream(
+            Vec::new(),
+            Some(ProgramPin::LocalProgram { key: "k".into() }),
+        ),
+    )]));
+    assert_eq!(
+        unrooted_items("mcp", &program_pinned, Some(&approvals)),
+        Ok(())
+    );
+
+    // The approval's own `root` is an authenticity root even on an otherwise unpinned upstream.
+    let unpinned = Table(BTreeMap::from([("tools", upstream(Vec::new(), None))]));
+    assert_eq!(
+        unrooted_items("mcp", &unpinned, Some(&item_approvals(true))),
+        Ok(())
+    );
+    // No approvals at all is never refused.
+    assert_eq!(unrooted_items("mcp", &unpinned, None), Ok(()));
+}

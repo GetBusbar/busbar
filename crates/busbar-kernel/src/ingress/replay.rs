@@ -61,3 +61,74 @@ impl<R: PluginRecords> ReplayGuard for StoreReplay<R> {
         })
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+    use crate::plugin_records::StoreRecords;
+    use busbar_plugin_sdk::host_side::caller::{CallStack, InstanceLimits};
+    use busbar_plugin_sdk::types::KindCode;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const START: u64 = 1_800_000_000;
+    static MIN_NOW: AtomicU64 = AtomicU64::new(START);
+    static MAX_NOW: AtomicU64 = AtomicU64::new(START);
+
+    fn min_clock() -> u64 {
+        MIN_NOW.load(Ordering::SeqCst)
+    }
+
+    fn max_clock() -> u64 {
+        MAX_NOW.load(Ordering::SeqCst)
+    }
+
+    fn caller(name: &str) -> Caller<'_> {
+        Caller {
+            plugin: "plane-x",
+            kind: KindCode::Plane,
+            name,
+            instance: 7,
+            slot: 0,
+            chain: 1,
+            deadline: std::time::Instant::now(),
+            stack: CallStack::default(),
+            out_of_process: false,
+            mono_ns: 0,
+            limits: InstanceLimits::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn min_ttl_s_holds_at_its_boundary() {
+        assert_eq!(MIN_TTL_S, 1);
+        let guard = StoreReplay::new(StoreRecords::with_clock(
+            crate::real_store::core().await,
+            min_clock,
+        ));
+        let who = caller("min-ttl");
+        // A ttl of 0 is lifted to 1 s (never "no expiry"): the claim holds the clock's second...
+        assert_eq!(guard.claim(&who, b"k", 0).await, Ok(true));
+        assert_eq!(guard.claim(&who, b"k", 0).await, Ok(false));
+        // ...and is due at exactly 1 s.
+        MIN_NOW.store(START + MIN_TTL_S, Ordering::SeqCst);
+        assert_eq!(guard.claim(&who, b"k", 0).await, Ok(true));
+    }
+
+    #[tokio::test]
+    async fn max_ttl_s_holds_at_its_boundary() {
+        assert_eq!(MAX_TTL_S, 86_400);
+        let guard = StoreReplay::new(StoreRecords::with_clock(
+            crate::real_store::core().await,
+            max_clock,
+        ));
+        let who = caller("max-ttl");
+        // A ttl past the bound is cut to 86_400 s: held one second short of it...
+        assert_eq!(guard.claim(&who, b"k", u64::MAX).await, Ok(true));
+        MAX_NOW.store(START + 86_400 - 1, Ordering::SeqCst);
+        assert_eq!(guard.claim(&who, b"k", u64::MAX).await, Ok(false));
+        // ...and due at exactly 86_400 s.
+        MAX_NOW.store(START + 86_400, Ordering::SeqCst);
+        assert_eq!(guard.claim(&who, b"k", u64::MAX).await, Ok(true));
+    }
+}

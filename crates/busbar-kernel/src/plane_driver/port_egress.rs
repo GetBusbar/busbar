@@ -44,6 +44,7 @@ use busbar_plugin_sdk::plane::{
     FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
 };
 use busbar_ports::plane::core_carrier;
+use busbar_ports::plane::wants::STICKY_KEY_MAX;
 
 use super::far_end::{Egress, UnitRoute};
 use super::port_probes::ProbeFar;
@@ -267,6 +268,11 @@ pub trait PortUpstream: Send + Sync {
     /// serves no bound child (fail closed).
     fn reaches_member(&self, _member: &str) -> bool {
         false
+    }
+    /// The lane `member`'s money is priced and billed under when a host-bound child walks it: the
+    /// walk's own shared text. Default: none, so no such child is admitted (fail closed).
+    fn bound_lane(&self, _member: &str) -> Option<Arc<str>> {
+        None
     }
     /// THE WALK OF A HOST-BOUND CHILD (LEDGER S-R11): this walk confined to the one member `member`
     /// of the member set it walks, on every pick, retry and spill. The plane's own wants (W_UPSTREAM,
@@ -1301,6 +1307,10 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
     fn close_code(&self) -> Option<u32> {
         self.closed
     }
+
+    fn own_fault(&self) -> bool {
+        self.far.own_fault(self.token)
+    }
 }
 
 /// The rest of a reply's body, read to its end: the first body chunk's own buffer becomes the body and a later
@@ -1579,6 +1589,22 @@ fn affinity_of(key: &str) -> u64 {
     foldhash::fast::FixedState::default().hash_one(key)
 }
 
+/// The affinity key a request's own header states, as the walk's sticky number: the value of header `name`
+/// (case-insensitive), when it is present, non-empty and within the sticky bound. `None`: no key in that header.
+pub(crate) fn header_affinity(http: &super::port::HttpIn, name: &str) -> Option<u64> {
+    let mut key = None;
+    http.each_header(|field, value| {
+        if key.is_none() && field.eq_ignore_ascii_case(name) {
+            key = std::str::from_utf8(value)
+                .ok()
+                .map(str::trim)
+                .filter(|v| !v.is_empty() && v.len() <= STICKY_KEY_MAX)
+                .map(affinity_of);
+        }
+    });
+    key
+}
+
 /// The route one session walks under, from what the plane wanted (§8.6).
 pub(crate) fn route_of(
     member_set: Text,
@@ -1669,6 +1695,9 @@ pub struct PortEgress {
     pub(crate) accept: Accept,
     targets: Targets,
     verify: SeatVerify,
+    /// Each member a host-bound child may be bound to, by its operator name, with the walk it then takes.
+    /// Built at the first child that asks, never for a seat no hook binds.
+    bound: std::sync::OnceLock<foldhash::HashMap<Box<str>, super::far_end::Bound>>,
 }
 
 impl PortEgress {
@@ -1685,6 +1714,7 @@ impl PortEgress {
         verify: SeatVerify,
     ) -> Self {
         Self {
+            bound: std::sync::OnceLock::new(),
             egress,
             kernel,
             member_set,
@@ -1718,8 +1748,11 @@ impl PortEgress {
         wants: &Wants,
         receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
+        // A name that is no bound member's binds the walk to nothing.
+        let bound = bound.map(|member| self.bound_of(member).cloned().unwrap_or_default());
         let set = receipt
             .and_then(RequestMemberSetReceipt::walk_key)
+            .or_else(|| bound.as_ref().map(|bound| bound.member_set.as_str()))
             .unwrap_or(&self.member_set);
         // The unit routes under the member sets' own shared name for its set.
         let mut route = route_of(
@@ -1729,6 +1762,19 @@ impl PortEgress {
             wants,
         );
         route.subject.clone_from(&facts.subject);
+        // `affinity.header_name` is honored: the set's configured header, when the request carries one, is the
+        // walk's sticky key (a plane's own W_STICKY stays when the header is absent).
+        if let Some(key) = head
+            .zip(
+                self.egress
+                    .member_sets
+                    .get(route.member_set.as_str())
+                    .and_then(|walked| walked.affinity_header.as_deref()),
+            )
+            .and_then(|(http, name)| header_affinity(http, name))
+        {
+            route.affinity = Some(key);
+        }
         // CALLER-KEY rule 5 (designer 2A-sec P1): what the walk holds of the head is a fact of its ROUTE, fixed at
         // assembly: only a walk of a Caller-source member set captures the carrier lines its members read, copied
         // once into wiped bytes (`AdmittedHead`), shared by its attempts and wiped with the route. A walk of any
@@ -1761,24 +1807,17 @@ impl PortEgress {
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
         }
-        if let Some(member) = bound {
-            // The bound member, named by the set's own shared texts: no name is copied.
-            let named = self
-                .egress
-                .member_sets
-                .get(route.member_set.as_str())
-                .and_then(|set| {
-                    set.admissible_members().iter().find(|m| {
-                        super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
-                    })
-                })
-                .map(|m| m.name.clone());
-            route.bound = Some(super::far_end::Bound {
-                member_set: route.member_set.clone(),
-                member: named,
-            });
-        }
+        route.bound = bound;
         self.egress.unit(route).needing(&wants.needs)
+    }
+
+    /// The walk a host-bound child bound to `member` takes, if `member` may be bound.
+    fn bound_of(&self, member: &str) -> Option<&super::far_end::Bound> {
+        self.bound
+            .get_or_init(|| {
+                crate::off_path::plane_port_egress::bound_members(&self.egress, &self.member_set)
+            })
+            .get(member)
     }
 
     /// How a member of this walk reads as a plane `Target`.
@@ -1917,16 +1956,15 @@ impl PortUpstream for PortEgress {
     }
 
     fn reaches_member(&self, member: &str) -> bool {
-        !member.is_empty()
-            && self
-                .egress
-                .member_sets
-                .get(self.member_set.as_str())
-                .is_some_and(|set| {
-                    set.members()
-                        .iter()
-                        .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
-                })
+        self.bound_of(member).is_some()
+    }
+
+    fn bound_lane(&self, member: &str) -> Option<Arc<str>> {
+        match self.bound_of(member)?.member.as_ref()? {
+            Text::Shared(lane) => Some(Arc::clone(lane)),
+            // No configured member is a word of the program.
+            Text::Fixed(_) => None,
+        }
     }
 
     fn bound_walk<'a>(
@@ -2210,3 +2248,22 @@ mod tests;
 #[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_attempt_timing_tests.rs"]
 mod attempt_timing_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn provider_word_logged_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(PROVIDER_WORD_LOGGED_MAX, 128);
+        let at_limit = "p".repeat(128);
+        assert_eq!(bounded_word(&at_limit), at_limit);
+        let over = "p".repeat(129);
+        assert_eq!(bounded_word(&over), "p".repeat(128));
+        // A character straddling the bound is dropped whole, never cut.
+        let straddling = format!("{}é", "p".repeat(127));
+        assert_eq!(straddling.len(), 129);
+        assert_eq!(bounded_word(&straddling), "p".repeat(127));
+    }
+}

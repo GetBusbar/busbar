@@ -82,7 +82,17 @@ slow-client protection.
 The listener negotiates TLS 1.2 and TLS 1.3 with AEAD cipher suites only. It refuses, with a
 `handshake_failure` alert: TLS 1.0 and 1.1, every CBC suite, every RSA key-exchange suite,
 SHA-1 and SHA-224 ECDSA signature schemes, and ed448. TLS 1.3 obsolete curves are strictly
-refused: a client whose only offered group is x448 or secp521r1 is refused with
+refused: a client whose only offered group is x448 is refused with
 `handshake_failure` and is never retried on another group. This affects Java 11 to 13 clients that
-prefer those groups; run them on Java 17 or later, or restrict their groups to x25519, secp256r1
-or secp384r1. An empty `ticket_request` extension is refused as `decode_error`.
+prefer obsolete groups; run them on Java 17 or later, or restrict their groups to x25519, secp256r1,
+secp384r1 or secp521r1. An empty `ticket_request` extension is refused as `decode_error`.
+
+## Post-quantum key exchange
+
+Outbound connections offer the ML-KEM hybrid groups first. The listener accepts them and follows the
+client's group order, so a client that lists a classical group first gets that group. The standard
+build offers, in order: X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, x25519, secp256r1,
+secp384r1, secp521r1. The Enterprise FIPS build negotiates TLS 1.3 only and offers SecP256r1MLKEM768,
+SecP384r1MLKEM1024, X25519MLKEM768, secp384r1, secp256r1. The hybrid key shares make the first
+ClientHello about 1.2 KB larger, so a middlebox on the outbound path must handle a ClientHello that
+spans TCP segments.
