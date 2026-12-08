@@ -60,7 +60,7 @@ Some providers fail by hanging: they accept the connection and never return resp
 
 ## Context-length failover
 
-When a request is too large for a member (the provider returns a context-length error), Busbar does not penalize the lane: it was healthy; the request simply did not fit. Instead, it excludes from this request's candidate set any member whose declared `context_max` is ≤ the failed lane's, then retries to a larger (or unknown-context) member.
+When a request is too large for a member (the provider returns a context-length error), Busbar does not penalize the lane: it was healthy; the request simply did not fit. The member that refused is left out of the rest of this request's walk, and the request goes to the next member. Core reads no size from the refusal, so it does not exclude other members by their declared `context_max`: every other member stays a candidate, and the refusal records nothing against any lane. A plane that knows what the request needs (a `W_NEEDS` capacity) makes the walk skip members that cannot meet it; how a plane declares a member's context ceiling is documented by that plane (see [context-length failover](configuration.md#context-length-failover)).
 
 ```yaml
 pools:
@@ -72,7 +72,7 @@ pools:
         context_max: 1048576
 ```
 
-A member with no `context_max` set is never excluded on context-length grounds, it is always a candidate, and if it also rejects the request as too long, that rejection is still treated as a context-length failure (no breaker penalty) and the lane is simply excluded for the rest of this request.
+A member that also rejects the request as too long is treated the same way: a context-length failure with no breaker penalty, left out for the rest of this request.
 
 Context-length failover is suppressed on 5xx responses, even if the body mentions a context-length-related code, to prevent a broken backend from dodging normal breaker penalties.
 

@@ -52,7 +52,7 @@ Before the breaker records anything, every upstream outcome runs through a two-s
 | `TransientUpstream` | 5xx (including 529), 429, 408, a 3xx redirect (never followed), network error, timeout | Records a failure; drives trip evaluation. |
 | `HardDown` | 401, 403 (auth/billing); JSON codes mapped to `auth` or `billing` | Trips the lane immediately in **every** pool cell, regardless of window/streak, with a sticky cooldown (default 30 minutes, `limits.hard_down_cooldown_secs`). Not recorded when the attempt carried the caller's own credential (passthrough). |
 | `ClientFault` | 4xx other than 401/403/408/429 | Relayed verbatim; lane records nothing (the request was bad, not the upstream). |
-| `ContextLength` | Provider signals context-length exceeded. The built-in code detection applies on 400/413 only; an operator `error_map` mapping to `context_length` applies on any non-5xx status | No lane penalty; request fails over to a larger-context member (see [context-length failover](/docs/failover/#context-length-failover)). |
+| `ContextLength` | Provider signals context-length exceeded. The built-in code detection applies on 400/413 only; an operator `error_map` mapping to `context_length` applies on any non-5xx status | No lane penalty; the refusing member is left out of the rest of this request and the walk continues with the next member (see [context-length failover](/docs/failover/#context-length-failover)). |
 
 One important guard: a `context_length` mapping in `error_map` is **suppressed on any 5xx**, so a provider returning 500 with a body that mentions `context_length` is still classified as `TransientUpstream`. This prevents a misconfigured or adversarial backend from masking an outage as a context-limit.
 
