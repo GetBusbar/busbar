@@ -14,7 +14,7 @@ use super::self_keys::{
     IssuedKey, SelfMint,
 };
 use crate::auth::login_limits::LoginGuard;
-use crate::diagnostics::{diag_error, TOKEN_EXCHANGE_MINT_FAILED};
+use crate::diagnostics::{coded, diag_error, TOKEN_EXCHANGE_MINT_FAILED};
 
 pub(crate) const AUTH_TOKEN_PATH: &str = "/auth/token";
 
@@ -547,7 +547,7 @@ fn refusal(e: &ExchangeError, presented: bool) -> Response {
             diag_error!(TOKEN_EXCHANGE_MINT_FAILED, error = %detail, "token-exchange mint failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "could not issue a key".into(),
+                coded(&TOKEN_EXCHANGE_MINT_FAILED, "could not issue a key").into(),
             )
         }
     };
