@@ -47,6 +47,8 @@ X01	GET	/nope	-	none	-	401	401	404	404	BETTER	gap G4: a good key on an unknown p
 X02	DELETE	/v1/chat/completions	-	wrong-method	-	401	401	405+Allow	405+Allow	BETTER	
 X03	POST	/v1/chat/completions	llm	walk:pool	oversized	401	401	413	403	BETTER	Approve refuses the key without the grant before the transport judges the body's size, as X04 (GS-1); the good key stays 413, answered, connection kept (gap G10)
 X04	POST	/v1/chat/completions	llm	walk:pool	trailers	401	401	400	403	BETTER	Approve refuses the key without the grant before the plane or the transport judges the request shape (GS-1); the good key stays 400, answered, connection kept (gap G10)
+X05	POST	/healthz	-	wrong-method	-	401	401	405+Allow	405+Allow	RIGHT	a core route's wrong method: 405 with Allow, as on a plane route (ERR-CORE-method_not_allowed); an unverified caller keeps the one 401
+X06	POST	/no/such/path	-	none	-	401	401	404	404	RIGHT	a good key on an unknown path is told 404, whatever the method
 
 v155_row	v155_route	listener	probe	body	outcome	reason
 V01	GET /api/v1/admin/admin-auth	admin	GET /api/v1/admin/admin-auth	-	answers	admin route kept in 1.6.0 (core-admin v1/json/mod.rs)

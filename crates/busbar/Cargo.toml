@@ -68,6 +68,10 @@ path = "tests/release_engine_feature.rs"
 name = "installed_carriers"
 path = "tests/installed_carriers.rs"
 
+[[test]]
+name = "blank_store_module"
+path = "tests/blank_store_module.rs"
+
 [dependencies]
 busbar-ports = { path = "../busbar-ports" }
 async-trait = { workspace = true }
