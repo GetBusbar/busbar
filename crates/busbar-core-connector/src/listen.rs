@@ -447,3 +447,38 @@ impl Listening {
 #[cfg(test)]
 #[path = "tests/listen_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn cap_listen_holds_at_its_boundary() {
+        assert_eq!(AcceptBackoff::CAP, Duration::from_millis(250));
+        let mut backoff = AcceptBackoff::default();
+        let emfile = std::io::Error::other("descriptors exhausted");
+        let delays: Vec<Duration> = (0..12)
+            .map(|_| backoff.next_delay(&emfile).expect("a delay"))
+            .collect();
+        // 5 ms doubling: the last step below the cap is 160 ms, then the cap itself, never above it.
+        assert_eq!(delays[5], Duration::from_millis(160));
+        assert!(delays[5] < AcceptBackoff::CAP);
+        assert_eq!(delays[6], AcceptBackoff::CAP, "320 ms is held at the cap");
+        assert!(delays.iter().all(|d| *d <= AcceptBackoff::CAP));
+        assert!(delays[6..].iter().all(|d| *d == AcceptBackoff::CAP));
+    }
+
+    #[test]
+    fn default_handshake_timeout_holds_at_its_boundary() {
+        assert_eq!(DEFAULT_HANDSHAKE_TIMEOUT, Duration::from_secs(10));
+        // The listener's bound when its settings name none is the configuration's own default.
+        assert_eq!(
+            DEFAULT_HANDSHAKE_TIMEOUT,
+            Duration::from_secs(
+                busbar_kernel::config::limits::default_tls_handshake_timeout_secs()
+            )
+        );
+        let limits = AcceptLimits::default();
+        assert_eq!(limits.handshake_timeout, DEFAULT_HANDSHAKE_TIMEOUT);
+    }
+}

@@ -5388,6 +5388,97 @@ mod dial_and_request_bounds {
         );
         assert!(replied.due.lock().unwrap().is_none());
     }
+
+    /// PD-LIM1: the dial's bound when no open states one is DEFAULT_OPEN_TIMEOUT (10 s), and a dial held to it
+    /// is still pending one millisecond short of it and failed at the deadline just past it.
+    #[test]
+    fn default_open_timeout_holds_at_its_boundary() {
+        assert_eq!(crate::conns::DEFAULT_OPEN_TIMEOUT, Duration::from_secs(10));
+        // Nothing stated (no dial timeout, no declared one): the dial's bound is the default, exactly.
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(async {
+                for (declared, dial, expected) in [
+                    (0, 0, crate::conns::DEFAULT_OPEN_TIMEOUT),
+                    (0, 10_000, crate::conns::DEFAULT_OPEN_TIMEOUT),
+                    (0, 10_001, Duration::from_millis(10_001)),
+                    (0, 1, Duration::from_millis(1)),
+                ] {
+                    let judge = Arc::new(PendingJudge::default());
+                    let connector = bounded_by(&judge, None);
+                    declare(&connector, "http", declared);
+                    let conn = connector
+                        .open_request(OWNER, NEED, &asking(NAMED, 0), false, dial)
+                        .expect("the judgement pends");
+                    let (bound, _) = bounds(&connector, conn);
+                    assert_eq!(
+                        bound,
+                        expected,
+                        "the dial's bound of {:?}",
+                        (declared, dial)
+                    );
+                    connector.close(OWNER, conn).unwrap();
+                }
+            });
+        // A dial held to the default bound, on the paused clock: pending at 10 s - 1 ms, failed past 10 s.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a paused runtime")
+            .block_on(
+                crate::conns::native_dial::USE_TOKIO_DIAL_CLOCK.scope((), async {
+                    let far = Silent::new();
+                    let mut conn = NativeConnection::dial(
+                        carrier(CARRIER_HTTP),
+                        NativeDial {
+                            located: locate(&format!("https://localhost:{}/", far.addr.port()))
+                                .unwrap(),
+                            addr: far.addr,
+                            also: Vec::new(),
+                            tls: Some(client_config()),
+                            anchors: None,
+                            open_timeout: crate::conns::DEFAULT_OPEN_TIMEOUT,
+                            storage: storage(),
+                            tunnel: None,
+                        },
+                    )
+                    .expect("the connect begins");
+                    let mut cx = std::task::Context::from_waker(Waker::noop());
+                    let fixture_until = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        assert!(conn.poll_flushed(&mut cx).is_pending());
+                        if far.first.lock().expect("first bytes").first().is_some() {
+                            break;
+                        }
+                        assert!(
+                            Instant::now() < fixture_until,
+                            "the loopback fixture is ready"
+                        );
+                        tokio::task::yield_now().await;
+                    }
+                    tokio::time::advance(
+                        crate::conns::DEFAULT_OPEN_TIMEOUT - Duration::from_millis(1),
+                    )
+                    .await;
+                    assert!(
+                        conn.poll_flushed(&mut cx).is_pending(),
+                        "not before the default bound"
+                    );
+                    tokio::time::advance(Duration::from_millis(2)).await;
+                    let std::task::Poll::Ready(Err(failure)) = conn.poll_flushed(&mut cx) else {
+                        panic!("the default bound ends the silent TLS handshake");
+                    };
+                    assert_eq!(
+                        failure.cause.stage,
+                        super::super::native_dial::stage::DEADLINE
+                    );
+                }),
+            );
+    }
 }
 
 // RESOLUTION FAULTS AND PROXY VERDICTS (P095-36): who failed, as the open answers it and as its reason
