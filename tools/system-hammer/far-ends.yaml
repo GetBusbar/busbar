@@ -30,7 +30,9 @@
 #             value: `{TEXT}`, `{PIECE}` and `{TARGET}` are quoted strings. Every answer is built
 #             once at start for the configured pad and chunks.
 #   routes   method, path | prefix, status [200], content_type [application/json], reply, body,
-#             results, notify
+#             results, notify, body_contains
+#   body_contains   a route that names it answers only a request whose body holds one of these
+#             substrings, and is tried before the routes that name none (two protocols on one path)
 #   reply     fixed   `body` as is, `{BASE}` the serving listener's base URL (port included)
 #             count   `body` with `{N}` the route's running count (from 1)
 #             rpc     a JSON-RPC 2.0 response: the request's `id` around `results[<method>]`, else
@@ -243,7 +245,9 @@ far_ends:
         body: '{"access_token":"hammer-minted-{N}","token_type":"Bearer","expires_in":3600}'
       - method: GET
         path: [/jwks]
-        body: '{"keys":[]}'
+        # A placeholder key set (kid k1): a scenario with a `jwt:` block replaces it with the key it draws per
+        # run and signs its tokens with (src/idp_tokens.rs); no token is pre-signed.
+        body: '{"keys":[{"kty":"RSA","kid":"k1","use":"sig","alg":"RS256","n":"v72sK3W5cn0JMv7fC9zkYnpJqUC8x3ENI31MaTkPXlXR7GLY7Tj6x-uHap1CPFOGNzHL1UUJNBTE7p2ubi-L0Ot8Tut_3o6KxCFppXFdua8bz8GK85y9LsJB9BCw7ZRDN_1IJTEzxVGy4HunOFmuuguXUhzVzb1DfICcMsxVwLWaqxD11OTwvQHc3OeqBTGoh6oL8Xf-5-8iPHsU8N_vAnSqUAi7WtUiU_y8Py-hVmu3U7gHtXaBtJCS3dV3qaCWnXHrLpEydp4eZkfEHU-_FBJmlXot_Oi-E-rRcztQECcCvvhGNloZv1sAneBuhN-RxGcXlYAUcMUMbhrT_nXpPw","e":"AQAB"}]}'
       - method: GET
         path: [/.well-known/openid-configuration]
         body: '{"issuer":"{BASE}","jwks_uri":"{BASE}/jwks","token_endpoint":"{BASE}/token"}'
@@ -294,3 +298,139 @@ far_ends:
       - method: POST
         path: [/v1/realtime/client_secrets]
         body: '{"value":"ek_hammer_0001","expires_at":4102444800,"session":{"id":"sess_hammer","object":"realtime.session","type":"realtime","model":"m-rt"}}'
+
+  # --- PGO training group 3 ---
+  # GitHub's three calls of a hosted login as `busbar-auth-github` makes them (token exchange, the
+  # user, the user's organisations), served at the mock's base for `api_base`, `token_base` and
+  # `authorize_base`. The user id 583231 and the organisation id 4242 are the grants the scenarios
+  # bind roles for.
+  - name: github
+    routes:
+      - method: POST
+        path: [/login/oauth/access_token]
+        body: '{"access_token":"hammer-github-access-token","token_type":"bearer","scope":"read:org,read:user"}'
+      - method: GET
+        path: [/user]
+        body: '{"login":"hammer-octo","id":583231,"name":"Hammer Octo"}'
+      - method: GET
+        path: [/user/orgs]
+        body: '[{"login":"hammer-org","id":4242}]'
+
+  # Microsoft Entra and Microsoft Graph as `busbar-auth-entra` dials them (login.microsoftonline.com,
+  # graph.microsoft.com), reached through the CONNECT proxy and the CA-issued leaf (the scenario's
+  # HTTPS_PROXY = {MOCK_PROXY}); routes are by path. The key set is the plugin's own test key (auth-entra
+  # src/tests/fixtures.rs IDP1, kid k1) for tenant 11111111-2222-3333-4444-555555555555; the app token and
+  # the group walk are the shapes its tests/http.rs mock answers (users/<oid>/transitiveMemberOf).
+  - name: entra
+    routes:
+      - method: GET
+        prefix: [/11111111-2222-3333-4444-555555555555/discovery/v2.0/keys]
+        body: '{"keys":[{"kty":"RSA","use":"sig","kid":"k1","n":"4qUBNmyFuqpdLeChMa-U57_mskdBJ7XTnMtAsPLRxDT6VyqvpO5BjYZrXARsMHbvtxx9FijOb19gqISRpL4E7RvKlJpSS1T-VypQKiiH5RC7RYhu2_KB5CHLdhnsKbYBfYfQsT-6g-x7fFNbZgFegu8Rg9uDOsn_ei1e49FeJKLCoJBlXJ0cdyo3U8KOH9ldtIv2LFUBamnn7J9GD9P5E3rYk8991qf5W9OflNbuN0TAFD_XQqDaoE_eLUXJVwR4PjdAfqBtl8zr1mwyRgckvOn611kJjC8eDTtm-T6pxt2ZInlNBbYU3-myZcD2tXuSQNDBIH-NPLIZH5ncOfBWLQ","e":"AQAB"}]}'
+      - method: POST
+        path: [/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token]
+        body: '{"access_token":"hammer-graph-app-token","token_type":"Bearer","expires_in":3600}'
+      - method: GET
+        prefix: [/v1.0/users/]
+        body: '{"value":[{"@odata.type":"#microsoft.graph.group","id":"a1a1a1a1-0000-0000-0000-000000000001","securityEnabled":true},{"@odata.type":"#microsoft.graph.group","id":"a1a1a1a1-0000-0000-0000-000000000002","securityEnabled":true}]}'
+
+  # Google as `busbar-auth-google-workspace` dials it (www.googleapis.com key set, admin.googleapis.com
+  # Directory); the service-account token (oauth2.googleapis.com/token) is the `idp` far end's /token. The
+  # key set is the plugin's own test key (src/tests/keys.rs GOOGLE, kid k1); the user and group answers are
+  # the shapes of its tests (user id = the tokens' sub 1234567890, customer C0123abc, in 2SV).
+  - name: google
+    routes:
+      - method: GET
+        path: [/oauth2/v3/certs]
+        body: '{"keys":[{"kty":"RSA","use":"sig","alg":"RS256","kid":"k1","n":"otO8Q_1VY5ueSzuypYVNDKD1Cjd3PIn0hkZbsKV9ZGoo6NbfjkKf2sRfvR_-rVdO-j8qY3Kze1vU60a4yjsE6CGGLPGyVPlwoWS6IJHWrd2Nt9c74LW7kNSWjp0FpuHCVlvJ5kUo3ARj7fNJe7ZQ2h2vF_9djDc9to7tQt3WeRLsSYMtj6f_9qE38IgXKp0C7ka5z8r74S2FsvJcGInZpo750e7HyLgQ5TSbnFAbWqFdjlmRHaSbUt_DPELhhXTxBcqOAq5OPhtLyVIEv5jvNT9qVpqNox1RfdKrePSNSGJ0wV4ejSQmz0VpNUJotDqJGSYi78Ptw-ZyllZzXWeWlQ","e":"AQAB"}]}'
+      - method: GET
+        prefix: [/admin/directory/v1/users/]
+        body: '{"kind":"admin#directory#user","id":"1234567890","primaryEmail":"ada@example.com","customerId":"C0123abc","suspended":false,"archived":false,"orgUnitPath":"/Engineering/Platform","isEnrolledIn2Sv":true}'
+      - method: GET
+        path: [/admin/directory/v1/groups]
+        body: '{"kind":"admin#directory#groups","groups":[{"id":"g1","email":"eng@example.com"},{"id":"g2","email":"all@example.com"}]}'
+      - method: GET
+        prefix: [/admin/directory/v1/groups/]
+        body: '{"isMember":true}'
+
+  # --- PGO training group 2 ---
+  # The cloud secret backends, as far as the secret plugins' fetch path needs them (no emulator).
+  # Every answer is one fixed body; the identities (tenant, account, secret names) the scenarios use
+  # are fixed here to match.
+  # AWS Secrets Manager: GetSecretValue is a POST to `/`, told from the a2a card POST by its body.
+  # The SecretString is a JSON object so a reference can pick a key. Allowlist the scenarios write:
+  # arn:aws:secretsmanager:us-east-1:111122223333:secret:prod/*
+  - name: aws-sm
+    routes:
+      - method: POST
+        path: [/]
+        body_contains: ['"SecretId"']
+        content_type: application/x-amz-json-1.1
+        body: '{"ARN":"arn:aws:secretsmanager:us-east-1:111122223333:secret:prod/api-key-AbCdEf","Name":"prod/api-key","VersionId":"0b1c2d3e-0000-4000-8000-000000000001","SecretString":"{\"api_key\":\"hammer-aws-key\",\"alt_key\":\"hammer-aws-alt\"}","VersionStages":["AWSCURRENT"]}'
+
+  # Azure Key Vault on a `custom` cloud (vault_suffix 127.0.0.1, so the vault is the mock itself):
+  # the Entra client-secret token for tenant 11111111-2222-3333-4444-555555555555, the managed
+  # identity (IMDS) token, and two secrets (`akv-key` whole, `akv-json` a JSON object). A vault
+  # answer's `id` must name the vault host and the secret, so it carries {BASE}.
+  - name: akv
+    routes:
+      - method: POST
+        path: [/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token]
+        body: '{"token_type":"Bearer","expires_in":3600,"access_token":"hammer-akv-token"}'
+      - method: GET
+        path: [/metadata/identity/oauth2/token]
+        body: '{"token_type":"Bearer","expires_in":"3600","access_token":"hammer-akv-imds-token"}'
+      - method: GET
+        path: [/secrets/akv-key]
+        body: '{"value":"hammer-akv-key","id":"{BASE}/secrets/akv-key/00112233445566778899aabbccddeeff","attributes":{"enabled":true}}'
+      - method: GET
+        path: [/secrets/akv-json]
+        body: '{"value":"{\"api_key\":\"hammer-akv-json\"}","id":"{BASE}/secrets/akv-json/00112233445566778899aabbccddeeff","attributes":{"enabled":true}}'
+
+  # CyberArk Conjur, account `hammer`: the host api_key login answers an access token (a JSON
+  # object with protected, payload and signature), a variable read answers its text.
+  - name: conjur
+    routes:
+      - method: POST
+        prefix: [/authn/hammer/]
+        content_type: application/json
+        body: '{"protected":"eyJhbGciOiJjb25qdXIifQ","payload":"eyJzdWIiOiJob3N0L2J1c2JhciJ9","signature":"aGFtbWVy"}'
+      - method: GET
+        prefix: [/secrets/hammer/variable/]
+        content_type: text/plain
+        body: 'hammer-conjur-key'
+
+  # CyberArk Central Credential Provider: one Accounts read, the account's properties.
+  - name: ccp
+    routes:
+      - method: GET
+        path: [/AIMWebService/api/Accounts]
+        body: '{"Content":"hammer-ccp-key","UserName":"svc-busbar","Address":"db.hammer","Safe":"Prod","Name":"app-key","PolicyID":"hammer","Folder":"Root"}'
+
+  # Google Secret Manager, reached through the mock's CONNECT proxy (HTTPS_PROXY): the metadata token
+  # (plain http, loopback) and accessSecretVersion for project hammer-proj. `gsm-key` is `hammer-gsm-key`,
+  # `gsm-json` is the JSON object {"api_key":"hammer-gsm-json"}, both base64 as the API sends them
+  # (no dataCrc32c). The service-account token POST /token is the idp far end's.
+  - name: gsm
+    routes:
+      - method: GET
+        path: [/computeMetadata/v1/instance/service-accounts/default/token]
+        body: '{"access_token":"hammer-gsm-token","expires_in":3600,"token_type":"Bearer"}'
+      - method: GET
+        path:
+          - /v1/projects/hammer-proj/secrets/gsm-key/versions/latest:access
+          - /v1/projects/hammer-proj/secrets/gsm-key/versions/1:access
+        body: '{"name":"projects/123456789/secrets/gsm-key/versions/1","payload":{"data":"aGFtbWVyLWdzbS1rZXk="}}'
+      - method: GET
+        path:
+          - /v1/projects/hammer-proj/secrets/gsm-json/versions/latest:access
+          - /v1/projects/hammer-proj/secrets/gsm-json/versions/1:access
+        body: '{"name":"projects/123456789/secrets/gsm-json/versions/1","payload":{"data":"eyJhcGlfa2V5IjoiaGFtbWVyLWdzbS1qc29uIn0="}}'
+
+  # --- PGO training group 4 ---
+  # The LDAP directory of the directory auth plugins (`busbar-auth-ldap`,
+  # `busbar-auth-active-directory`): plain TCP, not HTTP, so it has no routes. Its listener, BER codec
+  # and entries are src/mock/directory.rs; this row is its request counter (one hit per LDAP message)
+  # and names it for the mock. It states `{DIRECTORY_ADDR}` (`127.0.0.1:<port>`) to a scenario, which
+  # writes the URL itself (`ldap://{DIRECTORY_ADDR}`): the port is only known at start, so it is bound
+  # there, and the scheme is the scenario's data, not the hammer's code (core-boundary S2).
+  - name: directory

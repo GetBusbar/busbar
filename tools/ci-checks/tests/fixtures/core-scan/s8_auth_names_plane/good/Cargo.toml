@@ -1,3 +1,6 @@
 [package]
 name = "busbar-auth-header"
 version = "1.6.0"
+
+[lints.rust]
+unsafe_code = "forbid"

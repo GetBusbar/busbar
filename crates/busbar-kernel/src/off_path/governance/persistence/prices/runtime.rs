@@ -1386,3 +1386,51 @@ mod retry_tests {
         assert!(state.snapshot.entries.contains_key(&second.entry.key));
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::super::tests::{entry, runtime_book, Backend};
+    use super::*;
+
+    fn ahead(book: &PriceTableStore) -> bool {
+        book.alarms()
+            .iter()
+            .any(|alarm| alarm.contains("ms ahead of this node's clock"))
+    }
+
+    #[test]
+    fn rescan_interval_is_exactly_its_published_value() {
+        assert_eq!(RESCAN_INTERVAL, Duration::from_secs(5));
+        assert_eq!(RESCAN_INTERVAL.as_millis(), 5_000);
+    }
+
+    #[tokio::test]
+    async fn skew_ms_holds_at_its_boundary() {
+        assert_eq!(SKEW_MS, 300_000);
+        assert_eq!(SKEW_MS, 5 * 60 * 1000);
+        let (store, book) = runtime_book(Arc::new(Backend::default())).await;
+        book.stop_background().await.unwrap();
+        let own = book.own().unwrap().0;
+        // An entry starting exactly SKEW_MS ahead of this node's clock (read before the rescan,
+        // so the node's clock is never behind it) raises no alarm.
+        let first = entry(now_ms() + SKEW_MS, Some(own));
+        let first_key = first.key;
+        let mut prepare = store.prices().prepare(first, false).await.unwrap();
+        assert_eq!(
+            store.prices().submit(&mut prepare).await.unwrap(),
+            Outcome::Applied
+        );
+        book.rescan(None).await.unwrap();
+        assert!(!ahead(&book), "{:?}", book.alarms());
+        // An entry a minute past the skew raises the alarm.
+        let second = entry(now_ms() + SKEW_MS + 60_000, Some(first_key));
+        let mut prepare = store.prices().prepare(second, false).await.unwrap();
+        assert_eq!(
+            store.prices().submit(&mut prepare).await.unwrap(),
+            Outcome::Applied
+        );
+        book.rescan(None).await.unwrap();
+        assert!(ahead(&book), "{:?}", book.alarms());
+    }
+}

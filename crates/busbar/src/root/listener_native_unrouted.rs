@@ -16,13 +16,6 @@ use busbar_kernel::inbound::native::{CompletingPhysicalRequest, PhysicalRefusal}
 use super::{answer, InputError};
 use crate::root::min3_physical::NativeSlot;
 
-/// The methods the request's path does accept on this listener, when some route's path matches
-/// and no route's method does; `None` for a path no route has.
-fn allowed_methods(slot: &NativeSlot, path: &str) -> Option<u32> {
-    let methods = slot.methods_at(path);
-    (methods != 0).then_some(methods)
-}
-
 pub(super) async fn prepare(
     request: CompletingPhysicalRequest,
     slot: Option<Arc<NativeSlot>>,
@@ -30,10 +23,7 @@ pub(super) async fn prepare(
     let binding = request.binding().clone();
     // A listener with no data chain (no slot selected for this app) has nobody who could be
     // verified: every caller receives the one unverified answer.
-    let Some((slot, chain)) = slot.and_then(|slot| {
-        let chain = slot.data_chain()?;
-        Some((slot, chain))
-    }) else {
+    let Some((chain, slot)) = slot.and_then(|slot| Some((slot.data_chain()?, slot))) else {
         let response = answer::unverified(&binding, &[], None)?;
         return Ok((response, request.refuse_unrouted()?));
     };
@@ -45,10 +35,12 @@ pub(super) async fn prepare(
         return Ok((response, request.refuse_unrouted()?));
     }
     let carriers = withheld_carriers(&chain);
-    let target = match allowed_methods(&slot, answer::path_of(&binding.head().target)) {
-        Some(allow) => Target::WrongMethod { allow },
-        None => Target::NoRoute,
-    };
+    // A wrong method on a path this listener serves (a plane route, or an open or keyed core
+    // route: 1.5.5's `POST /healthz` is 405); anything else is an unknown path. `decide` tells
+    // either only to a verified caller: anyone else receives the one 401.
+    let target = slot
+        .methods_at(&binding)
+        .map_or(Target::NoRoute, |allow| Target::WrongMethod { allow });
     let mut facts = Facts::arrived(answer::presented(&binding, &carriers), false);
     let deadline = binding.deadline().ok_or(InputError::Invalid)?;
     let mono_ns = binding.mono_ns().ok_or(InputError::Invalid)?;

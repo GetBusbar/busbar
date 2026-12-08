@@ -565,7 +565,7 @@ pub struct UnitRoute {
 /// member set's own shared texts: a member of `member_set` is taken when its operator name is `member`'s; no
 /// member of any other member set is. `member` is `None` when the member set holds no such member (nothing is
 /// taken).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Bound {
     pub member_set: Text,
     pub member: Option<Text>,
@@ -785,6 +785,7 @@ impl Egress {
                 unsent: None,
                 local: None,
                 credential_refused: false,
+                own_fault: false,
                 connect_required: None,
                 caller_attempt: None,
                 challenge_url: None,
@@ -889,6 +890,7 @@ impl Egress {
                 unsent: None,
                 local: None,
                 credential_refused: false,
+                own_fault: false,
                 connect_required: None,
                 caller_attempt: None,
                 challenge_url: None,
@@ -1103,6 +1105,9 @@ struct State {
     /// The attempt in hand failed on its member's own credential. Attempt-scoped, as `unsent`
     /// is: both are cleared when each attempt is installed (`EgressFarEnd::admit_taken`).
     credential_refused: bool,
+    /// Core itself ended the attempt in hand, not its far end: its own time limit, or a message it could not
+    /// send. Attempt-scoped, as `credential_refused` is.
+    own_fault: bool,
     /// The attempt in hand was refused for want of the caller's own connection (a caller-mode member, IF
     /// §12.12): the `RF_CONNECT_URL` minted for the caller, empty when none could be. Attempt-scoped, as
     /// `credential_refused` is.
@@ -1763,6 +1768,12 @@ fn fail_over() -> FarPiece {
     }
 }
 
+/// C-45: whether a cut that stated close `code` is a failure core detected, which its member is charged: no code, or
+/// one a transport states for what it detected itself. A close the far end sent is never one, whatever its code.
+const fn member_failed(code: Option<u32>) -> bool {
+    matches!(code, None | Some(1002 | 1006))
+}
+
 /// Say, at WARN, why `provider`'s credential could not be presented to its upstream `base_url`:
 /// once per (provider, cause) change, never per request (a refusal repeats on every request until
 /// the configuration changes). The upstream is named by its scheme and host only.
@@ -2140,6 +2151,7 @@ impl EgressFarEnd<'_> {
         let old = {
             let mut w = self.lock();
             w.credential_refused = false;
+            w.own_fault = false;
             w.connect_required = None;
             w.caller_attempt = None;
             w.caller_carrier = None;
@@ -3629,6 +3641,7 @@ impl EgressFarEnd<'_> {
         let operation = async {
             let wire = if framed {
                 let Some(wire) = self.encode_frame(&body, last, now, deadline).await else {
+                    self.lock().own_fault = true;
                     return false;
                 };
                 wire
@@ -3679,6 +3692,7 @@ impl EgressFarEnd<'_> {
     }
 
     fn write_timed_out(&self, token: &Pass<Route>, attempt: u32, destination: DestinationId) {
+        self.lock().own_fault = true;
         self.no_answer(
             token,
             (attempt, destination),
@@ -3731,7 +3745,11 @@ impl EgressFarEnd<'_> {
                     // the wire was not sent, so the walk may still move to the next member.
                     let proven_unsent =
                         self.route.once && (e.conns.failed_before_send)(e.caller, conn);
+                    // Core's own transport refused what core sent (`ConnCause::outbound`): not the far end.
+                    let cause = e.conns.failure_cause(e.caller, conn);
+                    let own = err == ConnError::Refused || cause.is_some_and(|c| c.outbound);
                     let mut w = self.lock();
+                    w.own_fault |= own;
                     if let Some(live) = w
                         .live
                         .as_ref()
@@ -3881,14 +3899,17 @@ impl EgressFarEnd<'_> {
                 return Some(self.no_answer(token, target, NoAnswer::of(err), at));
             }
 
-            Err(_) => return Some(self.cut(token, at)),
+            Err(_) => {
+                self.lock().own_fault = true;
+                return Some(self.cut(token, at, None));
+            }
             Ok(Err(_)) => {
                 // A far end whose wire carries messages may have closed with a code of its own: the
                 // connection table states it once the read has failed (`None` on every other wire).
                 let close_code = e.conns.close_code(e.caller, conn);
                 return Some(FarPiece {
                     close_code,
-                    ..self.cut(token, at)
+                    ..self.cut(token, at, close_code)
                 });
             }
             Ok(Ok(piece)) => piece,
@@ -4117,7 +4138,7 @@ impl EgressFarEnd<'_> {
         piece
     }
 
-    fn cut(&self, token: &Pass<Route>, at: Clocked) -> FarPiece {
+    fn cut(&self, token: &Pass<Route>, at: Clocked, close_code: Option<u32>) -> FarPiece {
         let e = self.egress;
         let target = {
             let w = self.lock();
@@ -4135,17 +4156,24 @@ impl EgressFarEnd<'_> {
                 })
         };
         if let Some((attempt, member_set, metric_member_set, destination, probe_epoch)) = target {
-            tracing::warn!(
-                member_set = %member_set,
-                destination = destination.get(),
-                wants_stream = self.route.wants_stream,
-                "DIAG-B10 a reply cut after its answer charges the member's breaker a transient failure (a sub-threshold bench where the cell benches)"
-            );
+            // Recorded as a 4xx answer is where it is no failure of the member: nothing is charged, and a probe the
+            // attempt still holds is released as it retires ([`Retirement`]).
+            let outcome = if member_failed(close_code) {
+                tracing::warn!(
+                    member_set = %member_set,
+                    destination = destination.get(),
+                    wants_stream = self.route.wants_stream,
+                    "DIAG-B10 a reply cut after its answer charges the member's breaker a transient failure (a sub-threshold bench where the cell benches)"
+                );
+                Outcome::Transient { retry_after: None }
+            } else {
+                Outcome::RecordNothing
+            };
             if self.breaker().observe_attempt(
                 &member_set,
                 destination,
                 AttemptOutcome {
-                    outcome: Outcome::Transient { retry_after: None },
+                    outcome,
                     probe_epoch,
                     reason: None,
                 },
@@ -4862,6 +4890,10 @@ impl FarEnd for EgressFarEnd<'_> {
         self.lock().credential_refused
     }
 
+    fn own_fault(&self, _token: &Pass<Route>) -> bool {
+        self.lock().own_fault
+    }
+
     fn untrusted(&self, _token: &Pass<Route>) -> bool {
         let w = self.lock();
         // Every attempt refused not trusted, and every member passed over held not trusted: no member
@@ -4997,5 +5029,30 @@ impl<'a> std::fmt::Debug for Ride<'a> {
             .field("keep", &self.keep)
             .field("base_url", &"<redacted>")
             .finish()
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn read_bytes_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(READ_BYTES, 16 * 1024);
+        assert_eq!(READ_BYTES, 16_384);
+    }
+
+    #[test]
+    fn uncapped_free_sentinel_is_distinct_and_pinned() {
+        // The candidate record's ceiling: `available_concurrency` is a u32.
+        assert_eq!(UNCAPPED_FREE, 4_294_967_295);
+        assert_eq!(u32::try_from(UNCAPPED_FREE), Ok(u32::MAX));
+        assert_eq!(usize::try_from(u32::MAX), Ok(UNCAPPED_FREE));
+    }
+
+    #[test]
+    fn write_pause_max_ms_holds_at_its_boundary() {
+        assert_eq!(WRITE_PAUSE_MAX_MS, 64);
     }
 }

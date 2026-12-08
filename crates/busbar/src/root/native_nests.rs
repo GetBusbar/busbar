@@ -10,10 +10,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use busbar_contract::caps::ReasonCode;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::UnitKey;
 use busbar_kernel::guest::{Claimant, GuestList, Matched};
-use busbar_kernel::hook_child::{Grant, CHILD_OVER_CAP};
+use busbar_kernel::hook_child::{Grant, CHILD_OVER_CAP, CHILD_TIMED_OUT, CHILD_UNAVAILABLE};
 use busbar_kernel::host_services::{InvocationContext, KernelServices, Nest, NestReply};
 use busbar_kernel::host_units::UnitRecord;
 use busbar_kernel::plane_driver::port::{HttpHead, HttpIn, ServeIn, Served};
@@ -26,7 +27,9 @@ use busbar_kernel::plane_driver::{AuditSink, CoreAudit, HeadFields};
 use busbar_plugin_sdk::fail::refused::R_BUDGET;
 use busbar_plugin_sdk::host_side::caller::BoxFut;
 
-use super::{DispatchSnapshot, NEST_INPUT_FULL, NEST_PARENT_GONE, NEST_REPLY_MAX, NEST_UNREAD};
+use super::{
+    DispatchFrame, DispatchSnapshot, NEST_INPUT_FULL, NEST_PARENT_GONE, NEST_REPLY_MAX, NEST_UNREAD,
+};
 
 /// A host-bound child on a seat whose walk forwards nothing (it cannot be confined to the grant's
 /// target), or whose spend cap cannot be set: refused before anything is walked.
@@ -49,6 +52,8 @@ const NEST_REFUSED_ACTION: &str = "nest_refused";
 const PARENT_ADMISSION: &str = "native child has no live parent billing admission";
 /// A child nested after its parent's budget is spent: refused, nothing opened, nothing charged.
 const OVER_BUDGET: &str = "over_budget: the budget this request was admitted on is spent";
+/// A host-bound child one of its caller's other limits refuses: nothing opened, nothing charged.
+const OVER_LIMIT: &str = "over_limit: the caller's limits refuse the child";
 const MONEY_UNRECORDABLE: &str =
     "durability unavailable: the journal cannot record a child's money";
 
@@ -184,17 +189,25 @@ impl NativeNests {
             }
             // APPROVE (section 23 step 3): the operator's grant is the approval. The route this
             // table selected must be the grant's own; the caller's own grants are not consulted.
-            if !grant_selects(&constraints.grant, nest, &seat.instance) {
+            let plane = seat.driver.root_term().unwrap_or(&seat.instance);
+            if !grant_selects(&constraints.grant, nest, plane) {
                 return NestReply::Unserved(ROUTE_NOT_GRANTED);
             }
         }
-        let Some(frame) = snapshot
-            .frames
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&nest.parent)
-            .cloned()
-        else {
+        // The parent's one process admission, which the child shares: the physical request's own on the data
+        // listener, else the frame its mount retained.
+        let frame = match context.request() {
+            Some(request) => Some(DispatchFrame {
+                request: request.clone(),
+            }),
+            None => snapshot
+                .frames
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&nest.parent)
+                .cloned(),
+        };
+        let Some(frame) = frame else {
             return NestReply::Unserved(NEST_PARENT_GONE);
         };
         // A host-bound child (a hook's child grant, LEDGER S-R11) walks only the grant's target: its
@@ -215,7 +228,7 @@ impl NativeNests {
                     inner: Arc::clone(walk),
                     member: grant.target_binding.as_str().into(),
                 });
-                Some((walk, grant.max_budget_micros))
+                Some((walk, grant))
             }
         };
         let Some(billing) = &snapshot.served.billing else {
@@ -236,23 +249,32 @@ impl NativeNests {
             Ok(body) => body.into_bytes(),
             Err(_) => return NestReply::Unserved(NEST_INPUT_FULL),
         };
-        let unit = match billing.child(
-            UnitKey::new(nest.parent),
-            key,
-            &seat.lane,
-            seat.driver.usage_classes(),
-        ) {
+        let opened = match &bound {
+            Some((_, grant)) => billing.hook_child(context, seat, route, &grant.target_binding),
+            None => billing.child(
+                UnitKey::new(nest.parent),
+                key,
+                &seat.lane,
+                seat.driver.usage_classes(),
+            ),
+        };
+        let unit = match opened {
             Ok(unit) => unit,
-            Err(busbar_contract::caps::ReasonCode::OverBudget) => {
-                return NestReply::Unserved(OVER_BUDGET)
+            Err(ReasonCode::OverBudget) => return NestReply::Unserved(OVER_BUDGET),
+            Err(ReasonCode::RateLimited | ReasonCode::GroupFrozen) => {
+                return NestReply::Unserved(OVER_LIMIT)
+            }
+            // An outage: the CHILD step answers UNAVAILABLE, never DENIED.
+            Err(ReasonCode::DurabilityUnavailable | ReasonCode::Drain) => {
+                return NestReply::Unserved(CHILD_UNAVAILABLE)
             }
             Err(_) => return NestReply::Unserved(PARENT_ADMISSION),
         };
         let id = unit.ctx.key;
         // The bound child's one unit is capped before anything is walked; a cap that cannot be
         // set serves nothing and its unit is settled unspent.
-        if let Some((_, ceiling)) = &bound {
-            if billing.limit_spend(id, *ceiling).is_err() {
+        if let Some((_, grant)) = &bound {
+            if billing.limit_spend(id, grant.max_budget_micros).is_err() {
                 billing.settle(id, end_of(503, false));
                 return NestReply::Unserved(CONSTRAINTS_UNAVAILABLE);
             }
@@ -341,6 +363,10 @@ impl NativeNests {
                 tokio::select! {
                     biased;
                     () = constraints.cancellation.cancelled() => return NestReply::Failed(NEST_UNREAD),
+                    // The grant's time bounds the child itself, not only the wait for it.
+                    () = tokio::time::sleep_until(constraints.deadline.into()) => {
+                        return NestReply::Failed(CHILD_TIMED_OUT)
+                    }
                     result = serving => result,
                 }
             }
@@ -511,7 +537,9 @@ impl Reply {
                 ToClient::Head { status, fields } => {
                     state.head.get_or_insert((status, fields));
                 }
-                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => state.body.extend(bytes),
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => {
+                    state.body.extend_from_slice(&bytes)
+                }
                 ToClient::Trailers(_) | ToClient::End => {}
             }
         }
