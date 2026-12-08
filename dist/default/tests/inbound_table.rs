@@ -11,7 +11,8 @@
 //!   bytes; only `WWW-Authenticate` is a route's own, where the table says `+challenge`), save
 //!   where the route's plane states a refusal envelope: there the refusal wears that dialect's
 //!   documented 4xx (Bedrock 403), still decided before any dial;
-//! - a verified caller on an unknown path is told 404, on a wrong method 405 with `Allow`;
+//! - a verified caller on an unknown path is told 404, on a wrong method (a plane route's or a core
+//!   route's, `POST /healthz`) 405 with `Allow`;
 //! - a restricted key is refused 403 where the route judges a grant, and only there;
 //! - no "is not served" line in the boot log gives the engine's own reason.
 //!
@@ -926,8 +927,12 @@ fn judge(expect: &Expect, got: &Answered) -> Option<String> {
             got.challenge
         ));
     }
-    if expect.allow && got.allow.is_none() {
-        return Some("a 405 without Allow".into());
+    // A 405 carries `Allow` exactly where the table says `+Allow` (RFC 9110 §15.5.6).
+    if expect.status == 405 && expect.allow != got.allow.is_some() {
+        return Some(format!(
+            "expected Allow: {}, got {:?}",
+            expect.allow, got.allow
+        ));
     }
     None
 }
