@@ -2094,3 +2094,32 @@ fn a_breaker_block_naming_a_dropped_in_transport_is_judged_by_the_walks_enumerat
         assert!(refused[0].contains(word), "{word}: {refused:?}");
     }
 }
+
+/// LIM-RECOVERY_POLL (`RECOVERY_POLL` = 30 s): each recovery scan and each recovery poll
+/// [`recover_ports`] makes runs under [`within_recovery_poll`]: a step that answers 1 ms inside
+/// 30 s is answered, and a step that never answers is abandoned at exactly 30 s. Paused clock.
+#[tokio::test(start_paused = true)]
+async fn a_recovery_step_is_abandoned_at_thirty_seconds_and_not_before() {
+    let thirty = Duration::from_secs(30);
+    let tick = Duration::from_millis(1);
+    let started = tokio::time::Instant::now();
+    let answered = within_recovery_poll(async {
+        tokio::time::sleep(thirty - tick).await;
+        "answered"
+    })
+    .await;
+    assert_eq!(
+        answered,
+        Some("answered"),
+        "a step answering inside 30 s is answered"
+    );
+    assert_eq!(started.elapsed(), thirty - tick);
+    let started = tokio::time::Instant::now();
+    let abandoned = within_recovery_poll(std::future::pending::<()>()).await;
+    assert_eq!(abandoned, None, "a step that never answers is abandoned");
+    assert_eq!(
+        started.elapsed(),
+        thirty,
+        "a step that never answers is abandoned at exactly 30 s"
+    );
+}
