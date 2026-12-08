@@ -77,3 +77,59 @@ fn another_bind_error_is_skipped() {
         Ok(())
     );
 }
+
+mod limit_bounds {
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use super::super::*;
+
+    /// The probe retries every EVERY (1 s): a holder gone after 100 ms is seen free on the first
+    /// retry, one EVERY after the first try and not before.
+    #[test]
+    fn every_listen_fires_at_its_published_value() {
+        assert_eq!(EVERY, Duration::from_secs(1));
+        let serving = TcpListener::bind("127.0.0.1:0").expect("a 1.5.5 stand-in serves");
+        let address = serving.local_addr().expect("its address").to_string();
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(serving);
+            });
+            assert_eq!(probe_within(&[&address], BOUND, EVERY), Ok(()));
+        });
+        let took = started.elapsed();
+        assert!(took >= EVERY, "retried before EVERY: {took:?}");
+        assert!(took < EVERY * 2, "more than one retry: {took:?}");
+    }
+
+    /// The probe's bound is BOUND (10 s): a holder that stops 1.5 s before it passes, one that
+    /// holds on is refused LIVE_WRITER once BOUND has passed and not before.
+    #[test]
+    fn bound_listen_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(BOUND, Duration::from_secs(10));
+        let serving = TcpListener::bind("127.0.0.1:0").expect("a 1.5.5 stand-in serves");
+        let address = serving.local_addr().expect("its address").to_string();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(BOUND - Duration::from_millis(1500));
+                drop(serving);
+            });
+            assert_eq!(
+                probe_within(&[&address], BOUND, EVERY),
+                Ok(()),
+                "freed within the bound"
+            );
+        });
+        let serving = TcpListener::bind("127.0.0.1:0").expect("a 1.5.5 stand-in serves");
+        let address = serving.local_addr().expect("its address").to_string();
+        let started = Instant::now();
+        let refused = probe_within(&[&address], BOUND, EVERY).unwrap_err();
+        let took = started.elapsed();
+        assert_eq!(refused.word(), "LIVE_WRITER");
+        assert!(took >= BOUND, "refused before BOUND: {took:?}");
+        assert!(took < BOUND + EVERY * 2, "retried past BOUND: {took:?}");
+        drop(serving);
+    }
+}

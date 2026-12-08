@@ -95,3 +95,16 @@ fn a_forged_last_event_id_is_refused_counted_and_audited_like_get_audit() {
          (and audited through the same gate GET /audit uses)"
     );
 }
+
+mod limit_bounds {
+    /// AUDIT_REREAD is 1 s. The idle re-read it paces (`AuditFeed::next`) runs over the process
+    /// audit log, and a row another node appended (the case it exists for) cannot be staged
+    /// without that log's store; only the value is pinned here.
+    #[test]
+    fn audit_reread_holds_at_its_boundary() {
+        assert_eq!(
+            super::super::AUDIT_REREAD,
+            std::time::Duration::from_secs(1)
+        );
+    }
+}
