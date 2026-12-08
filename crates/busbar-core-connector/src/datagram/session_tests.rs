@@ -2254,3 +2254,57 @@ fn a_record_from_an_unverified_path_never_reaches_the_sessions_association() {
     assert!(r.sends().iter().all(|(to, _)| *to != far(2)));
     assert_eq!(r.s.dropped(), 1);
 }
+
+/// A session whose transport states `n` media lines, one per stream 1..=n.
+fn with_media_lines(n: usize) -> Rig {
+    let heads = (1..=n)
+        .map(|stream| Out::Head {
+            stream: u64::try_from(stream).expect("fits"),
+            pairs: vec![("kind", "audio")],
+        })
+        .collect();
+    let mut r = rig(Setup {
+        replies: vec![(When::Rendezvous, heads)],
+        ..Setup::default()
+    });
+    r.offer();
+    r
+}
+
+fn head_pieces(r: &Rig) -> usize {
+    r.pieces()
+        .iter()
+        .filter(|(flags, _)| *flags == plane::P_HEAD)
+        .count()
+}
+
+/// LIM-MAX_LINES: a session records MAX_LINES media lines: each stream's head is recorded and
+/// handed to the plane.
+#[test]
+fn lim_max_lines_at_limit_accepted() {
+    let r = with_media_lines(MAX_LINES);
+    assert_eq!(head_pieces(&r), MAX_LINES, "every line's head is handed on");
+    for stream in 1..=MAX_LINES {
+        assert_eq!(
+            r.s.stream_kind(u64::try_from(stream).expect("fits")),
+            Some(plane::SK_MEDIA),
+            "line {stream} is recorded"
+        );
+    }
+}
+
+/// LIM-MAX_LINES: the media line past MAX_LINES is not recorded and no head is handed on for it.
+#[test]
+fn lim_max_lines_over_limit_refused() {
+    let r = with_media_lines(MAX_LINES + 1);
+    assert_eq!(
+        head_pieces(&r),
+        MAX_LINES,
+        "only the bound's heads are handed on"
+    );
+    assert_eq!(
+        r.s.stream_kind(u64::try_from(MAX_LINES + 1).expect("fits")),
+        None,
+        "the line past the bound is not recorded"
+    );
+}
