@@ -461,6 +461,17 @@ Two writers commit once every advanced.usage_flush_interval_ms: the audit flushe
 
 **What to do:** Check the store's health and the field reason. If the store is unavailable, restore it: the engine resumes on its own. If reason names a failed journal, restart the process.
 
+<a id="audit-facts-bounded"></a>
+### BUSBAR-2061 — Captured audit facts kept as a bounded record (over the size limit or unserializable)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `audit-facts-bounded`
+
+A running request's audit facts (its identity, operation class, origin, destination, rate card, policy epoch and hooks) are captured with its unit checkpoint when it opens and at each checkpoint, and are kept whole up to 1 MiB (1048576 bytes). Facts over that size, or facts busbar failed to serialize, are never dropped: the unit keeps a bounded record in their place, a JSON object with oversize (or unserializable) set to true, bytes (the full size of the facts; for unserializable facts, the bytes written before the failure) and sha256 (the lowercase hex SHA-256 of those same bytes). The request is never cut for it. Logged once per unit, with the fields unit, kind and bytes.
+
+**What to do:** Nothing is needed for the request, which runs as normal. If it recurs, find what makes the unit's facts large (very many or very long labels or hook facts) and reduce it. Report an unserializable case as a defect.
+
 ## 3xxx — Config
 
 <a id="config-overlay-corrupt-refuse-write"></a>
