@@ -519,7 +519,7 @@ fn meet(role: SecureRole, cert: &FarCert) -> (DtlsAssociation, Vec<SecureStep>) 
     (near, seen)
 }
 
-/// A far certificate larger than this host takes is refused as a failed handshake in either role,
+/// A far certificate larger than this host takes is refused by name (`peer_cert_too_large`) in either role,
 /// even when its digest is the stated one: nothing is keyed or opened, and the association is spent.
 #[test]
 fn a_large_peer_certificate_is_refused_cleanly() {
@@ -530,13 +530,40 @@ fn a_large_peer_certificate_is_refused_cleanly() {
 
         let (mut near, seen) = meet(role, &FarCert::large());
         assert!(
-            matches!(seen.as_slice(), [SecureStep::Failed(DTLS_FAILED)]),
+            matches!(seen.as_slice(), [SecureStep::Failed("peer_cert_too_large")]),
             "{role:?}: one failure and nothing keyed or opened: {seen:?}"
         );
         assert_eq!(near.deadline(), None, "{role:?}: no timer is owed");
         let mut out = Vec::new();
-        assert_eq!(near.seal(b"x", &mut out), Err(DTLS_FAILED), "{role:?}");
+        assert_eq!(
+            near.seal(b"x", &mut out),
+            Err("peer_cert_too_large"),
+            "{role:?}"
+        );
         near.timeout(Instant::now() + Duration::from_secs(60), &mut out);
         assert!(out.is_empty(), "{role:?}: nothing more is said: {out:?}");
+    }
+}
+
+/// The limit is on the far certificate's DER: 2,048 bytes still complete the handshake and key, 2,049 are
+/// refused by name (`peer_cert_too_large`), in either role, with nothing keyed or opened.
+#[test]
+fn a_peer_certificate_of_2048_bytes_is_taken_and_of_2049_is_refused_by_name() {
+    for role in [SecureRole::Client, SecureRole::Server] {
+        let (_, seen) = meet(role, &FarCert::of_len(2048));
+        assert_eq!(failed(&seen), None, "{role:?}: {seen:?}");
+        assert!(keyed(&seen).is_some(), "{role:?}: 2,048 bytes key");
+
+        let (mut near, seen) = meet(role, &FarCert::of_len(2049));
+        assert!(
+            matches!(seen.as_slice(), [SecureStep::Failed("peer_cert_too_large")]),
+            "{role:?}: one named failure and nothing keyed or opened: {seen:?}"
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            near.seal(b"x", &mut out),
+            Err("peer_cert_too_large"),
+            "{role:?}"
+        );
     }
 }
