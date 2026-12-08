@@ -240,8 +240,8 @@ Dependency checks use `deny.toml` through internal CI. GitHub is a public source
 
 **Release signing:** every 1.6.0 release artifact (each platform archive, `SHA256SUMS`, the SBOM
 and the OpenAPI document) and every container image index is signed with the engine artifacts key,
-an ECDSA P-256 cosign key ([`release/engine-artifacts.pub`](release/engine-artifacts.pub)), and
-each signature is recorded in the Rekor transparency log. Signed SLSA v1 provenance covers
+an ECDSA P-256 cosign key ([`release/engine-artifacts.pub`](release/engine-artifacts.pub)). Each
+signature carries an RFC 3161 timestamp; no transparency log is used. Signed SLSA v1 provenance covers
 `SHA256SUMS`. Deploy images by digest. The verification steps for binaries, images and plugins are
 in [docs/verify.md](https://getbusbar.com/docs/verify/).
 
