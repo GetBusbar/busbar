@@ -26,7 +26,7 @@ pub struct AuditEntry {
     /// The resource acted on (e.g. `hook:compress`). Never a secret.
     pub resource: String,
     /// Stable outcome token: `applied` (mutation committed) | `rejected` (validation/conflict, nothing
-    /// changed).
+    /// changed) | `degraded` (the engine recorded a fault or reduced function; no write was refused).
     pub outcome: String,
     /// WHO: the authenticated principal id that attempted the mutation (`admin` for the operator
     /// token; a virtual-key id or an external module's principal id otherwise). Attribution, never a
