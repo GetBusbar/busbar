@@ -27,11 +27,9 @@ fn signals_description() -> String {
 }
 
 /// Every unit of the one list of units, in the registry's order, read from the declarations
-/// (`units::each_unit_name`): the names a unit limit and a budget's `of` take.
+/// (`plane_facts`): the names a unit limit and a budget's `of` take.
 fn unit_names() -> Vec<&'static str> {
-    let mut units = Vec::new();
-    busbar_kernel::governance::units::each_unit_name(|unit| units.push(unit));
-    units
+    crate::plane_facts::current().units
 }
 
 /// The metric keys a limit map takes, in the form's order: core's `requests`, every unit
@@ -65,7 +63,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     // The compact limit scope key is the kind of core's own member set table, never a literal here.
     // Where no plane declares one (`core_table_kind()` is empty) the forms carry no scope key at all:
     // a key built from a declared kind is omitted, never a member named "".
-    let scope = Some(busbar_kernel::endpoints::core_table_kind()).filter(|kind| !kind.is_empty());
+    let scope = Some(crate::plane_facts::current().table_kind).filter(|kind| !kind.is_empty());
     let mut branches = Vec::new();
     let budget = LimitMetric::Budget.as_str();
     let concurrent = LimitMetric::Concurrent.as_str();

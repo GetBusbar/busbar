@@ -804,6 +804,69 @@ fn normal_close_notifies_the_peer_of_an_established_dtls_leg() {
 }
 
 #[test]
+fn normal_close_notifies_the_peer_of_each_of_two_established_dtls_legs() {
+    // Two verified paths, each with its own DTLS association; path 1 is bound, path 2 is not.
+    let mut peer1 = FarEnd::new(SecureRole::Client, far(1));
+    let mut peer2 = FarEnd::new(SecureRole::Client, far(2));
+    let mut r = rig(Setup {
+        replies: vec![
+            (
+                When::Datagram,
+                vec![
+                    Out::Proven(1),
+                    Out::Bind(1, None),
+                    Out::Secure {
+                        path: 1,
+                        role: wire::DTLS_SERVER,
+                        digest: peer1.digest(),
+                    },
+                ],
+            ),
+            (
+                When::Datagram,
+                vec![
+                    Out::Proven(2),
+                    Out::Secure {
+                        path: 2,
+                        role: wire::DTLS_SERVER,
+                        digest: peer2.digest(),
+                    },
+                ],
+            ),
+        ],
+        ..Setup::default()
+    });
+    r.hear(peer1.addr, b"check", 0);
+    r.hear(peer2.addr, b"check", 0);
+    assert_eq!(r.s.security.len(), 2, "one association per leg");
+    peer1.pump(&mut r, 0);
+    peer2.pump(&mut r, 0);
+    for peer in [&peer1, &peer2] {
+        assert!(
+            peer.seen.iter().any(|s| matches!(s, SecureStep::Keyed(_))),
+            "{} is established before the close",
+            peer.addr
+        );
+    }
+
+    let now = r.at(1);
+    r.s.close(now, 1, &mut r.fx);
+    assert!(r.s.is_closed());
+    peer1.pump(&mut r, 1);
+    peer2.pump(&mut r, 1);
+    for peer in [&peer1, &peer2] {
+        assert!(
+            peer.seen.iter().any(|s| matches!(
+                s,
+                SecureStep::Failed(crate::datagram::secure::CLOSED_BY_PEER)
+            )),
+            "the peer at {} must receive authenticated DTLS close_notify on normal close",
+            peer.addr
+        );
+    }
+}
+
+#[test]
 fn a_secured_send_to_a_path_that_is_not_bound_is_dropped() {
     // A real DTLS client at path 1's address: the session is the server and states this far end's digest.
     let mut far_end = FarEnd::new(SecureRole::Client, far(1));
@@ -2190,4 +2253,40 @@ fn a_record_from_an_unverified_path_never_reaches_the_sessions_association() {
         .contains(&(2, far(2).to_string())));
     assert!(r.sends().iter().all(|(to, _)| *to != far(2)));
     assert_eq!(r.s.dropped(), 1);
+}
+
+/// The published line bound is 64 media lines per session: of 65 media heads the transport states, the first
+/// 64 are recorded (each handed up as its stream-kind head, the 64th on line 63) and the 65th is not.
+#[test]
+fn max_lines_admits_64_and_refuses_65() {
+    assert_eq!(MAX_LINES, 64);
+    let heads: Vec<Out> = (1..=65_u64)
+        .map(|stream| Out::Head {
+            stream,
+            pairs: vec![("kind", "audio")],
+        })
+        .collect();
+    let mut r = rig(Setup {
+        replies: vec![(When::Rendezvous, heads)],
+        ..Setup::default()
+    });
+    r.offer();
+    let recorded: Vec<(u32, Vec<u8>)> = r
+        .pieces()
+        .into_iter()
+        .filter(|(flags, _)| *flags == plane::P_HEAD)
+        .collect();
+    assert_eq!(recorded.len(), 64, "64 lines are recorded");
+    assert_eq!(
+        recorded[63].1,
+        stream_kind_head(
+            64,
+            plane::SK_MEDIA,
+            63,
+            "audio",
+            &pairs(&[("kind", "audio")])
+        )
+    );
+    assert_eq!(r.s.stream_kind(64), Some(plane::SK_MEDIA));
+    assert_eq!(r.s.stream_kind(65), None, "the 65th line is not recorded");
 }

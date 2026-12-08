@@ -278,15 +278,19 @@ They are **opt-in**; declaring none means one registration, one destination, no 
 
 ```yaml
 tools:
-  search-eu: { url: https://eu.search.example/mcp, pin: { mechanism: cert_spki, key: "sha256/…" } }
-  search-us: { url: https://us.search.example/mcp, pin: { mechanism: cert_spki, key: "sha256/…" } }
+  format: 2
+  servers:
+    search-eu: { url: https://eu.search.example/mcp, pin: { mechanism: cert_spki, key: "sha256/…" } }
+    search-us: { url: https://us.search.example/mcp, pin: { mechanism: cert_spki, key: "sha256/…" } }
   pools:
     search:
       members: [search-eu, search-us]   # ORDERED; the first is the primary
 
 agents:
-  planner-eu: { url: https://eu.planner.example/a2a, pin: { mechanism: unpinned } }
-  planner-us: { url: https://us.planner.example/a2a, pin: { mechanism: unpinned } }
+  format: 2
+  agents:
+    planner-eu: { url: https://eu.planner.example/a2a, pin: { mechanism: unpinned } }
+    planner-us: { url: https://us.planner.example/a2a, pin: { mechanism: unpinned } }
   pools:
     planner:
       members: [planner-eu, planner-us]

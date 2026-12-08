@@ -1265,3 +1265,123 @@ mod tests;
 #[cfg(busbar_unit_tests = "b")]
 #[path = "fleet_caps_named_tests.rs"]
 mod named_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+    use crate::persistence::contending_backend::{attach, Contending};
+    use crate::persistence::test_backend::Backend;
+    use busbar_contract::persistence::Failure;
+
+    #[test]
+    fn record_version_is_pinned() {
+        assert_eq!(RECORD_VERSION, 1);
+        let written = Record::default().encode().expect("a record encodes");
+        let text = String::from_utf8(written.clone())
+            .unwrap()
+            .replace([' ', '\n'], "");
+        assert!(text.contains("\"version\":1"), "{text}");
+        assert!(Record::decode(&written).is_ok());
+        // Any other version is not this node's record: 2 and 3 are pre-release, the rest corrupt.
+        for (version, pre_release) in [(0, false), (2, true), (3, true), (4, false)] {
+            let other = text.replace("\"version\":1", &format!("\"version\":{version}"));
+            let decoded = Record::decode(other.as_bytes());
+            if pre_release {
+                assert!(
+                    matches!(decoded, Err(Error::PreRelease)),
+                    "version {version}"
+                );
+            } else {
+                assert!(matches!(decoded, Err(Error::Corrupt)), "version {version}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_release_scan_attempts_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(PRE_RELEASE_SCAN_ATTEMPTS, 4);
+        // Three pre-release rows span two scan pages (the double pages two rows at a time); a
+        // namespace that changes under the scan's continuation makes that scan stale.
+        for (stale, found) in [(3usize, true), (4, false)] {
+            let backend = Contending::new(Arc::new(Backend::default()));
+            {
+                let mut state = backend.inner.state.lock().unwrap();
+                for n in 0..3u8 {
+                    state.rows.insert(
+                        Address {
+                            namespace: RETIRED_NS.0,
+                            key: vec![n],
+                        },
+                        Secret::new(b"pre-release".to_vec()),
+                    );
+                }
+            }
+            let core = attach(&backend).await;
+            backend.arm(0, stale);
+            let counted = pre_release_fleet_records(&core).await;
+            let starts = backend
+                .scan_starts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|namespace| **namespace == RETIRED_NS.0)
+                .count();
+            assert_eq!(
+                starts, 4,
+                "{stale} stale scans: the scan is started 4 times"
+            );
+            if found {
+                assert_eq!(
+                    counted.unwrap(),
+                    3,
+                    "the 4th scan reads the namespace whole"
+                );
+            } else {
+                assert!(
+                    matches!(counted, Err(Error::Backend(Failure::StaleScan))),
+                    "4 stale scans are an error, never none found"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn renew_attempts_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(RENEW_ATTEMPTS, 8);
+        const UNITS: &[(&str, u128)] = &[("limit_probe_points", 10)];
+        for (conflicts, lands) in [(7usize, true), (8, false)] {
+            let backend = Contending::new(Arc::new(Backend::default()));
+            let store = FleetCapStore::new(Arc::new(attach(&backend).await));
+            let figures: Figures = Figures {
+                units: std::iter::once(1u128).collect(),
+                ..Figures::default()
+            };
+            let renewals = [Renewal {
+                bucket: "group:limit-renew@day",
+                window: 1,
+                capped: Capped {
+                    caps: Caps::default(),
+                    units: UNITS,
+                },
+                ask: Ask {
+                    need: figures.clone(),
+                    want: figures,
+                },
+                floor: Figures::default(),
+            }];
+            backend.arm(conflicts, 0);
+            let renewed = store.renew(&renewals).await;
+            assert_eq!(
+                backend.commits.load(std::sync::atomic::Ordering::SeqCst),
+                8,
+                "{conflicts} conflicts: the renewal decides exactly 8 times"
+            );
+            if lands {
+                assert!(matches!(renewed.unwrap()[0], Ok((Claimed::Granted(_), _))));
+            } else {
+                assert!(matches!(renewed, Err(Error::Unsettled)));
+            }
+        }
+    }
+}

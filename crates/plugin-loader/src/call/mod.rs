@@ -552,5 +552,4 @@ pub fn at(cx: &busbar_ports::CallCx) -> Mono {
 
 #[cfg(test)]
 #[path = "../tests/forged_context_tests.rs"]
-#[deny(unsafe_code)]
 mod forged_context_tests;

@@ -141,6 +141,54 @@ fn a_host_longer_than_any_dns_name_is_refused_and_the_longest_is_located_whole()
     );
 }
 
+/// The published host bound is 255 bytes: `locate` of a 255-byte host (with the largest port) is
+/// located whole, a 256-byte host is refused with the host-length words, before anything is held.
+#[test]
+fn host_max_locates_255_bytes_and_refuses_256() {
+    assert_eq!(HOST_MAX, 255);
+    let label = "b".repeat(63);
+    let at_bound = format!("{label}.{label}.{label}.{label}");
+    assert_eq!(at_bound.len(), 255);
+    let located = locate(&format!("https://{at_bound}:65535/"))
+        .unwrap_or_else(|why| panic!("a 255-byte host is located: {why}"));
+    assert_eq!(located.authority.as_str(), format!("{at_bound}:65535"));
+    let past = format!("{at_bound}b");
+    assert_eq!(past.len(), 256);
+    assert_eq!(
+        locate(&format!("https://{past}:65535/")).map(|_| ()),
+        Err(LocateRefused::Target(
+            "the destination's host is longer than any DNS name"
+        )),
+        "a 256-byte host is refused"
+    );
+}
+
+/// The published authority bound is 261 bytes (a 255-byte host, `:` and a five-digit port): a
+/// 255-byte host with port 65535 fills it exactly, a 256-byte host is refused before the buffer is
+/// written, and written-out text of 261 bytes is held while 262 is not.
+#[test]
+fn authority_max_holds_a_255_byte_host_with_its_port() {
+    assert_eq!(AUTHORITY_MAX, 261);
+    let host = "c".repeat(255);
+    let held = Authority::of(&host, 65_535).expect("a 255-byte host with its port is held");
+    assert_eq!(held.len(), 261);
+    assert_eq!(held.as_str(), format!("{host}:65535"));
+    assert!(
+        Authority::of(&"c".repeat(256), 1).is_none(),
+        "a 256-byte host is refused"
+    );
+    let text = format!("{host}:65535");
+    assert_eq!(
+        Authority::of_text(&text).map(|a| a.len()),
+        Some(261),
+        "261 bytes of written-out authority are held"
+    );
+    assert!(
+        Authority::of_text(&format!("{text}5")).is_none(),
+        "262 bytes are not"
+    );
+}
+
 fn records(write: impl FnOnce(&mut Fixed<'_>)) -> Vec<u8> {
     let mut bytes = vec![0_u8; 4096];
     let len = {
@@ -1606,6 +1654,476 @@ mod driven {
         assert_eq!(conn.cause(), None, "nothing failed");
         assert!(!conn.live(), "a closed session carries no other exchange");
         assert!(!conn.reusable(), "and is never lent");
+    }
+
+    /// The usage message [`closing_with_a_code`]'s far end sends before its close.
+    const USAGE: &[u8] = b"usage";
+
+    /// [`answer_by_close`] on a message wire, except that the far end's first bytes are its last message
+    /// ([`USAGE`]) and its close frame, whose code they spell: 1000 ends the stream, any other code resets it,
+    /// and the session is over with it (CLOSE), so it takes no message after it.
+    fn closing_with_a_code(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Ingest(bytes) if !bytes.is_empty() => {
+                let text = std::str::from_utf8(bytes).expect("a code in digits");
+                let code: u32 = text.parse().expect("a close code");
+                sink(TransportOut::StreamBody {
+                    stream: 1,
+                    flags: wire::MSG_TEXT | wire::MSG_FIN,
+                    bytes: USAGE,
+                });
+                sink(if code == 1000 {
+                    TransportOut::StreamEnd(1)
+                } else {
+                    TransportOut::StreamReset {
+                        stream: 1,
+                        code,
+                        not_processed: false,
+                    }
+                });
+                sink(TransportOut::Close { abort: false });
+            }
+            other => answer_by_close(other, sink),
+        }
+    }
+
+    /// A message core sends after the far end's end.
+    const LATE: &[u8] = b"late";
+
+    /// [`closing_with_a_code`], as a message transport that answers the far end's close with its own close frame,
+    /// and writes the messages core sends.
+    fn answering_the_close(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Emit { stream, piece, .. } if piece & wire::E_BODY != 0 => {
+                sink(TransportOut::WirePart {
+                    stream,
+                    payload: true,
+                    bytes: LATE,
+                });
+            }
+            Call::Ingest(bytes) if !bytes.is_empty() => {
+                sink(TransportOut::WirePart {
+                    stream: 0,
+                    payload: false,
+                    bytes: b"close",
+                });
+                closing_with_a_code(call, sink);
+            }
+            other => closing_with_a_code(other, sink),
+        }
+    }
+
+    /// A message transport whose far end ends its stream with its first bytes and closes nothing.
+    fn ending_and_not_closing(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Ingest([]) => {}
+            Call::Ingest(_) => sink(TransportOut::StreamEnd(1)),
+            other => answering_the_close(other, sink),
+        }
+    }
+
+    /// A message connection to the far end at `addr`, framed by `framer`, its opening sent; its stream.
+    async fn message_session(
+        addr: SocketAddr,
+        framer: crate::need::net::Framer,
+    ) -> (NativeConnection, u64) {
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        conn.carrier.messages = true;
+        framed(&mut conn, framer);
+        let mut head = Some(head());
+        let stream = until(|cx| conn.poll_send_head(cx, &mut head, true))
+            .await
+            .expect("the head goes");
+        (conn, stream)
+    }
+
+    /// Drives `conn` until what the far end sent on `stream` waits for its reader.
+    async fn in_hand(conn: &mut NativeConnection, stream: u64) {
+        until(|cx| {
+            conn.drive();
+            conn.progress(cx).expect("the far end's last bytes");
+            if conn.has_piece(stream) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    /// The reader is handed the far end's last message ([`USAGE`]), then its close with `code`.
+    async fn last_words(conn: &mut NativeConnection, stream: u64, code: u32) {
+        let mut buf = [0_u8; 64];
+        let usage = piece(conn, stream, &mut buf)
+            .await
+            .expect("the far end's last message");
+        assert_eq!(
+            (usage.kind, &buf[..usage.len]),
+            (PieceKind::Body, USAGE),
+            "{code}: the message before the close is read"
+        );
+        let close = piece(conn, stream, &mut buf).await;
+        if code == 1000 {
+            let end = close.expect("an orderly end");
+            assert_eq!(end.kind, PieceKind::Completion);
+        } else {
+            assert!(close.is_err(), "{code}: the stream was reset");
+            assert_eq!(conn.close_code(stream), Some(code), "with its own code");
+        }
+    }
+
+    /// C-45: a message sent once the far end's close is in hand is taken and goes nowhere. It never fails the
+    /// connection, which would lose what the far end sent before its close (its last usage) and the code it
+    /// closed with: the reader is handed the message, then the close itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_after_the_far_ends_close_loses_neither_its_last_message_nor_its_code() {
+        for code in [1000_u32, 1008, 4000] {
+            let (addr, far) = plain_far_end(move |mut tcp| {
+                tcp.write_all(code.to_string().as_bytes())
+                    .expect("the last message and the close");
+                tcp.flush().expect("flushed");
+            });
+            let (mut conn, stream) = message_session(addr, closing_with_a_code).await;
+            // The far end's close is read by a drive before the send's own.
+            in_hand(&mut conn, stream).await;
+            far.join().expect("the far end");
+
+            let flags = wire::MSG_TEXT | wire::MSG_FIN;
+            let taken = until(|cx| conn.poll_send_message(cx, stream, LATE, flags)).await;
+            assert_eq!(
+                taken.ok(),
+                Some(LATE.len()),
+                "{code}: the late message is taken"
+            );
+            last_words(&mut conn, stream, code).await;
+        }
+
+        // A far end that ended its stream and did not close takes messages still: none is dropped.
+        let (addr, far) = plain_far_end(|mut tcp| {
+            tcp.write_all(b"end").expect("the stream's end");
+            tcp.set_read_timeout(Some(HANG)).expect("a bounded read");
+            let mut late = [0_u8; LATE.len()];
+            tcp.read_exact(&mut late).expect("the late message");
+            assert_eq!(late, LATE);
+        });
+        let (mut conn, stream) = message_session(addr, ending_and_not_closing).await;
+        in_hand(&mut conn, stream).await;
+        let flags = wire::MSG_TEXT | wire::MSG_FIN;
+        let taken = until(|cx| conn.poll_send_message(cx, stream, LATE, flags)).await;
+        assert_eq!(taken.ok(), Some(LATE.len()));
+        until(|cx| conn.poll_flushed(cx)).await.expect("it is sent");
+        far.join().expect("the far end read it");
+    }
+
+    /// The bytes of a long answer's messages, in an order a lost or moved piece breaks: more than two reads of
+    /// the socket ([`READ_CHUNK`]).
+    fn long_answer() -> Vec<u8> {
+        (b'a'..=b'w').cycle().take(2 * READ_CHUNK + 7_000).collect()
+    }
+
+    /// What a message transport frames of `bytes`: a leading `?` is a ping it answers with a pong, what follows is
+    /// a message, and `#` with a code after it is the close, answered with its own close frame.
+    fn frame_messages(bytes: &[u8], sink: &mut dyn FnMut(TransportOut<'_>)) {
+        let mut reply = |bytes: &[u8]| {
+            sink(TransportOut::WirePart {
+                stream: 0,
+                payload: false,
+                bytes,
+            });
+        };
+        let bytes = match bytes.strip_prefix(b"?") {
+            Some(rest) => {
+                reply(b"pong");
+                rest
+            }
+            None => bytes,
+        };
+        let close = bytes.iter().position(|byte| *byte == b'#');
+        if close.is_some() {
+            reply(b"close");
+        }
+        let message = &bytes[..close.unwrap_or(bytes.len())];
+        if !message.is_empty() {
+            sink(TransportOut::StreamBody {
+                stream: 1,
+                flags: wire::MSG_TEXT | wire::MSG_FIN,
+                bytes: message,
+            });
+        }
+        if let Some(close) = close {
+            let code = std::str::from_utf8(&bytes[close + 1..]).expect("a code in digits");
+            sink(match code.parse().expect("a close code") {
+                1000 => TransportOut::StreamEnd(1),
+                code => TransportOut::StreamReset {
+                    stream: 1,
+                    code,
+                    not_processed: false,
+                },
+            });
+            sink(TransportOut::Close { abort: false });
+        }
+    }
+
+    /// A message transport that frames all it is handed at once ([`frame_messages`]).
+    fn framing_at_once(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Ingest(bytes) if !bytes.is_empty() => frame_messages(bytes, sink),
+            other => answering_the_close(other, sink),
+        }
+    }
+
+    /// What [`framing_in_turns`] was handed and has not framed yet.
+    static UNFRAMED: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+    /// What [`framing_in_turns_secured`] was handed and has not framed yet.
+    static UNFRAMED_SECURED: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+    /// [`framing_at_once`], except that it frames at most 8 KiB a turn and asks to be woken at once for the rest
+    /// (WAKE_AT now), as a transport with a high-water mark does: its close can wait in it, off the socket.
+    fn framing_in_turns(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        frame_in_turns(&UNFRAMED, call, sink);
+    }
+
+    /// [`framing_in_turns`] with held bytes of its own, for a test that runs beside the others.
+    fn framing_in_turns_secured(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        frame_in_turns(&UNFRAMED_SECURED, call, sink);
+    }
+
+    fn frame_in_turns(
+        held: &std::sync::Mutex<Vec<u8>>,
+        call: Call<'_>,
+        sink: &mut dyn FnMut(TransportOut<'_>),
+    ) {
+        let mut held = held.lock().expect("the unframed bytes");
+        match call {
+            Call::Ingest(bytes) => held.extend_from_slice(bytes),
+            Call::Timer => {
+                let close = held.iter().position(|byte| *byte == b'#');
+                let turn = match close {
+                    Some(close) if close <= 8_192 => held.len(),
+                    _ => held.len().min(8_192),
+                };
+                let turn: Vec<u8> = held.drain(..turn).collect();
+                frame_messages(&turn, sink);
+            }
+            other => answering_the_close(other, sink),
+        }
+        if !held.is_empty() {
+            let now = busbar_plugin_sdk::host_side::host_vt::vt::mono();
+            sink(TransportOut::WakeAt(now));
+        }
+    }
+
+    /// Waits, driving nothing, until `there` holds of `conn`'s socket.
+    async fn socket_is(conn: &NativeConnection, there: impl Fn(&socket2::Socket) -> bool) {
+        let wait = async {
+            while !there(&conn.sock.socket()) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(HANG, wait).await.expect("it arrives");
+    }
+
+    /// A message connection whose far end sends `first`, which waits for its reader unread, then `rest`, then
+    /// resets. Nothing drives the connection from `first` until `rest` and the reset are both in its socket. With
+    /// `sending` a message is queued then. Answers the next drive, whose write fails.
+    async fn reset_behind(
+        framer: crate::need::net::Framer,
+        first: &'static [u8],
+        rest: Vec<u8>,
+        sending: bool,
+    ) -> (NativeConnection, u64, Result<(), NativeFailure>) {
+        let (go, told) = mpsc::channel::<()>();
+        let len = rest.len();
+        let (addr, far) = plain_far_end(move |mut tcp| {
+            tcp.write_all(first).expect("the first message");
+            told.recv_timeout(HANG).expect("the first message is read");
+            tcp.write_all(&rest).expect("the rest");
+            told.recv_timeout(HANG).expect("the rest has arrived");
+            // Dropped with no linger: the connection is reset, not ended.
+            socket2::SockRef::from(&tcp)
+                .set_linger(Some(Duration::ZERO))
+                .expect("a reset at the close");
+        });
+        let (mut conn, stream) = message_session(addr, framer).await;
+        if first.is_empty() {
+            until(|cx| conn.poll_flushed(cx))
+                .await
+                .expect("the head is on the socket");
+        } else {
+            in_hand(&mut conn, stream).await;
+        }
+        go.send(()).expect("the far end waits");
+        socket_is(&conn, |socket| {
+            let mut seen = vec![std::mem::MaybeUninit::uninit(); len + 1];
+            len == 0 || socket.peek(&mut seen).is_ok_and(|n| n == len)
+        })
+        .await;
+        go.send(()).expect("the far end waits");
+        far.join().expect("the far end");
+        socket_is(&conn, |socket| socket.peer_addr().is_err()).await;
+        if sending {
+            conn.drive();
+            conn.wire.emitting_body(stream, LATE.len() as u64);
+            let flags = wire::MSG_TEXT | wire::MSG_FIN;
+            conn.emit(stream, wire::E_BODY, flags, LATE)
+                .expect("the message is queued");
+        }
+        let driven = until(|cx| {
+            conn.drive();
+            match conn.progress(cx) {
+                Err(failure) => Poll::Ready(Err(failure)),
+                Ok(_) if conn.has_piece(stream) => Poll::Ready(Ok(())),
+                Ok(_) => Poll::Pending,
+            }
+        })
+        .await;
+        (conn, stream, driven)
+    }
+
+    /// Every message waiting on `stream`, in order, is `sent`, and its close follows with `code`.
+    async fn whole(conn: &mut NativeConnection, stream: u64, sent: &[u8], code: u32) {
+        let mut buf = vec![0_u8; READ_CHUNK];
+        let mut read = Vec::new();
+        let close = loop {
+            match piece(conn, stream, &mut buf).await {
+                Ok(part) if part.kind == PieceKind::Body => {
+                    read.extend_from_slice(&buf[..part.len]);
+                }
+                close => break close,
+            }
+        };
+        assert!(read == sent, "{code}: {} of {}", read.len(), sent.len());
+        if code == 1000 {
+            let end = close.expect("an orderly end");
+            assert_eq!(end.kind, PieceKind::Completion);
+        } else {
+            assert!(close.is_err(), "{code}: the stream was reset");
+            assert_eq!(conn.close_code(stream), Some(code), "with its own code");
+        }
+    }
+
+    /// C-45: the far end sent a long answer and its close, then reset the connection. A message core was sending
+    /// cannot be written, while the answer's first message still waits for its reader. All the far end sent before
+    /// the reset stands: its messages in order, then its close with its own code. With no close there the write's
+    /// failure is the connection's, as it always was.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_message_write_loses_nothing_the_far_end_sent_before_its_reset() {
+        for code in [1000_u32, 1008, 4000] {
+            let rest = [long_answer(), format!("#{code}").into_bytes()].concat();
+            let (mut conn, stream, driven) =
+                reset_behind(framing_at_once, b"first", rest, true).await;
+            driven.expect("the close is in hand: the write failed nothing");
+            let sent = [b"first".to_vec(), long_answer()].concat();
+            whole(&mut conn, stream, &sent, code).await;
+        }
+        let (conn, stream, driven) =
+            reset_behind(framing_at_once, b"first", long_answer(), true).await;
+        assert!(driven.is_err(), "no close: the connection failed");
+        assert!(conn.cause().is_some(), "and says why");
+        assert_eq!(conn.close_code(stream), None);
+    }
+
+    /// C-45: the same where the write that fails is the transport's own: the pong it owes the far end, with most of
+    /// the answer still in the socket, or the close frame it answers the close with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_pong_or_close_reply_loses_nothing_the_far_end_sent_before_its_reset() {
+        for code in [1000_u32, 1008, 4000] {
+            for (ping, sent) in [("?", long_answer()), ("", USAGE.to_vec())] {
+                let close = format!("#{code}");
+                let rest = [ping.as_bytes(), &sent, close.as_bytes()].concat();
+                let (mut conn, stream, driven) =
+                    reset_behind(framing_at_once, b"", rest, false).await;
+                driven.expect("the close is in hand: the write failed nothing");
+                whole(&mut conn, stream, &sent, code).await;
+            }
+        }
+    }
+
+    /// C-45: the same for a transport that frames what it was handed in turns: the close may be off the socket and
+    /// still unframed when a write fails, or when a read meets the reset itself, so the turns it asked for are
+    /// given first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_socket_waits_for_a_close_the_transport_has_not_framed_yet() {
+        for code in [1000_u32, 1008, 4000] {
+            for (first, sending) in [(&b"first"[..], true), (&b""[..], false)] {
+                let rest = [long_answer(), format!("#{code}").into_bytes()].concat();
+                let (mut conn, stream, driven) =
+                    reset_behind(framing_in_turns, first, rest, sending).await;
+                driven.expect("the close is in hand: the socket failed nothing");
+                let sent = [first.to_vec(), long_answer()].concat();
+                whole(&mut conn, stream, &sent, code).await;
+            }
+        }
+    }
+
+    /// C-45: the engine ends the session while the far end's close waits unread behind its last message. The
+    /// transport refuses any call once the session is over, so the end is not sent: the stream's close is taken and
+    /// never fails the connection, which would lose the message and the code the far end closed with.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_engines_close_after_the_far_ends_close_loses_neither_its_last_message_nor_its_code(
+    ) {
+        for code in [1000_u32, 1008, 4000] {
+            let (addr, far) = plain_far_end(move |mut tcp| {
+                tcp.write_all(code.to_string().as_bytes())
+                    .expect("the last message and the close");
+                tcp.flush().expect("flushed");
+            });
+            let (mut conn, stream) = message_session(addr, closing_with_a_code).await;
+            in_hand(&mut conn, stream).await;
+            far.join().expect("the far end");
+
+            let closed = until(|cx| conn.poll_close_stream(cx, stream)).await;
+            assert!(closed.is_ok(), "{code}: the engine's close is taken");
+            last_words(&mut conn, stream, code).await;
+        }
+    }
+
+    /// C-45: a secured carrier that ends with no close_notify is cut, but the transport holds the far end's last
+    /// messages and its close beyond its queue limit, unframed: the cut is not the connection's failure while the
+    /// turns the transport asked for would frame the close. The reader is handed every message, then the close.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cut_carrier_waits_for_a_close_the_transport_has_not_framed_yet() {
+        for code in [1000_u32, 1008, 4000] {
+            let pki = pki();
+            let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
+            let addr = listener.local_addr().expect("its address");
+            let config = pki.server();
+            let rest = [long_answer(), format!("#{code}").into_bytes()].concat();
+            let far = std::thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().expect("the dial");
+                tcp.set_read_timeout(Some(HANG)).expect("a bounded read");
+                let mut tls = rustls::ServerConnection::new(config).expect("a session");
+                let mut secure = rustls::Stream::new(&mut tls, &mut tcp);
+                secure.write_all(&rest).expect("the answer and its close");
+                secure.flush().expect("flushed");
+                // Its reader's request is read, so the carrier ends cleanly: with no close_notify.
+                let mut head = [0_u8; 4096];
+                let n = secure.read(&mut head).expect("the request");
+                assert!(n > 0, "the client closed before its request");
+            });
+            let mut conn = dial(
+                &format!("https://localhost:{}/", addr.port()),
+                addr,
+                Some(pki.client()),
+                HANG,
+                None,
+            );
+            until(|cx| conn.poll_flushed(cx))
+                .await
+                .expect("the handshake ends");
+            conn.carrier.messages = true;
+            framed(&mut conn, framing_in_turns_secured);
+            let mut head = Some(head());
+            let stream = until(|cx| conn.poll_send_head(cx, &mut head, true))
+                .await
+                .expect("the head goes");
+            whole(&mut conn, stream, &long_answer(), code).await;
+            far.join().expect("the far end");
+        }
     }
 
     /// Every E_HEAD records run [`heading`] was handed, in order.

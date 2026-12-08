@@ -219,3 +219,52 @@ mod two_replicas {
         assert!(!holds(&b, "bob"));
     }
 }
+
+fn shape_refusals(edit: impl FnOnce(&mut ProvisioningCfg)) -> Vec<String> {
+    let mut c = cfg();
+    edit(&mut c);
+    match super::check_provisioning_shape("scim", &c) {
+        Ok(()) => Vec::new(),
+        Err(refused) => refused,
+    }
+}
+
+#[test]
+fn max_link_auth_admits_n_and_refuses_n_plus_one() {
+    let auths = |n: usize| {
+        (0..n)
+            .map(|i| format!("auth-{i}").into())
+            .collect::<Vec<_>>()
+    };
+    assert!(shape_refusals(|c| c.link.as_mut().expect("link").auth = auths(16)).is_empty());
+    let refused = shape_refusals(|c| c.link.as_mut().expect("link").auth = auths(17));
+    assert_eq!(
+        refused,
+        vec![
+            "identity-providers.scim.provisioning.link.auth: 1 to 16 inbound auth instances required"
+        ]
+    );
+}
+
+#[test]
+fn max_principal_admits_n_and_refuses_n_plus_one() {
+    assert!(shape_refusals(|c| c.clients = vec!["p".repeat(256).into()]).is_empty());
+    let refused = shape_refusals(|c| c.clients = vec!["p".repeat(257).into()]);
+    assert_eq!(
+        refused,
+        vec!["identity-providers.scim.provisioning.clients[0]: each principal is 1 to 256 bytes"]
+    );
+}
+
+#[test]
+fn max_index_name_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::store::MAX_INDEX_NAME, 32);
+    assert!(
+        shape_refusals(|c| c.link.as_mut().expect("link").index = "i".repeat(32).into()).is_empty()
+    );
+    let refused = shape_refusals(|c| c.link.as_mut().expect("link").index = "i".repeat(33).into());
+    assert_eq!(
+        refused,
+        vec!["identity-providers.scim.provisioning.link.index: an index name of 1 to 32 bytes"]
+    );
+}
