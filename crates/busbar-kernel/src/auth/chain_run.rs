@@ -113,17 +113,20 @@ pub fn credential_hash(cred_headers: &[Box<str>], headers: &[Pair<'_>]) -> [u8; 
     h.finish()
 }
 
+/// Whether `pair` is one of the instance's declared credential headers.
+fn declared(cred_headers: &[Box<str>], pair: &Pair<'_>) -> bool {
+    let name = pair.name.get();
+    cred_headers.iter().any(|h| name.eq_ignore_ascii_case(h))
+}
+
 /// The credential part of the cache key: [`credential_hash`] and the rest of what a verifier is handed, declared or
 /// not: the method, path, authority and whole query, every cookie line, the client certificate and the peer's
-/// address without its port (a port is the connection's, not the caller's). An undeclared header is not covered
-/// (docs/plugins.md), and a cacheable instance is handed no body ([`verify`]). Every part is length-prefixed and only
+/// address without its port (a port is the connection's, not the caller's). A cacheable instance is handed no
+/// other header and no body ([`verify`]). Every part is length-prefixed and only
 /// the digest is kept. `None` when the request presents no declared credential header: its verdict rests on nothing
 /// the instance stated, so it neither reads, leads, follows nor fills.
 fn caller_hash(cred_headers: &[Box<str>], req: &AuthIn<'_>) -> Option<[u8; 32]> {
-    let presented = |p: &Pair<'_>| {
-        let name = p.name.get();
-        !p.value.get().is_empty() && cred_headers.iter().any(|h| name.eq_ignore_ascii_case(h))
-    };
+    let presented = |p: &Pair<'_>| !p.value.get().is_empty() && declared(cred_headers, p);
     if !req.headers.iter().any(presented) {
         return None;
     }
@@ -357,11 +360,24 @@ async fn verify(
     req: &impl RequestView,
     issued: Option<&[u8]>,
 ) -> Result<VerifyAnswer, PortError> {
-    // An instance whose verdicts can be cached states no need of the body and is handed none.
-    let bodyless = eligible(port.cred_headers().len(), port.facts());
+    // An instance whose verdicts can be cached is handed only what the key covers.
     let ask = |req: &AuthIn<'_>| {
-        let body: &[u8] = if bodyless { &[] } else { req.body };
-        port.verify(cx, &AuthIn { body, ..*req }, issued)
+        if !eligible(port.cred_headers().len(), port.facts()) {
+            return port.verify(cx, req, issued);
+        }
+        let mut headers: smallvec::SmallVec<[Pair<'_>; 4]> = smallvec::SmallVec::new();
+        for pair in req.headers {
+            if pair.name.get().eq_ignore_ascii_case("cookie") || declared(port.cred_headers(), pair)
+            {
+                headers.push(*pair);
+            }
+        }
+        let keyed = AuthIn {
+            headers: &headers,
+            body: &[],
+            ..*req
+        };
+        port.verify(cx, &keyed, issued)
     };
     match req.with_view(ask)? {
         Verify::Done(done) => done,
