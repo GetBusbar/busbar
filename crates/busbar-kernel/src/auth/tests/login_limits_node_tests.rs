@@ -965,3 +965,33 @@ fn a_full_gate_evicts_expired_latches_though_the_subject_less_latch_exists() {
         g.latched
     );
 }
+
+/// MAX_SUBJECT (256): a subject of exactly 256 bytes owns its own latch; one of 257 bytes, on a
+/// fresh gate with budget to spare, is counted on its action's subject-less latch instead.
+#[test]
+fn an_audit_subject_of_max_subject_bytes_owns_a_latch_and_one_byte_more_is_bucketed() {
+    assert_eq!(MAX_SUBJECT, 256);
+    let now = T0 - T0 % 60;
+    let at = "s".repeat(MAX_SUBJECT);
+    let mut g = AuditGate::default();
+    let decision = g.admit("auth.login_throttled", &at, 900, AuditBudget::Shared, now);
+    assert!(decision.record && !decision.bucketed, "256 bytes are keyed");
+    let held = &g.latches["auth.login_throttled"];
+    assert!(
+        held.contains_key(&at),
+        "the 256-byte subject owns its latch"
+    );
+    assert!(!held.contains_key(""));
+
+    let over = "s".repeat(MAX_SUBJECT + 1);
+    let mut g = AuditGate::default();
+    let decision = g.admit("auth.login_throttled", &over, 900, AuditBudget::Shared, now);
+    assert!(decision.record, "still recorded, never dropped");
+    assert!(decision.bucketed, "257 bytes go to the subject-less latch");
+    let held = &g.latches["auth.login_throttled"];
+    assert!(
+        !held.contains_key(&over),
+        "the 257-byte subject owns no latch"
+    );
+    assert!(held.contains_key(""), "the subject-less latch holds it");
+}
