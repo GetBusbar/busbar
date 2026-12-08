@@ -665,8 +665,9 @@ impl NativeDataRoute {
         self.admission
     }
 
-    /// Whether a served request on this route opens a unit. A route that does not is answered by
-    /// the "verified, not billed" authority ([`DataAuthorization`] completed with no allocation).
+    /// Whether money moves on this route. One where none does is answered by the "verified, not
+    /// billed" authority ([`DataAuthorization`] completed with no allocation), except a walk, which
+    /// is served on a counted unit (`admission_table::plan_charged`).
     pub fn billed(&self) -> bool {
         self.record.money == Money::Unit
     }
