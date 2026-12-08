@@ -204,3 +204,39 @@ async fn max_operations_admits_n_and_refuses_n_plus_one() {
         Some(Refusal::Malformed)
     );
 }
+
+/// LIM-MAX_MEASURED_CLASSES: a measurement naming exactly MAX_MEASURED_CLASSES classes is valid.
+#[test]
+fn lim_max_measured_classes_at_limit_accepted() {
+    assert_eq!(
+        judged(&system_evidence(class_names(MAX_MEASURED_CLASSES), 1)),
+        Ok(())
+    );
+}
+
+/// LIM-MAX_MEASURED_CLASSES: a measurement naming MAX_MEASURED_CLASSES + 1 classes is refused.
+#[test]
+fn lim_max_measured_classes_over_limit_refused() {
+    assert_eq!(
+        judged(&system_evidence(class_names(MAX_MEASURED_CLASSES + 1), 1)),
+        Err(Refusal::Malformed)
+    );
+}
+
+/// LIM-MAX_CLASS_TEXT: a class name of exactly MAX_CLASS_TEXT bytes is valid.
+#[test]
+fn lim_max_class_text_at_limit_accepted() {
+    assert_eq!(
+        judged(&system_evidence(vec!["c".repeat(MAX_CLASS_TEXT)], 1)),
+        Ok(())
+    );
+}
+
+/// LIM-MAX_CLASS_TEXT: a class name of MAX_CLASS_TEXT + 1 bytes is refused.
+#[test]
+fn lim_max_class_text_over_limit_refused() {
+    assert_eq!(
+        judged(&system_evidence(vec!["c".repeat(MAX_CLASS_TEXT + 1)], 1)),
+        Err(Refusal::Malformed)
+    );
+}

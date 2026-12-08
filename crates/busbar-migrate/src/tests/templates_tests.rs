@@ -160,3 +160,41 @@ fn proof_two_refuses_a_changed_scalar_under_a_template_slot() {
         "a changed slot was accepted: {kept:?}"
     );
 }
+
+/// A flow sequence of `items` scalars: `items + 1` YAML nodes.
+fn a_sequence_of(items: usize) -> String {
+    let mut text = String::with_capacity(items * 2 + 2);
+    text.push('[');
+    for n in 0..items {
+        if n > 0 {
+            text.push(',');
+        }
+        text.push('0');
+    }
+    text.push(']');
+    text
+}
+
+/// LIM-MAX_NODES: a document of exactly MAX_NODES YAML nodes is within the structure budget.
+#[test]
+fn lim_max_nodes_at_limit_accepted() {
+    let tree = parse(&a_sequence_of(MAX_NODES - 1), "config.yaml").expect("valid YAML");
+    let result = budget(&tree, "config.yaml");
+    assert!(
+        result.is_ok(),
+        "MAX_NODES nodes is within the budget: {result:?}"
+    );
+}
+
+/// LIM-MAX_NODES: a document of MAX_NODES + 1 YAML nodes is refused.
+#[test]
+fn lim_max_nodes_over_limit_refused() {
+    let tree = parse(&a_sequence_of(MAX_NODES), "config.yaml").expect("valid YAML");
+    match budget(&tree, "config.yaml") {
+        Err(Refusal::Config(message)) => assert!(
+            message.contains("YAML nodes"),
+            "the refusal names the node budget: {message}"
+        ),
+        other => panic!("MAX_NODES + 1 nodes is over the budget, got {other:?}"),
+    }
+}

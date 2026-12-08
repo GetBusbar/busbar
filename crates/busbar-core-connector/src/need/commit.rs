@@ -55,3 +55,41 @@ pub fn decode<'a>(recs: Records<'a>, ops: &mut [CommitOp<'a>; MAX_OPS]) -> Resul
     })
     .map_err(|_| NeedErr::Invalid)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use busbar_plugin_sdk::records::{tag, RecDelRec, Reply, Writer as _};
+
+    /// The nested records of a COMMIT of `n` REC_DEL operations.
+    fn dels(n: usize) -> Vec<u8> {
+        let mut r = Reply::new();
+        for i in 0..n {
+            let key = u32::try_from(i).expect("fits").to_le_bytes();
+            r.put_pod_tail(tag::REC_DEL, &RecDelRec { flags: 0, _r: 0 }, &key)
+                .expect("one REC_DEL");
+        }
+        r.as_bytes().to_vec()
+    }
+
+    /// LIM-MAX_OPS (connector need::commit::MAX_OPS): a COMMIT of exactly MAX_OPS operations decodes
+    /// into the fixed slots.
+    #[test]
+    fn lim_max_ops_at_limit_accepted() {
+        let bytes = dels(MAX_OPS);
+        let mut ops = [EMPTY; MAX_OPS];
+        assert_eq!(decode(Records::new(&bytes), &mut ops).ok(), Some(MAX_OPS));
+    }
+
+    /// LIM-MAX_OPS (connector need::commit::MAX_OPS): a COMMIT of MAX_OPS + 1 operations is refused
+    /// `Invalid`.
+    #[test]
+    fn lim_max_ops_over_limit_refused() {
+        let bytes = dels(MAX_OPS + 1);
+        let mut ops = [EMPTY; MAX_OPS];
+        assert_eq!(
+            decode(Records::new(&bytes), &mut ops).err(),
+            Some(NeedErr::Invalid)
+        );
+    }
+}

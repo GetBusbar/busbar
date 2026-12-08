@@ -1063,3 +1063,62 @@ fn an_image_that_uses_no_core_2_2_item_stamps_core_2_1() {
         "a plugin without the sdk feature `core-2-2` stamps core 2.1 (no workspace crate may enable it)"
     );
 }
+
+/// A manifest for a small stand-in image: an image of any other bytes fails its sha256 check, so a
+/// refusal at `sha256` shows the image passed step 1's size bound.
+#[cfg(any(unix, windows))]
+fn lim_image_manifest() -> SignedManifest {
+    crate::test_native::test_sign(
+        crate::sign::Manifest {
+            name: "lim-image".to_string(),
+            alias: "lim-image".to_string(),
+            kind: "secret".to_string(),
+            version: "1.6.0".to_string(),
+            publisher: crate::test_native::TEST_PUBLISHER.to_string(),
+            abi_version: busbar_plugin_sdk::versions::SECRET,
+            ..crate::sign::Manifest::default()
+        },
+        b"a small stand-in image",
+    )
+}
+
+/// LIM-MAX_IMAGE_BYTES: an image of exactly MAX_IMAGE_BYTES bytes passes the size bound (it is then
+/// judged on its digest, which these bytes do not match).
+#[cfg(any(unix, windows))]
+#[test]
+fn lim_max_image_bytes_at_limit_accepted() {
+    let size = usize::try_from(MAX_IMAGE_BYTES).expect("fits");
+    let refusal = verify_bytes(
+        vec![0u8; size],
+        &lim_image_manifest(),
+        &crate::test_native::test_trust("lim-image"),
+        &CryptoFacts::FACADE,
+    )
+    .err()
+    .expect("the stand-in bytes do not match the manifest digest");
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Integrity, "sha256"),
+        "an image of exactly the bound passes the size check"
+    );
+}
+
+/// LIM-MAX_IMAGE_BYTES: an image of MAX_IMAGE_BYTES + 1 bytes is refused at the size bound.
+#[cfg(any(unix, windows))]
+#[test]
+fn lim_max_image_bytes_over_limit_refused() {
+    let size = usize::try_from(MAX_IMAGE_BYTES).expect("fits") + 1;
+    let refusal = verify_bytes(
+        vec![0u8; size],
+        &lim_image_manifest(),
+        &crate::test_native::test_trust("lim-image"),
+        &CryptoFacts::FACADE,
+    )
+    .err()
+    .expect("one byte over the bound is refused");
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Integrity, "file"),
+        "the refusal is the size bound"
+    );
+}

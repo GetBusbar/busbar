@@ -2122,4 +2122,37 @@ mod tests {
             _ => Err(NeedErr::Invalid),
         }
     }
+
+    /// A COMMIT argument of `n` REC_DEL records.
+    fn commit_of_dels(n: u32) -> Vec<u8> {
+        let mut r = Reply::new();
+        for i in 0..n {
+            let head = RecDelRec { flags: 0, _r: 0 };
+            let key = i.to_le_bytes();
+            r.put_parts(tag::REC_DEL, &[head.as_bytes(), &key])
+                .expect("one REC_DEL");
+        }
+        r.as_bytes().to_vec()
+    }
+
+    /// LIM-MAX_OPS (records::commit::MAX_OPS): a COMMIT of exactly MAX_OPS operations decodes.
+    #[test]
+    fn lim_max_ops_at_limit_accepted() {
+        let bytes = commit_of_dels(commit::MAX_OPS);
+        assert!(
+            commit_records(&bytes).is_ok(),
+            "a commit of exactly the bound decodes"
+        );
+    }
+
+    /// LIM-MAX_OPS (records::commit::MAX_OPS): a COMMIT of MAX_OPS + 1 operations is refused INVALID.
+    #[test]
+    fn lim_max_ops_over_limit_refused() {
+        let bytes = commit_of_dels(commit::MAX_OPS + 1);
+        assert_eq!(
+            commit_records(&bytes).err(),
+            Some(NeedErr::Invalid),
+            "a commit past the bound is refused"
+        );
+    }
 }
