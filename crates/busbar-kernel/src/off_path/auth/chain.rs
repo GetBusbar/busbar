@@ -327,8 +327,8 @@ pub(crate) fn admin_keys_arm(app: &crate::state::App, headers: &HeaderMap, now: 
                 crate::auth::native_keys::CoreKey::admin(authority),
             )))
         }
-        Some(_) => KeysAdmin::Refused("credential_invalid"),
-        None => KeysAdmin::Refused(gov.token_refusal(token, now, None)),
+        // A data-plane key, live or not, is `credential_invalid` here (`token_refusal`).
+        _ => KeysAdmin::Refused(gov.token_refusal(token, now, None)),
     }
 }
 
