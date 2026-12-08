@@ -128,6 +128,7 @@ auth:
 providers:
   mock:
     api_key: none
+    allow_private: true
 ";
 
 /// A 1.5.5 document's llm settings: the model at the root and no flat fee. (1.5.5 dialled the

@@ -56,6 +56,7 @@ auth:
 providers:
   mock:
     api_key: none
+    allow_private: true
 models:
   test-model:
     provider: mock

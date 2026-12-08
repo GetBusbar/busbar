@@ -547,8 +547,8 @@ fn write_config(dir: &Path, far: &Far, catch: Option<u16>, (data, admin): (u16, 
          typesafe:\n  protocol: jev\n  base_url: \"http://127.0.0.1:{far}\"\n"
     );
     let mut keyed = String::from(
-        "  rt:\n    api_key: none\n  voice:\n    api_key: none\n  \
-         typesafe:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n",
+        "  rt:\n    api_key: none\n    allow_private: true\n  voice:\n    api_key: none\n    allow_private: true\n  \
+         typesafe:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n    allow_private: true\n",
     );
     let mut models = String::from("    test-model:\n      provider: rt\n");
     let mut red_pool = String::new();
@@ -556,7 +556,7 @@ fn write_config(dir: &Path, far: &Far, catch: Option<u16>, (data, admin): (u16, 
         catalog.push_str(&format!(
             "extra:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{catch}\"\n  error_map: {{}}\n"
         ));
-        keyed.push_str("  extra:\n    api_key: none\n");
+        keyed.push_str("  extra:\n    api_key: none\n    allow_private: true\n");
         models.push_str("    m-extra:\n      provider: extra\n");
         red_pool.push_str("  red:\n    members:\n      - { model: m-extra }\n");
     }
