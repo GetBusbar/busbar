@@ -90,6 +90,7 @@ async fn body(response: reqwest::Response, status: u16) -> json::Value {
 }
 
 /// The store plugin listing, answered 200.
+#[cfg(target_os = "linux")]
 async fn list(client: &reqwest::Client, url: &str) -> json::Value {
     body(
         client.get(url).bearer_auth(TOKEN).send().await.unwrap(),
@@ -99,6 +100,7 @@ async fn list(client: &reqwest::Client, url: &str) -> json::Value {
 }
 
 /// The installed-archive rows of a store listing: each row's name, file and archive digest.
+#[cfg(target_os = "linux")]
 fn archive_rows(listing: &json::Value) -> Vec<String> {
     let mut rows: Vec<String> = listing["items"]
         .as_array()
