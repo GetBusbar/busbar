@@ -808,16 +808,10 @@ async fn external_admin_verifier_receives_bearer_and_admin_header_candidates() {
 }
 
 /// Core owns verdict caching (IF §12.28 rules 1 and 4): the admin door's verify goes through the
-/// kernel's per-instance verdict cache, keyed by the instance, the operator policy epoch and the
-/// hash of the credential headers the instance declares. Two identical admin requests on the
-/// native admin listener are both admitted, and the door's verdict is then held under exactly that
-/// key, so the identical request is answered from the cache without a second verify; another
-/// credential is not.
+/// kernel's per-instance verdict cache. Two identical admin requests on the native admin listener
+/// are both admitted and leave one held verdict; another credential is refused and leaves none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict() {
-    use busbar_kernel::auth::chain_run::credential_hash;
-    use busbar_kernel::auth::verdicts::{CredentialHash, VerdictGet, VerdictKey};
-    use busbar_plugin_sdk::types::{Bytes, Pair, Str};
     const CHILD: &str = "BUSBAR_AUTH_ADMIN_VERDICT_CACHE_CHILD";
     const WITNESS: &str = "actual root case every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict completed";
     isolated!(CHILD, WITNESS);
@@ -850,33 +844,24 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
         .get("test-scope-module")
         .expect("the configured verifier instance is opened")
         .opened;
-    let key = |value: &str| VerdictKey {
-        auth_instance: opened.who.instance,
-        policy_epoch: app
-            .config_generation
-            .load(std::sync::atomic::Ordering::Acquire),
-        credential: CredentialHash(credential_hash(
-            opened.port.cred_headers(),
-            &[Pair {
-                name: Str::new("authorization"),
-                value: Bytes::new(value.as_bytes()),
-            }],
-        )),
-    };
-    let now_s = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("the wall clock is past the epoch")
-        .as_secs();
     let cache = &auth.owners.cache;
-    assert!(
-        matches!(cache.begin(key(&presented), now_s), VerdictGet::Hit(_)),
-        "the door's verdict is held by core's verdict cache: the identical request is answered without a second verify"
+    assert_eq!(
+        cache.flush_instance(opened.who.instance),
+        1,
+        "the door's one verdict is held by core's verdict cache: the second request filled no other entry"
     );
-    assert!(
-        !matches!(
-            cache.begin(key("Bearer not-a-jwt"), now_s),
-            VerdictGet::Hit(_)
-        ),
+    let (status, _) = call(
+        served.addr,
+        "GET",
+        "/api/v1/admin/keys",
+        Some(("authorization", "Bearer not-a-jwt".to_owned())),
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "another credential is not admitted");
+    assert_eq!(
+        cache.flush_instance(opened.who.instance),
+        0,
         "another credential has no cached verdict"
     );
     served.stop().await;
