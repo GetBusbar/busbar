@@ -11,7 +11,7 @@ use crate::inbound::native::tests::{app, app_with};
 use crate::persistence::journal::{BufferBudget, RuntimeJournal};
 use crate::state::AppHandle;
 
-fn reasons(not_ready: &[NotReady], code: u32) -> Vec<NotReady> {
+fn reasons(not_ready: &[NotReady], code: u16) -> Vec<NotReady> {
     not_ready
         .iter()
         .filter(|reason| reason.diagnostic.code == code)
@@ -93,6 +93,8 @@ async fn an_app_whose_probes_were_never_bound_is_not_ready_with_busbar_9028() {
 
     handle
         .set_probes(Arc::new(ProbeState::new(None)))
+        .is_ok()
+        .then_some(())
         .expect("the first binding stands");
     assert!(
         reasons(&handle.readiness(&app), 9028).is_empty(),
