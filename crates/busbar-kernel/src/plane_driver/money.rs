@@ -1030,25 +1030,11 @@ impl PlaneMoney {
         parent: UnitKey,
         expected_key: &VirtualKey,
     ) -> Result<ParentMoney, ReasonCode> {
-        let all = self.shard(parent);
-        let open = all.get(&parent).ok_or(ReasonCode::Unpriced)?;
-        if open.finished
-            || open.ledgered
-            || open.abandoned
-            || !open.fee.owner
-            || open.money.key.as_ref() != expected_key
-        {
+        let admitted = self.lineage_money(parent, expected_key)?;
+        if admitted.descendant {
             return Err(ReasonCode::Unpriced);
         }
-        let grant = open.grant.as_ref().ok_or(ReasonCode::Unpriced)?;
-        Ok(ParentMoney {
-            parent,
-            identity: open.identity.clone(),
-            money: open.money.clone(),
-            grant: grant.clone(),
-            account: open.fee.account.clone(),
-            descendant: false,
-        })
+        Ok(admitted)
     }
 
     /// The admission a native nest's child of `unit` opens under: `unit`'s own when it is a live
@@ -1188,6 +1174,7 @@ impl PlaneMoney {
     }
 
     /// Revalidate the captured parent's actual live admission and complete billing identity.
+    #[cfg(test)]
     pub fn validate_parent(
         &self,
         parent: &ParentMoney,
@@ -1213,6 +1200,7 @@ impl PlaneMoney {
     }
 
     /// Verify a unit's own governor admission at the teller's terminal authority check.
+    #[cfg(test)]
     pub fn validate_admitted(
         &self,
         unit: UnitKey,
@@ -1233,6 +1221,7 @@ impl PlaneMoney {
     }
 
     /// A registered child keeps its real admission after the parent closes. The driver marks
+    #[cfg(test)]
     pub fn validate_child(
         &self,
         parent: &ParentMoney,
