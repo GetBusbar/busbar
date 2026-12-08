@@ -1895,7 +1895,7 @@ mod headless {
                 status: 502,
                 fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
             },
-            ToClient::Body(br#"{"error":"the request failed"}"#.to_vec()),
+            ToClient::Body(br#"{"error":"the request failed"}"#.to_vec().into()),
             ToClient::End,
         ];
         let (status, _, body) = joined(headless_items(Ok(rendered), &refusal));
