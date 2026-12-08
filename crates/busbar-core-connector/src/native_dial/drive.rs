@@ -1103,6 +1103,67 @@ mod tests {
             drop(conn);
             far.join().expect("the far end");
         }
+
+        /// PD-LIM1: HANG is the open bound this module dials its far end with; it stands for the dial's
+        /// default open bound (`DEFAULT_OPEN_TIMEOUT`, 10 s). A TLS dial held to it whose far end never answers
+        /// is pending one millisecond short of it on the paused clock and fails at its deadline just past it.
+        #[tokio::test(start_paused = true)]
+        async fn hang_drive_fires_at_its_published_value() {
+            assert_eq!(HANG, Duration::from_secs(10));
+            assert_eq!(HANG, crate::conns::DEFAULT_OPEN_TIMEOUT);
+            super::super::super::USE_TOKIO_DIAL_CLOCK
+                .scope((), async {
+                    use busbar_kernel::limits::process_admission::{
+                        AdmissionClass, ProcessAdmission,
+                    };
+                    // Listening, never accepted from: the connect lands in its backlog and no TLS answer comes.
+                    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a far end");
+                    let addr = listener.local_addr().expect("its address");
+                    let tls = Arc::new(
+                        crate::tls::client::build_client_config(
+                            &busbar_contract::transport::trust::EgressTrust::default(),
+                        )
+                        .expect("a usable client config"),
+                    );
+                    let mut conn = NativeConnection::dial(
+                        NativeCarrier {
+                            instance: Arc::from("stated"),
+                            port: Arc::new(Stated),
+                            carrier: busbar_ports::plane::core_carrier::HTTP,
+                            stall_ms: None,
+                            messages: false,
+                            owned_head: Arc::from([]),
+                        },
+                        NativeDial {
+                            located: locate(&format!("https://localhost:{}/", addr.port()))
+                                .expect("a dialled scheme"),
+                            addr,
+                            also: Vec::new(),
+                            tls: Some(tls),
+                            anchors: None,
+                            open_timeout: HANG,
+                            storage: ProcessAdmission::new(1)
+                                .connection_storage(AdmissionClass::Data),
+                            tunnel: None,
+                        },
+                    )
+                    .expect("the connect begins");
+                    let mut cx = Context::from_waker(std::task::Waker::noop());
+                    for _ in 0..16 {
+                        assert!(conn.poll_flushed(&mut cx).is_pending());
+                        tokio::task::yield_now().await;
+                    }
+                    tokio::time::advance(HANG - Duration::from_millis(1)).await;
+                    assert!(conn.poll_flushed(&mut cx).is_pending(), "not before HANG");
+                    tokio::time::advance(Duration::from_millis(2)).await;
+                    let Poll::Ready(Err(failure)) = conn.poll_flushed(&mut cx) else {
+                        panic!("the open bound ends the unanswered dial");
+                    };
+                    assert_eq!(failure.cause.stage, stage::DEADLINE);
+                    drop(listener);
+                })
+                .await;
+        }
     }
 
     /// NO THREAD PER CONNECTION (P095-36): many native dials open, move bytes and close on the runtime's own
