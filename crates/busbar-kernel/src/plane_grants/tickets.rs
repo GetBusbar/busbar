@@ -289,3 +289,74 @@ impl<R: PluginRecords> Tickets for SealedTickets<R> {
         })
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod max_prefix_tests {
+    use super::*;
+    use busbar_plugin_sdk::host_side::caller::{CallStack, InstanceLimits};
+    use busbar_plugin_sdk::types::KindCode;
+
+    use crate::plugin_records::StoreRecords;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn clock() -> u64 {
+        NOW
+    }
+
+    fn caller() -> Caller<'static> {
+        Caller {
+            plugin: "plane-x",
+            kind: KindCode::Plane,
+            name: "p",
+            instance: 7,
+            slot: 0,
+            chain: 1,
+            deadline: std::time::Instant::now(),
+            stack: CallStack::default(),
+            out_of_process: false,
+            mono_ns: 0,
+            limits: InstanceLimits::default(),
+        }
+    }
+
+    fn mint(prefix: &str) -> TicketMint<'_> {
+        TicketMint {
+            subject: "alice",
+            scope: "read",
+            audience: "aud",
+            ttl_s: 60,
+            once: false,
+            prefix,
+            record: b"",
+        }
+    }
+
+    #[tokio::test]
+    async fn a_ticket_prefix_of_max_prefix_bytes_is_minted_and_one_byte_more_is_refused() {
+        assert_eq!(MAX_PREFIX, 16);
+        let records = StoreRecords::with_clock(crate::real_store::core().await, clock);
+        let t = SealedTickets::new(records, &[7u8; 32], clock).expect("a 32-byte key");
+        let who = caller();
+        // Same allowed alphabet at both lengths: only the byte count differs.
+        let at = "a".repeat(MAX_PREFIX);
+        let over = "a".repeat(MAX_PREFIX + 1);
+        let (cred, _) = t.mint(&who, mint(&at)).await.expect("16-byte prefix mints");
+        assert!(cred.starts_with(&format!("{at}{TICKET_MARKER}")));
+        assert!(
+            t.is_ticket(&cred),
+            "a 16-byte prefix is classified as a ticket"
+        );
+        assert_eq!(
+            t.mint(&who, mint(&over)).await.unwrap_err(),
+            RecordsDenied::Invalid,
+            "a 17-byte prefix is refused"
+        );
+        assert!(t.is_ticket(&format!("{at}{TICKET_MARKER}x")));
+        assert!(
+            !t.is_ticket(&format!("{over}{TICKET_MARKER}x")),
+            "a 17-byte prefix is not a ticket"
+        );
+    }
+}

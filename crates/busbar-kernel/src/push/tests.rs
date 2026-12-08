@@ -335,3 +335,59 @@ fn a_push_row_is_version_one_and_no_other_version_is_read() {
     other[0] = 2;
     assert!(super::decode(b"k".to_vec(), busbar_contract::Secret::new(other)).is_none());
 }
+
+/// MAX_PUSH_TTL_S, the longest a push is kept (the record horizon): a push asking exactly the
+/// horizon keeps it, one asking a second more is held to it, and no TTL (0) means the horizon.
+#[tokio::test]
+async fn a_push_ttl_is_kept_at_max_push_ttl_s_and_one_second_more_is_held_to_it() {
+    use crate::persistence::test_backend::{attach, Backend};
+
+    assert_eq!(super::MAX_PUSH_TTL_S, crate::plugin_records::MAX_TTL_S);
+    assert_eq!(super::MAX_PUSH_TTL_S, 30 * 24 * 60 * 60);
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let q = StorePushQueue::new(store, Arc::new(Every10s { stop_at: 8 }));
+    let under = caller("p", "ttl-under", 1);
+    q.enqueue(
+        &under,
+        super::MAX_PUSH_TTL_S - 1,
+        &push("https://callback.test/x"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        only_expiry(&q, &under).await,
+        START + super::MAX_PUSH_TTL_S - 1
+    );
+    let at = caller("p", "ttl-at", 1);
+    q.enqueue(&at, super::MAX_PUSH_TTL_S, &push("https://callback.test/x"))
+        .await
+        .unwrap();
+    assert_eq!(only_expiry(&q, &at).await, START + super::MAX_PUSH_TTL_S);
+    let over = caller("p", "ttl-over", 1);
+    q.enqueue(
+        &over,
+        super::MAX_PUSH_TTL_S + 1,
+        &push("https://callback.test/x"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        only_expiry(&q, &over).await,
+        START + super::MAX_PUSH_TTL_S,
+        "a TTL past the horizon is held to it"
+    );
+    let none = caller("p", "ttl-none", 1);
+    q.enqueue(&none, 0, &push("https://callback.test/x"))
+        .await
+        .unwrap();
+    assert_eq!(only_expiry(&q, &none).await, START + super::MAX_PUSH_TTL_S);
+}
+
+/// The expiry (UNIX seconds) of `who`'s one queued push.
+async fn only_expiry(q: &StorePushQueue, who: &Caller<'_>) -> u64 {
+    let rows = q.rows(who).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    rows[0].expires_at
+}
