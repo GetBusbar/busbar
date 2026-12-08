@@ -2872,3 +2872,77 @@ async fn refused_children_racing_their_parents_end_leave_the_request_count_exact
         );
     }
 }
+
+/// An accounting store that cannot be read is an outage, never a quota fact: whatever the key's
+/// chain holds (here a group with a spend budget), every store read error refuses the admission
+/// as `AccountingUnavailable`, fail closed, naming no group, no budget and no wait. Never the
+/// chain's budget refusal, never a missing group.
+#[tokio::test]
+async fn an_unreadable_accounting_store_refuses_unavailable_never_a_budget() {
+    use busbar_contract::persistence::{
+        BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Decision, Failure, Page,
+        PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// The in-tree store, whose every read fails once `down` is set.
+    struct Unreadable {
+        inner: Arc<dyn PersistenceBackend>,
+        down: AtomicBool,
+    }
+    impl PersistenceBackend for Unreadable {
+        fn info(&self) -> BackendInfo {
+            self.inner.info()
+        }
+        fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+            if self.down.load(Ordering::SeqCst) {
+                return Box::pin(async { Err(Failure::Unavailable) });
+            }
+            self.inner.read(request)
+        }
+        fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+            self.inner.scan(request)
+        }
+        fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+            self.inner.clock(dataset)
+        }
+        fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
+            self.inner.commit(prepared, key)
+        }
+    }
+
+    let backend = Arc::new(Unreadable {
+        inner: crate::real_store::native_backend().await,
+        down: AtomicBool::new(false),
+    });
+    let shared: Arc<dyn PersistenceBackend> = backend.clone();
+    let g = GovState::new_with_core(crate::real_store::core_over(shared).await, None, None)
+        .await
+        .expect("native Store constructs");
+    let cm = model(&[(
+        "g",
+        group_cfg(
+            None,
+            true,
+            vec![limit(LimitMetric::Budget, 1_000, Some(LimitWindow::Day))],
+        ),
+    )]);
+    let k = key("vk_store_down", Some("g"));
+
+    backend.down.store(true, Ordering::SeqCst);
+    let refused = g
+        .check_observation_admission(
+            &cm,
+            &k,
+            "",
+            busbar_kernel_ledger::cost::FeeUnits::EVERY,
+            1_700_000_000,
+        )
+        .await;
+    // Read by its name, so this test builds before the variant exists (red-proof).
+    assert_eq!(
+        format!("{refused:?}"),
+        "Err(AccountingUnavailable)",
+        "a store read error is AccountingUnavailable, never the budget's refusal"
+    );
+}
