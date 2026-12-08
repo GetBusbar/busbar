@@ -2524,7 +2524,7 @@ async fn a_session_whose_far_end_fails_before_any_metered_unit_releases_its_hold
     let gone = || Step::Caller(ClientEvent::Gone);
     let seventy = || It::Usage("text_tokens_in", 70);
 
-    for code in [1001, 1006, 1011, 1012, 1013, 1014]
+    for code in [1001, 1002, 1006, 1011, 1012, 1013, 1014]
         .map(Some)
         .into_iter()
         .chain([None])
@@ -2541,7 +2541,7 @@ async fn a_session_whose_far_end_fails_before_any_metered_unit_releases_its_hold
     let spent = charged(101, vec![far_fails()], beside, None).await;
     assert_eq!(spent, BOTH, "(b) a metered unit stated with the fee");
 
-    for code in [1000, 1002, 1003, 1005, 1007, 1008, 1009, 3000, 4000, 4999] {
+    for code in [1000, 1003, 1005, 1007, 1008, 1009, 3000, 4000, 4999] {
         let spent = charged(101, vec![far_fails()], vec![accept(), over()], Some(code)).await;
         assert_eq!(spent, FEE, "(c) close code {code}");
         // The plane was still sending when the far end closed: the code decides all the same.
