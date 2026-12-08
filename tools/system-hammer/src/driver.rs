@@ -51,6 +51,9 @@ pub struct Req {
     pub expect_contains: Option<Vec<u8>>,
     /// Relative weight in the case's mix.
     pub weight: u32,
+    /// Signs each send (its date, its message id): a credential that is a signature over the
+    /// request itself (an AWS V4 signature, a signed delivery).
+    pub sign: Option<Arc<crate::sign::Signer>>,
 }
 
 /// The traffic shape.
@@ -209,6 +212,8 @@ struct Prepared {
     body: Bytes,
     expect_status: u16,
     expect_contains: Option<Vec<u8>>,
+    /// The signer and what it signs over: the authority and the path as sent.
+    sign: Option<(Arc<crate::sign::Signer>, String, String)>,
 }
 
 /// A request path the driver sends as written: an absolute path with an optional query.
@@ -264,6 +269,10 @@ fn prepare(plan: &Plan) -> Result<Vec<Prepared>, String> {
                 body: r.body.clone(),
                 expect_status: r.expect_status,
                 expect_contains: r.expect_contains.clone(),
+                sign: r
+                    .sign
+                    .as_ref()
+                    .map(|s| (s.clone(), authority.clone(), r.path.clone())),
             })
         })
         .collect()
@@ -332,6 +341,15 @@ async fn exchange(
     *req.method_mut() = p.method.clone();
     *req.uri_mut() = p.uri.clone();
     *req.headers_mut() = p.headers.clone();
+    if let Some((signer, authority, path)) = &p.sign {
+        signer.apply(
+            authority,
+            p.method.as_str(),
+            path,
+            req.headers_mut(),
+            &p.body,
+        );
+    }
     let resp = match sender {
         Sender::H1(s) => {
             s.ready().await?;
@@ -675,6 +693,7 @@ mod tests {
             expect_status: 200,
             expect_contains: None,
             weight: 1,
+            sign: None,
         }
     }
 
@@ -722,6 +741,7 @@ mod tests {
                 body: Bytes::new(),
                 expect_status: 200,
                 expect_contains: None,
+                sign: None,
             }],
             1,
         );
@@ -805,6 +825,7 @@ mod tests {
             body: Bytes::new(),
             expect_status: 200,
             expect_contains: Some(b"hammer-ok".to_vec()),
+            sign: None,
         };
         let miss =
             |status: u16| -> Result<Result<Exchange, hyper::Error>, tokio::time::error::Elapsed> {

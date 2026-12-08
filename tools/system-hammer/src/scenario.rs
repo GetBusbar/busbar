@@ -37,6 +37,8 @@ pub struct Scenario {
     pub docker: Vec<DockerService>,
     #[serde(default)]
     pub mock: MockConfig,
+    #[serde(default)]
+    pub jwt: Vec<crate::idp_tokens::JwtSpec>,
     pub config: String,
     #[serde(default)]
     pub config_1_5: Option<String>,
@@ -105,6 +107,24 @@ pub enum Step {
         /// that binds one admits only a key minted for it.
         #[serde(default)]
         audience: Option<String>,
+        /// Credential kinds the mint issues beside the token (`issue: [<kind>]`).
+        #[serde(default)]
+        issue: Vec<String>,
+        /// Variables bound to fields of the first issued credential (`public_id`, `secret`): the
+        /// AWS access key id and secret access key of an issued AWS credential.
+        #[serde(default)]
+        save_issued: BTreeMap<String, String>,
+    },
+    /// Hosted browser sign-in, `repeat` times: `GET /auth/token?method=<method>` (the redirect
+    /// and its login cookie), then the provider's return `GET /auth/token?code=<code>&state=<the
+    /// state of the redirect>` with that cookie. Every return must answer `expect`.
+    HostedLogin {
+        method: String,
+        code: String,
+        #[serde(default = "one")]
+        repeat: usize,
+        #[serde(default = "ok200")]
+        expect: u16,
     },
     /// The audience-bound bearer a plane's own ingress takes: the minted key's
     /// claims plus `a: <aud>`, re-signed with the node signing key.
@@ -210,6 +230,10 @@ pub struct ReqSpec {
     pub contains: Option<String>,
     #[serde(default = "w1")]
     pub weight: u32,
+    /// Sign each send (an AWS V4 signature, a signed delivery): a credential that is a signature over the
+    /// request, fresh per request. See `sign.rs`.
+    #[serde(default)]
+    pub sign: Option<crate::sign::SignSpec>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -294,6 +318,51 @@ pub(crate) fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serd
         with_snippet: false,
     };
     serde_saphyr::from_str_with_options(text, options)
+}
+
+impl Scenario {
+    /// Mint the credentials and matching mock responses used when compiling this scenario's requests.
+    pub fn auth_fixture_vars(
+        &self,
+        mock: &mut MockConfig,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut vars = crate::idp_tokens::vars(&self.jwt, &mut mock.jwks)
+            .map_err(|error| format!("test JWTs: {error}"))?;
+        {
+            use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+            use base64::Engine as _;
+            let mut bytes = [0u8; 32];
+            SystemRandom::new()
+                .fill(&mut bytes)
+                .map_err(|_| "generating the mock signing key failed")?;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            vars.insert("RANDOM_KEY_B64".into(), encoded);
+        }
+        let (key_id, secret) = random_aws_credentials()?;
+        vars.insert("RANDOM_AWS_ACCESS_KEY_ID".into(), key_id);
+        vars.insert("RANDOM_AWS_SECRET_KEY".into(), secret);
+        Ok(vars)
+    }
+}
+
+/// An AWS access key id and secret access key in AWS's formats, drawn for this run only: the far
+/// ends and the gateway's AWS signers need well-formed values, and no AWS credential (real or the
+/// documentation's example) is written in the tree.
+fn random_aws_credentials() -> Result<(String, String), String> {
+    use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+    use base64::Engine as _;
+    const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut id = [0u8; 16];
+    let mut secret = [0u8; 30];
+    let rng = SystemRandom::new();
+    rng.fill(&mut id)
+        .and_then(|()| rng.fill(&mut secret))
+        .map_err(|_| "generating the mock AWS credentials failed")?;
+    let mut key_id = String::with_capacity(20);
+    key_id.push_str("AKIA");
+    key_id.extend(id.iter().map(|b| char::from(BASE32[usize::from(b & 31)])));
+    let secret = base64::engine::general_purpose::STANDARD.encode(secret);
+    Ok((key_id, secret))
 }
 
 pub fn scenarios_dir() -> PathBuf {
@@ -401,6 +470,12 @@ pub fn to_req(r: &ReqSpec, vars: &BTreeMap<String, String>) -> Result<Req, Strin
     }
     let path = fill(&r.path, &v);
     crate::driver::check_path(&path)?;
+    let sign = match &r.sign {
+        Some(spec) => Some(std::sync::Arc::new(crate::sign::Signer::from_spec(
+            spec.filled(|t| fill(t, &v)),
+        )?)),
+        None => None,
+    };
     Ok(Req {
         method,
         path,
@@ -409,6 +484,7 @@ pub fn to_req(r: &ReqSpec, vars: &BTreeMap<String, String>) -> Result<Req, Strin
         expect_status: r.expect,
         expect_contains: r.contains.as_ref().map(|c| fill(c, &v).into_bytes()),
         weight: r.weight,
+        sign,
     })
 }
 
@@ -472,6 +548,7 @@ pub fn expand_matrix(m: &Matrix) -> Result<Vec<CaseSpec>, String> {
                             pad,
                             expect: 200,
                             contains: Some(contains.into()),
+                            sign: None,
                             weight: 1,
                         };
                         let mut direct_headers = BTreeMap::new();
@@ -486,6 +563,7 @@ pub fn expand_matrix(m: &Matrix) -> Result<Vec<CaseSpec>, String> {
                             expect: 200,
                             contains: None,
                             weight: 1,
+                            sign: None,
                         };
                         out.push(CaseSpec {
                             name,
@@ -702,9 +780,11 @@ mod tests {
             for m in &s.matrix {
                 expand_matrix(m).unwrap();
             }
+            let mut mock = s.mock.clone();
+            let vars = s.auth_fixture_vars(&mut mock).unwrap();
             for c in &s.cases {
                 for r in &c.requests {
-                    to_req(r, &BTreeMap::new()).unwrap();
+                    to_req(r, &vars).unwrap();
                 }
             }
             // The mix scenario's description claims coverage of every
