@@ -675,3 +675,63 @@ async fn caller_reading_absent_takes_one_fresh_nonzero_reading() {
         "no caller reading: core takes one, never hands 0 as a time"
     );
 }
+
+// ---- PD-LIM2TA: LOGIN_TTL_S, a BEGIN's login state lives exactly its TTL on the store's clock ----
+
+/// A rig over a test backend whose store clock the test moves; `begun` is the store's clock at BEGIN.
+async fn lim_login_ttl_begun() -> (
+    Arc<crate::persistence::test_backend::Backend>,
+    Rig,
+    StoreConnections<StoreRecords>,
+    String,
+    u64,
+) {
+    let backend = Arc::new(crate::persistence::test_backend::Backend::default());
+    let mut rig = Rig::new().await;
+    rig.store = Arc::new(crate::persistence::test_backend::attach(Arc::clone(&backend)).await);
+    let conns = rig.replica();
+    let begun = backend.now.load(std::sync::atomic::Ordering::SeqCst);
+    conns
+        .begin(&plane(), "alice", "upstream-x", Some("/done"))
+        .await
+        .expect("BEGIN answers the authorization URL");
+    let state_key = rig.state_key();
+    (backend, rig, conns, state_key, begun)
+}
+
+#[tokio::test]
+async fn lim_login_ttl_s_at_limit_accepted() {
+    let (backend, _rig, conns, state_key, begun) = lim_login_ttl_begun().await;
+    backend
+        .now
+        .store(begun + LOGIN_TTL_S - 1, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        conns
+            .callback(CALLBACK, &format!("code=abc&state={state_key}"))
+            .await,
+        CallbackAnswer::Connected {
+            location: "/done".into()
+        },
+        "the last second of the login state's TTL still completes the connection"
+    );
+}
+
+#[tokio::test]
+async fn lim_login_ttl_s_over_limit_refused() {
+    let (backend, _rig, conns, state_key, begun) = lim_login_ttl_begun().await;
+    backend
+        .now
+        .store(begun + LOGIN_TTL_S, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        conns
+            .callback(CALLBACK, &format!("code=abc&state={state_key}"))
+            .await,
+        CallbackAnswer::SecurityCheck,
+        "once the TTL has run the login state is gone: the security-check page"
+    );
+    assert_eq!(
+        conns.status(&plane(), "alice", "upstream-x").await,
+        ConnStatus::None,
+        "and nothing is stored"
+    );
+}

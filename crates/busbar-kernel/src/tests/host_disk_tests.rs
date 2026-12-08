@@ -432,3 +432,48 @@ fn max_words_bytes_admits_n_and_refuses_n_plus_one() {
         "a 555-byte fault is cut to 256"
     );
 }
+
+// ---- PD-LIM2TA: host_disk MAX_KEEP at and over its boundary, against the real constant ----
+
+/// Rotate `MAX_KEEP + 6` times asking `asked` archives; answer the highest archive number kept.
+fn lim_rotated_keeping(asked: u32) -> u32 {
+    let d = dir(&format!("lim-maxkeep-{asked}"));
+    let file = d.join("log");
+    let path = file.display().to_string();
+    let rotations = MAX_KEEP + 6;
+    for i in 0..rotations {
+        std::fs::write(&file, format!("{i}")).unwrap();
+        let (renamed, faults, _) = rotate(&path, asked);
+        assert!(renamed, "rotation {i} of keep {asked}");
+        assert_eq!(faults, 0);
+    }
+    let mut highest = 0;
+    while Path::new(&format!("{path}.{}", highest + 1)).exists() {
+        highest += 1;
+    }
+    assert_eq!(
+        std::fs::read_to_string(format!("{path}.{highest}")).unwrap(),
+        format!("{}", rotations - highest),
+        "the oldest kept archive is the one {highest} rotations back"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+    highest
+}
+
+#[test]
+fn lim_max_keep_host_disk_at_limit_accepted() {
+    assert_eq!(
+        lim_rotated_keeping(MAX_KEEP),
+        MAX_KEEP,
+        "a rotation asked to keep MAX_KEEP archives keeps all of them"
+    );
+}
+
+#[test]
+fn lim_max_keep_host_disk_over_limit_refused() {
+    assert_eq!(
+        lim_rotated_keeping(MAX_KEEP + 1),
+        MAX_KEEP,
+        "a rotation asked to keep one more than MAX_KEEP is held to MAX_KEEP"
+    );
+}

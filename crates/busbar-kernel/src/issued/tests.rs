@@ -165,3 +165,24 @@ fn max_carrier_field_admits_n_and_refuses_n_plus_one() {
         "a 129-byte carrier name is refused with the published bound: {refused}"
     );
 }
+
+// ---- PD-LIM2TA: MAX_CARRIER_FIELD at and over its boundary, against the real constant ----------
+
+#[test]
+fn lim_max_carrier_field_at_limit_accepted() {
+    let at_limit = "a".repeat(MAX_CARRIER_FIELD);
+    let carriers = KeyCarriers::configured(&[at_limit.as_str()])
+        .expect("a carrier name of MAX_CARRIER_FIELD bytes is admitted");
+    assert_eq!(carriers.names().collect::<Vec<_>>(), [at_limit.as_str()]);
+}
+
+#[test]
+fn lim_max_carrier_field_over_limit_refused() {
+    let over = "a".repeat(MAX_CARRIER_FIELD + 1);
+    let refused = KeyCarriers::configured(&[over.as_str()])
+        .expect_err("a carrier name one byte over MAX_CARRIER_FIELD is refused");
+    assert!(
+        refused.contains(&format!("1 to {MAX_CARRIER_FIELD} bytes")),
+        "the refusal states the bound: {refused}"
+    );
+}

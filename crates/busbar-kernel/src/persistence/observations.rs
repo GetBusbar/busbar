@@ -1110,6 +1110,46 @@ mod limit_bounds {
             .unwrap();
     }
 
+    /// A store with one bound scope holding `n` distinct components, each submitted once.
+    async fn lim_scope_with_components(n: usize) -> (ObservationStore, ScopeId, BoundScope) {
+        let owner = store().await;
+        let id = owner.create_scope(binding("principal")).await.unwrap();
+        let scope = owner
+            .bind_scope(id, binding("principal").identity())
+            .await
+            .unwrap();
+        for (i, at) in (0..n).zip(110u64..) {
+            owner
+                .submit(&scope, &final_usage(id, &format!("component-{i}"), 1), at)
+                .await
+                .unwrap_or_else(|e| panic!("component {} of {n}: {e:?}", i + 1));
+        }
+        (owner, id, scope)
+    }
+
+    #[tokio::test]
+    async fn lim_max_components_at_limit_accepted() {
+        let (owner, id, scope) = lim_scope_with_components(MAX_COMPONENTS - 1).await;
+        owner
+            .submit(&scope, &final_usage(id, "component-last", 1), 300)
+            .await
+            .expect("the MAX_COMPONENTS-th component of a scope is accepted");
+    }
+
+    #[tokio::test]
+    async fn lim_max_components_over_limit_refused() {
+        let (owner, id, scope) = lim_scope_with_components(MAX_COMPONENTS).await;
+        assert!(
+            matches!(
+                owner
+                    .submit(&scope, &final_usage(id, "component-over", 1), 300)
+                    .await,
+                Err(Error::Budget)
+            ),
+            "a component past MAX_COMPONENTS is refused"
+        );
+    }
+
     #[tokio::test]
     async fn max_revisions_per_scope_admits_n_and_refuses_n_plus_one() {
         assert_eq!(MAX_REVISIONS_PER_SCOPE, 4096);

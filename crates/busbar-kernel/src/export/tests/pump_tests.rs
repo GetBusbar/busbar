@@ -2473,3 +2473,103 @@ fn resend_cap_is_exactly_its_published_value() {
         );
     }
 }
+
+// ---- PD-LIM2TA: one delivered line set's bounds (MAX_BATCH_LINES, MAX_BATCH_BYTES) -------------
+
+/// A prepared (not yet pumping) door over a fresh double, so every queued line is there when the
+/// first line set is cut.
+fn lim_prepared() -> (Arc<PortDoor>, Receiver<Call>) {
+    let (port, rx) = Double::new(&[x::STREAM_LOGS]);
+    let door = PortDoor::prepare(
+        "lim-batch",
+        port,
+        Disk::at(0).bound(),
+        &InstanceLimits::default(),
+        Arc::new(Observations::default()),
+        clock(),
+    );
+    (door, rx)
+}
+
+#[test]
+fn lim_max_batch_lines_at_limit_accepted() {
+    let (door, rx) = lim_prepared();
+    for i in 0..super::MAX_BATCH_LINES {
+        send(&door, x::STREAM_LOGS, &format!("{{\"n\":{i}}}"));
+    }
+    door.start().expect("publication starts the pump");
+    let first = next(&rx);
+    assert_eq!(
+        first.lines.len(),
+        super::MAX_BATCH_LINES,
+        "MAX_BATCH_LINES queued lines go as one line set"
+    );
+    assert!(door.stop_until(Instant::now() + WAIT).clean());
+}
+
+#[test]
+fn lim_max_batch_lines_over_limit_refused() {
+    let (door, rx) = lim_prepared();
+    for i in 0..=super::MAX_BATCH_LINES {
+        send(&door, x::STREAM_LOGS, &format!("{{\"n\":{i}}}"));
+    }
+    door.start().expect("publication starts the pump");
+    let first = next(&rx);
+    assert_eq!(
+        first.lines.len(),
+        super::MAX_BATCH_LINES,
+        "a line set never holds more than MAX_BATCH_LINES lines"
+    );
+    let second = next(&rx);
+    assert_eq!(
+        second.lines,
+        vec![format!("{{\"n\":{}}}", super::MAX_BATCH_LINES).into_bytes()],
+        "the line over the bound goes in the next line set"
+    );
+    assert!(door.stop_until(Instant::now() + WAIT).clean());
+}
+
+/// Two lines whose bytes plus one newline each come to exactly `total`.
+fn lim_two_lines_totalling(total: usize) -> (String, String) {
+    let a = super::MAX_BATCH_BYTES / 2 - 1;
+    let b = total - 2 - a;
+    ("a".repeat(a), "b".repeat(b))
+}
+
+#[test]
+fn lim_max_batch_bytes_at_limit_accepted() {
+    let (door, rx) = lim_prepared();
+    let (a, b) = lim_two_lines_totalling(super::MAX_BATCH_BYTES);
+    send(&door, x::STREAM_LOGS, &a);
+    send(&door, x::STREAM_LOGS, &b);
+    door.start().expect("publication starts the pump");
+    let first = next(&rx);
+    assert_eq!(
+        first.lines,
+        vec![a.into_bytes(), b.into_bytes()],
+        "lines of MAX_BATCH_BYTES (each with its newline) go as one line set"
+    );
+    assert!(door.stop_until(Instant::now() + WAIT).clean());
+}
+
+#[test]
+fn lim_max_batch_bytes_over_limit_refused() {
+    let (door, rx) = lim_prepared();
+    let (a, b) = lim_two_lines_totalling(super::MAX_BATCH_BYTES + 1);
+    send(&door, x::STREAM_LOGS, &a);
+    send(&door, x::STREAM_LOGS, &b);
+    door.start().expect("publication starts the pump");
+    let first = next(&rx);
+    assert_eq!(
+        first.lines,
+        vec![a.into_bytes()],
+        "a line that would take the set one byte over MAX_BATCH_BYTES is not added"
+    );
+    let second = next(&rx);
+    assert_eq!(
+        second.lines,
+        vec![b.into_bytes()],
+        "it goes in the next line set"
+    );
+    assert!(door.stop_until(Instant::now() + WAIT).clean());
+}

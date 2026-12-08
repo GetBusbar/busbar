@@ -128,3 +128,86 @@ pub fn check_provisioning_shape(name: &str, cfg: &ProvisioningCfg) -> Result<(),
         Err(refused)
     }
 }
+
+/// PD-LIM2TA: the provisioning block's list limits at and over their boundary.
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod lim_tests {
+    use crate::config::min3::{ProvisioningCfg, ProvisioningGuard, ProvisioningLink};
+
+    use super::{check_provisioning_shape, MAX_CLIENTS, MAX_LINK_AUTH};
+
+    fn cfg() -> ProvisioningCfg {
+        ProvisioningCfg {
+            clients: vec!["scim-client".into()],
+            link: Some(ProvisioningLink {
+                index: "email".into(),
+                auth: vec!["example-auth".into()],
+                refresh_ms: 1000,
+            }),
+            guard: ProvisioningGuard {
+                max: 10,
+                window_s: 3600,
+            },
+        }
+    }
+
+    fn shape_refusals(edit: impl FnOnce(&mut ProvisioningCfg)) -> Vec<String> {
+        let mut c = cfg();
+        edit(&mut c);
+        match check_provisioning_shape("scim", &c) {
+            Ok(()) => Vec::new(),
+            Err(refused) => refused,
+        }
+    }
+
+    fn clients(n: usize) -> Vec<Box<str>> {
+        (0..n).map(|i| format!("client-{i}").into()).collect()
+    }
+
+    fn auths(n: usize) -> Vec<Box<str>> {
+        (0..n).map(|i| format!("auth-{i}").into()).collect()
+    }
+
+    #[test]
+    fn lim_max_clients_at_limit_accepted() {
+        let refused = shape_refusals(|c| {
+            c.clients = clients(MAX_CLIENTS);
+        });
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
+    #[test]
+    fn lim_max_clients_over_limit_refused() {
+        let refused = shape_refusals(|c| {
+            c.clients = clients(MAX_CLIENTS + 1);
+        });
+        assert_eq!(
+            refused,
+            vec![format!(
+                "identity-providers.scim.provisioning.clients: 1 to {MAX_CLIENTS} principals required"
+            )]
+        );
+    }
+
+    #[test]
+    fn lim_max_link_auth_at_limit_accepted() {
+        let refused = shape_refusals(|c| {
+            c.link.as_mut().expect("link").auth = auths(MAX_LINK_AUTH);
+        });
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
+    #[test]
+    fn lim_max_link_auth_over_limit_refused() {
+        let refused = shape_refusals(|c| {
+            c.link.as_mut().expect("link").auth = auths(MAX_LINK_AUTH + 1);
+        });
+        assert_eq!(
+            refused,
+            vec![format!(
+                "identity-providers.scim.provisioning.link.auth: 1 to {MAX_LINK_AUTH} inbound auth instances required"
+            )]
+        );
+    }
+}
