@@ -1241,6 +1241,16 @@ fn note_retired_word(who: &str, refusals: &RetiredRefusals, recs: Records<'_>) {
     }
 }
 
+/// Test seam: the coded refusal of one answer, as the decode paths note it.
+#[cfg(test)]
+pub(crate) fn note_retired_word_for_tests(
+    who: &str,
+    refusals: &RetiredRefusals,
+    recs: Records<'_>,
+) {
+    note_retired_word(who, refusals, recs);
+}
+
 /// One pass over a plane answer's records (`perf/work-budget.toml`: one per plane answer).
 #[inline]
 fn tally_walk() {
