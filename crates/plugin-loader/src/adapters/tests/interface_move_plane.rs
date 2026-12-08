@@ -382,3 +382,101 @@ fn a_retired_describe_word_is_coded_as_a_retired_word() {
         usage_class(b"Tokens In").unwrap_err()
     ));
 }
+
+/// Every event the test saw, as `name=value` text per event.
+#[derive(Default)]
+struct Seen(std::sync::Mutex<Vec<String>>);
+
+struct Text<'a>(&'a mut String);
+
+impl tracing_core::field::Visit for Text<'_> {
+    fn record_debug(&mut self, field: &tracing_core::Field, value: &dyn core::fmt::Debug) {
+        use core::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+struct Tap(std::sync::Arc<Seen>);
+
+impl tracing_core::Subscriber for Tap {
+    fn enabled(&self, _: &tracing_core::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing_core::span::Attributes<'_>) -> tracing_core::span::Id {
+        tracing_core::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing_core::span::Id, _: &tracing_core::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing_core::span::Id, _: &tracing_core::span::Id) {}
+    fn event(&self, event: &tracing_core::Event<'_>) {
+        let mut line = String::new();
+        event.record(&mut Text(&mut line));
+        self.0 .0.lock().unwrap().push(line);
+    }
+    fn enter(&self, _: &tracing_core::span::Id) {}
+    fn exit(&self, _: &tracing_core::span::Id) {}
+}
+
+/// The events `run` logged.
+fn logged_by(run: impl FnOnce()) -> Vec<String> {
+    let seen = std::sync::Arc::new(Seen::default());
+    let dispatch = tracing_core::Dispatch::new(Tap(seen.clone()));
+    tracing_core::dispatcher::with_default(&dispatch, run);
+    let lines = seen.0.lock().unwrap().clone();
+    lines
+}
+
+/// BUSBAR-7115: a plane answer stating a retired word is refused and the operator log names the instance with
+/// the code; the first refusal of an instance is always logged.
+#[test]
+fn a_plane_answer_stating_a_retired_word_logs_busbar_7115_with_its_instance() {
+    let mut r = Reply::new();
+    r.put(USAGE, &[0u8; 16]).unwrap();
+    let refusals = RetiredRefusals::new();
+    let lines = logged_by(|| {
+        crate::adapters::plane::note_retired_word_for_tests(
+            "inst-7115",
+            &refusals,
+            Records::new(r.as_bytes()),
+        );
+    });
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("diag=BUSBAR-7115"), "{}", lines[0]);
+    assert!(lines[0].contains("inst-7115"), "{}", lines[0]);
+    assert!(!lines[0].contains("BUSBAR-7116"), "{}", lines[0]);
+    assert_eq!(refusals.total(), 1);
+}
+
+/// BUSBAR-7116: a WORK_OPEN whose run lifetime is 0, or past thirty days, is the same coded refusal.
+#[test]
+fn a_work_open_with_an_invalid_run_lifetime_logs_busbar_7116() {
+    for lifetime in [0u32, THIRTY_DAYS_S + 1] {
+        let mut inner = Reply::new();
+        inner.put_text(t::WK_TARGET, "/poll/run-1").unwrap();
+        let mut body = Vec::new();
+        body.extend_from_slice(&lifetime.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        inner.put(WK_LIFETIME, &body).unwrap();
+        let mut r = Reply::new();
+        r.put_pod_tail(
+            t::WORK,
+            &p::WorkRec {
+                check: 1,
+                op: p::WORK_OPEN,
+            },
+            inner.as_bytes(),
+        )
+        .unwrap();
+        let refusals = RetiredRefusals::new();
+        let lines = logged_by(|| {
+            crate::adapters::plane::note_retired_word_for_tests(
+                "inst-7116",
+                &refusals,
+                Records::new(r.as_bytes()),
+            );
+        });
+        assert_eq!(lines.len(), 1, "{lifetime}: {lines:?}");
+        assert!(lines[0].contains("diag=BUSBAR-7116"), "{}", lines[0]);
+        assert!(lines[0].contains("inst-7116"), "{}", lines[0]);
+        assert!(!lines[0].contains("BUSBAR-7115"), "{}", lines[0]);
+    }
+}
