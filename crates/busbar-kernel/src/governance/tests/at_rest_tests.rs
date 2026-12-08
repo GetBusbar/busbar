@@ -683,6 +683,26 @@ async fn the_first_keyed_boot_over_a_store_reseals_its_legacy_row_after_an_unkey
     assert_eq!(read(&restarted, &public_id), (secret, true));
 }
 
+/// F3 SECAUDIT U1 (review): the plain refusal is never decided from a marker that only names a key.
+/// A first keyed boot that named its key (`name_before_sealing`) and stopped before its pass sealed
+/// anything leaves a store with no sealed state: the next keyed boot still re-seals its legacy rows.
+#[tokio::test]
+async fn a_store_named_by_an_interrupted_first_keyed_boot_still_reseals_its_legacy_rows() {
+    let (store, public_id, secret) = legacy_store().await;
+    let kid = keys(1, None).kid().to_string();
+    marker::AtRestMarker::new(store.clone())
+        .unwrap()
+        .name_before_sealing(&[kid])
+        .await
+        .unwrap();
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    let pass = g.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    assert_eq!(kid_of(&row(&store).await.secret), keys(1, None).kid());
+    assert_eq!(read(&g, &public_id), (secret, true));
+}
+
 /// A refused kid (or planted-plain credential id) is remembered and reported once, for at most 64 distinct
 /// values per process: the 64th is admitted, the 65th is not.
 #[test]
