@@ -14,6 +14,7 @@
 //! JSON-RPC id, a route's running count and the stats snapshot, which are spliced or serialized
 //! per request.
 
+pub mod directory;
 pub mod far_end;
 pub mod shaped;
 
@@ -158,12 +159,21 @@ impl Mock {
         let tls_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         tls_listener.set_nonblocking(true)?;
         let tls_addr = tls_listener.local_addr()?;
+        let directory_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        directory_listener.set_nonblocking(true)?;
+        let directory_addr = directory_listener.local_addr()?;
         // Each prepared body names the listener that serves it, port included.
         let mut far_ends =
             FarEnds::load([&format!("http://{addr}"), &format!("https://{tls_addr}")])
                 .map_err(std::io::Error::other)?;
         let stats = Arc::new(Stats::new(&far_ends.names));
-        let vars = far_ends.vars.clone();
+        let mut vars = far_ends.vars.clone();
+        vars.push(("DIRECTORY_ADDR".into(), directory_addr.to_string()));
+        let directory_slot = far_ends
+            .names
+            .iter()
+            .position(|n| n == "directory")
+            .ok_or_else(|| std::io::Error::other("far-ends.yaml: no `directory` far end"))?;
         let shaped = match far_ends.shaped.take() {
             Some((slot, spec)) => Some((
                 slot,
@@ -180,6 +190,7 @@ impl Mock {
         });
         let (acceptor, spki_pin, cert_pem) = tls_acceptor()?;
         let st_tls = Arc::clone(&state);
+        let directory_stats = Arc::clone(&stats);
         rt.spawn(async move {
             let listener = tokio::net::TcpListener::from_std(std_listener).expect("listener");
             loop {
@@ -205,6 +216,23 @@ impl Mock {
                         serve(st, tls, true).await;
                     }
                 });
+            }
+        });
+        rt.spawn(async move {
+            let listener = tokio::net::TcpListener::from_std(directory_listener).expect("listener");
+            let dir = Arc::new(directory::Directory::corp());
+            loop {
+                let Some((stream, _)) = accepted(listener.accept().await, &directory_stats).await
+                else {
+                    continue;
+                };
+                let _ = stream.set_nodelay(true);
+                tokio::spawn(directory::connection(
+                    stream,
+                    Arc::clone(&dir),
+                    Arc::clone(&directory_stats),
+                    directory_slot,
+                ));
             }
         });
         Ok(Mock {

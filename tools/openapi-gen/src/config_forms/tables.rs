@@ -118,25 +118,11 @@ pub(super) fn definitions() -> Map<String, Value> {
         ]);
         defs.insert(name.into(), schema);
     }
-    for words in set_plane_words() {
+    // Core names no plane: the member-set tables exist once per declaring plane, named from its words.
+    for words in crate::plane_facts::current().set_words {
         member_set_definitions(&mut defs, &words);
     }
     defs
-}
-
-/// The pointer a plane declares when its member sets sit directly in its block.
-const DIRECT_SET_PATH: &str = "/*";
-
-/// The words of every admitted plane whose member sets sit directly in its block, in plane order.
-/// Core names no plane: the member-set tables below exist once per declaring plane, named from its
-/// words.
-fn set_plane_words() -> impl Iterator<Item = busbar_contract::member_set::MemberSetWords> {
-    busbar_kernel::plane_driver::registry::plane_decls()
-        .iter()
-        .filter(|decl| {
-            decl.member_set_paths.contains(&DIRECT_SET_PATH) && !decl.config_section.is_empty()
-        })
-        .map(|decl| decl.words)
 }
 
 /// A declared word as a schema component name part: `member set` -> `MemberSet`.

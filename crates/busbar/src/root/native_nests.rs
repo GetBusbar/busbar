@@ -511,7 +511,9 @@ impl Reply {
                 ToClient::Head { status, fields } => {
                     state.head.get_or_insert((status, fields));
                 }
-                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => state.body.extend(bytes),
+                ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => {
+                    state.body.extend_from_slice(&bytes)
+                }
                 ToClient::Trailers(_) | ToClient::End => {}
             }
         }

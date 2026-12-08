@@ -1091,3 +1091,40 @@ async fn metering_rows_of_dead_nodes_compact_exactly() {
         .await
         .is_err());
 }
+
+/// A store whose host `scan_bytes` allows more than the request bound, so the bound alone decides.
+async fn wide_store() -> Arc<CoreStore> {
+    let mut startup = crate::persistence::startup::Startup::new(
+        crate::real_store::native_backend().await,
+        crate::persistence::facade::Limits {
+            pending_operations: 1024,
+            conflict_retries: 8,
+            scan_items: 128,
+            scan_bytes: 32 * 1024 * 1024,
+        },
+        true,
+    )
+    .expect("valid native test storage authority");
+    loop {
+        use crate::persistence::startup::Progress;
+        match startup.advance().await.expect("native storage startup") {
+            Progress::Advanced => {}
+            Progress::Admitted => break,
+            other => panic!("test startup did not admit: {other:?}"),
+        }
+    }
+    startup.store().expect("admitted core store")
+}
+
+/// The compactor's request bound is 16 MiB: a store declaring exactly that (or nothing) gets 16 MiB, a store
+/// declaring one byte more is capped to 16 MiB, one byte less is honoured.
+#[tokio::test]
+async fn store_request_bound_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(STORE_REQUEST_BOUND, 16 * 1024 * 1024);
+    assert_eq!(STORE_REQUEST_BOUND, 16_777_216);
+    let store = wide_store().await;
+    assert_eq!(Compactor::new(&store, None).bound, 16_777_216);
+    assert_eq!(Compactor::new(&store, Some(16_777_216)).bound, 16_777_216);
+    assert_eq!(Compactor::new(&store, Some(16_777_217)).bound, 16_777_216);
+    assert_eq!(Compactor::new(&store, Some(16_777_215)).bound, 16_777_215);
+}

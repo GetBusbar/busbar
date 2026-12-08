@@ -781,3 +781,88 @@ fn native_head_fields_are_one_allocation_charged_as_before() {
         "sixteen field lines share that one allocation: {made:?}"
     );
 }
+
+/// A head of `fixed` 256-byte field lines and one `x-pad` line of `pad` bytes: the encoded
+/// records' total grows with `pad` in steps of the record alignment.
+fn padded_head(target: &str, fixed: usize, pad: usize) -> Reply {
+    let mut wire = Reply::new();
+    wire.put_text(tag::H_METHOD, "GET").unwrap();
+    wire.put_text(tag::H_PATH, target).unwrap();
+    wire.put_text(tag::H_AUTHORITY, "a.test").unwrap();
+    let fixed_value = vec![b'f'; 256];
+    for _ in 0..fixed {
+        wire.put_pair(tag::PAIR, "x-f", &fixed_value).unwrap();
+    }
+    wire.put_pair(tag::PAIR, "x-pad", &vec![b'p'; pad]).unwrap();
+    wire
+}
+
+/// MAX_HEAD_BYTES is 64 KiB (65536): a head whose encoded records total exactly 65536 bytes
+/// decodes, and the next head the encoding can express (every record is padded to its alignment,
+/// so the next size up is more than 65536) is refused with `HeadTooLarge` before anything is
+/// charged.
+#[test]
+fn max_head_bytes_decodes_exactly_65536_and_refuses_one_more() {
+    assert_eq!(MAX_HEAD_BYTES, 65536);
+    const CAP: usize = 65536;
+    let base = padded_head("/", 128, 0).as_bytes().len();
+    let mut pad = CAP - base - 16;
+    while padded_head("/", 128, pad).as_bytes().len() < CAP {
+        pad += 1;
+    }
+    let at_cap = padded_head("/", 128, pad);
+    assert_eq!(
+        at_cap.as_bytes().len(),
+        CAP,
+        "the head totals exactly 64 KiB"
+    );
+    let (budget, request) = request_budget(8 << 20);
+    let decoded = decode_head(at_cap.as_bytes(), &request);
+    assert!(decoded.is_ok(), "a head of exactly 65536 bytes decodes");
+    drop(decoded);
+    assert_eq!(budget.used(), (0, 0));
+
+    let mut over_pad = pad + 1;
+    while padded_head("/", 128, over_pad).as_bytes().len() <= CAP {
+        over_pad += 1;
+    }
+    let over = padded_head("/", 128, over_pad);
+    assert!(over.as_bytes().len() > CAP);
+    let (budget, request) = request_budget(8 << 20);
+    assert!(
+        matches!(
+            decode_head(over.as_bytes(), &request),
+            Err(InputError::HeadTooLarge)
+        ),
+        "a head past 65536 bytes is refused as too large"
+    );
+    assert_eq!(budget.used(), (0, 0), "refused before any charge");
+}
+
+/// MAX_REQUEST_TARGET_BYTES is 16 KiB (16384): a target (path and query, as received) of exactly
+/// 16384 bytes decodes and one of 16385 is refused with `HeadTooLarge`, nothing charged.
+#[test]
+fn max_request_target_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_REQUEST_TARGET_BYTES, 16 * 1024);
+    assert_eq!(MAX_REQUEST_TARGET_BYTES, 16384);
+    let at_cap = format!("/{}", "t".repeat(16384 - 1));
+    assert_eq!(at_cap.len(), 16384);
+    let (budget, request) = request_budget(8 << 20);
+    let decoded = decode_head(padded_head(&at_cap, 0, 0).as_bytes(), &request)
+        .expect("a 16384-byte target decodes");
+    assert_eq!(decoded.head.target.len(), 16384);
+    drop(decoded);
+    assert_eq!(budget.used(), (0, 0));
+
+    let over = format!("/{}", "t".repeat(16384));
+    assert_eq!(over.len(), 16385);
+    let (budget, request) = request_budget(8 << 20);
+    assert!(
+        matches!(
+            decode_head(padded_head(&over, 0, 0).as_bytes(), &request),
+            Err(InputError::HeadTooLarge)
+        ),
+        "a 16385-byte target is refused as too large"
+    );
+    assert_eq!(budget.used(), (0, 0), "refused before any charge");
+}

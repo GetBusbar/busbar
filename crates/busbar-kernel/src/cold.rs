@@ -94,7 +94,7 @@ pub(crate) fn plain_refusal_items(
                 b"text/plain; charset=utf-8".to_vec(),
             )],
         },
-        ToClient::Body(refusal.text.as_bytes().to_vec()),
+        ToClient::Body(bytes::Bytes::copy_from_slice(refusal.text.as_bytes())),
         ToClient::End,
     ]
 }

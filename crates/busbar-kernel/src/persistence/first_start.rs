@@ -700,3 +700,40 @@ impl FirstStart {
         .map_err(|_| startup::Error::Corrupt)
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn r0_cursor_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(R0_CURSOR_MAX, 1_048_576);
+        let at_limit = R0Progress {
+            version: 1,
+            pages: 3,
+            cursor: vec![7; 1_048_576],
+        };
+        let bytes = at_limit.encode().expect("a 1 MiB cursor encodes");
+        assert_eq!(R0Progress::decode(&bytes), Some(at_limit));
+        let over = R0Progress {
+            version: 1,
+            pages: 3,
+            cursor: vec![7; 1_048_577],
+        };
+        assert!(
+            over.encode().is_none(),
+            "a cursor one byte past 1 MiB is refused"
+        );
+        // A stored row declaring a cursor one byte past 1 MiB is refused too.
+        let mut forged = bytes;
+        forged.push(7);
+        forged[20..24].copy_from_slice(&1_048_577u32.to_le_bytes());
+        assert!(R0Progress::decode(&forged).is_none());
+    }
+
+    #[test]
+    fn slow_step_is_exactly_its_published_value() {
+        assert_eq!(SLOW_STEP, Duration::from_secs(45));
+    }
+}

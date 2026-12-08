@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+pub mod committed;
 mod config_forms;
 mod contract_metadata;
 mod doc;
@@ -20,6 +21,7 @@ mod evolution;
 mod kernel_verbs;
 mod kinds_doc;
 mod named_map_doc;
+mod plane_facts;
 mod product_docs;
 mod replay_metadata;
 mod schema;
