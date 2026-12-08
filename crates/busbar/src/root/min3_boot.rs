@@ -5089,14 +5089,14 @@ impl ValidateOpened {
             self, CredentialFrom, MemberView, ProviderAuth, ProviderPlan, ProviderView,
         };
         let styles = self.built.registry.outbound_styles();
-        let declared = |word: &str| styles.iter().any(|(_, words)| words.contains(&word));
+        // A word no identity-providers instance owns is a style word: an unowned one is refused by
+        // `bind_providers` with the published text (docs/configuration.md, the providers `auth` row).
         let checked: Vec<(&str, &str)> = cfg
             .providers
             .iter()
             .filter_map(|(name, provider)| {
                 let word = provider.auth.as_ref()?.as_str();
-                (declared(word) && !cfg.identity_providers.contains_key(word))
-                    .then_some((name.as_str(), word))
+                (!cfg.identity_providers.contains_key(word)).then_some((name.as_str(), word))
             })
             .collect();
         let views: Vec<ProviderView<'_>> = checked
