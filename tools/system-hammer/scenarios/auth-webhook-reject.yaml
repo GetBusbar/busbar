@@ -1,0 +1,73 @@
+name: auth-webhook-reject
+group: auth
+description: "Signed webhook ingress through busbar-auth-webhook-signature with a 60 s tolerance, its own secret and a named subject: a mix of fresh deliveries (admitted, each a new message id), stale and future-dated deliveries, a delivery signed under another secret and an unsigned one (each the one 401), at lower concurrency than auth-webhook-standard."
+plugins: [busbar-auth-webhook-signature]
+env:
+  HAMMER_WEBHOOK_SECRET: "whsec_{RANDOM_KEY_B64}"
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    strict-webhooks:
+      module: webhook-signature
+      settings:
+        variant: standard-webhooks
+        tolerance_secs: 60
+        subject: "hammer-webhook-sender"
+        signing_secret: { env: HAMMER_WEBHOOK_SECRET }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    webhooks: { openai_responses: true }
+    routes:
+      "11": { auth_instances: [strict-webhooks] }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+cases:
+  - name: standard-webhooks mixed (fresh, stale, future, wrong secret, unsigned)
+    shape: { closed: 16 }
+    requests:
+      - path: /v1/llm/webhooks/openai
+        headers: { content-type: application/json }
+        body: '{"id":"evt_hammer_1","object":"event","type":"response.completed","created_at":1,"data":{"id":"resp_hammer_1"}}'
+        sign: { signed_delivery: { secret: "whsec_{RANDOM_KEY_B64}", signature_header: webhook-signature } }
+        contains: '"received":true'
+        weight: 3
+      - path: /v1/llm/webhooks/openai
+        headers: { content-type: application/json }
+        body: '{"id":"evt_hammer_1","object":"event","type":"response.completed","created_at":1,"data":{"id":"resp_hammer_1"}}'
+        sign: { signed_delivery: { secret: "whsec_{RANDOM_KEY_B64}", signature_header: webhook-signature, timestamp_offset_secs: -3600 } }
+        expect: 401
+      - path: /v1/llm/webhooks/openai
+        headers: { content-type: application/json }
+        body: '{"id":"evt_hammer_1","object":"event","type":"response.completed","created_at":1,"data":{"id":"resp_hammer_1"}}'
+        sign: { signed_delivery: { secret: "whsec_{RANDOM_KEY_B64}", signature_header: webhook-signature, timestamp_offset_secs: 3600 } }
+        expect: 401
+      - path: /v1/llm/webhooks/openai
+        headers: { content-type: application/json }
+        body: '{"id":"evt_hammer_1","object":"event","type":"response.completed","created_at":1,"data":{"id":"resp_hammer_1"}}'
+        sign: { signed_delivery: { secret: "whsec_{RANDOM_KEY_B64}", signature_header: webhook-signature, corrupt: true } }
+        expect: 401
+      - path: /v1/llm/webhooks/openai
+        headers: { content-type: application/json }
+        body: '{"id":"evt_hammer_1","object":"event","type":"response.completed","created_at":1,"data":{"id":"resp_hammer_1"}}'
+        expect: 401

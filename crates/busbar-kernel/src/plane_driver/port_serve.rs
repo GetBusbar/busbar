@@ -107,6 +107,11 @@ pub trait Books: Sync {
     /// checkpoint that dries a hard budget limit of its unit cuts it (SESSION-BUDGET-CUT). Default: kept
     /// nowhere.
     fn live(&self) {}
+
+    /// The accepted session's far end failed (its connection broke, it closed at its own fault, or its description
+    /// was refused), not its caller and not core: with no metered unit recorded yet, the session's hold is
+    /// released (C-45). Default: kept nowhere.
+    fn far_end_failed(&self) {}
 }
 
 /// The books of a billed unit: the end through the unit's money seam, audit rows under the verified principal.
@@ -160,6 +165,10 @@ impl Books for UnitBooks<'_> {
 
     fn live(&self) {
         self.money.session_live(self.ctx);
+    }
+
+    fn far_end_failed(&self) {
+        self.money.far_end_failed(self.ctx);
     }
 
     fn audit(&self, row: &AuditRow) {

@@ -1,0 +1,50 @@
+name: export-prometheus-hooks
+group: exports
+description: anthropic>openai (whole and streamed) with the prometheus recorder on a bounded per-key gauge set, scraping both /metrics and /metrics/hooks. 1.6 ships this exporter as a separately installed plugin (`busbar-export-prometheus`), so the scenario needs its tarball from --plugins-dir.
+plugins: [busbar-export-prometheus]
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+  export:
+    metrics: { module: prometheus, settings: { buffer_seconds: 30, key_gauge_limit: 16 } }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
+matrix:
+  - { ingress: [anthropic], egress: [openai], stream: [false, true], key: "{KEY}", shape: { closed: 16 } }
+cases:
+  - name: GET /metrics and /metrics/hooks scrape
+    shape: { closed: 4 }
+    requests:
+      - { method: GET, path: /metrics, headers: { authorization: "Bearer {KEY}" } }
+      - { method: GET, path: /metrics/hooks, headers: { authorization: "Bearer {KEY}" } }
