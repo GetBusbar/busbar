@@ -602,3 +602,86 @@ async fn a_step_unanswered_for_one_second_is_alerted_and_still_awaited() {
         sealer.alerted
     );
 }
+
+/// LIM-WALK_RECORDS_MAX (`WALK_RECORDS_MAX` = 1_048_576 WAL records, the budget the sealer's
+/// walk is run with): a predecessor's tail is walked backwards in batches of `BATCH` until its
+/// start or its record budget. Over one journal of `BATCH + 1` records that hold no audit line: a
+/// budget of `BATCH + 1` (the whole journal) walks to its start and finds nothing unstamped; a
+/// budget of `BATCH`, one record short, stops after exactly `BATCH` records with a `budget`
+/// break. The budget is counted in WAL records, not audit lines.
+#[tokio::test]
+async fn a_walk_reads_up_to_its_record_budget_and_breaks_one_record_past_it() {
+    use super::{PredecessorInputs, Sealer, BATCH};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    use busbar_kernel_wal::{Entry, RecordClass};
+
+    let fixture = NativeFixture::new(75).await;
+    let node = fixture.journal.node();
+    for record in 0..=BATCH {
+        let run = fixture
+            .journal
+            .stage_run(&[Entry::new(
+                RecordClass::Access,
+                record.to_be_bytes().to_vec(),
+            )])
+            .unwrap();
+        fixture.journal.confirm(&run).await.unwrap();
+    }
+    fixture.journal.flush().await.unwrap();
+    let seed = [0x66; 32];
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (_stop_tx, stop) = tokio::sync::watch::channel(false);
+    let fence = PredecessorFence::new(Arc::clone(&fixture.core), "walk-budget-test").unwrap();
+    let mut sealer = Sealer {
+        fence: Arc::clone(&fence),
+        inputs: PredecessorInputs {
+            own: node + 1,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: "walk-budget-test".into(),
+        handle: handles.boot,
+        book: None,
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: std::time::Instant::now(),
+    };
+    let view = fence
+        .journal_tail(node)
+        .await
+        .unwrap()
+        .expect("the journal holds records");
+    assert_eq!(view.count, BATCH + 1, "the journal holds BATCH + 1 records");
+
+    let Ok(whole) = sealer.walk(node, &view, BATCH + 1).await else {
+        panic!("a walk within its budget completes");
+    };
+    assert_eq!(
+        whole,
+        WalkOutcome::Nothing {
+            through: 0,
+            through_node_seq: 0
+        },
+        "a budget of the whole journal walks to its start"
+    );
+
+    let Ok(short) = sealer.walk(node, &view, BATCH).await else {
+        panic!("a walk past its budget ends with an outcome");
+    };
+    match short {
+        WalkOutcome::Break(at) => assert_eq!(at.reason, BreakReason::Budget),
+        other => panic!("a journal one record past the budget is a budget break, not {other:?}"),
+    }
+}
