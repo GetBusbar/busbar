@@ -339,3 +339,120 @@ async fn a_fips_backend_refusal_of_an_unsigned_drop_in_seals_one_external_crypto
         "a refused plugin is never recorded as an unverified load: {unverified:?}"
     );
 }
+
+/// The text of every event the thread logged, `name=value` per field, with its level.
+#[derive(Clone, Default)]
+struct Heard(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+struct HeardFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for HeardFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Heard {
+    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        e.record(&mut HeardFields(&mut line));
+        self.0.lock().unwrap().push((*e.metadata().level(), line));
+    }
+}
+
+fn heard() -> (Heard, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let heard = Heard::default();
+    let guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(heard.clone()));
+    (heard, guard)
+}
+
+fn coded(heard: &Heard, code: &str) -> Vec<(tracing::Level, String)> {
+    heard
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, t)| t.contains(&format!("diag={code}")))
+        .cloned()
+        .collect()
+}
+
+/// BUSBAR-6002: a plugin the trust policy skipped is warned once, naming the plugin, the file and
+/// the reason; a plugin that loads trusted logs nothing coded.
+#[tokio::test]
+async fn a_trust_policy_skip_logs_busbar_6002_naming_the_plugin_file_and_reason() {
+    ensure_global_audit_stream_registered().await;
+    let (heard, _guard) = heard();
+    let skipped = Skipped {
+        file: "skipped-6002.tar.gz".into(),
+        name: "skipped-6002-plugin".into(),
+        alias: "skipped-6002-plugin".into(),
+        reason: "unknown publisher 'acme-6002'; refusing to load".into(),
+        code: "unknown_publisher",
+    };
+    log_scanned_rows(&[], &[], &[], "/plugins");
+    assert!(coded(&heard, "BUSBAR-6002").is_empty());
+    log_scanned_rows(&[], &[skipped], &[], "/plugins");
+    let lines = coded(&heard, "BUSBAR-6002");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, tracing::Level::WARN);
+    for word in ["skipped-6002-plugin", "skipped-6002.tar.gz", "acme-6002"] {
+        assert!(lines[0].1.contains(word), "{word}: {}", lines[0].1);
+    }
+}
+
+/// BUSBAR-6003: a plugin loaded UNVERIFIED because of an explicit `plugins.trust` opt-in is warned
+/// once, naming it and the opt-in's reason; a trusted plugin logs nothing coded.
+#[tokio::test]
+async fn an_unverified_load_logs_busbar_6003_once_and_a_trusted_plugin_does_not() {
+    ensure_global_audit_stream_registered().await;
+    let (heard, _guard) = heard();
+    let row = |trust| Row {
+        file: "unverified-6003.tar.gz".into(),
+        key: "unverified-6003-plugin".into(),
+        name: "unverified-6003-plugin".into(),
+        alias: "unverified-6003-alias".into(),
+        kind: "store".into(),
+        version: "1.0.0".into(),
+        abi_version: 3,
+        trust,
+        ephemeral: false,
+        provenance: busbar_contract::plugin_rows::Provenance::Directory,
+        needs_prompt: NeedLevel::No,
+        needs_user: NeedLevel::No,
+        settings_schema: None,
+    };
+    log_scanned_rows(
+        &[row(Trust::Trusted {
+            publisher: "acme".into(),
+            first_party: false,
+        })],
+        &[],
+        &[],
+        "/plugins",
+    );
+    assert!(coded(&heard, "BUSBAR-6003").is_empty());
+    log_scanned_rows(
+        &[row(Trust::Allowed {
+            reason: "plugin manifest is unsigned-6003; loaded because allow_untrusted is set"
+                .into(),
+            setting: "allow_untrusted",
+        })],
+        &[],
+        &[],
+        "/plugins",
+    );
+    let lines = coded(&heard, "BUSBAR-6003");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, tracing::Level::WARN);
+    for word in [
+        "unverified-6003-plugin",
+        "unverified-6003-alias",
+        "unsigned-6003",
+    ] {
+        assert!(lines[0].1.contains(word), "{word}: {}", lines[0].1);
+    }
+}

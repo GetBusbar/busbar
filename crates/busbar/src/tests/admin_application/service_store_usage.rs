@@ -21,6 +21,7 @@ struct ReadControls {
     word: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     heard: AtomicBool,
     fail_metering: AtomicBool,
+    fail_reads: AtomicBool,
 }
 
 /// The backend the boot opens for the configured Store, under the test's [`ReadControls`].
@@ -62,6 +63,9 @@ impl busbar_contract::persistence::PersistenceBackend for RecordReads {
         request: Arc<busbar_contract::persistence::Read>,
     ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
         Box::pin(async move {
+            if self.controls.fail_reads.load(Ordering::SeqCst) {
+                return Err(busbar_contract::persistence::Failure::Unavailable);
+            }
             let word = self.controls.word.lock().unwrap().take();
             if let Some(word) = word {
                 self.controls.started.notify_one();
@@ -307,6 +311,118 @@ async fn usage_read_store_failure_logs_the_real_error() {
     assert!(
         messages.contains("usage.metering") && messages.contains("Unavailable"),
         "the real Store error and which read failed must be logged: {messages}"
+    );
+    server.abort();
+    println!("{WITNESS}");
+}
+
+/// BUSBAR-8018: a group `/usage` read whose Store read fails answers 500 internal (never a partial
+/// or understated figure) and logs the code with the group and the bucket.
+#[tokio::test(flavor = "current_thread")]
+async fn a_group_usage_store_read_failure_answers_500_and_logs_busbar_8018() {
+    const CHILD: &str = "BUSBAR_SERVICE_RECORD_READ_CHILD";
+    const WITNESS: &str = "actual Store read observations completed";
+    isolated!(CHILD, WITNESS, witness = "usage");
+    let groups = BTreeMap::from([("acme".to_string(), usage_group_cfg())]);
+    crate::dist_root_install::install();
+    let library_path = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&library_path).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &library_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let library = std::fs::read(library_path).expect("the actual store library reads");
+    let directory = plugins::scratch(&format!(
+        "admin-service-group-usage-8018-{}",
+        busbar_kernel::door::op_id().counter()
+    ));
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual store settings are an object"
+    );
+    let operator_token = directory.join("operator-token");
+    let signing_key = directory.join("signing-key");
+    std::fs::write(&operator_token, "admintok").unwrap();
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).unwrap();
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = serde_json::json!({
+        "providers": {},
+        "pools": {"rate_card": BTreeMap::from([("m", super::admin_usage_history::token_entry(10_000, 10_000, 0, 10_000))])},
+        "groups": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": {"file": signing_key} },
+        "identity-providers": {},
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    });
+    document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
+    let provider_defs = super::admin_usage_history::complete_usage_fixture(
+        &mut document,
+        &directory,
+        &[("m", "usage-store-fixture")],
+    );
+    let controls = Arc::new(ReadControls::default());
+    let (addr, server, _book) =
+        serve_recorded(document, &directory, provider_defs, groups, &controls).await;
+
+    #[derive(Clone)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = Captured(captured.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/v1/admin/groups/acme/usage");
+    let healthy = client
+        .get(&url)
+        .header("authorization", "Bearer admintok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(healthy.status().as_u16(), 200, "a healthy Store answers");
+    assert!(
+        !String::from_utf8(captured.lock().unwrap().clone())
+            .unwrap()
+            .contains("BUSBAR-8018"),
+        "a healthy read logs no 8018"
+    );
+    controls.fail_reads.store(true, Ordering::SeqCst);
+    controls.fail_metering.store(true, Ordering::SeqCst);
+    let response = client
+        .get(&url)
+        .header("authorization", "Bearer admintok")
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = response.bytes().await.unwrap();
+    let text = String::from_utf8_lossy(&body);
+    assert_eq!(status, 500, "group usage answered: {text}");
+    let error = json::parse_value(&body).unwrap();
+    assert_eq!(error["error"]["code"], "internal");
+    let messages = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert!(
+        messages.contains("BUSBAR-8018") && messages.contains("acme"),
+        "the code and the group must be logged: {messages}"
     );
     server.abort();
     println!("{WITNESS}");
