@@ -108,11 +108,15 @@ async fn test_admin_v1_config_settings_reset_refuses_when_overlay_is_corrupt() {
         .send()
         .await
         .unwrap();
+    let status = reset.status().as_u16();
+    let body = reset.text().await.unwrap_or_default();
     assert_eq!(
-        reset.status().as_u16(),
-        400,
-        "a reset probe over a corrupt overlay must refuse, not report a false no-op: {:?}",
-        reset.text().await
+        status, 400,
+        "a reset probe over a corrupt overlay must refuse, not report a false no-op: {body}"
+    );
+    assert!(
+        body.contains("BUSBAR-3003"),
+        "the reset refusal over a corrupt overlay names its published code BUSBAR-3003: {body}"
     );
 
     let rows: Vec<_> = busbar_kernel::audit::auditlog::AUDIT_LOG
@@ -257,11 +261,15 @@ async fn test_admin_v1_config_settings_reset_refuses_when_overlay_is_too_new() {
         .send()
         .await
         .unwrap();
+    let status = reset.status().as_u16();
+    let body = reset.text().await.unwrap_or_default();
     assert_eq!(
-        reset.status().as_u16(),
-        400,
-        "a reset probe over a too-new overlay must refuse: {:?}",
-        reset.text().await
+        status, 400,
+        "a reset probe over a too-new overlay must refuse: {body}"
+    );
+    assert!(
+        body.contains("BUSBAR-3004"),
+        "the reset refusal over a newer overlay names its published code BUSBAR-3004: {body}"
     );
 
     handle.abort();
