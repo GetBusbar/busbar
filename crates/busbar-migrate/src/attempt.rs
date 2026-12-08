@@ -159,3 +159,103 @@ pub fn write_with_records(
     }
     written
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    use busbar_contract::persistence::NamespaceId;
+    use busbar_contract::secure::SecureVec;
+
+    use super::*;
+    use crate::records::{Candidate, Committed, Page, StoreFail};
+
+    /// Rows by (namespace, key); commits apply puts and deletes, predicates ignored.
+    #[derive(Default)]
+    struct Rows(RefCell<BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>>);
+
+    impl RecordStore for Rows {
+        fn scan(
+            &self,
+            ns: NamespaceId,
+            after: Option<&[u8]>,
+            _limit: u32,
+        ) -> Result<Page, StoreFail> {
+            let rows = self
+                .0
+                .borrow()
+                .iter()
+                .filter(|((n, k), _)| *n == ns.0 && after.is_none_or(|a| k.as_slice() > a))
+                .map(|((_, k), v)| (k.clone(), SecureVec::from(v.clone())))
+                .collect();
+            Ok(Page { rows, next: None })
+        }
+
+        fn read(&self, ns: NamespaceId, key: &[u8]) -> Result<Option<SecureVec>, StoreFail> {
+            Ok(self
+                .0
+                .borrow()
+                .get(&(ns.0, key.to_vec()))
+                .map(|v| SecureVec::from(v.clone())))
+        }
+
+        fn commit(&self, c: Candidate) -> Result<Committed, StoreFail> {
+            let mut rows = self.0.borrow_mut();
+            for (ns, k) in &c.delete {
+                rows.remove(&(ns.0, k.clone()));
+            }
+            for (ns, k, v) in &c.put {
+                rows.insert((ns.0, k.clone()), v.to_vec());
+            }
+            Ok(Committed::Applied)
+        }
+
+        fn register(&self) -> Result<(), StoreFail> {
+            Ok(())
+        }
+    }
+
+    /// 5S records the attempt to expire EXPIRY_SECS (600 s) after it began: a settle one second
+    /// before that leaves it in progress, a settle at it abandons it.
+    #[test]
+    fn expiry_secs_fires_at_its_published_value() {
+        assert_eq!(attempts::EXPIRY_SECS, 600);
+        let store = Rows::default();
+        let config = Path::new("config.yaml");
+        let mut attempt = Attempt {
+            store: &store,
+            config,
+            begun: None,
+        };
+        let before = now();
+        attempt
+            .begin([7; 32], [9; 32])
+            .expect("5S records the attempt");
+        let after = now();
+        let begun = attempt.begun.clone().expect("the begun attempt");
+        assert!(
+            begun.expires_at >= before + 600 && begun.expires_at <= after + 600,
+            "expires {} not 600 s after {before}..={after}",
+            begun.expires_at
+        );
+        let other = attempts::Local {
+            stamped: false,
+            nonce: None,
+            config_sha256: [0; 32],
+        };
+        assert_eq!(
+            attempts::settle(&store, &other, begun.expires_at - 1).unwrap(),
+            vec![],
+            "one second before its expiry it is still in progress"
+        );
+        assert_eq!(
+            attempts::settle(&store, &other, begun.expires_at).unwrap(),
+            vec![attempts::Settled::Abandoned {
+                digest: [7; 32],
+                nonce: begun.nonce,
+            }],
+            "at its expiry it is abandoned"
+        );
+    }
+}

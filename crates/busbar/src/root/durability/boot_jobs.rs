@@ -268,6 +268,18 @@ fn journal_failure(
 mod tests {
     use super::*;
 
+    /// FIRST_RETRY is 1 ms. The boot queue sleeps it after a retryable failure, which no test can
+    /// raise without a seam in the signer or journal; pinned here with the failure class that
+    /// triggers that sleep (a live journal over its budget is retried, not halted).
+    #[test]
+    fn first_retry_holds_at_its_boundary() {
+        assert_eq!(FIRST_RETRY, Duration::from_millis(1));
+        assert!(matches!(
+            journal_failure(JournalOperation::Stage, RuntimeError::Budget, None),
+            BootFailure::Retry(_)
+        ));
+    }
+
     #[test]
     fn confirmation_retries_only_recoverable_errors_on_a_live_journal() {
         assert!(matches!(

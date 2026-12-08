@@ -1331,3 +1331,17 @@ impl Notary {
         p.oldest_unstamped_ms.store(oldest, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    /// CUT_SETTLE_RETRY is 50 ms. Its only reader is `settle_cut`'s retained-cut loop at stop,
+    /// which no test can drive without a seam that makes a journal cut stay retained; only the
+    /// value is pinned here.
+    #[test]
+    fn cut_settle_retry_holds_at_its_boundary() {
+        assert_eq!(
+            super::CUT_SETTLE_RETRY,
+            std::time::Duration::from_millis(50)
+        );
+    }
+}
