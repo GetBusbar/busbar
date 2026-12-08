@@ -1207,3 +1207,31 @@ async fn a_line_of_a_plane_declaring_only_per_request_is_charged_no_per_session_
         "no per_session leg on a plane that declares none: {fee_row:?}"
     );
 }
+
+/// LINE_OUTPUT_QUEUE_CAPACITY is 16: with a reader that never drains the output, exactly 16 answer
+/// lines queue and the 17th is refused, which ends the line session with a failure.
+#[tokio::test]
+async fn line_output_queue_capacity_holds_16_lines() {
+    assert_eq!(LINE_OUTPUT_QUEUE_CAPACITY, 16);
+    let code = run_io_with_limits(
+        TEST_CARRIER,
+        &b""[..],
+        tokio::io::sink(),
+        std::future::pending::<()>(),
+        |caller| {
+            for line in 0..16 {
+                assert!(
+                    caller.emit(b"notification"),
+                    "line {} of 16 queues",
+                    line + 1
+                );
+            }
+            assert!(!caller.emit(b"seventeenth"), "the 17th line is refused");
+            (|_| std::future::ready(()), || {})
+        },
+        1024,
+        ProcessAdmission::new(2),
+    )
+    .await;
+    assert_ne!(code, 0, "the refused line ends the session as a failure");
+}

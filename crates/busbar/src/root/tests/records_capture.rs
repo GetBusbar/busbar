@@ -256,3 +256,46 @@ fn changed_keyset_changes_user_pseudonym() {
         "a keyset change marks a pseudonym discontinuity within the same deployment"
     );
 }
+
+/// VALUE_MAX is 128: a kept user value of exactly 128 bytes is kept whole, one of 129 bytes is cut
+/// to 128, and an allow-listed label value is cut the same way.
+#[test]
+fn value_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(VALUE_MAX, 128);
+    let plain = configured(RecordsUser::Plain, &["x-team"]);
+    let at_cap = "a".repeat(128);
+    let kept = plain.user_of(None, &at_cap).expect("a plain user");
+    assert_eq!(kept.len(), 128);
+    assert_eq!(kept, at_cap, "128 bytes are kept whole");
+    let over = "a".repeat(129);
+    let cut = plain.user_of(None, &over).expect("a plain user");
+    assert_eq!(cut.len(), 128, "129 bytes are cut to 128");
+    assert_eq!(cut, at_cap);
+
+    let labels = plain.labels_of(&[field("x-team", over.as_bytes())]);
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].1.len(), 128, "a label value is cut to 128");
+    let labels = plain.labels_of(&[field("x-team", at_cap.as_bytes())]);
+    assert_eq!(labels[0].1, at_cap, "a 128-byte label value is kept whole");
+}
+
+/// PSEUDONYM_BYTES is 16: a pseudonym is "u_" and the hex of exactly the first 16 bytes of the
+/// HMAC-SHA256 of the value, 34 characters in all, never more of the MAC.
+#[test]
+fn pseudonym_bytes_admits_n_and_refuses_n_plus_one() {
+    let key = [7u8; 32];
+    let pseudonymous = configured(RecordsUser::Pseudonymous, &[]);
+    let pseudonym = pseudonymous
+        .user_of(Some(&key), "alice@example.com")
+        .expect("a keyed pseudonym");
+    assert_eq!(pseudonym.len(), 2 + 2 * 16, "u_ plus 16 bytes in hex");
+    let mac = busbar_contract::crypto::hmac_sha256(&key, b"alice@example.com").unwrap();
+    let expected: String = mac[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(pseudonym, format!("u_{expected}"));
+    let seventeen: String = mac[..17].iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_ne!(
+        pseudonym,
+        format!("u_{seventeen}"),
+        "the 17th byte of the MAC is not carried"
+    );
+}
