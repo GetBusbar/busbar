@@ -299,3 +299,148 @@ async fn the_hold_is_given_back_when_the_counts_post() {
     assert_eq!(held(&g), 84);
     drop((grant, next));
 }
+
+/// The money recorded on group `g`'s monthly budget, in minor units: derived from the cell's
+/// counts at the rate card, as admission derives it.
+fn spent(g: &GovState, cm: &CostBasis) -> i128 {
+    let bucket = crate::cost::group_bucket_id("g", "month", None);
+    let cells = g.budget.read(&bucket);
+    cells.get(bucket.as_str()).map_or(0, |cell| {
+        cell.spend(cm, true)
+            .expect("the recorded usage prices")
+            .minor()
+    })
+}
+
+/// THREAT_MODEL T6: without `expected_units` a request states no estimate, so a spend budget
+/// holds nothing at admission. Every request in flight is admitted while the recorded spend is
+/// under the cap, and each then adds its full cost: spend passes the cap, and only then refuses.
+#[tokio::test]
+async fn without_an_estimate_nothing_is_held_and_every_request_in_flight_adds_its_full_cost() {
+    let g = gov().await;
+    let cm = priced(&["{ budget: 20, per: month }"]);
+    let k = key("vk_hold_none");
+    let in_flight: Vec<_> = (0..3)
+        .map(|_| {
+            g.try_admit_held(&cm, &k, "", NOW, None, &[], HoldAt::Member(DEAR))
+                .expect("no estimate: nothing is held and nothing is spent yet")
+        })
+        .collect();
+    assert_eq!(held(&g), 0, "no estimate holds nothing");
+    let actual = BTreeMap::from([("widgets".to_string(), whole_count(5))]);
+    for grant in &in_flight {
+        g.record_counts_settled(&cm, &k, grant, "", DEAR, None, &actual, NOW)
+            .expect("each request's full cost posts");
+    }
+    assert_eq!(
+        spent(&g, &cm),
+        45,
+        "three requests of 15 against a cap of 20"
+    );
+    let refused = g
+        .try_admit_held(&cm, &k, "", NOW, None, &[], HoldAt::Member(DEAR))
+        .unwrap_err();
+    assert_eq!(metric_of(&refused), ("budget", None), "{refused:?}");
+    drop(in_flight);
+}
+
+/// THREAT_MODEL T6: with `expected_units` the hold covers the estimate only. Use above it is
+/// billed in full when the counts post, past the spend budget.
+#[tokio::test]
+async fn use_above_the_estimate_is_billed_in_full_past_the_spend_budget() {
+    let g = gov().await;
+    let cm = priced(&["{ budget: 20, per: month }"]);
+    let k = key("vk_hold_above");
+    let grant = admit(&g, &cm, &k, "", 5, HoldAt::Member(DEAR)).expect("15 of 20 held");
+    assert_eq!(held(&g), 15);
+    let actual = BTreeMap::from([("widgets".to_string(), whole_count(10))]);
+    g.record_counts_settled(&cm, &k, &grant, "", DEAR, None, &actual, NOW)
+        .expect("the actual posts in full");
+    assert_eq!(held(&g), 0, "the hold is given back");
+    assert_eq!(spent(&g, &cm), 30, "10 widgets at 3, past the cap of 20");
+    let refused = admit(&g, &cm, &k, "", 1, HoldAt::Member(CHEAP)).unwrap_err();
+    assert_eq!(metric_of(&refused), ("budget", None), "{refused:?}");
+    drop(grant);
+}
+
+/// THREAT_MODEL T6: a nested call shares its parent's admission and takes no hold of its own. The
+/// read a nested child is judged by (`GovState::budget_spent`) looks at recorded spend alone: a
+/// budget held whole by the parent's estimate still lets the child through, and the hold is
+/// unchanged.
+#[tokio::test]
+async fn a_nested_child_is_judged_on_recorded_spend_alone_and_holds_nothing() {
+    let g = gov().await;
+    let cm = priced(&["{ budget: 15, per: month }"]);
+    let k = key("vk_hold_nested");
+    let parent = admit(&g, &cm, &k, "", 5, HoldAt::Member(DEAR)).expect("15 of 15 held");
+    let refused = admit(&g, &cm, &k, "", 1, HoldAt::Member(CHEAP)).unwrap_err();
+    assert_eq!(
+        metric_of(&refused),
+        ("budget", None),
+        "a new request sees the budget held whole: {refused:?}"
+    );
+    assert!(
+        g.budget_spent(&cm, &k, "", NOW).is_none(),
+        "the child's read sees no recorded spend and ignores the hold"
+    );
+    assert_eq!(held(&g), 15, "the child's read holds nothing");
+    drop(parent);
+}
+
+/// THREAT_MODEL T6: a line served over stdin/stdout is admitted by `admit_declared`, which passes
+/// no estimate, whatever the plane's `expected_units`: lines hold nothing on a spend budget.
+#[tokio::test]
+async fn a_stdio_line_is_admitted_with_no_estimate_and_holds_nothing() {
+    let g = gov().await;
+    let cm = priced(&["{ budget: 20, per: month }"]);
+    let k = key("vk_hold_stdio_line");
+    let unit = admit(&g, &cm, &k, "", 5, HoldAt::Member(DEAR)).expect("15 of 20 held");
+    let lines: Vec<_> = (0..3)
+        .map(|_| {
+            crate::plane_driver::port_billing::admit_declared(
+                &g,
+                &cm,
+                &k,
+                "",
+                NOW,
+                busbar_kernel_ledger::cost::FeeUnits::EVERY,
+            )
+            .expect("a line holds no estimate, so it fits beside the 15 held")
+        })
+        .collect();
+    assert_eq!(held(&g), 15, "the lines held nothing");
+    let refused = admit(&g, &cm, &k, "", 5, HoldAt::Member(DEAR)).unwrap_err();
+    assert_eq!(metric_of(&refused), ("budget", None), "{refused:?}");
+    drop((unit, lines));
+}
+
+/// THREAT_MODEL T6: reservations are held in each node's memory. Two nodes on one store each hold
+/// an estimate of 15 against a budget of 20: neither sees the other's hold, so together they
+/// hold 30, while each node still sees its own.
+#[tokio::test]
+async fn holds_live_in_each_nodes_memory_and_another_node_on_the_store_does_not_see_them() {
+    let store = crate::real_store::core().await;
+    let a = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .expect("node a constructs");
+    let b = GovState::new_with_core(store, None, None)
+        .await
+        .expect("node b constructs");
+    let cm = priced(&["{ budget: 20, per: month }"]);
+    let k = key("vk_hold_two_nodes");
+    let on_a = admit(&a, &cm, &k, "", 5, HoldAt::Member(DEAR)).expect("15 of 20 on node a");
+    let on_b =
+        admit(&b, &cm, &k, "", 5, HoldAt::Member(DEAR)).expect("node b sees none of node a's hold");
+    assert_eq!(
+        (held(&a), held(&b)),
+        (15, 15),
+        "30 held against a cap of 20"
+    );
+    let refused = admit(&a, &cm, &k, "", 5, HoldAt::Member(DEAR)).unwrap_err();
+    assert_eq!(
+        metric_of(&refused),
+        ("budget", None),
+        "node a sees its own hold: {refused:?}"
+    );
+    drop((on_a, on_b));
+}
