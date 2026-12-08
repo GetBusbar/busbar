@@ -465,3 +465,49 @@ fn a_private_reach_entry_the_check_does_not_declare_is_refused() {
         );
     }
 }
+
+/// An export instance's webhook URL that the endpoint judgement refuses is refused as CONFIG, naming the
+/// instance and its module, before any open: plaintext (loopback and private hosts included) is BUSBAR-3160
+/// unless the instance accepts it, and a cloud-metadata host is BUSBAR-3132 whatever it accepts. The refusal
+/// does not disable the exporter: it refuses the configuration (`--validate` and boot).
+#[test]
+fn an_export_webhook_url_the_judgement_refuses_refuses_the_configuration_naming_the_instance() {
+    for dest in [
+        "http://127.0.0.1:8080/hook",
+        "http://10.0.0.7/hook",
+        "http://localhost/hook",
+    ] {
+        let text = config_text(judge_endpoints(
+            "siem",
+            "request-log-webhook",
+            VERIFIED,
+            &[ep(TLS_NONE, dest)],
+        ));
+        assert!(
+            text.starts_with(&format!(
+                "BUSBAR-3160: siem (module request-log-webhook) would connect to {dest} without TLS"
+            )),
+            "{dest}: {text}"
+        );
+        assert!(
+            judge_endpoints(
+                "siem",
+                "request-log-webhook",
+                PLAINTEXT,
+                &[ep(TLS_NONE, dest)]
+            )
+            .is_ok(),
+            "{dest}: the explicit plaintext acceptance admits it"
+        );
+    }
+    let text = config_text(judge_endpoints(
+        "siem",
+        "request-log-webhook",
+        PLAINTEXT,
+        &[ep(TLS_NONE, "http://169.254.169.254/hook")],
+    ));
+    assert!(
+        text.starts_with("BUSBAR-3132: siem (module request-log-webhook)"),
+        "{text}"
+    );
+}
