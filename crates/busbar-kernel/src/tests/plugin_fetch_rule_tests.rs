@@ -51,3 +51,34 @@ fn a_plugins_fetch_redirect_is_refused_in_the_redirect_ssrf_words() {
         Some(format!("GET {url}: HTTP 404 Not Found"))
     );
 }
+
+/// THREAT_MODEL.md:288-291: a `plugins.fetch` URL refuses metadata hosts. An https URL on the
+/// link-local IMDS address, on a built-in cloud-metadata name, or on a host the operator listed in
+/// `security.blocked_metadata_hosts` is refused in the rule's own words; a public https URL is
+/// admitted, and the operator's list blocks only what it names.
+#[test]
+fn a_plugins_fetch_url_on_a_cloud_metadata_host_is_refused_in_its_words() {
+    let operator = ["plugins.blocked.example".to_string()];
+    for host in [
+        "169.254.169.254",
+        "metadata.google.internal",
+        "plugins.blocked.example",
+    ] {
+        let url = format!("https://{host}/releases/busbar-oracle-fetch-1.0.0.tar.gz");
+        assert_eq!(
+            plugin_fetch_admits(&url, &operator),
+            Err(format!(
+                "plugins.fetch url '{url}' targets a blocked cloud-metadata host '{host}'"
+            )),
+            "{host}"
+        );
+    }
+    for host in ["169.254.169.254", "metadata.google.internal"] {
+        let url = format!("https://{host}/releases/busbar-oracle-fetch-1.0.0.tar.gz");
+        assert!(plugin_fetch_admits(&url, &[]).is_err(), "{host}");
+    }
+    let unlisted = "https://plugins.blocked.example/releases/busbar-oracle-fetch-1.0.0.tar.gz";
+    assert_eq!(plugin_fetch_admits(unlisted, &[]), Ok(()));
+    let public = "https://registry.example.com/releases/busbar-oracle-fetch-1.0.0.tar.gz";
+    assert_eq!(plugin_fetch_admits(public, &operator), Ok(()));
+}

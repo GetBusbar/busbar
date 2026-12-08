@@ -390,3 +390,123 @@ fn without_a_pool_each_request_dials() {
         "a stated pool is carried as stated"
     );
 }
+
+/// Every WARN and ERROR line this thread logs while `future` runs, as `(level, message)`.
+async fn logged<T>(
+    future: impl std::future::Future<Output = T>,
+) -> (T, Vec<(tracing::Level, String)>) {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Message(String);
+            impl tracing::field::Visit for Message {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let level = *event.metadata().level();
+            if level > tracing::Level::WARN {
+                return;
+            }
+            let mut message = Message(String::new());
+            event.record(&mut message);
+            self.0.lock().unwrap().push((level, message.0));
+        }
+    }
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let seen = Lines::default();
+    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(seen.clone()));
+    tracing::callsite::rebuild_interest_cache();
+    let out = future.await;
+    drop(guard);
+    let lines = seen.0.lock().unwrap().clone();
+    (out, lines)
+}
+
+/// The WARN lines of a generation built from `cfg` by the build boot runs
+/// (`build_app_native`, through the same `build_app_from_config_with_store` a reload takes) that
+/// say a listener serves in the clear to this host only.
+async fn loopback_warnings_of_the_build(cfg: RootCfg) -> Vec<String> {
+    let rules = Arc::new(crate::root::door_steps::Rules::default())
+        as Arc<dyn busbar_kernel::appbuild::RootRules>;
+    let store = crate::root::real_store::core().await;
+    let rules = crate::root::real_store::owned_rules(&cfg, &Default::default(), rules).await;
+    let (built, lines) = logged(busbar_kernel::appbuild::build_app_from_config_with_store(
+        cfg,
+        Default::default(),
+        None,
+        Default::default(),
+        Default::default(),
+        (None, None),
+        None,
+        &rules,
+        Some(store),
+        false,
+    ))
+    .await;
+    let (_app, rotate, limits) = built.expect("the loopback deployment builds");
+    if let Some(rotate) = rotate {
+        rotate.await;
+    }
+    drop(limits);
+    lines
+        .into_iter()
+        .filter(|(level, line)| {
+            *level == tracing::Level::WARN && line.contains("serves in the clear to this host only")
+        })
+        .map(|(_, line)| line)
+        .collect()
+}
+
+/// THREAT_MODEL.md:379-382 ("a plaintext root listener bound to loopback alone ... which the boot
+/// warns about"): building a generation (`appbuild.rs` calling `listener_acceptance::announce`)
+/// logs one WARN line for each root listener bound only to loopback with neither TLS nor an
+/// acceptance, naming its key. The control: the data listener on loopback WITH its own
+/// acceptance logs no loopback line; only the admin listener, still without one, does.
+#[tokio::test]
+async fn a_generation_build_logs_the_loopback_plaintext_warning_once_per_listener() {
+    crate::dist_root_install::install();
+    let bare = deployment(&[], "listen: \"127.0.0.1:8080\"\n");
+    assert_eq!(
+        bare.admin_listen, "127.0.0.1:8081",
+        "the admin default is loopback"
+    );
+    let warned = loopback_warnings_of_the_build(bare).await;
+    assert_eq!(
+        warned.len(),
+        2,
+        "one line per loopback listener: {warned:?}"
+    );
+    assert!(
+        warned[0].starts_with("`listen` 127.0.0.1:8080 "),
+        "{warned:?}"
+    );
+    assert!(
+        warned[1].starts_with("`admin_listen` 127.0.0.1:8081 "),
+        "{warned:?}"
+    );
+
+    let accepted = deployment(
+        &[],
+        "listen: \"127.0.0.1:8080\"\n\
+         listen_insecure_transport: { accept: [plaintext], reason: \"local sidecar\" }\n",
+    );
+    let warned = loopback_warnings_of_the_build(accepted).await;
+    assert_eq!(
+        warned.len(),
+        1,
+        "a loopback listener with its own acceptance gets no loopback warning: {warned:?}"
+    );
+    assert!(warned[0].starts_with("`admin_listen` "), "{warned:?}");
+}
