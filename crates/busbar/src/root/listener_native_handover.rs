@@ -294,11 +294,16 @@ impl UpgradePipe {
             let name = std::str::from_utf8(name).map_err(|_| InputError::Invalid)?;
             head.put_pair(tag::PAIR, name, value).map_err(full)?;
         }
-        if head.as_bytes().len() > ADOPTED_HEAD_MAX {
-            return Err(InputError::Capacity);
-        }
-        Ok(head.as_bytes().to_vec())
+        within_adopted_head(&head)
     }
+}
+
+/// A built head is handed on only when it is at most `ADOPTED_HEAD_MAX` bytes.
+fn within_adopted_head(head: &busbar_plugin_sdk::records::Reply) -> Result<Vec<u8>, InputError> {
+    if head.as_bytes().len() > ADOPTED_HEAD_MAX {
+        return Err(InputError::Capacity);
+    }
+    Ok(head.as_bytes().to_vec())
 }
 
 impl ClientSink for UpgradePipe {

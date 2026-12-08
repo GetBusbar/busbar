@@ -218,12 +218,8 @@ impl Environment {
         let ports = opened
             .iter()
             .map(|(name, hook)| {
-                let timeout = if hook.limits.timeout_ms == 0 {
-                    self.call_budget
-                } else {
-                    self.call_budget
-                        .min(Duration::from_millis(u64::from(hook.limits.timeout_ms)))
-                };
+                let timeout =
+                    crate::root::min3_boot::call_timeout(self.call_budget, hook.limits.timeout_ms);
                 (
                     name.clone(),
                     OpenedHook {
