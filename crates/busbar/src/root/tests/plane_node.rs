@@ -1542,3 +1542,78 @@ async fn the_exit_arm_seals_no_money_figure_into_the_record() {
         record.usage.lines
     );
 }
+
+/// BUSBAR-2051: a unit whose terminal audit original cannot be staged (here: no book is bound to
+/// the node) logs the code, and its confirmation is a failure: the request cannot report success.
+#[tokio::test]
+async fn err_busbar_2051_an_unstaged_terminal_audit_logs_the_code_and_refuses_success() {
+    use busbar_kernel::test_hooks::tokens::{end, grant};
+    #[derive(Clone, Default)]
+    struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Logged {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let node = Node::new();
+    let who = PrincipalId::new("acct:unstaged");
+    let hold = busbar_contract::caps::Hold::open(
+        &grant::<busbar_contract::caps::Admittance>(),
+        who.clone(),
+    );
+    let usage = busbar_contract::caps::Usage::report(
+        &grant::<busbar_contract::caps::Consumption>(),
+        Vec::new(),
+    )
+    .expect("an empty report fits the record");
+    let posted = busbar_contract::caps::Posted::settle(
+        hold,
+        0,
+        &usage,
+        &grant::<busbar_contract::caps::WriteMoney>(),
+    );
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let confirmation = {
+        let _default = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        node.seal_end_task(
+            &who,
+            Arrived::at(EPOCH * 1_000, 1),
+            None,
+            Ended::Settled {
+                end: end(Outcome::Completed, Ok(posted)),
+                requests: 0,
+                fee: 0,
+            },
+            Some(fixture_seal(1)),
+            Vec::new(),
+        )
+        .expect("a sealed unit always answers a confirmation")
+    };
+    match &confirmation.inner {
+        Err(why) => assert!(why.contains("terminal audit is unconfirmed"), "{why}"),
+        Ok(_) => panic!("an unstaged terminal audit cannot confirm"),
+    }
+    let text = String::from_utf8_lossy(&logged.0.lock().unwrap()).into_owned();
+    let banner = busbar_kernel::diagnostics::TERMINAL_AUDIT_STAGE_FAILED
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the staging failure carries {banner}: {text}"));
+    assert!(
+        line.contains("terminal audit staging failed; the request cannot report success"),
+        "{line}"
+    );
+}

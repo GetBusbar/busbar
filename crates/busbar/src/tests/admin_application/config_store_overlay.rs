@@ -1021,3 +1021,118 @@ impl PersistenceBackend for OverlayFaults {
         })
     }
 }
+
+/// Replace the stored overlay document with `bytes` (its head re-pointed at them, digest and
+/// length included), as a Store holding an overlay this binary did not write would.
+async fn store_overlay_bytes(served: &FaultedAdmin, bytes: &[u8]) {
+    busbar_kernel::config::overlay::write_async(
+        &served.overlay,
+        &busbar_kernel::config::overlay::OverlayDoc::default(),
+    )
+    .await
+    .unwrap();
+    let calls = overlay_scope(served.core.clone());
+    let schema = "busbar.config.overlay.v1";
+    let raw = calls.get(schema, b"head").await.unwrap().unwrap();
+    let mut head = json::parse_value(raw.expose(&busbar_kernel::seal::lend())).unwrap();
+    let generation: [u8; 16] = json::from_value(&head["generation"]).unwrap();
+    assert!(bytes.len() <= busbar_contract::bounded::MAX_RECORD_BYTES);
+    let mut chunk = b"chunk:".to_vec();
+    chunk.extend_from_slice(&generation);
+    chunk.extend_from_slice(&0_u64.to_be_bytes());
+    calls
+        .put(schema, &chunk, Secret::new(bytes.to_vec()))
+        .await
+        .unwrap();
+    head["length"] = json::json!(bytes.len());
+    let digest: [u8; 32] = busbar_contract::crypto::sha256(bytes);
+    head["digest"] = json::json!(digest);
+    calls
+        .put(schema, b"head", Secret::new(json::to_vec(&head).unwrap()))
+        .await
+        .unwrap();
+}
+
+/// `GET /config/settings` over the stored overlay `bytes`: the stored state the read saw, the
+/// answer's `desired_status`, and every line the process logged.
+async fn settings_read_over(
+    bytes: &[u8],
+) -> (
+    busbar_kernel::config::overlay::OverlayReadState,
+    String,
+    String,
+) {
+    let logs = crate::distribution::rig::LogCapture::install_global();
+    let served = faulted_admin(None, true, |_| {}).await;
+    store_overlay_bytes(&served, bytes).await;
+    let state = busbar_kernel::config::overlay::read_state_async(&served.overlay).await;
+    let response = crate::root::test_plugins::operator_client()
+        .get(format!(
+            "http://{}/api/v1/admin/config/settings",
+            served.addr
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body = response.bytes().await.unwrap();
+    let body = json::parse_value(&body).unwrap();
+    let status = body["desired_status"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the read states its overlay status: {body}"))
+        .to_owned();
+    served.server.abort();
+    (state, status, logs.text())
+}
+
+/// BUSBAR-3017: a settings read over an unreadable Store overlay reports no root overrides with
+/// `desired_status: unreadable` and logs the code with the endpoint.
+#[tokio::test]
+async fn err_busbar_3017_a_settings_read_over_an_unreadable_overlay_logs_the_code() {
+    const CHILD: &str = "BUSBAR_ADMIN_OVERLAY_SETTINGS_READ_CHILD";
+    const WITNESS: &str = "settings read over an unreadable overlay assertions completed";
+    isolated!(CHILD, WITNESS, own_dispatcher);
+    let (state, status, text) = settings_read_over(b"[\"not an overlay document\"]").await;
+    assert!(matches!(
+        state,
+        busbar_kernel::config::overlay::OverlayReadState::Unreadable
+    ));
+    assert_eq!(status, "unreadable");
+    let banner = busbar_kernel::diagnostics::CONFIG_SETTINGS_OVERLAY_UNREADABLE
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the read carries {banner}: {text}"));
+    assert!(line.contains("GET /config/settings"), "{line}");
+    assert!(line.contains("unreadable/corrupt"), "{line}");
+    println!("{WITNESS}");
+}
+
+/// BUSBAR-3018: a settings read over a Store overlay from a newer busbar reports no root
+/// overrides with `desired_status: newer_version` and logs the code with the overlay's version.
+#[tokio::test]
+async fn err_busbar_3018_a_settings_read_over_a_newer_overlay_logs_the_code() {
+    const CHILD: &str = "BUSBAR_ADMIN_OVERLAY_SETTINGS_READ_CHILD";
+    const WITNESS: &str = "settings read over a newer overlay assertions completed";
+    isolated!(CHILD, WITNESS, own_dispatcher);
+    let newer = busbar_kernel::config::overlay::OVERLAY_VERSION + 1;
+    let bytes = json::to_vec(&json::json!({ "version": newer })).unwrap();
+    let (state, status, text) = settings_read_over(&bytes).await;
+    assert!(matches!(
+        state,
+        busbar_kernel::config::overlay::OverlayReadState::VersionTooNew(v) if v == newer
+    ));
+    assert_eq!(status, "newer_version");
+    let banner = busbar_kernel::diagnostics::CONFIG_SETTINGS_OVERLAY_VERSION_TOO_NEW
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the read carries {banner}: {text}"));
+    assert!(line.contains("GET /config/settings"), "{line}");
+    assert!(line.contains(&format!("overlay_version={newer}")), "{line}");
+    println!("{WITNESS}");
+}
