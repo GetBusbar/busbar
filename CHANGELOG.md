@@ -781,8 +781,10 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   `model` as attributes), and neither failure line is printed. The configuration, its refusals and
   the endpoint rules are 1.5.5's: plaintext `http://` to a loopback collector only, `https://`
   elsewhere, link-local, private, CGNAT and cloud-metadata targets refused, and credentials in the
-  URL sent as an `Authorization: Basic` header. The sink ships as a plugin
-  ([GetBusbar/busbar-export-otlp](https://github.com/GetBusbar/busbar-export-otlp)), linked into the default build.
+  URL sent as an `Authorization: Basic` header. The sink ships as a separately installed signed plugin
+  ([GetBusbar/busbar-export-otlp](https://github.com/GetBusbar/busbar-export-otlp)), not linked into the default build; the 1.6.0 upgrade
+  writes `uninstalled: { accept: skip, ... }` on a 1.5.5 `otlp` instance until the plugin is installed (see
+  [Export](docs/configuration.md#export)).
 - **A service-account key file that cannot be read no longer echoes the credential into the error.**
   `auth: jwt-bearer` tells a pasted service-account JSON from a path to one by a single leading
   `{`, so an operator who pastes the key BODY — or whose `env:`/`file:` reference resolves to key
