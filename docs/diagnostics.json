@@ -2502,7 +2502,7 @@
     "slug": "delegate-rate-limited",
     "title": "Delegated mint or revoke refused: rate limited",
     "severity": "benign_recurring",
-    "summary": "Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent.",
+    "summary": "Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent. A node tracks at most 65,536 root keys at once: while every tracked root key is inside its window, a root key it does not yet track is refused the same way until one window ends.",
     "action": "Retry after the window.",
     "since": "1.6.0",
     "retired": false
