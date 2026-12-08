@@ -2901,3 +2901,7 @@ mod linked_store_rows_tests {
         assert_eq!(named, [("busbar-store-memory", "store", "compiled-in")]);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/admission_refusal_reasons.rs"]
+mod admission_refusal_reasons;
