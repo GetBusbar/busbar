@@ -295,3 +295,8 @@ pub(crate) async fn revoke(
         ),
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/delegate_revoke_refusal_tests.rs"]
+mod delegate_revoke_refusal_tests;
