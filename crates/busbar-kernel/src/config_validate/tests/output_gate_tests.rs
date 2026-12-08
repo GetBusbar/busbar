@@ -140,3 +140,29 @@ fn an_output_window_out_of_bounds_or_on_another_hook_is_refused_at_load() {
         assert!(refusals[0].contains(says), "{def}: {refusals:?}");
     }
 }
+
+#[test]
+fn default_output_window_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(crate::config::DEFAULT_OUTPUT_WINDOW_BYTES, 4 * 1024 * 1024);
+    // A gate that states no window holds the default, and it is a valid window.
+    assert_eq!(
+        window_refusals("{ module: m, kind: gate, phase: [output], prompt: ro, timeout_ms: 250 }"),
+        Vec::<String>::new()
+    );
+    // Exactly the default is the largest window admitted.
+    assert_eq!(
+        window_refusals(
+            "{ module: m, kind: gate, phase: [output], prompt: ro, timeout_ms: 250, output_window_bytes: 4194304 }"
+        ),
+        Vec::<String>::new()
+    );
+    // One byte more is refused at load.
+    let refusals = window_refusals(
+        "{ module: m, kind: gate, phase: [output], prompt: ro, timeout_ms: 250, output_window_bytes: 4194305 }",
+    );
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert!(
+        refusals[0].contains("its output_window_bytes (4194305) must be 1 to 4194304"),
+        "{refusals:?}"
+    );
+}
