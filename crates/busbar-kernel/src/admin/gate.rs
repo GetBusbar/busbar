@@ -425,24 +425,7 @@ pub fn admin_envelope_body_details(
     message: &str,
     details: &busbar_contract::json::Value,
 ) -> String {
-    let reason = if code == "internal" {
-        None
-    } else {
-        reason.or_else(|| super::reasons::default_reason(code))
-    };
-    let body = busbar_contract::json::json!({
-        "code": admin_diag(code).banner().to_string(),
-        "error": {
-            "code": code,
-            "reason": reason,
-            "message": message,
-            "request_id": current_request_id(),
-            "retryable": super::reasons::retryable(code, reason),
-            "details": details,
-        },
-    });
-    busbar_contract::json::to_string(&body)
-        .expect("the admin envelope holds only strings, booleans and facade values")
+    envelope_text(code, reason, message, details, &current_request_id())
 }
 
 /// The admin error envelope response, with the reason `code` defaults to and empty `details`.

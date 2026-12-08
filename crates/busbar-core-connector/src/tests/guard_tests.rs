@@ -838,3 +838,69 @@ fn a_private_address_stays_admitted_in_the_operator_class() {
         Ok(())
     );
 }
+
+/// The published lookup cap is 64 in flight: with the system resolver's own cap, 64 held lookups each start
+/// their thread and the 65th is answered at once as a failure naming the cap, no thread started; once the 64
+/// answer, each of them is answered with its own result.
+#[test]
+fn max_pending_lookups_admits_64_and_refuses_65() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{mpsc, Condvar, Mutex};
+    use std::time::Duration;
+
+    assert_eq!(super::MAX_PENDING_LOOKUPS, 64);
+    static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (answer, answered) = mpsc::channel();
+    for i in 0..65_u32 {
+        let (gate, answer) = (Arc::clone(&gate), answer.clone());
+        super::resolve_capped(
+            "held.example",
+            Box::new(move |r| {
+                let _ = answer.send((i, r));
+            }),
+            super::MAX_PENDING_LOOKUPS,
+            &IN_FLIGHT,
+            move |_| {
+                STARTED.fetch_add(1, Ordering::SeqCst);
+                let (open, opened) = &*gate;
+                let mut is_open = open.lock().unwrap();
+                while !*is_open {
+                    is_open = opened.wait(is_open).unwrap();
+                }
+                Ok(Vec::new())
+            },
+        );
+    }
+    let first = answered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the 65th is answered at once");
+    assert_eq!(first.0, 64, "the lookup past 64 is the one refused");
+    assert_eq!(
+        first.1,
+        Err("name lookup: 64 lookups already in flight".to_owned())
+    );
+    assert_eq!(IN_FLIGHT.load(Ordering::SeqCst), 64, "64 are in flight");
+    {
+        let (open, opened) = &*gate;
+        *open.lock().unwrap() = true;
+        opened.notify_all();
+    }
+    let mut rest: Vec<u32> = (0..64)
+        .map(|_| {
+            let (i, r) = answered
+                .recv_timeout(Duration::from_secs(10))
+                .expect("each held lookup answers");
+            assert_eq!(r, Ok(Vec::new()));
+            i
+        })
+        .collect();
+    rest.sort_unstable();
+    assert_eq!(
+        rest,
+        (0..64).collect::<Vec<_>>(),
+        "all 64 admitted lookups ran"
+    );
+    assert_eq!(STARTED.load(Ordering::SeqCst), 64, "no thread for the 65th");
+}

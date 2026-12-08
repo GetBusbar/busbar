@@ -46,6 +46,8 @@ pub struct MockConfig {
     pub chunk_interval_us: u64,
     /// Pause before every answer, microseconds.
     pub delay_us: u64,
+    /// Fixed GET routes that serve the public keys minted for this scenario.
+    pub jwks: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for MockConfig {
@@ -55,6 +57,7 @@ impl Default for MockConfig {
             stream_chunks: 8,
             chunk_interval_us: 0,
             delay_us: 0,
+            jwks: Default::default(),
         }
     }
 }
@@ -139,6 +142,15 @@ pub struct Mock {
     pub spki_pin: String,
     /// The certificate, PEM (a `ca_cert_pem` trust root).
     pub cert_pem: String,
+    /// A second TLS listener serving the same far ends with a leaf signed by a real CA, so a dial
+    /// that must verify (a plugin's FETCH) can trust it through `outbound.tls.trust_anchors`.
+    pub tls_ca_addr: SocketAddr,
+    /// The CA's certificate, PEM (an `outbound.tls.trust_anchors` entry).
+    pub ca_root_pem: String,
+    /// A CONNECT proxy (`HTTPS_PROXY`): every tunnel it is asked for, whatever host it names, ends
+    /// at the CA-rooted TLS listener, whose leaf also names the fixed vendor hosts ([`VENDOR_HOSTS`]).
+    /// The one proxy every vendor-host scenario shares.
+    pub proxy_addr: SocketAddr,
     pub stats: Arc<Stats>,
     /// The scenario variables the far ends state (`far-ends.yaml`), the signing key's included.
     pub vars: Vec<(String, String)>,
@@ -159,6 +171,12 @@ impl Mock {
         let tls_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         tls_listener.set_nonblocking(true)?;
         let tls_addr = tls_listener.local_addr()?;
+        let tls_ca_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        tls_ca_listener.set_nonblocking(true)?;
+        let tls_ca_addr = tls_ca_listener.local_addr()?;
+        let proxy_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        proxy_listener.set_nonblocking(true)?;
+        let proxy_addr = proxy_listener.local_addr()?;
         let directory_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         directory_listener.set_nonblocking(true)?;
         let directory_addr = directory_listener.local_addr()?;
@@ -166,6 +184,9 @@ impl Mock {
         let mut far_ends =
             FarEnds::load([&format!("http://{addr}"), &format!("https://{tls_addr}")])
                 .map_err(std::io::Error::other)?;
+        far_ends
+            .set_jwks(&cfg.jwks)
+            .map_err(std::io::Error::other)?;
         let stats = Arc::new(Stats::new(&far_ends.names));
         let mut vars = far_ends.vars.clone();
         vars.push(("DIRECTORY_ADDR".into(), directory_addr.to_string()));
@@ -189,7 +210,10 @@ impl Mock {
             stats: Arc::clone(&stats),
         });
         let (acceptor, spki_pin, cert_pem) = tls_acceptor()?;
+        let ca = ca_issued()?;
+        let ca_root_pem = ca.ca_pem;
         let st_tls = Arc::clone(&state);
+        let st_ca = Arc::clone(&state);
         let directory_stats = Arc::clone(&stats);
         rt.spawn(async move {
             let listener = tokio::net::TcpListener::from_std(std_listener).expect("listener");
@@ -202,22 +226,9 @@ impl Mock {
                 tokio::spawn(serve(Arc::clone(&state), stream, false));
             }
         });
-        rt.spawn(async move {
-            let listener = tokio::net::TcpListener::from_std(tls_listener).expect("listener");
-            loop {
-                let Some((stream, _)) = accepted(listener.accept().await, &st_tls.stats).await
-                else {
-                    continue;
-                };
-                let _ = stream.set_nodelay(true);
-                let (acceptor, st) = (acceptor.clone(), Arc::clone(&st_tls));
-                tokio::spawn(async move {
-                    if let Ok(tls) = acceptor.accept(stream).await {
-                        serve(st, tls, true).await;
-                    }
-                });
-            }
-        });
+        rt.spawn(serve_tls(tls_listener, acceptor, st_tls));
+        rt.spawn(serve_tls(tls_ca_listener, ca.acceptor, st_ca));
+        rt.spawn(serve_proxy(proxy_listener, tls_ca_addr));
         rt.spawn(async move {
             let listener = tokio::net::TcpListener::from_std(directory_listener).expect("listener");
             let dir = Arc::new(directory::Directory::corp());
@@ -240,6 +251,9 @@ impl Mock {
             tls_addr,
             spki_pin,
             cert_pem,
+            tls_ca_addr,
+            ca_root_pem,
+            proxy_addr,
             stats,
             vars,
             _rt: rt,
@@ -248,6 +262,83 @@ impl Mock {
 
     pub fn base(&self) -> String {
         format!("http://{}", self.addr)
+    }
+}
+
+/// Accept TLS connections on `listener` with `acceptor` and serve each with the TLS bodies.
+async fn serve_tls(
+    listener: std::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    st: Arc<State>,
+) {
+    let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+    loop {
+        let Some((stream, _)) = accepted(listener.accept().await, &st.stats).await else {
+            continue;
+        };
+        let _ = stream.set_nodelay(true);
+        let (acceptor, st) = (acceptor.clone(), Arc::clone(&st));
+        tokio::spawn(async move {
+            if let Ok(tls) = acceptor.accept(stream).await {
+                serve(st, tls, true).await;
+            }
+        });
+    }
+}
+
+/// The fixed hosts the vendor plugins dial (two directory auth plugins and a cloud secret plugin). The CA-issued leaf names
+/// each, so a plugin FETCH that a CONNECT proxy ends at the CA-rooted listener verifies the name it dialled.
+const VENDOR_HOSTS: [&str; 8] = [
+    "secretmanager.googleapis.com",
+    "login.microsoftonline.com",
+    "graph.microsoft.com",
+    "accounts.google.com",
+    "oauth2.googleapis.com",
+    "www.googleapis.com",
+    "admin.googleapis.com",
+    "cloudidentity.googleapis.com",
+];
+
+/// A CONNECT proxy: each tunnel it is asked for, whatever `host:port` it names, is spliced to `target`
+/// (the CA-rooted TLS listener). The operator egress proxy is how a fixed vendor host reaches the mock.
+async fn serve_proxy(listener: std::net::TcpListener, target: SocketAddr) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+    loop {
+        let Ok((mut client, _)) = listener.accept().await else {
+            tokio::time::sleep(ACCEPT_BACKOFF).await;
+            continue;
+        };
+        tokio::spawn(async move {
+            let mut head = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if head.len() > 8192 || client.read_exact(&mut byte).await.is_err() {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            if !head.starts_with(b"CONNECT ") {
+                let _ = client
+                    .write_all(b"HTTP/1.1 405 Method Not Allowed\r\ncontent-length: 0\r\n\r\n")
+                    .await;
+                return;
+            }
+            let Ok(mut far) = tokio::net::TcpStream::connect(target).await else {
+                let _ = client
+                    .write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n")
+                    .await;
+                return;
+            };
+            if client
+                .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let _ = tokio::io::copy_bidirectional(&mut client, &mut far).await;
+        });
     }
 }
 
@@ -291,16 +382,76 @@ fn tls_acceptor() -> std::io::Result<(tokio_rustls::TlsAcceptor, String, String)
     );
     let pem = ck.cert.pem();
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.signing_key.serialize_der().into());
+    let acceptor = server_acceptor(vec![ck.cert.der().clone()], key)?;
+    Ok((acceptor, pin, pem))
+}
+
+/// A TLS acceptor presenting `chain` (leaf first) with `key`, offering h2 and http/1.1.
+fn server_acceptor(
+    chain: Vec<rustls::pki_types::CertificateDer<'static>>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+) -> std::io::Result<tokio_rustls::TlsAcceptor> {
     let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
         rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(std::io::Error::other)?
     .with_no_client_auth()
-    .with_single_cert(vec![ck.cert.der().clone()], key)
+    .with_single_cert(chain, key)
     .map_err(std::io::Error::other)?;
     cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok((tokio_rustls::TlsAcceptor::from(Arc::new(cfg)), pin, pem))
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))
+}
+
+/// What the CA-rooted TLS listener is made of: a real CA (`CA:TRUE`, `keyCertSign`) and a leaf it
+/// signed for localhost and 127.0.0.1. The engine refuses a leaf as an `outbound.tls.trust_anchors`
+/// entry, so a plugin dial (the webhook sink, which reaches only a name over verified https) can trust
+/// this mock only through the CA.
+struct CaIssued {
+    acceptor: tokio_rustls::TlsAcceptor,
+    /// The CA certificate, PEM (an `outbound.tls.trust_anchors` entry).
+    ca_pem: String,
+    /// Test only: the CA and leaf DER, to verify the chain without a socket.
+    #[cfg(test)]
+    ca_der: rustls::pki_types::CertificateDer<'static>,
+    #[cfg(test)]
+    leaf_der: rustls::pki_types::CertificateDer<'static>,
+}
+
+fn ca_issued() -> std::io::Result<CaIssued> {
+    let other = std::io::Error::other;
+    let ca_key = rcgen::KeyPair::generate().map_err(other)?;
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(other)?;
+    ca_params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "hammer mock root");
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    let ca = ca_params.self_signed(&ca_key).map_err(other)?;
+    let leaf_key = rcgen::KeyPair::generate().map_err(other)?;
+    let names = ["localhost", "127.0.0.1"]
+        .into_iter()
+        .chain(VENDOR_HOSTS)
+        .map(String::from)
+        .collect::<Vec<_>>();
+    let mut leaf_params = rcgen::CertificateParams::new(names).map_err(other)?;
+    leaf_params.is_ca = rcgen::IsCa::ExplicitNoCa;
+    leaf_params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
+    let leaf = leaf_params.signed_by(&leaf_key, &issuer).map_err(other)?;
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
+    let acceptor = server_acceptor(vec![leaf.der().clone()], key)?;
+    Ok(CaIssued {
+        acceptor,
+        ca_pem: ca.pem(),
+        #[cfg(test)]
+        ca_der: ca.der().clone(),
+        #[cfg(test)]
+        leaf_der: leaf.der().clone(),
+    })
 }
 
 /// A mock response body: whole, or a sequence of frames with an optional pause between them.
@@ -442,7 +593,7 @@ async fn handle(st: &State, req: Request<Incoming>, tls: bool) -> Response<MockB
         return reply(200, json(), whole);
     }
 
-    if let Some(route) = st.far_ends.find(&method, &path) {
+    if let Some(route) = st.far_ends.find(&method, &path, &body) {
         st.stats.hit(route.counter);
         let a = route.answer(&body, tls);
         return reply(a.status, a.content_type, a.body);
@@ -500,7 +651,7 @@ mod tests {
 
     fn route<'a>(fe: &'a FarEnds, method: &str, path: &str) -> &'a far_end::Route {
         let m = http::Method::from_bytes(method.as_bytes()).unwrap();
-        fe.find(&m, path)
+        fe.find(&m, path, b"")
             .unwrap_or_else(|| panic!("a far end answers {method} {path}"))
     }
 
@@ -599,6 +750,9 @@ mod tests {
             ("POST", "/v1/systemone"),
             ("POST", "/api/evaluate"),
             ("POST", "/v1/realtime/client_secrets"),
+            ("POST", "/login/oauth/access_token"),
+            ("GET", "/user"),
+            ("GET", "/user/orgs"),
             ("GET", "/.well-known/agent-card.json"),
             ("GET", "/.well-known/agent.json"),
         ] {
@@ -646,6 +800,105 @@ mod tests {
             get("MCP_SCHEMA_HASH").as_deref(),
             Some("7939d1408e8fc1ac98025ed864c53703091d173e733b1d5c6156f14732da75b0")
         );
+    }
+
+    /// The IdP publishes the one RS256 key the pre-signed tokens of `busbar-auth-oidc`'s
+    /// conformance cases verify under, and the GitHub far end answers the login's user and orgs.
+    #[test]
+    fn the_idp_publishes_the_oidc_conformance_key_and_github_answers_a_login() {
+        let fe = far_ends();
+        let jwks = parse(&route(&fe, "GET", "/jwks").answer(b"", false).body);
+        assert!(!jwks["keys"][0].is_null());
+        assert_eq!(jwks["keys"][0]["kid"], "k1");
+        assert_eq!(jwks["keys"][0]["alg"], "RS256");
+        assert_eq!(jwks["keys"][0]["e"], "AQAB");
+        let user = parse(&route(&fe, "GET", "/user").answer(b"", false).body);
+        assert_eq!(user["id"], 583_231);
+        let orgs = parse(&route(&fe, "GET", "/user/orgs").answer(b"", false).body);
+        assert_eq!(orgs[0]["id"], 4242);
+        let token = parse(
+            &route(&fe, "POST", "/login/oauth/access_token")
+                .answer(b"", false)
+                .body,
+        );
+        assert_eq!(token["token_type"], "bearer");
+    }
+
+    /// The CA-rooted listener's leaf verifies against the CA certificate alone, for the names a
+    /// plugin dials (`localhost`, `127.0.0.1`), the CA is a real CA (the engine refuses a leaf as a
+    /// trust anchor), and the leaf is not itself accepted as a root for another chain.
+    #[test]
+    fn the_ca_issued_leaf_chains_to_its_ca_for_the_names_a_plugin_dials() {
+        use rustls::client::danger::ServerCertVerifier as _;
+        use rustls::pki_types::{ServerName, UnixTime};
+        let issued = ca_issued().unwrap();
+        assert!(issued.ca_pem.contains("BEGIN CERTIFICATE"));
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(issued.ca_der.clone()).unwrap();
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .build()
+        .unwrap();
+        for name in ["localhost", "127.0.0.1"] {
+            let name = ServerName::try_from(name).unwrap();
+            verifier
+                .verify_server_cert(&issued.leaf_der, &[], &name, &[], UnixTime::now())
+                .unwrap_or_else(|e| panic!("{name:?}: {e}"));
+        }
+        let other = ServerName::try_from("elsewhere.example").unwrap();
+        assert!(verifier
+            .verify_server_cert(&issued.leaf_der, &[], &other, &[], UnixTime::now())
+            .is_err());
+    }
+
+    /// The CONNECT proxy tunnels to the CA-rooted listener whatever host it is asked for, and the
+    /// leaf there verifies for every fixed vendor host ([`VENDOR_HOSTS`]) a plugin dials through it.
+    #[test]
+    fn the_connect_proxy_reaches_the_ca_rooted_listener_for_a_vendor_host() {
+        use rustls::client::danger::ServerCertVerifier as _;
+        use rustls::pki_types::{ServerName, UnixTime};
+        use std::io::{Read as _, Write as _};
+        let m = Mock::start(MockConfig::default(), 1).unwrap();
+        let mut c = std::net::TcpStream::connect(m.proxy_addr).unwrap();
+        c.write_all(
+            b"CONNECT secretmanager.googleapis.com:443 HTTP/1.1\r\nhost: secretmanager.googleapis.com:443\r\n\r\n",
+        )
+        .unwrap();
+        let mut got = [0u8; 39];
+        c.read_exact(&mut got).unwrap();
+        assert_eq!(&got[..], b"HTTP/1.1 200 Connection established\r\n\r\n");
+        let mut p = std::net::TcpStream::connect(m.proxy_addr).unwrap();
+        p.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let mut refused = String::new();
+        p.read_to_string(&mut refused).unwrap();
+        assert!(refused.starts_with("HTTP/1.1 405"), "{refused}");
+
+        let issued = ca_issued().unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(issued.ca_der.clone()).unwrap();
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots),
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .build()
+        .unwrap();
+        for name in VENDOR_HOSTS {
+            let name = ServerName::try_from(name).unwrap();
+            verifier
+                .verify_server_cert(&issued.leaf_der, &[], &name, &[], UnixTime::now())
+                .unwrap_or_else(|e| panic!("{name:?}: {e}"));
+        }
+    }
+
+    /// The CA-rooted listener serves the same far ends as the others.
+    #[test]
+    fn the_ca_rooted_listener_is_bound_beside_the_others() {
+        let m = Mock::start(MockConfig::default(), 1).unwrap();
+        assert_ne!(m.tls_ca_addr, m.tls_addr);
+        assert_ne!(m.tls_ca_addr, m.addr);
+        assert!(m.ca_root_pem.starts_with("-----BEGIN CERTIFICATE-----"));
     }
 
     /// The OIDC discovery document names the listener that served it, port included, so a

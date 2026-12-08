@@ -604,6 +604,11 @@ pub trait UpChunks: Send {
         None
     }
 
+    /// Once a read or a write failed: core itself ended the exchange, not the far end. Default: never.
+    fn own_fault(&self) -> bool {
+        false
+    }
+
     /// The messages the `upstream` answer wrote for the far end before it answered (UP_MSG beside the
     /// handshake head): the relay writes them first, after the 101.
     fn take_queued(&mut self) -> Vec<(u32, Vec<u8>)> {

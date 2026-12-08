@@ -1042,3 +1042,130 @@ async fn unsupported_answer_binding_layout_never_replays_or_dispatches() {
     s.finish();
     println!("{WITNESS}");
 }
+
+/// The idempotency layer buffers at most 16 MiB (16_777_216 bytes) of a request: exactly that many
+/// run the effect, one byte more is refused 413 and the effect never runs.
+#[tokio::test]
+async fn body_cap_admits_16_mib_and_refuses_one_more_byte() {
+    isolated!(CHILD, WITNESS, witness = "generation");
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let effects = Arc::new(AtomicUsize::new(0));
+    let handler_effects = effects.clone();
+    let router = axum::Router::new().route(
+        "/api/v1/admin/counted-effect/{status}",
+        axum::routing::post(
+            move |axum::extract::Path(status): axum::extract::Path<u16>| {
+                let effects = handler_effects.clone();
+                async move {
+                    effects.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::from_u16(status).unwrap()
+                }
+            },
+        ),
+    );
+    let s = serve_with_effect("body-cap", false, Some(router)).await;
+    for (len, key, status, ran) in [
+        (16_777_216usize, "body-at-cap", 200u16, 1usize),
+        (16_777_217, "body-over-cap", 413, 1),
+    ] {
+        let response = s
+            .send(reqwest::Method::POST, "/counted-effect/200")
+            .header("idempotency-key", key)
+            .body(vec![b'a'; len])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), status, "a {len}-byte body");
+        assert_eq!(effects.load(Ordering::SeqCst), ran, "a {len}-byte body");
+    }
+    s.finish();
+    println!("{WITNESS}");
+}
+
+/// A key's claim is held in at most 64 generations: 64 claims, each released, are all granted; the
+/// 65th is refused as in flight.
+#[tokio::test]
+async fn max_generations_admits_64_and_refuses_65() {
+    isolated!(CHILD, WITNESS, witness = "generation");
+    use busbar_core_admin::idempotency::durable::{self, Refused, Settled};
+
+    let s = serve("max-generations", false).await;
+    let store = durable::scoped_store(
+        s.app
+            .governance
+            .as_ref()
+            .unwrap()
+            .core_store_handle()
+            .unwrap(),
+    )
+    .unwrap();
+    let key = ("anonymous".into(), "op:max-generations".into());
+    let now = busbar_kernel::store::now();
+    for generation in 1..=64 {
+        let claim = durable::claim(&store, &key, now)
+            .await
+            .unwrap_or_else(|refused| panic!("claim {generation} is granted: {refused:?}"));
+        durable::settle(&store, &claim, now, &Settled::Released)
+            .await
+            .unwrap();
+    }
+    let refused = durable::claim(&store, &key, now).await;
+    assert!(
+        matches!(refused, Err(Refused::InFlight)),
+        "the 65th claim is refused as in flight: {refused:?}"
+    );
+    s.finish();
+    println!("{WITNESS}");
+}
+
+/// The UTC day `days` after 1970-01-01, as `YYYY-MM-DD`.
+fn utc_day(days: u64) -> String {
+    let z = i64::try_from(days).unwrap() + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// One `/usage` series read spans at most 366 UTC-day buckets: 366 is not refused for its range,
+/// 367 is refused 400 `range_too_large`.
+#[tokio::test]
+async fn usage_max_buckets_admits_366_and_refuses_367() {
+    isolated!(CHILD, WITNESS, witness = "generation");
+    let s = serve("usage-max-buckets", false).await;
+    let today = busbar_kernel::governance::metering_bucket(busbar_kernel::store::now()) / 86_400;
+    let reason_of = |bytes: &[u8]| {
+        json::parse_value(bytes)
+            .ok()
+            .and_then(|body| body["error"]["reason"].as_str().map(str::to_string))
+    };
+    for (buckets, refused) in [(366u64, false), (367, true)] {
+        let from = utc_day(today - (buckets - 1));
+        let to = utc_day(today);
+        let response = s
+            .get(&format!("/usage?from={from}&to={to}"))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let reason = reason_of(&response.bytes().await.unwrap());
+        if refused {
+            assert_eq!(status, 400, "{buckets} buckets");
+            assert_eq!(reason.as_deref(), Some("range_too_large"));
+        } else {
+            assert_ne!(
+                reason.as_deref(),
+                Some("range_too_large"),
+                "{buckets} buckets ({status}) are within the cap"
+            );
+        }
+    }
+    s.finish();
+    println!("{WITNESS}");
+}
