@@ -56,6 +56,9 @@ pub struct Req {
     pub form_begin: Option<String>,
     /// Relative weight in the case's mix.
     pub weight: u32,
+    /// Signs each send (its date, its message id): a credential that is a signature over the
+    /// request itself (an AWS V4 signature, a signed delivery).
+    pub sign: Option<Arc<crate::sign::Signer>>,
 }
 
 /// The traffic shape.
@@ -214,6 +217,8 @@ struct Prepared {
     body: Bytes,
     expect_status: u16,
     expect_contains: Option<Vec<u8>>,
+    /// The signer and what it signs over: the authority and the path as sent.
+    sign: Option<(Arc<crate::sign::Signer>, String, String)>,
     /// The form to begin first (see [`Req::form_begin`]).
     begin: Option<Begin>,
 }
@@ -294,6 +299,10 @@ fn prepare(plan: &Plan) -> Result<Vec<Prepared>, String> {
                 body: r.body.clone(),
                 expect_status: r.expect_status,
                 expect_contains: r.expect_contains.clone(),
+                sign: r
+                    .sign
+                    .as_ref()
+                    .map(|s| (s.clone(), authority.clone(), r.path.clone())),
                 begin,
             })
         })
@@ -452,10 +461,12 @@ async fn exchange(
     *req.method_mut() = p.method.clone();
     *req.uri_mut() = p.uri.clone();
     *req.headers_mut() = p.headers.clone();
+    let mut body = p.body.clone();
     if let Some(begin) = &p.begin {
         match begin_form(sender, begin).await? {
             Ok(form) => {
-                *req.body_mut() = Full::new(with_state(&p.body, &form.state));
+                body = with_state(&p.body, &form.state);
+                *req.body_mut() = Full::new(body.clone());
                 req.headers_mut().insert(http::header::COOKIE, form.cookie);
             }
             // Counted as a wrong status (0) with the reason as the body.
@@ -467,6 +478,10 @@ async fn exchange(
                 })
             }
         }
+    }
+    // The signature covers the body as sent, so it is made after the form's state is in.
+    if let Some((signer, authority, path)) = &p.sign {
+        signer.apply(authority, p.method.as_str(), path, req.headers_mut(), &body);
     }
     let resp = send(sender, req).await?;
     let status = resp.status().as_u16();
@@ -803,6 +818,7 @@ mod tests {
             expect_contains: None,
             form_begin: None,
             weight: 1,
+            sign: None,
         }
     }
 
@@ -850,6 +866,7 @@ mod tests {
                 body: Bytes::new(),
                 expect_status: 200,
                 expect_contains: None,
+                sign: None,
                 begin: None,
             }],
             1,
@@ -934,6 +951,7 @@ mod tests {
             body: Bytes::new(),
             expect_status: 200,
             expect_contains: Some(b"hammer-ok".to_vec()),
+            sign: None,
             begin: None,
         };
         let miss =

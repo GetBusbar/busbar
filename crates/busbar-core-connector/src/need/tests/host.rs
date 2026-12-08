@@ -1441,3 +1441,29 @@ async fn a_plaintext_lift_reaches_loopback_only() {
         h.needs.release(cx);
     }
 }
+
+/// The published commit bound is 64 operations: a COMMIT of exactly 64 deletes decodes whole into the
+/// 64 stack slots; one of 65 is refused `Invalid`.
+#[test]
+fn max_ops_admits_64_and_refuses_65() {
+    use busbar_plugin_sdk::records::{tag, RecDelRec, Reply, Writer as _};
+    assert_eq!(commit::MAX_OPS, 64);
+    let commit_of = |n: usize| {
+        let mut recs = Reply::new();
+        for _ in 0..n {
+            recs.put_pod_tail(tag::REC_DEL, &RecDelRec { flags: 0, _r: 0 }, b"k")
+                .expect("the op");
+        }
+        recs.as_bytes().to_vec()
+    };
+    let at_bound = commit_of(64);
+    let mut ops = [commit::EMPTY; commit::MAX_OPS];
+    assert_eq!(commit::decode(Records::new(&at_bound), &mut ops), Ok(64));
+    assert!(ops.iter().all(|op| matches!(op, busbar_kernel::plugin_records::CommitOp::Del { key, .. } if *key == b"k".as_slice())));
+    let past = commit_of(65);
+    let mut ops = [commit::EMPTY; commit::MAX_OPS];
+    assert_eq!(
+        commit::decode(Records::new(&past), &mut ops),
+        Err(NeedErr::Invalid)
+    );
+}

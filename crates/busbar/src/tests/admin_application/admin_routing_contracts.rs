@@ -68,6 +68,15 @@ async fn test_api_root_unmatched_paths_speak_the_admin_envelope() {
         .await
         .unwrap();
     assert_eq!(r.status().as_u16(), 405);
+    // 1.5.5 (golden http.crosscut__admin-wrong-method__admin): the admin 405 names the path's
+    // methods in `Allow`, byte for byte as the admin router wrote them.
+    assert_eq!(
+        r.headers()
+            .get("allow")
+            .map(|value| value.as_bytes().to_vec()),
+        Some(b"GET,HEAD".to_vec()),
+        "the admin 405's Allow is 1.5.5's bytes"
+    );
     assert_eq!(
         json::parse_value(&r.bytes().await.unwrap()).unwrap()["error"]["code"],
         "method_not_allowed"
