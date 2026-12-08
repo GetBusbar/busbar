@@ -652,6 +652,37 @@ async fn the_boot_reseal_pass_reseals_a_legacy_row_then_refuses_a_planted_one() 
     assert_eq!(read(&unkeyed, &public_id), (secret, true));
 }
 
+/// The 1.5.5 -> 1.6 upgrade path across restarts (F3 SECAUDIT U1): a store no keyed boot pass ever
+/// completed over (here an unkeyed node booted over it first) still has its legacy `v1:plain:` row
+/// re-sealed by the first keyed boot, and the row authenticates after it and after a restart.
+#[tokio::test]
+async fn the_first_keyed_boot_over_a_store_reseals_its_legacy_row_after_an_unkeyed_boot() {
+    let (store, public_id, secret) = legacy_store().await;
+    let unkeyed = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    unkeyed.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert!(is_plain(&row(&store).await.secret));
+    drop(unkeyed);
+
+    let first = node(store.clone(), 1, None).await;
+    first.refresh_async().await.unwrap();
+    let pass = first.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    assert_eq!(kid_of(&row(&store).await.secret), keys(1, None).kid());
+    assert_eq!(read(&first, &public_id), (secret.clone(), true));
+    drop(first);
+
+    let restarted = node(store.clone(), 1, None).await;
+    let again = restarted
+        .boot_rewrap_credentials_async(now())
+        .await
+        .unwrap();
+    assert_eq!((again.resealed, again.pending), (0, 0), "{again:?}");
+    restarted.refresh_async().await.unwrap();
+    assert_eq!(read(&restarted, &public_id), (secret, true));
+}
+
 /// A refused kid (or planted-plain credential id) is remembered and reported once, for at most 64 distinct
 /// values per process: the 64th is admitted, the 65th is not.
 #[test]
