@@ -757,7 +757,7 @@ impl Drop for HeldTail {
 }
 
 impl Open {
-    /// Refund every fee leg on a failed plane end. Otherwise keep the caller-status
+    /// Refund every fee leg on a failed plane end or a released hold. Otherwise keep the caller-status
     /// rule or the fee legs reported for this unit. Its accepted usage stays intact.
     fn settle_fee(&mut self, caller_status: u32) {
         use busbar_kernel_ledger::cost::FeeUnits;
@@ -2356,6 +2356,18 @@ impl MoneySeam for PlaneMoney {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
             open.finished = true;
             open.fee.refund = busbar_kernel_ledger::cost::FeeUnits::EVERY;
+        }
+    }
+
+    fn far_end_failed(&self, ctx: &UnitCtx) {
+        if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
+            // A fee unit is the fee admission charged, never a metered unit.
+            let fee = &open.money.fee;
+            let metered =
+                |u: &UnitCount| units_bill(u.source) && u.amount > 0 && !fee.is_fee(u.class);
+            if !open.last.iter().any(metered) {
+                open.fee.refund = busbar_kernel_ledger::cost::FeeUnits::EVERY;
+            }
         }
     }
 
