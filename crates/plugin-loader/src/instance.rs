@@ -29,7 +29,7 @@ use busbar_plugin_sdk::host_side::driver::Image;
 use busbar_plugin_sdk::host_side::entry;
 use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
-use busbar_plugin_sdk::host_side::scrub::Scrub;
+use busbar_plugin_sdk::host_side::scrub::{Scrub, ScrubInventory};
 use busbar_plugin_sdk::host_side::watch::ENTRY_DESCRIBE;
 use busbar_plugin_sdk::need::need_flag;
 #[cfg(test)]
@@ -2757,6 +2757,8 @@ pub struct SlotTable {
     /// with one load and no lock where a refusal decides it states no wait ([`SlotTable::kind_stopped`], designer
     /// 2A-sec-B K2).
     stopped: [std::sync::atomic::AtomicU32; KindCode::ALL.len()],
+    /// The leased slots' scrub sets. Written only while `cold` is held.
+    scrubs: ScrubInventory,
 }
 
 impl Default for SlotTable {
@@ -2771,6 +2773,11 @@ impl SlotTable {
         self.record(slot).map(|record| Arc::clone(&record.scrub))
     }
 
+    /// The scrub sets of every leased slot.
+    pub(crate) fn scrubs(&self) -> &ScrubInventory {
+        &self.scrubs
+    }
+
     pub fn new() -> Self {
         SlotTable {
             dir: Box::new(core::array::from_fn(|_| OnceLock::new())),
@@ -2781,6 +2788,7 @@ impl SlotTable {
             store_probers: Mutex::new(Vec::new()),
             open_until: core::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             stopped: core::array::from_fn(|_| std::sync::atomic::AtomicU32::new(0)),
+            scrubs: ScrubInventory::default(),
         }
     }
 
@@ -2839,6 +2847,7 @@ impl SlotTable {
         let cell = Arc::new(SlotCell::new(epoch, ceilings));
         let breaker = Arc::new(self.new_breaker(rec.kind, &rec.name, own));
         let rec = Arc::new(rec);
+        self.scrubs.insert(slot, Arc::clone(&rec.scrub));
         entry.record.store(Some(Arc::clone(&rec)));
         entry.breaker.store(Some(breaker));
         entry.cell.store(Some(Arc::clone(&cell)));
@@ -2971,6 +2980,7 @@ impl SlotTable {
         }
         let kind = e.record.load_full().map(|rec| rec.kind);
         e.cell.store(None);
+        self.scrubs.remove(slot);
         e.record.store(None);
         e.breaker.store(None);
         // rc.2 HOSTDIGEST: every digest stream the instance left open is wiped before the slot can be leased
