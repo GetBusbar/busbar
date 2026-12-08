@@ -228,7 +228,7 @@ busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
 busbar-core-admin	22243
-busbar-core-connector	26218
+busbar-core-connector	26217
 busbar-core-oauth2	9312
 busbar-crypto	2834
 busbar-crypto-backend	1720
@@ -245,4 +245,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21431
-total	439995
+total	439994

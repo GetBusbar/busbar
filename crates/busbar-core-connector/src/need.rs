@@ -1359,9 +1359,9 @@ pub(crate) async fn child_answer(
         .deadline
         .checked_sub(hook_child::CHILD_SETTLES)
         .unwrap_or(cx.deadline);
-    let deadline = match slot.turn(|| (Instant::now() + timeout).min(latest)) {
+    match slot.turn(|| (Instant::now() + timeout).min(latest)) {
         Turn::Done(outcome) => return outcome,
-        Turn::Wait(deadline) => deadline,
+        Turn::Wait(_) => {}
         Turn::Run(deadline) => {
             // No time is left for it: nothing is opened or billed.
             if deadline <= Instant::now() {
@@ -1394,9 +1394,8 @@ pub(crate) async fn child_answer(
                     let _ = settled.settle(hook_child::outcome(reply, max_output));
                 }),
             );
-            deadline
         }
-    };
+    }
     let outcome = std::pin::pin!(slot.outcome());
     let cancelled = std::pin::pin!(parent.cancellation.cancelled());
     match tokio::time::timeout_at(
