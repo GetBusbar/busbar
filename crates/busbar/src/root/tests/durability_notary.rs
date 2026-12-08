@@ -933,3 +933,84 @@ async fn certificate_only_prefix_is_the_retained_audit_tail() {
     assert_eq!(tail.node_seq, certificate_seq);
     assert_eq!(tail.fp, record.fingerprint.0);
 }
+
+/// A delegated live signer that marks when a sign reaches it, then holds that sign while `held`
+/// is set, on the detached notary signer thread.
+struct HeldNotary {
+    inner: busbar_contract::crypto::LocalSigner,
+    reached: Arc<std::sync::atomic::AtomicBool>,
+    held: Arc<std::sync::atomic::AtomicBool>,
+}
+impl busbar_contract::crypto::Signer for HeldNotary {
+    fn public_key(&self) -> &busbar_contract::crypto::PublicKey {
+        busbar_contract::crypto::Signer::public_key(&self.inner)
+    }
+    fn sign(
+        &self,
+        msg: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), busbar_contract::crypto::SignError> {
+        self.reached
+            .store(true, std::sync::atomic::Ordering::Release);
+        while self.held.load(std::sync::atomic::Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        busbar_contract::crypto::Signer::sign(&self.inner, msg, out)
+    }
+}
+
+/// LIM-SIGN_DEADLINE (`SIGN_DEADLINE` = 2 s): a live page submitted to a signer that does not
+/// answer is failed at its deadline, 2 s after its submission, and not before. The notary
+/// (1 ms ticks) submits line 1's page at its first tick on a paused tokio clock; the sign is held
+/// on the notary signer thread. The notary's consecutive sign-failure count is still 0 at 1.999 s
+/// and is counted by 2.002 s.
+#[tokio::test]
+async fn a_live_sign_unanswered_is_failed_at_two_seconds_and_not_before() {
+    let fixture = NativeFixture::new(41).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    seal_n(&book, 1, 1).await;
+    let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let held = SigningPause(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+    tokio::time::pause();
+    let submitted = tokio::time::Instant::now();
+    let task = notary_over_signer(
+        &book,
+        1,
+        None,
+        LiveSigner::Delegated(Box::new(HeldNotary {
+            inner: busbar_contract::crypto::LocalSigner::from_seed(&SEED).unwrap(),
+            reached: reached.clone(),
+            held: held.0.clone(),
+        })),
+    );
+    let tick = Duration::from_millis(1);
+    // The notary's first tick runs before the paused clock moves: it submits line 1's page then.
+    tokio::time::sleep(tick).await;
+    let waited = std::time::Instant::now();
+    while !reached.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(
+            waited.elapsed() < Duration::from_secs(10),
+            "the notary's first tick submitted no page"
+        );
+        std::thread::sleep(tick);
+    }
+    let failures = || {
+        task.progress()
+            .sign_failures
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let two_seconds = Duration::from_secs(2);
+    tokio::time::sleep_until(submitted + two_seconds - tick).await;
+    assert_eq!(
+        failures(),
+        0,
+        "the held sign was failed before its 2 s deadline"
+    );
+    tokio::time::sleep_until(submitted + two_seconds + tick * 2).await;
+    assert!(
+        failures() >= 1,
+        "the held sign was not failed at its 2 s deadline"
+    );
+    drop(held);
+    let _ = task.stop().await;
+}
