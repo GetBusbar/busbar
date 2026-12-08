@@ -1,0 +1,56 @@
+name: auth-sigv4-bedrock
+group: auth
+description: "Inbound AWS SigV4 verification through busbar-auth-sigv4: a key minted with an issued sigv4 credential, each Bedrock Converse request signed afresh by the driver (its own date, the body's hash; no static signature survives the five-minute window), admitted on the bedrock ingress and relayed openai-side. A second case refuses requests signed under an unknown access key."
+plugins: [busbar-auth-sigv4]
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    aws: { module: sigv4, issued_kinds: [sigv4] }
+  auth:
+    chain: [keys, aws]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools], issue: [sigv4], save_issued: { AKID: public_id, SKEY: secret } }
+cases:
+  - name: sigv4 signed converse bedrock>openai
+    shape: { closed: 32 }
+    requests:
+      - path: /model/m-openai/converse
+        headers: { content-type: application/json }
+        body: '{"messages":[{"role":"user","content":[{"text":"hello"}]}]}'
+        sign: { aws_v4: { access_key: "{AKID}", secret_key: "{SKEY}", region: us-east-1, service: bedrock } }
+        contains: hammer-ok
+  - name: sigv4 unknown access key refused
+    shape: { closed: 8 }
+    requests:
+      - path: /model/m-openai/converse
+        headers: { content-type: application/json }
+        body: '{"messages":[{"role":"user","content":[{"text":"hello"}]}]}'
+        sign: { aws_v4: { access_key: "{RANDOM_AWS_ACCESS_KEY_ID}", secret_key: "{RANDOM_AWS_SECRET_KEY}", region: us-east-1, service: bedrock } }
+        expect: 403
