@@ -684,3 +684,64 @@ fn a_bound_walk_takes_a_catalog_members_own_walk() {
     });
     assert_eq!(picked, [(ALONE.to_owned(), "classifier".to_owned())]);
 }
+
+/// The lane a hook's child is admitted and held on ([`PortUpstream::bound_lane`]) is the one its walk bills: the picked
+/// member's own qualified name.
+#[test]
+fn a_bound_members_lane_is_the_lane_its_walk_bills() {
+    use crate::plane_driver::port_egress::PortUpstream;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let pool = SeatMemberSet::of("tools", &three()).expect("the seat composes");
+    let egress = Egress {
+        caller: InstanceId(1 << 40),
+        conns: Arc::new(TestConns::new()).egress_conns(),
+        breaker: crate::plane_driver::fixed_breaker(Arc::new(TestBreaker::new())),
+        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::default()),
+        clock: TestClock::at(rt.handle().clone(), 1_000).host,
+        journal: Arc::new(TestJournal::new()),
+        telemetry: Arc::new(crate::plane_driver::walk_telemetry::WalkTelemetry::default()),
+        member_sets: pool.member_sets.clone(),
+        routes: pool.routes.clone(),
+        stream_ceiling_secs: STREAM_CEILING_SECS,
+        stated_ceiling_secs: 0,
+        error_body_max: DEFAULT_ERROR_BODY_MAX,
+        request_body_max: crate::config::limits::default_request_body_max_bytes(),
+        caller_fields: None,
+        described: Default::default(),
+    };
+    let walk = PortEgress::new(
+        Arc::new(egress),
+        Arc::new(crate::teller::Kernel::new()),
+        pool.member_set.clone(),
+        Accept::default(),
+        upstream_targets("tools", three()),
+        crate::plane_driver::verify_step::SeatVerify::new(None, "tools"),
+    );
+    let facts = SessionFacts {
+        pending: None,
+        unit: busbar_contract::UnitKey::new(9),
+        deadline: None,
+        log: None,
+        subject: None,
+    };
+    let token = walk.token();
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "tools");
+    for member in ["alpha", "beta"] {
+        let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
+            walk.far_end_bound(&facts, None, Some(member), wants, receipt)
+        };
+        let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
+        let picked = rt
+            .block_on(async { walked.members().next(&Wants::default()).await })
+            .expect("the bound member is picked");
+        assert_eq!(
+            walk.bound_lane(member).as_deref(),
+            Some(&*picked.qualified_member)
+        );
+    }
+    assert!(walk.bound_lane("ghost").is_none());
+}
