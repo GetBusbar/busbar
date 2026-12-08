@@ -235,6 +235,50 @@ async fn tokens_cap_blocks_after_ledger_crosses() {
     g.try_admit(&cm, &k, "", now + 60).expect("fresh window");
 }
 
+/// THREAT_MODEL T6: a `tokens` limit, like a limit on any other usage count, reserves nothing.
+/// Admissions each estimating ten times the cap are admitted and hold nothing; the limit refuses
+/// only once the recorded count reaches it.
+#[tokio::test]
+async fn a_tokens_limit_reserves_nothing_of_an_estimate() {
+    let g = gov().await;
+    let cm = model(&[(
+        "g",
+        group_cfg(
+            None,
+            true,
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                100,
+                Some(LimitWindow::Minute),
+            )],
+        ),
+    )]);
+    let k = key("vk_tok_estimate", Some("g"));
+    let now = 1_700_000_000;
+    let estimate = [(busbar_contract::test_units::UNIT_INPUT, whole_count(1_000))];
+    let first = g
+        .try_admit_estimated(&cm, &k, "", now, None, &estimate)
+        .expect("a count limit judges no estimate");
+    let second = g
+        .try_admit_estimated(&cm, &k, "", now, None, &estimate)
+        .expect("and holds none of the first's");
+    assert!(
+        !first.holds_units() && !second.holds_units(),
+        "nothing is held"
+    );
+    assert_eq!(g.unit_windows.live_cells(), 0, "no reservation exists");
+    g.record_usage(&cm, &k, "", "m", &toks(100, 0), now);
+    assert_blocked(
+        g.try_admit_estimated(&cm, &k, "", now, None, &estimate)
+            .unwrap_err(),
+        "g",
+        "tokens",
+        Some("minute"),
+        true,
+    );
+    drop((first, second));
+}
+
 fn toks_tiers(
     input: u64,
     output: u64,
