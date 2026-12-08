@@ -71,6 +71,53 @@ pub fn inert_durable_keys_banner(
     }
 }
 
+/// BUSBAR-8015: warns (never fails) when the governance store's settings hold a secret reference
+/// that does not resolve on this boot; whether it warned.
+pub(crate) fn warn_unresolved_store_settings(
+    settings: &busbar_contract::plugin_settings::Settings,
+    declared: &[String],
+    reference: &[String],
+    module: &str,
+    resolver: &dyn busbar_contract::secret::SecretResolve,
+) -> bool {
+    match config::secret::resolve_settings(
+        settings,
+        declared,
+        reference,
+        module,
+        resolver,
+        &busbar_contract::config_time::ConfigScope::config_time(),
+    ) {
+        Ok(_) => false,
+        Err(e) => {
+            diag_warn!(
+                STORE_SECRET_REF_UNRESOLVED,
+                store = %module,
+                error = %e,
+                "store settings hold a secret reference that does not resolve here; the store is \
+                 restart-to-apply, so THIS WILL FAIL THE NEXT RESTART unless the secret exists then"
+            );
+            true
+        }
+    }
+}
+
+/// BUSBAR-8017: announces inert durable keys on stderr and at ERROR; whether it announced.
+pub(crate) fn announce_inert_durable_keys(
+    store_is_durable: bool,
+    key_count: usize,
+    keys_in_chain: bool,
+) -> bool {
+    match inert_durable_keys_banner(store_is_durable, key_count, keys_in_chain) {
+        Some(banner) => {
+            eprintln!("[error] {banner}");
+            diag_error!(DURABLE_KEYS_INERT, "{banner}");
+            true
+        }
+        None => false,
+    }
+}
+
 pub fn stateful_plane_ephemeral_store_warn(
     store_is_memory: bool,
     stateful: bool,
@@ -2503,22 +2550,13 @@ async fn build_app_native(
     ));
 
     if let Some(store_cfg) = cfg.store.as_ref() {
-        if let Err(e) = config::secret::resolve_settings(
+        warn_unresolved_store_settings(
             &store_cfg.settings,
             &plugin_registry.secret_slots(&store_cfg.module),
             &plugin_registry.reference_slots(&store_cfg.module),
             &store_cfg.module,
             secret_resolver.as_ref(),
-            &busbar_contract::config_time::ConfigScope::config_time(),
-        ) {
-            diag_warn!(
-                STORE_SECRET_REF_UNRESOLVED,
-                store = %store_cfg.module,
-                error = %e,
-                "store settings hold a secret reference that does not resolve here; the store is \
-                 restart-to-apply, so THIS WILL FAIL THE NEXT RESTART unless the secret exists then"
-            );
-        }
+        );
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -2699,17 +2737,14 @@ async fn build_app_native(
                 }
 
                 let key_count = gs.all_keys_async().await.map(|k| k.len()).unwrap_or(0);
-                if let Some(banner) = inert_durable_keys_banner(
+                announce_inert_durable_keys(
                     !ephemeral,
                     key_count,
                     auth_cfg
                         .chain
                         .iter()
                         .any(|entry| entry.module == config::KEYS_MODULE),
-                ) {
-                    eprintln!("[error] {banner}");
-                    diag_error!(DURABLE_KEYS_INERT, "{banner}");
-                }
+                );
                 Some(gs)
             }
             Err(e) => {
