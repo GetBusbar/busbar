@@ -30,8 +30,7 @@ use busbar_contract::count::{Count, CountError};
 use busbar_kernel_ledger::cost::split_plane_lane;
 
 pub use crate::off_path::governance::units::{
-    install_legacy_names, install_unit_sums, intern_unit_name, legacy_class, legacy_word_of,
-    LegacyName, SumFault,
+    install_legacy_names, install_unit_sums, legacy_class, legacy_word_of, LegacyName, SumFault,
 };
 
 /// A test's stand-in for a plane image's declaration (`crate::test_hooks`): the fallback plane's one
