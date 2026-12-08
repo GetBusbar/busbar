@@ -97,6 +97,7 @@ auth:
 providers:
   typesafe:
     api_key: {api_key}
+    allow_private: true
 models: {{}}
 decisions:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}

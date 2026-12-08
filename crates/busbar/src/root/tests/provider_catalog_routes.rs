@@ -13,6 +13,11 @@ fn configured() -> (RootCfg, CatalogPlan) {
 /// its block (members at `/models/*`, groups under the block's reserved `pools:`); core's document
 /// names no `models:`/`pools:` of its own.
 fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
+    configured_provider(resource, "{api_key: none}")
+}
+
+/// As [`configured_resource`], with the operator's `providers.p` entry written as `entry`.
+fn configured_provider(resource: Option<&str>, entry: &str) -> (RootCfg, CatalogPlan) {
     use busbar_kernel::config::grammar::{Item, ItemKind, Standing};
     let grammar =
         Grammar::new(Default::default(), Default::default(), Vec::new()).with_items(vec![Item {
@@ -25,7 +30,7 @@ fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
     let resource = resource
         .map(|value| format!(", resource: {value}"))
         .unwrap_or_default();
-    let source = format!("providers:\n  p: {{api_key: none}}\nchat:\n  models:\n    m: {{provider: p, upstream_model: wire-model, max_concurrent: 2, attempt_timeout_ms: 113{resource}}}\n  pools:\n    fast: {{members: [{{model: m, context_max: 4096, attempt_timeout_ms: 37}}]}}\n    slow: {{members: [m]}}\n");
+    let source = format!("providers:\n  p: {entry}\nchat:\n  models:\n    m: {{provider: p, upstream_model: wire-model, max_concurrent: 2, attempt_timeout_ms: 113{resource}}}\n  pools:\n    fast: {{members: [{{model: m, context_max: 4096, attempt_timeout_ms: 37}}]}}\n    slow: {{members: [m]}}\n");
     let deploy = config::deploy_from_yaml_str(&source, &grammar).unwrap();
     let defs = config::providers::catalog_from_str(
         "p:\n  protocol: wire\n  base_url: https://127.0.0.1/api\n  path: /chat\n",
@@ -202,7 +207,7 @@ fn catalog_destinations_and_needs_do_not_alias_each_other_or_registrations() {
 
 #[test]
 fn actual_definition_is_retained_in_the_model_table_and_exact_target_association() {
-    let (cfg, plan) = configured();
+    let (cfg, plan) = configured_provider(None, "{api_key: none, allow_private: true}");
     let allocations = allocated(&plan);
     let staged = stage(&cfg, &plan, &allocations).unwrap();
     assert!(!plan.targets().is_empty(), "the fixture plans targets");
@@ -344,3 +349,32 @@ fn catalog_allocations_cannot_reuse_an_actual_registration_destination_or_need()
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// The private reach of a configured provider: only a base_url the operator wrote, or the operator's
+/// `allow_private: true`, admits a private or loopback address; a catalog's own base_url does not.
+fn staged_allow_private(entry: &str) -> Vec<bool> {
+    let (cfg, plan) = configured_provider(None, entry);
+    let staged = stage(&cfg, &plan, &allocated(&plan)).unwrap();
+    assert!(!staged.rows.is_empty(), "the fixture plans targets");
+    staged
+        .rows
+        .values()
+        .map(|row| row.definition.allow_private)
+        .collect()
+}
+
+#[test]
+fn a_catalog_sourced_loopback_base_url_has_private_reach_with_allow_private() {
+    assert!(staged_allow_private("{api_key: none, allow_private: true}")
+        .iter()
+        .all(|reach| *reach));
+}
+
+#[test]
+fn an_operator_written_base_url_has_private_reach_without_allow_private() {
+    assert!(
+        staged_allow_private("{api_key: none, base_url: \"https://127.0.0.1/api\"}")
+            .iter()
+            .all(|reach| *reach)
+    );
+}

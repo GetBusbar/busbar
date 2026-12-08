@@ -252,10 +252,8 @@ fn boot(agent: &AgUiAgent, unapproved: &AgUiAgent) -> Node {
     let closed = e2e_support::closed_port();
     Deployment::new("a2a-ag-ui")
         .keyless_non_llm_provider("copilot-agui", "ag-ui", &agent.url())
-        .provider_key("copilot-agui", "allow_private: true")
         .provider_key("copilot-agui", &agent.tls_line())
         .keyless_non_llm_provider("stranger-agui", "ag-ui", &unapproved.url())
-        .provider_key("stranger-agui", "allow_private: true")
         .provider_key("stranger-agui", &unapproved.tls_line())
         .section(&format!(
             "agents:\n  format: 2\n  agents:\n    \

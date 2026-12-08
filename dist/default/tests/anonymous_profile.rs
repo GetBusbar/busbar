@@ -420,8 +420,10 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
+    allow_private: true
   decider:
     api_key: none
+    allow_private: true
 {realtime_keyed}pools:
   models:
     test-model:
