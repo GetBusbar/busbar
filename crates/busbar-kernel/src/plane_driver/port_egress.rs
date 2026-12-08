@@ -269,6 +269,11 @@ pub trait PortUpstream: Send + Sync {
     fn reaches_member(&self, _member: &str) -> bool {
         false
     }
+    /// The lane `member`'s money is priced and billed under when a host-bound child walks it: the
+    /// walk's own shared text. Default: none, so no such child is admitted (fail closed).
+    fn bound_lane(&self, _member: &str) -> Option<Arc<str>> {
+        None
+    }
     /// THE WALK OF A HOST-BOUND CHILD (LEDGER S-R11): this walk confined to the one member `member`
     /// of the member set it walks, on every pick, retry and spill. The plane's own wants (W_UPSTREAM,
     /// affinity) and a hook's ordering only narrow it further; nothing widens it. Default: refused,
@@ -1686,6 +1691,9 @@ pub struct PortEgress {
     pub(crate) accept: Accept,
     targets: Targets,
     verify: SeatVerify,
+    /// Each member a host-bound child may be bound to, by its operator name, with the walk it then takes.
+    /// Built at the first child that asks, never for a seat no hook binds.
+    bound: std::sync::OnceLock<foldhash::HashMap<Box<str>, super::far_end::Bound>>,
 }
 
 impl PortEgress {
@@ -1702,6 +1710,7 @@ impl PortEgress {
         verify: SeatVerify,
     ) -> Self {
         Self {
+            bound: std::sync::OnceLock::new(),
             egress,
             kernel,
             member_set,
@@ -1735,8 +1744,11 @@ impl PortEgress {
         wants: &Wants,
         receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
+        // A name that is no bound member's binds the walk to nothing.
+        let bound = bound.map(|member| self.bound_of(member).cloned().unwrap_or_default());
         let set = receipt
             .and_then(RequestMemberSetReceipt::walk_key)
+            .or_else(|| bound.as_ref().map(|bound| bound.member_set.as_str()))
             .unwrap_or(&self.member_set);
         // The unit routes under the member sets' own shared name for its set.
         let mut route = route_of(
@@ -1791,24 +1803,17 @@ impl PortEgress {
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
         }
-        if let Some(member) = bound {
-            // The bound member, named by the set's own shared texts: no name is copied.
-            let named = self
-                .egress
-                .member_sets
-                .get(route.member_set.as_str())
-                .and_then(|set| {
-                    set.admissible_members().iter().find(|m| {
-                        super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
-                    })
-                })
-                .map(|m| m.name.clone());
-            route.bound = Some(super::far_end::Bound {
-                member_set: route.member_set.clone(),
-                member: named,
-            });
-        }
+        route.bound = bound;
         self.egress.unit(route).needing(&wants.needs)
+    }
+
+    /// The walk a host-bound child bound to `member` takes, if `member` may be bound.
+    fn bound_of(&self, member: &str) -> Option<&super::far_end::Bound> {
+        self.bound
+            .get_or_init(|| {
+                crate::off_path::plane_port_egress::bound_members(&self.egress, &self.member_set)
+            })
+            .get(member)
     }
 
     /// How a member of this walk reads as a plane `Target`.
@@ -1947,16 +1952,15 @@ impl PortUpstream for PortEgress {
     }
 
     fn reaches_member(&self, member: &str) -> bool {
-        !member.is_empty()
-            && self
-                .egress
-                .member_sets
-                .get(self.member_set.as_str())
-                .is_some_and(|set| {
-                    set.members()
-                        .iter()
-                        .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
-                })
+        self.bound_of(member).is_some()
+    }
+
+    fn bound_lane(&self, member: &str) -> Option<Arc<str>> {
+        match self.bound_of(member)?.member.as_ref()? {
+            Text::Shared(lane) => Some(Arc::clone(lane)),
+            // No configured member is a word of the program.
+            Text::Fixed(_) => None,
+        }
     }
 
     fn bound_walk<'a>(
