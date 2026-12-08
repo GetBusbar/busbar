@@ -273,6 +273,9 @@ mod service_plugin_policy;
 #[path = "admin_application/service_plugin_integration.rs"]
 mod service_plugin_integration;
 
+#[path = "admin_application/plugin_rollback_diagnostics.rs"]
+mod plugin_rollback_diagnostics;
+
 #[path = "admin_application/service_plane_usage.rs"]
 mod service_plane_usage;
 
