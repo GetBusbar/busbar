@@ -201,6 +201,27 @@ fn a_named_map_write_refused_before_its_handler_is_audited_as_the_handler_names_
     }
 }
 
+/// A definition name is at most 256 chars (`MAX_HOOK_NAME_LEN`, the one name bound hooks share): a
+/// 256-char name passes the length rule, a 257-char name is refused naming the cap.
+#[test]
+fn max_hook_name_len_admits_256_and_refuses_257() {
+    assert_eq!(crate::v1::service::MAX_HOOK_NAME_LEN, 256);
+    let def = serde_json::json!({ "module": "m" });
+    let length_refusal =
+        |len: usize| match validate_definition(NamedMapSection::Export, &"n".repeat(len), &def) {
+            Err(AdminError::Validation(why)) => {
+                Some(why).filter(|why| why.contains("chars; must be"))
+            }
+            _ => None,
+        };
+    assert_eq!(length_refusal(256), None, "256 chars pass the length rule");
+    let refused = length_refusal(257).expect("257 chars are refused by the length rule");
+    assert!(
+        refused.contains("name is 257 chars; must be <= 256"),
+        "{refused}"
+    );
+}
+
 /// LIM-MAX_HOOK_NAME_LEN: a name of exactly MAX_HOOK_NAME_LEN chars passes the name bound (the
 /// definition is then judged on its own: here, a non-object, refused for that alone).
 #[test]

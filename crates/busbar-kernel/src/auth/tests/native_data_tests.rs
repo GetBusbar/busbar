@@ -245,10 +245,12 @@ fn instance(id: u64, port: Arc<Port>) -> Arc<AuthInstance> {
     })
 }
 
+/// What the fixture's nest route answers: a nest that got this far passed every check of the request it is for.
+const REACHED: &str = "the nest reached the generation's route";
 struct NoChildren;
 impl NestRoute for NoChildren {
-    fn nest(&self, _: InvocationContext, _: Nest, _: NestDone) {
-        panic!("unexpected child")
+    fn nest(&self, _: InvocationContext, _: Nest, done: NestDone) {
+        done(crate::host_services::NestReply::Unserved(REACHED));
     }
 }
 struct Post;
@@ -3220,6 +3222,9 @@ mod audience_bound;
 #[path = "issued_by_core.rs"]
 mod issued_by_core;
 
+#[path = "admin_413_envelope.rs"]
+mod admin_413_envelope;
+
 /// Approve before the plane: a key holding no grant of a kind the route names is refused 403 on
 /// every route, before its plane is asked and before its body or upgrade request is judged.
 #[path = "kind_before_plane.rs"]
@@ -3399,6 +3404,89 @@ async fn b5a_a_ticket_desk_seat_scans_the_authorization_its_chain_does_not_read(
         assert!(
             matches!(prepared, Err(DataRefused::Credential)),
             "{authorization}"
+        );
+    }
+}
+
+/// What `context` is answered when it nests, under a hook's grant or with none.
+fn nested(context: &InvocationContext, granted: bool) -> &'static str {
+    use crate::hook_child::{Constraints, Grant};
+    let mut nest = context.plane_nest(busbar_contract::services::NestAsk {
+        verb: "POST".into(),
+        target: "/classify".into(),
+        body: vec![],
+    });
+    nest.constraints = granted.then(|| Constraints {
+        grant: Arc::new(Grant {
+            revision: 1,
+            plane: "decisions".into(),
+            operation: "POST".into(),
+            target: "/classify".into(),
+            target_binding: "classifier".into(),
+            max_input_bytes: 1024,
+            max_output_bytes: 1024,
+            max_children: 1,
+            timeout_ms: 1_000,
+            max_budget_micros: 1,
+        }),
+        deadline: Instant::now() + Duration::from_secs(30),
+        cancellation: Arc::default(),
+    });
+    let reply: Arc<Mutex<Option<crate::host_services::NestReply>>> = Arc::default();
+    let slot = Arc::clone(&reply);
+    context.nest_child(
+        nest,
+        Box::new(move |reply| *slot.lock().unwrap() = Some(reply)),
+    );
+    let reply = reply.lock().unwrap().take();
+    match reply {
+        Some(crate::host_services::NestReply::Unserved(why)) => why,
+        other => panic!("the fixture serves no child: {other:?}"),
+    }
+}
+
+/// Every request of the data listener holds a DATA gate. The child its hook asks for under the operator's grant is
+/// run where the hook itself is heard: once the walk is resolved, before the money. A nest with no grant is still
+/// refused, and so is any child of a request that selected resources (no hook is heard for one). RED before the fix:
+/// a DATA request could run no child at all.
+#[tokio::test]
+async fn a_data_requests_granted_child_is_run_where_its_hooks_are_heard() {
+    for selects in [false, true] {
+        let f = fixture_with(true, selects, Vec::new());
+        let (request, selected, cx, _owner) = arrival(&f, 1);
+        let authorized = f
+            .route
+            .prepare_test(request, selected, cx)
+            .await
+            .unwrap()
+            .complete()
+            .await
+            .unwrap();
+        let registered = NativeDataAllocation::register(authorized).unwrap();
+        let context = registered.context().clone();
+        assert_eq!(
+            nested(&context, true),
+            crate::host_services::NEST_NO_UNIT,
+            "no hook is heard before the walk is resolved, and no child is run"
+        );
+        let routes = registered.authorization.route.owners.routes.clone();
+        let receipt = registered.allocation.local(&routes).unwrap();
+        let heard = if selects {
+            crate::host_services::NEST_NO_UNIT
+        } else {
+            REACHED
+        };
+        assert_eq!(nested(&context, true), heard, "selects: {selects}");
+        assert_eq!(
+            nested(&context, false),
+            crate::host_services::NEST_NO_UNIT,
+            "only the operator's grant runs a child of a DATA request"
+        );
+        drop(receipt);
+        assert_eq!(
+            nested(&context, true),
+            crate::host_services::NEST_NO_UNIT,
+            "the request ended"
         );
     }
 }

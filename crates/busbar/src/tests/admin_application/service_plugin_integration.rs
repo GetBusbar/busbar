@@ -206,6 +206,10 @@ async fn install_answers_the_admissions_refusals_in_their_classes() {
         .as_str()
         .unwrap()
         .starts_with("plugin rejected by the trust policy"));
+    assert_eq!(
+        error["error"]["reason"], "untrusted_upload",
+        "a trust-policy refusal of an upload carries the declared reason: {error}"
+    );
     let after: std::collections::BTreeSet<_> = std::fs::read_dir(&directory)
         .unwrap()
         .map(|e| e.unwrap().file_name())
@@ -1784,6 +1788,12 @@ async fn rollback_reads_the_target_and_merges_pins() {
         untrusted.status().as_u16(),
         409,
         "rollback must never launder an untrusted actual archive"
+    );
+    let untrusted = json::parse_value(&untrusted.bytes().await.unwrap()).unwrap();
+    assert_eq!(untrusted["error"]["code"], "conflict", "{untrusted}");
+    assert_eq!(
+        untrusted["error"]["reason"], "not_loadable",
+        "an untrusted rollback target carries the route's declared reason: {untrusted}"
     );
     std::fs::remove_file(directory.join("unsigned.tar.gz")).unwrap();
     let response = client
