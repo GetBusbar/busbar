@@ -2262,31 +2262,47 @@ async fn serve_listener(
     }
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(e) = tokio::signal::ctrl_c().await {
+/// Waits on a registered signal handler; one that failed to register is logged with
+/// BUSBAR-9009 and parks forever, so the other signals still trigger the drain.
+async fn await_signal<S, F, Fut>(installed: std::io::Result<S>, what: &str, disabled: &str, wait: F)
+where
+    F: FnOnce(S) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    match installed {
+        Ok(handler) => wait(handler).await,
+        Err(e) => {
             tracing::warn!(
                 diag = %diagnostics::SHUTDOWN_SIGNAL_HANDLER_INSTALL_FAILED.banner(),
-                error = %e, "failed to install ctrl_c handler; SIGINT shutdown disabled"
+                error = %e, "failed to install {what} handler; {disabled} shutdown disabled"
             );
             std::future::pending::<()>().await;
         }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        await_signal(
+            tokio::signal::ctrl_c().await,
+            "ctrl_c",
+            "SIGINT",
+            |()| async {},
+        )
+        .await;
     };
 
     #[cfg(unix)]
     let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut sig) => {
+        await_signal(
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()),
+            "SIGTERM",
+            "SIGTERM",
+            |mut sig| async move {
                 sig.recv().await;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    diag = %diagnostics::SHUTDOWN_SIGNAL_HANDLER_INSTALL_FAILED.banner(),
-                    error = %e, "failed to install SIGTERM handler; SIGTERM shutdown disabled"
-                );
-                std::future::pending::<()>().await;
-            }
-        }
+            },
+        )
+        .await;
     };
 
     #[cfg(windows)]
