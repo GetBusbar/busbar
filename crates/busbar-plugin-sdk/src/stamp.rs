@@ -18,9 +18,11 @@ mechanism! {
 /// checks every number here against 1.5.5's, read from `tests/fixtures/abi-1.5.5.tsv`). Re-exported by `versions`.
 pub const CORE: u32 = 2;
 /// The core contract's second number (see `versions` for the rule every second number follows). 1 = core 2.1:
-/// the RECORD flag `need_flag::REC_SEALED` (PM ABI ruling, 2 Dec). 2.0 stays a released line (`pins/core.pin`),
-/// so a 2.0 image keeps loading; the generic section only gained lines (`tests/abi_1_6_0_growth.rs`).
-pub const CORE_MINOR: u32 = 1;
+/// the RECORD flag `need_flag::REC_SEALED` (PM ABI ruling, 2 Dec). 2 = core 2.2: the host algorithms
+/// `alg::PBKDF2_HMAC_SHA512`, `alg::AES_CBC_ENCRYPT` and `alg::AES_CBC_DECRYPT` (owner, rc1 stage 2). 2.0 stays a
+/// released line (`pins/core.pin`) and 2.1 a line this source still stamps, so both keep loading; the generic
+/// section only gained lines (`tests/abi_1_6_0_growth.rs`).
+pub const CORE_MINOR: u32 = 2;
 /// An engine version as the stamp carries it (`engine_min`, `engine_max`).
 #[repr(C)]
 #[derive(
@@ -97,6 +99,31 @@ pub const STAMP_FLAGS_KNOWN: u32 = 9;
 /// as format 1 (RULE VERSIONS-ARE-155-PLUS-ONE: 1.5.5 had no stamp; the dev builds wrote 2 and 3, which are refused).
 pub const STAMP_FORMAT: u32 = 1;
 }
+
+// Core 2.2 stamping follows use (MAIN, rc1 stage 2). These are not contract items (outside the `mechanism!` block, so
+// no line of the generic section): they choose which core line an image names. Only a plugin built with the
+// sdk feature `core-2-2`, the one way to reach `HostExt::pbkdf2_sha512_into`, `aes_cbc_encrypt_into` and
+// `aes_cbc_decrypt_into`, stamps core 2.2 and needs an Engine that speaks it; every other plugin stamps core 2.1,
+// exactly as before, and keeps loading on a 2.1 Engine.
+
+/// Core 2.1's second number: the line a plugin that uses no core 2.2 item stamps.
+pub const CORE_2_1_MINOR: u32 = 1;
+/// Core 2.1's generic fingerprint: `include/busbar/generic.h` less core 2.2's lines (its three `ALG_*` lines, with
+/// `BBC_GENERIC_CORE_MINOR` back at 1), pinned on `abi.pin`'s and `abi.frozen`'s `generic.minor 1` line
+/// (`tests/abi_1_6_0_growth.rs` derives it from the section).
+pub const CORE_2_1_FP: u64 = 0xf437_a64c_212d_7a55;
+/// The core second number `plugin!` stamps: [`CORE_MINOR`] (2.2) with the feature `core-2-2`, else 2.1.
+pub const STAMP_CORE_MINOR: u32 = if cfg!(feature = "core-2-2") {
+    CORE_MINOR
+} else {
+    CORE_2_1_MINOR
+};
+/// The core fingerprint `plugin!` stamps beside [`STAMP_CORE_MINOR`]: exactly that line's.
+pub const STAMP_CORE_FP: u64 = if cfg!(feature = "core-2-2") {
+    crate::fp::GENERIC_FP
+} else {
+    CORE_2_1_FP
+};
 const fn build_id_of(hex: Option<&str>) -> ([u8; 32], u32) {
     // const-panics on bad hex (r10)
     let Some(hex) = hex else {
@@ -240,7 +267,8 @@ pub const fn emit(spec: &Spec<'_>) -> crate::ffi::StampBytes {
         } else {
             0
         };
-    let core = crate::fp::GENERIC_FP;
+    // Stamping follows use: core 2.2 only with the feature that opens its host algorithms.
+    let core = STAMP_CORE_FP;
     let mut b = [0u8; 272];
     put(&mut b, 0, &STAMP_MAGIC);
     put(&mut b, 16, &STAMP_FORMAT.to_le_bytes());
@@ -252,7 +280,7 @@ pub const fn emit(spec: &Spec<'_>) -> crate::ffi::StampBytes {
     put(&mut b, 40, &spec.layout.to_le_bytes());
     put(&mut b, 48, &core.to_le_bytes());
     put(&mut b, 56, &spec.kind_minor.to_le_bytes());
-    put(&mut b, 60, &CORE_MINOR.to_le_bytes());
+    put(&mut b, 60, &STAMP_CORE_MINOR.to_le_bytes());
     // The SDK writes the revision this crate speaks for the kind: the image states what it was built against.
     put(
         &mut b,
@@ -476,6 +504,27 @@ const fn put_engine(dst: &mut [u8], at: usize, v: EngineVersion) {
 mod tests {
     use super::*;
 
+    /// Stamping follows use (MAIN, rc1 stage 2): an image stamps core 2.2 (the source's own line, GENERIC_FP) only
+    /// when built with the feature `core-2-2`, the one way to reach the core 2.2 host algorithms; every other image
+    /// stamps core 2.1 at the 2.1 fingerprint, so it loads on a core 2.1 Engine. `sdk-standalone` runs this both
+    /// ways (`--no-default-features` and `--all-features`).
+    #[test]
+    fn an_image_stamps_core_2_2_only_when_it_can_call_a_core_2_2_algorithm() {
+        // Core 2.1: second number 1 at its generic fingerprint (`CORE_2_1_MINOR`, `CORE_2_1_FP`).
+        const AT_2_1: (u32, u64) = (1, 0xf437_a64c_212d_7a55);
+        assert_eq!((CORE, CORE_MINOR), (2, 2), "the source speaks core 2.2");
+        assert_ne!(AT_2_1.1, crate::fp::GENERIC_FP);
+        let want = if cfg!(feature = "core-2-2") {
+            (CORE_MINOR, crate::fp::GENERIC_FP)
+        } else {
+            AT_2_1
+        };
+        let bytes = emit(&spec("busbar-secret-env", false, "host")).0;
+        let minor = u32::from_le_bytes(bytes[60..64].try_into().expect("4"));
+        let wire = u64::from_le_bytes(bytes[48..56].try_into().expect("8"));
+        assert_eq!((minor, wire), want, "the emitted stamp names that line");
+    }
+
     fn spec<'a>(name: &'a str, out_of_process: bool, crypto: &'a str) -> Spec<'a> {
         Spec {
             kind: KindCode::Secret,
@@ -515,9 +564,13 @@ mod tests {
             "no BUSBAR_BUILD_ID: LOCAL_BUILD"
         );
         assert_eq!(u64_at(40), 0x0123_4567_89ab_cdef);
-        assert_eq!(u64_at(48), crate::fp::GENERIC_FP);
+        assert_eq!(
+            u64_at(48),
+            STAMP_CORE_FP,
+            "the core line `plugin!` stamps (stamping follows use)"
+        );
         assert_eq!(u32_at(56), 0, "the kind's second number");
-        assert_eq!(u32_at(60), CORE_MINOR, "the core's second number");
+        assert_eq!(u32_at(60), STAMP_CORE_MINOR, "the core's second number");
         assert_eq!(
             u32_at(64),
             crate::versions::revision_of(KindCode::Secret),
@@ -549,7 +602,7 @@ mod tests {
         );
         assert_eq!(stamp.engine_max, ENGINE_ANY_MAX, "any engine by default");
         assert_eq!((stamp.kind_abi, stamp.kind_minor), (3, 0));
-        assert_eq!((stamp.core_abi, stamp.core_minor), (CORE, CORE_MINOR));
+        assert_eq!((stamp.core_abi, stamp.core_minor), (CORE, STAMP_CORE_MINOR));
         assert_eq!(
             stamp.kind_revision,
             crate::versions::revision_of(KindCode::Secret)

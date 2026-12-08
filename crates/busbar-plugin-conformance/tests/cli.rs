@@ -12,6 +12,28 @@ use std::process::Command;
 
 const RUNNER: &str = env!("CARGO_BIN_EXE_busbar-plugin-conformance");
 
+#[test]
+fn websocket_client_checks_the_loopback_destination_and_admits_the_image() {
+    let out = scratch("ws-client");
+    let image = out.join("missing.so");
+    for (destination, reason) in [
+        ("192.0.2.1:9001", "numeric loopback address"),
+        ("127.0.0.1:9001", "the image cannot be read"),
+    ] {
+        let ran = Command::new(RUNNER)
+            .arg("ws-client")
+            .arg(&image)
+            .args([destination, "/getCaseCount"])
+            .output()
+            .expect("the runner starts");
+        let stderr = String::from_utf8_lossy(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(ran.stdout.is_empty());
+    }
+    std::fs::remove_dir_all(&out).expect("clean");
+}
+
 /// The fixture library `name` (a busbar-plugin-test example): `BUSBAR_TEST_<VAR>_CDYLIB` as `with-test-libs` sets
 /// it, else the example beside this test binary's profile directory. Missing is a failure, never a skip.
 fn fixture(name: &str, variable: &str) -> PathBuf {
@@ -71,7 +93,13 @@ struct Ran {
 }
 
 fn run(image: &Path, kind: &str, cases: &Path, out: &Path) -> Ran {
+    run_env(image, kind, cases, out, &[])
+}
+
+/// [`run`] with `env` set for the runner (a service leg's `BUSBAR_TEST_*` job values).
+fn run_env(image: &Path, kind: &str, cases: &Path, out: &Path, env: &[(&str, &str)]) -> Ran {
     let output = Command::new(RUNNER)
+        .envs(env.iter().copied())
         .arg("--image")
         .arg(image)
         .arg("--kind")
@@ -221,4 +249,40 @@ fn the_usage_names_the_wipe_deferral_switch() {
     assert_eq!(output.status.code(), Some(0));
     let usage = String::from_utf8_lossy(&output.stdout);
     assert!(usage.contains("[--wipe-proved-elsewhere]"), "{usage}");
+}
+
+/// GAP-021-13: `needs.fetch_live` takes its loopback origin from the job and opens; a named host is refused as a live
+/// origin, failing its case with the key named (the runner dials nothing the case did not state as loopback).
+#[test]
+fn a_live_fetch_origin_is_read_from_the_job_and_held_to_loopback() {
+    let out = scratch("live-fetch");
+    let ran = run_env(
+        &ref_export(),
+        "export",
+        &data("live-fetch.toml"),
+        &out,
+        &[("BUSBAR_TEST_LIVE_ORIGIN", "https://127.0.0.1:8200")],
+    );
+    assert_verdict(&ran, "kind-export", "pass");
+    assert_eq!(ran.code, Some(0), "{}\n{}", ran.report, ran.stderr);
+    std::fs::remove_dir_all(&out).expect("clean");
+
+    let out = scratch("live-fetch-wrong");
+    let ran = run(
+        &ref_export(),
+        "export",
+        &data("live-fetch-wrong.toml"),
+        &out,
+    );
+    assert_verdict(&ran, "kind-export", "fail");
+    assert_eq!(ran.code, Some(1), "{}\n{}", ran.report, ran.stderr);
+    assert!(
+        ran.report
+            .lines()
+            .any(|l| l.starts_with("FAIL") && l.contains(" open.0 ")),
+        "the open case with the named host fails:\n{}",
+        ran.report
+    );
+    assert!(ran.report.contains("needs.fetch_live"), "{}", ran.report);
+    std::fs::remove_dir_all(&out).expect("clean");
 }

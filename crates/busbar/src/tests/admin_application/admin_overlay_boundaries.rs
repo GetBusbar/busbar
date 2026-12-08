@@ -426,6 +426,104 @@ async fn test_admin_v1_overlay_reset_empty_section_is_idempotent_noop() {
     println!("{WITNESS}");
 }
 
+/// CHANGELOG Q54 and the hook-views entry: `DELETE /overlay/{section}` accepts `identity-providers`
+/// and `export`, and the 400 for an unknown section names them. A plane's named-map section
+/// (`tools`, `agents`) is named only where that plane is configured; this deployment configures none.
+#[tokio::test]
+async fn test_admin_v1_overlay_unknown_section_names_the_named_map_sections() {
+    const CHILD: &str = "BUSBAR_ADMIN_OVERLAY_BOUNDARY_CHILD";
+    const WITNESS: &str = "actual root overlay boundary assertions completed";
+    isolated!(CHILD, WITNESS, witness = "overlay");
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "test_admin_v1_overlay_unknown_section_names_the_named_map_sections-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
+        "auth": { "chain": ["anonymous"], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["plugins"] = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let dir = directory.clone();
+    let config_path = dir.join("config.json");
+    let providers_path = dir.join("providers.json");
+    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&providers_path, b"{}").unwrap();
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path.clone()), Some(providers_path.clone())),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+    let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
+
+    for section in ["identity-providers", "export"] {
+        let r = admin(client.delete(format!("http://{addr}/api/v1/admin/overlay/{section}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            r.status().as_u16(),
+            200,
+            "`{section}` is a resettable section"
+        );
+        let body = json::parse_value(&r.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            body["changed"], false,
+            "an empty `{section}` reset changes nothing"
+        );
+    }
+
+    let r = admin(client.delete(format!(
+        "http://{addr}/api/v1/admin/overlay/signoff-unknown-section"
+    )))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(r.status().as_u16(), 400, "an unknown section is refused");
+    let body = json::parse_value(&r.bytes().await.unwrap()).unwrap();
+    let message = body["error"]["message"]
+        .as_str()
+        .expect("the refusal carries a message")
+        .to_owned();
+    for named in ["`identity-providers`", "`export`", "`groups`", "`hooks`"] {
+        assert!(message.contains(named), "the 400 names {named}: {message}");
+    }
+    for unconfigured in ["`tools`", "`agents`"] {
+        assert!(
+            !message.contains(unconfigured),
+            "an unconfigured plane's section {unconfigured} is not offered: {message}"
+        );
+    }
+
+    handle.abort();
+    println!("{WITNESS}");
+}
+
 #[tokio::test]
 async fn test_admin_v1_overlay_reset_requires_full_scope() {
     const CHILD: &str = "BUSBAR_ADMIN_OVERLAY_BOUNDARY_CHILD";

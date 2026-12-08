@@ -29,13 +29,13 @@ pub mod testing;
 #[cfg(feature = "tls")]
 mod tls;
 
-pub use aead::{aes_block_encrypt, aes_ctr, Aes128Gcm, Aes256Gcm};
+pub use aead::{aes_block_encrypt, aes_cbc, aes_ctr, Aes128Gcm, Aes256Gcm};
 #[cfg(feature = "tls")]
 pub use dtls::{dtls_provider, dtls_self_signed, DtlsCert};
 pub use ecdh::ecdh_p256;
 pub use hash::{sha256, sha256_checked, sha384, sha512, Sha256State, Sha384State, Sha512State};
 pub use mac::{ct_eq, hmac_sha256, hmac_sha256_verify, hmac_sha384, hmac_sha512, HmacSha256Key};
-pub use rand::{fill, hkdf_sha256, pbkdf2_hmac_sha256, u64};
+pub use rand::{fill, hkdf_sha256, pbkdf2_hmac_sha256, pbkdf2_hmac_sha512, u64};
 pub use sig::{ecdsa_p256, ecdsa_p384, ed25519, rsa};
 #[cfg(feature = "tls")]
 pub use tls::{
@@ -44,6 +44,8 @@ pub use tls::{
 };
 
 /// The backend contract version `busbar-crypto` asserts. Raised on any breaking change to this API.
+/// 6 (core 2.2 host crypto): API 5 plus PBKDF2-HMAC-SHA512 ([`pbkdf2_hmac_sha512`]) and raw
+/// AES-256-CBC ([`aes_cbc`]), the algorithms a legacy database login (Oracle O5LOGON) needs.
 /// 5 (the 1.6.0 contract, rc.2 HOSTDIGEST): API 4 plus the incremental SHA-384 and SHA-512
 /// ([`Sha384State`], [`Sha512State`]) a plugin digest stream runs on.
 /// 4 (the 1.6.0 contract): API 3 without the DTLS provider and certificate (`dtls_provider`,
@@ -53,7 +55,7 @@ pub use tls::{
 /// verification authority, and [`VALIDATION`]. 2 (MIN-3 H0b): `EXTERNAL_PLUGINS`, `hmac_sha384`,
 /// `aes_ctr::apply`, `ecdsa_p384`, the SPKI verification forms and
 /// `ed25519::SigningKey::from_pkcs8`.
-pub const API: u32 = 5;
+pub const API: u32 = 6;
 
 /// The DTLS growth beside the backend contract (not part of [`API`]): this backend's
 /// [`dtls_provider`], [`dtls_self_signed`] and [`DtlsCert`], on forked dimpl, whose every random

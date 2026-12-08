@@ -13,6 +13,9 @@
 pub use busbar_contract::canary_scan;
 pub mod errors;
 pub mod fake_needs;
+/// The full JSON Schema validator (jsonschema) for test code: vendor and admin documents use the whole
+/// language, which the shipped in-house subset (`busbar_contract::json::SchemaCheck`) refuses by design.
+pub mod full_schema;
 /// The wire golden recorder: an image's answers, byte for byte, over its real entries.
 pub mod golden;
 /// The cross-protocol table readers (DESIGN-REFINE §24.3): pinned documents, `cells.tsv`,
@@ -67,6 +70,12 @@ mod socket_tests;
 #[cfg(feature = "target-sockets")]
 #[path = "host_target/sockets.rs"]
 pub mod sockets;
+
+/// The live FETCH target: a case's loopback origins reached through the engine's own FETCH transport, with the
+/// trust anchors the binder bound (busbar-plugin-conformance `needs.fetch_live`).
+#[cfg(feature = "target-fetch")]
+#[path = "host_target/live_fetch.rs"]
+pub mod live_fetch;
 
 /// Typed live store test requests and harness; never exports a production KernelSeal.
 #[cfg(feature = "test-seal")]

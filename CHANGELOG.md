@@ -10,7 +10,7 @@ All notable changes to Busbar are documented here. The format is based on
 ### 1.6.0 release notes
 
 - **Compatibility: the inbound TLS listener is AEAD-only and refuses obsolete TLS 1.3 curves; Java 11 to 13 clients are affected.**
-  1.6.0 Changed: the TLS listener negotiates TLS 1.2 and TLS 1.3 only, with AEAD cipher suites only. It refuses (as `handshake_failure`): TLS 1.0 and 1.1; every CBC suite and every RSA key-exchange suite (so a client offering only CBC, or only static RSA key exchange, such as a TLSFuzzer fallback-SCSV or 0-RTT CBC-only probe, is refused); SHA-1 and SHA-224 ECDSA signature schemes; and ed448. A TLS 1.3-only ClientHello that lists an obsolete group (an RFC 8446 4.2.7 obsolete_RESERVED code point) is refused with an `illegal_parameter` alert, and a hello that also offers TLS 1.2 skips such groups. `secp521r1` (ECDH P-521) is accepted; x448 is not offered, so a hello whose only group is x448 (or any other group the listener lacks) gets `handshake_failure` for want of a common group. Java 11 to 13 clients that pin or prefer obsolete groups, or that cannot offer a modern group, cannot connect: run them on Java 17 or later, or restrict their groups to x25519, secp256r1 or secp384r1 (`-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` where the JDK supports the property). An empty `ticket_request` extension is refused as `decode_error`. Check a client with `openssl s_client -connect host:443 -groups X25519:P-256` before an upgrade.
+  1.6.0 Changed: the TLS listener negotiates TLS 1.2 and TLS 1.3 only, with AEAD cipher suites only. It refuses (as `handshake_failure`): TLS 1.0 and 1.1; every CBC suite and every RSA key-exchange suite (so a client offering only CBC, or only static RSA key exchange, such as a TLSFuzzer fallback-SCSV or 0-RTT CBC-only probe, is refused); SHA-1 and SHA-224 ECDSA signature schemes; and ed448. A TLS 1.3-only ClientHello that lists an obsolete group (an RFC 8446 4.2.7 obsolete_RESERVED code point) is refused with an `illegal_parameter` alert, and a hello that also offers TLS 1.2 skips such groups. `secp521r1` (ECDH P-521) is accepted; x448 is not offered, so a hello whose only group is x448 (or any other group the listener lacks) gets `handshake_failure` for want of a common group. Java 11 to 13 clients that pin or prefer obsolete groups, or that cannot offer a modern group, cannot connect: run them on Java 17 or later, or restrict their groups to x25519, secp256r1 or secp384r1 (`-Djdk.tls.namedGroups=x25519,secp256r1,secp384r1` where the JDK supports the property). An empty `ticket_request` extension is refused as `decode_error`. Check a client with `openssl s_client -connect host:443 -groups X25519:P-256` before an upgrade. Key exchange is post-quantum first: every outbound connection offers the ML-KEM hybrids first, and the listener accepts them and follows the client's group order (rustls takes the client's preference), so a client that prefers a hybrid gets it and a client that lists a classical group first gets that group. The standard build offers X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024, then x25519, secp256r1, secp384r1 and secp521r1, and its first ClientHello carries X25519MLKEM768 and x25519 key shares, so a peer with either needs no HelloRetryRequest and any other peer is asked for a group it has (`crates/busbar-crypto/tests/tls_pq_groups.rs`). The Enterprise FIPS build negotiates TLS 1.3 only (a TLS 1.2-only peer is refused with `protocol_version`) with TLS_AES_256_GCM_SHA384 and TLS_AES_128_GCM_SHA256 and offers SecP256r1MLKEM768, SecP384r1MLKEM1024, X25519MLKEM768, secp384r1 and secp256r1 (busbar-lib-crypto-fips `fips-tls-policy.txt`, `tests/tls_groups.rs`, `tests/fips_tls_policy.rs`). The hybrid key shares make the first ClientHello about 1.2 KB larger (it spans more than one TCP segment); a middlebox that cannot reassemble a ClientHello across segments breaks outbound connections, as it does for current browsers.
 
 - **TLS alerts and record handling follow the standard rows.** 1.6.0 Fixed: the listener answers each TLSFuzzer wrong-alert row with the alert the RFC names (a rustls fork repin to 5c5fe531 and later), including the plaintext `record_overflow` and 0-RTT `bad_record_mac` rows, the KeyUpdate ordering row, and what rustls queued while reading is now sent before the connection waits. A ClientHello is capped on its own size (not its record headers) and an oversized hello or record gets an alert, not a bare close. TLS 1.2 session tickets are issued and resumed by each listener. A cleartext HTTP/2 (prior-knowledge) connection whose only request the client resets stays open and answers its PING.
 
@@ -18,7 +18,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 - **Plugin and upstream carriers.** 1.6.0 Fixed: the engine's installed carriers include `busbar-transport-ws` (framed-duplex, so WebSocket upstreams are dialled instead of refused `503` after 0 attempts) and `busbar-transport-grpc` (framed-messages, so gRPC-only A2A agents are dialled). An HTTP/2 dial no longer sends a sealed query value as filler in a Huffman-coded `:path` (the transport-http pin moves to 029438ab2d).
 
-- **Configuration write-back is safe and keeps what you wrote.** 1.6.0 Fixed: a stamped boot's write-back no longer drops each registration's `hooks:` list, no longer replaces `${VAR}` slots with their resolved secrets, and writes lifted credentials atomically as authenticated `.busbar-sealed` files. The runtime opens these files with the deployment recovery key. A plugin's settled answer that states a member twice is refused (BUSBAR-6020), the settle refusal never prints a resolved value, and every settings bag on the check and open path is held in one self-wiping tree.
+- **Configuration write-back is safe and keeps what you wrote.** 1.6.0 Fixed: a stamped boot's write-back no longer drops each registration's `hooks:` list, no longer replaces `${VAR}` slots with their resolved secrets, and writes lifted credentials atomically as authenticated `.busbar-sealed` files. The runtime opens these files with the deployment recovery key. A plugin's settled answer that names a host, port or origin the operator did not write is refused (BUSBAR-6020), the settle refusal never prints a resolved value, and every settings bag on the check and open path is held in one self-wiping tree.
 
 - **Sign-in and conformance.** 1.6.0 Changed: the OAuth authorization server is oauth-as 1.2, which answers FAPI2 refusals to a validated client with a redirect (`error=invalid_request`, with `state` and `iss`) and a page only for an unregistered redirect URI or another client's handle; a replayed `request_uri` is refused twice without a second consent screen. Plugin authors: the store conformance suite adds an `{instance_index}` placeholder beside `{instance}`; the SDK has a `billing` feature (still under `count` in 1.6.0).
 
@@ -127,6 +127,10 @@ All notable changes to Busbar are documented here. The format is based on
 - **Planes are named by their noun: `models`, `tools`, `agents`, `streams`, `decisions`.**
   1.6.0 Changed: the plane keys (and aliases) `llm`, `mcp`, `a2a`, `streaming` and `decision` are now `models`, `tools`, `agents`, `streams` and `decisions`, and the plane repositories and crates follow (`busbar-plane-models`, `busbar-plane-tools`, `busbar-plane-agents`, `busbar-plane-streams`). The key is the value of the `plane` label on `busbar_plane_requests_total` / `busbar_plane_request_duration_seconds`. Unchanged: every config section (`pools:` and `models:` stay the models plane's, `tools:`, `mcp:`, `agents:`, `agent_push:`, `streams:`, `decisions:`), the dialect labels (`mcp`, `a2a`, `openai_realtime`), the mount paths (`/mcp`, `/a2a`, `/v1/realtime`) and diagnostic numbers. See the [migration guide](docs/migration-1.6.md#plane-names-in-integrations) for plugin-specific prefixes and the stdio credential variable. **Upgrading from 1.5.5 needs nothing:** 1.5.5 had only the models plane, and its lanes and metering rows never carried the plane key. **1.6.0-dev testers wipe their stores:** the tools, agents, streams and decisions planes' lanes, fee lanes, plane rate cards, metering rows and plane-owned records carry the plane key, so a store written by an earlier 1.6.0-dev build holds them under the old key; there is no migration for 1.6.0-dev data.
 
+- **busbar-crypto-backend API 6: PBKDF2-HMAC-SHA512 and raw AES-256-CBC, for core 2.2's host crypto.**
+  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 6` and provides `pbkdf2_hmac_sha512` and `aes_cbc::{encrypt, decrypt}` (AES-256, no padding, whole 16-byte blocks, the output exactly as long as the input, nothing of the input left in it on an error); any other API fails to compile with "busbar-crypto-backend API must be 6". The conformance suite checks NIST SP 800-38A F.2.5/F.2.6 and PBKDF2-HMAC-SHA512 known answers (c = 1 with a 4-byte salt is the optional refusal site 3, as for SHA-256).
+- **Plugins: core 2.2 host crypto, and stamping follows use.**
+  1.6.0 Added: the host algorithms `PBKDF2_HMAC_SHA512` (33), `AES_CBC_ENCRYPT` (100) and `AES_CBC_DECRYPT` (101), and the SDK methods `HostExt::pbkdf2_sha512_into`, `aes_cbc_encrypt_into` and `aes_cbc_decrypt_into` behind the SDK feature `core-2-2`, so a legacy database login (Oracle O5LOGON) runs on the Engine's crypto. Only a plugin built with `core-2-2` stamps core 2.2 and needs a 2.2 Engine; every other plugin stamps core 2.1 and keeps loading on 2.1 and 2.2 Engines. An Engine without them answers the three numbers INVALID.
 - **busbar-crypto-backend API 5: the incremental SHA-384 and SHA-512 (Sha384State, Sha512State) a plugin digest stream runs on.**
   1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 5` and provides `Sha384State` and `Sha512State` (`new`, `update`, `finish`) beside `Sha256State`; any other API fails to compile with "busbar-crypto-backend API must be 5". The host's digest streams (plugin `HashStream`, crypto `alg::DIGEST_START`..`DIGEST_ABORT`) run on them, so a plugin hashes bytes that arrive over many calls through the engine's crypto, buffering nothing; SHA-1 stays one-shot only.
 
@@ -152,7 +156,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 
 - **busbar-crypto-backend API 4: VALIDATION (Option, None until a certificate reference), the checked operations, no DTLS provider; contract frozen by ci/crypto-api.pin.**
-  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `API = 4` and `VALIDATION` (validated mode derives from it alone), and its `Error` and `rsa::Scheme` variants are frozen; any other API fails to compile with "busbar-crypto-backend API must be 4". API 4 drops API 3's DTLS provider and per-session certificate (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) and the facade's `dtls` module: core never called them, and the DTLS crate behind them (dimpl) drew record nonces, its cookie secret and the handshake Random from its own RNG instead of the backend's (#288). The facade and backend now link no third-party random source, which `busbar-ci-checks crypto-graph` holds. The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
+  1.6.0 Changed: a backend crate swapped in for `busbar-crypto-backend` states `VALIDATION` (validated mode derives from it alone) from API 4 on, and its `Error` and `rsa::Scheme` variants are frozen; the contract now states `API = 5` (the API 5 entry above) and any other API fails to compile with "busbar-crypto-backend API must be 5". API 4 drops API 3's DTLS provider and per-session certificate (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) and the facade's `dtls` module: core never called them, and the DTLS crate behind them (dimpl) drew record nonces, its cookie secret and the handshake Random from its own RNG instead of the backend's (#288). The facade and backend now link no third-party random source, which `busbar-ci-checks crypto-graph` holds. The backend contract is hashed into `ci/crypto-api.pin` (one line per API); a contract change raises the API. The conformance suite is the facade's `conformance` feature, without `tls` or the backend's `test-support`, and reports the optional refusal sites through `conformance::refusals()` and the pin line as `conformance::CONTRACT_PIN`.
 
 - **busbar-crypto-backend DTLS_API 2: the DTLS provider is back beside the backend contract, drawing only the backend RNG; contract frozen by its own `dtls` line in ci/crypto-api.pin.**
   1.6.0 Added: the facade's `dtls` module (`dtls_provider`, `dtls_self_signed`, `DtlsCert`) is always present; its `dtls` cargo feature, on in the default build, reaches a backend's `DTLS_API = 2` items on dimpl 0.9.0 plus the provider-random change, taken from the MattJackson/dimpl fork at an exact revision (upstream as algesten/dimpl#219, merged, unreleased; no vendored copy ships in the tree; DTLS_API 2 moved the pinned dimpl from 0.7.6, which no release carried, to 0.9.0, so rand 0.9 and der 0.7 leave its graph) that draws every random byte (handshake Random, cookie secret, GCM explicit nonce, timer jitter) through the provider's `SecureRandom`, which the software backend backs with its DRBG (#288). Without the feature, or with a backend that states no DTLS (FIPS), both calls answer `ProviderUnavailable`. The backend contract stays API 4: a backend without DTLS items builds unchanged, and the feature asks a backend for no cargo feature beyond `tls`.
@@ -160,7 +164,7 @@ All notable changes to Busbar are documented here. The format is based on
 - **`busbar --migrate-config` and `busbar --migrate-overlay` are removed; the first boot migrates.** 1.5.5 operators ran `--migrate-config` to convert a config and `--migrate-overlay` to import a file overlay. 1.6.0 has neither: either name is now the CLI's unknown-option usage error (exit 2). The first boot of a 1.5.5 `config.yaml` (no `config_version`) migrates it once, in place, stamps `config_version: 1`, keeps the original as `config.yaml.1.5.5`, and folds a 1.5.5 overlay file into the same write. BUSBAR-3401 to 3404 are retired and keep their pages.
 
 - **A plane member's upstream credential rides out a source outage until its lease ends.**
-  1.6.0 Changed: a renewal that cannot read the source (unavailable, internal fault, an empty or non-text value) keeps the held credential until `lease_ttl_ms` runs out and retries with a jittered backoff, reported as `BUSBAR-8026`; a source that answers not-found or permission-denied twice, one second apart, drops it at once (`BUSBAR-8027`, cause `revoked-at-source`), and a lease that ends unrenewed reports `BUSBAR-8027` when it ends. Renewal runs at half the lease, at most every five minutes, on a bounded pool so one hung source never delays another member (owner-signed 2026-11-12).
+  1.6.0 Changed: a renewal that cannot read the source (unavailable, internal fault, an empty or non-text value) keeps the held credential until `lease_ttl_ms` runs out and retries with a jittered backoff, reported as `BUSBAR-8026`; a source that answers not-found or permission-denied twice, one second apart, drops it at once (`BUSBAR-8027`, cause `revoked-at-source`), and a lease that ends unrenewed reports `BUSBAR-8027` when it ends. Renewal starts at half the lease, or five minutes before it ends when that is later (`refresh_ahead_s`, default 300), on a bounded pool so one hung source never delays another member (owner-signed 2026-11-12).
 - **A running plugin instance takes a rotated secret with no reload.**
   1.6.0 Changed: every 30 seconds busbar re-reads each unleased secret reference a running plugin instance resolved through its secret handles (a leased value still renews at its lease end), so a rotated value, such as a `{file:}` token replaced on disk, is used by the instance's next request with no reload and the old value stays masked. A failed re-read keeps the old value, reports `BUSBAR-8028` (at most once a minute per instance) and is audited as `plugin.credential.rotate`, degraded. A value written into an instance's settings when it opened still takes effect on reload or restart. busbar drives no `tick` for a secret or auth plugin instance; a plugin that refreshes its own credential reports its failures under its own `BUSBAR-<plugin>-NNNN` codes. `BUSBAR-8029` is retired (nothing emits it). Secret plugins may open in two steps (PENDING).
 
@@ -238,9 +242,9 @@ All notable changes to Busbar are documented here. The format is based on
 - Cross-dialect Bedrock document requests use a neutral attachment label when the source filename is not a valid native document name.
 - Cross-dialect Anthropic answers omit unrepresentable citations with a named warning and audit record instead of inventing source indices.
 - Cross-dialect Bedrock citations use source web locations without reinterpreting answer offsets as source-document coordinates.
-- Cross-dialect Anthropic delivery refuses malformed tool arguments with a native error while retaining provider-reported work.
-- Gemini-dialect clients on reasoning backends: `candidatesTokenCount` counts the answer only and the
-  thinking is reported as `thoughtsTokenCount`, per Google's `UsageMetadata` (total = prompt +
+- Cross-dialect Anthropic delivery refuses malformed tool arguments with a native error. The provider-reported usage is retained for observation on the record; a streamed answer bills the work already delivered, and a buffered refusal is not billed (nothing reached the caller).
+- Gemini-dialect clients on reasoning backends: on a chat turn, `candidatesTokenCount` counts the answer
+  only and the thinking is reported as `thoughtsTokenCount`, per Google's `UsageMetadata` (total = prompt +
   candidates + thoughts + toolUsePrompt). `totalTokenCount` and Busbar billing are unchanged. If an
   upstream reports more reasoning than output, no split is written: candidates keeps the full output,
   `thoughtsTokenCount` is omitted and a warning is logged.
@@ -277,10 +281,10 @@ All notable changes to Busbar are documented here. The format is based on
 ### Breaking changes
 
 - A provider whose `api_key` reference does not resolve refuses boot (`BUSBAR-8020`) and refuses an admin apply or reload. A keyless local upstream must declare `api_key: none` (not with `jwt-bearer` or `oauth-client-credentials`); migration does not insert it.
-- Provider and identity-provider addresses that resolve to a private network are refused unless allowlisted (`advanced.block_private_addresses` defaults to `true`). The destination guard also covers A2A peers, streaming upstreams and WebSocket dials; a registration that must reach a private target sets `allow_private: true` on its own declared registration (`advanced.allow_destinations` is removed).
+- Provider and identity-provider addresses that resolve to a private network are refused unless allowlisted (`outbound.block_private_addresses` defaults to `true`; it was `advanced.block_private_addresses` in 1.5.5). The destination guard also covers A2A peers, streaming upstreams and WebSocket dials; a registration that must reach a private target sets `allow_private: true` on its own declared registration (`advanced.allow_destinations` is removed).
 - An identified principal that earns no governance key (no roles, or unbound roles) is refused with `401`; 1.5.5 admitted it ungoverned and booked its spend to `anonymous`. Bind its roles in `role_bindings`.
 - A request whose key row has a passed `expires_at` is refused with `401`, and the refusal is audited.
-- When an auth plugin's `max_inflight` is full, or an inbound auth plugin's `verify` gives no verdict (for example an OIDC key set that is unavailable), a request is answered `503` with `Retry-After: 1` instead of `401`. A rejected credential is still `401`.
+- When an auth plugin's `max_inflight` is full, or an inbound auth plugin's `verify` gives no verdict (for example an OIDC key set that is unavailable), a data-plane request is answered `503` with `Retry-After: 1` instead of `401`. On the admin API a verifier at its `max_inflight` limit answers like a rejected credential (`401`, unchanged from 1.5.5); only a failed or faulted verifier answers `503` with `Retry-After: 1` there. A rejected credential is still `401`.
 - An identity provider with `browser_login` is refused at boot or reload when its native auth
   plugin declares no login, or when top-level `public_url` is not an absolute `https` URL without
   user info (`http` only for a loopback host). The message names
@@ -288,7 +292,7 @@ All notable changes to Busbar are documented here. The format is based on
   `auth.chain`. [Login-capable auth plugins](docs/plugins.md#login-capable-auth-plugins)
 - A hook with `on_error: reject` whose transform fails answers `503`; 1.5.5 passed the request through.
 - A plugin signed by a retired Busbar release key is refused as `retired_key`, including when the key is listed under another publisher or `allow_untrusted` is enabled.
-- `POST /api/v1/admin/keys` with `issue_aws_credential: true` and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
+- `POST /api/v1/admin/keys` with `issue: ["sigv4"]` (1.5.5's `issue_aws_credential: true`, which 1.6.0 refuses as an unknown field with `400`) and no at-rest key answers `409 conflict` and writes nothing. The secret access key is now stored sealed (AES-256-GCM); keys minted by 1.5.5 are re-sealed once a key is configured.
 - `POST /api/v1/admin/ledger/amend-rate-history` needs only a `full` admin grant. `auth.operator_pub` is gone; drop it, and stop signing corrections.
 - `POST /api/v1/admin/keys/{id}/rotate` answers `400 invalid_request` for an id over 64 characters, not `404`.
 - There is no `POST /api/v1/admin/adjust`: the count-correction verb was removed before 1.6.0 shipped (1.5.5 had none). A role binding naming `adjust` in `verbs:` fails validation.
@@ -390,8 +394,9 @@ Each entry identifies an operator-visible change and its decision record. The pa
   **Migration:** install the 1.6.0 releases and rebuild any third-party plugin; see
   [the SDK migration note](docs/migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk) and [the plugin guide](docs/plugins.md).
 - **Provider and identity-provider addresses that resolve to a private network are refused unless
-  allowlisted.** `advanced.block_private_addresses` defaults to `true`; a provider or IdP on an
-  internal DNS name needs an entry in the allowlist (spec lines 616-620, "the default-true change from
+  allowlisted.** `outbound.block_private_addresses` (`advanced.block_private_addresses` in 1.5.5) defaults to
+  `true`; a provider or IdP on an internal DNS name sets `allow_private: true` on its own declared
+  registration (`advanced.allow_destinations` is removed; spec lines 616-620, "the default-true change from
   1.5.5 is signed off").
 - **A hook with `on_error: reject` whose transform fails answers 503, and a hook granted
   `prompt: ro|rw` sees tool-call arguments and tool results** (spec line 1358, the two owner-signed
@@ -450,12 +455,12 @@ Each row describes the behaviour covered by its decision. The cell column names 
 | M18-STORE-OPID | Reusing a Store operation ID with different value fields could be treated as the original write. | The Store reports STORE_OPID_CONFLICT and applies nothing. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L5009) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1139) | — |
 | METADATA-PRINT | The CLI denylist omitted two IPv6 entries enforced by the guard. | It also prints fd00:ec2::23 and fe80::/10 after the original eleven lines. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L5256) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L461) | `boot.warning\|BOOT-W40\|boot`, `boot.warning\|BOOT-W41\|boot`, `cli\|--print-metadata-blocklist` |
 | METADATA-HOST | Metadata host lists compared raw spellings. | List entries and destinations use the canonical ASCII host. An unusable host-list entry refuses startup. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L1365) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L453) | — |
-| OIDC-REDIRECT | Discovery and JWKS followed HTTPS redirects without checking each hop's address. | The plugin checks each redirect and refuses disallowed private, loopback and metadata destinations. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4246) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L464) | — |
+| OIDC-REDIRECT | Discovery and JWKS followed HTTPS redirects without checking each hop's address. | A discovery or JWKS redirect is not followed: a 3xx answer is an identity-provider failure, so no private, loopback or metadata destination is ever dialled through one. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4246) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L464) | — |
 | SIGV4-REQUEST | Outbound signing assumed POST, application/json and no query. | Sign the actual method, canonical query and content type. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4196) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L598) | — |
 | GEN-LIMITS | A configuration under validation could change the limits seen by running traffic. | Live traffic keeps its limits until the new generation goes live. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3940) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L601) | — |
 | R-22 | Translated Anthropic stream errors omitted request_id. | The final error includes request_id. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3915) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L603) | `llm\|anthropic\|anthropic\|request\|stream_upstream_cut` |
 | OTLP-EXPORT | The OTLP exporter failed before delivering request spans. | Each closed request-path span is sent to the configured collector as OTLP/HTTP protobuf. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L611) | — |
-| F-019 | A failed service-account key file read could print credential material. | The diagnostic names the I/O error without the credential. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L388) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L621) | `boot.refusal\|BOOT-036\|validate` |
+| F-019 | A failed service-account key file read could print credential material. | The refusal names where the credential is configured and why it was refused, never the credential itself. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L388) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L621) | `boot.refusal\|BOOT-036\|validate` |
 | F-015 | Refusing an inline secret could echo the value. | The refusal identifies the reference forms and omits the value. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L357) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L656) | `boot.refusal\|BOOT-P32\|validate` |
 | A2A-CARD | The published gateway had no A2A GetExtendedAgentCard operation. | The agents plane pool records one request and zero tokens. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L630) | — |
 | A2A-LIST | The published gateway had no A2A ListTasks operation. | The addressed agent records one request and zero tokens. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L630) | — |
@@ -483,9 +488,9 @@ Each row describes the behaviour covered by its decision. The cell column names 
 | M-2R | An inline OpenAI stream error or a Cohere ERROR finish could become a clean completion. | Surface the failure, fault the breaker and settle only the accepted usage. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4163) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L803) | `llm\|cohere\|cohere\|request\|stream_upstream_error@fixture`, `llm\|openai\|openai\|request\|stream_upstream_error@fixture` |
 | AUTH-ROW | Admin token authentication depended on the provider's name. | Choose the verifier by module so differently named admin-token providers can authenticate. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2050) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L814) | — |
 | D316-3 | The model retrieval endpoint returned 405 for every name. | Return the visible OpenAI model object, otherwise 404 model_not_found. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L6800) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L815) | `ops.scrape\|v1modelsid\|retrieve` |
-| METRICS-ORDER | Hash iteration could change scrape order between starts. | Sort families by name and series by labels, preserving histogram and summary ordering. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L816) | — |
+| METRICS-ORDER | Hash iteration could change scrape order between starts. | Sort families by kind then name and series by labels, preserving histogram and summary ordering. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L816) | — |
 | REALTIME-METADATA | The published gateway had no realtime plane or realtime protected-resource metadata endpoint. | The streaming plane serves its audience and supported header method there. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L822) | — |
-| Q133 | A wedged hook stayed unavailable until restart. | Quarantine it and admit a timed trial on a fresh instance after backoff. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3060) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L827) | — |
+| Q133 | A wedged hook stayed unavailable until restart. | Quarantine it and admit one timed trial call after a doubling backoff. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3060) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L827) | — |
 | PR2-AUTH | A degraded auth or billing hard-down relayed the upstream body and could leave a dead lane available. | Record the breaker outcome. For Busbar's own lane credential, return the ingress-native auth failure. | [Breaking register](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L831) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L854) | — |
 | PR2-D4 | A fallback OpenAI Chat stream could leave the key with zero billed tokens. | Request usage on the degraded hop and bill the returned tokens. Hide the injected trailer from callers that did not request it. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L603) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L863) | `route.failover\|fb\|member-down-stream-openai` |
 | 576 | Gemini server-side tool prompt tokens went unrecorded. | Record tool_use_prompt_tokens separately. A card that leaves the unit unpriced adds no charge for it. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2192) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L871) | `usage.gemini\|tool-use\|total-billed`, `usage.gemini\|tool-use\|total-not-a-sum`, `llm\|gemini\|gemini\|request\|ok_tool_use_tokens@fixture` |
@@ -507,36 +512,36 @@ Each row describes the behaviour covered by its decision. The cell column names 
 | Q41 | An audit read omitted the signing scheme of the record. | Every audit entry carries its scheme. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L1807) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L975) | `admin.ops\|GetAudit\|ok`, `teller\|audit-record` |
 | F-016 | A provider whose credential did not resolve could start with an empty key. | Boot, reload and apply refuse the unresolved reference. A keyless provider must declare api_key: none. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L1557) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1012) | `boot.refusal\|BOOT-152b\|boot`, `boot.refusal\|BOOT-P31\|validate`, `boot.warning\|BOOT-W16\|boot` ([4 in scope](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L1557)) |
 | DF-SITES | A translation could substitute a different value when the target dialect could not represent the input. | Drop the unrepresentable value with the documented diagnostic rather than substituting another value. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2895) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1041) | — |
-| Q134 | An auth verifier at its in-flight limit returned 401. | Answer 503 with Retry-After: 1. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3088) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1047) | — |
+| Q134 | An auth verifier at its in-flight limit returned 401. | A data-plane request is answered 503; Retry-After states the open provider's remaining wait (at least 1 s) while an auth provider is open, and none otherwise. The admin API is unchanged from 1.5.5: an overloaded verifier answers like a rejected credential (401), and only a failed or faulted verifier answers 503 with Retry-After: 1. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3088) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1047) | — |
 | AUTH-NO-VERDICT | A failed verifier with no verdict could answer 401. | Answer 503 with Retry-After: 1. An invalid credential still receives 401. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1051) | — |
 | EGRESS-WIDEN | The published gateway had no A2A peer-fetch or streaming-plane dial surface. | Apply the destination guard to each, with private reach scoped to the declared registration. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3150) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1059) | — |
 | METADATA-OPT-IN | Configuration could grant an exception for metadata access. | Boot refuses the retired metadata allowance keys. Outbound connections cannot use a metadata exception. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1065) | — |
 | LEDGER-AMEND | The rate-history amendment path returned 404. | A full admin grant may post a correction. A malformed request returns 400. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3970) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1073) | `ledger\|amend\|adjusting-entries`, `ledger\|amend\|refused-unsigned` |
 | LEDGER-100 | Selected provider-reported units had no distinct ledger class. | Record provider classifications, web fetches, unexplained token counts, images, audio duration and Bedrock guardrail counts under their own classes. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1227) | — |
 | COHERE-BILLED | Cohere usage was counted from the raw tokens bucket. | When reported, ledger Cohere's billed_units input and output counts. | [LEDGER-100](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1227) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1239) | — |
-| NEUT-U-models | A model could not override its provider's protocol. | The model's optional protocol overrides the provider dialect. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3116) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1327) | `neutrality\|NEUT-U-models\|validate` |
+| NEUT-U-models | A model could not override its provider's protocol. | A model speaks its provider entry's protocol. A model that states a different protocol is refused; add a second provider entry with that protocol. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L3116) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1327) | `neutrality\|NEUT-U-models\|validate` |
 | LLM-DOC-LABEL | A translated source filename could be invalid as a Bedrock document name. | Use a neutral attachment label for a name that cannot be represented. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L6145) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L235) | — |
 | LLM-CIT-ANTH | Translation could synthesize source indices for citations unsupported by Anthropic. | Omit the citation and record the named warning and audit event. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L6170) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L236) | — |
 | LLM-CIT-BED | Translation could interpret Cohere answer offsets as source-document coordinates. | Use the web source location for Bedrock citations. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L6220) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L237) | — |
-| LLM-TOOL-INPUT | Malformed OpenAI tool arguments could reach Anthropic delivery. | Return a native error while retaining provider-reported work. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L6245) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L238) | — |
+| LLM-TOOL-INPUT | Malformed OpenAI tool arguments could reach Anthropic delivery. | Return a native error; a streamed answer bills the work already delivered, and a buffered refusal is not billed. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L6245) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L238) | — |
 | Q33c | A streamed chat request with non-object stream_options was forwarded upstream. | Refuse it with 400 naming the field. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2476) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L297) | — |
 | PG-TEXT | A Postgres open failure could be reported only as db error. | Report the database SQLSTATE and message on a server error. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4361) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1514) | `store.boot\|postgres\|key-value`, `store.boot\|postgres\|localhost`, `store.boot\|postgres\|loopback` ([7 in scope](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4361)) |
 | DRIFT | A webrequest hook with matching settings could report drift. | Matching settings leave the drift indicator clear. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4398) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1522) | `admin.ops\|GetHooksNameStatus\|ok@hooks-webrequest` |
-| GEMINI-AUDIO | A JSON Gemini response with no inline audio could be returned as HTTP 200 audio/mpeg. | Refuse the missing audio and expose the error. Raw audio still works. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L747) | — |
+| GEMINI-AUDIO | A JSON Gemini response with no inline audio could be returned as HTTP 200 audio/mpeg. | Refuse the missing audio and expose the error. A Gemini speech answer must be a JSON `inlineData` envelope, so raw bytes from a Gemini far end are refused too; OpenAI-style raw audio is unchanged. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L747) | — |
 | AUTH-401-RETRY | A final refusal for a missing or rejected upstream credential could include Retry-After. | The 401 omits Retry-After for this terminal credential failure. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L597) | — |
 | YAML-NEL | YAML could treat U+0085 as a line break. | The YAML 1.2 reader treats it as content. | [Migration ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/docs/migration-1.6.md#L1041) | — |
 | YAML-ALIAS | Ignored YAML fields could escape the alias-expansion bound. | Excessive alias expansion is refused even in an otherwise ignored field. | [Migration ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/docs/migration-1.6.md#L1041) | — |
 | G13 | The AWS credential mint could store a secret access key in cleartext. | Seal the secret. A mint with no auth.signing_key returns 409 and writes nothing. | [Mint refusal ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L5048) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1080) | `auth.lifecycle\|aws-credential-chain-without-keys` |
 | STATS-LIMIT | Lane records exposed limit as an alias for max_concurrent. | Read max_concurrent. The limit alias is removed. | [Recorded decision](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L165) | — |
 | DF-WIRE | Same-dialect forwarding could reserialize the caller's request. | Preserve the caller's body bytes apart from fields the gateway governs. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2727) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1510) | `route.529\|failover\|primary`, `route.cheapest\|card-swap`, `webrequest\|gate\|abstain` ([9 in scope](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2727)) |
-| 581-HEADERS | The upstream did not receive the caller's ordinary same-dialect headers. | Forward those headers, including the caller's User-Agent and Accept, apart from governed fields. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2095) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1510) | `concurrency\|inbound-shed\|n8`, `concurrency\|lane-atcapacity\|n4`, `concurrency\|ok\|n8` ([82 in scope](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2095)) |
+| 581-HEADERS | The upstream did not receive the caller's ordinary same-dialect headers. | Forward those headers, including the caller's User-Agent, apart from governed fields. Accept is the gateway's own (`application/json`, or `text/event-stream` for a streamed request). | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2095) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1510) | `concurrency\|inbound-shed\|n8`, `concurrency\|lane-atcapacity\|n4`, `concurrency\|ok\|n8` ([82 in scope](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2095)) |
 | S-16b | The caller could lose ordinary upstream response headers on a same-dialect response. | Pass through the response headers subject to the gateway's hop-by-hop and credential filters. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2686) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1510) | `ops.raw\|header-order`, `route.cheapest\|card-swap`, `webrequest\|gate\|abstain` ([9 in scope](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2686)) |
 | 581-alt-sse | A same-dialect Gemini stream lost the caller's alt=sse query. | Forward alt=sse to the upstream on the same-dialect route. | [Decision record](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4296) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1510) | `llm\|gemini\|gemini\|request\|ok_stream`, `llm\|gemini\|gemini\|request\|ok_stream_whole_answer`, `llm\|gemini\|gemini\|request\|stream_upstream_error@fixture` ([4 in scope](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L4296)) |
 | R6-15-ASK-PENDING | 1.5.5 had no plane ABI. | A revision-4 plane can emit F_ASK_PENDING to screen and release the pending output immediately. | [Migration guide](docs/migration-1.6.md) | — |
 | ORPH-Q3A | A Bedrock response from an Anthropic backend omitted the per-TTL cache-write breakdown. | When Anthropic supplies the split, Bedrock usage.cacheDetails reports it. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2426) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar-plane-llm/-/blob/e4c97cbc5c9fb350effec468fe7f9210078af37a/plane-models/src/codec/bedrock/mod.rs#L1753) | — |
 | ORPH-Q3B | Buffered OpenAI Chat citations used flat annotation members. | Representable Cohere or Gemini citations use nested url_citation annotations in buffered Chat output. | [Standing ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/ed21a2610862617553ad72329ed46bf1cfeef2dc/testing/shadow-oracle/accepted-differences.json#L2451) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar-plane-llm/-/blob/e4c97cbc5c9fb350effec468fe7f9210078af37a/plane-models/src/codec/ir/url_citation_wire.rs#L38) | — |
 | UD-09-STORE | Omitting the Store selected the built-in memory Store. | In current-format configuration, omitting the Store runs the node without one. Validation names each configured feature that requires durable records. | [UD-09, rules D12 and G](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/crates/busbar-kernel/src/config_validate/tests/literal_store.rs#L4) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/docs/migration-1.6.md#L307) | — |
-| LEASE-RENEWAL | The 1.5.5 secret module resolved a reference at boot or first use. It had no upstream member lease-renewal schedule. | A plane member renews its upstream credential at half its lease duration, at most five minutes apart. | [Owner signoff, 12 Nov](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L160) · [Published 1.5.5 contract](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a71b21e9fa0e8a35bd0c86f53f8a79eac2974d05/crates/api/src/secret.rs#L89) | — |
+| LEASE-RENEWAL | The 1.5.5 secret module resolved a reference at boot or first use. It had no upstream member lease-renewal schedule. | A plane member refreshes its upstream credential from half its lease, or from five minutes before the lease ends when that is later. | [Owner signoff, 12 Nov](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L160) · [Published 1.5.5 contract](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a71b21e9fa0e8a35bd0c86f53f8a79eac2974d05/crates/api/src/secret.rs#L89) | — |
 | LEASE-SOURCE-OUTAGE | The 1.5.5 resolver returned a value or an error when called. It had no member lease to retain across failed renewals. | A transient source failure retains the held upstream credential until the lease expires. BUSBAR-8026 reports the failed renewal. An unrenewed expiry withdraws the credential and reports BUSBAR-8027. | [Owner signoff, 12 Nov](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L160) · [Published 1.5.5 contract](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a71b21e9fa0e8a35bd0c86f53f8a79eac2974d05/crates/api/src/secret.rs#L89) | — |
 | LEASE-SOURCE-REVOCATION | The 1.5.5 secret module had no leased member credential or confirmed-revocation procedure. | Two not-found or permission-denied responses one second apart withdraw the held upstream credential and report BUSBAR-8027. | [Owner signoff, 12 Nov](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L160) · [Published 1.5.5 contract](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a71b21e9fa0e8a35bd0c86f53f8a79eac2974d05/crates/api/src/secret.rs#L89) | — |
 | Q56-GET-AUDIT-HEAD | The served admin specification omitted GET /audit/head. | The default distribution specification includes GET /audit/head with x-busbar-since 1.6.0. | [Q61 owner ruling](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/4cdb9d55ec1915acb192a227c509c88f12197e31/docs/design/1.6.0-QUESTIONS.md#L92) · [Candidate source](https://git.getbusbar.dev/GetBusbar/busbar/-/blob/a15feaca2fe5025c5c005e04bc5c317a20df69bf/CHANGELOG.md#L1300) | `admin.ops\|GetOpenapiJson\|ok` |
@@ -628,17 +633,14 @@ Each row describes the behaviour covered by its decision. The cell column names 
   1.6.0: `--print-metadata-blocklist` now also lists `fd00:ec2::23` (EC2 task metadata) and `fe80::/10` (IPv6 link-local), which the guard already refused; the eleven 1.5.5 lines are unchanged and in the same order.
   Exit status and stderr are unchanged (owner-signed 2026-10-30).
 - **The OIDC auth plugin no longer follows a redirect into a private network or a metadata service.**
-  1.6.0 Changed: the OIDC auth plugin refuses a discovery or JWKS redirect to a cloud metadata or IPv6 link-local host from any host, and a redirect to a private or loopback host (an IP literal, or the localhost name) unless the hop that sent it is itself on a private or loopback host; each hop is judged by the host that redirected, so a chain that leaves through a public host cannot come back into the private network. The check reads the literal host only, with no DNS lookup, so an identity provider reached by any other DNS name counts as public.
-  The refusal names the URL that was asked, not the redirect target:
-  `request to {asked URL} failed: a redirect to a private or loopback address is not allowed` or
-  `request to {asked URL} failed: a redirect to a cloud metadata address is not allowed`. An identity
-  provider on a private IP or at `localhost` may redirect to private or loopback hosts. One reached by
-  any other DNS name (e.g. `keycloak.corp`) counts as public, so its redirect to a private or loopback
-  host is refused, where 1.5.5 followed it. A redirect to a DNS name that resolves privately is
-  followed, and the dial guard judges it. A public-to-public https redirect is still followed. 1.5.5
-  followed up to 10 https redirects with no address check; every other error text is 1.5.5's
-  (owner-approved 2026-10-21; the DNS-name rule owner-approved 2026-10-22).
-
+  1.6.0 Changed: the OIDC auth plugin follows no redirect at all. Its discovery and JWKS requests go
+  through the host's outbound fetch, which treats a 3xx answer as the answer and never requests the
+  `Location` target, and the plugin treats any non-2xx answer as a provider outage, so the login fails
+  closed and a redirect cannot steer it to a private, loopback, link-local or cloud metadata host.
+  1.5.5 followed up to 10 https redirects with no address check, so such a redirect was followed. An
+  identity provider that answers with a redirect is now an outage, where 1.5.5 followed it
+  (redirect rule owner-approved 2026-10-21; the shipped behaviour is stricter than the by-host rule
+  first approved).
 - **Two admin key rotations could share one idempotency key, and the second was told the first's
   answer.** A rotate's replay key joined the key id and the `Idempotency-Key` header on a colon,
   and both halves are caller-supplied free text: rotating `a:b` under header `c` and rotating `a`
@@ -690,9 +692,9 @@ Each row describes the behaviour covered by its decision. The cell column names 
   version line rather than the engine's, and a name busbar has never loaded carries no floor, so a
   first install is not treated as a downgrade. A genuinely-signed older artifact is refused with a
   boot refusal that names the floor and the way past it. The way past it is the existing audited
-  `plugins.rollback` action, whose pin replaces the floor for that plugin name and no other. With a
-  fleet data directory the marks persist beneath it; without one busbar writes no file and the floor
-  is held in memory for the process lifetime.
+  `plugins.rollback` action, whose pin replaces the floor for that plugin name and no other. The marks
+  belong to the configured Store, keyed by host and plugin name; a durable Store keeps the floor across
+  restarts and an ephemeral memory Store loses it on restart. Busbar writes no local file for it.
 
 - **The same token lifetime now holds on the A2A plane that serves the binary, and its deadline no
   longer depends on traffic.** The fix above landed over the composition root; the shipped plane
@@ -704,11 +706,9 @@ Each row describes the behaviour covered by its decision. The cell column names 
   rule never ran, and each replay re-notified the caller's webhook and appended another link to that
   task's durable provenance chain. Both planes now ask one predicate of one fact — is this token's
   task still non-terminal — at mint time and at present time.
-
-  A token retires when its task ends, and at no idle deadline: the retention sweep touches only
-  settled tasks, so an idle ACTIVE task is never cancelled or evicted and keeps its token until it
-  ends. The 24h abandonment ceiling is gone (THE DESIGN §1, "an active work handle is never
-  evicted").
+  A token retires when its task ends, or 24 hours after its push registration was set, whichever
+  comes first (the bound runs on the plane's own monotonic clock, so it does not depend on traffic);
+  the retention sweep touches only settled tasks, so an idle ACTIVE task is never cancelled or evicted.
 
 - **An A2A hop refusal no longer names the backend to the caller.** Nine refusal arms rendered
   operator-facing detail into the JSON-RPC error body a client reads: the backend's URL, the address
@@ -789,7 +789,9 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   material rather than to a filename — reaches the file read holding the RS256 signing key. 1.5.5
   interpolated that argument into the failure, so the key was published to `busbar --validate`'s
   report, to the admin config dry-run's response, and to the panic a boot or a config apply raises
-  on the same path. The message now names the io failure only. Nothing else about the refusal
+  on the same path. 1.6.0 reads no file there: such a value is refused as `not a service-account
+  key`, and a 1.5.5 key-file reference that names no existing key file as `was not converted to an
+  existing key file`; neither refusal echoes the value. Nothing else about the refusal
   moves: same exit code, same surrounding `config validation failed:` frame, and the lane and the
   secret's configured source are still named by the caller, so a misconfiguration is exactly as
   diagnosable as before.
@@ -805,15 +807,19 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   row changed shape, and no other verb's attribution moved.
 - **Hook views now expose their configured and effective stages.** Hook objects on `GET /api/v1/admin/hooks[/{name}]`
   carry `fires_at` (the resolved stage set), `groups` and `phase`; the unknown-overlay-section 400 lists
-  the sections that now exist (`identity-providers`, `export`, `tools`, `agents`); `openapi.json`
-  describes the MCP and A2A endpoints and reports the running build version in `info.version` (1.5.5
+  the sections that now exist (`identity-providers`, `export`, and `tools` or `agents` where the MCP
+  or A2A plane is configured); `openapi.json` adds the admin routes of each installed plane (the MCP
+  and A2A planes' routes only where those planes are configured), each operation marked
+  `x-busbar-plane`, and reports the running build version in `info.version` (1.5.5
   shipped a stale `1.5.4`).
 - `openapi.json`'s overlay-section `delete` endpoint documents the grown section list in its `400`
   response and a new `409` cross-section-reference guard (deleting a definition another config
   section still references by bare name is refused).
-- **Top-level validation messages keep 1.5.5's key list.** An `expected one of` list names
-  exactly the keys 1.5.5 named; the plane keys (`mcp`, `oauth_as`, `tools`, `agents`, `streams`, `decisions`, …)
-  parse but are not named in it.
+- **Top-level validation messages name the core sections.** An unknown top-level key's `expected one of`
+  list names the core sections (including `config_version`, `identity-providers`, `pricing`, `node`,
+  `client_address`, `outbound`, `export`, `plugins`, `security` and `trust`) and ends with `plane sections
+  are:` and the admitted planes' sections; the plane keys (`mcp`, `tools`, `agents`, `streams`,
+  `decisions`, …) parse but are not in the core list.
 - **Group-limit validation messages keep 1.5.5's metric names and key-list prefix.** The
   no-metric-key sentence and the `expecting` line still name `requests | tokens | budget |
   concurrent`. The unknown-key list keeps 1.5.5's keys first; it names neither the removed
@@ -976,8 +982,8 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
 - **`GET /v1/models/<model>` retrieves a model.** 1.5.5 answered every `GET /v1/models/<model>` with 405, although OpenAI clients call it to look a model up. It now answers the OpenAI model object (the same object `GET /v1/models` lists) for a model in the caller's visible catalog, and a 404 `model_not_found` that names nothing hidden for any other name. `GET /v1/models` is unchanged.
 - **/metrics families are emitted in a stable sorted order.** 1.5.5 printed the exposition's
   families, and the series inside each family, in its recorder's hash order, so the same metrics
-  could scrape to different bytes from one boot to the next. Families now come out by name and
-  series by their labels; a histogram's or summary's lines stay together in their usual order
+  could scrape to different bytes from one boot to the next. Families now come out by metric kind
+  (counters, then gauges, then summaries) and by name within each kind, and series by their labels; a histogram's or summary's lines stay together in their usual order
   (buckets ascending, then `_sum`, then `_count`). Every name, label and value is unchanged, and
   the order served is one 1.5.5 could already print.
 - **The streaming plane serves the protected-resource metadata its challenge points at.** A caller
@@ -986,14 +992,15 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   now answers the RFC 9728 document: the plane's audience as `resource` and
   `bearer_methods_supported: ["header"]`, the same document the MCP route serves.
 - **A wedged hook comes back.** A hook that wedged is no longer lost until restart: it is
-  quarantined, backed off from 1 s doubling to 30 s, and then given one trial call on a fresh
-  instance, and a successful trial returns it to service. 1.5.5 had no quarantine to exit.
+  quarantined after three faults in a row, backed off from 15 s doubling to 120 s (each failed
+  trial doubles it; `plugins.breakers.<instance>` tunes both), and then its next call is one trial
+  call, and a successful trial returns it to service. 1.5.5 had no quarantine to exit.
 
 ### Breaking
 
 The accepted-differences register for this release has exactly eight entries of kind `breaking`
 presented here: two confined to the fallback/least-bad/queue hop (the primary hop's behaviour is
-unchanged in both), one field removed from the hook view, one Gemini turn's server-side-tool tokens now billed, one key-rotate
+unchanged in both), one field removed from the hook view, one Gemini turn's server-side-tool tokens now metered, one key-rotate
 endpoint that now refuses an overlong id like its siblings, one where rate cards become a dated
 history so a card's own effective date bounds what it reprices, one provider credential that no
 longer degrades to an empty key, and one Bedrock budget refusal that now answers an error Converse
@@ -1054,7 +1061,8 @@ minted secret carries over.
   integer count the pinned Gemini wire lock declares under `usageMetadata`, on the buffered, streamed
   and truncated-recovery paths. `totalTokenCount` is Google's sum, never a unit: when it exceeds the
   itemized counts, busbar logs a WARN naming the gap and ledgers it under the open class
-  `unitemized_tokens`, which the rate card prices (a pre-release build billed that gap as output). A translated response or stream reports the same
+  `unitemized_tokens`, which bills nothing until the rate card prices it (a pre-release build billed
+  that gap as output). A translated response or stream reports the same
   itemized counts it ledgers. **Migration:** none.
 - Hook views expose `fires_at` (effective stages), `phase` (configured stages), and `groups`.
   The retired `at` field is removed. See [the migration guide](docs/migration-1.6.md) for client
@@ -1218,11 +1226,9 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   IdP outage answers `503`, never `401`. **Migration:** a client that retries a `503` after its
   `Retry-After` needs no change. A client that treated a `401` from a failing IdP as "discard the
   token" now keeps a valid token through the outage.
-- 1.6.0 Breaking: the destination guard now also judges an A2A peer's fetches, a streaming upstream and a duplex or WebSocket dial, so a private, loopback or cloud-metadata destination there is refused unless the configuration allows it, as a private provider host is.
+- 1.6.0 Breaking: the destination guard now also judges an A2A peer's fetches, a streaming upstream and a duplex or WebSocket dial, so a private or loopback destination there is refused unless its own registration sets `allow_private: true`, as a private provider host is; cloud metadata is refused whatever is written.
   **Migration:** set `allow_private: true` on the internal peer's or upstream's own declared registration; there is no global allowlist.
-- 1.6.0 Breaking: `tools.<server>.allow_private` and `agents.<agent>.allow_private` are retired and refused (BUSBAR-3135); private reach is declared on each registration (`allow_private`), judged for that registration alone.
-  The first-boot migration removes the key and lists exactly the hosts that registration dials
-  (BUSBAR-3410). The MCP and A2A planes admit plaintext `http://` to a loopback host only; a host a
+- 1.6.0 Changed: `allow_private` on a `tools.<server>` or `agents.<agent>` registration is core's own boolean, judged for that registration's selected route alone. BUSBAR-3135 and BUSBAR-3410 are retired: nothing emits them, and the first-boot migration keeps the key and writes no `advanced.allow_destinations` entries (that key is removed; a configuration that still carries it loads, the key is ignored and one warning line says so). The MCP and A2A planes admit plaintext `http://` to a loopback host only; a host a
   tool argument names is never admitted to a private address.
 - 1.6.0 Breaking: `security.allow_metadata_hosts`, `security.allow_all_metadata` and `providers.<p>.allow_metadata_hosts` are retired and refused at startup (BUSBAR-3136); cloud metadata is refused for every outbound connection and no configuration admits it.
   The first-boot migration removes the keys and names each removed entry (BUSBAR-3411). An
@@ -1239,11 +1245,11 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   `auth.operator_pub` key is gone and the request's `operator_fingerprint` and `signature` members
   are not read. **Migration:** a config that set `auth.operator_pub` must drop it (it is now an
   unknown key, as it was in 1.5.5); a client stops signing corrections.
-- 1.6.0 Breaking: minting a key with `issue_aws_credential: true` needs `auth.signing_key`; without one, `POST /api/v1/admin/keys` answers `409 conflict` and writes nothing.
+- 1.6.0 Breaking: minting a key with `issue: ["sigv4"]` (1.5.5's `issue_aws_credential: true`, which 1.6.0 refuses as an unknown field with `400`) needs `auth.signing_key`; without one, `POST /api/v1/admin/keys` answers `409 conflict` and writes nothing.
   1.5.5 minted it and stored the secret access key in the clear. 1.6.0 stores it sealed
   (AES-256-GCM) under a key derived from `auth.signing_key` (HKDF-SHA256), and every legacy row is
   re-sealed under it at boot and on reload. A credential minted by 1.5.5 still authenticates and
-  is re-sealed once a signing key is configured. A bearer-only mint needs no signing key. **Migration:**
+  is re-sealed once a signing key is configured. A mint that names no `issue` kind needs no at-rest key. **Migration:**
   give every node that shares the store the same `auth.signing_key`. Rotating the signing key also
   retires the credentials sealed under it (re-mint them).
 
@@ -1317,8 +1323,9 @@ answers it through the SDK's store door.
   `server_public_key_sha256=<SHA-256 of the server's public key DER, 64 hex digits>` to the URL
   (`openssl pkey -pubin -in public_key.pem -outform der | openssl dgst -sha256`), or connect over the
   server's unix socket.
-- **MySQL, `mysql_clear_password` and `mysql_old_password`:** still refused unless the URL sets
-  `enable_cleartext_plugin=true` or `secure_auth=false`, as in 1.5.5.
+- **MySQL, `mysql_clear_password` and `mysql_old_password`:** `mysql_clear_password` is still
+  refused unless the URL sets `enable_cleartext_plugin=true`, and even then it is sent only over TLS
+  or a unix socket. `mysql_old_password` is gone: `secure_auth=false` is refused as unsupported.
 
 **Every plugin response now carries an observability envelope**, and the `export` kind's payload
 schema moves to v3 because of it. A plugin answers `{ result, metrics[], diagnostics[] }`: `result`
@@ -1409,9 +1416,9 @@ each dialect translates, field by field, is listed in the
   `cache_read_input_tokens`; a Cohere client through the translated writer sees `tokens` 940/90,
   no `cached_tokens`, and `billed_units` as reported. Same-dialect Cohere answers are passed
   through byte for byte, `cached_tokens` included.
-- **The first-boot migration leaves your 1.5.5 pool members exactly as written.** Only the four
-  retired spellings named under [Breaking](#breaking) above are rewritten; nothing else in a pool,
-  provider or model block is touched.
+- **The first-boot migration keeps your 1.5.5 pool and model settings as written.** It moves the pools and
+  models under the models plane and renames each pool member's `model:` key to `name:`; weights, tiers,
+  failover, `on_exhausted`, passthrough and every model limit are carried unchanged.
 - **The store plugin ABI is exactly version 3.** A published 1.5.5 store plugin (`abi_version: 2`,
   e.g. the sqlite, postgres, mysql or valkey plugin) is refused at boot, naming the rebuild against
   the 1.6.0 SDK. See [Plugins](#plugins) above.
@@ -1448,9 +1455,10 @@ each dialect translates, field by field, is listed in the
   An unknown section is still refused in 1.5.5's sentence, with the longer list:
   "expected `groups`, `hooks`, `root`, `plugin_versions`, `identity-providers`, or `export`"
   (`tools` and `agents` join the list when their plane is configured). **Migration:** none.
-- 1.6.0 Added: a rate-card entry takes a `units:` map that prices each billable class a plane declares beyond the four `*_utok` token tiers.
-  A rate card must configure every billable class its plane declares, so a 1.5.5 card adds a
-  `units:` map with every LLM open class at 0 (0 keeps each free). A rate-card entry with a key busbar does not
+- 1.6.0 Added: a rate-card entry takes a `units:` map that prices each billable class a plane declares.
+  A card may leave a class unpriced: it validates and boots, and that class bills nothing. The four
+  `*_utok` keys of a 1.5.5 card are read once by the first-boot upgrade and refused elsewhere
+  (unknown field, with the upgrade remedy). A rate-card entry with a key busbar does not
   know is still refused in 1.5.5's sentence, with `units` now among the expected fields. Money stays
   unitless: a `currency` key is refused, as in 1.5.5.
 - 1.6.0 Changed: a provider entry (in `config.yaml` and in the `providers.yaml` catalog) takes the provider's own request headers and query parameters under their wire names (`OpenAI-Organization`, `api-version`, `x-goog-user-project`, ...) beside busbar's keys, which include the lane-capability keys `max_output_key`, `anthropic_adaptive_thinking`, `native_structured_output` and `model_capabilities`; any other key is refused at startup: "providers.<p>: unknown key `x`: it is not a busbar provider key and not an option of the provider's dialect; the <d> dialect accepts ...".
@@ -1467,22 +1475,24 @@ each dialect translates, field by field, is listed in the
   on an Anthropic or Bedrock upstream instead of sending `{type: disabled}`); the shipped catalog sets
   them for GPT-5.1 / GPT-5.2 and for Claude Opus 5.5 / Fable 5. See
   [Lane capabilities](docs/providers.md#lane-capabilities). **Migration:** none.
-- 1.6.0 Added: a model entry takes `protocol`, an optional override of the dialect its provider's `protocol` sets.
-  Omitted, the model speaks its provider's protocol, as in 1.5.5. A model key busbar does not know
-  is still refused in 1.5.5's sentence, with `protocol` now among the expected fields.
+- 1.6.0 Added: a provider entry states the dialect with `protocol`; a model naming `provider:` states no `protocol` and speaks its provider's.
+  A restated word of the plane is dropped by the migration with one report line; any other model key
+  is refused: "does not read: unknown field `<key>`". To serve a model in another dialect, add a second
+  `providers:` entry with that `protocol`.
   **Migration:** none.
 - 1.6.0 Added: `GET /api/v1/admin/audit/keys` publishes the node's ed25519 public verifying key.
   The key set was empty before this release, because nothing was signed. With `data_dir` set, the
-  keyset is minted at the first boot and kept in a `0600` file under `data_dir`, so the published
-  key survives a restart. Without `data_dir`, a configured store keeps the
-  key and every later boot reads it back; with neither a `data_dir` nor a store, a new key is minted
-  at each boot, and a signature made under a previous boot cannot be re-verified. **Migration:**
-  none; back up `data_dir` (or the store) with the rest of the node's state.
-- 1.6.0 Added: signed audit page stamps authenticate ranges of hash-linked records. A live stamp uses a
-  delegated notary key certified by the deployment's Ed25519 key, available at `GET /api/v1/admin/audit/keys`.
-  Verify the stamp and walk the record fingerprints to confirm coverage. Records beyond the latest stamp
-  remain unauthenticated until a stamp covers them. Ledger checkpoints are separately signed by the
-  deployment key. Retain a head away from the node to detect a rewrite by a signer. **Migration:** none.
+  keyset is minted at the first boot and kept, sealed under `auth.signing_key`, in the configured
+  store (not in a file under `data_dir`), so the published key survives a restart. With no store, a
+  new key is minted at each boot, and a signature made under a previous boot cannot be re-verified.
+  **Migration:** none; back up the store with the rest of the node's state.
+- 1.6.0 Added: audit pages carry an ed25519 signature made by the node at seal time: each page's stamp is signed
+  (by the deployment key or a per-boot notary key it certifies on the chain), and a record's own
+  signature is null. The signature is verifiable against the key served at
+  `GET /api/v1/admin/audit/keys`. No ledger checkpoint is sealed or signed. Signing proves
+  the node sealed the record. It does not prove the chain was never rewritten by someone holding
+  the key; that takes a head recorded off the node. **Migration:** none; every 1.5.5 audit field is
+  unchanged.
 - 1.6.0 Added: the LLM plane receives OpenAI Responses background-turn webhooks at `POST /v1/llm/webhooks/openai` when `webhooks: { openai_responses: true }` is set.
   The receiver is off by default, and a config without the `webhooks:` block answers on that path
   exactly as 1.5.5 did. The delivery's Standard Webhooks signature is verified by an
@@ -1514,30 +1524,27 @@ each dialect translates, field by field, is listed in the
   invoice cut from the response names the card behind it. `null` when no history entry priced a
   row (no rows, or no rate card). Every 1.5.5 member is unchanged. The per-record version is on
   each audit-chain record served by `GET /api/v1/admin/audit/range`. **Migration:** none.
-- 1.6.0 Added: a model entry's `protocol: bedrock-invoke` serves an Anthropic model over Amazon Bedrock's `InvokeModel` and `InvokeModelWithResponseStream`.
+- 1.6.0 Added: a provider entry's `protocol: bedrock-invoke` serves an Anthropic model over Amazon Bedrock's `InvokeModel` and `InvokeModelWithResponseStream`.
   The request and answer are the Anthropic Messages API's own bodies and events, so an Anthropic
   caller's request is relayed inside the envelope, with `model` and `stream` moved off the body,
   `anthropic_version: bedrock-2023-05-31` stated, and `anthropic-beta` carried as `anthropic_beta`.
-  The answer, its stream and its usage read exactly as on an Anthropic provider. The model's provider
-  is a Bedrock provider and keeps its SigV4 credential; a provider cannot default to
-  `bedrock-invoke`, and `protocol:` on a provider still lists 1.5.5's six protocols. **Migration:**
+  The answer, its stream and its usage read exactly as on an Anthropic provider. The provider
+  is a Bedrock provider and keeps its SigV4 credential; `bedrock-invoke` is one of the words the
+  loaded planes declare for a provider's `protocol:`, and the unknown-protocol refusal lists it. **Migration:**
   none.
 - The admin info response lists the built-in `keys` module in `build.auth_modules`. To discover installed auth plugins, use the admin plugin inventory. The webhook-signature plugin verifies Twilio and Standard Webhooks signatures when configured for the corresponding variant.
-- 1.6.0 Added: `GET /api/v1/admin/ledger/checkpoints` lists sealed checkpoints, sealed every 10,000 journal records or every 60 seconds with a change, whichever comes first.
-  The read serves the latest 1,024 seals, oldest first; the journal keeps every seal. A node that
-  has not reached either threshold serves an empty list. **Migration:** none.
-- **Two 64-bit ARM Linux builds, and the default one got faster.** The default arm64 artifacts
-  (the `busbar-aarch64-unknown-linux-gnu.tar.gz` download and the multi-arch image's `linux/arm64`
-  entry) now target ARMv8.1+, using the CPU's native atomic instructions instead of the baseline's
-  per-operation helper calls — which were measuring about 12% of self-time under concurrent load
-  on ARM servers. Every 2016+ arm64 core qualifies (AWS Graviton, Ampere, Google Axion, Apple,
-  Raspberry Pi 5). For ARMv8.0 boards (Raspberry Pi 4 class), a first-class compat build ships
-  alongside it in every release: `busbar-aarch64-unknown-linux-gnu-armv8.0.tar.gz` and the
-  `getbusbar/busbar:armv8.0` image tag (pin `:X.Y.Z-armv8.0`) — byte-for-byte the previous arm64
-  recipe, built, PGO-trained, verified, signed and attested by the same pipeline. `busbar
-  --build-info` now reports `target-features=` (`+lse` on the default arm64 build, `default`
-  otherwise) so a running binary identifies which one it is. See "Running on 64-bit ARM" in
-  [the operations guide](docs/operations.md).
+- 1.6.0 Added: `GET /api/v1/admin/ledger/checkpoints` lists sealed checkpoints. This node seals none yet: the read always answers `{"checkpoints":[]}`. **Migration:** none.
+- **Two 64-bit ARM Linux builds, one release.** The default arm64 artifacts (the
+  `busbar-aarch64-unknown-linux-gnu.tar.gz` download and the multi-arch image's `linux/arm64` entry)
+  stay the ARMv8.0 baseline, which runs on every arm64 Linux host, Raspberry Pi 4 class boards
+  included. A second build for ARMv8.1+ ships in every release as
+  `busbar-aarch64-unknown-linux-gnu-armv8.1.tar.gz` (an archive; the multi-arch image carries only the
+  baseline). It uses the CPU's native atomic instructions instead of the baseline's per-operation
+  helper calls, which were measuring about 12% of self-time under concurrent load on ARM servers; run
+  it on AWS Graviton2+, Ampere, Google Axion, Raspberry Pi 5 or Apple Silicon under Linux. Both are
+  PGO-trained, verified, signed and attested by the same pipeline. `busbar --build-info` reports
+  `target-features=` (`+lse` on the `-armv8.1` build, `default` on the baseline) so a running binary
+  identifies which one it is. See "Running on 64-bit ARM" in [the operations guide](docs/operations.md).
 - **MCP and A2A traffic is on `/metrics`** as `busbar_plane_requests_total` and
   `busbar_plane_request_duration_seconds`, labelled `plane` (`tools` / `agents`), `ingress_protocol` and
   `pool`; the counter also carries `outcome`, with the same vocabulary as model traffic (`ok`,
@@ -1615,7 +1622,7 @@ each dialect translates, field by field, is listed in the
   caller's answer is written back to the child under its request id; the child no longer
   receives a `-32001` "no satisfier" reply. An ungranted ask is still refused (`ask_ungranted`).
 - **An upstream's `notifications/resources/updated` is relayed to subscribed clients**, gated on
-  the subscriber's own grant, and `server/discover` now declares `resources.subscribe: true`.
+  the subscriber's own grant, and `server/discover` over HTTP now declares `resources.subscribe: true` (the `busbar --mcp-stdio` line carrier keeps no watch set: it refuses `resources/subscribe` and does not advertise it).
 - **Busbar serves A2A over gRPC** at `/lf.a2a.v1.A2AService/*`, on the same data port and data
   plane as everything else — no second port, no second TLS configuration — and the agent card advertises
   `protocolBinding: "GRPC"`. It is the same admission path, task store, budget and audit chain as
@@ -1627,8 +1634,8 @@ each dialect translates, field by field, is listed in the
 - **A push notification now arrives when the agent finishes**, not only when Busbar happens to be
   holding a request open. Busbar registers a callback of its own with the backend and relays to
   yours, so the backend never learns your receiver address and never holds your webhook secret.
-- **`ListTasks` refreshes from the agent** rather than answering from Busbar's store alone, so a
-  task the agent moved out of band is no longer invisible until somebody reads it.
+- **`ListTasks` is answered from Busbar's own task records**, paged, filtered and sorted over the caller's tasks; it dials no agent
+  and never refreshes from one, so a task an agent moved out of band shows when the task is next read or updated.
 - **Hooks fire on MCP tool calls and on A2A submissions.** The `tools.hooks:` /
   `tools.<server>.hooks:` and `agents.hooks:` / `agents.<agent>.hooks:` grammar parsed since 1.5.3
   and did nothing; the same `hooks:` definitions you attach to a pool now attach to a registered
@@ -1661,25 +1668,32 @@ each dialect translates, field by field, is listed in the
   the candidate route-cost signal. A pool whose ordering policy makes no choice while no member has a
   known cost (so the walk falls back to weighted round-robin) now logs BUSBAR-5050 once per policy
   and pool; gates never log it.
-- **Billing change: Gemini transcriptions bill every token Google reports.** A transcription
+- **Billing change: Gemini transcriptions are metered like a Gemini chat turn.** A transcription
   (`generateContent` with inline audio) served same-dialect, from a Gemini caller to a Gemini
   upstream, was not billed at all: no usage, no ledger line, no cap or budget charge. It is now
   billed. On every route, a transcription now ledgers `usageMetadata` the way a Gemini chat turn
-  does: `promptTokenCount` less `cachedContentTokenCount` is input; `toolUsePromptTokenCount` is
-  the price-optional `tool_use_prompt_tokens`; `cachedContentTokenCount` is cache read, priced at the cache-read rate; `candidatesTokenCount` plus
-  `thoughtsTokenCount` is output, since Google prices output including thinking. Previously only
-  the prompt and candidates counts were billed and the rest were recorded as unbilled residuals.
-  Thinking now counts against token caps and budgets. In the response, a Gemini caller's
-  `candidatesTokenCount` now includes thinking tokens, `promptTokenCount` still includes cached
-  tokens but never tool-use prompt tokens (their own class; a transcription carries no tools), and
-  `cachedContentTokenCount` is echoed. An
+  does: `promptTokenCount` less `cachedContentTokenCount` is input; `cachedContentTokenCount` is
+  cache read, priced at the cache-read rate; `candidatesTokenCount` plus `thoughtsTokenCount` is
+  output, since Google prices output including thinking; `toolUsePromptTokenCount` is the
+  price-optional `tool_use_prompt_tokens` and any gap to Google's `totalTokenCount` is
+  `unitemized_tokens`, both always recorded and billed nothing until the rate card prices them (a
+  transcription carries no tools). 1.5.5 metered a transcription from a Gemini upstream only when
+  it was translated for another dialect's caller, billing the whole `promptTokenCount` (cached
+  tokens included) as input and `candidatesTokenCount` as output, and never read the other counts.
+  Thinking now counts against token caps and budgets. In the response, a Gemini caller served
+  same-dialect receives Google's `usageMetadata` unchanged. A Gemini caller whose transcription is
+  served by another dialect gets the upstream's output count as `candidatesTokenCount` (a
+  transcription writes no `thoughtsTokenCount` split), `promptTokenCount` with cached tokens inside
+  it, and `cachedContentTokenCount` when the upstream reported a cache read. An
   OpenAI-shaped caller on a Gemini upstream sees `output_tokens` and `total_tokens` rise by the
   thinking tokens, and `input_tokens` keep cached tokens inside them and add tool-use prompt
   tokens, so `input_tokens + output_tokens == total_tokens`. A count Google sends unreadable is
   echoed as `null` and refused in the audit trail rather than dropped. **Migration:** expect
-  higher recorded spend on Gemini transcriptions that think or use tools and lower spend on cached
-  prompts. A caller that reconciled against the old figures must use the new ones. No config
-  change is needed.
+  higher recorded spend on Gemini transcriptions that think and lower spend on cached prompts;
+  same-dialect Gemini transcriptions now appear in usage, caps and budgets. A caller that
+  reconciled against the old figures must use the new ones. No config change is needed; price
+  `tool_use_prompt_tokens` or `unitemized_tokens` only if your invoice bills them (see
+  [the 1.6 migration guide](docs/migration-1.6.md#usage-and-rate-cards)).
 - **`oauth_as:` could not mint an authorization code at all.** The consent session cookie was
   scoped to a sibling path of the endpoint that reads it, so the browser never sent it and every
   authorization-code flow bounced between `/authorize` and the consent screen forever. The cookie
@@ -1713,15 +1727,18 @@ each dialect translates, field by field, is listed in the
   console process), a closing console and a machine shutdown all bypassed the drain and killed the
   process mid-request.
 - **The Windows platform gaps are written down.** [The operations guide](docs/operations.md) now
-  states plainly that the `0600`/`0700` modes protecting the config overlay, the signing key and
-  the plugin staging directory do not exist on Windows, that `BUSBAR_CONFIG` is effectively
-  required there, and what an `env_clear`ed stdio child needs named explicitly.
+  states plainly that Unix mode bits do not protect operator-supplied config and secret files or the plugin
+  staging directory on Windows (use filesystem ACLs), that a config path must be chosen there (`-c` or
+  `BUSBAR_CONFIG`; the default `/etc/busbar/config.yaml` is not a Windows path), and what an
+  `env_clear`ed stdio child needs named explicitly.
 - **An idle busbar no longer crashes after serving a large body.** On a build without jemalloc's
   background purge threads — macOS, and the static-musl release binaries — busbar runs its own idle
   purge instead, and that purge put every memory arena back to the global setting. The arena that
   holds allocations over 8 MiB runs with a different setting, and forcing the global one onto it made
   the allocator abort. So the first quiet 15 seconds after any request or plugin load over 8 MiB could
-  kill the process. This was present in 1.5.5. Each arena now returns to its own setting.
+  kill the process. This was present in 1.5.5. 1.6.0 runs no idle purge at all (BUSBAR-9010 is
+  retired: nothing starts a purge helper on any target), so the abort cannot occur; freed memory
+  returns under jemalloc's own decay settings.
 
 ## [1.5.5], 2026-08-20
 

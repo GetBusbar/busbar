@@ -35,6 +35,31 @@ fn opened(points: u32, facts: u64, words: &[&str]) -> OpenedHook {
     }
 }
 
+/// `hooks.<name>.on_empty` defaults to `reject`: a hook that writes none binds as fail-closed.
+#[test]
+fn a_hook_that_writes_no_on_empty_binds_as_reject() {
+    let bare: HookCfg =
+        busbar_contract::json::parse_str(r#"{"kind":"gate","module":"image","timeout_ms":37}"#)
+            .unwrap();
+    assert!(bare.on_empty.is_none());
+    let hooks = [("guard".into(), bare)].into_iter().collect();
+    let ports = [(
+        "guard".into(),
+        opened(1 << POINT_ROUTE, FB_WANTS_CONTENT, &[]),
+    )]
+    .into_iter()
+    .collect();
+    let words = BTreeMap::new();
+    let call = Calls {
+        hooks: &hooks,
+        opened: &ports,
+        words: &words,
+    }
+    .named("guard", POINT_ROUTE)
+    .unwrap();
+    assert_eq!(call.on_empty, PolicyOnError::Reject);
+}
+
 #[test]
 fn named_binding_preserves_the_opened_port_grants_and_error_policy() {
     let hooks = [("guard".into(), definition())].into_iter().collect();
@@ -1237,4 +1262,27 @@ fn an_output_gate_binds_where_the_plane_states_output_and_costs_nothing_elsewher
         assert!(chosen.output.is_empty(), "nothing is held");
         assert_eq!(names(&chosen.gates), ["guard"]);
     }
+}
+
+/// 1.6.0: a strategy word (`strategy: cheapest`, `hooks: [cheapest]`) is granted the candidate
+/// route-cost signal, so it can rank by card price; a gate hook is not granted it by that word.
+#[test]
+fn a_strategy_word_is_granted_the_candidate_route_cost_signal() {
+    let hooks = [("rank".into(), definition())].into_iter().collect();
+    let ports = [("rank".into(), opened(1 << POINT_ROUTE, 0, &["rank"]))]
+        .into_iter()
+        .collect();
+    let words = [("image".into(), vec![Box::from("rank")])]
+        .into_iter()
+        .collect();
+    let calls = Calls {
+        hooks: &hooks,
+        opened: &ports,
+        words: &words,
+    };
+    let call = calls.strategy("rank").unwrap();
+    assert!(call
+        .signals
+        .wants(busbar_contract::signal::Signal::CandidateRouteCost));
+    assert_eq!(call.strategy.as_deref(), Some("rank"));
 }

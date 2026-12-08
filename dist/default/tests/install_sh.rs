@@ -87,6 +87,53 @@ const TOOLS: &[&str] = &[
     "mv",
 ];
 
+/// The `RELEASE_KEY_QA='...'` block of install.sh: the QA release-candidate key (release/engine-artifacts.qa.pub).
+fn qa_key_span(s: &str) -> (usize, usize) {
+    let start = s
+        .find("RELEASE_KEY_QA='")
+        .expect("install.sh pins RELEASE_KEY_QA")
+        + "RELEASE_KEY_QA='".len();
+    let end = start + s[start..].find('\'').expect("the QA key block is closed");
+    (start, end)
+}
+
+/// install.sh with its production key replaced by `prod` and, when given, its QA key by `qa`.
+fn with_keys(s: &str, prod: &str, qa: Option<&str>) -> String {
+    let mut s = s.to_owned();
+    if let Some(qa) = qa {
+        let (a, b) = qa_key_span(&s);
+        s = format!("{}{}{}", &s[..a], qa.trim_end(), &s[b..]);
+    }
+    let (a, b) = key_span(&s);
+    format!("{}{}{}", &s[..a], prod.trim_end(), &s[b..])
+}
+
+/// Signs `rel`/SHA256SUMS with `key` and writes `rel`/SHA256SUMS.sigstore.json in the shape the release job writes
+/// (busbar-release supply_evidence transit.rs `message_bundle`: a Sigstore v0.3 bundle whose
+/// `messageSignature.signature` is the base64 DER signature over SHA256SUMS), not cosign's legacy `base64Signature`.
+fn producer_bundle(key: &str, rel: &str) -> String {
+    format!(
+        "openssl dgst -sha256 -sign {key} -out sig {rel}/SHA256SUMS && printf '{{\"mediaType\":\"application/vnd.dev.sigstore.bundle.v0.3+json\",\"verificationMaterial\":{{\"publicKey\":{{\"hint\":\"busbar-release\"}},\"timestampVerificationData\":{{\"rfc3161Timestamps\":[{{\"signedTimestamp\":\"MAA=\"}}]}}}},\"messageSignature\":{{\"messageDigest\":{{\"algorithm\":\"SHA2_256\",\"digest\":\"%s\"}},\"signature\":\"%s\"}}}}' \"$(openssl dgst -sha256 -binary {rel}/SHA256SUMS | openssl base64 -A)\" \"$(openssl base64 -A -in sig)\" > {rel}/SHA256SUMS.sigstore.json"
+    )
+}
+
+#[test]
+fn install_sh_pins_the_qa_release_key_for_the_qa_stage() {
+    let s = script();
+    let (a, b) = qa_key_span(&s);
+    let published =
+        std::fs::read_to_string(repo_root().join("release/engine-artifacts.qa.pub")).unwrap();
+    assert_eq!(
+        &s[a..b],
+        published.trim_end(),
+        "install.sh's RELEASE_KEY_QA is release/engine-artifacts.qa.pub"
+    );
+    assert!(
+        s.contains("\n  qa) DOWNLOAD=\"https://getbusbar.qa/download/busbar\"; RELEASE_KEY=\"$RELEASE_KEY_QA\" ;;\n"),
+        "BUSBAR_STAGE=qa verifies with the QA key, never the production key"
+    );
+}
+
 fn sh(dir: &Path, cmd: &str) {
     let out = Command::new("sh")
         .arg("-c")
@@ -125,9 +172,10 @@ fn run(tag: &str, tamper: bool) -> (bool, String, Option<String>) {
     sh(
         &root,
         &format!(
-            "cd host/busbar/v1.6.0 && (sha256sum {asset} 2>/dev/null || shasum -a 256 {asset}) > SHA256SUMS && openssl dgst -sha256 -sign ../../../k.pem -out ../../../sig SHA256SUMS && printf '{{\"base64Signature\":\"%s\",\"cert\":\"\",\"rekorBundle\":{{}}}}' \"$(openssl base64 -A -in ../../../sig)\" > SHA256SUMS.sigstore.json"
+            "cd host/busbar/v1.6.0 && (sha256sum {asset} 2>/dev/null || shasum -a 256 {asset}) > SHA256SUMS"
         ),
     );
+    sh(&root, &producer_bundle("k.pem", "host/busbar/v1.6.0"));
     if tamper {
         std::fs::write(root.join("arch/busbar"), "#!/bin/sh\necho evil\n").unwrap();
         sh(
@@ -237,7 +285,9 @@ impl StageFixture {
         for dir in ["bin", "arch", "installed"] {
             std::fs::create_dir(root.join(dir)).unwrap();
         }
+        // The production key (k) signs getbusbar.com, the QA key (q) signs getbusbar.qa: each stage trusts only its own.
         sh(&root, "openssl ecparam -name prime256v1 -genkey -noout -out k.pem && openssl ec -in k.pem -pubout -out k.pub 2>/dev/null");
+        sh(&root, "openssl ecparam -name prime256v1 -genkey -noout -out q.pem && openssl ec -in q.pem -pubout -out q.pub 2>/dev/null");
         // Both hosts are fully populated. A fallback can succeed, so assertions must catch it.
         for (host, version) in [("getbusbar.com", "1.6.0"), ("getbusbar.qa", RC)] {
             let rel = format!("host/{host}/download/busbar/v{version}");
@@ -272,7 +322,12 @@ impl StageFixture {
                 &root.join(&rel),
                 &format!("(sha256sum {sums} 2>/dev/null || shasum -a 256 {sums}) > SHA256SUMS"),
             );
-            sh(&root, &format!("openssl dgst -sha256 -sign k.pem -out sig {rel}/SHA256SUMS && printf '{{\"base64Signature\":\"%s\"}}' \"$(openssl base64 -A -in sig)\" > {rel}/SHA256SUMS.sigstore.json"));
+            let signer = if host == "getbusbar.qa" {
+                "q.pem"
+            } else {
+                "k.pem"
+            };
+            sh(&root, &producer_bundle(signer, &rel));
             std::fs::write(
                 root.join(format!("host/{host}/download/busbar/latest.json")),
                 "{\"tag\":\"v1.6.0\"}\n",
@@ -323,11 +378,11 @@ cp "$f" "$out"
             }
         }
         let source = script();
-        let (start, end) = key_span(&source);
-        let key = std::fs::read_to_string(root.join("k.pub")).unwrap();
+        let prod = std::fs::read_to_string(root.join("k.pub")).unwrap();
+        let qa = std::fs::read_to_string(root.join("q.pub")).unwrap();
         std::fs::write(
             root.join("install.sh"),
-            format!("{}{}{}", &source[..start], key.trim_end(), &source[end..]),
+            with_keys(&source, &prod, Some(&qa)),
         )
         .unwrap();
         Self { root }
@@ -404,6 +459,18 @@ fn install_sh_qa_installs_only_the_explicit_signed_rc() {
     assert_eq!(out.catalog, CATALOG);
     assert_eq!(out.requests.len(), 3);
     assert_qa_requests(&out.requests);
+}
+
+#[test]
+fn install_sh_qa_refuses_an_rc_signed_with_the_production_key() {
+    let fixture = StageFixture::new("qa-prod-signed", Some(CATALOG), false);
+    sh(
+        &fixture.root,
+        &producer_bundle("k.pem", &format!("host/getbusbar.qa/download/busbar/v{RC}")),
+    );
+    let out = fixture.run(Some("qa"), Some(RC));
+    assert_refused(&out);
+    assert!(out.output.contains("valid signature"), "{}", out.output);
 }
 
 #[test]

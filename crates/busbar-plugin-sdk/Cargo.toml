@@ -34,8 +34,8 @@ count = ["dep:serde", "dep:sonic-rs"]
 billing = ["count"]
 # THE JSON SEAM (DEP-3): sonic-rs behind `json`, with the strict document check plugins use (`json::is_document`).
 json = ["count", "dep:serde", "dep:sonic-rs", "dep:memchr", "dep:serde_path_to_error"]
-# `json::SchemaCheck`: JSON Schema over the facade.
-json-schema = ["json", "dep:jsonschema"]
+# `json::SchemaCheck`: a closed subset of JSON Schema 2020-12 over the facade, in-house on `regex`.
+json-schema = ["json", "dep:regex"]
 # `json::Body`: an axum answer over the facade.
 json-axum = ["json", "dep:axum-core", "dep:http"]
 # S2, S5, S6: plain modules plugins would otherwise hand-roll. `codec`: base64, base64url, hex, percent and form encoding
@@ -54,6 +54,11 @@ protocol = ["dep:memchr", "dep:sseer"]
 # `config`: the settings grammar a plugin validates its own delivered settings with, the same reading core uses (`section`,
 # `config::UpstreamCreds`, `yaml`).
 config = ["json", "dep:ciborium", "dep:indexmap", "dep:serde-saphyr"]
+# Core 2.2 host crypto (owner, rc1 stage 2): `HostExt::pbkdf2_sha512_into`, `aes_cbc_encrypt_into` and `aes_cbc_decrypt_into`
+# (alg::PBKDF2_HMAC_SHA512, AES_CBC_ENCRYPT, AES_CBC_DECRYPT). Stamping follows use: with it `plugin!` stamps core 2.2
+# (the image needs an Engine that speaks 2.2); without it every image stamps core 2.1 and loads on a 2.1 Engine.
+# Never in `default` or `host`.
+core-2-2 = []
 
 [dependencies]
 # The one unsafe crate (SDK-CRATE-DESIGN §10): the plugin boundary's C-layout values and entry glue, re-exported as
@@ -79,8 +84,10 @@ sonic-rs = { version = "0.5", features = ["arbitrary_precision", "sort_keys"], o
 # feature `protocol` (the event-stream line scan).
 memchr = { version = "2", optional = true }
 serde_path_to_error = { version = "0.1.20", optional = true }
-# Feature `json-schema`: validation is offline (no default features: no reqwest, no second crypto backend).
-jsonschema = { version = "0.49", default-features = false, optional = true }
+# Feature `json-schema`: the patterns of the in-house JSON Schema subset (linear-time matching, no backtracking).
+# Chose regex over fancy-regex and jsonschema: maintained by the Rust project, the most used Rust regex, linear-time
+# (no ReDoS), already in the lock; fancy-regex (jsonschema's engine) pins bit-set 0.8 and its bit-vec CVE.
+regex = { version = "1.12", optional = true }
 # Feature `json-axum`; `http` also serves feature `net` (`net::url_authority`'s `http::uri::Authority`).
 axum-core = { version = "0.5", optional = true }
 http = { version = "1", optional = true }
@@ -159,7 +166,7 @@ large_futures = "deny"
 # include/busbar/, written from the rendering and held equal to fp::GENERIC_FP and every <kind>::FP by
 # tools/abi-canon's test. The sdk-v tag job refuses a tag where one moved and the major version did not.
 [package.metadata.busbar]
-generic_fp = "0xf437a64c212d7a55"
+generic_fp = "0xc6e4ff8cd1b32340"
 store_fp = "0x30d421e9e4756a50"
 secret_fp = "0x0134a70f6eafb221"
 auth_fp = "0x871494ba5aa6da6f"

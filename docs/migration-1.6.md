@@ -34,11 +34,12 @@ the source. The sibling filename still identifies the starting format.
 
 | The start was | The kept copy is |
 |---|---|
-| unstamped (format 0, 1.5.x) | `config.yaml.1.5.5` |
-| stamped format N | `config.yaml.vN` |
+| unstamped, or a literal `config_version: 0` (format 0, 1.5.x) | `config.yaml.1.5.5` |
+| stamped format N, for N of 1 or more | `config.yaml.vN` |
 
 A stamped start is named for its format, not a release, because any release of that format may
-have written it.
+have written it. Format 0 was written only by 1.5.x, so its copy keeps the 1.5.5 name whether or
+not the file carries the stamp.
 
 There are no down-steps. A newer release never converts a file back. To go back:
 
@@ -728,6 +729,17 @@ review them:
   Its pricing page says that context retrieved by Grounding with Google Search "is not charged as
   input tokens". To settle it, compare a Cloud Billing export line for a grounded request with that
   request's `usageMetadata`. If your invoice bills these tokens, price the unit at your input rate.
+- Gemini transcriptions (`generateContent` with inline audio). 1.5.5 metered one only when it was
+  translated for another dialect's caller, counting the whole `promptTokenCount` (cached tokens
+  included) as input and `candidatesTokenCount` as output; a Gemini caller on a Gemini upstream
+  was not metered at all. 1.6.0 meters every Gemini transcription the way it meters a Gemini chat
+  turn: input is `promptTokenCount - cachedContentTokenCount`, the cached tokens are cache read,
+  output adds `thoughtsTokenCount`, and `tool_use_prompt_tokens` and `unitemized_tokens` are
+  recorded and cost nothing until you price them. Expect more recorded spend where the model
+  thinks and less on cached prompts.
+- Gemini `unitemized_tokens`: the part of Google's stated `totalTokenCount` that the itemized
+  counts do not reach. 1.5.5 ignored it. 1.6.0 records it and logs a WARN; it costs nothing until
+  you price `pools.rate_card.<lane>.units.unitemized_tokens`.
 - Cohere chat input and output. 1.5.5 counted the raw `tokens` input and output. 1.6.0 counts
   `billed_units`, which is what Cohere invoices (docs.cohere.com/reference/chat: "The number of
   billed input tokens"). Responses without `billed_units` are counted as before. A Cohere lane's
