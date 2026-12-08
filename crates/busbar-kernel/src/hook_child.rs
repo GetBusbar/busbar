@@ -153,6 +153,19 @@ pub type ChildOutcome = Result<ChildReply, NeedErr>;
 /// (`max_budget_micros`): it is billed what it used, and its CHILD step answers LIMIT.
 pub const CHILD_OVER_CAP: &str = "native child was cut at its grant's spend cap";
 
+/// The reason of a host-bound child that ran to its grant's deadline and was ended there: it is billed what it used, and
+/// its CHILD step answers TIMEOUT.
+pub const CHILD_TIMED_OUT: &str = "native child was ended at its grant's deadline";
+
+/// The reason of a host-bound child its caller's admission could not take because of an outage or a drain: nothing was
+/// opened, and its CHILD step answers UNAVAILABLE.
+pub const CHILD_UNAVAILABLE: &str = "native child cannot be admitted during an outage or a drain";
+
+/// How long before its hook's own deadline a child is ended at the latest, so that it has normally settled (its
+/// concurrency slot and budget hold given back) before the request that asked goes on to ask for its own. A plane
+/// session still running on a blocking worker past that keeps them until it returns.
+pub const CHILD_SETTLES: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// A nested reply as a CHILD step answers it. An answer over the grant's `max_output_bytes`, or a
 /// child cut at its spend cap ([`CHILD_OVER_CAP`]), is LIMIT; a child nothing served is DENIED,
 /// unless the node held no room for it (UNAVAILABLE); a child that ran and whose reply could not
@@ -169,9 +182,12 @@ pub fn outcome(reply: NestReply, max_output_bytes: usize) -> ChildOutcome {
                 })
             }
         }
-        NestReply::Unserved(why) if why == NEST_FULL => Err(NeedErr::Unavailable),
+        NestReply::Unserved(why) if why == NEST_FULL || why == CHILD_UNAVAILABLE => {
+            Err(NeedErr::Unavailable)
+        }
         NestReply::Unserved(_) => Err(NeedErr::Denied),
         NestReply::Failed(why) if why == CHILD_OVER_CAP => Err(NeedErr::Limit),
+        NestReply::Failed(why) if why == CHILD_TIMED_OUT => Err(NeedErr::Timeout),
         NestReply::Failed(_) => Err(NeedErr::Unavailable),
     }
 }

@@ -72,6 +72,22 @@ fn port(routes: &[RouteInfo], admin_openapi: Option<&str>, states: bool) -> Admi
     }
 }
 
+/// A route that moves no money charges no class, so the counted unit a walk on it is served on settles
+/// at exactly nothing, whatever its plane reports.
+#[test]
+fn a_mounted_route_that_moves_no_money_charges_no_class() {
+    use crate::auth::route_record::{Charges, Money};
+    let table = plan(
+        &[route(1, 0, route_who::PRINCIPAL, "/v1/card")],
+        None,
+        &none,
+    )
+    .unwrap();
+    let card = &table.data[0].record;
+    assert_eq!(card.money, Money::None);
+    assert_eq!(card.charges, Charges::Only(std::sync::Arc::from([])));
+}
+
 /// The record's one path: what the port states for a route is the record its `Mounted` carries.
 #[test]
 fn a_mounted_route_carries_the_record_its_plane_stated() {
