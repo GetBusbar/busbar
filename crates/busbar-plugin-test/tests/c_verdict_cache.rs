@@ -25,10 +25,11 @@ use busbar_kernel::auth::verdicts::{VerdictPolicy, Verdicts};
 use busbar_plugin_sdk::auth::{BAD_CREDENTIAL, FB_NEEDS_BODY};
 use busbar_plugin_sdk::fail::refused::R_UNSUPPORTED;
 use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack};
+use busbar_plugin_sdk::records::{tag, Records, Reply, U64Rec, Writer};
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_ports::auth::{
-    AuthIn, AuthPort, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
-    UpstreamIn, Verify, VerifyAnswer,
+    decode_verify_ok, AuthIn, AuthPort, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn,
+    ServeOut, UpstreamIn, Verify, VerifyAnswer, VerifyOk,
 };
 use busbar_ports::{CallCx, PortError};
 
@@ -112,6 +113,53 @@ pub(super) enum Answer {
     Admit(String),
     /// The KEYS_STALE refusal.
     KeysStale,
+    /// An identity for the subject the request itself names ([`named_by`]), else NotMine.
+    ByCaller,
+    /// An identity for a request with the undeclared header `x-listed`, stating REPLAY (true) or F_CACHE_S 0 (false); else the refusal.
+    Listed(bool),
+    /// An identity once core has looked up the issued credential it asks for.
+    Issued,
+}
+
+fn bound_to_the_request(replay: bool) -> Identity {
+    let mut out = Reply::new();
+    out.put_text(tag::ID_SUBJECT, "alice").unwrap();
+    if replay {
+        let ttl = U64Rec { value: 60 };
+        out.put_pod_tail(busbar_plugin_sdk::auth::tag::REPLAY, &ttl, b"nonce")
+            .unwrap();
+    } else {
+        out.put_fact(busbar_plugin_sdk::auth::F_CACHE_S, 0).unwrap();
+    }
+    match decode_verify_ok(Records::new(out.as_bytes())) {
+        Ok(VerifyOk::Identity(identity)) => identity,
+        _ => panic!("an identity answer"),
+    }
+}
+
+/// The subject a request names by any one part of what a verifier is handed.
+fn named_by(req: &AuthIn<'_>) -> Option<String> {
+    let cookie = req
+        .headers
+        .iter()
+        .filter(|pair| pair.name.get() == "cookie")
+        .find_map(|pair| pair.value.get().strip_prefix(b"session="));
+    let named = req
+        .query
+        .strip_prefix("access_token=")
+        .map(str::as_bytes)
+        .or(cookie)
+        .or(Some(req.tls_peer_cert).filter(|cert| !cert.is_empty()))
+        .or(req
+            .peer
+            .starts_with("192.0.2.1:")
+            .then_some(&b"on-site"[..]));
+    let named = named
+        .or(req.path.strip_prefix("/as/").map(str::as_bytes))
+        .or(req.authority.strip_prefix("as.").map(str::as_bytes))
+        .or(req.method.strip_prefix("AS-").map(str::as_bytes))
+        .or(req.body.strip_prefix(b"as="));
+    named.map(|who| String::from_utf8_lossy(who).into_owned())
 }
 
 pub(super) struct Fake {
@@ -178,11 +226,16 @@ impl AuthPort for Fake {
     }
 
     fn issued_kind(&self) -> Option<&str> {
-        None
+        matches!(self.answer, Answer::Issued).then_some("fixture")
     }
 
-    fn verify<'a>(&'a self, _cx: CallCx, _req: &AuthIn<'_>, _issued: Option<&[u8]>) -> Verify<'a> {
+    fn verify<'a>(&'a self, _cx: CallCx, req: &AuthIn<'_>, issued: Option<&[u8]>) -> Verify<'a> {
         let verifies = Arc::clone(&self.verifies);
+        let named = named_by(req);
+        let (listed, looked_up) = (
+            req.headers.iter().any(|pair| pair.name.get() == "x-listed"),
+            issued.is_some(),
+        );
         let answer = self.answer.clone();
         // A verify_io-style answer: it yields before it answers, so a burst overlaps one standing lead.
         Verify::Io(Box::pin(async move {
@@ -192,7 +245,12 @@ impl AuthPort for Fake {
             }
             Ok(match answer {
                 Answer::NotMine => VerifyAnswer::NotMine,
-                Answer::Rejected => VerifyAnswer::Refused {
+                Answer::Listed(replay) if listed => {
+                    VerifyAnswer::Identity(bound_to_the_request(replay))
+                }
+                Answer::Issued if !looked_up => VerifyAnswer::IssuedWanted("key".into()),
+                Answer::Issued => VerifyAnswer::Identity(Identity::from_ticket("alice", "chat")),
+                Answer::Rejected | Answer::Listed(_) => VerifyAnswer::Refused {
                     code: BAD_CREDENTIAL,
                     text: "wrong password".into(),
                 },
@@ -200,6 +258,9 @@ impl AuthPort for Fake {
                     VerifyAnswer::Identity(Identity::from_ticket(&subject, "chat"))
                 }
                 Answer::KeysStale => VerifyAnswer::KeysStale,
+                Answer::ByCaller => named.map_or(VerifyAnswer::NotMine, |who| {
+                    VerifyAnswer::Identity(Identity::from_ticket(&who, "chat"))
+                }),
             })
         }))
     }
@@ -883,4 +944,290 @@ async fn a_verify_that_began_before_a_flush_does_not_fill() {
     );
     verify_cached(&cache, instance, cx(), &req).await.ok();
     assert_eq!(port.verifies(), 2, "(e) the stale-epoch fill was discarded");
+}
+
+/// Two callers of one verifier ([`named_by`]), one after the other: what each is admitted as.
+async fn two_callers(first: AuthIn<'_>, second: AuthIn<'_>) -> [Option<String>; 2] {
+    let cache = cache();
+    let port = Fake::new(0, Answer::ByCaller);
+    let instance = instance(7, &port);
+    let first = verify_cached(&cache, instance, cx(), &first).await;
+    let second = verify_cached(&cache, instance, cx(), &second).await;
+    [subject_of(&first), subject_of(&second)]
+}
+
+fn named(who: &str) -> Option<String> {
+    Some(who.to_owned())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_key_covers_the_query() {
+    let alice = AuthIn {
+        query: "access_token=alice",
+        ..request(&[])
+    };
+    assert_eq!(
+        two_callers(alice, request(&[])).await,
+        [named("alice"), None]
+    );
+    let shared = [pair("authorization", "Bearer shared")];
+    let alice = AuthIn {
+        query: "access_token=alice",
+        ..request(&shared)
+    };
+    let bob = AuthIn {
+        query: "access_token=bob",
+        ..request(&shared)
+    };
+    assert_eq!(
+        two_callers(alice, bob).await,
+        [named("alice"), named("bob")]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_key_covers_the_cookies() {
+    let alice = [pair("cookie", "session=alice")];
+    assert_eq!(
+        two_callers(request(&alice), request(&[])).await,
+        [named("alice"), None]
+    );
+    let shared = pair("authorization", "Bearer shared");
+    let alice = [shared, pair("cookie", "session=alice")];
+    let bob = [shared, pair("cookie", "session=bob")];
+    assert_eq!(
+        two_callers(request(&alice), request(&bob)).await,
+        [named("alice"), named("bob")]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_key_covers_the_client_certificate() {
+    let none: [Pair<'_>; 0] = [];
+    let shared = [pair("authorization", "Bearer shared")];
+    for headers in [&none[..], &shared[..]] {
+        let alice = || AuthIn {
+            tls_peer_cert: b"alice",
+            ..request(headers)
+        };
+        let bob = AuthIn {
+            tls_peer_cert: b"bob",
+            ..request(headers)
+        };
+        assert_eq!(
+            two_callers(alice(), request(headers)).await,
+            [named("alice"), None]
+        );
+        assert_eq!(
+            two_callers(alice(), bob).await,
+            [named("alice"), named("bob")]
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_key_covers_the_peer_address() {
+    let shared = [pair("authorization", "Bearer shared")];
+    let on_site = AuthIn {
+        peer: "192.0.2.1:50000",
+        ..request(&shared)
+    };
+    let elsewhere = AuthIn {
+        peer: "198.51.100.9:50000",
+        ..request(&shared)
+    };
+    assert_eq!(
+        two_callers(on_site, elsewhere).await,
+        [named("on-site"), None]
+    );
+}
+
+/// A request without a declared credential header reads, leads, follows and fills nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_without_a_declared_header_is_verified_on_its_own() {
+    let cache = cache();
+    let port = Fake::new(0, Answer::ByCaller);
+    let instance = instance(7, &port);
+    let empty = [pair("authorization", "")];
+    let requests = [
+        AuthIn {
+            query: "access_token=alice",
+            ..request(&[])
+        },
+        request(&[]),
+        request(&empty),
+        request(&[]),
+    ];
+    let outcomes = join_all(
+        requests
+            .iter()
+            .map(|req| verify_cached(&cache, instance, cx(), req))
+            .collect(),
+    )
+    .await;
+    let admitted: Vec<_> = outcomes.iter().map(subject_of).collect();
+    assert_eq!(admitted, [named("alice"), None, None, None]);
+    assert_eq!(port.verifies(), 4);
+    assert_eq!(cache.keys(7), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_key_covers_the_method_path_and_authority() {
+    let shared = [pair("authorization", "Bearer shared")];
+    let path = AuthIn {
+        path: "/as/alice",
+        ..request(&shared)
+    };
+    let authority = AuthIn {
+        authority: "as.alice",
+        ..request(&shared)
+    };
+    let method = AuthIn {
+        method: "AS-alice",
+        ..request(&shared)
+    };
+    for first in [path, authority, method] {
+        assert_eq!(
+            two_callers(first, request(&shared)).await,
+            [named("alice"), None]
+        );
+    }
+}
+
+/// An answer for one path is no answer for another, also while it is being reached.
+#[tokio::test(flavor = "current_thread")]
+async fn overlapping_requests_for_two_paths_are_each_answered() {
+    let cache = cache();
+    let port = Fake::new(0, Answer::ByCaller);
+    let instance = instance(7, &port);
+    let shared = [pair("authorization", "Bearer shared")];
+    let requests = [
+        request(&shared),
+        AuthIn {
+            path: "/as/alice",
+            ..request(&shared)
+        },
+    ];
+    let outcomes = join_all(
+        requests
+            .iter()
+            .map(|req| verify_cached(&cache, instance, cx(), req))
+            .collect(),
+    )
+    .await;
+    let admitted: Vec<_> = outcomes.iter().map(subject_of).collect();
+    assert_eq!(admitted, [None, named("alice")]);
+}
+
+/// An instance that does not state FB_NEEDS_BODY is handed no body.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cacheable_instance_is_handed_no_body() {
+    let shared = [pair("authorization", "Bearer shared")];
+    let alice = AuthIn {
+        body: b"as=alice",
+        ..request(&shared)
+    };
+    assert_eq!(two_callers(alice, request(&shared)).await, [None, None]);
+}
+
+/// F_CACHE_S 0 and REPLAY bind a verdict to its request: an overlapping request is verified itself.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_bound_verdict_is_reached_for_each_request() {
+    for replay in [false, true] {
+        let cache = cache();
+        let port = Fake::new(0, Answer::Listed(replay));
+        let instance = instance(7, &port);
+        let headers = [pair("authorization", "Bearer bound"), pair("x-listed", "1")];
+        let requests = [request(&headers), request(&headers[..1])];
+        let outcomes = join_all(
+            requests
+                .iter()
+                .map(|req| verify_cached(&cache, instance, cx(), req))
+                .collect(),
+        )
+        .await;
+        let admitted: Vec<_> = outcomes.iter().map(subject_of).collect();
+        assert_eq!(admitted, [named("alice"), None], "replay {replay}");
+    }
+}
+
+/// Core looks an issued credential up for every request that presents it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_issued_credential_is_looked_up_for_each_request() {
+    let cache = cache();
+    let port = Fake::new(0, Answer::Issued);
+    let instance = instance(7, &port);
+    let headers = [pair("authorization", "Bearer issued")];
+    for _ in 0..2 {
+        let outcome = verify_cached(&cache, instance, cx(), &request(&headers)).await;
+        assert_eq!(subject_of(&outcome), named("alice"));
+    }
+    assert_eq!(port.verifies(), 4, "the ask and the answer, twice");
+    assert_eq!(cache.keys(7), 0);
+}
+
+/// Rule 6: a request that arrives after a flush does not follow a lead begun before it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_after_a_flush_is_verified_afresh() {
+    let cache = cache();
+    let port = admit("alice");
+    let instance = instance(7, &port);
+    let headers = [pair("authorization", "Bearer racing")];
+    let req = request(&headers);
+    let mut before = Box::pin(verify_cached(&cache, instance, cx(), &req));
+    let mut noop = Context::from_waker(Waker::noop());
+    assert!(before.as_mut().poll(&mut noop).is_pending(), "mid-verify");
+    cache.flush(7);
+    let after = Box::pin(verify_cached(&cache, instance, cx(), &req));
+    join_all(vec![before, after]).await;
+    assert_eq!(port.verifies(), 2);
+}
+
+/// Rule 6: a lead that lapsed and was flushed settles nothing for the followers of the lead that took its place.
+#[tokio::test(flavor = "current_thread")]
+async fn a_flushed_lead_settles_only_its_own_followers() {
+    let cache = cache();
+    let (old, new) = (admit("old"), admit("new"));
+    let headers = [pair("authorization", "Bearer racing")];
+    let (early, late) = (request_at(&headers, 1_000), request_at(&headers, 1_030));
+    let mut noop = Context::from_waker(Waker::noop());
+    let mut lapsed = Box::pin(verify_cached(&cache, instance(7, &old), cx(), &early));
+    assert!(lapsed.as_mut().poll(&mut noop).is_pending());
+    cache.flush(7);
+    let mut leader = Box::pin(verify_cached(&cache, instance(7, &new), cx(), &late));
+    assert!(leader.as_mut().poll(&mut noop).is_pending());
+    let mut follower = Box::pin(verify_cached(&cache, instance(7, &new), cx(), &late));
+    assert!(follower.as_mut().poll(&mut noop).is_pending());
+    assert_eq!(subject_of(&lapsed.await), named("old"));
+    for outcome in join_all(vec![leader, follower]).await {
+        assert_eq!(subject_of(&outcome), named("new"));
+    }
+    assert_eq!(new.verifies(), 1, "the follower shares the new lead");
+}
+
+/// A follower cancelled before it takes the lead handed to it passes the lead on, also across a flush.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lead_handed_to_a_cancelled_follower_is_passed_on() {
+    let cache = cache();
+    let port = admit("alice");
+    let instance = instance(7, &port);
+    let headers = [pair("authorization", "Bearer racing")];
+    let req = request(&headers);
+    let mut noop = Context::from_waker(Waker::noop());
+    let mut asked = || {
+        let mut asked = Box::pin(verify_cached(&cache, instance, cx(), &req));
+        assert!(asked.as_mut().poll(&mut noop).is_pending());
+        asked
+    };
+    let (leader, cancelled, follower) = (asked(), asked(), asked());
+    drop(leader);
+    drop(cancelled);
+    cache.flush(7);
+    let outcome = tokio::time::timeout(Duration::from_secs(2), follower).await;
+    assert_eq!(
+        outcome.ok().as_ref().and_then(subject_of),
+        named("alice"),
+        "the follower leads"
+    );
+    assert_eq!(port.verifies(), 2);
 }
