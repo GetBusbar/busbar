@@ -1908,3 +1908,160 @@ fn the_anonymous_set_refusal_writes_its_audit_row_with_its_count() {
         "the repeat of the window is folded into the next report"
     );
 }
+
+/// One held-target refusal reaches the log as its own published diagnostic (BUSBAR-7121..7125).
+fn logged(lines: &Lines, code: &str) -> bool {
+    lines
+        .0
+        .lock()
+        .unwrap()
+        .lines()
+        .any(|line| line.contains(&format!("diag={code}")))
+}
+
+#[tokio::test]
+async fn a_held_push_naming_an_unheld_reference_logs_busbar_7121() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7121", 1);
+    assert!(
+        !logged(&lines, "BUSBAR-7121"),
+        "nothing logged before the refusal"
+    );
+    assert_eq!(
+        q.held_table(&who).admit(&held_push(
+            "00000000000000000000000000000000",
+            "task-7121",
+            b"{}"
+        )),
+        Err(Refusal::Unknown)
+    );
+    assert!(logged(&lines, "BUSBAR-7121"));
+    assert!(!logged(&lines, "BUSBAR-7122"));
+}
+
+#[tokio::test]
+async fn a_held_push_naming_a_task_its_target_was_not_set_for_logs_busbar_7122() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7122", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-7122"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    assert!(!logged(&lines, "BUSBAR-7122"));
+    assert_eq!(
+        q.held_table(&who)
+            .admit(&held_push(&reference, "task-other", b"{}")),
+        Err(Refusal::Mismatch)
+    );
+    assert!(logged(&lines, "BUSBAR-7122"));
+    assert!(!logged(&lines, "BUSBAR-7121"));
+}
+
+#[tokio::test]
+async fn a_set_past_the_per_instance_cap_logs_busbar_7123() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7123", 1);
+    let subjects = held::PER_INSTANCE.div_ceil(held::PER_SUBJECT);
+    let names: Vec<(String, String)> = (0..=subjects)
+        .map(|n| (format!("subject-{n}"), format!("key-{n}")))
+        .collect();
+    let mut set_count = 0;
+    'fill: for (subject, key_id) in &names {
+        let setter = Setter { subject, key_id };
+        for n in 0..held::PER_SUBJECT {
+            if set_count == held::PER_INSTANCE {
+                break 'fill;
+            }
+            q.set_target(
+                &who,
+                Some(&setter),
+                600,
+                &set(HOOK, &format!("{subject}-{n}")),
+                DEST_ALLOWED,
+            )
+            .await
+            .unwrap();
+            set_count += 1;
+        }
+    }
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let (subject, key_id) = names.last().unwrap();
+    let fresh = Setter { subject, key_id };
+    assert_eq!(
+        q.set_target(&who, Some(&fresh), 600, &set(HOOK, "over"), DEST_ALLOWED)
+            .await
+            .map(|_| ())
+            .map_err(Refusal::status),
+        Err(R_RATE_LIMITED)
+    );
+    assert!(logged(&lines, "BUSBAR-7123"));
+}
+
+#[tokio::test]
+async fn a_target_whose_subject_has_no_standing_logs_busbar_7124() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7124", 1);
+    q.set_target(
+        &who,
+        Some(&alice()),
+        600,
+        &set(HOOK, "task-7124"),
+        DEST_ALLOWED,
+    )
+    .await
+    .unwrap();
+    assert!(!logged(&lines, "BUSBAR-7124"));
+    revoked.store(true, Ordering::SeqCst);
+    let hook = Hook::answering(200);
+    let round = q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert_eq!(round.delivered, 0);
+    assert!(logged(&lines, "BUSBAR-7124"));
+}
+
+#[tokio::test]
+async fn a_target_the_custody_refuses_logs_busbar_7125() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7125", 1);
+    assert!(!logged(&lines, "BUSBAR-7125"));
+    let refused = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-7125"),
+            DEST_INTERNAL,
+        )
+        .await;
+    assert!(refused.is_err());
+    assert!(logged(&lines, "BUSBAR-7125"));
+}
