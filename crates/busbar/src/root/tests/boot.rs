@@ -1206,3 +1206,73 @@ async fn host_keyed_plugin_floors_are_carried_into_the_deployment_slot_on_boot()
             .unwrap();
     }
 }
+
+// ---- PD-ERR2B: the boot wait lines BUSBAR-9013 (first start) and BUSBAR-9025 (format conversion) ----
+
+/// What the boot wait line prints for `waiting`, as the fmt layer prints it.
+fn wait_line_for(waiting: busbar_kernel::persistence::startup::Waiting) -> String {
+    #[derive(Clone, Default)]
+    struct Buf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        log_first_start_wait(waiting);
+    });
+    String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+}
+
+/// BUSBAR-9013: waiting on another writer's first start names the owner, how long ago its
+/// progress last changed, and when this process takes over; it is not the 9025 line.
+#[test]
+fn a_wait_on_a_first_start_logs_busbar_9013_naming_the_owner_and_the_takeover() {
+    let owner = [0xab; 16];
+    let text = wait_line_for(busbar_kernel::persistence::startup::Waiting {
+        owner,
+        since_change: std::time::Duration::from_secs(12),
+        window: std::time::Duration::from_secs(60),
+        migrating: false,
+    });
+    assert_eq!(text.lines().count(), 1, "one line: {text}");
+    assert!(text.contains("diag=BUSBAR-9013"), "{text}");
+    assert!(!text.contains("diag=BUSBAR-9025"), "{text}");
+    assert!(text.contains(&"ab".repeat(16)), "names the owner: {text}");
+    assert!(text.contains("since_change_s=12"), "{text}");
+    assert!(text.contains("takeover_in_s=48"), "{text}");
+    assert!(text.contains("WARN"), "a warning: {text}");
+}
+
+/// BUSBAR-9025: waiting on another owner's record-format conversion names the owner, how long
+/// ago the conversion last changed, and when this process claims it; it is not the 9013 line.
+#[test]
+fn a_wait_on_a_format_conversion_logs_busbar_9025_naming_the_owner_and_the_claim() {
+    let owner = [0xcd; 16];
+    let text = wait_line_for(busbar_kernel::persistence::startup::Waiting {
+        owner,
+        since_change: std::time::Duration::from_secs(5),
+        window: std::time::Duration::from_secs(30),
+        migrating: true,
+    });
+    assert_eq!(text.lines().count(), 1, "one line: {text}");
+    assert!(text.contains("diag=BUSBAR-9025"), "{text}");
+    assert!(!text.contains("diag=BUSBAR-9013"), "{text}");
+    assert!(text.contains(&"cd".repeat(16)), "names the owner: {text}");
+    assert!(text.contains("since_change_s=5"), "{text}");
+    assert!(text.contains("claim_in_s=25"), "{text}");
+    assert!(text.contains("WARN"), "a warning: {text}");
+}
