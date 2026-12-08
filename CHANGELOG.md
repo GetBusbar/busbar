@@ -320,6 +320,7 @@ All notable changes to Busbar are documented here. The format is based on
 - A stream that fails or is cancelled after its first byte keeps its charge for the tokens that streamed, and the request-budget unit is not returned.
 - A stream that dies mid-flight (an OpenAI-compatible inline error chunk, a Cohere `ERROR` finish) is no longer served and billed as a completed one; the breaker records the fault.
 - A request or session that fails (the plane or the session broke) has its flat fee refunded from the window bucket it was charged to, even after the window rolled. A session Busbar itself ends on purpose (a budget cut, a core-decided cut, an admission revoked mid-session) keeps the fee its plane reported.
+- A session whose provider fails before any usage was recorded is not charged its session fee: a WebSocket session whose provider connection breaks or closes with a provider-side code (1001, 1002, 1006, 1011 to 1014; 1002 also when the transport finds bad data from the provider), or a WebRTC call whose provider answer is refused. The close codes need the WebSocket transport plugin (`transport-ws`) that reports them; an older one reports every close as a normal end, which keeps the fee. The fee is also kept once usage has been recorded, on any other close code, when Busbar's own time limit ends the session or Busbar itself refuses to send a message, and when a WebRTC call just ends. A provider connection found broken while sending still releases it. Usage reported after the failure is still billed.
 - A request that asks for a stream gets a stream in the caller's dialect, even when the upstream answers with one whole body (audited as `egress.stream_synthesized`).
 - An upstream that is down is counted and billed nothing, as in 1.5.5.
 
@@ -1664,6 +1665,11 @@ each dialect translates, field by field, is listed in the
 
 ### Fixed
 
+- **A routing hook's granted child call runs.** A hook with a `child_dispatch` grant, the `complexity`
+  hook among them, was denied its child on every served request, so it never classified anything and
+  the default selection applied. A grant bound to a model of the provider catalog
+  (`decisions.models.<name>`) was also refused at startup. The child now runs while the hook is asked,
+  under the caller's limits and the grant's, and is billed to the caller.
 - 1.6.0 Fixed: OpenAI cached + cache-write tokens exceeding the prompt total refuse metering (audited and explained) instead of over-billing input.
 - 1.6.0 Fixed: a webrequest hook's status no longer reports drift where its settings match.
 - `hooks: [cheapest]` / `strategy: cheapest` rank by card price again: a strategy word is granted
