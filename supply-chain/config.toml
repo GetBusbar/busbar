@@ -24,7 +24,7 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 
 [policy.dimpl]
 audit-as-crates-io = true
-notes = "MattJackson/dimpl fork at d9acece (branch busbar/0.9.0-provider-random): dimpl 0.9.0 (tag c17b3b8) plus one change, every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng (and the rust-crypto provider, whose SecureRandom is rand's SysRng), neither of which Busbar enables (core #288, DATAGRAM-CARRIER D3); upstream as algesten/dimpl#219 (merged, unreleased). See the dimpl exemption."
+notes = "MattJackson/dimpl fork at 472c6c5 (branch pin/0.9.0-backports): dimpl 0.9.0 (tag c17b3b8) plus three upstream changes merged after it (algesten/dimpl#217, #218, #219), the last of them every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng (and the rust-crypto provider, whose SecureRandom is rand's SysRng), neither of which Busbar enables (core #288, DATAGRAM-CARRIER D3); all three are unreleased. See the dimpl exemption."
 
 [policy.granit-parser]
 audit-as-crates-io = true
@@ -228,9 +228,9 @@ version = "0.11.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.dimpl]]
-version = "0.9.0@git:d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6"
+version = "0.9.0@git:472c6c5667ac6dd24ea9ede9f447575a4c329d11"
 criteria = "safe-to-deploy"
-notes = "Allow-listed MattJackson/dimpl fork revision d9acece: dimpl 0.9.0 plus the provider-random change (algesten/dimpl#219, merged after 0.9.0, unreleased). No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases the change (0.9.1) or an imported audit covers it."
+notes = "Allow-listed MattJackson/dimpl fork revision 472c6c5: dimpl 0.9.0 plus algesten/dimpl#217, #218 and #219 (the provider-random change), merged after 0.9.0, unreleased. No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases them (0.9.1) or an imported audit covers it."
 
 [[exemptions.displaydoc]]
 version = "0.2.6"

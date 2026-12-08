@@ -34,11 +34,14 @@ pub enum UsageView {
         usage: Arc<UsageFold>,
     },
 }
-mod observations;
-pub(crate) use observations::budget_id as observation_budget_id;
-pub use observations::{ObservationPolicy, ObservationRuntimeError};
 
 const NANOS_PER_MICRO: u128 = 1_000;
+
+/// Stable, collision-free identity for a dated enforcement cell.
+pub(crate) fn observation_budget_id(bucket: &str, window: u64) -> String {
+    // JSON array framing distinguishes arbitrary bucket strings and window boundaries.
+    busbar_contract::json::to_string(&(bucket, window)).expect("strings and integers serialize")
+}
 
 /// The audit action of a live session or stream unit whose priced usage crossed an `on_exhaustion:
 /// finish` budget limit it was let run past (SESSION-BUDGET-CUT): one row per unit and limit.
@@ -651,15 +654,6 @@ impl Drop for FeeParticipation {
 pub(super) struct Open {
     ordinary_terminal: Option<Arc<NativeOrdinaryTerminalSlot>>,
     spend_ceiling_micros: Option<u64>,
-    observation: Option<Arc<crate::persistence::observations::BoundScope>>,
-    observation_started: bool,
-    // A committed create remains recoverable until all attachment reads succeed.
-    observation_created: Option<busbar_contract::observation::ScopeId>,
-    observation_binding: Option<Arc<crate::persistence::observations::Binding>>,
-    // One exact pending operation per unit; serialize across backend awaits.
-    observation_lock: Option<Arc<tokio::sync::Mutex<()>>>,
-    observation_pending: Option<observations::PendingObservation>,
-    pub(super) observation_classes: std::collections::BTreeSet<u32>,
     checkpoint_id: [u8; 16],
     /// The unit's last captured audit facts, shared with every checkpoint taken from them.
     checkpoint_audit: Option<AuditFacts>,
@@ -763,7 +757,7 @@ impl Drop for HeldTail {
 }
 
 impl Open {
-    /// Refund every fee leg on a failed plane end. Otherwise keep the caller-status
+    /// Refund every fee leg on a failed plane end or a released hold. Otherwise keep the caller-status
     /// rule or the fee legs reported for this unit. Its accepted usage stays intact.
     fn settle_fee(&mut self, caller_status: u32) {
         use busbar_kernel_ledger::cost::FeeUnits;
@@ -800,13 +794,6 @@ impl Open {
             ordinary_terminal: None,
             ledger: None,
             spend_ceiling_micros: None,
-            observation: None,
-            observation_started: false,
-            observation_created: None,
-            observation_binding: None,
-            observation_lock: None,
-            observation_pending: None,
-            observation_classes: Default::default(),
             checkpoint_id: crate::door::op_id().0,
             checkpoint_audit,
             identity: Arc::new(()),
@@ -1043,25 +1030,11 @@ impl PlaneMoney {
         parent: UnitKey,
         expected_key: &VirtualKey,
     ) -> Result<ParentMoney, ReasonCode> {
-        let all = self.shard(parent);
-        let open = all.get(&parent).ok_or(ReasonCode::Unpriced)?;
-        if open.finished
-            || open.ledgered
-            || open.abandoned
-            || !open.fee.owner
-            || open.money.key.as_ref() != expected_key
-        {
+        let admitted = self.lineage_money(parent, expected_key)?;
+        if admitted.descendant {
             return Err(ReasonCode::Unpriced);
         }
-        let grant = open.grant.as_ref().ok_or(ReasonCode::Unpriced)?;
-        Ok(ParentMoney {
-            parent,
-            identity: open.identity.clone(),
-            money: open.money.clone(),
-            grant: grant.clone(),
-            account: open.fee.account.clone(),
-            descendant: false,
-        })
+        Ok(admitted)
     }
 
     /// The admission a native nest's child of `unit` opens under: `unit`'s own when it is a live
@@ -1201,6 +1174,7 @@ impl PlaneMoney {
     }
 
     /// Revalidate the captured parent's actual live admission and complete billing identity.
+    #[cfg(test)]
     pub fn validate_parent(
         &self,
         parent: &ParentMoney,
@@ -1226,6 +1200,7 @@ impl PlaneMoney {
     }
 
     /// Verify a unit's own governor admission at the teller's terminal authority check.
+    #[cfg(test)]
     pub fn validate_admitted(
         &self,
         unit: UnitKey,
@@ -1246,6 +1221,7 @@ impl PlaneMoney {
     }
 
     /// A registered child keeps its real admission after the parent closes. The driver marks
+    #[cfg(test)]
     pub fn validate_child(
         &self,
         parent: &ParentMoney,
@@ -2132,11 +2108,7 @@ impl MoneySeam for PlaneMoney {
         let Some(open) = all.get_mut(&ctx.key) else {
             return Checkpoint::Continue;
         };
-        if !adds_up(&open.money.classes, units)
-            || units.iter().any(|u| {
-                units_bill(u.source) && u.amount != 0 && open.observation_classes.contains(&u.class)
-            })
-        {
+        if !adds_up(&open.money.classes, units) {
             return Checkpoint::Unpriced;
         }
         // M10 B2b: a held session publishes each accepted report as it comes. A report that
@@ -2384,6 +2356,18 @@ impl MoneySeam for PlaneMoney {
         if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
             open.finished = true;
             open.fee.refund = busbar_kernel_ledger::cost::FeeUnits::EVERY;
+        }
+    }
+
+    fn far_end_failed(&self, ctx: &UnitCtx) {
+        if let Some(open) = self.shard(ctx.key).get_mut(&ctx.key) {
+            // A fee unit is the fee admission charged, never a metered unit.
+            let fee = &open.money.fee;
+            let metered =
+                |u: &UnitCount| units_bill(u.source) && u.amount > 0 && !fee.is_fee(u.class);
+            if !open.last.iter().any(metered) {
+                open.fee.refund = busbar_kernel_ledger::cost::FeeUnits::EVERY;
+            }
         }
     }
 
