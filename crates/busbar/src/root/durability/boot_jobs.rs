@@ -21,6 +21,11 @@ const FIRST_RETRY: Duration = Duration::from_millis(1);
 const MAX_RETRY: Duration = Duration::from_secs(1);
 const ALERT_AFTER: u32 = 3;
 
+/// The wait after `backoff`: doubled, never past [`MAX_RETRY`].
+fn next_retry(backoff: Duration) -> Duration {
+    (backoff * 2).min(MAX_RETRY)
+}
+
 /// Work retained by the own-node phase. An uncertain staged run stays exactly that run;
 /// retrying its signature would append a duplicate terminal record.
 #[derive(Clone)]
@@ -97,7 +102,7 @@ impl BootPreparation {
                             reason = %reason, "audit boot signing or confirmation failed; live pages remain blocked");
                     }
                     tokio::time::sleep(self.backoff).await;
-                    self.backoff = (self.backoff * 2).min(MAX_RETRY);
+                    self.backoff = next_retry(self.backoff);
                 }
             }
         }
