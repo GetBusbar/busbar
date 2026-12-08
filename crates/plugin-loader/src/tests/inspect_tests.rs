@@ -300,3 +300,104 @@ fn the_cap_is_32_images_or_4_gib_until_a_restart() {
     assert_eq!(CAP_IMAGES, 32);
     assert_eq!(CAP_BYTES, 4 * 1024 * 1024 * 1024);
 }
+
+/// CAP_BYTES is 4 GiB: a new image whose bytes bring what inspection has opened to exactly 4 GiB is
+/// still opened (no cap answer), and one whose bytes bring it one byte past 4 GiB is refused with
+/// the cap's 503 (`inspect-cap`), nothing opened.
+#[test]
+fn cap_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(CAP_BYTES, 4 << 30);
+    assert_eq!(CAP_BYTES, 4_294_967_296);
+    let _serial = serial();
+    let (bytes, manifest) = unpackable_image("native_schema_bomb", &["schema-bomb"]);
+    let trust = crate::test_host::test_trust("native-schema-bomb");
+    let mut v = crate::admit::verify_held(
+        &bytes,
+        &manifest,
+        &trust,
+        &crate::admit::CryptoFacts::FACADE,
+    )
+    .unwrap_or_else(|refusal| panic!("the fixture verifies: {refusal}"));
+    // A new image, never opened, of 1 KiB.
+    v.sha256 = [0xCB; 32];
+    v.bytes = vec![0; 1024];
+    let len = 1024_u64;
+    let prior = std::mem::take(&mut locked().opened);
+    let opened_before = |opened: u64| {
+        let mut cache = locked();
+        cache.opened.clear();
+        cache.opened.insert(
+            [0xCA; 32],
+            Opened {
+                bytes: opened,
+                opens: 1,
+                pinned: false,
+                header_former: None,
+            },
+        );
+    };
+    opened_before(CAP_BYTES - len);
+    let at = at_cap(&v);
+    opened_before(CAP_BYTES - len + 1);
+    let over = at_cap(&v);
+    {
+        let mut cache = locked();
+        cache.opened.clear();
+        cache.opened.extend(prior);
+    }
+    assert!(
+        at.is_none(),
+        "an image bringing the total to exactly 4 GiB is opened"
+    );
+    let Some((answer, outcome)) = over else {
+        panic!("an image bringing the total one byte past 4 GiB is refused");
+    };
+    assert!(
+        matches!(answer.as_ref().err(), Some(Unanswered::Unavailable { text, retry_after_s }) if *retry_after_s == RETRY_AFTER_S && text.contains("4 GiB")),
+        "the cap's 503: {:?}",
+        answer.as_ref().err()
+    );
+    assert_eq!(
+        (outcome.outcome, outcome.opened, outcome.reason.as_deref()),
+        (Outcome::Refused, false, Some("inspect-cap"))
+    );
+}
+
+/// DEADLINE is 10 s: a request waits on its inspection for 10 s and no longer. An inspection that
+/// answers 9.5 s in is taken; one that never answers is given up at 10 s (the handoff abandoned, so
+/// its late answer is reported, not taken), within the next second.
+#[test]
+fn deadline_fires_at_its_published_value() {
+    assert_eq!(DEADLINE, Duration::from_secs(10));
+    let in_time = Arc::new(Handoff::default());
+    let theirs = Arc::clone(&in_time);
+    let finisher = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(9_500));
+        theirs.finish(finished(Outcome::Unloaded), Box::new(|_| {}));
+    });
+    let never = std::thread::spawn(|| {
+        let handoff = Handoff::default();
+        let started = Instant::now();
+        let answered = handoff.wait(DEADLINE).is_some();
+        (answered, started.elapsed())
+    });
+    let started = Instant::now();
+    let taken = in_time.wait(DEADLINE);
+    let took = started.elapsed();
+    finisher.join().expect("the finisher ends");
+    assert!(
+        taken.is_some_and(|done| done.1.outcome == Outcome::Unloaded),
+        "an answer 9.5 s in is taken"
+    );
+    assert!(took < DEADLINE, "taken before the deadline: {took:?}");
+    let (answered, waited) = never.join().expect("the waiter ends");
+    assert!(!answered, "nothing answered");
+    assert!(
+        waited >= Duration::from_secs(10),
+        "the request waited the whole 10 s: {waited:?}"
+    );
+    assert!(
+        waited < Duration::from_secs(11),
+        "the request gave up at 10 s: {waited:?}"
+    );
+}
