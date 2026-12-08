@@ -324,8 +324,8 @@ request this instance's configuration grants (`hooks.<name>.child_dispatch`, cor
 settings). NeedRec: `flags` = 0, `a` = `b` = `secret` = `trust` = 0, arg0 = the payload, args 1..=3 empty; any
 other field set is INVALID (the plugin names no plane, route, member, credential or URL). Result: `a` = the
 child route's status (u16), data0 = the answer body. Statuses: DENIED (no grant, outside a parent unit, parent
-has no principal, refused at approval), LIMIT (payload or answer over the grant's bytes, or the spend cap),
-TIMEOUT, UNAVAILABLE; a second CHILD in one parent unit answers the first result. Row: hook only. Plugin side:
+has no principal, refused at approval or by one of the caller's limits), LIMIT (payload or answer over the grant's bytes, or the spend cap),
+TIMEOUT, UNAVAILABLE (no room for a nested unit, or the caller's admission is down for an outage or a drain); a second CHILD in one parent unit answers the first result. Row: hook only. Plugin side:
 `need::child(payload)` / `HostExt::child(payload)`, a Need future resolving to `Result<ChildAnswer, NeedErr>`
 (`ChildAnswer { status: u16, body: SecureVec }`). Host side: `Need::Child { payload }`, `Needs::child` (a host
 that serves no grant answers DENIED). In the `mechanism!` block: moves CORE_FP like APPEND did.
