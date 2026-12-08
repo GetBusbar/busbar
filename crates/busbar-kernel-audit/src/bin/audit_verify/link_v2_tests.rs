@@ -141,7 +141,7 @@ fn facts(attempts: u32) -> BillingFacts {
 }
 
 /// One V9 line of node 21, as a sealing chain builds it (no signature, no key).
-fn line(unit_key: u64, attempts: u32) -> AuditRecord {
+pub(super) fn line(unit_key: u64, attempts: u32) -> AuditRecord {
     AuditRecord {
         subject: Subject::principal("principal"),
         what: What {

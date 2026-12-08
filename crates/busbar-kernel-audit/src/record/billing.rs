@@ -868,3 +868,152 @@ pub(crate) fn record_valid(record: &super::AuditRecord) -> bool {
         (_, None) => true,
     }
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    /// Complete evidence of `attempts` committed attempts (no session partition), each with one class.
+    fn facts(attempts: u32) -> BillingFacts {
+        let quantity = SelectedQuantity {
+            count: 12u64.into(),
+            source: UsageSource::Reported,
+        };
+        BillingFacts {
+            revision: 9,
+            request_member_group: "p\u{1f}original".into(),
+            routing_generation: 3,
+            era: BillingEra {
+                effective_from: 17,
+                entry_id: Some([1; 12]),
+            },
+            session_origin: SessionOrigin {
+                instance: "p".into(),
+                lane: "p\u{1f}".into(),
+                provider: None,
+            },
+            logical_request: LogicalRequest::DeliveredPreparation(attempts),
+            fee: LogicalFee {
+                state: FeeState::Charged,
+                lane: Some("p\u{1f}".into()),
+                era: BillingEra {
+                    effective_from: 19,
+                    entry_id: Some([2; 12]),
+                },
+            },
+            disposition: BillingDisposition::End,
+            far_end_answered: true,
+            caller_bytes_committed: true,
+            final_target: Some(attempts),
+            partitions: (1..=attempts)
+                .map(|preparation| BillingPartition {
+                    scope: PartitionScope::Attempt {
+                        preparation,
+                        dispatch: Some(preparation),
+                    },
+                    kind: TargetKind::Lane,
+                    instance: "p".into(),
+                    lane: "p\u{1f}model".into(),
+                    provider: Some("configured".into()),
+                    selected_member_group: Some("p\u{1f}selected".into()),
+                    resource: Some("r".into()),
+                    transport: Some(Transport::Committed),
+                    finality: Finality::Complete,
+                    classes: BTreeMap::from([(
+                        "tokens".into(),
+                        BillingClass {
+                            reported: Some(quantity.count),
+                            floor: Some(3u64.into()),
+                            estimated: Some(50u64.into()),
+                            selected: Some(quantity),
+                            billed: Some(quantity),
+                            rate_high_water: quantity.count,
+                        },
+                    )]),
+                })
+                .collect(),
+        }
+    }
+
+    /// The canonical extension's size of `facts`, as `new` measures it (no other check made).
+    fn size(facts: &BillingFacts) -> usize {
+        let classes = facts
+            .partitions
+            .iter()
+            .map(|p| p.classes.len() as u64)
+            .sum();
+        let mut size = Size(0);
+        visit_facts(facts, classes, &mut size);
+        size.0
+    }
+
+    /// `facts` grown by exactly `n` bytes of identity text, each attempt's resource, provider, member group
+    /// and lane filled in turn up to ID_BYTES (the grammar holds throughout).
+    fn grow(facts: &mut BillingFacts, mut n: usize) {
+        for p in &mut facts.partitions {
+            let fields = [
+                p.resource.as_mut().expect("a resource"),
+                p.provider.as_mut().expect("a provider"),
+                p.selected_member_group.as_mut().expect("a member group"),
+                &mut p.lane,
+            ];
+            for field in fields {
+                let take = n.min(ID_BYTES - field.len());
+                field.push_str(&"x".repeat(take));
+                n -= take;
+                if n == 0 {
+                    return;
+                }
+            }
+        }
+        assert_eq!(n, 0, "room for the growth");
+    }
+
+    #[test]
+    fn id_bytes_billing_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(ID_BYTES, 4096);
+        let mut at_limit = facts(1);
+        at_limit.request_member_group = "g".repeat(ID_BYTES);
+        at_limit.partitions[0].resource = Some("r".repeat(ID_BYTES));
+        assert!(PartitionedBillingV1::new(at_limit).is_ok());
+        let mut over = facts(1);
+        over.request_member_group = "g".repeat(ID_BYTES + 1);
+        assert_eq!(PartitionedBillingV1::new(over).err(), Some(BillingError));
+        let mut over = facts(1);
+        over.partitions[0].resource = Some("r".repeat(ID_BYTES + 1));
+        assert_eq!(PartitionedBillingV1::new(over).err(), Some(BillingError));
+    }
+
+    #[test]
+    fn attempts_billing_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(ATTEMPTS, 256);
+        let at_limit = PartitionedBillingV1::new(facts(256)).expect("256 attempts");
+        assert_eq!(at_limit.facts().partitions.len(), ATTEMPTS);
+        // 257 attempts (still within the partition count's session slot) are refused as attempts.
+        let over = facts(257);
+        assert_eq!(over.partitions.len(), ATTEMPTS + 1);
+        assert_eq!(PartitionedBillingV1::new(over).err(), Some(BillingError));
+    }
+
+    #[test]
+    fn billing_bytes_billing_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(BILLING_BYTES, 4 * 1024 * 1024);
+        let mut at_limit = facts(256);
+        let base = size(&at_limit);
+        assert!(base < BILLING_BYTES);
+        grow(&mut at_limit, BILLING_BYTES - base);
+        assert_eq!(size(&at_limit), BILLING_BYTES);
+        let mut over = at_limit.clone();
+        grow(&mut over, 1);
+        assert_eq!(size(&over), BILLING_BYTES + 1);
+        assert!(
+            PartitionedBillingV1::new(at_limit).is_ok(),
+            "an extension of exactly 4 MiB is kept"
+        );
+        assert_eq!(
+            PartitionedBillingV1::new(over).err(),
+            Some(BillingError),
+            "one byte more is refused"
+        );
+    }
+}

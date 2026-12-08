@@ -2158,3 +2158,37 @@ fn plain_piece(kind: PieceKind, stream: StreamId, len: usize, end: bool) -> Piec
         declared_len: None,
     }
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn host_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(HOST_MAX, 255);
+        let at_limit = "a".repeat(HOST_MAX);
+        let held = Authority::of(&at_limit, 443).expect("a 255-byte host is held");
+        assert_eq!(held.as_str(), format!("{at_limit}:443"));
+        let over = "a".repeat(HOST_MAX + 1);
+        assert!(
+            Authority::of(&over, 443).is_none(),
+            "a 256-byte host is refused"
+        );
+    }
+
+    #[test]
+    fn authority_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(AUTHORITY_MAX, 261);
+        assert_eq!(AUTHORITY_MAX, HOST_MAX + 1 + 5);
+        // The longest located authority (a 255-byte host, a five-digit port) fills it exactly.
+        let longest = Authority::of(&"h".repeat(HOST_MAX), 65_535).expect("the longest authority");
+        assert_eq!(longest.as_str().len(), AUTHORITY_MAX);
+        // Written-out text: exactly AUTHORITY_MAX bytes is held, one more is refused.
+        let at_limit = format!("{}:65535", "h".repeat(HOST_MAX));
+        assert_eq!(at_limit.len(), AUTHORITY_MAX);
+        let held = Authority::of_text(&at_limit).expect("261 bytes are held");
+        assert_eq!(held.as_str(), at_limit);
+        let over = format!("{}:65535", "h".repeat(HOST_MAX + 1));
+        assert!(Authority::of_text(&over).is_none(), "262 bytes are refused");
+    }
+}
