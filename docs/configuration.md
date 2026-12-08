@@ -1644,7 +1644,7 @@ pools:
       timeout_secs: 30
       max_hops: 3
       exclusions:
-        - gemini-1.5-pro   # never used as a failover destination; still receives primary traffic
+        - gemini-1.5-pro   # excluded from selection: never picked by the pool, first or as a failover destination
 ```
 
 | Field | Type | Default | Validation | Notes |
