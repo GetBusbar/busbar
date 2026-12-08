@@ -677,4 +677,63 @@ mod limiter_tests {
         }
         assert_eq!(reported, 1, "the forgotten key's held repeat is reported");
     }
+
+    /// The published per-key interval is 60 s: a key's repeat one second before its minute (59 s) is held,
+    /// the repeat at exactly 60 s writes its row and states the one repeat held in between.
+    #[test]
+    fn every_in_egress_fires_at_its_published_value() {
+        let mut limiter = Limiter::default();
+        let t0 = Instant::now();
+        let mut at = |n: Duration| {
+            limiter
+                .admit("every.test:443", Action::Dial, "internal", t0 + n)
+                .0
+        };
+        assert_eq!(at(secs(0)), Some(0), "the first refusal writes its row");
+        assert_eq!(at(secs(59)), None, "held one second before the minute");
+        assert_eq!(
+            at(secs(60)),
+            Some(1),
+            "due at exactly 60 s, stating the repeat it held"
+        );
+    }
+
+    /// The published sweep interval is 1 s: after a timer pass, a pass one tick short of a second later
+    /// sweeps nothing (an expired key's count stays held), the pass at exactly one second sweeps it.
+    #[test]
+    fn sweep_is_exactly_its_published_value() {
+        let mut limiter = Limiter::default();
+        let t0 = Instant::now();
+        assert_eq!(
+            limiter
+                .admit("sweep.test:443", Action::Dial, "internal", t0)
+                .0,
+            Some(0)
+        );
+        assert_eq!(
+            limiter
+                .admit("sweep.test:443", Action::Dial, "internal", t0 + secs(1))
+                .0,
+            None
+        );
+        let swept = t0 + Duration::from_millis(59_500);
+        assert_eq!(
+            limiter.flush(swept, false).suppressed(Action::Dial),
+            0,
+            "the key's minute still runs at this pass"
+        );
+        let short = swept + Duration::from_secs(1) - Duration::from_nanos(1);
+        assert_eq!(
+            limiter.flush(short, false).suppressed(Action::Dial),
+            0,
+            "one tick short of a second after the last pass nothing is swept, though the key's minute is over"
+        );
+        assert_eq!(
+            limiter
+                .flush(swept + Duration::from_secs(1), false)
+                .suppressed(Action::Dial),
+            1,
+            "at exactly one second the pass sweeps and the held repeat surfaces"
+        );
+    }
 }

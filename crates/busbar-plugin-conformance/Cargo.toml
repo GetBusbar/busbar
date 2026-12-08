@@ -21,10 +21,10 @@ busbar-plugin-loader = { path = "../plugin-loader" }
 busbar-ports = { path = "../busbar-ports" }
 # The engine's kind suites, harness and FakeNeeds. `test-seal` opens the store adapter's test seal the store suite
 # opens through, `target-sockets` the loopback socket targets a cases file may state, `target-native-stream` the host target an `[[echo]]` case
-# serves the transport image on. This crate is a test tool like
-# the facade itself (crates/busbar-contract/tests/test_seal_is_dev_only.rs names both); the busbar product never
+# serves the transport image on, `target-fetch` the live FETCH target a case's `needs.fetch_live` origins go to.
+# This crate is a test tool like the facade itself (crates/busbar-contract/tests/test_seal_is_dev_only.rs names both); the busbar product never
 # depends on it.
-busbar-plugin-test = { path = "../busbar-plugin-test", features = ["test-seal", "target-sockets", "target-native-stream"] }
+busbar-plugin-test = { path = "../busbar-plugin-test", features = ["test-seal", "target-sockets", "target-fetch", "target-native-stream"] }
 hex = { workspace = true }
 # The cases file reader (already locked through tools/ci-checks).
 toml_edit = { version = "0.22.27", default-features = false, features = ["parse"] }

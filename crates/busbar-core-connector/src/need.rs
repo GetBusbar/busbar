@@ -65,6 +65,10 @@ pub(crate) fn dialled_host(target: &str) -> String {
 pub mod tlsconf;
 pub mod unix;
 
+/// The kernel's reader of an operator PEM CA into the trust anchor a Need binds: the one the config binder uses for a
+/// D_TRUST_PATH node, under the crypto facade's trust-anchor rule. A test host that binds `$trust` handles without the
+/// kernel (busbar-plugin-test's live FETCH target) reads them here, so its anchors are the binder's own.
+pub use busbar_kernel::plugin_config::upstream_anchor;
 use certs::{custody_err, CertDigests};
 use judge::{split_dest, Judge};
 use key::{NeedKey, NeedReuse, Pooled, Tls};
@@ -1350,10 +1354,19 @@ pub(crate) async fn child_answer(
     }
     let slot = parent.children.slot(&parent.hook);
     let timeout = Duration::from_millis(grant.timeout_ms);
-    let deadline = match slot.turn(|| (Instant::now() + timeout).min(cx.deadline)) {
+    // The child is ended at its deadline by the route that runs it; the ask waits a moment longer for it to settle.
+    let latest = cx
+        .deadline
+        .checked_sub(hook_child::CHILD_SETTLES)
+        .unwrap_or(cx.deadline);
+    match slot.turn(|| (Instant::now() + timeout).min(latest)) {
         Turn::Done(outcome) => return outcome,
-        Turn::Wait(deadline) => deadline,
+        Turn::Wait(_) => {}
         Turn::Run(deadline) => {
+            // No time is left for it: nothing is opened or billed.
+            if deadline <= Instant::now() {
+                return slot.settle(Err(NeedErr::Timeout));
+            }
             let mut ancestry = parent.ancestry.clone();
             ancestry.push(Arc::clone(&parent.hook));
             let nest = busbar_kernel::host_services::Nest {
@@ -1381,13 +1394,14 @@ pub(crate) async fn child_answer(
                     let _ = settled.settle(hook_child::outcome(reply, max_output));
                 }),
             );
-            deadline
         }
-    };
+    }
     let outcome = std::pin::pin!(slot.outcome());
     let cancelled = std::pin::pin!(parent.cancellation.cancelled());
     match tokio::time::timeout_at(
-        tokio::time::Instant::from_std(deadline),
+        // The child is ended at `deadline` and answers once it has settled (its slot and hold given back); the hook's
+        // own deadline bounds the wait for that.
+        tokio::time::Instant::from_std(cx.deadline),
         select(outcome, cancelled),
     )
     .await

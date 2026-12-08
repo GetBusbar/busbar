@@ -4,6 +4,7 @@
 //! busbar-json against serde_json: a document within busbar's depth bound that serde_json reads
 //! (exact numbers, as the root workspace configures it) busbar reads too, and the reverse.
 
+#![forbid(unsafe_code)]
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;

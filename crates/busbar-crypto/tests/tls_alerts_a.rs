@@ -18,9 +18,9 @@ use busbar_contract::crypto::tls;
 use rustls::crypto::cipher::{
     InboundOpaqueMessage, MessageDecrypter, MessageEncrypter, OutboundChunks, OutboundPlainMessage,
 };
+use rustls::ConnectionTrafficSecrets as Traffic;
 use rustls::{
-    ClientConnection, ConnectionTrafficSecrets, ContentType, Error, ProtocolVersion, ServerConfig,
-    ServerConnection,
+    ClientConnection, ContentType, Error, ProtocolVersion, ServerConfig, ServerConnection,
 };
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 
@@ -97,10 +97,10 @@ fn connect() -> Connected {
         .and_then(|s| s.tls13())
         .expect("a TLS 1.3 suite");
     let secrets = c.dangerous_extract_secrets().expect("secrets");
-    let split = |secrets: ConnectionTrafficSecrets| match secrets {
-        ConnectionTrafficSecrets::Aes128Gcm { key, iv }
-        | ConnectionTrafficSecrets::Aes256Gcm { key, iv }
-        | ConnectionTrafficSecrets::Chacha20Poly1305 { key, iv } => (key, iv),
+    let split = |traffic: Traffic| match traffic {
+        Traffic::Aes128Gcm { key, iv }
+        | Traffic::Aes256Gcm { key, iv }
+        | Traffic::Chacha20Poly1305 { key, iv } => (key, iv),
         _ => unreachable!("a TLS 1.3 AEAD suite"),
     };
     let (tx_seq, tx) = secrets.tx;
