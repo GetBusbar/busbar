@@ -549,6 +549,70 @@ fn undeclared_scope_kind_never_admits_a_scoped_key_registration() {
         .is_ok());
 }
 
+/// A cost basis whose rate card prices `p` on plane `seat` (and nothing else there): the plane
+/// writes a rate card, so a name it does not price is unpriced on it.
+fn seat_priced() -> Arc<CostBasis> {
+    let card = busbar_kernel_ledger::cost::compose_plane_rate_cards(
+        None,
+        &BTreeMap::from([(
+            "seat".to_string(),
+            BTreeMap::from([(
+                "p".to_string(),
+                crate::config::RateEntryCfg::of([(busbar_contract::test_units::UNIT_INPUT, 1)]),
+            )]),
+        )]),
+    );
+    Arc::new(CostBasis::resolve_parts(
+        card.as_ref(),
+        0,
+        &Default::default(),
+    ))
+}
+
+/// GUARD (passes before and after M5): a name no route holds stays not found (Route, 404) for a
+/// key whose grant reaches it wherever 1.5.5's no_rate does not apply: a counted unit (priced at
+/// nothing), a seat whose plane writes no rate card, and a seat that is not the fallback plane's
+/// (a plane 1.5.5 never had; no golden shows it a no_rate).
+#[test]
+fn an_unheld_name_within_the_grant_stays_not_found_off_the_priced_charging_fallback_seat() {
+    crate::tests::bind_llm_plane_as("seat");
+    let routes = default_routes(&[]);
+    let (ctx, _lease) = context_with_key(92, every_scope_key("every"));
+    let walk = RequestWalk::new(&ctx).unwrap();
+    assert_eq!(
+        RequestAllocation::new(ctx, seat_priced(), 100)
+            .unwrap()
+            .counted()
+            .forward(&routes, &walk, Some("nowhere"))
+            .err(),
+        Some(AdmissionError::Route),
+        "a counted unit is priced at nothing: an unheld name is not found"
+    );
+    assert_eq!(
+        named(&routes, 93, every_scope_key("every"), "nowhere"),
+        Some(AdmissionError::Route),
+        "a seat whose plane writes no rate card: an unheld name is not found"
+    );
+}
+
+/// GUARD: [`an_unheld_name_within_the_grant_stays_not_found_off_the_priced_charging_fallback_seat`]
+/// on a seat no fallback plane declares (no plane binding names `seat`): priced or not, an unheld
+/// name the key may reach is not found.
+#[test]
+fn an_unheld_name_on_a_seat_that_is_not_the_fallback_plane_stays_not_found() {
+    let routes = default_routes(&[]);
+    let (ctx, _lease) = context_with_key(94, every_scope_key("every"));
+    let walk = RequestWalk::new(&ctx).unwrap();
+    assert_eq!(
+        RequestAllocation::new(ctx, seat_priced(), 100)
+            .unwrap()
+            .forward(&routes, &walk, Some("nowhere"))
+            .err(),
+        Some(AdmissionError::Route),
+        "a plane 1.5.5 never shipped keeps 404 for an unheld name"
+    );
+}
+
 /// One selected-route rig: registration upstreams `a` and `b` walk as seat pool `seat`, and
 /// the inventory maps `(pool, a)` and `(pool, b)` to exactly those members.
 fn selected_rig(selected: &str) -> (RequestRoutes, Arc<SelectedResources>) {
