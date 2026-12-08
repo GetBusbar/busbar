@@ -161,3 +161,35 @@ async fn a_grant_that_named_no_resource_stands_on_the_issuer_as_its_audience() {
     };
     assert_eq!(issued.audience, PUBLIC_URL);
 }
+
+/// With no `access_token_ttl_secs` set, the identity's lifetime is 600 s, and a token minted under
+/// it is live until 600 s after it was minted (no sooner, no later).
+#[tokio::test]
+async fn default_access_token_ttl_fires_at_its_published_value() {
+    let identity = crate::config::AsIdentity::from_cfg(&OauthAsCfg::default(), PUBLIC_URL)
+        .expect("the defaults validate");
+    assert_eq!(
+        identity.access_token_ttl,
+        std::time::Duration::from_secs(600)
+    );
+    let issuer = issuer().await;
+    let secs = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after the epoch")
+            .as_secs()
+    };
+    let before = secs();
+    let access = code_token(&issuer, Some(RESOURCE), None).await;
+    let after = secs();
+    let IssuerVerdict::Live(issued) = bearer_at(&issuer, &access, RESOURCE).await else {
+        panic!("a held, unexpired token this issuer minted is live");
+    };
+    assert!(
+        issued.live_until_s >= before + 600 && issued.live_until_s <= after + 600,
+        "live until 600 s after it was minted: {} not in [{}, {}]",
+        issued.live_until_s,
+        before + 600,
+        after + 600
+    );
+}
