@@ -282,3 +282,24 @@ fn a_total_uses_the_same_unit_declarations_for_every_class() {
     assert_eq!(total_of(unit, &own, during_publish), Ok(whole(3)));
     assert_eq!(total_of(unit, &own, counts), Ok(whole(5)));
 }
+
+/// A sum adds at most 64 classes: 64 are admitted, 65 are refused as a class-count fault.
+#[test]
+fn max_sum_classes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_SUM_CLASSES, 64);
+    let classes = |n: usize| (0..n).map(|i| format!("class_{i}")).collect::<Vec<_>>();
+    let sum_of = |plane: &str, n: usize| {
+        let names = classes(n);
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        sum(plane, "capped_points", &refs)
+    };
+    assert_eq!(install_unit_sums(vec![sum_of("units-cap-at", 64)]), Ok(()));
+    assert_eq!(
+        install_unit_sums(vec![sum_of("units-cap-over", 65)]),
+        Err(SumFault::Classes)
+    );
+    assert_eq!(
+        install_unit_sums(vec![sum_of("units-cap-none", 0)]),
+        Err(SumFault::Classes)
+    );
+}

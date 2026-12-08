@@ -6,3 +6,6 @@ edition = "2021"
 path = "lib.rs"
 [dependencies]
 busbar-crypto-backend = { path = "../backend" }
+
+[lints.rust]
+unsafe_code = "forbid"

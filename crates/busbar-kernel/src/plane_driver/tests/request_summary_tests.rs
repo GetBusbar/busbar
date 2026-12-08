@@ -115,7 +115,7 @@ fn request_summary_a_served_unit_states_every_core_fact_once() {
                     status: 200,
                     fields: vec![(b"authorization".to_vec(), b"Bearer secret".to_vec())],
                 },
-                ToClient::Body(b"private answer body".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"private answer body")),
                 ToClient::End,
             ],
         );

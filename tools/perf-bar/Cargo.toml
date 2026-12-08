@@ -12,6 +12,10 @@ edition = "2021"
 publish = false
 license = "Apache-2.0"
 
+# The unsafe rule (owner, 2 Dec 2026): first-party code forbids unsafe.
+[lints.rust]
+unsafe_code = "forbid"
+
 [workspace]
 
 [dependencies]

@@ -9,3 +9,6 @@ path = "lib.rs"
 [dependencies]
 busbar-crypto = { path = "../../facade" }
 ring = { path = "ring" }
+
+[lints.rust]
+unsafe_code = "forbid"
