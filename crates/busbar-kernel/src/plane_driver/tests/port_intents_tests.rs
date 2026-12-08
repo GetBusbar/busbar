@@ -3862,3 +3862,32 @@ mod accept_read_screen_tests;
 
 #[path = "emit_after_writes_tests.rs"]
 mod emit_after_writes_tests;
+
+/// MAX_ROUNDS: a stage resolves 64 rounds of intents (the request's own and each answer's); the 65th
+/// is refused as an intent storm. Round 1 is the request's lookup, each answer carrying a lookup is
+/// one round more.
+#[test]
+fn max_rounds_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_ROUNDS, 64);
+    for (answers, settles) in [(63usize, true), (64, false)] {
+        let script = Script {
+            request: vec![lookup(b"k")],
+            ..Script::default()
+        }
+        .answering((0..answers).map(|_| vec![lookup(b"k")]).collect());
+        let outcome = run(&script, &Host::default(), None);
+        if settles {
+            assert!(outcome.is_ok(), "64 rounds are admitted");
+        } else {
+            assert!(
+                matches!(
+                    outcome,
+                    Err(SessionError::Violation(
+                        crate::plane_driver::port_session::Violation::IntentStorm
+                    ))
+                ),
+                "the 65th round is refused as an intent storm"
+            );
+        }
+    }
+}

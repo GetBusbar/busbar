@@ -48,3 +48,14 @@ impl PortDriver {
         }
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn outcome_grace_is_exactly_its_published_value() {
+        assert_eq!(OUTCOME_GRACE, Duration::from_secs(5));
+    }
+}

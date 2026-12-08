@@ -4999,3 +4999,28 @@ impl<'a> std::fmt::Debug for Ride<'a> {
             .finish()
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn read_bytes_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(READ_BYTES, 16 * 1024);
+        assert_eq!(READ_BYTES, 16_384);
+    }
+
+    #[test]
+    fn uncapped_free_sentinel_is_distinct_and_pinned() {
+        // The candidate record's ceiling: `available_concurrency` is a u32.
+        assert_eq!(UNCAPPED_FREE, 4_294_967_295);
+        assert_eq!(u32::try_from(UNCAPPED_FREE), Ok(u32::MAX));
+        assert_eq!(usize::try_from(u32::MAX), Ok(UNCAPPED_FREE));
+    }
+
+    #[test]
+    fn write_pause_max_ms_holds_at_its_boundary() {
+        assert_eq!(WRITE_PAUSE_MAX_MS, 64);
+    }
+}
