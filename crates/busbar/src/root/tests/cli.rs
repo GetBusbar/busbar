@@ -239,6 +239,92 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
     std::fs::remove_dir_all(&directory).expect("remove the validate fixture");
 }
 
+/// THREAT_MODEL.md:288-291 ("plugin fetch ... never under `--validate`"): `--validate` of a
+/// configuration with plugins enabled and a `plugins.fetch` entry whose file is not in
+/// `plugins.dir` fetches nothing (cli.rs passes the check `fetch: None`): the configuration
+/// validates, the far end the entry names is never dialled, and the file never lands in
+/// `plugins.dir`.
+#[cfg(distribution_root)]
+#[test]
+fn validate_never_runs_the_plugins_fetch() {
+    use crate::root::test_plugins as plugins;
+    crate::dist_root_install::install();
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    crate::root::native_secrets::linked_for_tests();
+    let library_path = plugins::application_store_library();
+    let module = plugins::native_image(&library_path).name;
+    let manifest = plugins::native_manifest("store", &library_path, plugins::FIXTURE_PUBLISHER);
+    let library = std::fs::read(&library_path).expect("the application Store image reads");
+    let directory = plugins::scratch("validate-never-fetches");
+    std::fs::write(
+        directory.join("store.tar.gz"),
+        plugins::signed(&crate::dist_root_install::release_key(), manifest, &library),
+    )
+    .expect("stage the signed application Store");
+    let key = directory.join("signing.key");
+    std::fs::write(&key, "5a".repeat(32)).expect("write the signing key file");
+    let providers = directory.join("providers.yaml");
+    std::fs::write(&providers, "{}\n").expect("write providers.yaml");
+    // The far end the fetch entry names: a counting listener no dial may reach.
+    let far_end = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback far end");
+    far_end
+        .set_nonblocking(true)
+        .expect("the far end does not block");
+    let port = far_end.local_addr().expect("its address").port();
+    const UNFETCHED: &str = "never-fetched.tar.gz";
+    let mut plugin_config = plugins::trusted_config(&directory);
+    assert!(plugin_config.enabled, "plugins are enabled");
+    plugin_config
+        .fetch
+        .push(busbar_kernel::config::PluginFetch::Url(
+            busbar_kernel::config::UrlFetch {
+                url: format!("https://127.0.0.1:{port}/{UNFETCHED}"),
+                sha256: None,
+            },
+        ));
+    let plugin_block = plugins::config_document(&plugin_config);
+    let plain =
+        busbar_contract::json::json!({ "accept": ["plaintext"], "reason": "validate fixture" });
+    let config = directory.join("config.yaml");
+    let document = busbar_contract::json::json!({
+        "providers": {},
+        "listen_insecure_transport": plain,
+        "admin_listen_insecure_transport": plain,
+        "auth": { "chain": [], "signing_key": { "file": key } },
+        "store": { "module": module, "settings": plugins::application_store_settings(&directory) },
+        "plugins": plugin_block,
+    });
+    std::fs::write(
+        &config,
+        busbar_contract::json::to_string(&document).expect("the document encodes"),
+    )
+    .expect("write config.yaml");
+    // As `main`'s `--validate` runs it: one worker drives the opens and `check`'s secret reads.
+    let validated = busbar_kernel::rt::multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the validation runtime")
+        .block_on(super::validate_judged(&config, Some(&providers), false))
+        .map(drop)
+        .map_err(|refused| refused.render());
+    assert!(
+        validated.is_ok(),
+        "a configuration listing an unfetched plugins.fetch entry validates: {validated:?}"
+    );
+    assert!(
+        far_end
+            .accept()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock),
+        "--validate never dialled the plugins.fetch far end"
+    );
+    assert!(
+        !directory.join(UNFETCHED).exists(),
+        "--validate wrote nothing into plugins.dir"
+    );
+    std::fs::remove_dir_all(&directory).expect("remove the validate fixture");
+}
+
 /// PLUGIN-FAULT-POLICY N3 point 3 (charter rule 8): `--validate` judges a `plugins.breakers.<instance>` name by
 /// the walk's one enumerator of configured plugin instances, as boot and every apply do, so a block naming a
 /// transport DROPPED INTO the plugin folder validates (a transport has no config section: its instance is its
