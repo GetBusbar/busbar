@@ -190,18 +190,31 @@ pub fn names_index(indexes: &[u32], index: usize) -> bool {
 }
 
 impl Constraint {
-    /// The restricts that narrow `members`, in the order they were decided: a member is kept when
-    /// every one of them admits it ([`Narrowing::admits`]). A restrict that would leave no member
-    /// either fails the walk or (`Weighted`) is passed over. No narrowed list is built: the caller
-    /// asks the narrowing of each member it holds.
+    /// Every restrict narrowing `members` ([`Constraint::enforce_from`] from the first).
+    #[cfg(test)]
+    #[cfg(busbar_unit_tests = "a")]
     pub fn enforce<'m>(
         &self,
+        members: &(impl IntoIterator<Item = (usize, &'m [String])> + Clone),
+    ) -> Result<Narrowing<'_>, &Restrict> {
+        self.enforce_from(0, members)
+    }
+
+    /// The restricts from index `from` on that narrow `members`, in the order they were decided: a
+    /// member is kept when every one of them admits it ([`Narrowing::admits`]). A restrict that would
+    /// leave no member either fails the walk or (`Weighted`) is passed over, logged (BUSBAR-5020/5021,
+    /// 5023/5024) when judged. `from` skips the restricts `members` were already narrowed by, so each
+    /// is judged and logged once per request. No narrowed list is built: the caller asks the narrowing
+    /// of each member it holds.
+    pub fn enforce_from<'m>(
+        &self,
+        from: usize,
         members: &(impl IntoIterator<Item = (usize, &'m [String])> + Clone),
     ) -> Result<Narrowing<'_>, &Restrict> {
         let mut narrowing = Narrowing {
             held: smallvec::SmallVec::new(),
         };
-        for r in &self.restricts {
+        for r in self.restricts.iter().skip(from) {
             let leaves_one = members
                 .clone()
                 .into_iter()

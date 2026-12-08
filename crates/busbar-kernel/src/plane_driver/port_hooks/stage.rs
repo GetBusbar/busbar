@@ -822,18 +822,19 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 )?;
             }
         }
+        let tagged = stage
+            .candidates
+            .iter()
+            .map(|c| (c.facts.idx, &c.facts.tags[..]));
         let narrowing = constraint
-            .enforce(
-                &stage
-                    .candidates
-                    .iter()
-                    .map(|c| (c.facts.idx, &c.facts.tags[..])),
-            )
+            .enforce_from(0, &tagged)
             .map_err(|_| unavailable())?;
         stage
             .candidates
             .keep_only(|c| narrowing.admits(&c.facts.tags));
         drop(narrowing);
+        // The gates' restricts are judged: after the policy only the restricts decided since narrow.
+        let gates_judged = constraint.restricts.len();
         for (called, answer) in &mut judged {
             if matches!(answer.verb, abi::VERB_PREFER | abi::VERB_PRIORITIZE) {
                 apply(
@@ -868,13 +869,12 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 )?;
             }
         }
+        let tagged = stage
+            .candidates
+            .iter()
+            .map(|c| (c.facts.idx, &c.facts.tags[..]));
         let narrowing = constraint
-            .enforce(
-                &stage
-                    .candidates
-                    .iter()
-                    .map(|c| (c.facts.idx, &c.facts.tags[..])),
-            )
+            .enforce_from(gates_judged, &tagged)
             .map_err(|_| unavailable())?;
         if !constraint.restricts.is_empty() {
             stage
