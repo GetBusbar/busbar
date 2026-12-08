@@ -21,6 +21,11 @@ const FIRST_RETRY: Duration = Duration::from_millis(1);
 const MAX_RETRY: Duration = Duration::from_secs(1);
 const ALERT_AFTER: u32 = 3;
 
+/// The wait after a retryable failure: twice the one before it, never above `MAX_RETRY`.
+pub(crate) fn grown(backoff: Duration) -> Duration {
+    (backoff * 2).min(MAX_RETRY)
+}
+
 /// Work retained by the own-node phase. An uncertain staged run stays exactly that run;
 /// retrying its signature would append a duplicate terminal record.
 #[derive(Clone)]
@@ -79,6 +84,11 @@ impl BootPreparation {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn backoff(&self) -> Duration {
+        self.backoff
+    }
+
     /// Run until every original is confirmed. The owning task concurrently watches shutdown;
     /// cancellation leaves staged originals in journal custody and never enables live signing.
     pub(crate) async fn run(&mut self) -> Result<u64, String> {
@@ -97,7 +107,7 @@ impl BootPreparation {
                             reason = %reason, "audit boot signing or confirmation failed; live pages remain blocked");
                     }
                     tokio::time::sleep(self.backoff).await;
-                    self.backoff = (self.backoff * 2).min(MAX_RETRY);
+                    self.backoff = grown(self.backoff);
                 }
             }
         }
