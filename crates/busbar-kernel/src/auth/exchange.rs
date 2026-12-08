@@ -85,13 +85,7 @@ pub(crate) async fn exchange(
     };
     // The operation's one monotonic reading, and one wall reading for its key policy.
     let mono_ns = crate::store::monotonic_ns();
-    let cx = busbar_ports::CallCx {
-        deadline: busbar_contract::mono_instant::instant_at(mono_ns) + super::AUTH_ADMISSION_WAIT,
-        request_id: 0,
-        stack: Default::default(),
-        mono_ns,
-        ledger: busbar_ports::ledger::LedgerKey::NONE,
-    };
+    let cx = super::data_call_context(mono_ns);
     let prepared = match super::native_data::judge_head(
         &app,
         &chain,
