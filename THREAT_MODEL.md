@@ -21,7 +21,10 @@ loaded and validated by the same code (`crates/plugin-loader/src/admit.rs`). The
 the credentials, enforces authentication, routing, failover, rate and budget governance and TLS, and
 owns every outbound connection through one connector. Busbar has **no hosted tier**; it dials only
 destinations your configuration names (providers, tool servers, agents, identity providers, hook and
-export endpoints, store backends, plugin fetch URLs). Governance state lives in the store you
+export endpoints, store backends, plugin fetch URLs), endpoints those name in turn (an identity
+provider's discovered keys URL), and, where a feature you enable lets a caller name one (an OAuth
+client metadata document, an A2A push URL), that caller-named destination; the destination guard
+judges every one (`crates/busbar-core-connector/src/guard.rs`). Governance state lives in the store you
 configure: a `store:` block selects an available Store plugin. Linked plugins depend on the
 assembled distribution; core does not guarantee that a memory Store is compiled in
 (`crates/busbar-kernel/src/tests/central2_missing_plugin_tests.rs`). A Store's declared durability
@@ -130,10 +133,14 @@ upgrade preserves its open relay by writing the anonymous chain and a wildcard g
 reports BUSBAR-8014 and warns that any caller who can reach the listener can spend the configured
 provider credentials (`crates/busbar-migrate/src/migrate_1_6.rs`).
 
-**Unauthenticated by design:** `/healthz` on both listeners; `/.well-known/oauth-protected-resource`;
-`/auth/token`, whose handler runs the auth chain itself; and, when `issuer:` is configured, the
-OAuth2 authorization server's metadata, JWKS, authorize, token, dynamic registration and PAR
-endpoints, which authenticate clients themselves (`crates/busbar-core-oauth2/src/routes.rs`).
+**Unauthenticated by design:** the health endpoints `/healthz`, `/livez` and `/readyz` on both
+listeners; `/.well-known/oauth-protected-resource`; routes whose handler judges its own caller rather
+than the front-door chain: `/auth/token` and `/auth/delegate`, which run the auth chain themselves,
+connection callbacks (bound to a one-time state), directory provisioning and routes a plane declares
+public; and, when `issuer:` is configured, the OAuth2 authorization server's metadata, JWKS,
+authorize, token, device authorization, revocation, dynamic registration and PAR endpoints, which
+authenticate clients themselves (`crates/busbar-kernel/src/off_path/router.rs`,
+`crates/busbar-core-oauth2/src/mount.rs`).
 Dynamic client registration is always on while the authorization server is on.
 
 ### T3: Credential leakage (boundaries 1, 2, 6)
