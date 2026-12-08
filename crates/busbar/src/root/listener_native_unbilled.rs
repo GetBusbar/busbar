@@ -451,7 +451,8 @@ async fn serve(
                     },
                     audience: seat.audience.as_deref().unwrap_or_default(),
                     now_s,
-                    // No unit: the route's record says money none. A plane that forwards
+                    // No unit: the route's record says money none and names no walk (a walk is
+                    // served on a counted unit by the data path). A plane that forwards
                     // upstream from such a route has no unit to forward under and is refused
                     // by the walk.
                     unit: None,

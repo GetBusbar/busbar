@@ -9,8 +9,9 @@
 use std::sync::Arc;
 
 use crate::auth::admission_table::{
-    decide, plan_charged, plan_of, Admission, BodyRead, Decision, Facts, Gate, JudgedAt, Limits,
-    Policy, Refusal, ScopeJudged, Step, Target, Unit, UpgradeAsked, Verified,
+    admission_of, decide, plan_charged, plan_of, Admission, Authority, BodyRead, Decision, Facts,
+    Gate, JudgedAt, Limits, Policy, Refusal, ScopeJudged, Step, Target, Unit, UpgradeAsked,
+    Verified,
 };
 use crate::auth::reference_plane;
 use crate::auth::route_record::{
@@ -87,6 +88,41 @@ fn a_counted_unit_keeps_its_limits_and_drops_only_its_money() {
     assert_eq!(
         (walk.limits, walk.money),
         (JudgedAt::InWalk, JudgedAt::Nowhere)
+    );
+}
+
+/// A walk its plane declares as moving no money (scope walk, money none: a read of one member's
+/// own description, say) is still a walk: the member its plane names is reached, so it is served
+/// as every walk is, on a unit whose admission resolves the walk at FORWARD (the key's grant of
+/// that member judged, a member picked, its credential and breaker as for any walk). The unit is
+/// a counted one: no price, no budget, no fee, and it settles at exactly nothing. Served as
+/// `Unbilled` it would have no unit to admit its walk on, and every FORWARD would be refused.
+#[test]
+fn a_walk_that_moves_no_money_is_served_on_a_counted_unit_so_it_reaches_its_member() {
+    let zero_cost = RouteRecord::stated(
+        RouteClass::Data,
+        Who::PRINCIPAL,
+        Scope::walk("item"),
+        Money::None,
+    );
+    assert_eq!(admission_of(&zero_cost), Admission::Walk);
+    let plan = plan_of(&zero_cost).expect("reachable");
+    assert_eq!(
+        plan.serves,
+        Authority::Walk,
+        "a zero-cost walk is admitted at FORWARD like any walk"
+    );
+    assert_eq!(
+        (plan.scope, plan.limits, plan.money),
+        (JudgedAt::BeforeServe, JudgedAt::InWalk, JudgedAt::Nowhere),
+        "its grant and limits are judged as a walk's are; no money step runs"
+    );
+    assert!(!zero_cost.charges_money(), "a counted unit: no money unit");
+    // The same walk with money is the billed walk it always was.
+    let paid = plan_charged(Admission::Walk, Money::Unit, true).expect("reachable");
+    assert_eq!(
+        (paid.serves, paid.limits, paid.money),
+        (Authority::Walk, JudgedAt::InWalk, JudgedAt::InWalk)
     );
 }
 
