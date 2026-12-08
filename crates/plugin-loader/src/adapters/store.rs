@@ -832,4 +832,77 @@ mod grow_tests {
             },
         );
     }
+
+    /// The large store image as one live instance whose operator set `limits.timeout_ms`.
+    fn live_instance(timeout_ms: u32) -> Arc<Instance> {
+        use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+        use busbar_plugin_sdk::ffi::image::Admitted;
+        use busbar_plugin_sdk::host_side::driver::{Image, InstanceParts};
+        use busbar_plugin_sdk::store::Marker;
+        use busbar_plugin_sdk::types::{KindCode, Status};
+
+        use crate::instance::{ErrorBook, SlotRecord};
+
+        const MAX_OUT: usize = 1 << 16;
+        let process = crate::test_host::shared_process().expect("the process plugin resources");
+        let lease = process.slots().alloc(
+            SlotRecord {
+                kind: KindCode::Store,
+                name: Arc::from("store-timeout"),
+                scrub: Arc::new(Scrub::new()),
+                errors: &ErrorBook::None,
+                undeclared_warned: AtomicBool::new(false),
+            },
+            &crate::watchdog::describe_row(),
+        );
+        let admitted = Admitted::linked(&image::PLUGIN).expect("the linked store image admits");
+        let mut out = OutLease::new(vec![0; 4096], MAX_OUT).expect("a free ACTIVE slot");
+        let OpenAnswer::Done(Status::OK, Some(live)) =
+            admitted.open::<Marker>(&crate::host_fns::HOST, b"{}".to_vec(), 0, &mut out)
+        else {
+            panic!("open answers OK with INSTANCE");
+        };
+        drop(out);
+        Instance::new(
+            InstanceParts {
+                image: Arc::new(Image::Linked),
+                identity: Arc::from("grow-large-store"),
+                name: Arc::from("store-timeout"),
+                id: 1,
+                slot: lease.slot(),
+                cell: Arc::clone(lease.cell()),
+                epoch: lease.epoch(),
+                limits: InstanceLimits {
+                    timeout_ms,
+                    ..InstanceLimits::default()
+                },
+                max_out: MAX_OUT,
+                methods: 0,
+                facts: wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT,
+                scrub: Arc::new(Scrub::new()),
+                tether: Box::new(lease),
+            },
+            live,
+        )
+    }
+
+    /// DEFAULT_TIMEOUT is 30 s: a store call's chain deadline, when the operator set no
+    /// `limits.timeout_ms` (0), is exactly 30 s after the call is made; an operator's own
+    /// `timeout_ms` (30001) replaces it.
+    #[test]
+    fn default_timeout_fires_at_its_published_value() {
+        assert_eq!(DEFAULT_TIMEOUT, Duration::from_secs(30));
+        let unset = live_instance(0);
+        let before = Instant::now();
+        let deadline = caller(&unset).deadline;
+        let after = Instant::now();
+        assert!(deadline >= before + Duration::from_secs(30));
+        assert!(deadline <= after + Duration::from_secs(30));
+        let set = live_instance(30_001);
+        let before = Instant::now();
+        let deadline = caller(&set).deadline;
+        let after = Instant::now();
+        assert!(deadline >= before + Duration::from_millis(30_001));
+        assert!(deadline <= after + Duration::from_millis(30_001));
+    }
 }

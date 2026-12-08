@@ -2065,3 +2065,105 @@ async fn a_target_the_custody_refuses_logs_busbar_7125() {
     assert!(refused.is_err());
     assert!(logged(&lines, "BUSBAR-7125"));
 }
+
+/// BODY_MAX is 64 KiB (65536): a held push whose body is exactly 65536 bytes is taken and held for
+/// the worker; one of 65537 is refused as over its cap, nothing held.
+#[tokio::test]
+async fn body_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(held::BODY_MAX, 64 * 1024);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-body-max", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-body"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    let at = vec![b'x'; 65_536];
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-body", &at)),
+        Ok(()),
+        "a 65536-byte body is taken"
+    );
+    assert_eq!(table.pending(), 1);
+    let over = vec![b'x'; 65_537];
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-body", &over)),
+        Err(Refusal::OverCap),
+        "a 65537-byte body is over its cap"
+    );
+    assert_eq!(table.pending(), 1, "nothing more is held");
+}
+
+/// HELD_TTL_S is 3600 s: a held push drained to the durable queue at store time t is queued to
+/// expire at t + 3600. Drained at t, it is still delivered at t + 3599; another drained at t is
+/// dropped as expired at t + 3600, never dialled.
+#[tokio::test]
+async fn held_ttl_s_fires_at_its_published_value() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue_on(store, &revoked, &rows).await;
+    let who = caller("p", "held-ttl", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            86_400,
+            &set(HOOK, "task-ttl"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    let hook = Hook::answering(200);
+
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-ttl", b"{\"n\":1}")),
+        Ok(())
+    );
+    q.drain_held(&who, &table).await.unwrap();
+    let queued = q.rows(&who).await.unwrap();
+    assert_eq!(queued.len(), 1, "the held push is queued durably");
+    assert_eq!(
+        queued[0].expires_at,
+        START + 3600,
+        "a held push drained at t expires at t + 3600"
+    );
+    backend.now.store(START + 3599, Ordering::SeqCst);
+    let round = q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert_eq!(
+        round.delivered, 1,
+        "3599 s after it was drained it is delivered"
+    );
+    assert_eq!(hook.calls(), 1);
+
+    backend.now.store(START, Ordering::SeqCst);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-ttl", b"{\"n\":2}")),
+        Ok(())
+    );
+    q.drain_held(&who, &table).await.unwrap();
+    assert_eq!(q.rows(&who).await.unwrap().len(), 1);
+    backend.now.store(START + 3600, Ordering::SeqCst);
+    let round = q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert_eq!(
+        round.delivered, 0,
+        "3600 s after it was drained it has expired"
+    );
+    assert_eq!(hook.calls(), 1, "an expired held push is never dialled");
+    assert!(
+        q.rows(&who).await.unwrap().is_empty(),
+        "the expired row left the queue"
+    );
+}
