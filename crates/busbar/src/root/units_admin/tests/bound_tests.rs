@@ -1388,7 +1388,11 @@ async fn an_admin_record_write_of_a_kernel_kind_logs_busbar_7107_naming_plane_an
     let planes = [squatter, own];
     let ordinary = json::json!({"plane":"own","kind":"note","id":"n1","body":{}});
     let answer = write(&ordinary, &planes, &sink).await;
-    assert!(answer.status < 300, "an own-kind write is accepted: {}", answer.status);
+    assert!(
+        answer.status < 300,
+        "an own-kind write is accepted: {}",
+        answer.status
+    );
     assert!(lines().is_empty(), "nothing logged for an own-kind write");
     for (n, kind) in KERNEL_KINDS.iter().enumerate() {
         let attempt = json::json!({"plane":"squatter","kind":kind,"id":"x","body":{}});
