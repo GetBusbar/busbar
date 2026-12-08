@@ -1180,10 +1180,24 @@ pub(crate) fn providers_override_notice(
 }
 
 fn generate_signing_key_command() -> i32 {
-    let hex = match busbar_kernel::boot::generate_signing_key_hex() {
+    generate_signing_key_with(
+        busbar_kernel::boot::generate_signing_key_hex,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+}
+
+/// The command over an injectable key source and sinks (the test seam for BUSBAR-9011).
+pub(crate) fn generate_signing_key_with(
+    generate: impl FnOnce() -> Result<String, String>,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> i32 {
+    let hex = match generate() {
         Ok(h) => h,
         Err(e) => {
-            eprintln!(
+            let _ = writeln!(
+                err,
                 "[error] {}",
                 diagnostics::SIGNING_KEY_GENERATION_FAILED
                     .coded(format_args!("could not generate a signing key: {e}"))
@@ -1193,8 +1207,8 @@ fn generate_signing_key_command() -> i32 {
     };
     let (secret_line, guidance) = signing_key_command_output(&hex);
 
-    println!("{secret_line}");
-    eprintln!("{guidance}");
+    let _ = writeln!(out, "{secret_line}");
+    let _ = writeln!(err, "{guidance}");
     EXIT_SUCCESS
 }
 
