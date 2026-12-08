@@ -1070,3 +1070,31 @@ mod tests;
 #[cfg(busbar_unit_tests = "a")]
 #[path = "tests/media_unit_tests.rs"]
 mod media_unit_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn held_max_fires_at_its_published_value() {
+        assert_eq!(HELD_MAX, Duration::from_secs(3600));
+        let started = super::super::timing::traced_now();
+        // No media ceiling: a held session ends at HELD_MAX after it began.
+        let (at, cause) = media_bound(started, 0, started, HELD_MAX);
+        assert_eq!(at, started + Duration::from_secs(3600));
+        assert!(matches!(cause, MediaEnd::HeldMax));
+        // A media ceiling one second short of HELD_MAX ends it first; one equal to it does not.
+        let (at, cause) = media_bound(started, 3599, started, HELD_MAX);
+        assert_eq!(at, started + Duration::from_secs(3599));
+        assert!(matches!(cause, MediaEnd::Ceiling));
+        let (at, cause) = media_bound(started, 3600, started, HELD_MAX);
+        assert_eq!(at, started + Duration::from_secs(3600));
+        assert!(matches!(cause, MediaEnd::HeldMax));
+    }
+
+    #[test]
+    fn forward_window_fires_at_its_published_value() {
+        assert_eq!(FORWARD_WINDOW, Duration::from_secs(15));
+    }
+}

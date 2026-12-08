@@ -781,3 +781,36 @@ async fn a_signing_key_rotation_reseals_the_deployment_keyset_in_the_at_rest_rew
         "after the rewrap the new key alone opens the same deployment seed"
     );
 }
+
+/// ID_ATTEMPTS: the deployment keyset's re-seal re-reads and decides again after a conflict, up to 16
+/// attempts. The 16th decision lands (15 conflicts, then applied); 16 conflicts leave the row "kept
+/// changing" and the call refused.
+#[tokio::test]
+async fn id_attempts_admits_n_and_refuses_n_plus_one() {
+    use crate::persistence::contending_backend::{attach as attach_contending, Contending};
+    assert_eq!(ID_ATTEMPTS, 16);
+    for (conflicts, lands) in [(15usize, true), (16, false)] {
+        let backend = Contending::new(Arc::new(Backend::default()));
+        let core = Arc::new(attach_contending(&backend).await);
+        let seed = "7a".repeat(32);
+        // A plain keyset row (kept before SA-1): a boot with an at-rest key re-seals it.
+        BootIdentity::new(core.clone())
+            .unwrap()
+            .keep_keyset(&seed)
+            .await
+            .unwrap();
+        let sealing = BootIdentity::new(core)
+            .unwrap()
+            .sealing_keyset_under(keyset_keys(7));
+        backend.arm(conflicts, 0);
+        let outcome = sealing.stored_keyset().await;
+        if lands {
+            assert_eq!(outcome.unwrap().as_deref(), Some(seed.as_str()));
+        } else {
+            assert_eq!(
+                outcome.unwrap_err(),
+                "the deployment keyset row kept changing under its re-seal"
+            );
+        }
+    }
+}
