@@ -160,3 +160,263 @@ async fn a_kept_alive_connections_stalled_request_is_ended_at_its_own_deadline()
     })
     .await;
 }
+
+/// A RUNNING UPLOAD IS NEVER CUT AS IDLE: on a kept-alive connection whose first request was
+/// answered, a second request whose body keeps coming (2 KiB a second, above the throughput
+/// floor, under a 120 s request deadline) for 36 seconds is read to its end and answered: the
+/// connection holds a request the whole time, whatever the idle close after the first request.
+#[tokio::test]
+async fn a_kept_alive_connections_running_upload_is_not_cut_as_idle() {
+    const CHUNK: usize = 2048;
+    const CHUNKS: usize = 36;
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let mut deployment = Deployment::bare(RateCard::unpriced());
+    deployment
+        .sections
+        .push_str("limits:\n  request_body_read_timeout_secs: 120\n");
+    with_native_fixture(deployment, |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let mut conn = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect to the native listener");
+        conn.set_nodelay(true).expect("TCP_NODELAY");
+        conn.write_all(
+            format!(
+                "GET {} HTTP/1.1\r\nHost: fixture\r\n\r\n",
+                busbar_kernel::auth::LIVEZ_PATH
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("send the first request");
+        assert_eq!(
+            answer(&mut conn).await,
+            200,
+            "the liveness probe is answered"
+        );
+        let answered = Instant::now();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        conn.write_all(
+            format!(
+                "POST /fixture-running-upload HTTP/1.1\r\nHost: fixture\r\n\
+                 Content-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+                CHUNK * CHUNKS
+            )
+            .as_bytes(),
+        )
+        .await
+        .expect("send the upload's head");
+        let chunk = [b'u'; CHUNK];
+        for _ in 0..CHUNKS {
+            conn.write_all(&chunk)
+                .await
+                .expect("the upload is still read: its connection was not cut");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        assert!(answered.elapsed() > Duration::from_secs(35));
+        let mut seen = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = tokio::time::timeout(STEP, conn.read(&mut buffer))
+                .await
+                .expect("the upload is answered within a step")
+                .expect("the answer reads");
+            assert!(read > 0, "the connection was cut during its running upload");
+            seen.extend_from_slice(&buffer[..read]);
+        }
+        assert!(
+            seen.starts_with(b"HTTP/1.1 "),
+            "the upload is answered: {}",
+            String::from_utf8_lossy(&seen)
+        );
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(STEP, serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
+
+/// AN IDLE HTTP/1.1 KEEP-ALIVE CONNECTION is closed 30 seconds after its last request: the
+/// connection's first request is answered and kept, then nothing more is sent; it is ended by
+/// 35 seconds after the answer (whatever is written as it ends is not judged).
+#[tokio::test]
+async fn an_idle_http1_keep_alive_connection_is_closed_30_seconds_after_its_last_request() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    with_native_fixture(
+        Deployment::bare(RateCard::unpriced()),
+        |fixture| async move {
+            let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+            let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+            let mut conn = tokio::net::TcpStream::connect(addr)
+                .await
+                .expect("connect to the native listener");
+            conn.set_nodelay(true).expect("TCP_NODELAY");
+            conn.write_all(
+                format!(
+                    "GET {} HTTP/1.1\r\nHost: fixture\r\n\r\n",
+                    busbar_kernel::auth::LIVEZ_PATH
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("send the first request");
+            assert_eq!(
+                answer(&mut conn).await,
+                200,
+                "the liveness probe is answered"
+            );
+            let answered = Instant::now();
+            // Still open at 29 s: nothing to read, and not ended (an early close fails here).
+            tokio::time::sleep(Duration::from_secs(29)).await;
+            let mut probe = [0_u8; 1];
+            match conn.try_read(&mut probe) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                other => panic!("the idle connection is not open at 29 s: {other:?}"),
+            }
+            ended(&mut conn).await;
+            assert!(
+                answered.elapsed() <= Duration::from_secs(36),
+                "the idle keep-alive connection was not closed by 35 s"
+            );
+            shutdown_tx.send(()).expect("signal the listener to stop");
+            tokio::time::timeout(STEP, serving)
+                .await
+                .expect("the listener stops once shutdown fires")
+                .expect("the listener task joins");
+        },
+    )
+    .await;
+}
+
+/// One HTTP/2 frame: its type, flags, stream and payload.
+type Frame = (u8, u8, u32, Vec<u8>);
+
+/// Write one HTTP/2 frame.
+async fn send_frame(
+    conn: &mut tokio::net::TcpStream,
+    kind: u8,
+    flags: u8,
+    stream: u32,
+    payload: &[u8],
+) {
+    let mut frame = u32::try_from(payload.len()).unwrap().to_be_bytes()[1..].to_vec();
+    frame.extend_from_slice(&[kind, flags]);
+    frame.extend_from_slice(&stream.to_be_bytes());
+    frame.extend_from_slice(payload);
+    conn.write_all(&frame).await.expect("write an HTTP/2 frame");
+}
+
+/// Read the next HTTP/2 frame; `None` once the server ended the connection (end of stream or a
+/// reset). A server SETTINGS is acknowledged as it is read.
+async fn next_frame(conn: &mut tokio::net::TcpStream) -> Option<Frame> {
+    let mut head = [0_u8; 9];
+    conn.read_exact(&mut head).await.ok()?;
+    let length = usize::try_from(u32::from_be_bytes([0, head[0], head[1], head[2]])).unwrap();
+    let stream = u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff;
+    let mut payload = vec![0_u8; length];
+    conn.read_exact(&mut payload).await.ok()?;
+    if head[3] == 0x4 && head[4] & 0x1 == 0 {
+        // SETTINGS ACK; a connection the server is ending may refuse it, and that is not judged.
+        let _ = conn.write_all(&[0, 0, 0, 0x4, 0x1, 0, 0, 0, 0]).await;
+    }
+    Some((head[3], head[4], stream, payload))
+}
+
+/// Open an HTTP/2 prior-knowledge connection: its preface and a SETTINGS of `settings`.
+async fn http2_open(addr: std::net::SocketAddr, settings: &[u8]) -> tokio::net::TcpStream {
+    let mut conn = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect to the native listener");
+    conn.set_nodelay(true).expect("TCP_NODELAY");
+    conn.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+        .await
+        .expect("send the HTTP/2 preface");
+    send_frame(&mut conn, 0x4, 0, 0, settings).await;
+    conn
+}
+
+/// Send the liveness probe's request on `stream` of `conn` (HEADERS, END_STREAM | END_HEADERS).
+async fn http2_ask_livez(conn: &mut tokio::net::TcpStream, stream: u32) {
+    // HPACK: :method GET, :scheme http, :path and :authority as literals of indexed names.
+    let path = busbar_kernel::auth::LIVEZ_PATH.as_bytes();
+    let mut block = vec![0x82, 0x86, 0x04, u8::try_from(path.len()).unwrap()];
+    block.extend_from_slice(path);
+    block.extend_from_slice(b"\x01\x07fixture");
+    send_frame(conn, 0x1, 0x5, stream, &block).await;
+}
+
+/// A SLOW READER'S ANSWER IS NEVER CUT AS IDLE: an HTTP/2 client that grants no flow-control
+/// window (SETTINGS_INITIAL_WINDOW_SIZE 0) receives its answer's head and none of its body for 36
+/// seconds; the connection is not ended in that time, and once the client opens the window the
+/// body ("ok") arrives whole.
+#[tokio::test]
+async fn a_slow_readers_unfinished_http2_answer_is_not_cut_as_idle() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    // The answer is held past the default 30 s request deadline: the deadline is raised so only
+    // an idle close could end it.
+    let mut deployment = Deployment::bare(RateCard::unpriced());
+    deployment
+        .sections
+        .push_str("limits:\n  request_body_read_timeout_secs: 120\n");
+    with_native_fixture(deployment, |fixture| async move {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        // SETTINGS_INITIAL_WINDOW_SIZE (0x4) = 0.
+        let mut conn = http2_open(addr, &[0, 0x4, 0, 0, 0, 0]).await;
+        http2_ask_livez(&mut conn, 1).await;
+        loop {
+            let (kind, flags, stream, payload) = tokio::time::timeout(STEP, next_frame(&mut conn))
+                .await
+                .expect("the answer's head arrives within a step")
+                .expect("the connection stays open");
+            assert_ne!(kind, 0x7, "the server went away: {payload:?}");
+            if stream == 1 && kind == 0x1 {
+                assert_eq!(flags & 0x1, 0, "the answer has a body still to send");
+                break;
+            }
+        }
+        let held = tokio::time::Instant::now();
+        let until = held + Duration::from_secs(36);
+        while let Ok(frame) = tokio::time::timeout_at(until, next_frame(&mut conn)).await {
+            let (kind, _, stream, payload) = frame
+                .expect("the slow reader's connection was cut while its answer was unfinished");
+            assert_ne!(
+                kind, 0x7,
+                "the server went away while the answer was unfinished"
+            );
+            assert!(
+                !(stream == 1 && kind == 0x0 && !payload.is_empty()),
+                "body sent past a closed window"
+            );
+        }
+        // WINDOW_UPDATE on stream 1, 1024 bytes.
+        send_frame(&mut conn, 0x8, 0, 1, &1024_u32.to_be_bytes()).await;
+        let mut body = Vec::new();
+        loop {
+            let (kind, flags, stream, payload) = tokio::time::timeout(STEP, next_frame(&mut conn))
+                .await
+                .expect("the body arrives within a step once the window opens")
+                .expect("the connection stays open until the body ended");
+            assert_ne!(kind, 0x7, "the server went away before the body ended");
+            if stream != 1 {
+                continue;
+            }
+            if kind == 0x0 {
+                body.extend_from_slice(&payload);
+            }
+            if (kind == 0x0 || kind == 0x1) && flags & 0x1 != 0 {
+                break;
+            }
+        }
+        assert_eq!(body, b"ok", "the held answer arrives whole");
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(STEP, serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
