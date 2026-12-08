@@ -1768,6 +1768,12 @@ fn fail_over() -> FarPiece {
     }
 }
 
+/// C-45: whether a cut that stated close `code` is a failure core detected, which its member is charged: no code, or
+/// one a transport states for what it detected itself. A close the far end sent is never one, whatever its code.
+const fn member_failed(code: Option<u32>) -> bool {
+    matches!(code, None | Some(1002 | 1006))
+}
+
 /// Say, at WARN, why `provider`'s credential could not be presented to its upstream `base_url`:
 /// once per (provider, cause) change, never per request (a refusal repeats on every request until
 /// the configuration changes). The upstream is named by its scheme and host only.
@@ -3895,7 +3901,7 @@ impl EgressFarEnd<'_> {
 
             Err(_) => {
                 self.lock().own_fault = true;
-                return Some(self.cut(token, at));
+                return Some(self.cut(token, at, None));
             }
             Ok(Err(_)) => {
                 // A far end whose wire carries messages may have closed with a code of its own: the
@@ -3903,7 +3909,7 @@ impl EgressFarEnd<'_> {
                 let close_code = e.conns.close_code(e.caller, conn);
                 return Some(FarPiece {
                     close_code,
-                    ..self.cut(token, at)
+                    ..self.cut(token, at, close_code)
                 });
             }
             Ok(Ok(piece)) => piece,
@@ -4132,7 +4138,7 @@ impl EgressFarEnd<'_> {
         piece
     }
 
-    fn cut(&self, token: &Pass<Route>, at: Clocked) -> FarPiece {
+    fn cut(&self, token: &Pass<Route>, at: Clocked, close_code: Option<u32>) -> FarPiece {
         let e = self.egress;
         let target = {
             let w = self.lock();
@@ -4150,17 +4156,24 @@ impl EgressFarEnd<'_> {
                 })
         };
         if let Some((attempt, member_set, metric_member_set, destination, probe_epoch)) = target {
-            tracing::warn!(
-                member_set = %member_set,
-                destination = destination.get(),
-                wants_stream = self.route.wants_stream,
-                "DIAG-B10 a reply cut after its answer charges the member's breaker a transient failure (a sub-threshold bench where the cell benches)"
-            );
+            // Recorded as a 4xx answer is where it is no failure of the member: nothing is charged, and a probe the
+            // attempt still holds is released as it retires ([`Retirement`]).
+            let outcome = if member_failed(close_code) {
+                tracing::warn!(
+                    member_set = %member_set,
+                    destination = destination.get(),
+                    wants_stream = self.route.wants_stream,
+                    "DIAG-B10 a reply cut after its answer charges the member's breaker a transient failure (a sub-threshold bench where the cell benches)"
+                );
+                Outcome::Transient { retry_after: None }
+            } else {
+                Outcome::RecordNothing
+            };
             if self.breaker().observe_attempt(
                 &member_set,
                 destination,
                 AttemptOutcome {
-                    outcome: Outcome::Transient { retry_after: None },
+                    outcome,
                     probe_epoch,
                     reason: None,
                 },
