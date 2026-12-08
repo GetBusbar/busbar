@@ -371,3 +371,70 @@ async fn a_hook_asking_from_a_unit_it_initiated_is_denied() {
     assert_eq!(got, Err(NeedErr::Denied));
     assert_eq!(route.calls(), 0);
 }
+
+/// A gate hears a request once its walk is resolved and before its money is asked, so that is when a routing hook asks
+/// for its child: the child runs. Once that admission has ended nothing is run for the request. RED before the fix: a
+/// child was run only for a request whose money was already admitted, which is after every gate, so every CHILD step
+/// of a served request was DENIED.
+#[tokio::test]
+async fn a_child_asked_before_its_parents_money_runs_and_none_after_the_request_ended() {
+    use busbar_kernel::cost::CostBasis;
+    use busbar_kernel::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
+    let route = Route::ok();
+    let core = Arc::new(KernelServices::new());
+    let plane = busbar_contract::services::Caller::for_test(
+        Arc::from("native-test"),
+        busbar_contract::kinds::codes::KindCode::Plane,
+    );
+    let _admission = core
+        .admit_native_invocation(&plane)
+        .expect("the plane is admitted");
+    let key = Arc::new(VirtualKey {
+        id: "key-1".into(),
+        enabled: true,
+        ..VirtualKey::default()
+    });
+    assert!(core.units().pre_admitted_for(
+        41,
+        &plane,
+        busbar_kernel::host_units::UnitRecord {
+            principal: Some(Arc::clone(&key)),
+            depth: 0,
+            delegate: None,
+        }
+    ));
+    let generation = Arc::new(ServingGeneration::new(
+        core,
+        Arc::clone(&route) as Arc<dyn NestRoute>,
+    ));
+    let context = InvocationContext::new(generation, plane, 41).expect("unit 41 is registered");
+    let receipt = RequestAllocation::new(
+        context.clone(),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
+        100,
+    )
+    .expect("unit 41 is allocated")
+    .local(&RequestRoutes::new("native-test", None, None, None).expect("the routes"))
+    .expect("its walk is resolved");
+    let asking = |hook: &str| {
+        Arc::new(ChildParent {
+            hook: Arc::from(hook),
+            grant: Some(Arc::new(grant())),
+            unit: 41,
+            depth: 0,
+            principal: Some(Arc::clone(&key)),
+            ancestry: Vec::new(),
+            cancellation: Arc::default(),
+            children: Arc::default(),
+            route: context.clone(),
+        })
+    };
+    let got = hook_child::serving(Some(asking(HOOK)), child_answer(&hook(), b"classify")).await;
+    assert_eq!(got, answered());
+    assert_eq!(route.calls(), 1);
+
+    drop(receipt);
+    let late = hook_child::serving(Some(asking(HOOK)), child_answer(&hook(), b"classify")).await;
+    assert_eq!(late, Err(NeedErr::Denied));
+    assert_eq!(route.calls(), 1, "nothing is run for an ended request");
+}

@@ -1,0 +1,63 @@
+name: auth-sigv4-scopes
+group: auth
+description: "Inbound AWS SigV4 verification through busbar-auth-sigv4 with a different credential scope (eu-west-1, bedrock-runtime) and a mixed case: signed requests admitted beside bad signatures (right access key, wrong secret), requests under an unknown access key and a Bearer key on the same route, at lower concurrency than auth-sigv4-bedrock."
+plugins: [busbar-auth-sigv4]
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    aws: { module: sigv4, issued_kinds: [sigv4] }
+  auth:
+    chain: [aws, keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools], issue: [sigv4], save_issued: { AKID: public_id, SKEY: secret } }
+cases:
+  - name: sigv4 mixed (valid, bad signature, unknown key, bearer) bedrock>openai
+    shape: { closed: 16 }
+    requests:
+      - path: /model/m-openai/converse
+        headers: { content-type: application/json }
+        body: '{"messages":[{"role":"user","content":[{"text":"hello"}]}]}'
+        sign: { aws_v4: { access_key: "{AKID}", secret_key: "{SKEY}", region: eu-west-1, service: bedrock-runtime } }
+        contains: hammer-ok
+        weight: 3
+      - path: /model/m-openai/converse
+        headers: { content-type: application/json }
+        body: '{"messages":[{"role":"user","content":[{"text":"hello"}]}]}'
+        sign: { aws_v4: { access_key: "{AKID}", secret_key: "{SKEY}", region: eu-west-1, service: bedrock-runtime, corrupt: true } }
+        expect: 403
+      - path: /model/m-openai/converse
+        headers: { content-type: application/json }
+        body: '{"messages":[{"role":"user","content":[{"text":"hello"}]}]}'
+        sign: { aws_v4: { access_key: "{RANDOM_AWS_ACCESS_KEY_ID}", secret_key: "{RANDOM_AWS_SECRET_KEY}", region: eu-west-1, service: bedrock-runtime } }
+        expect: 403
+      - path: /model/m-openai/converse
+        headers: { authorization: "Bearer {KEY}", content-type: application/json }
+        body: '{"messages":[{"role":"user","content":[{"text":"hello"}]}]}'
+        contains: hammer-ok

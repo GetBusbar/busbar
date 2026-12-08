@@ -1,0 +1,57 @@
+name: export-webhook-auth
+group: exports
+description: "openai and anthropic ingress (whole and streamed) with TWO request-log webhook instances over verified https: one sends its url userinfo as an Authorization Basic header, the other a secret-bound auth_header. Same CA-rooted trust path as export-webhook. 1.6 ships this exporter as a separately installed plugin (`busbar-export-webhook`), so the scenario needs its tarball from --plugins-dir."
+env:
+  HAMMER_WEBHOOK_TOKEN: hammer-webhook-token
+plugins: [busbar-export-webhook]
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  # `advanced.allow_destinations` is gone in 1.6. The webhook sink reaches only a name over https (open-web
+  # class): the guard admits loopback with this switch, and the TLS trust store takes the mock's CA.
+  outbound:
+    block_private_addresses: false
+    tls:
+      trust_anchors: [{MOCK_CA_ROOT_PEM_JSON}]
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+  export:
+    req-basic: { module: request-log-webhook, settings: { url: "https://hammer:pw@{MOCK_TLS_HOST}/webhook" } }
+    req-token:
+      module: request-log-webhook
+      settings:
+        url: "{MOCK_TLS_NAME}/webhook"
+        auth_header: { name: x-hammer-token, value: { env: HAMMER_WEBHOOK_TOKEN } }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
+matrix:
+  - { ingress: [openai, anthropic], egress: [openai], stream: [false, true], key: "{KEY}", shape: { closed: 16 } }
