@@ -2455,14 +2455,14 @@ async fn a_gated_streamed_ask_is_screened_at_once_then_windows_are_held_as_befor
     let mut fed = super::Fed::default();
 
     // Progress, far below the window, the word stated 0 (= absent): held, nothing screened.
-    fed.client.push(ToClient::Body(b"data:p".to_vec()));
+    fed.client.push(ToClient::Body(b"data:p".to_vec().into()));
     fed.window.state(kind(), delta("p\n"));
     super::ask_pending(&mut fed, &[(F_ASK_PENDING, FactVal::U(0))]);
     assert!(!super::screened(&mut fed, &effects, false).await.unwrap());
     assert!(effects.seen.lock().unwrap().is_empty());
 
     // The ask: the plane states the word beside it. The window is due at once and screened once, not ended.
-    fed.client.push(ToClient::Body(b"data:ask".to_vec()));
+    fed.client.push(ToClient::Body(b"data:ask".to_vec().into()));
     fed.window.state(kind(), delta("ask\n"));
     super::ask_pending(&mut fed, &[(F_ASK_PENDING, FactVal::U(1))]);
     assert!(super::screened(&mut fed, &effects, false).await.unwrap());
@@ -2472,7 +2472,7 @@ async fn a_gated_streamed_ask_is_screened_at_once_then_windows_are_held_as_befor
     fed.window.handed(&fed.client);
 
     // The next piece without the word is held as before: no second screen.
-    fed.client.push(ToClient::Body(b"data:q".to_vec()));
+    fed.client.push(ToClient::Body(b"data:q".to_vec().into()));
     fed.window.state(kind(), delta("q\n"));
     super::ask_pending(&mut fed, &[]);
     assert!(!super::screened(&mut fed, &effects, false).await.unwrap());
