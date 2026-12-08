@@ -266,8 +266,7 @@ The full operator reference for each of those planes is its own page: [MCP](http
 [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). This section is the hook-shaped slice of both.
 
 **A hook is a decision about one request, and it does not matter which protocol carried it.** The
-same `hooks:` definitions attach to a registered MCP server and to a registered A2A agent, by the
-same bare-name lists, with the same additive combine:
+same `hooks:` definitions attach to the MCP plane and to the A2A plane, by the same bare-name lists.
 
 ```yaml
 tools:
@@ -277,7 +276,6 @@ tools:
     filesystem:
       url: https://mcp.internal/fs
       pin: { mechanism: cert_spki, key: "sha256/…" }   # SPKI SHA-256: `sha256/<base64>` canonical, plain `<base64>` accepted
-      hooks: [fs-policy]                     # this server only; ADDS to the section list
 
 agents:
   format: 2
@@ -286,8 +284,9 @@ agents:
     planner:
       url: https://planner.agent.internal/a2a
       pin: { mechanism: unpinned }
-      hooks: [plan-policy]
 ```
+
+`hooks:` is accepted only at the section level (`tools.hooks`, `agents.hooks`). A `hooks:` list on an individual server or agent is refused at start with "no configured container authority".
 
 A `cert_spki` pin is checked on top of certificate chain validation, not instead of it; to pin a
 self-signed tool server, follow [A self-signed upstream](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#a-self-signed-upstream).
