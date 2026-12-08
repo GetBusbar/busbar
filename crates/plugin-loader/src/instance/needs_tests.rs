@@ -114,6 +114,37 @@ fn reserved_identity_survives_candidates_and_dropped_reservations_burn_ids() {
     assert!(slots.scrub_of(one.slot()).is_some());
 }
 
+/// The live scrub inventory lists a set exactly while its slot is leased: a released slot's set is gone though
+/// its owner keeps it, and the slot's next lease lists its own set.
+#[test]
+fn the_scrub_inventory_follows_the_slot_leases() {
+    let slots = Arc::new(SlotTable::new());
+    let record = |scrub: &Arc<Scrub>| SlotRecord {
+        kind: KindCode::Store,
+        name: Arc::from("inventory"),
+        scrub: Arc::clone(scrub),
+        errors: &ErrorBook::None,
+        undeclared_warned: AtomicBool::new(false),
+    };
+    let listed = || {
+        let mut sets = Vec::new();
+        slots
+            .scrubs()
+            .visit(|set: &Scrub| sets.push(std::ptr::from_ref(set)));
+        sets
+    };
+    let (first, second) = (Arc::new(Scrub::new()), Arc::new(Scrub::new()));
+    let lease = slots.alloc(record(&first), &[7; 64]);
+    let slot = lease.slot();
+    assert_eq!(listed(), [Arc::as_ptr(&first)]);
+    drop(lease);
+    assert!(listed().is_empty(), "a released slot's set is not listed");
+    assert_eq!(Arc::strong_count(&first), 1, "nor held");
+    let lease = slots.alloc(record(&second), &[7; 64]);
+    assert_eq!(lease.slot(), slot, "the slot is leased again");
+    assert_eq!(listed(), [Arc::as_ptr(&second)]);
+}
+
 #[test]
 fn secret_dependency_names_never_fall_back_to_an_image_identity() {
     let registry = registry(
