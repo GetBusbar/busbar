@@ -210,6 +210,7 @@ streams:
   is sent to it. Each refusal is an audit row: `datagram_target_denied`, `dtls_fingerprint_mismatch`
   (the far certificate did not match the digest its session stated) and `datagram_session_ended` (core
   ended the session, with its reason).
+- DTLS peer certificates are limited to 2,048 bytes of DER; a larger one ends the handshake with the reason `peer_cert_too_large` (a session failure, not an audit row).
 
 ---
 
@@ -1302,7 +1303,8 @@ internal`; no figure moves, only the status and code the caller sees change.
 > (MCP) = `tool_calls`, `bytes`; `agents` (A2A) = `bytes`; `decisions` = `decision`, `request`, `input_tokens`,
 > `output_tokens`; `streams` (voice) = `audio_tokens_in`, `audio_tokens_out`, `text_tokens_in`,
 > `text_tokens_out`, `audio_seconds_in`, `tool_calls`, `image_tokens_in`, `video_tokens_in`,
-> `session_ms` (the session's duration in whole milliseconds from the far end's acceptance),
+> `session_ms` (the session's duration in whole milliseconds from when its session fee becomes owed: the far end's
+> acceptance, or on the Gemini Live door the moment the caller's `setup` is sent to it),
 > `unitemized_tokens` (the part of a stated Gemini Live total the itemized counts do not reach;
 > a `streams.rate_card` lane that does not price it bills it nothing) and
 > `tool_use_prompt_tokens` (Gemini Live's tool-use prompt count; always recorded, and a lane that

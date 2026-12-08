@@ -54,6 +54,8 @@ enum Script {
     Untrusted(busbar_contract::conn::Untrusted),
     /// The open succeeds; the first read answers this error, before any answer.
     ReadFails(ConnError),
+    /// A message session answered 101, whose connection then breaks (`true`) or says nothing more.
+    Upgraded(bool),
 }
 
 type Opened = (String, Vec<(String, Vec<u8>)>, Vec<u8>, u64);
@@ -87,12 +89,16 @@ struct Table {
     texts: Mutex<Vec<bool>>,
     /// Every write: the connection, the bytes, and whether they completed the caller's message.
     written: Mutex<Vec<(u64, Vec<u8>, bool)>>,
+    /// What every write answers, where the writes fail.
+    write_fails: Mutex<Option<ConnError>>,
     /// Maximum bytes accepted by each write; zero keeps the full-write default.
     write_chunk: AtomicU64,
     /// The connections whose read fails once their scripted pieces are spent.
     broken: Mutex<std::collections::HashSet<u64>>,
     /// The connections whose stream FAILS once their scripted pieces are read.
     failing: Mutex<Vec<u64>>,
+    /// The code every far end closed with, once its read failed (`PollConns::close_code`).
+    close_code: Mutex<Option<u32>>,
     /// Why each failed connection failed, as `PollConns::failure_cause` names it.
     causes: Mutex<HashMap<u64, ConnCause>>,
     /// The connections whose first read answers an error ([`Script::ReadFails`]).
@@ -210,6 +216,15 @@ impl Table {
                 (VecDeque::new(), VecDeque::new())
             }
             Script::Silent => (VecDeque::new(), VecDeque::new()),
+            Script::Upgraded(breaks) => {
+                if breaks {
+                    self.broken.lock().unwrap().insert(id);
+                }
+                (
+                    VecDeque::from([piece(PieceKind::Fields, 0, Some((101, None)))]),
+                    VecDeque::from([Vec::new()]),
+                )
+            }
             Script::ReadFault(cause) => {
                 self.failing.lock().unwrap().push(id);
                 self.causes.lock().unwrap().insert(id, cause);
@@ -318,6 +333,9 @@ impl Table {
         if let Some(err) = self.read_fails.lock().unwrap().remove(&c.0) {
             return Err(err);
         }
+        if let Some(err) = *self.write_fails.lock().unwrap() {
+            return Err(err);
+        }
         let chunk = self.write_chunk.load(Ordering::SeqCst) as usize;
         let accepted = if chunk == 0 {
             b.len()
@@ -423,7 +441,7 @@ impl Table {
     }
 
     /// The walk's connection calls over this table, as the root builds them over the connector.
-    /// The table states no message kind and no close code, and carries no locate answer; an owned
+    /// The table states no message kind, and carries no locate answer; an owned
     /// head is lent to the open as its fields, as a table that keeps none lends it.
     fn egress_conns(self: &Arc<Self>) -> Arc<crate::plane_driver::EgressConns> {
         let empty_message = Arc::clone(self);
@@ -433,7 +451,7 @@ impl Table {
             Arc::clone(self),
             Arc::clone(self),
         );
-        let (cause, close) = (Arc::clone(self), Arc::clone(self));
+        let (cause, code, close) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
         Arc::new(crate::plane_driver::EgressConns {
             locate_head: Box::new(
                 move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64, _: u32| {
@@ -477,7 +495,7 @@ impl Table {
                 cause.failure_cause(caller, conn)
             }),
             message_text: Box::new(|_: InstanceId, _: ConnId| None),
-            close_code: Box::new(|_: InstanceId, _: ConnId| None),
+            close_code: Box::new(move |_: InstanceId, _: ConnId| *code.close_code.lock().unwrap()),
             close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
         })
     }
@@ -891,6 +909,56 @@ fn rig(
     }
 }
 
+/// What ends a message session after its 101 ([`message_session`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ends {
+    /// Its connection breaks, met by a read.
+    Breaks,
+    /// Its connection breaks, met by a write.
+    WriteBreaks,
+    /// It says nothing until core's own limit on the read passes.
+    Silent,
+    /// It takes no message until core's own limit on the write passes.
+    WriteStalls,
+    /// Core's transport refuses the message core sends.
+    MessageRefused,
+    /// Core's signing of the message is refused.
+    SigningRefused,
+    /// Core's signing of the message never answers.
+    SigningStalls,
+}
+
+/// One member of pool `p` whose message session is answered 101 and then ends as `ends` says, core's own limit
+/// on it one second.
+pub(crate) fn message_session(ends: Ends) -> Egress {
+    let mut r = rig(
+        &[("a.test", Script::Upgraded(ends == Ends::Breaks))],
+        OnExhausted::Status503,
+        None,
+    );
+    let route = r.egress.routes.get_mut(&DestinationId::new(1));
+    route.expect("the rig's route").framed_ride = Some(NeedId(0));
+    r.egress.stream_ceiling_secs = 1;
+    *r.table.write_fails.lock().unwrap() = match ends {
+        Ends::WriteBreaks | Ends::MessageRefused => Some(ConnError::Fault),
+        Ends::WriteStalls => Some(ConnError::Pending),
+        _ => None,
+    };
+    if ends == Ends::MessageRefused {
+        let cause = ConnCause {
+            stage: CAUSE_FRAMER,
+            text: "the message was refused".into(),
+            outbound: true,
+            untrusted: None,
+        };
+        r.table.causes.lock().unwrap().insert(1, cause);
+    }
+    if matches!(ends, Ends::SigningRefused | Ends::SigningStalls) {
+        frame_auth_tests::signing_fails(&mut r, ends == Ends::SigningStalls);
+    }
+    r.egress
+}
+
 /// The write-ahead journal's two writes, counted.
 #[derive(Default)]
 struct Counted {
@@ -949,6 +1017,18 @@ impl ProbeEgress {
             ("a.test", Script::Answer(200, None, vec![b"a"])),
             ("b.test", Script::Answer(200, None, vec![b"b"])),
         ])
+    }
+
+    /// One member whose message session is answered 101 and then closes with `code` (`None` = its connection
+    /// breaks), or, `silent`, says nothing until core's own one-second limit on it passes.
+    pub(crate) fn closing_with(code: Option<u32>, silent: bool) -> Self {
+        let mut rig = Self::of(Script::Upgraded(!silent));
+        *rig.table.close_code.lock().unwrap() = code;
+        let egress = Arc::get_mut(&mut rig.egress).expect("the rig alone holds its egress");
+        let route = egress.routes.get_mut(&DestinationId::new(1));
+        route.expect("the rig's route").framed_ride = Some(NeedId(0));
+        egress.stream_ceiling_secs = 1;
+        rig
     }
 
     /// The URL of every connection the far end was asked to open, in order.

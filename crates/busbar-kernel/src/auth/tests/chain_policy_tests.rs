@@ -9,7 +9,7 @@ use crate::plugin_records::RecordsDenied;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_sdk::host_side::caller::{BoxFut, CallStack, Caller};
 use busbar_plugin_sdk::records::{tag, Records, Reply, U64Rec, Writer};
-use busbar_plugin_sdk::types::KindCode;
+use busbar_plugin_sdk::types::{Bytes, KindCode, Pair, Str};
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn,
     ServeOut, UpstreamIn, Verify, VerifyAnswer, VerifyOk,
@@ -98,7 +98,7 @@ impl AuthPort for Port {
         }
     }
     fn issued_kind(&self) -> Option<&str> {
-        Some("alpha")
+        self.issued.then_some("alpha")
     }
     fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, issued: Option<&[u8]>) -> Verify<'a> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -159,12 +159,16 @@ impl AuthPort for Port {
     }
 }
 fn request() -> AuthIn<'static> {
+    const PRESENTED: &[Pair<'static>] = &[Pair {
+        name: Str::new("authorization"),
+        value: Bytes::new(b"Bearer alice"),
+    }];
     AuthIn {
         method: "POST",
         path: "/",
         query: "",
         authority: "example",
-        headers: &[],
+        headers: PRESENTED,
         peer: "peer",
         tls_peer_cert: &[],
         body: b"body",
