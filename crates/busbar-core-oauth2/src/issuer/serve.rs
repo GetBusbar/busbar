@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use busbar_contract::mono_instant::*;
 use busbar_kernel::issuer::seam::{Issued, IssuerHandle, IssuerVerdict, Presentation};
 
 use super::{
@@ -38,6 +39,16 @@ impl oauth_as::RateLimiter for Throttle {
     }
 }
 
+/// The registration budget's clock under test (it shadows `mono_instant::monotonic_ns`): the reading a
+/// test set on this thread (`native_oauth_as_tests::REGISTRATION_NOW_NS`), else the node's monotonic
+/// clock (the time since its origin, `instant_at(0)`).
+#[cfg(test)]
+fn monotonic_ns() -> u64 {
+    super::native_oauth_as_tests::REGISTRATION_NOW_NS
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(|| u64::try_from(instant_at(0).elapsed().as_nanos()).unwrap_or(u64::MAX))
+}
+
 tokio::task_local! {
     /// The registration request this task is answering ([`Issuer::handle`]): who it is charged to,
     /// and whether it holds a share of that source's budget.
@@ -64,8 +75,7 @@ impl Registrations {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let index =
-            busbar_kernel::store::monotonic_ns() / 1_000_000_000 / REGISTRATION_WINDOW.as_secs();
+        let index = monotonic_ns() / 1_000_000_000 / REGISTRATION_WINDOW.as_secs();
         if w.index != index {
             w.index = index;
             w.admitted.clear();
