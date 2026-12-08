@@ -97,3 +97,64 @@ fn unreferenced_walk() {
         "the inert claimant leaves its audit row: {held:?}"
     );
 }
+
+/// BUSBAR-3030 (PD-ERR1): validating a configuration that references no non-first-party operator
+/// claimant warns the code naming the inert row, and the configuration is not refused for it.
+#[test]
+fn err_busbar_3030_an_unreferenced_third_party_claimant_logs_the_code() {
+    own_process(
+        "err_busbar_3030_an_unreferenced_third_party_claimant_logs_the_code",
+        inert_code_walk,
+    );
+}
+
+fn inert_code_walk() {
+    #[derive(Clone, Default)]
+    struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    install_inert();
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    let errors = tracing::subscriber::with_default(subscriber, || {
+        errors_of("identity-providers:\n  idp: { module: some-idp }\n")
+    });
+    assert!(
+        errors.iter().all(|e| !e.contains(NOT_FIRST_PARTY)),
+        "an unreferenced claimant is inert, not refused: {errors:?}"
+    );
+    let logged = String::from_utf8(lines.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .expect("UTF-8 log lines");
+    assert_eq!(
+        crate::diagnostics::CONFIG_OPERATOR_INERT
+            .banner()
+            .to_string(),
+        "BUSBAR-3030"
+    );
+    let coded: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("diag=BUSBAR-3030"))
+        .collect();
+    assert_eq!(coded.len(), 1, "one inert-claimant warning: {logged}");
+    assert!(coded[0].contains("WARN"), "{logged}");
+    assert!(
+        coded[0].contains("row=rogue-op"),
+        "the warning names the inert row: {logged}"
+    );
+}

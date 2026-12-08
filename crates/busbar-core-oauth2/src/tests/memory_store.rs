@@ -36,6 +36,8 @@ pub(crate) struct MemoryBackend {
     pub(crate) hang: AtomicBool,
     /// Refuse every commit before any mutation, as a store that is down for writes does.
     pub(crate) refuse_commits: AtomicBool,
+    /// Fail every scan, as a store that cannot be listed does (the issuer sweep reads by scan).
+    pub(crate) fail_scans: AtomicBool,
 }
 impl PersistenceBackend for MemoryBackend {
     fn info(&self) -> BackendInfo {
@@ -80,6 +82,9 @@ impl PersistenceBackend for MemoryBackend {
     }
     fn scan(&self, request: Arc<Scan>) -> Call<'_, busbar_contract::persistence::Page> {
         Box::pin(async move {
+            if self.fail_scans.load(Ordering::SeqCst) {
+                return Err(Failure::Unavailable);
+            }
             let state = self.state.lock().unwrap();
             let generation = state
                 .generations
