@@ -20,10 +20,24 @@ pub(super) fn resolve_admission(
 }
 
 /// An upload's admission refusal. An archive that does not unpack, or states no complete manifest,
-/// is the declared `not_loadable`; any other refusal keeps its own reason.
+/// is the declared `not_loadable`; an archive the trust policy refuses is the declared
+/// `untrusted_upload`; a name or alias that collides with a different installed file is the
+/// declared `name_collision`; any other refusal keeps its own reason.
 fn upload_refused(refusal: Refusal) -> AdminError {
     match refusal {
         Refusal::Validation(m) => AdminError::Validation(m).declared(Cond::NotLoadable),
+        Refusal::Untrusted(m) => AdminError::Conflict(m).declared(Cond::UntrustedUpload),
+        Refusal::Collision(m) => AdminError::Conflict(m).declared(Cond::NameCollision),
+        other => refused(other),
+    }
+}
+
+/// A rollback target's admission refusal. A target the trust policy refuses even with the floor
+/// lowered to its own version is the declared `not_loadable` conflict; any other refusal keeps its
+/// own reason.
+fn rollback_refused(refusal: Refusal) -> AdminError {
+    match refusal {
+        Refusal::Untrusted(m) => AdminError::Conflict(m).declared(Cond::NotLoadable),
         other => refused(other),
     }
 }
@@ -31,7 +45,8 @@ fn upload_refused(refusal: Refusal) -> AdminError {
 pub(crate) fn refused(refusal: Refusal) -> AdminError {
     match refusal {
         Refusal::Validation(m) => AdminError::Validation(m),
-        Refusal::Conflict(m) => AdminError::Conflict(m),
+        Refusal::Conflict(m) | Refusal::Untrusted(m) => AdminError::Conflict(m),
+        Refusal::Collision(m) => AdminError::Conflict(m),
         Refusal::Unavailable {
             text,
             retry_after_s,
@@ -91,9 +106,9 @@ fn audited_inspection(
 
 fn refusal_text(refusal: &Refusal) -> String {
     match refusal {
-        Refusal::Validation(text) | Refusal::Conflict(text) | Refusal::Unavailable { text, .. } => {
-            text.clone()
-        }
+        Refusal::Validation(text) | Refusal::Conflict(text) => text.clone(),
+        Refusal::Untrusted(text) | Refusal::Collision(text) => text.clone(),
+        Refusal::Unavailable { text, .. } => text.clone(),
     }
 }
 
@@ -998,12 +1013,9 @@ impl AdminService {
         let (verdict, publisher) = match &admitted.judged {
             Judged::Trusted { publisher } => ("trusted", Some(publisher.clone())),
             Judged::Allowed => ("unverified", Some(manifest.publisher.clone())),
-
             Judged::Rejected { reason } => {
-                return Err(AdminError::Conflict(format!(
-                    "plugin rejected by the trust policy: {reason}"
-                ))
-                .declared(Cond::UntrustedUpload));
+                let reason = format!("plugin rejected by the trust policy: {reason}");
+                return Err(upload_refused(Refusal::Untrusted(reason)));
             }
         };
         let trust = crate::v1::contract::PluginTrustView::from_verification(
@@ -1011,17 +1023,20 @@ impl AdminService {
             verdict,
             &admitted.verification,
         );
+        let view = |note| crate::v1::contract::PluginInstallView {
+            file: file.clone(),
+            name: manifest.name.clone(),
+            interface_version: manifest.abi_version,
+            trust,
+            version: Some(manifest.version.clone()),
+            publisher,
+            note,
+        };
         if admitted.already_served {
-            return Ok(crate::v1::contract::PluginInstallView {
-                file,
-                name: manifest.name.clone(),
-                interface_version: manifest.abi_version,
-                trust,
-                version: Some(manifest.version.clone()),
-                publisher,
-                note: "this build links the plugin at this version and the linked build \
-                       serves it: nothing was written",
-            });
+            return Ok(view(
+                "this build links the plugin at this version and the linked build \
+                 serves it: nothing was written",
+            ));
         }
         self.validate_bootstrap_candidate("install", &file, manifest, tarball, admission)?;
 
@@ -1032,17 +1047,10 @@ impl AdminService {
         busbar_kernel::durable::write(&final_path, tarball)
             .map_err(|e| plugin_io_failed("plugins.install.publish", e))?;
 
-        Ok(crate::v1::contract::PluginInstallView {
-            file,
-            name: manifest.name.clone(),
-            interface_version: manifest.abi_version,
-            trust,
-            version: Some(manifest.version.clone()),
-            publisher,
-            note:
-                "installed durably in the plugins directory; the change takes effect on the next \
-                   plugin (re)load (restart or config apply), not as a hot swap",
-        })
+        Ok(view(
+            "installed durably in the plugins directory; the change takes effect on the next \
+             plugin (re)load (restart or config apply), not as a hot swap",
+        ))
     }
 
     /// `POST /api/v1/admin/plugins/inspect` — a STATELESS, `read-only`-scope PREVIEW of a
@@ -1222,7 +1230,7 @@ impl AdminService {
         let admission = admission(&self.app).map_err(AdminError::Validation)?;
         let manifest = admission
             .rollback_target(&file, &bytes, &self.app.plugins_cfg)
-            .map_err(refused)?;
+            .map_err(rollback_refused)?;
         self.validate_bootstrap_candidate("rollback", &file, &manifest, &bytes, admission)?;
 
         let mut pins = prior_pins.clone();
@@ -2901,3 +2909,7 @@ mod linked_store_rows_tests {
         assert_eq!(named, [("busbar-store-memory", "store", "compiled-in")]);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/admission_refusal_reasons.rs"]
+mod admission_refusal_reasons;
