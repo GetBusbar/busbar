@@ -468,3 +468,120 @@ pub(super) fn check(record: &Value, layout: &[(&str, super::Kind, Option<&str>)]
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::super::link_v2_tests::line;
+    use super::super::{tailed_layout, Kind, LINK_V2};
+    use super::*;
+    use busbar_contract::json;
+
+    /// One published V9 line of `attempts` committed attempts (a session partition first), keeping `user`.
+    fn published(attempts: u32, user: Option<&str>) -> Value {
+        let mut record = line(1, attempts);
+        record.unit.records.user = user.map(Into::into);
+        record.seq = 1;
+        record.chained_ms = 1_700_000_000_001;
+        record.prev_hash = String::new();
+        record.hash = busbar_kernel_audit::digest_record(&record);
+        let body: Value =
+            json::parse_value(busbar_kernel_audit::expose::range_body(&[record], 1, 1).as_bytes())
+                .expect("a range body");
+        body["records"].as_array().expect("records")[0].clone()
+    }
+
+    fn layout() -> Vec<(&'static str, Kind, Option<&'static str>)> {
+        tailed_layout(LINK_V2).expect("the embedded page's table")
+    }
+
+    #[test]
+    fn id_bytes_link_v2_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(ID_BYTES, 4096);
+        assert_eq!(identity(&"i".repeat(ID_BYTES)), Ok(()));
+        assert_eq!(
+            identity(&"i".repeat(ID_BYTES + 1)),
+            Err("a billing_link.v1 identity is empty or exceeds its bound")
+        );
+        let layout = layout();
+        let mut at_limit = published(1, Some("u_alice"));
+        at_limit["user"] = json::json!("u".repeat(ID_BYTES));
+        assert_eq!(check(&at_limit, &layout), Ok(()));
+        let mut over = at_limit.clone();
+        over["user"] = json::json!("u".repeat(ID_BYTES + 1));
+        assert_eq!(
+            check(&over, &layout),
+            Err("a billing_link.v1 user exceeds its bound")
+        );
+    }
+
+    #[test]
+    fn attempts_link_v2_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(ATTEMPTS, 256);
+        let layout = layout();
+        // 256 attempts and the session partition: 257 partitions, the most a line keeps.
+        let at_limit = published(256, None);
+        let rows = at_limit["billing_partitions"]
+            .as_array()
+            .expect("partitions")
+            .to_vec();
+        assert_eq!(rows.len() as u64, ATTEMPTS + 1);
+        assert_eq!(check(&at_limit, &layout), Ok(()));
+        let mut over = at_limit.clone();
+        let mut more = rows;
+        more.push(more.last().expect("a row").clone());
+        over["billing_partitions"] = json::json!(more);
+        assert_eq!(
+            check(&over, &layout),
+            Err("a billing_link.v1 line keeps more partitions than its bound")
+        );
+    }
+
+    /// `record` grown by exactly `n` bytes of billing text: each attempt row's resource, provider, member
+    /// group and lane filled in turn up to ID_BYTES (every other rule still holds).
+    fn grow(record: &mut Value, layout: &[(&str, Kind, Option<&str>)], mut n: usize) {
+        let (_, set) = member_set_pair(layout).expect("the member-set pair");
+        let rows = record["billing_partitions"]
+            .as_array()
+            .expect("partitions")
+            .len();
+        for row in 1..rows {
+            for key in ["resource", "provider", set, "lane"] {
+                let now = record["billing_partitions"][row][key]
+                    .as_str()
+                    .expect("a text")
+                    .to_owned();
+                let take = n.min(ID_BYTES - now.len());
+                record["billing_partitions"][row][key] =
+                    json::json!(format!("{now}{}", "x".repeat(take)));
+                n -= take;
+                if n == 0 {
+                    return;
+                }
+            }
+        }
+        assert_eq!(n, 0, "room for the growth");
+    }
+
+    #[test]
+    fn billing_bytes_link_v2_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(BILLING_BYTES, 4 * 1024 * 1024);
+        let layout = layout();
+        let mut at_limit = published(256, None);
+        let base = extension_bytes(&at_limit, &layout).expect("measured");
+        assert!(base < BILLING_BYTES);
+        grow(&mut at_limit, &layout, BILLING_BYTES - base);
+        assert_eq!(extension_bytes(&at_limit, &layout), Ok(BILLING_BYTES));
+        assert_eq!(
+            check(&at_limit, &layout),
+            Ok(()),
+            "an extension of exactly 4 MiB"
+        );
+        let mut over = at_limit.clone();
+        grow(&mut over, &layout, 1);
+        assert_eq!(extension_bytes(&over, &layout), Ok(BILLING_BYTES + 1));
+        assert_eq!(
+            check(&over, &layout),
+            Err("the billing_link.v1 billing extension exceeds its bound")
+        );
+    }
+}

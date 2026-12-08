@@ -1412,3 +1412,46 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn in_run_holds_at_its_boundary() {
+        assert_eq!(IN_RUN, u64::MAX - 1);
+        assert_ne!(IN_RUN, NEVER, "the open-run mark is not the no-byte mark");
+        let mut ledger = Ledger::new();
+        ledger.open(1, Role::Answer).expect("opened");
+        ledger
+            .part(
+                WirePart {
+                    stream: 1,
+                    class: WIRE_PAYLOAD,
+                    _r: 0,
+                },
+                10,
+            )
+            .expect("a payload part");
+        let open = ledger.entries[0];
+        assert_eq!(
+            open.first_body_end, IN_RUN,
+            "the run's end is not known yet"
+        );
+        assert_eq!(open.last_end, IN_RUN);
+        // Judged by the open run's end alone, no count below IN_RUN reads as reaching it.
+        let by_end = Entry {
+            first_body_start: NEVER,
+            ..open
+        };
+        assert_eq!(by_end.progress(0), State::None);
+        assert_eq!(by_end.progress(IN_RUN - 1), State::None);
+        assert_eq!(by_end.progress(IN_RUN), State::Part);
+        // Once the run is queued its real end replaces the mark.
+        ledger.queued(10);
+        let queued = ledger.entries[0];
+        assert_eq!(queued.first_body_end, 10);
+        assert_eq!(queued.last_end, 10);
+        assert_eq!(queued.progress(9), State::Part, "a byte past its start");
+    }
+}

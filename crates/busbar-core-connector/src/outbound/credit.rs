@@ -345,3 +345,32 @@ mod tests {
         assert_eq!((credit.stream_bound(), credit.connection_bound()), (0, 0));
     }
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::super::records::S_MULTIPLEX;
+    use super::*;
+
+    #[test]
+    fn grant_share_fires_at_its_published_value() {
+        assert_eq!(GRANT_SHARE, 2);
+        const WINDOW: u32 = 1024;
+        let mut credit = Credit::new(Session {
+            flags: S_MULTIPLEX,
+            stream_window: WINDOW,
+            conn_window: 1 << 30,
+            _r: 0,
+        });
+        let mut stream = StreamCredit::default();
+        credit.received(&mut stream, WINDOW).expect("a full window");
+        // Owed one byte short of half the stream window: no credit yet.
+        assert_eq!(credit.taken(&mut stream, 511), None, "511 of 1024 owed");
+        // Exactly half the window owed: the whole owed count is granted at once.
+        assert_eq!(
+            credit.taken(&mut stream, 1),
+            Some(512),
+            "512 of 1024 owed is due"
+        );
+        assert_eq!(stream.owed, 0);
+    }
+}

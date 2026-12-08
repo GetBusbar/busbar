@@ -198,6 +198,8 @@ struct Fake {
     seen: Arc<Seen>,
     dial: bool,
     silent: bool,
+    /// It takes the far end's answer and never opens the answered line (the answer never settles).
+    deaf: bool,
     /// The audio line's head was stated.
     opened: AtomicBool,
 }
@@ -208,6 +210,7 @@ impl Fake {
             seen: Arc::clone(seen),
             dial,
             silent,
+            deaf: false,
             opened: AtomicBool::new(false),
         }
     }
@@ -308,7 +311,7 @@ impl TransportPort for Fake {
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
         match ev {
-            TransportEvent::Rendezvous(_) if self.silent => {}
+            TransportEvent::Rendezvous(_) if self.silent || self.deaf => {}
             TransportEvent::Rendezvous(_) if self.dial => self.open_line(sink),
             TransportEvent::Rendezvous(description) => {
                 let answer = format!("answer:{description}");
@@ -690,4 +693,73 @@ fn the_outbox_drops_the_newest_past_its_bound_and_counts_them() {
     assert_eq!(state.queued(), OUTBOX_MAX);
     assert_eq!(state.outbox_dropped, 5);
     assert!(state.ended.is_none(), "a full outbox ends nothing");
+}
+
+/// PD-LIM1: a dialled leg's `answer` waits ANSWER_WAIT (30 s) for the answered lines: on the paused clock it is
+/// still waiting one millisecond short of it, and just past it the session is closed with its audited reason
+/// and the call answers `Unavailable`.
+#[tokio::test]
+async fn answer_wait_fires_at_its_published_value() {
+    use std::future::Future as _;
+    use std::task::{Context, Poll, Waker};
+
+    use super::{ANSWER_TIMEOUT, ANSWER_WAIT};
+
+    assert_eq!(ANSWER_WAIT, Duration::from_secs(30));
+    let seen = Arc::new(Seen::default());
+    let audit = Arc::new(Audit::default());
+    let writer = Audit::writer(&audit);
+    let session_audit = Arc::clone(&writer);
+    let opened = Arc::clone(&seen);
+    let open: Box<Open> = Box::new(
+        move |_: u32,
+              side: Side,
+              local: SocketAddr,
+              head: &[u8],
+              now: Instant,
+              mono_ns: u64,
+              fx: &mut Vec<Effect>|
+              -> Result<DatagramSession, RecordsDenied> {
+            // States its local offer, takes the far end's answer, and never opens the answered line.
+            let fake = Fake {
+                deaf: true,
+                ..Fake::new(&opened, matches!(side, Side::Dial), false)
+            };
+            DatagramSession::begin(
+                deps(fake, &session_audit),
+                side,
+                local,
+                head,
+                now,
+                mono_ns,
+                fx,
+            )
+        },
+    );
+    let carrier = ConnectorDatagramCarrier::over(open, listening(Some(LOOPBACK)), writer);
+    let (offer, leg) = carrier
+        .dial(ROUTE, b"the-opening")
+        .await
+        .unwrap_or_else(|_| panic!("dialled"));
+    assert_eq!(&*offer, "local-offer");
+    // From here the clock moves only as the test moves it.
+    tokio::time::pause();
+    let mut answering = leg.answer("far-answer");
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(answering.as_mut().poll(&mut cx).is_pending(), "waiting");
+    tokio::time::advance(ANSWER_WAIT - Duration::from_millis(1)).await;
+    assert!(
+        answering.as_mut().poll(&mut cx).is_pending(),
+        "still waiting one millisecond short of ANSWER_WAIT"
+    );
+    assert!(audit.ended().is_empty(), "nothing ended before the wait");
+    tokio::time::advance(Duration::from_millis(2)).await;
+    match answering.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(RecordsDenied::Unavailable)) => {}
+        Poll::Ready(_) => panic!("the unanswered leg answers Unavailable"),
+        Poll::Pending => panic!("the wait ends at ANSWER_WAIT"),
+    }
+    assert_eq!(audit.ended(), vec![ended_row(ANSWER_TIMEOUT)]);
+    drop(answering);
+    drop(leg);
 }
