@@ -8,6 +8,8 @@
 //! - the far certificate is compared with the digest the session stated (SECURE) after the handshake and
 //!   before any key export: a mismatch exports nothing, reports no connection, opens no application data and
 //!   yields [`SecureStep::Failed`]`(`[`FINGERPRINT_MISMATCH`]`)` (the session row audits it);
+//! - a far certificate whose DER is larger than the 2,048-byte record buffer is refused by name,
+//!   [`SecureStep::Failed`]`(`[`PEER_CERT_TOO_LARGE`]`)`, with the same nothing-keyed, nothing-opened outcome;
 //! - only FP_SHA256 / FP_SHA384 / FP_SHA512 digests of exactly their length are taken (sha-1 and every other
 //!   code are refused before a handshake exists);
 //! - only the AEAD-GCM protection profiles are accepted (number 0x0007 AEAD_AES_128_GCM and 0x0008
@@ -40,6 +42,9 @@ pub const FINGERPRINT_MISMATCH: &str = "fingerprint_mismatch";
 pub const PROFILE_REFUSED: &str = "profile_refused";
 /// [`SecureStep::Failed`]: the DTLS layer failed (a refused record, a handshake timeout, an unowed output).
 pub const DTLS_FAILED: &str = "dtls_failed";
+/// [`SecureStep::Failed`]: the far certificate's DER is larger than the association's record buffer
+/// (`RECORD_BUF`, 2,048 bytes), which the engine hands it through; a larger one is refused, never truncated.
+pub const PEER_CERT_TOO_LARGE: &str = "peer_cert_too_large";
 /// [`SecureStep::Failed`]: the far end closed the association (close_notify).
 pub const CLOSED_BY_PEER: &str = "closed_by_peer";
 /// `DtlsAssociation::seal` before the handshake finished on a verified far certificate: nothing is sealed.
@@ -300,6 +305,13 @@ impl DtlsAssociation {
                         break;
                     }
                     out.push(SecureStep::Opened(owned(d)));
+                }
+                // Before the far certificate is verified the engine's only output that can outgrow the buffer is
+                // that certificate (its own packets are bounded by the 1,150-byte MTU, and application data is
+                // not delivered yet), so the name is true; later it stays a plain DTLS failure.
+                dimpl::Output::BufferTooSmall { .. } if !self.peer_verified => {
+                    self.fail(PEER_CERT_TOO_LARGE, out, start);
+                    break;
                 }
                 dimpl::Output::Timeout(t) => {
                     self.due = Some(if self.connected {

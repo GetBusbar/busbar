@@ -3,7 +3,7 @@ group: llm
 description: All 36 dialect pairings, whole and streamed (72 cases; suite full).
 env:
   BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
-  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
+  HAMMER_BEDROCK_KEY: "{RANDOM_AWS_ACCESS_KEY_ID}:{RANDOM_AWS_SECRET_KEY}"
 config: |
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
