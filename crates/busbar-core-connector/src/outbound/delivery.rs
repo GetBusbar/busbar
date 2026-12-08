@@ -1412,25 +1412,62 @@ mod tests {
         );
     }
 
-    /// NEVER (u64::MAX) marks "no byte yet": a stream that queued nothing reads as not reached at
-    /// any socket progress, up to u64::MAX itself, while a stream whose first byte went in at queue
-    /// position 0 is reached once the socket takes byte 1.
+    /// The published "no byte yet" sentinel is u64::MAX: an attempt with no byte recorded is `none` even when
+    /// the socket reports u64::MAX bytes taken, while an attempt whose first byte stands at the largest real
+    /// position (u64::MAX - 1) is read as a real position and is `part` once one more byte is taken.
     #[test]
-    fn never_keeps_a_stream_with_no_byte_unreached_at_any_socket_progress() {
+    fn never_sentinel_is_distinct_and_pinned() {
         assert_eq!(NEVER, u64::MAX);
+        assert_eq!(NEVER, 18_446_744_073_709_551_615);
         let mut ledger = Ledger::new();
         ledger.open(1, Role::Attempt).unwrap();
-        ledger.open(2, Role::Answer).unwrap();
-        for at in [0, 1] {
-            let entry = ledger.entries[at];
-            assert_eq!(entry.first_start, NEVER);
-            assert_eq!(entry.first_body_end, NEVER);
-            assert_eq!(entry.progress(NEVER - 1), State::None);
-            assert_eq!(entry.progress(NEVER), State::None);
-        }
-        ledger.part_at(control(1), 1, 1).unwrap();
-        assert_eq!(ledger.entries[0].first_start, 0);
-        assert_eq!(ledger.entries[0].progress(0), State::None);
-        assert_eq!(ledger.entries[0].progress(1), State::Part);
+        ledger.queued(u64::MAX - 1);
+        ledger.open(2, Role::Attempt).unwrap();
+        ledger.part_at(control(2), 1, u64::MAX).unwrap();
+        ledger.accepted(u64::MAX - 1);
+        assert_eq!(ledger.state_of(1), State::None);
+        assert_eq!(
+            ledger.state_of(2),
+            State::None,
+            "its first byte, at u64::MAX - 1, is not taken yet"
+        );
+        ledger.accepted(u64::MAX);
+        assert_eq!(
+            ledger.state_of(1),
+            State::None,
+            "no byte yet: never read as taken, whatever the socket reports"
+        );
+        assert_eq!(
+            ledger.state_of(2),
+            State::Part,
+            "u64::MAX - 1 is a real position"
+        );
+        ledger.gone(Reason::CallerGone);
+        assert_eq!(ledger.take(1).map(|d| d.state), Some(State::None));
+        assert_eq!(ledger.take(2).map(|d| d.state), Some(State::Part));
+    }
+
+    /// The published in-run marker is u64::MAX - 1 (18 446 744 073 709 551 614), larger than any count the
+    /// socket reports: an end mark recorded inside an open run stands at the marker, so even u64::MAX - 2
+    /// bytes taken make nothing whole; once the run is queued it stands at the run's real end.
+    #[test]
+    fn in_run_marker_is_u64_max_minus_one() {
+        assert_eq!(IN_RUN, u64::MAX - 1);
+        assert_eq!(IN_RUN, 18_446_744_073_709_551_614);
+        let mut ledger = Ledger::new();
+        ledger.open(1, Role::Answer).unwrap();
+        ledger.asked_end(1);
+        ledger.part(control(1), 10).unwrap();
+        ledger.end(end(1, END_FLUSH, END_NO_BODY)).unwrap();
+        assert_eq!(ledger.last_end(1), Some(18_446_744_073_709_551_614));
+        ledger.accepted(u64::MAX - 2);
+        assert_eq!(
+            ledger.verdict(1),
+            None,
+            "nothing in an open run reads as accepted"
+        );
+        ledger.queued(10);
+        assert_eq!(ledger.last_end(1), Some(10));
+        assert_eq!(ledger.take(1).map(|d| d.state), Some(State::Whole));
     }
 }
