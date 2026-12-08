@@ -281,7 +281,7 @@ impl GuestList {
 /// Whether a request path is in the one spelling a line is matched against (RFC 3986 §6.2.2):
 /// no `.` or `..` segment, a percent-encoded dot counting as a dot (§2.3), and no empty segment
 /// between two slashes. A percent-encoded slash is not a separator and stays inside its segment.
-fn normal_path(path: &str) -> bool {
+pub fn normal_path(path: &str) -> bool {
     !path.contains("//") && !path.split('/').any(dot_segment)
 }
 

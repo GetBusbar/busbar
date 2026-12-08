@@ -344,6 +344,26 @@ mod tests {
         assert_eq!(credit.write_room(0, 1), 0);
         assert_eq!((credit.stream_bound(), credit.connection_bound()), (0, 0));
     }
+
+    /// The published grant share is 2 (one half of the window): with a 1 MiB stream window, one byte short
+    /// of 524 288 owed gives no credit, and the byte that makes exactly 524 288 owed gives all of it.
+    #[test]
+    fn grant_share_gives_credit_at_exactly_half_the_window() {
+        assert_eq!(GRANT_SHARE, 2);
+        let mut credit = h2();
+        let mut stream = StreamCredit::default();
+        credit.received(&mut stream, MIB).unwrap();
+        assert_eq!(
+            credit.taken(&mut stream, 524_287),
+            None,
+            "one byte short of half"
+        );
+        assert_eq!(
+            credit.taken(&mut stream, 1),
+            Some(524_288),
+            "exactly half the window is owed: all of it is given"
+        );
+    }
 }
 
 #[cfg(test)]

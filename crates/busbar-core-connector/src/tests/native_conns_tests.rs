@@ -5194,6 +5194,50 @@ mod dial_and_request_bounds {
         connector.close(OWNER, conn).unwrap();
     }
 
+    /// The published default open bound is 10 s: an open that states no bound anywhere (no per-open dial timeout,
+    /// no declared `timeout_ms`, no request bound) fixes exactly ten seconds; its reader is still pending one second
+    /// before it (9 s), and is answered `Timeout` at stage DEADLINE once the ten seconds have passed, not before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn default_open_timeout_fires_at_its_published_value() {
+        assert_eq!(crate::conns::DEFAULT_OPEN_TIMEOUT, Duration::from_secs(10));
+        let far = Silent::new();
+        let judge = Arc::new(PendingJudge::default());
+        let connector = bounded_by(&judge, None);
+        declare(&connector, "http", 0);
+        let target = format!("http://unbounded.test:{}/v1", far.addr.port());
+        let opened = Instant::now();
+        let conn = connector
+            .open_request(OWNER, NEED, &asking(&target, 0), false, 0)
+            .expect("the judgement pends");
+        assert_eq!(
+            bounds(&connector, conn),
+            (Duration::from_secs(10), None),
+            "no bound stated anywhere: the dial's bound is ten seconds"
+        );
+        tokio::time::sleep(Duration::from_secs(9).saturating_sub(opened.elapsed())).await;
+        assert!(
+            read_now(&connector, conn).is_pending(),
+            "one second before ten seconds the open has not timed out"
+        );
+        let read = parked_read(&connector, conn, Duration::from_secs(5)).await;
+        assert_eq!(read.map(|_| ()), Err(ConnError::Timeout));
+        assert!(
+            opened.elapsed() >= Duration::from_secs(10),
+            "not before ten seconds: {:?}",
+            opened.elapsed()
+        );
+        assert_eq!(
+            stage_of(&connector, conn),
+            Some(super::super::native_dial::stage::DEADLINE)
+        );
+        assert_eq!(
+            far.accepted_after(Duration::ZERO).await,
+            0,
+            "nothing dialled"
+        );
+        connector.close(OWNER, conn).unwrap();
+    }
+
     /// TESTS.tsv:202. What the judgement's wait spent of the dial's bound is not given back to the TLS stage: the
     /// dial lands with what is left, its handshake begins, and the open is answered DEADLINE at the original bound.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
