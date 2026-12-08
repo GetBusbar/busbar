@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use busbar_contract::records::VirtualKey;
 
 use crate::inflight::SHARDS;
+use crate::plane_driver::request_admission::AdmissionPhase;
 
 /// One unit in flight.
 #[derive(Debug, Clone, Default)]
@@ -28,7 +29,7 @@ pub struct UnitRecord {
 struct UnitEntry {
     signed_authority: Option<Arc<crate::governance::current_credential::VerifiedKeyAuthority>>,
     data_gate: Option<Arc<crate::auth::native_data::NativeDataEffectGate>>,
-    admission_phase: Option<Arc<crate::plane_driver::request_admission::AdmissionPhase>>,
+    admission_phase: Option<Arc<AdmissionPhase>>,
     invocation_owner: Option<busbar_contract::services::Incarnation>,
     child_ancestry: Vec<Arc<str>>,
     record: Option<Arc<UnitRecord>>,
@@ -124,6 +125,15 @@ impl UnitRecords {
     }
 
     pub fn admitted(&self, unit: u64, record: UnitRecord) {
+        self.admit(unit, None, record);
+    }
+
+    fn admit(
+        &self,
+        unit: u64,
+        owner: Option<busbar_contract::services::Incarnation>,
+        record: UnitRecord,
+    ) {
         let mut units = self.lock(unit);
         let entry = units.entry(unit).or_default();
         if entry.ledger.is_none() {
@@ -131,10 +141,8 @@ impl UnitRecords {
         }
         entry.signed_authority = None;
         entry.data_gate = None;
-        entry.invocation_owner = None;
-        entry.admission_phase = Some(Arc::new(
-            crate::plane_driver::request_admission::AdmissionPhase::admitted(),
-        ));
+        entry.invocation_owner = owner;
+        entry.admission_phase = Some(Arc::new(AdmissionPhase::admitted()));
         entry.record = Some(Arc::new(record));
     }
 
@@ -145,18 +153,7 @@ impl UnitRecords {
         caller: &busbar_contract::services::Caller,
         record: UnitRecord,
     ) {
-        let mut units = self.lock(unit);
-        let entry = units.entry(unit).or_default();
-        if entry.ledger.is_none() {
-            entry.ledger = self.open_ledger(unit);
-        }
-        entry.signed_authority = None;
-        entry.data_gate = None;
-        entry.invocation_owner = Some(caller.incarnation().clone());
-        entry.admission_phase = Some(Arc::new(
-            crate::plane_driver::request_admission::AdmissionPhase::admitted(),
-        ));
-        entry.record = Some(Arc::new(record));
+        self.admit(unit, Some(caller.incarnation().clone()), record);
     }
 
     /// Allocate invocation identity without granting monetary or effectful execution authority.
@@ -167,32 +164,18 @@ impl UnitRecords {
         caller: &busbar_contract::services::Caller,
         record: UnitRecord,
     ) -> bool {
-        if unit == 0 || record.principal.is_none() {
-            return false;
-        }
-        let mut units = self.lock(unit);
-        let std::collections::hash_map::Entry::Vacant(slot) = units.entry(unit) else {
-            return false;
-        };
-        slot.insert(UnitEntry {
-            ledger: self.open_ledger(unit),
-            invocation_owner: Some(caller.incarnation().clone()),
-            admission_phase: Some(Arc::new(
-                crate::plane_driver::request_admission::AdmissionPhase::pending(),
-            )),
-            record: Some(Arc::new(record)),
-            ..Default::default()
-        });
-        true
+        self.registered(unit, caller, record, AdmissionPhase::pending(), None)
+            .is_some()
     }
 
-    /// DATA registration installs its closed physical gate in the same vacant-entry transaction.
-    pub(crate) fn pre_admitted_data(
+    /// Register `record` under `caller` in `phase`: a verified key is required and an existing entry is never replaced.
+    fn registered(
         &self,
         unit: u64,
         caller: &busbar_contract::services::Caller,
         record: UnitRecord,
-        gate: Arc<crate::auth::native_data::NativeDataEffectGate>,
+        phase: AdmissionPhase,
+        gate: Option<Arc<crate::auth::native_data::NativeDataEffectGate>>,
     ) -> Option<Arc<UnitRecord>> {
         if unit == 0 || record.principal.is_none() {
             return None;
@@ -205,14 +188,23 @@ impl UnitRecords {
         slot.insert(UnitEntry {
             ledger: self.open_ledger(unit),
             invocation_owner: Some(caller.incarnation().clone()),
-            admission_phase: Some(Arc::new(
-                crate::plane_driver::request_admission::AdmissionPhase::pending(),
-            )),
+            admission_phase: Some(Arc::new(phase)),
             record: Some(record.clone()),
-            data_gate: Some(gate),
+            data_gate: gate,
             ..Default::default()
         });
         Some(record)
+    }
+
+    /// DATA registration installs its closed physical gate in the same vacant-entry transaction.
+    pub(crate) fn pre_admitted_data(
+        &self,
+        unit: u64,
+        caller: &busbar_contract::services::Caller,
+        record: UnitRecord,
+        gate: Arc<crate::auth::native_data::NativeDataEffectGate>,
+    ) -> Option<Arc<UnitRecord>> {
+        self.registered(unit, caller, record, AdmissionPhase::pending(), Some(gate))
     }
 
     /// Register a verified request on a route that opens no unit, so the route's hooks have an
@@ -228,25 +220,22 @@ impl UnitRecords {
         record: UnitRecord,
         gate: Option<Arc<crate::auth::native_data::NativeDataEffectGate>>,
     ) -> Option<Arc<UnitRecord>> {
-        if unit == 0 || record.principal.is_none() {
-            return None;
-        }
-        let mut units = self.lock(unit);
-        let std::collections::hash_map::Entry::Vacant(slot) = units.entry(unit) else {
-            return None;
-        };
-        let record = Arc::new(record);
-        slot.insert(UnitEntry {
-            ledger: self.open_ledger(unit),
-            invocation_owner: Some(caller.incarnation().clone()),
-            admission_phase: Some(Arc::new(
-                crate::plane_driver::request_admission::AdmissionPhase::unbilled(),
-            )),
-            record: Some(record.clone()),
-            data_gate: gate,
-            ..Default::default()
-        });
-        Some(record)
+        self.registered(unit, caller, record, AdmissionPhase::unbilled(), gate)
+    }
+
+    /// `read` of `unit`'s entry while `caller` owns it and `record` is its current record.
+    fn owned<T>(
+        &self,
+        unit: u64,
+        caller: &busbar_contract::services::Caller,
+        record: &Arc<UnitRecord>,
+        read: impl FnOnce(&UnitEntry) -> Option<T>,
+    ) -> Option<T> {
+        let units = self.lock(unit);
+        let entry = units.get(&unit)?;
+        let owned = entry.invocation_owner.as_ref()? == caller.incarnation()
+            && Arc::ptr_eq(entry.record.as_ref()?, record);
+        owned.then(|| read(entry)).flatten()
     }
 
     pub(crate) fn invocation_data_gate(
@@ -255,14 +244,7 @@ impl UnitRecords {
         caller: &busbar_contract::services::Caller,
         record: &Arc<UnitRecord>,
     ) -> Option<Option<Arc<crate::auth::native_data::NativeDataEffectGate>>> {
-        let units = self.lock(unit);
-        let entry = units.get(&unit)?;
-        if entry.invocation_owner.as_ref()? != caller.incarnation()
-            || !Arc::ptr_eq(entry.record.as_ref()?, record)
-        {
-            return None;
-        }
-        Some(entry.data_gate.clone())
+        self.owned(unit, caller, record, |entry| Some(entry.data_gate.clone()))
     }
 
     /// Consume one actual signed verification into a fresh unit, deriving its principal here.
@@ -293,9 +275,7 @@ impl UnitRecords {
             })),
             signed_authority: Some(authority),
             invocation_owner: Some(caller.incarnation().clone()),
-            admission_phase: Some(Arc::new(
-                crate::plane_driver::request_admission::AdmissionPhase::pending(),
-            )),
+            admission_phase: Some(Arc::new(AdmissionPhase::pending())),
             ..Default::default()
         });
         true
@@ -319,14 +299,7 @@ impl UnitRecords {
         caller: &busbar_contract::services::Caller,
         record: &Arc<UnitRecord>,
     ) -> Option<Arc<crate::governance::current_credential::VerifiedKeyAuthority>> {
-        let units = self.lock(unit);
-        let entry = units.get(&unit)?;
-        if entry.invocation_owner.as_ref()? != caller.incarnation()
-            || !Arc::ptr_eq(entry.record.as_ref()?, record)
-        {
-            return None;
-        }
-        entry.signed_authority.clone()
+        self.owned(unit, caller, record, |entry| entry.signed_authority.clone())
     }
 
     pub(crate) fn invocation_phase(
@@ -334,15 +307,8 @@ impl UnitRecords {
         unit: u64,
         caller: &busbar_contract::services::Caller,
         record: &Arc<UnitRecord>,
-    ) -> Option<Arc<crate::plane_driver::request_admission::AdmissionPhase>> {
-        let units = self.lock(unit);
-        let entry = units.get(&unit)?;
-        if entry.invocation_owner.as_ref()? != caller.incarnation()
-            || !Arc::ptr_eq(entry.record.as_ref()?, record)
-        {
-            return None;
-        }
-        entry.admission_phase.clone()
+    ) -> Option<Arc<AdmissionPhase>> {
+        self.owned(unit, caller, record, |entry| entry.admission_phase.clone())
     }
 
     pub(crate) fn invocation_record(

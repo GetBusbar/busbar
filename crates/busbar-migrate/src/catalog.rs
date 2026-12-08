@@ -94,7 +94,7 @@ fn source(dir: &Path, resolved: &Value, facts: &Facts) -> (PathBuf, Selected) {
 /// entries (the jwt-bearer binding, LEGACY-KEYFILE-MARKER r2 §7).
 ///
 /// # Errors
-/// The source's read or template refusal, as [`plan`] gives it.
+/// The source's read or template refusal, as [`plan`] gives it; CONFIG when the recovery key is inside its directory.
 pub(crate) fn resolved(config: &Path, resolved: &Value, facts: &Facts) -> Result<Value, Refusal> {
     let dir = match config.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
@@ -103,6 +103,10 @@ pub(crate) fn resolved(config: &Path, resolved: &Value, facts: &Facts) -> Result
     let (source, _) = source(&dir, resolved, facts);
     let shown = source.display().to_string();
     let raw = read(&source, facts.providers_env)?;
+    // Credentials are lifted from this file and sealed: it is a protected file of its own.
+    if let Some(key) = &facts.recovery_key_file {
+        files::check_recovery_key(&source, key)?;
+    }
     Ok(Template::read(&raw, facts.env, &shown)?.resolved().clone())
 }
 
