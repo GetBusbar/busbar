@@ -1215,6 +1215,10 @@ mod nest_custody {
         fn reaches_member(&self, member: &str) -> bool {
             self.members.contains(&member)
         }
+        fn bound_lane(&self, member: &str) -> Option<Arc<str>> {
+            self.reaches_member(member)
+                .then(|| Arc::from(format!("seat\u{1f}{member}")))
+        }
         fn walk<'a>(
             &'a self,
             facts: SessionFacts,
@@ -1586,6 +1590,10 @@ mod nest_custody {
     impl PortUpstream for Spending {
         fn reaches_member(&self, member: &str) -> bool {
             member == "m-example"
+        }
+        fn bound_lane(&self, member: &str) -> Option<Arc<str>> {
+            self.reaches_member(member)
+                .then(|| Arc::from(format!("seat\u{1f}{member}")))
         }
         fn walk<'a>(
             &'a self,
@@ -2302,6 +2310,218 @@ mod nest_custody {
         assert_eq!(old.money.open_units(), 1, "the child settled on its book");
         assert_eq!(new.money.open_units(), 0);
         assert_eq!(old.frames(), [parent.id]);
+    }
+
+    /// A parent as a gate finds it: registered, its walk resolved, its money not asked. It holds no money unit.
+    fn unasked(
+        rig: &Rig,
+        key: &Arc<VirtualKey>,
+    ) -> (
+        Parent,
+        busbar_kernel::plane_driver::request_admission::RequestMemberSetReceipt,
+    ) {
+        use busbar_kernel::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
+        let id = 1 << 40;
+        assert!(rig.core.units().pre_admitted_for(
+            id,
+            &rig.caller,
+            UnitRecord {
+                principal: Some(Arc::clone(key)),
+                depth: 0,
+                delegate: None,
+            },
+        ));
+        let lease = rig.budget.try_enter(AdmissionClass::Data).unwrap();
+        rig.snapshot.frames.lock().unwrap().insert(
+            id,
+            DispatchFrame {
+                request: lease.clone(),
+            },
+        );
+        let context =
+            InvocationContext::new(Arc::clone(&rig.generation), rig.caller.clone(), id).unwrap();
+        let receipt = RequestAllocation::new(context.clone(), Arc::clone(&rig.cost), ARRIVED)
+            .unwrap()
+            .local(&RequestRoutes::new("nest-seat", None, None, None).unwrap())
+            .unwrap();
+        let parent = Parent {
+            id,
+            context,
+            lease,
+            _unit: None,
+        };
+        (parent, receipt)
+    }
+
+    /// MONEY: a child asked by a gate, before its parent's money, opens its own unit on the caller's key (there is no
+    /// parent admission to share), capped at its grant's spend, and is billed exactly what it used.
+    #[tokio::test]
+    async fn a_host_bound_child_before_its_parents_money_is_billed_as_a_request_of_its_own() {
+        let spending = Arc::new(Spending {
+            units: 30_000,
+            money: std::sync::OnceLock::new(),
+            checkpoints: Mutex::new(Vec::new()),
+        });
+        let rig = seat_rig_set(Setup {
+            cost: priced(0, Default::default()),
+            classes: token_classes(),
+            ..Setup::walking(Some(Arc::clone(&spending) as Arc<dyn PortUpstream>))
+        })
+        .await;
+        assert!(spending.money.set(Arc::clone(&rig.money)).is_ok());
+        let key = payer();
+        let (parent, _receipt) = unasked(&rig, &key);
+        let before = rig.ledger(&key).await;
+        let child = bound_nest(
+            parent.id,
+            &key,
+            grant_of("m-example", 20_000),
+            Arc::default(),
+        );
+        assert_eq!(
+            rig.run_nest(&parent, &child).await,
+            NestReply::Failed(CHILD_OVER_CAP),
+            "its spend is capped at its grant's"
+        );
+        assert_eq!(rig.ledger(&key).await.0 - before.0, 3);
+        assert_eq!(rig.money.open_units(), 0, "the child's unit is settled");
+        assert_eq!(rig.frames(), [parent.id], "the child's frame is cleaned up");
+        assert_eq!(rig.budget.used(), (0, 0), "the child's input is released");
+    }
+
+    /// A walk whose far end never answers.
+    struct Hanging;
+
+    impl PortUpstream for Hanging {
+        fn reaches_member(&self, member: &str) -> bool {
+            member == "m-example"
+        }
+        fn bound_lane(&self, member: &str) -> Option<Arc<str>> {
+            self.reaches_member(member)
+                .then(|| Arc::from(format!("seat\u{1f}{member}")))
+        }
+        fn walk<'a>(
+            &'a self,
+            _: SessionFacts,
+            _: SessionRun<'a>,
+        ) -> BoxFut<'a, Result<Ran, SessionError>> {
+            Box::pin(std::future::pending())
+        }
+        fn bound_walk<'a>(
+            &'a self,
+            _: &'a str,
+            _: SessionFacts,
+            _: SessionRun<'a>,
+        ) -> BoxFut<'a, Result<Ran, SessionError>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// LIMITS: a child is ended at its grant's deadline and has given its concurrency slot back by the time it is
+    /// answered, so a key allowed one request at a time is not refused by its own timed-out child.
+    #[tokio::test]
+    async fn a_host_bound_child_is_ended_at_its_deadline_and_holds_no_slot_after_it() {
+        use busbar_kernel::config::groups::{GroupCfg, LimitCfg, LimitMetric};
+        let groups = std::collections::BTreeMap::from([(
+            "g".to_string(),
+            GroupCfg {
+                limits: vec![LimitCfg {
+                    of: None,
+                    metric: LimitMetric::Concurrent,
+                    amount: 1,
+                    per: None,
+                    scope: None,
+                    on_exhaust: None,
+                    downgrade_to: None,
+                    on_exhaustion: None,
+                }],
+                ..GroupCfg::default()
+            },
+        )]);
+        let rig = seat_rig_set(Setup {
+            cost: priced(0, groups),
+            ..Setup::walking(Some(Arc::new(Hanging) as Arc<dyn PortUpstream>))
+        })
+        .await;
+        let key = Arc::new(VirtualKey {
+            id: "nest-single".into(),
+            enabled: true,
+            group: Some("g".into()),
+            ..Default::default()
+        });
+        let (parent, _receipt) = unasked(&rig, &key);
+        let mut child = bound_nest(
+            parent.id,
+            &key,
+            grant_of("m-example", 1_000_000),
+            Arc::default(),
+        );
+        child.constraints.as_mut().unwrap().deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(50);
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            rig.run_nest(&parent, &child),
+        )
+        .await
+        .expect("the child is ended at its deadline");
+        assert_eq!(reply, NestReply::Failed(CHILD_TIMED_OUT));
+        assert_eq!(rig.money.open_units(), 0, "the child is settled");
+        assert!(
+            rig.billing.open(rig.admit(&key)).is_ok(),
+            "the key's one slot is free for the request that asked"
+        );
+    }
+
+    /// LIMITS: such a child is judged by every limit of its caller's chain. Refused, it runs, opens and charges nothing.
+    #[tokio::test]
+    async fn a_host_bound_child_before_its_parents_money_is_held_to_its_callers_limits() {
+        use busbar_kernel::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+        let groups = std::collections::BTreeMap::from([(
+            "g".to_string(),
+            GroupCfg {
+                limits: vec![LimitCfg {
+                    of: None,
+                    metric: LimitMetric::Requests,
+                    amount: 1,
+                    per: Some(LimitWindow::Month),
+                    scope: None,
+                    on_exhaust: None,
+                    downgrade_to: None,
+                    on_exhaustion: None,
+                }],
+                ..GroupCfg::default()
+            },
+        )]);
+        let pooled = Pooled::new(&["m-example"]);
+        let rig = seat_rig_set(Setup {
+            cost: priced(0, groups),
+            ..Setup::walking(Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>))
+        })
+        .await;
+        assert!(pooled.money.set(Arc::clone(&rig.money)).is_ok());
+        let key = Arc::new(VirtualKey {
+            id: "nest-limited".into(),
+            enabled: true,
+            group: Some("g".into()),
+            ..Default::default()
+        });
+        let (parent, _receipt) = unasked(&rig, &key);
+        let _spent = rig
+            .gov
+            .try_admit(&rig.cost, &key, "", ARRIVED)
+            .expect("the group's one request");
+        let child = bound_nest(
+            parent.id,
+            &key,
+            grant_of("m-example", 1_000_000),
+            Arc::default(),
+        );
+        assert_eq!(
+            rig.run_nest(&parent, &child).await,
+            NestReply::Unserved(OVER_LIMIT)
+        );
+        rig.nothing_ran_or_charged(0, &[parent.id], "the caller's limit is spent");
+        assert!(pooled.walks.lock().unwrap().is_empty(), "nothing is walked");
     }
 }
 
