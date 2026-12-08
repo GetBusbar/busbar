@@ -92,6 +92,10 @@ pub enum AdmissionError {
     Route,
     Scope,
     Money,
+    /// A name no route holds, asked for under a rate card that prices nothing by that name, by a
+    /// key whose grant reaches it: v1.5.5's `no_rate` (`governance_guard`, the all-or-nothing
+    /// pricing arm). Refused before any money, never served unpriced and never dialled.
+    NoRate,
 }
 
 /// Operator domain is distinct from the internal walk key and the pricing lane. Core knows one
@@ -476,6 +480,29 @@ impl RequestRoutes {
         self.scope_admits_as(key, selection, self.scope_kind.as_deref(), name)
     }
 
+    /// Whether `key`'s grant reaches `name`, a name no route of this seat holds (v1.5.5
+    /// judged the grant before anything else was said of the name). A resource selection
+    /// grants only its selected tuples, and an unheld name is none of them, so under a selection
+    /// it is never reached; otherwise the key's grant of the seat's declared kind decides (deny
+    /// by default: no declared kind reaches nothing). This agrees with the walk's own judgement of
+    /// a held name the same key may not use, so the two answer alike.
+    fn grant_reaches_unheld(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        name: &str,
+    ) -> bool {
+        selection.is_none() && approves(key, self.scope_kind.as_deref(), name)
+    }
+
+    /// Whether this seat's plane is the fallback plane (the one plane v1.5.5 shipped, whose
+    /// unqualified lanes are core's member set table): only there does a name no route holds
+    /// meet 1.5.5's `no_rate`. No other plane ever answered it, so an unheld name there stays not
+    /// found.
+    fn prices_unheld_names(&self) -> bool {
+        super::registry::plane_decl_for(&self.instance).is_some_and(|decl| decl.fallback)
+    }
+
     /// [`Self::scope_admits`] under grant kind `kind` (a catalog walk's own, `catalog_grant_kinds`).
     fn scope_admits_as(
         &self,
@@ -759,8 +786,52 @@ impl RequestAllocation {
         if !walk.accepts(&self.context) {
             return Err(AdmissionError::Stale);
         }
-        let (domain, key) = routes.resolve(selector)?;
+        // A name no route holds is judged as v1.5.5 judged it: the key's grant first
+        // (outside it the answer is the same 403 a withheld known name gets, so a
+        // key never learns whether a name it may not use exists), then the rate card (`no_rate`),
+        // and only then not found.
+        let (domain, key) = routes
+            .resolve(selector)
+            .map_err(|error| match (error, selector) {
+                (AdmissionError::Route, Some(name))
+                    if !routes.grant_reaches_unheld(&self.key, self.selection.as_deref(), name) =>
+                {
+                    AdmissionError::Scope
+                }
+                (AdmissionError::Route, Some(name)) if self.unpriced(routes, name) => {
+                    AdmissionError::NoRate
+                }
+                (error, _) => error,
+            })?;
         self.resolve(routes, domain, Some((walk.clone(), key)))
+    }
+    /// v1.5.5's ALL-OR-NOTHING pricing, fail-closed arm (`governance_guard`,
+    /// ingress/mod.rs:376-390), asked only of a name no route holds: with a rate card in force on
+    /// this seat's plane, a name those rates do not price is `no_rate` (400), never not found.
+    /// Asked only once the key's grant reaches the name ([`Self::forward`] judges the grant first,
+    /// as 1.5.5 did), and only on the fallback plane's seat
+    /// ([`RequestRoutes::prices_unheld_names`]). A counted unit is priced at nothing, so no name is
+    /// unpriced for it.
+    fn unpriced(&self, routes: &RequestRoutes, name: &str) -> bool {
+        if !self.charges || !routes.prices_unheld_names() {
+            return false;
+        }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "cold refusal path: once per request naming a name no route holds, sized by the configured instance name and the caller's name"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold refusal path: once per request naming a name no route holds, sized by the configured instance name and the caller's name"
+            )
+        )]
+        let lane = format!("{}{PLANE_LANE_SEP}{name}", routes.instance);
+        self.cost.lane_unpriced(&lane)
     }
     pub fn local(self, routes: &RequestRoutes) -> Result<RequestMemberSetReceipt, AdmissionError> {
         self.resolve(routes, RequestDomain::Local, None)

@@ -783,6 +783,10 @@ pub enum LimitBlocked {
     /// (mint and boot validate this; it can only arise from a shared durable store whose keys
     /// reference a group another node's config no longer has).
     MissingGroup(Text),
+    /// The durable accounting store could not be read, so the chain's spend cannot be judged:
+    /// an outage, never a quota fact and never a missing group. FAIL-CLOSED: the request is
+    /// refused unavailable until the store answers again.
+    AccountingUnavailable,
     /// The gateway is shutting down: governed admission closed at the drain's request cut.
     Draining,
 }
