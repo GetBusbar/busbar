@@ -179,3 +179,88 @@ async fn expired_admin_key_reason() {
         .expect("disable");
     assert_eq!(gov.token_refusal(&token, 1500, None), "credential_revoked");
 }
+
+/// The admin 401 names `credential_revoked` / `credential_expired` only for a token this node
+/// signed whose key carries an admin grant. A data-plane key (no `admin` grant) is no admin
+/// credential: `credential_invalid` whether live, expired or disabled, so the admin door never
+/// says a data key exists. A token with its signature altered is `credential_invalid` too, its
+/// claimed expiry and its key's state unread.
+#[tokio::test]
+async fn refused_key_reasons_name_only_signed_admin_keys() {
+    use crate::governance::{signing::TokenSigner, GovState, NewKeySpec};
+    let gov = GovState::new_with_core(
+        crate::real_store::core().await,
+        None,
+        Some(TokenSigner::from_secret_bytes(&[9; 32], "test")),
+    )
+    .await
+    .expect("governance");
+    let spec = |name: &str, admin: bool| NewKeySpec {
+        name: name.into(),
+        plane_scopes: Some(Vec::new()),
+        admin: admin.then(|| AdminGrant {
+            scope: "read-only".into(),
+            verbs: Vec::new(),
+        }),
+        ..NewKeySpec::default()
+    };
+    let tampered = |token: &str| {
+        let (head, signature) = token.rsplit_once('.').expect("a signed token");
+        let mut signature: Vec<char> = signature.chars().collect();
+        let at = signature.len() / 2;
+        signature[at] = if signature[at] == 'A' { 'B' } else { 'A' };
+        format!("{head}.{}", signature.into_iter().collect::<String>())
+    };
+    let (admin_key, admin_token) = gov
+        .mint_signed_async(spec("console", true), 2000, 1000)
+        .await
+        .expect("mint the admin key");
+    let (data_key, data_token) = gov
+        .mint_signed_async(spec("app", false), 2000, 1000)
+        .await
+        .expect("mint the data key");
+    let admin_token = admin_token.expose(&crate::seal::lend()).to_string();
+    let data_token = data_token.expose(&crate::seal::lend()).to_string();
+    let live = gov.verify_token(&data_token, 1500, None).expect("live");
+    assert!(live.admin.is_none(), "the data key carries no admin grant");
+
+    assert_eq!(
+        gov.token_refusal(&data_token, 1500, None),
+        "credential_invalid",
+        "a live data key"
+    );
+    assert_eq!(
+        gov.token_refusal(&data_token, 3000, None),
+        "credential_invalid",
+        "an expired data key"
+    );
+    assert_eq!(
+        gov.token_refusal(&admin_token, 3000, None),
+        "credential_expired"
+    );
+    assert_eq!(
+        gov.token_refusal(&tampered(&admin_token), 3000, None),
+        "credential_invalid",
+        "an expired admin token with its signature altered"
+    );
+
+    for key in [&admin_key, &data_key] {
+        gov.update_key_outcome_async(&key.id, Some(false), None)
+            .await
+            .expect("disable");
+    }
+    assert_eq!(
+        gov.token_refusal(&data_token, 1500, None),
+        "credential_invalid",
+        "a disabled data key"
+    );
+    assert_eq!(
+        gov.token_refusal(&admin_token, 1500, None),
+        "credential_revoked"
+    );
+    assert_eq!(
+        gov.token_refusal(&tampered(&admin_token), 1500, None),
+        "credential_invalid",
+        "a disabled admin token with its signature altered"
+    );
+}

@@ -367,3 +367,57 @@ static SERIES_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
         default_section: None,
         door: None,
     };
+
+/// `/usage` lists each key's row up to 1000 keys: 1000 are all served, the 1001st is folded into
+/// `others` with `by_key_truncated` set.
+#[test]
+fn by_key_cap_admits_1000_and_refuses_1001() {
+    let usage_of = |keys: usize| {
+        let rows = (0..keys)
+            .map(|i| row(&format!("key{i:05}"), "g1", LANE, PROVIDER, 1, 10))
+            .collect::<Vec<_>>();
+        project_usage_rows_exact(
+            cost(),
+            None,
+            None,
+            UsageWindow {
+                start: D1,
+                end: D1 + DAY,
+            },
+            0,
+            (rows, HashMap::new(), Vec::new()),
+        )
+        .unwrap()
+    };
+    let at = usage_of(1000);
+    assert_eq!(at.by_key.len(), 1000);
+    assert!(!at.by_key_truncated);
+    assert!(at.others.is_none());
+    let over = usage_of(1001);
+    assert_eq!(over.by_key.len(), 1000, "no more than 1000 keys are listed");
+    assert!(over.by_key_truncated, "the cap says it fired");
+    assert_eq!(
+        over.others
+            .as_ref()
+            .expect("the remainder is summed")
+            .requests,
+        1,
+        "the 1001st key is the remainder"
+    );
+    assert_eq!(
+        over.total.requests, 1001,
+        "nothing is dropped from the total"
+    );
+}
+
+/// A metering bucket is one UTC day, 86400 s: day `n` of a `YYYY-MM-DD` read starts at
+/// `n * 86400`, and the next day starts exactly 86400 s later.
+#[test]
+fn metering_day_is_86400_seconds_and_days_start_on_it() {
+    assert_eq!(busbar_kernel::governance::METERING_BUCKET_SECS, 86_400);
+    assert_eq!(DAY, 86_400);
+    assert_eq!(parse_utc_day("1970-01-02"), Some(86_400));
+    assert_eq!(parse_utc_day("2024-01-01"), Some(1_704_067_200));
+    assert_eq!(parse_utc_day("2024-01-02"), Some(1_704_067_200 + 86_400));
+    assert_eq!(parse_utc_day("1970-01-01"), Some(0));
+}

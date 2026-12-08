@@ -928,43 +928,130 @@ fn a_key_written_back_as_the_redaction_placeholder_is_refused_naming_the_cause()
     );
 }
 
-/// A host name of exactly `len` bytes under `corp.example`: three 63-byte labels, one filler label.
-fn name_under_corp(len: usize) -> String {
-    let tail = ".corp.example";
-    let mut name = format!("{}.", "a".repeat(63)).repeat(3);
-    name.push_str(&"b".repeat(len - name.len() - tail.len()));
-    name.push_str(tail);
-    assert_eq!(name.len(), len);
-    name
+// ---- the published expiry, repeat, skew and name bounds, at their boundaries -------------------
+
+/// How many events carrying `diag = <code>` `run` emitted on this thread.
+fn diag_count(code: &'static str, run: impl FnOnce(&dyn Fn() -> usize)) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing::{field, span, Event, Metadata, Subscriber};
+
+    struct Count(&'static str, Arc<AtomicUsize>);
+    impl Subscriber for Count {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.is_event() && metadata.fields().field("diag").is_some()
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            struct Visit<'a>(&'static str, &'a AtomicUsize);
+            impl field::Visit for Visit<'_> {
+                fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "diag" && format!("{value:?}") == self.0 {
+                        self.1.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            event.record(&mut Visit(self.0, &self.1));
+        }
+    }
+
+    let count = Arc::new(AtomicUsize::new(0));
+    let read = Arc::clone(&count);
+    tracing::subscriber::with_default(Count(code, count), || {
+        run(&|| read.load(Ordering::Relaxed));
+    });
 }
 
-/// NAME_MAX is 253 (RFC 1035): a dialled name of exactly 253 bytes under a `*.corp.example`
-/// client-identity entry selects that identity; a 254-byte name the same entry still matches as
-/// written selects none, for no name longer than a host name indexes an entry.
+/// A store holding one global anchor valid until 2030-01-31T00:00:00Z: exactly 30 days (2 592 000 s)
+/// after [`at_2030`].
+fn expiring_on_jan_31() -> TrustStore {
+    let a = ca_with("Expiring", true, None, (2020, 1, 1), (2030, 1, 31));
+    let s = build(&format!("trust_anchors: [{}]\n", inline(&a.pem()))).expect("valid at boot");
+    assert_eq!(
+        s.anchors().next().expect("the anchor").not_after,
+        1_893_456_000 + 2_592_000
+    );
+    s
+}
+
+/// The published expiry warning window is 30 days (2 592 000 s): one second before the anchor is
+/// within 30 days of `notAfter` no BUSBAR-3139 is written; at exactly 30 days it is.
 #[test]
-fn a_253_byte_name_selects_its_client_identity_and_a_254_byte_name_selects_none() {
-    assert_eq!(super::NAME_MAX, 253);
+fn expiry_warning_fires_at_its_published_value() {
+    let s = expiring_on_jan_31();
+    diag_count("BUSBAR-3139", |count| {
+        s.sweep(at_2030() - Duration::from_secs(1));
+        assert_eq!(count(), 0, "30 days and one second before notAfter");
+        s.sweep(at_2030());
+        assert_eq!(count(), 1, "exactly 30 days (2 592 000 s) before notAfter");
+    });
+}
+
+/// The published repeat of the expiry warning is one day (86 400 s): after the warning, a sweep one
+/// second short of a day writes none, the sweep at exactly one day writes it again.
+#[test]
+fn expiry_warning_repeat_fires_at_its_published_value() {
+    let s = expiring_on_jan_31();
+    diag_count("BUSBAR-3139", |count| {
+        s.sweep(at_2030());
+        assert_eq!(count(), 1, "the first warning");
+        s.sweep(at_2030() + Duration::from_secs(86_399));
+        assert_eq!(count(), 1, "one second short of a day: not repeated");
+        s.sweep(at_2030() + Duration::from_secs(86_400));
+        assert_eq!(count(), 2, "exactly one day later: repeated");
+    });
+}
+
+/// The published `notBefore` skew tolerance is five minutes (300 s): an anchor valid from
+/// 2030-01-01T00:00:00Z is accepted by a clock 300 s early and refused (BUSBAR-3137, not valid yet)
+/// by a clock 301 s early.
+#[test]
+fn not_before_tolerance_is_exactly_its_published_value() {
+    let a = ca_with("Skewed", true, None, (2030, 1, 1), (2040, 1, 1));
+    let yaml = format!("trust_anchors: [{}]\n", inline(&a.pem()));
+    let at = |early: u64| {
+        TrustStore::build(&cfg(&yaml), at_2030() - Duration::from_secs(early), &no_env)
+    };
+    assert!(
+        at(300).is_ok(),
+        "a clock 300 s early is inside the tolerance"
+    );
+    let why = at(301)
+        .expect_err("a clock 301 s early is past it")
+        .join("\n");
+    assert!(why.contains("BUSBAR-3137"), "{why}");
+    assert!(why.contains("not valid yet"), "{why}");
+}
+
+/// The published host-name bound is 253 bytes: a `*.corp.example` entry with a client identity
+/// applies to a 253-byte name under it, and a 254-byte name under it names no entry.
+#[test]
+fn name_max_admits_253_bytes_and_refuses_254() {
     let private = ca("Client CA");
     let (chain, key) = private.issue("busbar-client");
-    let cert = pem_of("CERTIFICATE", chain[0].as_ref());
-    let key_pem = pem_of("PRIVATE KEY", key.secret_der());
     let s = build(&format!(
-        "destinations:\n  - match: '*.corp.example'\n    trust_anchors: [{}]\n    client_identity: {{ cert: {}, key: {} }}\n",
+        "destinations:\n  - match: \"*.corp.example\"\n    trust_anchors: [{}]\n    client_identity: {{ cert: {}, key: {} }}\n",
         inline(&private.pem()),
-        inline(&cert),
-        inline(&key_pem)
+        inline(&pem_of("CERTIFICATE", chain[0].as_ref())),
+        inline(&pem_of("PRIVATE KEY", key.secret_der()))
     ))
     .expect("identity accepted");
-    let at = name_under_corp(super::NAME_MAX);
-    assert!(s.has_client_identity(&at), "a 253-byte name is indexed");
-    let over = name_under_corp(super::NAME_MAX + 1);
-    assert_eq!(
-        s.matched(&over),
-        ["*.corp.example"],
-        "the entry itself matches the longer name as written"
+    let label = "d".repeat(63);
+    let name = |last: usize| format!("{label}.{label}.{label}.{}.corp.example", "d".repeat(last));
+    assert_eq!(name(48).len(), 253);
+    assert_eq!(name(49).len(), 254);
+    assert!(s.has_client_identity("x.corp.example"), "the entry applies");
+    assert!(
+        s.has_client_identity(&name(48)),
+        "a 253-byte name is matched"
     );
     assert!(
-        !s.has_client_identity(&over),
-        "a 254-byte name names no client-identity entry"
+        !s.has_client_identity(&name(49)),
+        "a 254-byte name names no entry"
     );
 }

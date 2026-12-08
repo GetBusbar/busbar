@@ -193,7 +193,7 @@ async fn retained_native_chain_snapshots_request_and_rejects_before_replay() {
         native: false,
     });
     let owners = Arc::new(Owners(AtomicUsize::new(0), AtomicBool::new(false)));
-    let chain = NativeChain::operator(
+    let chain = Arc::new(NativeChain::operator(
         vec![
             instance(41, Arc::clone(&first)),
             instance(42, Arc::clone(&second)),
@@ -204,7 +204,7 @@ async fn retained_native_chain_snapshots_request_and_rejects_before_replay() {
             replay: owners.clone(),
             cache: Arc::new(Verdicts::new(VerdictPolicy::DEFAULT)),
         }),
-    );
+    ));
     let cx = CallCx {
         deadline: std::time::Instant::now() + Duration::from_secs(30),
         request_id: 1,
@@ -212,27 +212,24 @@ async fn retained_native_chain_snapshots_request_and_rejects_before_replay() {
         mono_ns: 0,
         ledger: busbar_ports::ledger::LedgerKey::NONE,
     };
-    let future = {
+    let request = {
         let body = b"body".to_vec();
-        chain.verify(
-            cx,
-            &AuthIn {
-                method: "POST",
-                path: "/resource",
-                query: "",
-                authority: "node",
-                headers: &[],
-                peer: "peer",
-                tls_peer_cert: b"certificate",
-                body: &body,
-                now_s: 1,
-            },
-        )
+        charged_test_request(&AuthIn {
+            method: "POST",
+            path: "/resource",
+            query: "",
+            authority: "node",
+            headers: &[],
+            peer: "peer",
+            tls_peer_cert: b"certificate",
+            body: &body,
+            now_s: 1,
+        })
     };
-    assert!(matches!(
-        future.await,
-        ChainEnd::PolicyRejected { instance: 42, .. }
-    ));
+    let PreparedAnswer::Identity(prepared) = chain.prepare(cx, request).await.unwrap() else {
+        panic!("prepared identity")
+    };
+    assert!(prepared.authorize(1).is_err(), "no binding admits it");
     assert_eq!(first.calls.load(Ordering::SeqCst), 1);
     assert_eq!(second.calls.load(Ordering::SeqCst), 1);
     assert_eq!(owners.0.load(Ordering::SeqCst), 0);

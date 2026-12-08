@@ -2254,3 +2254,39 @@ fn a_record_from_an_unverified_path_never_reaches_the_sessions_association() {
     assert!(r.sends().iter().all(|(to, _)| *to != far(2)));
     assert_eq!(r.s.dropped(), 1);
 }
+
+/// The published line bound is 64 media lines per session: of 65 media heads the transport states, the first
+/// 64 are recorded (each handed up as its stream-kind head, the 64th on line 63) and the 65th is not.
+#[test]
+fn max_lines_admits_64_and_refuses_65() {
+    assert_eq!(MAX_LINES, 64);
+    let heads: Vec<Out> = (1..=65_u64)
+        .map(|stream| Out::Head {
+            stream,
+            pairs: vec![("kind", "audio")],
+        })
+        .collect();
+    let mut r = rig(Setup {
+        replies: vec![(When::Rendezvous, heads)],
+        ..Setup::default()
+    });
+    r.offer();
+    let recorded: Vec<(u32, Vec<u8>)> = r
+        .pieces()
+        .into_iter()
+        .filter(|(flags, _)| *flags == plane::P_HEAD)
+        .collect();
+    assert_eq!(recorded.len(), 64, "64 lines are recorded");
+    assert_eq!(
+        recorded[63].1,
+        stream_kind_head(
+            64,
+            plane::SK_MEDIA,
+            63,
+            "audio",
+            &pairs(&[("kind", "audio")])
+        )
+    );
+    assert_eq!(r.s.stream_kind(64), Some(plane::SK_MEDIA));
+    assert_eq!(r.s.stream_kind(65), None, "the 65th line is not recorded");
+}
