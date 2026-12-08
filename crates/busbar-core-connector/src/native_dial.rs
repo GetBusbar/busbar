@@ -1088,11 +1088,14 @@ impl NativeConnection {
         if self.closing || !self.session.as_ref().is_some_and(TransportConn::is_live) {
             return true;
         }
-        let Some(due) = self.wake.as_ref().map(|wake| wake.deadline().into_std()) else {
-            return true;
-        };
-        // A wake further off (the request ceiling, a keep-alive) is no turn owed for bytes held now.
-        due.saturating_duration_since(self.now().0) > WAKE_NOW
+        !self.turn_owed()
+    }
+
+    /// The framer asked to be woken at once. A wake further off (the request ceiling, a keep-alive) is no turn owed
+    /// for bytes held now.
+    fn turn_owed(&mut self) -> bool {
+        let due = self.wake.as_ref().map(|wake| wake.deadline().into_std());
+        due.is_some_and(|due| due.saturating_duration_since(self.now().0) <= WAKE_NOW)
     }
 
     /// Whether the next read of `stream` will not pend: a piece is waiting, or the connection failed or
@@ -1336,13 +1339,16 @@ impl NativeConnection {
         }
         // The target's TLS writes nothing until the tunnel under it is open.
         self.drain_target()?;
-        self.write_ready(cx)?;
-        let handed = self.read_ready(cx)?;
+        let wrote = self.write_ready(cx);
+        self.unless_closed(wrote)?;
+        let read = self.read_ready(cx);
+        let handed = self.unless_closed(read)?;
         // What the reads queued goes out in this same drive: the proxy's answer that opens a tunnel
         // queues the target's ClientHello, and a handshake record queues the answer to it. Nothing the
         // far end sends can wake the drive before those bytes reach it, so they are written now.
         if !self.out.is_empty() {
-            self.write_ready(cx)?;
+            let wrote = self.write_ready(cx);
+            self.unless_closed(wrote)?;
         }
         if self.phase == Phase::Handshaking {
             self.finish_handshake()?;
@@ -1606,7 +1612,8 @@ impl NativeConnection {
             // The far end is done: what follows its close_notify is never read.
             self.eof = true;
         }
-        if cut && self.cause.is_none() {
+        let cut = cut && self.cause.is_none();
+        if cut {
             // What was handed up stands (a reader takes its waiting pieces first); what had not ended fails
             // with this cause, and the connection is never kept.
             self.cause = Some(ConnCause {
@@ -1642,7 +1649,17 @@ impl NativeConnection {
         if ended && self.session.as_ref().is_some_and(TransportConn::is_live) {
             self.ingest(&[])?;
         }
-        Ok(self.arrived > before)
+        let handed = self.arrived > before;
+        // A cut carrier is not the failure while the turns the framer owes would frame the far end's close.
+        if cut
+            && self.frames_messages()
+            && self.phase == Phase::Open
+            && !self.closing
+            && self.far_close_after_turns()
+        {
+            self.cause = None;
+        }
+        Ok(handed)
     }
 
     fn ingest(&mut self, bytes: &[u8]) -> Result<(), NativeFailure> {
@@ -1670,6 +1687,12 @@ impl NativeConnection {
             // The framer's CLOSE ended the session: its timer is not called.
             return Ok(false);
         }
+        self.turn()
+    }
+
+    /// One `timer` of the framer; `Ok(true)` = a piece was handed up.
+    fn turn(&mut self) -> Result<bool, NativeFailure> {
+        self.wake = None;
         let before = self.arrived;
         let at = self.now().0;
         if let Some(session) = self.session.as_mut() {
@@ -1881,6 +1904,75 @@ impl NativeConnection {
             self.socket_took();
         }
         Ok(())
+    }
+
+    /// The far end's close is in hand (C-45): the session is closing and the last of what waits for the reader (of
+    /// `stream`, or of any stream) is an end or a reset, so Busbar did not choose the close.
+    fn far_end_closed(&self, stream: Option<u64>) -> bool {
+        let last = |(id, one): (&u64, &Stream)| {
+            stream.is_none_or(|only| only == *id)
+                && matches!(one.inbox.back(), Some(Inbound::End | Inbound::Reset(_)))
+        };
+        self.closing && self.lanes.iter().any(last)
+    }
+
+    /// Gives the framer the turns it asks for at once, while they move something (at most 64), then says whether the
+    /// far end's close is in hand: if so what is queued goes nowhere. One path for a failed socket and a cut carrier.
+    fn far_close_after_turns(&mut self) -> bool {
+        let mut moved = None;
+        for _ in 0..64 {
+            if self.closing || moved == Some((self.arrived, self.out.len())) {
+                break;
+            }
+            moved = Some((self.arrived, self.out.len()));
+            // Its own clock reading: the reads before may have taken longer than a wake counts as now.
+            self.drive();
+            if !self.turn_owed() || self.turn().is_err() {
+                break;
+            }
+        }
+        let closed = self.far_end_closed(None);
+        if closed {
+            self.out.clear();
+        }
+        closed
+    }
+
+    /// What a write or a read of the socket `met`, except that on an open message wire its failure never hides a
+    /// close the far end had already sent (C-45): what it sent is read first, whatever still waits for a reader, and
+    /// with its close in hand what is queued goes nowhere and the close stands. With none the failure does.
+    ///
+    /// Bounded: all that was in the socket at the failure fits its receive buffer, and no more than that is read;
+    /// then the framer is given the turns it asks for at once, while they move something.
+    fn unless_closed<T: Default>(
+        &mut self,
+        met: Result<T, NativeFailure>,
+    ) -> Result<T, NativeFailure> {
+        if met.is_ok() || !self.frames_messages() || self.phase != Phase::Open {
+            return met;
+        }
+        let mut room = self.sock.socket().recv_buffer_size().unwrap_or(0);
+        let mut chunk = SecureVec::zeroed(READ_CHUNK);
+        while !self.closing && !self.eof && room > 0 {
+            let want = room.min(READ_CHUNK);
+            // Straight from the socket: neither the reader's backlog nor a readiness not yet seen holds it back.
+            let Ok(n) = (&*self.sock.socket()).read(&mut chunk[..want]) else {
+                break;
+            };
+            if self.feed(&chunk[..n], n == 0).is_err() {
+                break;
+            }
+            self.eof |= n == 0;
+            room -= n;
+        }
+        if self.far_close_after_turns() {
+            return Ok(T::default());
+        }
+        // A cut met on the way is not why the connection failed; a close Busbar chose keeps its own cause.
+        if !self.closing {
+            self.cause = None;
+        }
+        met
     }
 
     /// What a stream's leave queued (its reset, its end's credit) goes to the socket now: one non-blocking

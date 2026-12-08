@@ -21,20 +21,22 @@
 
 use std::sync::Arc;
 
-use busbar_contract::caps::{CallId, OriginKind};
+use busbar_contract::caps::{CallId, OriginKind, ReasonCode};
 use busbar_contract::records::VirtualKey;
-use busbar_contract::UnitKey;
+use busbar_contract::{Count, UnitKey};
 
 pub use super::money::NativeOrdinaryTerminalSlot;
 use super::money::{FeeRefund, PlaneMoney, UnitEnd, UnitMoney};
-use super::port::Unit;
+use super::port::{PortSeat, Unit};
 use super::port_money::PortMoney;
 use super::request_admission::{AdmittedRequest, CommittingRequest};
+use super::usage::UnitEstimates;
 use super::AuditSink;
-use super::{NativeAdmissionError, ParentMoney};
+use super::NativeAdmissionError;
 use crate::cost::CostBasis;
 use crate::door::UnitKeyMint;
-use crate::governance::{AdmitGrant, GovState, LimitBlocked};
+use crate::governance::{AdmitGrant, GovState, HoldAt, LimitBlocked};
+use crate::host_services::InvocationContext;
 use crate::registry::Generation;
 use crate::teller::UnitCtx;
 use busbar_kernel_ledger::cost::FeeUnits;
@@ -201,17 +203,6 @@ impl PortBilling {
         slot.checkpoint_confirmed(&self.money)
     }
 
-    pub fn admit_existing_child(
-        &self,
-        request: CommittingRequest,
-        parent: &ParentMoney,
-        classes: Arc<[String]>,
-        fee: FeeRefund,
-    ) -> Result<AdmittedRequest, NativeAdmissionError> {
-        self.money
-            .admit_existing_child(request, parent, classes, fee)
-    }
-
     /// Admits the request and opens it as a unit. A refusal (`LimitBlocked`) opened nothing and charged nothing.
     #[expect(
         clippy::result_large_err,
@@ -229,23 +220,25 @@ impl PortBilling {
         // The seat's instance lane is the unit's member set and its first lane: the lane shares it.
         let member_set: Arc<str> = Arc::from(lane.as_str());
         let grant = admit_declared(&self.gov, &cost, &key, &member_set, arrived, fee_units)?;
-        let unit = self.keys.mint();
-        let charge = grant.charge().clone();
-        self.money.open_admitted(
-            unit,
-            UnitMoney {
-                key,
-                cost,
-                lane: super::money::Lane::shared(lane),
-                member_set,
-                classes: Arc::clone(&classes),
-                arrived,
-                fee: FeeRefund::PlaneFeeUnits(Arc::default()),
-                charge,
-            },
-            Arc::new(grant),
-        );
-        Ok(self.unit(unit, classes))
+        let money = UnitMoney {
+            key,
+            cost,
+            lane: super::money::Lane::shared(lane),
+            member_set,
+            classes,
+            arrived,
+            fee: FeeRefund::PlaneFeeUnits(Arc::default()),
+            charge: Default::default(),
+        };
+        Ok(self.opened(money, grant))
+    }
+
+    /// A fresh unit, open on `grant` (whose charge is the unit's).
+    fn opened(&self, money: UnitMoney, grant: AdmitGrant) -> Unit {
+        let unit = self.unit(self.keys.mint(), Arc::clone(&money.classes));
+        self.money
+            .open_admitted(unit.ctx.key, money, Arc::new(grant));
+        unit
     }
 
     fn unit(&self, unit: UnitKey, classes: Arc<[String]>) -> Unit {
@@ -295,23 +288,74 @@ impl PortBilling {
             Arc::clone(&classes),
             FeeRefund::PlaneFeeUnits(Arc::default()),
         )?;
-        Ok(Unit {
-            money: PortMoney::new(
-                Arc::clone(&self.money) as Arc<dyn super::cancel::MoneySeam>,
-                classes,
-                Arc::clone(&self.audit),
-            ),
-            ctx: UnitCtx {
-                call: CallId::UNBOUND,
-                key: child,
-                origin: OriginKind::Nested { parent },
-                session: None,
-                generation: Generation::FIRST,
-                admin_listener: false,
-                kernel_verb_only: false,
-            },
-            journal: self.journal.clone(),
-        })
+        let mut unit = self.unit(child, classes);
+        unit.ctx.origin = OriginKind::Nested { parent };
+        Ok(unit)
+    }
+
+    /// Open the one child a hook of `parent` asked for, walking `member` alone on `seat`'s `route`.
+    ///
+    /// Asked while the parent's money is admitted, it shares that admission ([`Self::child`]). A gate asks before
+    /// then, when there is nothing to share: the child is a request of the caller's own, admitted as one that names
+    /// `member` is. Every limit of the key's chain is judged for it, the estimates are held at the member's price, its
+    /// route's fees are charged, and it is settled and billed whatever its parent comes to.
+    ///
+    /// # Errors
+    /// The limit that refuses it, or a member the rate card in force does not price. Nothing was opened or charged.
+    pub fn hook_child(
+        &self,
+        parent: &InvocationContext,
+        seat: &PortSeat,
+        route: u32,
+        member: &str,
+    ) -> Result<Unit, ReasonCode> {
+        let key = parent.principal().ok_or(ReasonCode::Unpriced)?;
+        let classes = seat.driver.usage_classes();
+        let parent_unit = UnitKey::new(parent.unit());
+        let Some((cost, arrived)) = parent.unasked_terms() else {
+            return self.child(parent_unit, key, &seat.lane, classes);
+        };
+        let mounted = seat.driver.mounted.get(&route);
+        let record = &mounted.ok_or(ReasonCode::Unpriced)?.record;
+        let charges = record.charges_money();
+        let walk = seat.upstream.as_ref().ok_or(ReasonCode::Unpriced)?;
+        let lane = walk.bound_lane(member).ok_or(ReasonCode::Unpriced)?;
+        if charges && cost.lane_unpriced(&lane) {
+            return Err(ReasonCode::Unpriced);
+        }
+        let estimates = UnitEstimates::of(&seat.driver.classes);
+        let mut held = smallvec::SmallVec::<[(&str, Count); 8]>::new();
+        held.extend(estimates.each());
+        let grant = self
+            .gov
+            .try_admit_route_held(
+                cost,
+                key,
+                &lane,
+                *arrived,
+                None,
+                record.fee_units(),
+                charges,
+                &held,
+                HoldAt::Member(&lane),
+            )
+            .map_err(|blocked| blocked.reason())?;
+        let money = UnitMoney {
+            key: Arc::clone(key),
+            cost: Arc::clone(cost),
+            lane: super::money::Lane::shared(seat.lane.clone()),
+            member_set: lane,
+            classes,
+            arrived: *arrived,
+            fee: FeeRefund::PlaneFeeUnits(seat.driver.fee_units_charged(&record.charges)),
+            charge: Default::default(),
+        };
+        let mut unit = self.opened(money, grant);
+        unit.ctx.origin = OriginKind::Nested {
+            parent: parent_unit,
+        };
+        unit.money.bind_charges(record.charges.clone());
+        Ok(unit)
     }
 
     /// Caps one freshly opened unit's spend at `ceiling_micros` ([`PlaneMoney::limit_unit_spend`]): a
