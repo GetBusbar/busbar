@@ -697,3 +697,7 @@ pub(crate) fn adopt<S>(
 #[cfg(test)]
 #[path = "tests/listener_native_handover.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/adopted_head_max.rs"]
+mod adopted_head_max_tests;
