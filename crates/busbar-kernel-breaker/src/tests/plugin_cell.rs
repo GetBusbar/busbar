@@ -205,3 +205,15 @@ fn the_first_cooldown_is_the_base_and_each_failed_probe_doubles_it() {
         );
     }
 }
+
+/// CHANGELOG 1.6.0 "A wedged hook comes back": a hook instance's cell opens after three faults in a
+/// row, arms a 15 s cooldown, and each failed trial doubles it to the 120 s ceiling, the numbers the
+/// entry states.
+#[test]
+fn a_hook_opens_after_three_faults_and_backs_off_from_15_s_doubling_to_120_s() {
+    let cfg = plugin_cell_cfg(Kind::Hook);
+    assert_eq!(cfg.trip.mode, TripMode::Consecutive);
+    assert_eq!(cfg.trip.consecutive_n, 3);
+    assert_eq!(cfg.base_cooldown_secs, 15);
+    assert_eq!(cfg.max_cooldown_secs, 120);
+}

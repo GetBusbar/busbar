@@ -240,6 +240,9 @@ struct State {
 pub struct FakeNeeds {
     #[cfg(feature = "target-sockets")]
     sockets: Option<crate::sockets::SocketTargets>,
+    /// The case's live origins (`with_live_fetch`): a FETCH to one goes to the real server.
+    #[cfg(feature = "target-fetch")]
+    live: Option<crate::live_fetch::LiveFetch>,
     state: Mutex<State>,
     scrubbing: bool,
     slots: Option<Arc<busbar_plugin_loader::instance::SlotTable>>,
@@ -569,7 +572,8 @@ impl State {
         })
     }
 
-    fn fetch(&mut self, cx: &Caller<'_>, n: FetchNeed<'_>) -> Result<FetchReply, NeedErr> {
+    /// Record one FETCH as the plugin made it (every FETCH, scripted or live) and apply `deny`.
+    fn note_fetch(&mut self, cx: &Caller<'_>, n: FetchNeed<'_>) -> Result<(), NeedErr> {
         if cx.chain == 0 {
             return Err(NeedErr::Invalid);
         }
@@ -594,6 +598,11 @@ impl State {
         if self.denies(n.url) {
             return Err(NeedErr::Denied);
         }
+        Ok(())
+    }
+
+    fn fetch(&mut self, cx: &Caller<'_>, n: FetchNeed<'_>) -> Result<FetchReply, NeedErr> {
+        self.note_fetch(cx, n)?;
         let at = self
             .fetches
             .iter()
@@ -799,6 +808,11 @@ impl Needs for FakeNeeds {
         n: FetchNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
+        #[cfg(feature = "target-fetch")]
+        if let Some(live) = self.live.as_ref().filter(|live| live.carries(n.url)) {
+            self.lock().note_fetch(cx, n)?;
+            return live.fetch(cx, n, res).await;
+        }
         let answer = self.lock().fetch(cx, n)?;
         match answer {
             FetchReply::Ready {
@@ -902,6 +916,30 @@ pub(crate) struct ReadAnswer {
 }
 
 impl FakeNeeds {
+    /// Carry every FETCH to one of `live`'s origins to the real server (`crate::live_fetch`). A scripted or parked
+    /// FETCH on a live origin is refused: a URL is live or scripted, never both.
+    ///
+    /// # Errors
+    /// A live target is already set, or a FETCH scripted so far names one of its origins.
+    #[cfg(feature = "target-fetch")]
+    pub fn with_live_fetch(mut self, live: crate::live_fetch::LiveFetch) -> Result<Self, String> {
+        if self.live.is_some() {
+            return Err("one live FETCH target per case".to_owned());
+        }
+        if self.lock().fetches.iter().any(|f| live.carries(&f.url)) {
+            return Err(
+                "a scripted or parked FETCH names a live origin: a URL is live or scripted, never both"
+                    .to_owned(),
+            );
+        }
+        self.live = Some(live);
+        Ok(self)
+    }
+    /// The live FETCH target, when the case states one (the binder binds its trust anchors).
+    #[cfg(feature = "target-fetch")]
+    pub(crate) fn live_fetch(&self) -> Option<&crate::live_fetch::LiveFetch> {
+        self.live.as_ref()
+    }
     #[cfg(feature = "target-sockets")]
     pub fn with_sockets(
         mut self,

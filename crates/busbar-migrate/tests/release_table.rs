@@ -697,3 +697,30 @@ impl<'de> de::VariantAccess<'de> for Probe<'_> {
         de::Deserializer::deserialize_struct(self, "", fields, visitor)
     }
 }
+
+/// MIG-backup-N (docs/migration-1.6.md "What is kept, and how to go back"): format 0 is the format
+/// only 1.5.x wrote, so its kept copy is `config.yaml.1.5.5` whether or not the file carries a
+/// literal `config_version: 0`; the guide's table says so, and `.vN` is for N of 1 or more.
+#[test]
+fn the_guide_names_the_format_zero_copy_as_the_binary_does() {
+    let guide = include_str!("../../../docs/migration-1.6.md");
+    let row = |copy: &str| {
+        let rows: Vec<&str> = guide
+            .lines()
+            .filter(|line| line.starts_with('|') && line.contains(copy))
+            .collect();
+        assert_eq!(rows.len(), 1, "one kept-copy row for {copy}: {rows:?}");
+        rows[0]
+    };
+    let zero = row(&format!("`config.yaml{}`", upgrade::backup_suffix(0)));
+    assert!(
+        zero.contains("unstamped") && zero.contains("`config_version: 0`"),
+        "the format 0 row covers both an unstamped file and an explicit stamp 0: {zero}"
+    );
+    let stamped = row("`config.yaml.vN`");
+    assert!(
+        stamped.contains("N of 1 or more"),
+        "the .vN row starts at format 1: {stamped}"
+    );
+    assert_eq!(upgrade::backup_suffix(1), ".v1");
+}

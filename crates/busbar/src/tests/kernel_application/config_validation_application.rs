@@ -1871,6 +1871,46 @@ fn test_a_dropped_metadata_entry_lifts_no_real_target() {
 }
 
 #[test]
+fn test_metadata_list_entries_and_destinations_meet_at_the_canonical_ascii_host() {
+    let fullwidth = "\u{ff11}\u{ff10}.\u{ff19}\u{ff19}.\u{ff19}\u{ff19}.\u{ff19}\u{ff19}";
+    for (entry, destination) in [
+        (
+            "Metadata.MyCloud.Example.",
+            "https://metadata.mycloud.example/",
+        ),
+        (
+            "metadata.mycloud.example",
+            "https://METADATA.MyCloud.Example./x",
+        ),
+        ("b\u{fc}cher.example", "https://xn--bcher-kva.example/"),
+        ("xn--bcher-kva.example", "https://B\u{dc}CHER.Example/"),
+        (fullwidth, "https://10.99.99.99/"),
+        (
+            "10.99.99.99",
+            "https://\u{ff11}\u{ff10}.\u{ff19}\u{ff19}.\u{ff19}\u{ff19}.\u{ff19}\u{ff19}/",
+        ),
+    ] {
+        assert!(
+            ssrf_blocked_host(destination, &[], false, &[entry.to_string()]).is_some(),
+            "entry `{entry}` and destination `{destination}` name one canonical ASCII host"
+        );
+    }
+    assert!(
+        ssrf_blocked_host(
+            "https://other.example/",
+            &[],
+            false,
+            &[
+                "Metadata.MyCloud.Example.".to_string(),
+                fullwidth.to_string()
+            ]
+        )
+        .is_none(),
+        "an entry matches only the host it spells"
+    );
+}
+
+#[test]
 fn test_a_cidr_metadata_entry_is_refused_with_the_1_5_5_text() {
     let mut cfg = no_host_entries_baseline();
     cfg.blocked_metadata_hosts = vec!["169.254.0.0/16".to_string()];

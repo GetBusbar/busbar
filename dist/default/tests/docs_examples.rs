@@ -288,3 +288,37 @@ fn readme_startup_probe_covers_the_first_start_wait() {
         "docs/operations.md has no `First start with several replicas` section"
     );
 }
+
+/// CHANGELOG "The Windows platform gaps are written down" and "Windows now drains in-flight requests on
+/// an orderly stop": the operations guide states, under "Running on Windows", that Unix mode bits do not
+/// protect operator files or the plugin staging directory there, that a config path must be chosen, what
+/// an `env_clear`ed stdio child must name, and which stop events drain.
+#[test]
+fn operations_guide_states_the_windows_platform_gaps() {
+    let operations = std::fs::read_to_string(repo_root().join("docs/operations.md"))
+        .expect("read docs/operations.md");
+    let (_, windows) = operations
+        .split_once("### Running on Windows")
+        .expect("docs/operations.md has a `Running on Windows` section");
+    let windows = windows
+        .split_once("\n## ")
+        .map_or(windows, |(section, _)| section);
+    for stated in [
+        "Unix mode bits do not apply",
+        "Plugin staging",
+        "**Select an explicit config path.**",
+        "`BUSBAR_CONFIG`",
+        "The default `/etc/busbar/config.yaml` is not a Windows path",
+        "The child's environment is cleared.",
+        "`SystemRoot`/`windir`",
+        "`CTRL_BREAK`",
+        "`CTRL_CLOSE`",
+        "`CTRL_SHUTDOWN`",
+        "`TerminateProcess`",
+    ] {
+        assert!(
+            windows.contains(stated),
+            "the Windows section of docs/operations.md must state {stated:?}"
+        );
+    }
+}

@@ -211,6 +211,44 @@ mod e2e_catalog_scope {
         }
     }
 
+    /// D316-3: `GET /v1/models/<model>` answers the OpenAI model object for a name in the caller's
+    /// visible catalog, and `404 model_not_found` (an `invalid_request_error`) for any other name.
+    #[test]
+    fn a_visible_name_retrieves_its_openai_model_object_and_any_other_is_404_model_not_found() {
+        let upstream = Scripted::start(200, &chat_answer(1, 1));
+        let (node, _, scoped) = scoped_node("catalog-retrieve", &upstream);
+
+        let found = list(&node, &format!("/v1/models/{GRANTED_POOL}"), &scoped.token);
+        assert_eq!(found.status, 200, "{}", found.text());
+        let object = found.json();
+        assert_eq!(
+            object["object"].as_str(),
+            Some("model"),
+            "the answer is an OpenAI model object: {object}"
+        );
+        assert_eq!(
+            object["id"].as_str(),
+            Some(GRANTED_POOL),
+            "the model object names the retrieved model: {object}"
+        );
+
+        for name in [WITHHELD_POOL, "no-such-model"] {
+            let missing = list(&node, &format!("/v1/models/{name}"), &scoped.token);
+            assert_eq!(missing.status, 404, "/v1/models/{name}: {}", missing.text());
+            let body = missing.json();
+            assert_eq!(
+                body["error"]["code"].as_str(),
+                Some("model_not_found"),
+                "/v1/models/{name}: {body}"
+            );
+            assert_eq!(
+                body["error"]["type"].as_str(),
+                Some("invalid_request_error"),
+                "/v1/models/{name}: {body}"
+            );
+        }
+    }
+
     #[test]
     fn every_name_a_scoped_key_is_shown_it_can_call_and_every_withheld_name_is_refused_undialled() {
         let upstream = Scripted::start(200, &chat_answer(1, 1));

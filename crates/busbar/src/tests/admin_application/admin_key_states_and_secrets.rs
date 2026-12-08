@@ -877,3 +877,166 @@ async fn a_mint_refuses_the_retired_flag_and_an_undeclared_issued_kind_and_reads
     handle.abort();
     println!("{WITNESS}");
 }
+
+/// G13: a recoverable credential is stored sealed under the at-rest key `auth.signing_key`
+/// derives; a node with no `auth.signing_key` refuses every mint `409 conflict` (`no_signing_key`)
+/// before any write: after two refused mints the key list is still empty.
+#[tokio::test]
+async fn a_mint_with_no_signing_key_answers_409_no_signing_key_and_writes_nothing() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_3D6A0F81C25E";
+    const WITNESS: &str = "actual root case a_mint_with_no_signing_key_answers_409_no_signing_key_and_writes_nothing completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "a_mint_with_no_signing_key_answers_409_no_signing_key_and_writes_nothing-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    // No `auth.signing_key`: nothing can be signed, and no at-rest key can be derived.
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (addr, handle, _book) =
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    let client = reqwest::Client::new();
+    let keys_url = format!("http://{addr}/api/v1/admin/keys");
+
+    for body in [
+        json::json!({"name": "plain"}),
+        json::json!({"name": "again"}),
+    ] {
+        let refused = client
+            .post(&keys_url)
+            .header("authorization", "Bearer admintok")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status().as_u16(), 409, "{body}");
+        let refused = json::parse_value(&refused.bytes().await.unwrap()).unwrap();
+        assert_eq!(
+            refused["error"]["code"].as_str(),
+            Some("conflict"),
+            "{body}: {refused}"
+        );
+        assert_eq!(
+            refused["error"]["reason"].as_str(),
+            Some("no_signing_key"),
+            "{body}: {refused}"
+        );
+        assert!(
+            refused["token"].is_null() && refused["issued"].is_null(),
+            "a refusal carries no token and no credential: {refused}"
+        );
+    }
+
+    let listed = json::parse_value(
+        &client
+            .get(&keys_url)
+            .header("authorization", "Bearer admintok")
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        listed["items"].as_array().map(|items| items.len()),
+        Some(0),
+        "a refused mint writes nothing: {listed}"
+    );
+
+    handle.abort();
+    println!("{WITNESS}");
+}
+
+/// CHANGELOG 1.6.0 (the issued-credential mint): a mint that names an issued kind needs
+/// `auth.signing_key`; without one `POST /api/v1/admin/keys` answers `409 conflict` and writes nothing.
+#[tokio::test]
+async fn an_issued_kind_mint_without_a_signing_key_answers_409_and_writes_nothing() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_5C1D9A7E3B20";
+    const WITNESS: &str = "actual root case an_issued_kind_mint_without_a_signing_key_answers_409_and_writes_nothing completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "an_issued_kind_mint_without_a_signing_key_answers_409_and_writes_nothing-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    let _issuer = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "auth",
+        "BUSBAR_TEST_REF_AUTH_IO_CDYLIB",
+    );
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator] },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (addr, handle, _book) =
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    let client = reqwest::Client::new();
+
+    let refused = client
+        .post(format!("http://{addr}/api/v1/admin/keys"))
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "acme-issued", "issue": ["ref-io-key"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status().as_u16(), 409);
+    let body = json::parse_value(&refused.bytes().await.unwrap()).unwrap();
+    assert!(
+        body["issued"].is_null() && body["token"].is_null(),
+        "nothing is minted: {body}"
+    );
+
+    let listed = json::parse_value(
+        &client
+            .get(format!("http://{addr}/api/v1/admin/keys"))
+            .header("authorization", "Bearer admintok")
+            .send()
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        listed["items"].as_array().map(|items| items.len()),
+        Some(0),
+        "the refused mint wrote no key: {listed}"
+    );
+
+    handle.abort();
+    println!("{WITNESS}");
+}

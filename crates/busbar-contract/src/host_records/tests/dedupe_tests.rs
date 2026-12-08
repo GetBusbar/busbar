@@ -453,3 +453,25 @@ fn narrow_quantity_receipts_conflict_without_applying() {
         }
     }
 }
+
+#[test]
+fn a_reused_op_id_is_reported_as_store_opid_conflict() {
+    let mut log = Log::default();
+    assert_eq!(
+        log.raw(id(7), &Dedupe::usage(&[("b", 60, delta(1))])),
+        Ok(())
+    );
+    assert_eq!(
+        log.raw(id(7), &Dedupe::usage(&[("b", 60, delta(3))])),
+        Err(OpRefused::Conflict)
+    );
+    assert_eq!(log.applied, 1, "the first write under the op_id stands");
+    assert_eq!(
+        crate::host_records::DIAG_OPID_CONFLICT,
+        "STORE_OPID_CONFLICT"
+    );
+    assert_eq!(
+        crate::host_records::RecordFailure::Conflict.to_string(),
+        "STORE_OPID_CONFLICT"
+    );
+}

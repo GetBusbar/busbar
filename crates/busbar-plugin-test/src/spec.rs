@@ -98,12 +98,14 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use busbar_contract::json::{
-    self, json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map,
-    SchemaCheck, Value,
+    self, json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map, Value,
 };
 
 #[path = "spec_idl.rs"]
 mod idl;
+// Vendor documents need the whole JSON Schema language: a test-only jsonschema validator, not the
+// shipped in-house subset.
+use crate::full_schema::SchemaCheck;
 
 /// Why a document, a table or a case was refused. It names the file and what is wrong with it.
 #[derive(Debug, Clone, PartialEq, Eq)]

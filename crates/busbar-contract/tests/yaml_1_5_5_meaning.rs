@@ -1146,6 +1146,25 @@ fn an_alias_bomb_is_refused_even_in_ignored_fields() {
     assert!(refused.to_string().contains("budget"), "{refused}");
 }
 
+/// The owner-accepted U+0085 difference (2026-11-15, YAML-NEL): the YAML 1.2 reader treats a NEL
+/// character as content, never as the line break libyaml read it as.
+#[test]
+fn a_nel_character_is_content_not_a_line_break() {
+    for doc in [
+        "name: a\u{85}b\n",
+        "name: 'a\u{85}b'\n",
+        "name: \"a\u{85}b\"\n",
+    ] {
+        assert_eq!(
+            yaml::from_str::<Named>(doc).unwrap(),
+            Named {
+                name: "a\u{85}b".to_owned()
+            },
+            "{doc:?}"
+        );
+    }
+}
+
 /// test_error: inputs 1.5.5 refused, by kind: syntax, wrong type, missing, unknown anchor, more
 /// than one document, a core tag on a value it cannot mean, wrong length. Refusal only, not
 /// wording.

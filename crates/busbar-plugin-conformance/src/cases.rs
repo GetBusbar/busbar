@@ -176,6 +176,9 @@ pub struct Needs {
     pub sockets: Option<Sockets>,
     /// One FETCH (method, URL) that parks until the step that reaches it is cancelled (`cancel` steps).
     pub park: Option<(String, String)>,
+    /// The loopback origins (`http(s)://<IP>:<port>`, `{env:BUSBAR_TEST_*}` allowed) whose FETCHes go live, over the
+    /// engine's own FETCH transport (`busbar_plugin_test::live_fetch`).
+    pub fetch_live: Vec<String>,
 }
 
 pub enum AuthExpect {
@@ -1072,11 +1075,13 @@ fn needs(n: Option<&Node>, at: &str) -> Result<Needs, Error> {
             "records",
             "sockets",
             "park",
+            "fetch_live",
         ],
     )?;
     let mut needs = Needs {
         scrubbing: opt_bool(n, at, "scrubbing")?.unwrap_or(false),
         deny: strings(n, at, "deny")?,
+        fetch_live: strings(n, at, "fetch_live")?,
         ..Needs::default()
     };
     for (i, s) in tables(n, at, "secrets")?.iter().enumerate() {

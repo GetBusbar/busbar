@@ -54,6 +54,11 @@ path = "tests/shutdown_waits.rs"
 name = "release_build_has_no_test_support"
 path = "tests/release_build_has_no_test_support.rs"
 
+# DEPENDENCY HEALTH (7 Dec 2026): the release graph holds no rcgen or yasna (bit-vec CVE-2026-68510).
+[[test]]
+name = "release_graph_has_no_rcgen"
+path = "tests/release_graph_has_no_rcgen.rs"
+
 # RELEASE-ENGINE: core alone and the default distribution reach the loader's release mode only with `release-engine`.
 [[test]]
 name = "release_engine_feature"

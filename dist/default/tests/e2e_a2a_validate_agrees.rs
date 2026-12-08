@@ -233,3 +233,21 @@ fn trust_items_under_a_root_validate_and_boot() {
     assert!(valid, "--validate: {said}");
     boot(&node).unwrap_or_else(|log| panic!("rooted item approvals boot: {log}"));
 }
+
+/// CHANGELOG 1.6.0 (`agents.push.ca`): a `ca` that is not a usable PEM certificate is refused,
+/// by `--validate` as by boot.
+#[test]
+fn a_push_ca_that_is_not_a_usable_pem_certificate_is_refused_by_validate_and_by_boot() {
+    let section = format!(
+        "{}  push:\n    ca: \"not a pem certificate\"\n",
+        agents("jws_issuer_key")
+    );
+    let node = written("push-ca", &format!("{section}{}", trust("billing")));
+    let booted = boot(&node).expect_err("an unusable push CA is refused at boot");
+    let (valid, said) = validate(&node);
+    assert!(
+        !valid,
+        "--validate accepts what boot refuses: {said}\nboot: {booted}"
+    );
+    assert!(said.contains("ca"), "--validate names the key: {said}");
+}

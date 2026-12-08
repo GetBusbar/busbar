@@ -27,9 +27,9 @@
 //!
 //! [`parse_foreign`] is the one door through which a **third-party** type (one whose
 //! `Deserialize` we do not own) is filled: it reads numbers in binary64, so such a type sees
-//! `u64`/`i64`/`f64` and never sonic's exact-number token map. `SchemaCheck` (feature `schema`)
-//! and `Body` (feature `axum`) are built on it and on [`to_vec`]: JSON Schema and axum answers
-//! without our source naming another JSON library.
+//! `u64`/`i64`/`f64` and never sonic's exact-number token map. `Body` (feature `axum`) is built on it
+//! and on [`to_vec`]: axum answers without our source naming another JSON library. `SchemaCheck`
+//! (feature `json-schema`) is in-house over [`parse_typed`]: a closed subset of JSON Schema.
 //!
 //! [`Error`] reports an input-free reason and the parser position, with one exception: an unknown
 //! key (a typed read's `deny_unknown_fields`) is named, with its document path, escaped and bounded
