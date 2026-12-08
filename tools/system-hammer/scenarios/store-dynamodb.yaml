@@ -1,0 +1,75 @@
+name: store-dynamodb
+group: stores
+description: "openai>openai with keys auth (closed loop), the dynamodb store plugin against DynamoDB Local in docker (needs the plugin licence in BUSBAR_TEST_LICENCE_KEY)."
+plugins: [busbar-store-dynamodb]
+# Needs the plugin licence in the host environment as BUSBAR_TEST_LICENCE_KEY (a dev-tier licence
+# only verifies in a dev-tier build; a qa/rc build refuses it: the known qa licence blocker).
+# The table the plugin requires (pk S HASH, sk B RANGE, no indexes) is created over the emulator's
+# own API (it accepts any signature); DynamoDB Local has no PITR or deletion protection, so the
+# store settings turn those two requirements off.
+docker:
+  - var: DDB_PORT
+    image: "mirror.gcr.io/amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86"
+    port: 8000
+    args: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
+    init:
+      - |
+        curl -sf -X POST "http://127.0.0.1:{DDB_PORT}/" \
+          -H 'Content-Type: application/x-amz-json-1.0' \
+          -H 'X-Amz-Target: DynamoDB_20120810.CreateTable' \
+          -H 'Authorization: AWS4-HMAC-SHA256 Credential=local/20260101/us-east-1/dynamodb/aws4_request, SignedHeaders=host;x-amz-date, Signature=0' \
+          -H 'X-Amz-Date: 20260101T000000Z' \
+          -d '{"TableName":"busbar-store","BillingMode":"PAY_PER_REQUEST","AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"sk","AttributeType":"B"}],"KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}]}' >/dev/null
+env:
+  HAMMER_DDB_KEY: local
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+  store:
+    module: dynamodb
+    insecure_transport: { accept: plaintext, reason: "DynamoDB Local emulator in docker serves http only" }
+    settings:
+      license_secret: { env: BUSBAR_TEST_LICENCE_KEY }
+      region: us-east-1
+      table: busbar-store
+      input_budget: 1048576
+      auth_mode: static
+      access_key_id: { env: HAMMER_DDB_KEY }
+      secret_access_key: { env: HAMMER_DDB_KEY }
+      endpoint: "http://127.0.0.1:{DDB_PORT}"
+      require_pitr: false
+      require_deletion_protection: false
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
+matrix:
+  - { ingress: [openai], egress: [openai], key: "{KEY}", shape: { closed: 32 } }
