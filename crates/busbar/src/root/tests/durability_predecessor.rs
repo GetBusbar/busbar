@@ -386,3 +386,81 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     assert_eq!((stamp.from, stamp.to, stamp.sealer), (2, 2, node_b.id));
     stamp.verify(&sealer.key).unwrap();
 }
+
+// ---- PD-LIM2TA: the predecessor sealer's sign retry backoff cap (MAX_BACKOFF) ----
+
+/// A sealer over a fresh native fixture and a live Bootstrap signer. The stop sender and the
+/// fixture are returned so neither is dropped while the sealer naps.
+async fn lim_sealer(
+    node: u64,
+) -> (
+    NativeFixture,
+    tokio::sync::watch::Sender<bool>,
+    super::Sealer,
+) {
+    use super::{PredecessorInputs, Sealer};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    let fixture = NativeFixture::new(node).await;
+    let seed = [0x65; 32];
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let sealer = Sealer {
+        fence: PredecessorFence::new(Arc::clone(&fixture.core), "lim-backoff").unwrap(),
+        inputs: PredecessorInputs {
+            own: 12,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: "lim-backoff".into(),
+        handle: handles.boot,
+        book: None,
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: std::time::Instant::now(),
+    };
+    (fixture, stop_tx, sealer)
+}
+
+/// The backoff after one more failed sign, from `backoff`.
+async fn lim_next_backoff(
+    sealer: &mut super::Sealer,
+    backoff: std::time::Duration,
+) -> std::time::Duration {
+    let failure = super::SignFailure::Refused("lim".into());
+    match sealer.sign_failed(11, failure, backoff).await {
+        Ok(next) => next,
+        Err(_) => panic!("a refused sign is retried, never a stop"),
+    }
+}
+
+#[tokio::test]
+async fn lim_max_backoff_predecessor_at_limit_accepted() {
+    let (_fixture, _stop_tx, mut sealer) = lim_sealer(74).await;
+    assert_eq!(
+        lim_next_backoff(&mut sealer, super::MAX_BACKOFF / 2).await,
+        super::MAX_BACKOFF,
+        "doubling up to exactly MAX_BACKOFF is kept"
+    );
+}
+
+#[tokio::test]
+async fn lim_max_backoff_predecessor_over_limit_refused() {
+    let (_fixture, _stop_tx, mut sealer) = lim_sealer(75).await;
+    assert_eq!(
+        lim_next_backoff(&mut sealer, super::MAX_BACKOFF).await,
+        super::MAX_BACKOFF,
+        "a backoff that would double past MAX_BACKOFF is held at it"
+    );
+}

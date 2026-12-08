@@ -1091,3 +1091,61 @@ mod one_walk;
 /// M10 SW-A1: the cold-path native ordinary terminal against today's checkpoint (dark until SW).
 #[path = "native_ordinary_cold_tests.rs"]
 mod native_ordinary_cold_tests;
+
+// ---- PD-LIM2TA: a resource inventory's kind bound (MAX_KINDS) at and over its boundary ----
+
+/// Build an inventory declaring `kinds` resource kinds (`pool` and `k1`..), with one `pool` fact.
+fn lim_inventory_with_kinds(
+    kinds: usize,
+) -> Result<
+    Arc<crate::resource_admission::ResourceInventory>,
+    crate::resource_admission::ResourceError,
+> {
+    use crate::resource_admission::{ForwardFact, ResourceFact, ResourceInventory};
+    use crate::upstreams::Upstreams;
+    use busbar_contract::records::ScopeRef;
+    let upstreams = table(&[definition("a", false)]);
+    let mut declared: Vec<Box<str>> = vec!["pool".into()];
+    declared.extend((1..kinds).map(|i| Box::<str>::from(format!("k{i}"))));
+    let fact = ResourceFact {
+        scope: ScopeRef::of("pool", "a"),
+        forwards: vec![ForwardFact {
+            descriptor: 1,
+            member_set: "seat".into(),
+            member: format!("seat{PLANE_LANE_SEP}a").into(),
+            upstream: "a".into(),
+            wire_format: "".into(),
+            wire_name: "".into(),
+            method: "POST".into(),
+            target: "/generate".into(),
+        }],
+    };
+    ResourceInventory::build(
+        &Caller::for_test(Arc::from("seat"), KindCode::Plane),
+        7,
+        declared,
+        vec![fact],
+        Arc::clone(&upstreams) as Arc<dyn Upstreams>,
+        crate::plane_driver::port_egress::upstream_targets("seat", upstreams),
+        1 << 20,
+    )
+}
+
+#[test]
+fn lim_max_kinds_at_limit_accepted() {
+    assert!(
+        lim_inventory_with_kinds(crate::resource_admission::MAX_KINDS).is_ok(),
+        "an inventory declaring MAX_KINDS kinds is built"
+    );
+}
+
+#[test]
+fn lim_max_kinds_over_limit_refused() {
+    assert!(
+        matches!(
+            lim_inventory_with_kinds(crate::resource_admission::MAX_KINDS + 1),
+            Err(crate::resource_admission::ResourceError::Limit)
+        ),
+        "an inventory declaring one kind more than MAX_KINDS is refused"
+    );
+}
