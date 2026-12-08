@@ -66,3 +66,34 @@ fn a_budgeted_group_without_a_store_is_refused_by_name() {
         "the refusal names groups.acme and store: {errors:?}"
     );
 }
+
+#[test]
+fn each_feature_that_keeps_durable_records_is_refused_once_under_its_own_key() {
+    let errors = storeless(
+        "auth:\n  chain: [keys]\ngroups:\n  acme:\n    limits:\n      - { budget: 1000000, per: month }\n  team:\n    child_default: { limits: [ { budget: 500, per: month } ] }\n",
+    )
+    .expect_err("three durable features need a store");
+    let remedies: Vec<&String> = errors
+        .iter()
+        .filter(|line| line.contains("this config names no `store:`"))
+        .collect();
+    assert_eq!(
+        remedies.len(),
+        3,
+        "one refusal per feature, never one lumped refusal: {errors:?}"
+    );
+    for feature in [
+        "auth.chain names `keys`",
+        "groups.acme sets limits",
+        "groups.team.child_default provisions groups",
+    ] {
+        assert_eq!(
+            remedies
+                .iter()
+                .filter(|line| line.contains(feature))
+                .count(),
+            1,
+            "the refusal names {feature}: {errors:?}"
+        );
+    }
+}

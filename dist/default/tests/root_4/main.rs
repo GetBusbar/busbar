@@ -75,6 +75,9 @@ mod qa_mcp_integrity;
 #[path = "../rate_conversion_agreement.rs"]
 mod rate_conversion_agreement;
 
+#[path = "../release_graph_has_no_rcgen.rs"]
+mod release_graph_has_no_rcgen;
+
 #[path = "../retired_env_single_source.rs"]
 mod retired_env_single_source;
 
