@@ -524,3 +524,88 @@ impl GovState {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+    use crate::governance::signing::{TokenSigner, DEFAULT_KID};
+
+    const SEED: [u8; 32] = [9; 32];
+
+    async fn gov() -> Arc<GovState> {
+        Arc::new(
+            GovState::new_with_core(
+                crate::real_store::core().await,
+                None,
+                Some(TokenSigner::from_secret_bytes(&SEED, DEFAULT_KID)),
+            )
+            .await
+            .expect("gov constructs"),
+        )
+    }
+
+    /// The epochs the probe asks, in order: `from`, then `from + 1`, `+ 2`, `+ 4`, ... doubling.
+    fn probe_epochs(from: u64, probes: usize) -> Vec<u64> {
+        let mut stride = 0u64;
+        let mut epochs = Vec::new();
+        for _ in 0..probes {
+            epochs.push(from.saturating_add(stride));
+            stride = if stride == 0 {
+                1
+            } else {
+                stride.saturating_mul(2)
+            };
+        }
+        epochs
+    }
+
+    /// A row that is not `user_sub`'s binding sits on the id the probe derives for `epoch`.
+    async fn occupy(gov: &GovState, user_sub: &str, epoch: u64) {
+        let id = self_serve_subject_id(&SEED, user_sub, epoch);
+        let row = VirtualKey {
+            id,
+            name: format!("occupant at epoch {epoch}"),
+            generation_hash: format!("occupant-{epoch}"),
+            ..Default::default()
+        };
+        gov.core_store()
+            .unwrap()
+            .identity()
+            .put_key(&row)
+            .await
+            .expect("an occupying row");
+    }
+
+    #[tokio::test]
+    async fn max_probes_holds_at_its_boundary() {
+        // 64 probes, every one landing on an existing row: the mint is refused.
+        let gov = gov().await;
+        let user = "probe-all-held";
+        for epoch in probe_epochs(0, 64) {
+            occupy(&gov, user, epoch).await;
+        }
+        let refused = gov
+            .issue_self(user, "corp", None, 5000, 1000)
+            .await
+            .expect_err("64 occupied probes refuse the mint");
+        let text = format!("{refused:?}");
+        assert!(
+            text.contains("64 probes from epoch 0 all landed on existing rows"),
+            "{text}"
+        );
+        // The 64th probe free (the first 63 occupied): the mint lands on it.
+        let user = "probe-last-free";
+        for epoch in probe_epochs(0, 63) {
+            occupy(&gov, user, epoch).await;
+        }
+        let (binding, _token) = gov
+            .issue_self(user, "corp", None, 5000, 1000)
+            .await
+            .expect("the 64th probe is free");
+        assert_eq!(
+            binding.id,
+            self_serve_subject_id(&SEED, user, probe_epochs(0, 64)[63])
+        );
+    }
+}

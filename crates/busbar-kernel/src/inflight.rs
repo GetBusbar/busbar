@@ -488,3 +488,30 @@ impl InFlight {
 #[cfg(busbar_unit_tests = "c")]
 #[path = "tests/inflight_tests.rs"]
 mod inflight_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn no_reason_sentinel_is_distinct_and_pinned() {
+        assert_eq!(NO_REASON, usize::MAX);
+        // The sentinel is no index of the reason table, nor is the value beside it.
+        assert!(ReasonCode::ALL.len() < NO_REASON - 1);
+        assert!(ReasonCode::ALL.get(NO_REASON).is_none());
+        assert!(ReasonCode::ALL.get(NO_REASON - 1).is_none());
+        let fresh = CancelToken::new();
+        assert_eq!(fresh.reason.load(Ordering::Acquire), NO_REASON);
+        assert_eq!(fresh.reason(), None);
+        // The largest real value (the last table index) is a real reason, never the sentinel.
+        let last = ReasonCode::ALL.len() - 1;
+        assert!(ReasonCode::ALL.get(last).is_some());
+        for reason in ReasonCode::ALL.iter().copied() {
+            let token = CancelToken::new();
+            assert!(token.trip(reason));
+            assert_ne!(token.reason.load(Ordering::Acquire), NO_REASON);
+            assert_eq!(token.reason(), Some(reason));
+        }
+    }
+}
