@@ -1231,3 +1231,64 @@ async fn a_lead_handed_to_a_cancelled_follower_is_passed_on() {
     );
     assert_eq!(port.verifies(), 2);
 }
+
+/// The same caller on another connection is answered from the cache, until the entry expires or is flushed.
+#[tokio::test(flavor = "current_thread")]
+async fn the_same_caller_is_answered_from_the_cache_until_expiry_or_a_flush() {
+    let cache = cache();
+    let port = Fake::new(0, Answer::ByCaller);
+    let instance = instance(7, &port);
+    let headers = [
+        pair("authorization", "Bearer shared"),
+        pair("cookie", "session=alice"),
+    ];
+    let at = |peer, now_s| AuthIn {
+        query: "view=full",
+        tls_peer_cert: b"certificate",
+        peer,
+        ..request_at(&headers, now_s)
+    };
+    for (peer, now_s, verifies) in [
+        ("[2001:db8::1]:50000", 1_000, 1),
+        ("[2001:db8::1]:50001", 1_299, 1),
+        ("[2001:db8::2]:50000", 1_299, 2),
+        ("[2001:db8::1]:50001", 1_300, 3),
+    ] {
+        let outcome = verify_cached(&cache, instance, cx(), &at(peer, now_s)).await;
+        assert_eq!(subject_of(&outcome), named("alice"));
+        assert_eq!(port.verifies(), verifies, "{peer} at {now_s}");
+    }
+    assert_eq!(cache.flush(7), 2);
+    let again = at("[2001:db8::1]:50001", 1_301);
+    verify_cached(&cache, instance, cx(), &again).await.ok();
+    assert_eq!(port.verifies(), 4, "a flush drops the verdict");
+}
+
+/// A lead taken over after a flush and then dropped strands nobody, on either side of the flush.
+#[tokio::test(flavor = "current_thread")]
+async fn a_lead_dropped_after_a_flush_leaves_every_follower_answered() {
+    let cache = cache();
+    let port = admit("alice");
+    let instance = instance(7, &port);
+    let headers = [pair("authorization", "Bearer racing")];
+    let (early, late) = (request_at(&headers, 1_000), request_at(&headers, 1_030));
+    let mut noop = Context::from_waker(Waker::noop());
+    let mut asked = |req| {
+        let mut asked = Box::pin(verify_cached(&cache, instance, cx(), req));
+        assert!(asked.as_mut().poll(&mut noop).is_pending());
+        asked
+    };
+    let (first, old_follower) = (asked(&early), asked(&early));
+    cache.flush(7);
+    let (second, new_follower) = (asked(&late), asked(&late));
+    drop(second);
+    drop(first);
+    let waiting = join_all(vec![old_follower, new_follower]);
+    let outcomes = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("nobody is stranded");
+    for outcome in outcomes {
+        assert_eq!(subject_of(&outcome), named("alice"));
+    }
+    assert_eq!(port.verifies(), 4, "each side of the flush verifies afresh");
+}
