@@ -129,3 +129,41 @@ fn on_windows_only_the_held_handle_reads_config_yaml_during_the_lock() {
     drop(held);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "listen: x\n");
 }
+
+mod limit_bounds {
+    use std::time::{Duration, Instant};
+
+    use super::super::*;
+    use crate::scratch::Scratch;
+
+    /// `Held::take` waits up to BOUND (120 s): a holder released after 2 s is waited out (the
+    /// real 120 s refusal is past CI's 120 s per-test limit, so the refusal past a bound is driven
+    /// through `take_within`, the function `take` calls with BOUND).
+    #[test]
+    fn bound_lock_holds_at_its_boundary() {
+        assert_eq!(BOUND, Duration::from_secs(120));
+        let scratch = Scratch::new();
+        let path = scratch.config("listen: x\n");
+        let held = Held::take(&path).expect("first holder");
+        let started = Instant::now();
+        let second = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                drop(held);
+            });
+            Held::take(&path)
+        });
+        assert!(second.is_ok(), "a holder gone within BOUND is waited out");
+        assert!(started.elapsed() >= Duration::from_secs(2), "it waited");
+        drop(second);
+        let held = Held::take(&path).expect("holder again");
+        let bound = Duration::from_millis(500);
+        let started = Instant::now();
+        let refused = Held::take_within(&path, bound).err().expect("blocked");
+        let took = started.elapsed();
+        assert_eq!(refused.word(), "CONFIG");
+        assert!(took >= bound, "refused before its bound: {took:?}");
+        assert!(took < bound + RETRY * 2, "retried past its bound: {took:?}");
+        drop(held);
+    }
+}
