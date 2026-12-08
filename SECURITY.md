@@ -107,7 +107,11 @@ access to the host or the backing store the operator already controls are out of
 ## Supported versions
 
 Busbar follows a `dev` &rarr; `qa` &rarr; `main` release flow (see [RELEASE.md](RELEASE.md)).
-Releases are cut from `main` under a signed version tag. Security fixes are always
+Releases are cut from `main`. The git tags `v<V>` are annotated but git tags are not signed;
+what is signed is the release artifacts: `SHA256SUMS` and the build provenance over it carry a
+cosign signature by the engine artifacts key ([`release/engine-artifacts.pub`](release/engine-artifacts.pub)),
+as do the container images, and first-party plugins carry a root-signed release seal. Verify with
+the recipes in [docs/verify.md](docs/verify.md). Security fixes are always
 developed on `dev` first and flow forward through the normal release process, and they
 reach every supported line per the policy below.
 
