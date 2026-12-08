@@ -1336,3 +1336,7 @@ impl Notary {
         p.oldest_unstamped_ms.store(oldest, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/cut_settle_pause.rs"]
+mod cut_settle_pause_tests;
