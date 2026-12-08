@@ -31,7 +31,7 @@ cargo run -p busbar-system-hammer --release -- selftest --concurrency 128
   valkey, mysql stores, vault, webrequest). They load under `plugins.trust.allow_unsigned`, so
   unsigned dev packs (`busbar-plugin-pack pack --allow-unsigned`) work. Without the tarball the
   scenario is reported `SKIPPED`, never silently dropped.
-- Store scenarios start their database with `docker run` (published on a random loopback port)
+- Store scenarios start their database with `docker run` (published on a random loopback port; the licensed stores take the plugin licence from the host env `BUSBAR_TEST_LICENCE_KEY`)
   and remove it afterwards.
 - `--busbar-sha <sha>`: the source commit when the binary's `--build-info` cannot say (local
   builds print `source-commit=unverified`).
@@ -62,6 +62,17 @@ config_1_5: |              # optional: the 1.5.x grammar; without it a 1.5 binar
 providers: |               # providers.yaml
 plugins: [busbar-store-sqlite]   # dynamic plugin tarballs needed from --plugins-dir
 docker: [{ var: PG_PORT, image: "postgres:16", port: 5432, ... }]
+docker:                    # one entry per service; the extras below serve TLS and init-heavy databases
+  - var: MG_PORT           # {MG_PORT} = the published loopback port; {MG_CONTAINER} is the container name
+    image: "mongo:7.0.48@sha256:..."
+    port: 27017
+    same_port: true        # publish on the SAME port the hammer reserves (a replica set names its members by address); args can use {MG_PORT}
+    opts: ["--platform", "linux/amd64", "--memory", "3g", "-v", "{WORK}/x:/tls:ro"]   # docker run options before the image
+    pre: ["..."]           # sh -c in the work dir BEFORE the container starts (a generated CA and certificate)
+    init: ["..."]          # sh -c once ready (docker exec {<VAR>_CONTAINER} ... creates the database, user, replica set)
+    capture_json: { CA_JSON: "cat {WORK}/x/ca.pem" }   # stdout saved JSON-escaped (quotes included) as {CA_JSON}
+    cleanup: ["..."]       # sh -c when the scenario ends, before the container is removed
+    timeout_secs: 900      # pull+start, readiness and each command (default 90)
 setup:                     # mint_key (+ issue: [sigv4], save_issued), hosted_login, audience_token, http (save fields), rsa_service_account, sleep_ms
   - mint_key: { as: KEY, group: bench, allow: [pools] }   # allowed_pools: ["*"]; `audience:` binds it to a plane
 cases:                     # each measured separately against the same booted gateway

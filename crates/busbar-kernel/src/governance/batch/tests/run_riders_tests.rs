@@ -1508,3 +1508,49 @@ async fn a_rider_end_the_book_never_issued_is_counted_on_the_metric() {
         "its own end bound the run"
     );
 }
+
+/// A fresh run work lane over a real store, with `n` receipted runs queued and nothing bound.
+async fn lane_with_receipted(n: u64) -> RunWorkLane {
+    use crate::host_work::RecoveryBinding;
+    use crate::plane_driver::port_work::Binder;
+
+    let binder: Arc<Binder> = Arc::new(|subject: &str, _: u64| {
+        Ok(RecoveryBinding {
+            principal: subject.to_owned(),
+            generation: "g1".into(),
+            created_at: 7,
+            expires_at: None,
+        })
+    });
+    let work = Arc::new(StoreWork::new(
+        crate::real_store::core().await,
+        binder,
+        Arc::new(|| 1_000_000),
+    ));
+    let lane = RunWorkLane::new(work);
+    let receipted: std::collections::BTreeSet<RunId> = (0..n)
+        .map(|k| {
+            let mut reference = *b"run-of-widgets-0";
+            reference[8..].copy_from_slice(&(k + 1).to_be_bytes());
+            RunId::new(INSTANCE, reference).unwrap()
+        })
+        .collect();
+    lane.queue(std::collections::BTreeSet::new(), receipted);
+    lane
+}
+
+/// One step settles exactly 64 receipted runs: 63 and 64 queued leave none, 65 leaves one for the next step.
+#[tokio::test]
+async fn settles_per_step_holds_at_its_boundary() {
+    assert_eq!(SETTLES_PER_STEP, 64);
+    for (queued, left) in [(63u64, 0usize), (64, 0), (65, 1), (128, 64)] {
+        let lane = lane_with_receipted(queued).await;
+        let _ = lane.run().await;
+        assert_eq!(
+            lane.queued().receipted.len(),
+            left,
+            "{queued} queued, one step"
+        );
+        assert_eq!(lane.has_queued(), left > 0);
+    }
+}

@@ -1984,15 +1984,15 @@ RETIRED. Initializing HMAC-SHA256 for per-request egress signing failed, which w
 **What to do:** Nothing emits this code.
 
 <a id="token-issuer-ephemeral-signing-key"></a>
-### BUSBAR-4025 — The token issuer generated an ephemeral ES256 signing key (tokens die on restart)
+### BUSBAR-4025 — The token issuer generated its signing key and keeps it in the core store (no signing_key set)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `token-issuer-ephemeral-signing-key`
 
-The core token issuer has no `signing_key` configured, so busbar generated an EPHEMERAL ES256 key at boot. Every token this deployment issues is signed with that in-memory key and stops verifying the moment the process restarts, because a new key is generated on the next boot. Acceptable only for a trial or local development.
+The core token issuer has no `signing_key` configured, so busbar generated one ES256 signing key for the deployment and keeps it in the core store, sealed under `auth.signing_key`. It is generated once: after a restart, and on every node that shares the store and `auth.signing_key`, the issuer signs with the kept key, so the tokens it issued keep verifying. A node that cannot open the kept key serves no issuer rather than generate a second key.
 
-**What to do:** Set the issuer section's `signing_key` to a durable key reference before relying on issued tokens across restarts. Until then, every restart invalidates all outstanding tokens the issuer signed.
+**What to do:** Nothing is needed for issued tokens to outlive a restart. To hold the issuer's signing key in your own secret store instead, set the issuer section's `signing_key` to a secret reference. Keep the core store and `auth.signing_key` (rotate it as the configuration guide describes, which re-seals the kept key): without them the kept key cannot be read.
 
 <a id="admin-auth-chain-empty"></a>
 ### BUSBAR-4026 — admin_auth chain is EMPTY (it identifies no one; 1.6.0 has no open admin posture)

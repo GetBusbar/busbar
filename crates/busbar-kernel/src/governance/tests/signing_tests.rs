@@ -457,3 +457,35 @@ fn derived_subkey_and_engine_identity_seeds_are_returned_wiped() {
         "engine_identity_seed returns SecureArray"
     );
 }
+
+/// A signer caches at most 8 domain subkeys: the first 8 domains derive once and are then cached; a 9th is
+/// derived on every call and never cached.
+#[test]
+fn max_signing_domains_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_SIGNING_DOMAINS, 8);
+    let derivations = || SUBKEY_DERIVATIONS.with(std::cell::Cell::get);
+    let s = signer();
+    let start = derivations();
+    for round in 0..2usize {
+        for i in 0..8usize {
+            s.sign_with_subkey(&format!("domain-{i}"), b"input");
+            let expect = if round == 0 { i + 1 } else { 8 };
+            assert_eq!(derivations() - start, expect, "domain {i}");
+        }
+    }
+    assert_eq!(derivations() - start, 8, "eight domains, each derived once");
+    s.sign_with_subkey("domain-8", b"input");
+    assert_eq!(derivations() - start, 9, "the ninth domain derives");
+    s.sign_with_subkey("domain-8", b"input");
+    assert_eq!(
+        derivations() - start,
+        10,
+        "and derives again: it is not cached"
+    );
+    s.sign_with_subkey("domain-0", b"input");
+    assert_eq!(
+        derivations() - start,
+        10,
+        "a cached domain still does not derive"
+    );
+}

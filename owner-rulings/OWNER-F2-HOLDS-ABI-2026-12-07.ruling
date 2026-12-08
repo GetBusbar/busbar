@@ -1,0 +1,44 @@
+busbar-owner-ruling v1
+id: OWNER-F2-HOLDS-ABI-2026-12-07
+
+admits: e7c675ffac9f0958348fce0cd08b1da27bc6cb3b
+admits: 1fab48e52db9381580b88ea04785e5097814ef37
+admits: fe0e95d3710930073784539df72cb58c1d4a4e7c
+admits: b09822efaeca22cd57c0fdb1a519055d657e7475
+admits: 19954d08452d9c135d5539f4bd3f37a1b15fbe86
+admits: 2054a72402af65503462ad7794d32e2e10c4d4bb
+admits: b6729bc0567e695bde00c37376413f7f062bfd3a
+admits: c6e54b63b1103fcd067187939191c78fb76f6659
+admits: 81adb679a5057b45c04d02d7b4720ab9d094860e
+admits: 1cbd75db044c517fb094270fb3dba9c3058e3962
+admits: 0689df451d68d02220b6a6aadfc822590909cab1
+admits: 355d8b9f4a6c195bcc9a7b3927ad5e922bbc0608
+admits: 55020cd3fb999f66aac0a38bff62d43f1fdb7572
+admits: a9ad291d887cc97477a2e460bcdbdb69d142fda7
+admits: 2f11014377ac6a26f473e0a459953e982c995b7d
+admits: 5215ec763b65b592ed95789d44fc0094d6e281fa
+admits: 5e55346c69d3315f5a310a9eb10559e7dda64df0
+admits: 24ab793a39fdb409c019da935748585238eef5b3
+
+I approve each of the commits above, and only them, as the change it made to the frozen plugin interface or its guard. These are every commit on dev (at da88826d53) that changes an abi-frozen guarded path without an Owner-Ruling trailer naming a ruling I signed or a grandfathered one, except 311d027b75 (ruled by OWNER-ABI-HARDEN-2026-12-02). Each commit, exactly what it changed:
+
+- e7c675ffac (27 Nov, trailer SDK-REBASIS-RC2, never registered): the rc.2 interface freeze itself. It adds abi.frozen and abi.pin (every fingerprint the FNV of its canonical section), rewrites the released lines pins/*.pin on that basis, and changes the freeze and pin tests, fp.rs, kind.rs, versions.rs, the C header asserts and the abi-frozen rule and its tests to match.
+- 1fab48e52d (28 Nov): fp.rs renames the expected generic name BBC_GENERIC_D_ERRORS to BBC_GENERIC_TAG_D_ERRORS; tests/fingerprint.rs compares the release triple without a pre-release suffix. No fingerprint changes.
+- fe0e95d371 (28 Nov): kind.rs moves the `call::Parts` impl of each view out of the `kind!` macro (a hidden FIELD_PARTS list). No layout or fingerprint change.
+- b09822efae (28 Nov): fp.rs and kind.rs comment wording (the abi-canon renderer). No code change.
+- 19954d0845 (28 Nov): kind.rs adds the test kinds' `call::Parts` impls beside the kind blocks. No layout or fingerprint change.
+- 2054a72402 (1 Dec): core 2.1 (REC_SEALED), additive: generic.minor 0 -> 1 (0xf437a64c212d7a55), BBC_GENERIC_CORE_MINOR and BB_CORE_MINOR 0 -> 1, BB_GENERIC_FP 0xb80fd7004d6ec6ba -> 0xf437a64c212d7a55, BBC_GENERIC_NEED_FLAG_REC_OP_MASK removed from generic.h; auth.added revision 1 -> 2 (0x78f0f838e6b596b0); plane.added revision 3 -> 4 (0xe7ada232b52f5ac8); the freeze and fingerprint tests follow.
+- b6729bc056 (1 Dec): auth revision 2 adds STYLE_CHALLENGE 0x10, L_CHALLENGE 0x012C and L_PRIOR_GRANT 0x012D; plane revision 4 adds the fact F_AUTH_CHALLENGE 0x20E (since 4); AUTH_REVISION 1 -> 2 and PLANE_REVISION 3 -> 4 in versions.rs.
+- c6e54b63b1 (1 Dec, trailer ABI-CHANGE-IS-ROUTINE, never registered): the F2 hold. Plane revision 4 adds the ADDED constant CH_WATCH = 4 (since 4; BBC_PLANE_CH_WATCH 0x4 in plane.added.h), a ChanRec.flags bit marking an attachment as a hold of a CARRIER_DEFAULT channel, with CH_WATCH_SINCE and CH_BODY_MAX = 65,536 bytes for the held request's UP_BODY*; plane.added 0x1d52fcf7d5b505b1 (revision 3) -> 0x0d5b93f5c0a63b11 (revision 4) on its own line of history. The resource-hold key rule documented by 5ab60cbfa2 (a key `<tag>\n#...` is a resource hold, any other key the member's line hold) is part of it.
+- 81adb679a5 (1 Dec): kind.rs and versions.rs comment wording (F2, not a plugin's protocol). No code change.
+- 1cbd75db04 (1 Dec, rev-4 train merge of !3502): resolves plane.added to revision 4 0xd3e33552d7681728, CH_WATCH together with F_AUTH_CHALLENGE, which neither parent had; carries 2054a72402's generic.minor and auth.added lines in.
+- 0689df451d (1 Dec): kind.rs and versions.rs comment wording (H-MCP-AUTHZ renamed H-OUTBOUND-AUTHZ). No code change.
+- 355d8b9f4a (1 Dec): hook revision 2, the packaged-guardrails ABI: hook.added revision 1 -> 2 (0x9daa21c50de7acdd), adding GRANT_RO 0x1, GRANT_RW 0x2, MESSAGE_TEXT 0x1, MESSAGE_BINARY 0x2, STAGE_SEND 0x5, S_DEADLINE_MS 0x11C, S_FINAL 0x11D, S_GRANT 0x11E, S_PATH 0x120, S_METHOD 0x121, S_MESSAGE_KIND 0x122, S_HEAD_PATH 0x123 and the rest of its hook.added.h lines; HOOK_REVISION 1 -> 2.
+- 55020cd3fb (1 Dec): renames the plane revision-4 fact F_AUTH_CHALLENGE to F_MEMBER_REFUSAL (same value 0x20E, since 4); plane.added 0xe7ada232b52f5ac8 -> 0x836d1b98abe9cd46.
+- a9ad291d88 (2 Dec, rev-4 train merge of !3505): resolves plane.added to revision 4 0xb20ff60a678147a6, CH_WATCH together with F_MEMBER_REFUSAL, which neither parent had.
+- 2f11014377 (2 Dec, rev-4 train merge of !3542): combines hook.added revision 2 (0x9daa21c50de7acdd) with plane.added revision 4 0xb20ff60a678147a6.
+- 5215ec763b (2 Dec, trailer PM6-COMMON-R6.15-2026-12-01T21:10-PST, never registered): plane revision 5 adds the fact F_ASK_PENDING 0x20F (since 5); plane.added revision 4 0xb20ff60a678147a6 -> revision 5 0xaf25a518b432794b.
+- 5e55346c69 (3 Dec): moves F_ASK_PENDING into plane revision 4 (since 5 -> 4; PLANE_REVISION back to 4); plane.added revision 5 0xaf25a518b432794b -> revision 4 0xfb4d6b30149546a8, which is the plane line on dev: revision 4 = CH_WATCH, F_MEMBER_REFUSAL and F_ASK_PENDING.
+- 24ab793a39 (6 Dec): adds owner-rulings/OWNER-CORE-2-2-2026-12-05.ruling.sig, my signature over that ruling, and nothing else.
+
+All of it is additive over the released lines: every floor stays 1, no struct, entry or released-kind layout changes, and an image built below a revision cannot state what that revision added, so every released plugin keeps its wire behaviour. This list is closed: it admits no other commit, no wildcard and no later state of these paths. The trailers SDK-REBASIS-RC2, ABI-CHANGE-IS-ROUTINE and PM6-COMMON-R6.15-2026-12-01T21:10-PST name no ruling of mine, are never registered, and admit nothing. This statement also rules its own registry entry.
