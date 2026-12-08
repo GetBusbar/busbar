@@ -838,3 +838,57 @@ fn a_private_address_stays_admitted_in_the_operator_class() {
         Ok(())
     );
 }
+
+/// MAX_PENDING_LOOKUPS: the system resolver's cap holds exactly 64 lookups in flight; the 65th,
+/// identical to the others, is refused at once and the 64 in flight all answer.
+#[test]
+fn the_system_resolver_keeps_max_pending_lookups_in_flight_and_refuses_one_more() {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{mpsc, Condvar, Mutex};
+    use std::time::Duration;
+
+    assert_eq!(MAX_PENDING_LOOKUPS, 64);
+    static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (answer, answered) = mpsc::channel();
+    let over = MAX_PENDING_LOOKUPS + 1;
+    for i in 0..over {
+        let (gate, answer) = (Arc::clone(&gate), answer.clone());
+        super::resolve_capped(
+            "slow.example",
+            Box::new(move |r| {
+                let _ = answer.send((i, r.is_ok()));
+            }),
+            MAX_PENDING_LOOKUPS,
+            &IN_FLIGHT,
+            move |_| {
+                let (open, opened) = &*gate;
+                let mut is_open = open.lock().unwrap();
+                while !*is_open {
+                    is_open = opened.wait(is_open).unwrap();
+                }
+                Ok(Vec::new())
+            },
+        );
+    }
+    let first = answered.recv_timeout(Duration::from_secs(5));
+    {
+        let (open, opened) = &*gate;
+        *open.lock().unwrap() = true;
+        opened.notify_all();
+    }
+    assert_eq!(
+        first,
+        Ok((MAX_PENDING_LOOKUPS, false)),
+        "only the lookup past the cap is refused, at once"
+    );
+    let mut rest: Vec<(usize, bool)> = (0..MAX_PENDING_LOOKUPS)
+        .map(|_| answered.recv_timeout(Duration::from_secs(10)).unwrap())
+        .collect();
+    rest.sort();
+    let expected: Vec<(usize, bool)> = (0..MAX_PENDING_LOOKUPS).map(|i| (i, true)).collect();
+    assert_eq!(
+        rest, expected,
+        "every lookup at the cap was admitted and answers"
+    );
+}

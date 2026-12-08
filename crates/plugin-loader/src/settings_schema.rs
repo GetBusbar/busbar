@@ -589,3 +589,68 @@ fn validate_public_fields(root: &serde_json::Value) -> Result<(), String> {
     }
     .scan(root, Position::Root, false, false, 0)
 }
+
+#[cfg(test)]
+mod depth_bound_tests {
+    use super::validate_secret_fields;
+
+    const SCHEMA_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
+
+    /// A root whose `$ref` chain (`$defs` D0 -> D1 -> ...) ends at a schema the resolver reaches at
+    /// nesting depth `last`: D0 is resolved at depth 1, so the chain holds `last` entries.
+    fn ref_chain_ending_at(last: u32) -> serde_json::Value {
+        let mut defs = serde_json::Map::new();
+        for at in 0..last {
+            let body = if at + 1 == last {
+                serde_json::json!({"type": "string"})
+            } else {
+                serde_json::json!({"$ref": format!("#/$defs/D{}", at + 1)})
+            };
+            defs.insert(format!("D{at}"), body);
+        }
+        serde_json::json!({
+            "$schema": SCHEMA_2020_12,
+            "$ref": "#/$defs/D0",
+            "$defs": serde_json::Value::Object(defs),
+        })
+    }
+
+    /// A root whose innermost `items` schema sits at nesting depth `depth`; no `$ref` or `allOf`, so
+    /// the resolver never goes deeper than the scan.
+    fn items_nested_to(depth: u32) -> serde_json::Value {
+        let mut schema = serde_json::json!({"type": "string"});
+        for _ in 0..depth {
+            schema = serde_json::json!({"items": schema});
+        }
+        schema
+    }
+
+    /// MAX_RESOLVE_DEPTH (64, fn-local in `Resolution::effective`): a `$ref` chain resolved down to
+    /// depth 64 is accepted; one more link (depth 65) is refused by the resolver's own bound, named
+    /// by its own message (not the scan's or the public-field walk's).
+    #[test]
+    fn max_resolve_depth_admits_a_ref_chain_at_64_and_refuses_65() {
+        validate_secret_fields(&ref_chain_ending_at(64))
+            .expect("a $ref chain resolved to depth 64 is inside the bound");
+        let err = validate_secret_fields(&ref_chain_ending_at(65)).unwrap_err();
+        assert!(
+            err.starts_with(
+                "settings_schema nests deeper than 64 levels while resolving $ref/allOf"
+            ),
+            "the resolver's bound refuses depth 65: {err}"
+        );
+    }
+
+    /// MAX_SCAN_DEPTH (64, fn-local in the secret-field scan): a schema nested through `items` to
+    /// depth 64 is accepted; depth 65 is refused by the scan's own bound, named by its own message.
+    #[test]
+    fn max_scan_depth_admits_items_nested_to_64_and_refuses_65() {
+        validate_secret_fields(&items_nested_to(64))
+            .expect("a schema nested to depth 64 is inside the bound");
+        let err = validate_secret_fields(&items_nested_to(65)).unwrap_err();
+        assert!(
+            err.starts_with("settings_schema nests deeper than 64 levels — a self-referencing"),
+            "the scan's bound refuses depth 65: {err}"
+        );
+    }
+}
