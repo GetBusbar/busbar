@@ -34,6 +34,8 @@ use std::time::{Duration, Instant};
 enum Says {
     Respond(&'static [(&'static str, &'static [u8])], Option<u32>),
     Identify(&'static str),
+    NotMine,
+    Refuse,
 }
 
 struct Member {
@@ -79,6 +81,11 @@ impl AuthPort for Member {
                     decode_respond_ok(Records::new(w.as_bytes()), allowed).unwrap(),
                 )
             }
+            Says::NotMine => VerifyAnswer::NotMine,
+            Says::Refuse => VerifyAnswer::Refused {
+                code: abi::BAD_CREDENTIAL,
+                text: "refused".into(),
+            },
             Says::Identify(subject) => {
                 w.put_text(busbar_plugin_sdk::records::tag::ID_SUBJECT, subject)
                     .unwrap();
@@ -300,4 +307,21 @@ async fn a_chain_without_responders_stamps_nothing() {
         .respond(cx(), &head(&budget, "OPTIONS"))
         .await
         .is_empty());
+}
+
+#[tokio::test]
+async fn the_chain_moves_past_not_mine_and_stops_at_a_rejection() {
+    let budget = ProcessAdmission::new(4);
+    let (first, passes) = member(1, "first", Says::NotMine);
+    let (second, refuses) = member(2, "second", Says::Refuse);
+    let (third, never) = member(3, "third", Says::Identify("client"));
+    let request = head(&budget, "POST");
+    let alone = Arc::new(NativeChain::data(7, vec![first.clone()], owners()).unwrap());
+    let answer = alone.prepare_snapshot(cx(), request.clone()).await.unwrap();
+    assert!(matches!(answer, NativePreparedAnswer::NotMine));
+    let chain = Arc::new(NativeChain::data(7, vec![first, second, third], owners()).unwrap());
+    let answer = chain.prepare_snapshot(cx(), request).await.unwrap();
+    assert!(matches!(answer, NativePreparedAnswer::Rejected));
+    let calls = [passes, refuses, never].map(|port| port.calls.load(Ordering::SeqCst));
+    assert_eq!(calls, [2, 1, 0]);
 }

@@ -439,6 +439,10 @@ fn message(body: &serde_json::Value) -> &str {
     body["error"]["message"].as_str().unwrap_or("")
 }
 
+fn reason(body: &serde_json::Value) -> &str {
+    body["error"]["reason"].as_str().unwrap_or("")
+}
+
 #[tokio::test]
 async fn inspect_previews_a_trusted_candidate_without_installing() {
     if !isolated_card_case("inspect_previews_a_trusted_candidate_without_installing").await {
@@ -572,6 +576,18 @@ async fn install_strict_posture_rejects_unsigned() {
             && (message(&b).contains("allow_untrusted") || message(&b).contains("allow_untrusted")),
         "the rejection names the opt-in flag: {status} {b}"
     );
+    assert_eq!(b["error"]["code"], "conflict", "{b}");
+    assert_eq!(
+        reason(&b),
+        "untrusted_upload",
+        "a trust-policy refusal of an upload carries the declared reason: {b}"
+    );
+    assert_eq!(
+        message(&b),
+        "plugin rejected by the trust policy: manifest carries no signature; set \
+         plugins.trust.allow_untrusted=true only to permit unverified code",
+        "the released refusal text is unchanged: {b}"
+    );
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     handle.abort();
 }
@@ -674,8 +690,11 @@ fn rollback_resolves_a_trusted_below_floor_target_and_merges_pins() {
         .admit_upload(&dir, "old.tar.gz", &tarball, &cfg)
         .unwrap_err();
     assert!(
-        matches!(install_err, Refusal::Conflict(_)),
-        "automatic install of a below-floor artifact is a conflict, got {install_err:?}"
+        matches!(
+            install_err,
+            Refusal::Untrusted(ref m) if m.starts_with("plugin rejected by the trust policy")
+        ),
+        "automatic install of a below-floor artifact is a trust refusal, got {install_err:?}"
     );
 
     let manifest = ADMISSION
@@ -693,8 +712,12 @@ fn rollback_is_fail_closed_on_absent_or_untrusted_target() {
         .rollback_target("unsigned.tar.gz", &tarball, &strict_posture())
         .unwrap_err();
     assert!(
-        matches!(err, Refusal::Conflict(_)),
-        "an untrusted rollback target is refused (a rollback never launders trust), got {err:?}"
+        matches!(
+            err,
+            Refusal::Untrusted(ref m) if m.contains("is not loadable under the trust policy")
+        ),
+        "an untrusted rollback target is a trust refusal (a rollback never launders trust), got \
+         {err:?}"
     );
 }
 
@@ -801,6 +824,11 @@ async fn install_downgraded_version_is_rejected_by_floor() {
         status == 409 && message(&b).contains("anti-downgrade"),
         "got {status} {b}"
     );
+    assert_eq!(
+        reason(&b),
+        "untrusted_upload",
+        "an anti-downgrade floor refusal is the trust policy's: {b}"
+    );
     assert!(!dir.join("old.tar.gz").exists());
 
     let cur = signed_tarball(
@@ -834,6 +862,8 @@ async fn install_unknown_publisher_rejected() {
     let (addr, handle) = serve_admission(dir.clone(), strict_posture(), None).await;
     let (status, b) = install(addr, "x.tar.gz", &tarball).await;
     assert_eq!(status, 409, "{b}");
+    assert_eq!(b["error"]["code"], "conflict", "{b}");
+    assert_eq!(reason(&b), "untrusted_upload", "{b}");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
     handle.abort();
 }
@@ -867,6 +897,12 @@ async fn install_alias_conflict_is_rejected() {
             && message(&b).contains("acme-store-kv")
             && message(&b).contains("other-store-kv"),
         "names both plugins: {status} {b}"
+    );
+    assert_eq!(b["error"]["code"], "conflict", "{b}");
+    assert_eq!(
+        reason(&b),
+        "name_collision",
+        "a name/alias collision of a trusted upload carries the declared reason: {b}"
     );
     assert!(!dir.join("clash.tar.gz").exists());
 
@@ -1605,6 +1641,11 @@ async fn test_admin_v1_plugin_install_same_name_different_file_is_409() {
         "same-name under a different filename must conflict, not brick the next boot"
     );
     assert_eq!(b["error"]["code"], "conflict");
+    assert_eq!(
+        reason(&b),
+        "name_collision",
+        "a same-name second file carries the declared reason: {b}"
+    );
     assert!(
         !dir.join("busbar-store-x-1.1.0.tar.gz").exists(),
         "the conflicting second file must NOT be published"
@@ -1701,6 +1742,7 @@ async fn test_admin_v1_plugin_install_rejections() {
             "the strict default posture rejects an unsigned upload over the API"
         );
         assert_eq!(b["error"]["code"], "conflict");
+        assert_eq!(reason(&b), "untrusted_upload", "{b}");
         assert_eq!(
             std::fs::read_dir(&strict_dir).unwrap().count(),
             0,
