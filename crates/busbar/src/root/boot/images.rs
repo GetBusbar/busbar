@@ -542,7 +542,9 @@ impl FileImages {
         &self,
         cfg: &busbar_kernel::config::RootCfg,
     ) -> Result<Option<&str>, String> {
-        let Some(store) = cfg.store.as_ref() else {
+        // A blank module names no image: skipped here as `min3_boot` skips it, so the config
+        // validator's collecting pass refuses it (BUSBAR-3120) beside every other fault.
+        let Some(store) = cfg.store.as_ref().filter(|s| !s.module.trim().is_empty()) else {
             return Ok(None);
         };
         self.images

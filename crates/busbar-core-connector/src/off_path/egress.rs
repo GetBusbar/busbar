@@ -481,6 +481,26 @@ pub(crate) mod fetch {
         }
         Ok(body)
     }
+
+    #[cfg(test)]
+    mod scrub_cap_tests {
+        use super::{scrub, SCRUB_CAP};
+
+        /// The published cap on scrubbed cause text is 300 bytes: 300 bytes are kept whole, 301 are cut to
+        /// 300, and a cut that would split a character falls back to its boundary.
+        #[test]
+        fn scrub_cap_admits_300_bytes_and_cuts_301() {
+            assert_eq!(SCRUB_CAP, 300);
+            let url = "https://registry.example/a.tar.gz";
+            let at_bound = "a".repeat(300);
+            assert_eq!(scrub(&at_bound, url), at_bound);
+            let past = "a".repeat(301);
+            assert_eq!(scrub(&past, url), "a".repeat(300));
+            let split = format!("{}\u{e9}", "a".repeat(299));
+            assert_eq!(split.len(), 301);
+            assert_eq!(scrub(&split, url), "a".repeat(299));
+        }
+    }
 }
 
 /// The destination guard's lists, read once per configuration commit.
