@@ -54,6 +54,8 @@ enum Script {
     Untrusted(busbar_contract::conn::Untrusted),
     /// The open succeeds; the first read answers this error, before any answer.
     ReadFails(ConnError),
+    /// A message session answered 101, whose connection then breaks (`true`) or says nothing more.
+    Upgraded(bool),
 }
 
 type Opened = (String, Vec<(String, Vec<u8>)>, Vec<u8>, u64);
@@ -87,6 +89,8 @@ struct Table {
     texts: Mutex<Vec<bool>>,
     /// Every write: the connection, the bytes, and whether they completed the caller's message.
     written: Mutex<Vec<(u64, Vec<u8>, bool)>>,
+    /// What every write answers, where the writes fail.
+    write_fails: Mutex<Option<ConnError>>,
     /// Maximum bytes accepted by each write; zero keeps the full-write default.
     write_chunk: AtomicU64,
     /// The connections whose read fails once their scripted pieces are spent.
@@ -210,6 +214,15 @@ impl Table {
                 (VecDeque::new(), VecDeque::new())
             }
             Script::Silent => (VecDeque::new(), VecDeque::new()),
+            Script::Upgraded(breaks) => {
+                if breaks {
+                    self.broken.lock().unwrap().insert(id);
+                }
+                (
+                    VecDeque::from([piece(PieceKind::Fields, 0, Some((101, None)))]),
+                    VecDeque::from([Vec::new()]),
+                )
+            }
             Script::ReadFault(cause) => {
                 self.failing.lock().unwrap().push(id);
                 self.causes.lock().unwrap().insert(id, cause);
@@ -316,6 +329,9 @@ impl Table {
         text: bool,
     ) -> Result<usize, ConnError> {
         if let Some(err) = self.read_fails.lock().unwrap().remove(&c.0) {
+            return Err(err);
+        }
+        if let Some(err) = *self.write_fails.lock().unwrap() {
             return Err(err);
         }
         let chunk = self.write_chunk.load(Ordering::SeqCst) as usize;
@@ -889,6 +905,56 @@ fn rig(
         journal,
         egress,
     }
+}
+
+/// What ends a message session after its 101 ([`message_session`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ends {
+    /// Its connection breaks, met by a read.
+    Breaks,
+    /// Its connection breaks, met by a write.
+    WriteBreaks,
+    /// It says nothing until core's own limit on the read passes.
+    Silent,
+    /// It takes no message until core's own limit on the write passes.
+    WriteStalls,
+    /// Core's transport refuses the message core sends.
+    MessageRefused,
+    /// Core's signing of the message is refused.
+    SigningRefused,
+    /// Core's signing of the message never answers.
+    SigningStalls,
+}
+
+/// One member of pool `p` whose message session is answered 101 and then ends as `ends` says, core's own limit
+/// on it one second.
+pub(crate) fn message_session(ends: Ends) -> Egress {
+    let mut r = rig(
+        &[("a.test", Script::Upgraded(ends == Ends::Breaks))],
+        OnExhausted::Status503,
+        None,
+    );
+    let route = r.egress.routes.get_mut(&DestinationId::new(1));
+    route.expect("the rig's route").framed_ride = Some(NeedId(0));
+    r.egress.stream_ceiling_secs = 1;
+    *r.table.write_fails.lock().unwrap() = match ends {
+        Ends::WriteBreaks | Ends::MessageRefused => Some(ConnError::Fault),
+        Ends::WriteStalls => Some(ConnError::Pending),
+        _ => None,
+    };
+    if ends == Ends::MessageRefused {
+        let cause = ConnCause {
+            stage: CAUSE_FRAMER,
+            text: "the message was refused".into(),
+            outbound: true,
+            untrusted: None,
+        };
+        r.table.causes.lock().unwrap().insert(1, cause);
+    }
+    if matches!(ends, Ends::SigningRefused | Ends::SigningStalls) {
+        frame_auth_tests::signing_fails(&mut r, ends == Ends::SigningStalls);
+    }
+    r.egress
 }
 
 /// The write-ahead journal's two writes, counted.
