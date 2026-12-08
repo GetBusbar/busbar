@@ -344,6 +344,11 @@ impl PortMoney {
         self.seam.session_live(ctx);
     }
 
+    /// The accepted session's far end failed ([`MoneySeam::far_end_failed`]).
+    pub fn far_end_failed(&self, ctx: &UnitCtx) {
+        self.seam.far_end_failed(ctx);
+    }
+
     /// The session's end: the cancel table decides what is posted (§12.4); rule 4, the budget refund, is the
     /// unit owner's own act and is never folded in here.
     pub fn ended(
