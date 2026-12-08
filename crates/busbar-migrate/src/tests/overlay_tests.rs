@@ -913,3 +913,33 @@ fn an_unauthenticated_overlay_or_index_leaves_both_active_paths_untouched() {
         assert!(is_poison(&path));
     }
 }
+
+/// LIM-MAX_OVERLAY_BYTES: a 1.5.5 overlay of exactly MAX_OVERLAY_BYTES bytes is read.
+#[test]
+fn lim_max_overlay_bytes_at_limit_accepted() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("overlay-at.json");
+    let size = usize::try_from(super::MAX_OVERLAY_BYTES).expect("fits");
+    std::fs::write(&path, vec![b' '; size]).expect("written");
+    match super::read_bounded(&path) {
+        Ok((bytes, _)) => assert_eq!(bytes.len(), size, "every byte is read"),
+        Err(refusal) => panic!("an overlay of exactly the bound is read, got {refusal:?}"),
+    }
+}
+
+/// LIM-MAX_OVERLAY_BYTES: a 1.5.5 overlay one byte over MAX_OVERLAY_BYTES is refused.
+#[test]
+fn lim_max_overlay_bytes_over_limit_refused() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("overlay-over.json");
+    let size = usize::try_from(super::MAX_OVERLAY_BYTES).expect("fits") + 1;
+    std::fs::write(&path, vec![b' '; size]).expect("written");
+    match super::read_bounded(&path) {
+        Err(crate::Refusal::Config(message)) => assert!(
+            message.contains("larger than"),
+            "the refusal names the size bound: {message}"
+        ),
+        Err(other) => panic!("expected the size refusal, got {other:?}"),
+        Ok(_) => panic!("an overlay one byte over the bound is refused"),
+    }
+}

@@ -2575,3 +2575,35 @@ mod zero_priced_fee_rows {
         assert_eq!(view.rate_card_version, Some(amended.hex()));
     }
 }
+
+/// `depth` nested JSON arrays: `[[...]]`.
+fn nested_arrays(depth: u32) -> String {
+    let depth = usize::try_from(depth).expect("fits");
+    format!("{}{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+/// LIM-MAX_INSPECT_SCHEMA_JSON_DEPTH: a settings_schema nested exactly
+/// MAX_INSPECT_SCHEMA_JSON_DEPTH levels is within the bound.
+#[test]
+fn lim_max_inspect_schema_json_depth_at_limit_accepted() {
+    let text = nested_arrays(MAX_INSPECT_SCHEMA_JSON_DEPTH);
+    let result = schema_json_within_bounds(&text);
+    assert!(
+        result.is_ok(),
+        "a schema nested exactly the bound is accepted: {result:?}"
+    );
+}
+
+/// LIM-MAX_INSPECT_SCHEMA_JSON_DEPTH: a settings_schema nested one level deeper than
+/// MAX_INSPECT_SCHEMA_JSON_DEPTH is refused.
+#[test]
+fn lim_max_inspect_schema_json_depth_over_limit_refused() {
+    let text = nested_arrays(MAX_INSPECT_SCHEMA_JSON_DEPTH + 1);
+    match schema_json_within_bounds(&text) {
+        Err(message) => assert!(
+            message.contains("nests deeper than"),
+            "the refusal is the depth bound: {message}"
+        ),
+        Ok(()) => panic!("a schema nested one level past the bound is refused"),
+    }
+}
