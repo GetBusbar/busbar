@@ -1307,6 +1307,10 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
     fn close_code(&self) -> Option<u32> {
         self.closed
     }
+
+    fn own_fault(&self) -> bool {
+        self.far.own_fault(self.token)
+    }
 }
 
 /// The rest of a reply's body, read to its end: the first body chunk's own buffer becomes the body and a later

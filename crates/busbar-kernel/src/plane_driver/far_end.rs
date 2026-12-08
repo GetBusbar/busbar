@@ -785,6 +785,7 @@ impl Egress {
                 unsent: None,
                 local: None,
                 credential_refused: false,
+                own_fault: false,
                 connect_required: None,
                 caller_attempt: None,
                 challenge_url: None,
@@ -889,6 +890,7 @@ impl Egress {
                 unsent: None,
                 local: None,
                 credential_refused: false,
+                own_fault: false,
                 connect_required: None,
                 caller_attempt: None,
                 challenge_url: None,
@@ -1103,6 +1105,9 @@ struct State {
     /// The attempt in hand failed on its member's own credential. Attempt-scoped, as `unsent`
     /// is: both are cleared when each attempt is installed (`EgressFarEnd::admit_taken`).
     credential_refused: bool,
+    /// Core itself ended the attempt in hand, not its far end: its own time limit, or a message it could not
+    /// send. Attempt-scoped, as `credential_refused` is.
+    own_fault: bool,
     /// The attempt in hand was refused for want of the caller's own connection (a caller-mode member, IF
     /// §12.12): the `RF_CONNECT_URL` minted for the caller, empty when none could be. Attempt-scoped, as
     /// `credential_refused` is.
@@ -2140,6 +2145,7 @@ impl EgressFarEnd<'_> {
         let old = {
             let mut w = self.lock();
             w.credential_refused = false;
+            w.own_fault = false;
             w.connect_required = None;
             w.caller_attempt = None;
             w.caller_carrier = None;
@@ -3629,6 +3635,7 @@ impl EgressFarEnd<'_> {
         let operation = async {
             let wire = if framed {
                 let Some(wire) = self.encode_frame(&body, last, now, deadline).await else {
+                    self.lock().own_fault = true;
                     return false;
                 };
                 wire
@@ -3679,6 +3686,7 @@ impl EgressFarEnd<'_> {
     }
 
     fn write_timed_out(&self, token: &Pass<Route>, attempt: u32, destination: DestinationId) {
+        self.lock().own_fault = true;
         self.no_answer(
             token,
             (attempt, destination),
@@ -3731,7 +3739,11 @@ impl EgressFarEnd<'_> {
                     // the wire was not sent, so the walk may still move to the next member.
                     let proven_unsent =
                         self.route.once && (e.conns.failed_before_send)(e.caller, conn);
+                    // Core's own transport refused what core sent (`ConnCause::outbound`): not the far end.
+                    let cause = e.conns.failure_cause(e.caller, conn);
+                    let own = err == ConnError::Refused || cause.is_some_and(|c| c.outbound);
                     let mut w = self.lock();
+                    w.own_fault |= own;
                     if let Some(live) = w
                         .live
                         .as_ref()
@@ -3881,7 +3893,10 @@ impl EgressFarEnd<'_> {
                 return Some(self.no_answer(token, target, NoAnswer::of(err), at));
             }
 
-            Err(_) => return Some(self.cut(token, at)),
+            Err(_) => {
+                self.lock().own_fault = true;
+                return Some(self.cut(token, at));
+            }
             Ok(Err(_)) => {
                 // A far end whose wire carries messages may have closed with a code of its own: the
                 // connection table states it once the read has failed (`None` on every other wire).
@@ -4860,6 +4875,10 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn credential_refused(&self, _token: &Pass<Route>) -> bool {
         self.lock().credential_refused
+    }
+
+    fn own_fault(&self, _token: &Pass<Route>) -> bool {
+        self.lock().own_fault
     }
 
     fn untrusted(&self, _token: &Pass<Route>) -> bool {

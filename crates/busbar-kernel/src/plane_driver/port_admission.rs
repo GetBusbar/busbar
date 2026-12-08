@@ -497,6 +497,11 @@ impl Books for Pending {
             books.live();
         }
     }
+    fn far_end_failed(&self) {
+        if let Some(books) = self.books() {
+            books.far_end_failed();
+        }
+    }
     fn audit(&self, row: &super::port_money::AuditRow) {
         if let Some(books) = self.books() {
             books.audit(row);
