@@ -352,8 +352,9 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
 /// limit names, as the budget unit's door rendered it. A `budget` limit is over budget (402,
 /// R_BUDGET) and carries the wait it names; a `requests`, `tokens` or `concurrent` limit is rate
 /// limited (R_RATE_LIMITED); a disabled group is frozen (403, R_POLICY). A key whose group is not
-/// configured is a scope refusal (P094 ruling, port_mount.rs `blocked_client`): R_POLICY with no
-/// Retry-After, never over budget and never rate limited.
+/// configured is v1.5.5's quota refusal (crates/busbar/src/ingress/mod.rs:299-310 `MissingGroup`:
+/// the protocol's quota status, `insufficient_quota`): R_BUDGET in 1.5.5's words naming the group,
+/// with no Retry-After, never a permission refusal and never rate limited.
 #[test]
 fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     use busbar_kernel::governance::LimitBlocked;
@@ -398,14 +399,25 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup(
         busbar_contract::kept::Text::fixed("g"),
     ));
-    assert_eq!(missing.code, R_POLICY, "a missing group is a scope refusal");
+    assert_eq!(
+        (missing.code, missing.status),
+        (R_BUDGET, 402),
+        "a missing group is the quota refusal (v1.5.5 MissingGroup: the protocol's quota status, \
+         insufficient_quota), so each plane answers it in its caller's quota terms"
+    );
     assert_ne!(
-        missing.code, R_BUDGET,
-        "a missing group is never over budget"
+        missing.code, R_POLICY,
+        "a missing group is never a permission refusal"
     );
     assert_ne!(
         missing.code, R_RATE_LIMITED,
         "a missing group is never rate limited"
+    );
+    assert_eq!(
+        missing.text,
+        "Your quota configuration is incomplete (group 'g' is not configured). Please contact \
+         your administrator.",
+        "1.5.5's words, naming the missing group"
     );
     assert_eq!(wait, None, "a missing group names no wait");
     let rendered = blocked_response(&LimitBlocked::MissingGroup(
@@ -415,6 +427,29 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
         rendered.headers().get(header::RETRY_AFTER).is_none(),
         "a missing group is answered with no Retry-After"
     );
+}
+
+/// An accounting store that cannot be read is an outage, never a quota fact: it is not a missing
+/// group and never says one is. It is refused (fail closed) with the documented unavailable answer,
+/// 503 `durability_unavailable` (docs/errors/1.6/BUSBAR-2060.md), with no wait, and only a group
+/// the config truly lacks is the quota refusal.
+#[test]
+fn an_unreadable_accounting_store_is_unavailable_never_a_missing_group() {
+    use busbar_kernel::governance::LimitBlocked;
+    use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+    use busbar_plugin_sdk::fail::refused::R_BUDGET;
+    let (down, wait) = blocked_client(&LimitBlocked::AccountingUnavailable);
+    assert_eq!(
+        (down.code, down.status),
+        (F_UNAVAILABLE, 503),
+        "an unreadable accounting store is unavailable: {down:?}"
+    );
+    assert_ne!(down.code, R_BUDGET, "an outage is never a quota refusal");
+    assert!(
+        !down.text.contains("is not configured") && !down.text.contains("quota"),
+        "an outage names no group and no quota: {down:?}"
+    );
+    assert_eq!(wait, None, "an outage states no window to wait for");
 }
 
 #[tokio::test]
