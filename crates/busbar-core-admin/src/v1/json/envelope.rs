@@ -142,3 +142,24 @@ fn tagged(mut resp: Response, e: &AdminError, cond: Option<Cond>) -> Response {
 fn tagged(resp: Response, _: &AdminError, _: Option<Cond>) -> Response {
     resp
 }
+
+#[cfg(test)]
+mod scrub_tests {
+    use super::{scrubbed, MAX_CHARS};
+
+    /// LIM-MAX_CHARS: a plugin text of exactly MAX_CHARS characters is kept whole.
+    #[test]
+    fn lim_max_chars_at_limit_accepted() {
+        let text = "é".repeat(MAX_CHARS);
+        assert_eq!(scrubbed(&text), text, "a text of exactly the bound is kept");
+    }
+
+    /// LIM-MAX_CHARS: a plugin text of MAX_CHARS + 1 characters is cut to MAX_CHARS characters.
+    #[test]
+    fn lim_max_chars_over_limit_refused() {
+        let text = "é".repeat(MAX_CHARS + 1);
+        let kept = scrubbed(&text);
+        assert_eq!(kept.chars().count(), MAX_CHARS, "cut at the bound");
+        assert_eq!(kept, "é".repeat(MAX_CHARS));
+    }
+}
