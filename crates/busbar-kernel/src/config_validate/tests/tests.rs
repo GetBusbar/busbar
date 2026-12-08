@@ -2701,3 +2701,26 @@ fn watch_lines_enforce_the_approved_ceiling_and_memory_must_be_addressable() {
         .iter()
         .any(|error| error.contains("watch_memory_bytes")));
 }
+
+#[test]
+fn delegated_ttl_cap_secs_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(crate::config::auth::DELEGATED_TTL_CAP_SECS, 86_400);
+    // Exactly 24 h is admitted, whichever unit writes it.
+    for at_cap in ["86400s", "1440m", "24h", "1d"] {
+        let errs = delegated(config::DelegatedMintCfg {
+            max_ttl: Some(at_cap.to_string()),
+            ..enabled_block()
+        });
+        assert!(errs.is_empty(), "{at_cap}: {errs:?}");
+    }
+    // One second more is refused for the hard cap.
+    let errs = delegated(config::DelegatedMintCfg {
+        max_ttl: Some("86401s".to_string()),
+        ..enabled_block()
+    });
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].contains("auth.policy.delegated_mint.max_ttl 86401s is above the 24h hard cap"),
+        "{errs:?}"
+    );
+}

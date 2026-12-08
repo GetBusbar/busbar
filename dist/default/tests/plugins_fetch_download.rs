@@ -448,3 +448,39 @@ fn a_dial_failure_names_the_registry_not_busbars_policy() {
     assert!(!err.contains("busbar refused"), "{err}");
     assert!(!err.contains("destination guard"), "{err}");
 }
+
+/// DEFAULT_PLUGIN_FETCH_MAX_BYTES is 256 MiB, the cap the root's download runs under: a stated
+/// `Content-Length` of exactly the cap passes the head's cap check (the body is then read; this
+/// registry sends one byte and closes, so the download ends on the short body, never on the cap),
+/// and one byte more is refused from the head before any body byte is read.
+#[test]
+fn default_plugin_fetch_max_bytes_admits_n_and_refuses_n_plus_one() {
+    let cap = busbar_kernel::config::DEFAULT_PLUGIN_FETCH_MAX_BYTES;
+    assert_eq!(cap, 256 * 1024 * 1024);
+
+    let (got, _) = fetch_once(
+        "/at-cap",
+        &format!("HTTP/1.1 200 OK\r\ncontent-length: {cap}\r\n\r\nx"),
+        Then::Answer,
+        cap,
+    );
+    assert!(
+        !matches!(&got, Err(err) if err.contains("plugins.fetch download cap")),
+        "a declared length of exactly the cap is not refused for the cap: {got:?}"
+    );
+
+    let over = cap + 1;
+    let (got, _) = fetch_once(
+        "/over-cap",
+        &format!("HTTP/1.1 200 OK\r\ncontent-length: {over}\r\n\r\n"),
+        Then::Hold,
+        cap,
+    );
+    let err = got.expect_err("one byte over the cap is refused");
+    assert!(
+        err.ends_with(&format!(
+            ": declared Content-Length {over} exceeds the {cap}-byte plugins.fetch download cap"
+        )),
+        "{err}"
+    );
+}

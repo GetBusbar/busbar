@@ -836,6 +836,22 @@ mod tests {
     }
 
     #[test]
+    fn lead_ms_fires_at_its_published_value() {
+        assert_eq!(LEAD_MS, 30_000);
+        assert_eq!(LEAD_S, 30);
+        let cache = book(4_096);
+        // A lead begun at second 100 that never settles, with one follower waiting on it.
+        let _hung = lead(cache.start(key(1, 7), 100));
+        let mut waiting = follow(cache.start(key(1, 7), 101));
+        // 29 s on, the lead still stands: nothing is handed and the follower still waits.
+        assert_eq!(cache.expire(100 + 29), 0);
+        assert!((&mut waiting).now_or_never().is_none(), "the lead stands");
+        // At exactly 30 s it lapses and passes to the follower, which now verifies.
+        assert_eq!(cache.expire(100 + 30), 1);
+        assert!(matches!(waiting.now_or_never(), Some(Err(_))));
+    }
+
+    #[test]
     fn the_tick_hands_a_lapsed_lead_to_a_follower() {
         let cache = book(4_096);
         let _hung = lead(cache.start(key(1, 1), 0));
