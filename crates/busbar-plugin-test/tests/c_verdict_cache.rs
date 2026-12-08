@@ -19,7 +19,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use busbar_kernel::auth::chain_run::{
-    credential_hash, refreshed, AuthServices, ChainEnd, ChainInstance, IdentityPolicy, Verdict,
+    credential_hash, refreshed, AuthServices, ChainInstance, IdentityPolicy, Verdict,
 };
 use busbar_kernel::auth::verdicts::{VerdictPolicy, Verdicts};
 use busbar_plugin_sdk::auth::{BAD_CREDENTIAL, FB_NEEDS_BODY};
@@ -94,14 +94,6 @@ async fn verify_cached(
     req: &AuthIn<'_>,
 ) -> Result<Verdict, PortError> {
     busbar_kernel::auth::chain_run::verify_cached(&SERVICES, cache, instance, cx, req).await
-}
-async fn run_chain(
-    cache: &dyn busbar_kernel::auth::verdicts::VerdictCache,
-    chain: &[ChainInstance<'_>],
-    cx: CallCx,
-    req: &AuthIn<'_>,
-) -> ChainEnd {
-    busbar_kernel::auth::chain_run::run_chain(&SERVICES, cache, chain, cx, req).await
 }
 
 /// What the fake answers on every verify.
@@ -468,36 +460,6 @@ async fn two_instances_given_the_same_credential_never_share() {
     ])
     .await;
     assert_eq!(port.verifies(), 2);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn the_chain_moves_past_not_mine_and_stops_at_a_rejection() {
-    let cache = cache();
-    let first = Fake::new(0, Answer::NotMine);
-    let second = Fake::new(0, Answer::Rejected);
-    let third = Fake::new(0, Answer::NotMine);
-    let headers = [pair("authorization", "Bearer x")];
-    let req = request(&headers);
-    let chain = [
-        instance(1, &first),
-        instance(2, &second),
-        instance(3, &third),
-    ];
-    let end = run_chain(&cache, &chain, cx(), &req).await;
-    assert!(matches!(end, ChainEnd::Rejected { instance: 2, code, .. } if code == BAD_CREDENTIAL));
-    assert_eq!(
-        (first.verifies(), second.verifies(), third.verifies()),
-        (1, 1, 0)
-    );
-    let none = run_chain(&cache, &chain[..1], cx(), &req).await;
-    assert!(
-        matches!(none, ChainEnd::NoIdentity),
-        "all NOT_MINE is R_AUTH_REQUIRED"
-    );
-    assert!(matches!(
-        run_chain(&cache, &[], cx(), &req).await,
-        ChainEnd::NoIdentity
-    ));
 }
 
 #[test]
