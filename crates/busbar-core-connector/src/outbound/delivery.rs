@@ -1411,4 +1411,26 @@ mod tests {
             ]
         );
     }
+
+    /// NEVER (u64::MAX) marks "no byte yet": a stream that queued nothing reads as not reached at
+    /// any socket progress, up to u64::MAX itself, while a stream whose first byte went in at queue
+    /// position 0 is reached once the socket takes byte 1.
+    #[test]
+    fn never_keeps_a_stream_with_no_byte_unreached_at_any_socket_progress() {
+        assert_eq!(NEVER, u64::MAX);
+        let mut ledger = Ledger::new();
+        ledger.open(1, Role::Attempt).unwrap();
+        ledger.open(2, Role::Answer).unwrap();
+        for at in [0, 1] {
+            let entry = ledger.entries[at];
+            assert_eq!(entry.first_start, NEVER);
+            assert_eq!(entry.first_body_end, NEVER);
+            assert_eq!(entry.progress(NEVER - 1), State::None);
+            assert_eq!(entry.progress(NEVER), State::None);
+        }
+        ledger.part_at(control(1), 1, 1).unwrap();
+        assert_eq!(ledger.entries[0].first_start, 0);
+        assert_eq!(ledger.entries[0].progress(0), State::None);
+        assert_eq!(ledger.entries[0].progress(1), State::Part);
+    }
 }
