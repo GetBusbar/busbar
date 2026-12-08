@@ -4722,3 +4722,161 @@ mod keyset_tests;
 #[cfg(busbar_unit_tests = "d")]
 #[path = "tests/audit_row_tests.rs"]
 mod row_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+
+    fn original(class: AuditClass, suffix: Vec<u8>) -> PendingAudit {
+        PendingAudit {
+            origin: EventOrigin::Mutation,
+            scope: ADMIN_LOG.to_string(),
+            suffix,
+            operation: [1; 16],
+            prepared: None,
+            confirmation: None,
+            class,
+        }
+    }
+
+    #[test]
+    fn audit_retry_after_s_is_the_retry_after_of_a_refused_operator() {
+        assert_eq!(AUDIT_RETRY_AFTER_S, 1);
+        // A queue of 4 keeps an operator room of exactly 1: the first place is admitted.
+        let q: &'static PendingAuditQueue = Box::leak(Box::new(PendingAuditQueue::new(4)));
+        let place = q.reserve().expect("the one operator place is admitted");
+        // The next is refused and told to wait exactly AUDIT_RETRY_AFTER_S seconds.
+        let refused = q.reserve().err().expect("no operator place is left");
+        assert_eq!(refused, AuditUnavailable { retry_after_s: 1 });
+        assert!(refused.to_string().contains("retry after 1s"));
+        // A returned place is admitted again.
+        drop(place);
+        drop(q.reserve().expect("a returned place is reservable"));
+    }
+
+    #[test]
+    fn held_audit_bytes_bound_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(HELD_AUDIT_BYTES_BOUND, 8 * 1024 * 1024);
+        // Held unit rows are counted by their suffix bytes: exactly the bound is held.
+        let q = PendingAuditQueue::new(0);
+        assert_eq!(
+            q.offer(original(
+                AuditClass::Unit,
+                vec![0; HELD_AUDIT_BYTES_BOUND - 1]
+            )),
+            Offered::Held
+        );
+        assert_eq!(
+            q.offer(original(AuditClass::Unit, vec![0; 1])),
+            Offered::Held
+        );
+        assert_eq!(q.held_bytes.load(Ordering::Relaxed), HELD_AUDIT_BYTES_BOUND);
+        assert_eq!(q.lock_rows().held_bytes, HELD_AUDIT_BYTES_BOUND);
+        assert_eq!(
+            q.offer(original(AuditClass::Unit, vec![0; 1])),
+            Offered::Held
+        );
+        assert_eq!(
+            q.held_bytes.load(Ordering::Relaxed),
+            HELD_AUDIT_BYTES_BOUND + 1
+        );
+
+        // The admission check on the process queue. Every store of its held byte count is made
+        // under its rows lock, so holding that lock pins the count for this check.
+        let rows = PENDING_AUDIT.lock_rows();
+        let before = PENDING_AUDIT.held_bytes.load(Ordering::Relaxed);
+        PENDING_AUDIT
+            .held_bytes
+            .store(HELD_AUDIT_BYTES_BOUND, Ordering::Relaxed);
+        let at_bound = audit_backpressured();
+        PENDING_AUDIT
+            .held_bytes
+            .store(HELD_AUDIT_BYTES_BOUND + 1, Ordering::Relaxed);
+        let over_bound = audit_backpressured();
+        PENDING_AUDIT.held_bytes.store(before, Ordering::Relaxed);
+        drop(rows);
+        assert!(
+            !at_bound,
+            "exactly the bound held: units are still admitted"
+        );
+        assert!(over_bound, "one byte over the bound: units are refused");
+    }
+
+    fn chain_row(seq: u64, at_ms: u64, hash: &str, prev_hash: &str) -> AuditEntry {
+        AuditEntry {
+            chain: "node_a".into(),
+            seq,
+            ts: at_ms / 1000,
+            at_ms: Some(at_ms),
+            action: "a.row".into(),
+            resource: "r".into(),
+            outcome: "applied".into(),
+            principal: "test".into(),
+            hash: hash.into(),
+            prev_hash: prev_hash.into(),
+            scheme: crate::audit_ring::AUDIT_SCHEME_ROW4,
+            ..Default::default()
+        }
+    }
+
+    /// The page a reader holding a cursor past `node_a`'s line reads after `forks` forks of its
+    /// seq 1 arrived behind that cursor.
+    fn page_after_forks(forks: usize) -> crate::audit_ring::AuditPage {
+        let log = PlaneAuditLog::new();
+        for entry in [chain_row(1, 1000, "m", ""), chain_row(2, 1500, "n", "m")] {
+            log.push_entry(entry, "node_a", Vec::new(), false);
+        }
+        let scoped = AuditQuery {
+            limit: 100,
+            chain: Some("node_a"),
+            ..Default::default()
+        };
+        let cursor = log
+            .list_after(&scoped)
+            .expect("the line reads")
+            .last_position
+            .expect("a page with rows names its position");
+        for i in 0..forks {
+            log.push_entry(
+                chain_row(1, 500, &format!("f{i:04}"), ""),
+                "node_a",
+                Vec::new(),
+                true,
+            );
+        }
+        log.list_after(&AuditQuery {
+            after: Some(cursor),
+            limit: 100,
+            chain: Some("node_a"),
+            ..Default::default()
+        })
+        .expect("the late page reads")
+    }
+
+    #[test]
+    fn fork_bound_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(cursor::FORK_BOUND, 32);
+        // Exactly 32 off-line rows behind the cursor: re-read one by one, the line not repeated.
+        let at_bound = page_after_forks(32);
+        assert!(at_bound.late, "the forks are served late");
+        assert!(!at_bound.overflow, "32 forks are within the bound");
+        assert_eq!(at_bound.items.len(), 32, "only the forks are re-read");
+        assert_eq!(at_bound.late_rows, "32");
+        // 33: past the bound, the chain is served complete (its line too), flagged overflow.
+        let over = page_after_forks(33);
+        assert!(over.late, "the forks are served late");
+        assert!(over.overflow, "33 forks pass the bound");
+        assert!(
+            over.items.iter().any(|row| row.hash == "m"),
+            "an overflowed chain is served with its line"
+        );
+        assert_eq!(
+            over.items
+                .iter()
+                .filter(|row| row.hash.starts_with('f'))
+                .count(),
+            33
+        );
+    }
+}

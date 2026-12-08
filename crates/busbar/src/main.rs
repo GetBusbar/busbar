@@ -2497,3 +2497,35 @@ fn root_listeners_keep_a_connection_bound_and_honour_the_operators() {
         "a stricter declared connection cap must remain effective"
     );
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn detached_drain_grace_fires_at_its_published_value() {
+        let grace = busbar_kernel::detached::DETACHED_DRAIN_GRACE;
+        assert_eq!(grace, Duration::from_secs(5));
+        let handle = tokio::runtime::Handle::current();
+        let ms = Duration::from_millis(1);
+
+        // Detached work that ends 1 ms inside the grace is waited for.
+        let inside = ControlWork::new();
+        let start = tokio::time::Instant::now();
+        let _done = inside
+            .detached
+            .spawn_on(&handle, tokio::time::sleep(grace - ms));
+        assert!(inside.drain().await, "work ending inside the grace drains");
+        assert_eq!(start.elapsed(), grace - ms);
+
+        // Work that would outlive it by 1 ms is not: the drain gives up at exactly the grace.
+        let past = ControlWork::new();
+        let start = tokio::time::Instant::now();
+        let late = past
+            .detached
+            .spawn_on(&handle, tokio::time::sleep(grace + ms));
+        assert!(!past.drain().await, "work past the grace is not waited for");
+        assert_eq!(start.elapsed(), grace);
+        late.abort();
+    }
+}
