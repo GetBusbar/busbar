@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! [`crate::auth::verdicts`]'s sweeps: an instance's flush (rule 6, on the instance's flush event) and
-//! the watchdog tick's expiry (rule 4). Neither runs per request; the request path only looks a key
+//! the refresher's expiry (rule 4). Neither runs per request; the request path only looks a key
 //! up and leads or follows it.
 
 use std::sync::atomic::Ordering;
@@ -26,7 +26,7 @@ impl<V: Clone + Send + Sync + 'static, O: Clone + Send + Sync + 'static> Verdict
         dropped
     }
 
-    /// The watchdog tick (rule 4, VerifyBook's `expire`): a lapsed lead passes to its first live follower, or
+    /// The refresher's sweep (rule 4, VerifyBook's `expire`): a lapsed lead passes to its first live follower, or
     /// ends; stale identities go, and an instance with nothing cached and an unmoved epoch is forgotten (a moved
     /// epoch is kept, so a lead begun before its flush can never see the epoch reset). Returns how many leads
     /// were handed on.
