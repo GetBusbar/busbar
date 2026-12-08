@@ -159,6 +159,8 @@ fn named_by(req: &AuthIn<'_>) -> Option<String> {
         .or(req.authority.strip_prefix("as.").map(str::as_bytes))
         .or(req.method.strip_prefix("AS-").map(str::as_bytes))
         .or(req.body.strip_prefix(b"as="));
+    let undeclared = req.headers.iter().find(|pair| pair.name.get() == "x-as");
+    let named = named.or(undeclared.map(|pair| pair.value.get()));
     named.map(|who| String::from_utf8_lossy(who).into_owned())
 }
 
@@ -1133,6 +1135,19 @@ async fn a_cacheable_instance_is_handed_no_body() {
         ..request(&shared)
     };
     assert_eq!(two_callers(alice, request(&shared)).await, [None, None]);
+}
+
+/// A cacheable instance is handed its declared headers and the cookie lines, and no other header.
+#[tokio::test(flavor = "current_thread")]
+async fn a_cacheable_instance_is_handed_its_declared_headers() {
+    let headers = [
+        pair("authorization", "Bearer shared"),
+        pair("x-as", "alice"),
+    ];
+    assert_eq!(
+        two_callers(request(&headers), request(&headers[..1])).await,
+        [None, None]
+    );
 }
 
 /// F_CACHE_S 0 and REPLAY bind a verdict to its request: an overlapping request is verified itself.
