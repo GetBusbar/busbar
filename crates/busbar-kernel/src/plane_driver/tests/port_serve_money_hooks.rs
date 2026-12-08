@@ -2037,3 +2037,115 @@ async fn a_rewrite_naming_a_key_the_plane_did_not_declare_is_refused_before_the_
         );
     }
 }
+
+/// One session of a route whose only gate is `gate`, with every registered code it logged.
+async fn serve_gated_logging(
+    gate: Arc<Call>,
+    request: &Request,
+) -> (
+    Result<Ran, SessionError>,
+    crate::plane_driver::port_hooks::tests::Diags,
+) {
+    use tracing::instrument::WithSubscriber as _;
+    let diags = crate::plane_driver::port_hooks::tests::Diags::default();
+    let result = Box::pin(serve_hooked(
+        &answering_locally(),
+        request,
+        &selecting(Vec::new(), vec![gate], Vec::new()),
+    ))
+    .with_subscriber(diags.subscriber())
+    .await;
+    (result, diags)
+}
+
+/// BUSBAR-5019: a decision gate that rejects is logged under its code, and the caller is refused
+/// at the gate's own status in core's sanitized words; nothing is charged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5019_a_rejecting_gate_logs_its_code_and_refuses_at_its_status() {
+    use crate::diagnostics::DECISION_GATE_REJECTED as CODE;
+    let order = Order::default();
+    let request = request(&order);
+    let (result, diags) = serve_gated_logging(
+        gate(Hook::answering(
+            "err5019-gate",
+            &order,
+            Ok(verdict(abi::VERB_REJECT, Some(409))),
+        )),
+        &request,
+    )
+    .await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => {
+            assert_eq!(refusal.status, 409, "the gate's own status");
+            assert_eq!(refusal.text, "the request was refused by policy");
+        }
+        other => panic!("a rejecting gate is the caller's refusal: {other:?}"),
+    }
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5019");
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::DEBUG],
+        "{:?}",
+        diags.codes()
+    );
+    assert_eq!(ordered(&order), ["err5019-gate"], "nothing was charged");
+}
+
+/// BUSBAR-5005 on the request path: a required (`on_error: reject`) gate that is down is logged
+/// under its code at WARN and the caller is refused with the documented 503.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5005_a_down_required_gate_warns_its_code_and_refuses_503() {
+    use crate::diagnostics::ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK as CODE;
+    let order = Order::default();
+    let request = request(&order);
+    let mut down = gate(Hook::answering("err5005-session-gate", &order, Err(())));
+    Arc::get_mut(&mut down).unwrap().on_error = PolicyOnError::Reject;
+    let (result, diags) = serve_gated_logging(down, &request).await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => {
+            assert_eq!(refusal.status, 503);
+            assert_eq!(
+                refusal.text,
+                "A required gate could not complete. Please retry shortly."
+            );
+        }
+        other => panic!("a required gate that is down refuses the request: {other:?}"),
+    }
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::WARN],
+        "{:?}",
+        diags.codes()
+    );
+}
+
+/// BUSBAR-5006 on the request path: a required gate past its timeout is logged under the deadline
+/// code at WARN and the caller is refused with the documented 503.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5006_a_slow_required_gate_warns_its_code_and_refuses_503() {
+    use crate::diagnostics::ROUTING_POLICY_DEADLINE_EXCEEDED as CODE;
+    let order = Order::default();
+    let request = request(&order);
+    let mut slow = gate(Hook {
+        delay: Duration::from_millis(300),
+        ..Hook::answering(
+            "err5006-session-gate",
+            &order,
+            Ok(verdict(abi::VERB_ABSTAIN, None)),
+        )
+    });
+    let held = Arc::get_mut(&mut slow).unwrap();
+    held.on_error = PolicyOnError::Reject;
+    held.timeout = Duration::from_millis(20);
+    let (result, diags) = serve_gated_logging(slow, &request).await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 503),
+        other => panic!("a required gate past its timeout refuses the request: {other:?}"),
+    }
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::WARN],
+        "{:?}",
+        diags.codes()
+    );
+}
