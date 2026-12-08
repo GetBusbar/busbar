@@ -103,7 +103,7 @@ carry no code.
 | `404` | none | revoke | The id is not a delegate of the caller's root key. |
 | `413` | `BUSBAR-4057` | mint | The encoded token would exceed 4096 bytes. |
 | `429` | `BUSBAR-4056` | both | The root key's per-node rate (`delegated_mint.rate`) is spent. |
-| `503` | `BUSBAR-4058` | both | No delegate signer: `auth.signing_key` is absent. |
+| `503` | `BUSBAR-4058` | both | No delegate signer: `auth.signing_key` is absent, or the delegate keyset could not sign (a mint whose claims it refused, or a failed random source). Verification never answers it. |
 | `503` | `BUSBAR-4059` | revoke | The Store did not take the revoke entry: the token is not revoked. Retry. |
 
 A mint never needs the Store, so a Store outage does not refuse a mint.
