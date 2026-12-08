@@ -204,3 +204,31 @@ fn rollback_envelope_authenticates_before_restoring_the_legacy_config() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), legacy);
     assert_eq!(std::fs::read(&backup).unwrap(), sealed);
 }
+
+/// LIM-MAX_CONFIG_BYTES: a config.yaml of exactly MAX_CONFIG_BYTES bytes is read.
+#[test]
+fn lim_max_config_bytes_at_limit_accepted() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("config-at.yaml");
+    let size = usize::try_from(crate::MAX_CONFIG_BYTES).expect("fits");
+    std::fs::write(&path, vec![b'a'; size]).expect("written");
+    let read = read_bounded(&path);
+    assert!(read.is_ok(), "a config of exactly the bound is read");
+    assert_eq!(read.map(|text| text.len()).ok(), Some(size));
+}
+
+/// LIM-MAX_CONFIG_BYTES: a config.yaml one byte over MAX_CONFIG_BYTES is refused.
+#[test]
+fn lim_max_config_bytes_over_limit_refused() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("config-over.yaml");
+    let size = usize::try_from(crate::MAX_CONFIG_BYTES).expect("fits") + 1;
+    std::fs::write(&path, vec![b'a'; size]).expect("written");
+    match read_bounded(&path) {
+        Err(crate::Refusal::Config(message)) => assert!(
+            message.contains("larger than"),
+            "the refusal names the size bound: {message}"
+        ),
+        other => panic!("a config one byte over the bound is refused, got {other:?}"),
+    }
+}

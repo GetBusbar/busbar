@@ -5688,3 +5688,36 @@ async fn max_amend_rates_admits_1024_rows_and_refuses_1025() {
     assert_eq!(history.len(), 1, "nothing appended");
     assert_eq!(records, 0, "nothing recorded in the journal");
 }
+
+/// LIM-MAX_AMEND_RATES: a correction naming exactly MAX_AMEND_RATES distinct rate rows is accepted
+/// and applied.
+#[tokio::test]
+async fn lim_max_amend_rates_at_limit_accepted() {
+    let history = a_seeded_history();
+    let rows = distinct_rate_rows(MAX_AMEND_RATES);
+    let (result, records) = amend_at(&history, &a_rates_correction(&rows), ARRIVED * 1_000).await;
+    assert!(
+        result.is_ok(),
+        "MAX_AMEND_RATES distinct rows is at the cap and must be accepted: {result:?}"
+    );
+    assert_eq!(
+        (history.len(), records),
+        (2, 1),
+        "the correction was applied"
+    );
+}
+
+/// LIM-MAX_AMEND_RATES: MAX_AMEND_RATES + 1 distinct rate rows (no duplicate cell, so only the cap
+/// can refuse) is refused as a validation error and nothing is appended or recorded.
+#[tokio::test]
+async fn lim_max_amend_rates_over_limit_refused() {
+    let history = a_seeded_history();
+    let rows = distinct_rate_rows(MAX_AMEND_RATES + 1);
+    let (result, records) = amend_at(&history, &a_rates_correction(&rows), ARRIVED * 1_000).await;
+    assert!(
+        matches!(result, Err(GovernanceError::Validation)),
+        "MAX_AMEND_RATES + 1 rows is past the cap and must be refused: {result:?}"
+    );
+    assert_eq!(history.len(), 1, "nothing appended");
+    assert_eq!(records, 0, "nothing recorded in the journal");
+}
