@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! dimpl's DTLS crypto provider over AWS-LC (aws-lc-rs), and the per-session self-signed
-//! certificate a secure datagram path presents. Only `busbar-crypto` calls these. A session key never leaves this
-//! module: dimpl carries an opaque handle in its place, which the key provider resolves here.
+//! certificate a secure datagram path presents (DER written with `der`, signed by AWS-LC). Only
+//! `busbar-crypto` calls these. A session key never leaves this module: dimpl carries an opaque
+//! handle in its place, which the key provider resolves here.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -11,8 +12,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use aws_lc_rs::aead::{self, LessSafeKey, UnboundKey};
 use aws_lc_rs::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair as _, ECDSA_P256_SHA256_ASN1_SIGNING};
 use aws_lc_rs::{digest, hmac};
+use der::asn1::{BitStringRef, GeneralizedTime, ObjectIdentifier, UintRef, UtcTime, Utf8StringRef};
+use der::{DateTime, Encode as _, Header, Length, Tag, TagNumber};
 use dimpl::crypto::{
     Aad, ActiveKeyExchange, Buf, Cipher, CryptoProvider, Dtls12CipherSuite, Dtls13CipherSuite,
     HashAlgorithm, HashContext, HashProvider, HmacProvider, KeyProvider, NamedGroup, Nonce,
@@ -101,19 +104,89 @@ impl DtlsCert {
     }
 }
 
+/// ecdsa-with-SHA256 (RFC 5758 §3.2): the certificate's signature algorithm, parameters absent.
+const ECDSA_WITH_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
+/// id-ecPublicKey over the namedCurve prime256v1 (RFC 5480 §2.1.1): the subject key's algorithm.
+const EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+const PRIME256V1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
+/// id-at-commonName (X.520).
+const COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
+/// The issuer and subject common name: the certificate keeps the shape rcgen's defaults gave it
+/// here before (peers see only its fingerprint).
+const SUBJECT_CN: &str = "rcgen self signed cert";
+
+/// One DER TLV: `tag`, then the concatenated `parts` as its contents.
+fn tlv(tag: Tag, parts: &[&[u8]]) -> der::Result<Vec<u8>> {
+    let len: usize = parts.iter().map(|p| p.len()).sum();
+    let mut out = Header::new(tag, Length::try_from(len)?).to_der()?;
+    for part in parts {
+        out.extend_from_slice(part);
+    }
+    Ok(out)
+}
+
+/// The `TBSCertificate` (RFC 5280 §4.1) of the self-signed certificate over the P-256 point
+/// `public`: v3; serial the first 20 bytes of SHA-256(`public`), top bit clear; ecdsa-with-SHA256;
+/// issuer = subject = CN [`SUBJECT_CN`] (UTF8String); valid 1975-01-01 (UTCTime) to 4096-01-01
+/// (GeneralizedTime, §4.1.2.5); no extensions. Built on `der` alone (no certificate crate).
+fn tbs_der(public: &[u8]) -> der::Result<Vec<u8>> {
+    let mut serial = [0_u8; 20];
+    serial.copy_from_slice(&digest::digest(&digest::SHA256, public).as_ref()[..20]);
+    serial[0] &= 0x7f;
+    let cn = Utf8StringRef::new(SUBJECT_CN)?.to_der()?;
+    let atv = tlv(Tag::Sequence, &[&COMMON_NAME.to_der()?, &cn])?;
+    let name = tlv(Tag::Sequence, &[&tlv(Tag::Set, &[&atv])?])?;
+    let not_before = UtcTime::from_date_time(DateTime::new(1975, 1, 1, 0, 0, 0)?)?.to_der()?;
+    let not_after =
+        GeneralizedTime::from_date_time(DateTime::new(4096, 1, 1, 0, 0, 0)?).to_der()?;
+    let key_alg = tlv(
+        Tag::Sequence,
+        &[&EC_PUBLIC_KEY.to_der()?, &PRIME256V1.to_der()?],
+    )?;
+    let version = Tag::ContextSpecific {
+        constructed: true,
+        number: TagNumber(0),
+    };
+    tlv(
+        Tag::Sequence,
+        &[
+            &tlv(version, &[&2_u8.to_der()?])?,
+            &UintRef::new(&serial)?.to_der()?,
+            &tlv(Tag::Sequence, &[&ECDSA_WITH_SHA256.to_der()?])?,
+            &name,
+            &tlv(Tag::Sequence, &[&not_before, &not_after])?,
+            &name,
+            &tlv(
+                Tag::Sequence,
+                &[&key_alg, &BitStringRef::new(0, public)?.to_der()?],
+            )?,
+        ],
+    )
+}
+
+/// The `Certificate`: `tbs`, ecdsa-with-SHA256, and `signature` (ASN.1 ECDSA) over `tbs`.
+fn cert_der(tbs: &[u8], signature: &[u8]) -> der::Result<Vec<u8>> {
+    tlv(
+        Tag::Sequence,
+        &[
+            tbs,
+            &tlv(Tag::Sequence, &[&ECDSA_WITH_SHA256.to_der()?])?,
+            &BitStringRef::new(0, signature)?.to_der()?,
+        ],
+    )
+}
+
 /// Mint a fresh self-signed ECDSA P-256 certificate whose key stays in this backend.
 pub fn dtls_self_signed() -> Result<DtlsCert, Error> {
+    const CERT: Error = Error::Invalid("DTLS self-signed certificate");
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
         .map_err(|_| Error::Rng)?;
     let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
         .map_err(|_| Error::Invalid("DTLS session key"))?;
-    let signer = rcgen::KeyPair::try_from(pkcs8.as_ref())
-        .map_err(|_| Error::Invalid("DTLS session key for the certificate"))?;
-    let cert = rcgen::CertificateParams::new(Vec::<String>::new())
-        .and_then(|p| p.self_signed(&signer))
-        .map_err(|_| Error::Invalid("DTLS self-signed certificate"))?;
-    let der = cert.der().to_vec();
+    let tbs = tbs_der(pair.public_key().as_ref()).map_err(|_| CERT)?;
+    let signature = pair.sign(&rng, &tbs).map_err(|_| CERT)?;
+    let der = cert_der(&tbs, signature.as_ref()).map_err(|_| CERT)?;
     let handle = register_key(Arc::new(pair))?;
     Ok(DtlsCert { der, handle })
 }

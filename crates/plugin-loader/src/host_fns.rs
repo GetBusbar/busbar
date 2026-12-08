@@ -94,7 +94,7 @@ fn sha256_feed(feed: &mut Feed<'_>) -> [u8; 32] {
     hash.finish()
 }
 
-/// PBKDF2's iteration bound (§5 `alg::PBKDF2_HMAC_SHA256`).
+/// PBKDF2's iteration bound (§5 `alg::PBKDF2_HMAC_SHA256`, and core 2.2's `alg::PBKDF2_HMAC_SHA512`).
 const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 
 /// The one map from the facade's `Error` to `crypto_status` (§5.2). Round 23: a self-test failure is RNG (a
@@ -151,7 +151,8 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
     let forms: &[u32] = match r.alg {
         alg::SHA256 | alg::SHA384 | alg::SHA512 | alg::SHA1 | alg::MD5 => &[],
         alg::HMAC_SHA256 | alg::HMAC_SHA384 | alg::HMAC_SHA512 | alg::HMAC_SHA1 => &[RAW],
-        alg::PBKDF2_HMAC_SHA256 | alg::AES_CTR => &[RAW],
+        alg::PBKDF2_HMAC_SHA256 | alg::PBKDF2_HMAC_SHA512 | alg::AES_CTR => &[RAW],
+        alg::AES_CBC_ENCRYPT | alg::AES_CBC_DECRYPT => &[RAW],
         alg::AEAD_SEAL | alg::AEAD_OPEN | alg::AEAD_SEAL_EXPLICIT => &[RAW],
         alg::VERIFY_RS256
         | alg::VERIFY_RS384
@@ -181,6 +182,13 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
         alg::PBKDF2_HMAC_SHA256 => match u32::try_from(r.param) {
             Ok(iterations) if PBKDF2_ITERATIONS.contains(&iterations) => written(32, |out| {
                 crypto::pbkdf2_hmac_sha256(r.key, r.data, iterations, out)
+            }),
+            _ => CryptoOut::status(status::INVALID),
+        },
+        // Core 2.2.
+        alg::PBKDF2_HMAC_SHA512 => match u32::try_from(r.param) {
+            Ok(iterations) if PBKDF2_ITERATIONS.contains(&iterations) => written(64, |out| {
+                crypto::pbkdf2_hmac_sha512(r.key, r.data, iterations, out)
             }),
             _ => CryptoOut::status(status::INVALID),
         },
@@ -215,6 +223,24 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
             }),
             Err(_) => CryptoOut::status(status::INVALID),
         },
+        // Core 2.2: raw AES-256-CBC. The decrypted output is plaintext key material: `written`'s scratch is zeroed
+        // on drop, as AEAD_OPEN's is.
+        alg::AES_CBC_ENCRYPT => {
+            match (<&[u8; 32]>::try_from(r.key), <&[u8; 16]>::try_from(r.aux)) {
+                (Ok(key), Ok(iv)) => written(r.data.len(), |out| {
+                    crypto::aes_cbc::encrypt(key, iv, r.data, out)
+                }),
+                _ => CryptoOut::status(status::INVALID),
+            }
+        }
+        alg::AES_CBC_DECRYPT => {
+            match (<&[u8; 32]>::try_from(r.key), <&[u8; 16]>::try_from(r.aux)) {
+                (Ok(key), Ok(iv)) => written(r.data.len(), |out| {
+                    crypto::aes_cbc::decrypt(key, iv, r.data, out)
+                }),
+                _ => CryptoOut::status(status::INVALID),
+            }
+        }
         alg::RSA_OAEP_SHA1_ENCRYPT => copied(crypto::legacy::rsa_oaep_sha1_encrypt(r.key, r.data)),
         _ => CryptoOut::status(status::INVALID),
     }
@@ -881,5 +907,77 @@ mod tests {
             }
             assert_eq!(open_count(slot), 0);
         });
+    }
+
+    /// Core 2.2 (owner, rc1 stage 2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC, each exactly one facade call. Known
+    /// answers: PBKDF2-HMAC-SHA512 over RFC 6070's long inputs (c = 4096, inside SP 800-132, so every backend
+    /// answers), NIST SP 800-38A F.2.5 (encrypt) and F.2.6 (decrypt). The iteration bound, the RAW key form, a
+    /// 32-byte key, a 16-byte IV in `aux` and whole blocks are checked; anything else is INVALID. A number beside
+    /// them stays INVALID, as a core 2.1 Engine answers all three.
+    #[test]
+    fn core_2_2_pbkdf2_sha512_and_aes_cbc_answer_through_the_facade() {
+        let password: &[u8] = b"passwordPASSWORDpassword";
+        let salt: &[u8] = b"saltSALTsaltSALTsaltSALTsaltSALTsalt";
+        let pbkdf2 = |param: u64, form: u32| {
+            crypto_body(&Req {
+                param,
+                ..req(33, form, password, salt, b"")
+            })
+        };
+        assert_eq!(
+            bytes(pbkdf2(4096, key_form::RAW)),
+            unhex("8c0511f4c6e597c6ac6315d8f0362e225f3c501495ba23b868c005174dc4ee71115b59f9e60cd9532fa33e0f75aefe30225c583a186cd82bd4daea9724a3d3b8")
+        );
+        for param in [0, 10_000_001, u64::from(u32::MAX) + 1] {
+            assert_eq!(
+                pbkdf2(param, key_form::RAW).crypto_status(),
+                status::INVALID,
+                "{param}"
+            );
+        }
+        assert_eq!(
+            pbkdf2(4096, key_form::SPKI_DER).crypto_status(),
+            status::INVALID
+        );
+
+        let key = unhex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+        let iv = unhex("000102030405060708090a0b0c0d0e0f");
+        let pt = unhex(concat!(
+            "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51",
+            "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
+        ));
+        let ct = unhex(concat!(
+            "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d",
+            "39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b"
+        ));
+        let enc = crypto_body(&req(100, key_form::RAW, &key, &pt, &iv));
+        assert_eq!(bytes(enc), ct, "F.2.5");
+        let dec = crypto_body(&req(101, key_form::RAW, &key, &ct, &iv));
+        assert_eq!(bytes(dec), pt, "F.2.6");
+        for cbc in [100, 101] {
+            for (form, k, data, aux) in [
+                (key_form::SPKI_DER, &key[..], &pt[..], &iv[..]),
+                (key_form::RAW, &key[..16], &pt[..], &iv[..]),
+                (key_form::RAW, &key[..], &pt[..], &iv[..12]),
+                (key_form::RAW, &key[..], &pt[..], &[][..]),
+                (key_form::RAW, &key[..], &pt[..17], &iv[..]),
+            ] {
+                assert_eq!(
+                    crypto_body(&req(cbc, form, k, data, aux)).crypto_status(),
+                    status::INVALID,
+                    "alg {cbc}: form {form}, key {}, data {}, aux {}",
+                    k.len(),
+                    data.len(),
+                    aux.len()
+                );
+            }
+        }
+        for unknown in [34, 102, 103] {
+            assert_eq!(
+                crypto_body(&req(unknown, key_form::RAW, &key, &pt, &iv)).crypto_status(),
+                status::INVALID,
+                "alg {unknown} is no algorithm"
+            );
+        }
     }
 }

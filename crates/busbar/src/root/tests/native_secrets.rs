@@ -240,3 +240,50 @@ fn a_refusal_text_that_echoes_the_value_never_reaches_the_native_axis_error() {
     );
     assert!(refused.text.contains("cannot resolve"), "{}", refused.text);
 }
+
+struct Absent;
+
+impl SecretPort for Absent {
+    fn resolve<'a>(
+        &'a self,
+        _cx: CallCx,
+        _reference: &'a [u8],
+    ) -> core::pin::Pin<
+        Box<dyn core::future::Future<Output = Result<SecretAnswer, PortError>> + Send + 'a>,
+    > {
+        Box::pin(core::future::ready(Err(PortError::Refused {
+            code: busbar_plugin_sdk::fail::refused::R_NOT_FOUND,
+            text: Box::from("environment variable 'hunter2-the-secret-name' is unset"),
+            error: None,
+        })))
+    }
+}
+
+/// CHANGELOG 1.6.0 (a secret source's own refusal text): a source that cannot find the secret is
+/// stated by core's fixed text for the kind, never by the source's own words.
+#[test]
+fn a_not_found_refusal_is_stated_by_the_fixed_text_for_its_kind() {
+    let runtime = runtime();
+    let axis = axis_over(&runtime, Arc::new(Absent));
+    let refused = axis
+        .shared("vault")
+        .expect("the native image answers")
+        .resolve(br#"{"path":"kv/db"}"#)
+        .expect_err("the source refuses");
+    assert_eq!(
+        refused.error_kind,
+        busbar_contract::secret::codes::ERROR_KIND_NOT_FOUND
+    );
+    assert!(
+        refused
+            .text
+            .ends_with("cannot resolve: not found (the source cannot resolve it)"),
+        "{}",
+        refused.text
+    );
+    assert!(
+        !refused.text.contains("hunter2-the-secret-name") && !refused.text.contains("is unset"),
+        "the source's own text never reaches the error: {}",
+        refused.text
+    );
+}

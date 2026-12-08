@@ -259,6 +259,85 @@ async fn the_scrape_states_a_lane_its_upstream_refused_unavailable() {
     .await;
 }
 
+/// Q40 (1.6.0 Changed): `busbar_lane_state` reads each pool's own breaker cell, so a lane tripped in
+/// a pool reads 2 there. One served chat call on [`SERVING_POOL`] whose upstream answered a server
+/// error (a transient) trips that pool's cell of the lane: the scrape states 2 for the lane in that
+/// pool and 0 for the same lane in [`SECOND_SERVING_POOL`], whose own cell nothing tripped. Run in
+/// its own process, so no other case's lane gauges share the recorder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lane_state_gauge_reads_2_in_the_pool_whose_cell_tripped_and_0_beside_it() {
+    const CHILD: &str = "BUSBAR_STATS_LANES_GAUGE_CELL_4B1D7E93A6C2";
+    const WITNESS: &str = "actual root case the_lane_state_gauge_reads_2_in_the_pool_whose_cell_tripped_and_0_beside_it completed";
+    if std::env::var_os(CHILD).is_none() {
+        crate::distribution::rig::run_isolated(
+            CHILD,
+            WITNESS,
+            crate::distribution::rig::Isolation {
+                thread: "the test runner names its exact test thread",
+                spawn: "start the isolated lane-state case",
+                timeout: Duration::from_secs(90),
+                failed: "the lane-state child failed",
+                timed_out: "the lane-state child timed out",
+            },
+        );
+        return;
+    }
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .try_init();
+    busbar_kernel::snapshot::init_for_test(Duration::from_secs(3600));
+    // Never set: every request is answered 500, a transient that benches one pool's cell only.
+    let refuse = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let url = failing_then_refusing_upstream(std::sync::Arc::clone(&refuse));
+    let card = RateCard {
+        lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(1, 1, 0, 1) } }),
+        per_request_fee: 0,
+    };
+    with_native_fixture_serving(card, MODEL, &url, |fixture| async move {
+        let bearer = fixture
+            .mint("lane-state-cell", &[SERVING_POOL, SECOND_SERVING_POOL])
+            .await;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+
+        failed_chat(addr, &bearer, SERVING_POOL).await;
+        retired(&fixture.node).await;
+
+        let app = fixture.app.load();
+        let _money = busbar_kernel::snapshot::refresh_scrape_gauges(&app).await;
+        let families =
+            busbar_kernel::snapshot::snapshot().expect("the actual recorder is installed");
+        assert_eq!(
+            lane_gauge(
+                &families,
+                busbar_kernel::snapshot::LANE_STATE,
+                SERVING_POOL,
+                MODEL
+            ),
+            2.0,
+            "the lane tripped in {SERVING_POOL} reads 2 (open) there"
+        );
+        assert_eq!(
+            lane_gauge(
+                &families,
+                busbar_kernel::snapshot::LANE_STATE,
+                SECOND_SERVING_POOL,
+                MODEL
+            ),
+            0.0,
+            "the same lane reads 0 (closed) in {SECOND_SERVING_POOL}, whose own cell nothing tripped"
+        );
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+    println!("{WITNESS}");
+}
+
 /// A loopback upstream that fails every request with a server error (500, a transient the
 /// breaker benches one pool's cell for) until `refuse` is set, and refuses every request's
 /// credential (401, a hard-down that benches every cell of the lane) after.

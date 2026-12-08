@@ -16,7 +16,7 @@ license = "Apache-2.0"
 # build patches its own crate of the same name in. The rev's crates/busbar-crypto-backend tree must equal
 # this commit's (tests/backend_pin.rs): a plugin pinned to this commit builds exactly that backend. A
 # backend change therefore takes two commits: the change, then the bump of this rev to a commit carrying it.
-busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar", rev = "22e0e318c0063e127dda961fb9dc9cd32c10aa69" }
+busbar-crypto-backend = { git = "https://github.com/GetBusbar/busbar", rev = "d9e4c6fa731dad52b7321839f446fe3c176c0a8d" }
 zeroize = { version = "1", default-features = false }
 # The listener-ticket key-failure warning (tls::ListenerTickets).
 tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }

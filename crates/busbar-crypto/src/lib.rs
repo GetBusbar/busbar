@@ -604,6 +604,18 @@ pub fn pbkdf2_hmac_sha256(
     b::pbkdf2_hmac_sha256(password, salt, iterations, out).map_err(map)
 }
 
+/// PBKDF2-HMAC-SHA512 (RFC 8018) into `out`. A backend may refuse parameters (SP 800-132). Core 2.2
+/// (`alg::PBKDF2_HMAC_SHA512`): the Oracle O5LOGON password and combined keys.
+pub fn pbkdf2_hmac_sha512(
+    password: &[u8],
+    salt: &[u8],
+    iterations: u32,
+    out: &mut [u8],
+) -> Result<(), Error> {
+    crate::power_on::gate();
+    b::pbkdf2_hmac_sha512(password, salt, iterations, out).map_err(map)
+}
+
 // ---- AEAD and the AES block ---------------------------------------------------------------------
 
 macro_rules! gcm {
@@ -679,6 +691,38 @@ pub mod aes_ctr {
     pub fn apply(key: &[u8], iv: &[u8; 16], input: &[u8], out: &mut [u8]) -> Result<(), Error> {
         crate::power_on::gate();
         b::aes_ctr::apply(key, iv, input, out).map_err(map)
+    }
+}
+
+/// Raw AES-256-CBC (NIST SP 800-38A §6.2), no padding: the caller pads. Core 2.2
+/// (`alg::AES_CBC_ENCRYPT`, `alg::AES_CBC_DECRYPT`): a legacy database login (Oracle O5LOGON).
+pub mod aes_cbc {
+    use super::{map, Error};
+    use busbar_crypto_backend as b;
+
+    /// `input` (a whole number of 16-byte blocks) encrypted under `key` from `iv`, into `out`, which
+    /// must be exactly as long as `input`: `Err(Invalid)` otherwise. On `Err` `out` holds no input.
+    pub fn encrypt(
+        key: &[u8; 32],
+        iv: &[u8; 16],
+        input: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), Error> {
+        crate::power_on::gate();
+        b::aes_cbc::encrypt(key, iv, input, out).map_err(map)
+    }
+
+    /// `input` (a whole number of 16-byte blocks) decrypted under `key` from `iv`, into `out`, which
+    /// must be exactly as long as `input`: `Err(Invalid)` otherwise. On `Err` `out` holds no input
+    /// and no plaintext.
+    pub fn decrypt(
+        key: &[u8; 32],
+        iv: &[u8; 16],
+        input: &[u8],
+        out: &mut [u8],
+    ) -> Result<(), Error> {
+        crate::power_on::gate();
+        b::aes_cbc::decrypt(key, iv, input, out).map_err(map)
     }
 }
 

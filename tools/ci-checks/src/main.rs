@@ -27,6 +27,8 @@
 //!   `chacha20`, `getrandom`): its randomness is the backend's DRBG (#288). The engine's own workspace
 //!   alone (R5: green solo); `crypto-graph --bundle` also reads dist/default's graph, over the release
 //!   candidate's assembled manifest and lock.
+//! - `runtime-graph`: the shipped graphs (busbar, the pack CLI, the plugin sdk; normal and build edges) build no
+//!   jsonschema, fancy-regex or bit-set: test code only (DEPENDENCY HEALTH, `runtime_graph.rs`).
 //! - `migrate-flag-text`, `migrate-retired-words`, `migrate-anchors`: the migrate-on-boot checks
 //!   (`migrate.rs`).
 //! - `migrate-overlay-separation`, `migrate-overlay-keys`, `migrate-overlay-docs`: the 1.5.5
@@ -96,7 +98,7 @@ mod uncompiled_tests;
 mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 23] = [
+const CHECKS: [&str; 24] = [
     "no-getrandom",
     "sdk-self-contained",
     "no-known-red",
@@ -104,6 +106,7 @@ const CHECKS: [&str; 23] = [
     "spdx-headers",
     "no-serde-json",
     "crypto-graph",
+    "runtime-graph",
     "fleet-manifest",
     "c-transport",
     "export-stream",
@@ -157,6 +160,7 @@ mod known_red;
 mod plugin_rules;
 mod protocol_opaque;
 mod rule13;
+mod runtime_graph;
 mod sdk_crate;
 mod supply;
 /// The crypto seam: `busbar-crypto` and `busbar-crypto-backend` (crate directories and packages).
@@ -215,6 +219,7 @@ fn main() -> ExitCode {
             "spdx-headers" => spdx::spdx_headers(&root),
             "no-serde-json" => no_serde_json::no_serde_json(&root),
             "crypto-graph" => crypto_graph_cli(&root, rest),
+            "runtime-graph" => runtime_graph::runtime_graph(&root),
             "migrate-flag-text" => migrate::flag_text(&root),
             "migrate-retired-words" => migrate::retired_words(&root),
             "migrate-anchors" => migrate::anchors(&root),

@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// The contract this suite was written against: ci/crypto-api.pin's last line, verbatim (DES-3
 /// sign-off; tests/fips_gate.rs holds the two equal). A conformance record carries it, and a release
 /// matches it against the engine tag's pin.
-pub const CONTRACT_PIN: &str = "backend 5 0xc13c5abeaf42c582";
+pub const CONTRACT_PIN: &str = "backend 6 0x63355ebc7cfb6948";
 
 /// The optional refusal sites (DES crypto-seam r3 §5.2), numbered 1 to 8: algorithms a FIPS
 /// boundary may exclude, where a refusal is accepted instead of the known answer.
@@ -295,7 +295,7 @@ pub fn hmac_parts() {
     }
 }
 
-/// HKDF (RFC 5869) and PBKDF2 (RFC 7914).
+/// HKDF (RFC 5869) and PBKDF2 (RFC 7914; SHA-512, core 2.2).
 pub fn kdf() {
     let mut okm = [0_u8; 42];
     hkdf_sha256(
@@ -334,6 +334,35 @@ pub fn kdf() {
         dk,
         a::<32>("a69b179e3add3c1e0aaf227a0eb3aa2aa8645ab86fecf6ca00c17512697c719e")
     );
+    // Core 2.2: PBKDF2-HMAC-SHA512 (RFC 6070's inputs under SHA-512). c = 1 with a 4-byte salt is outside
+    // SP 800-132 (site 3, as for SHA-256).
+    let mut dk = [0_u8; 64];
+    let r = pbkdf2_hmac_sha512(b"password", b"salt", 1, &mut dk);
+    if !refused(3, &r, "PBKDF2") {
+        r.unwrap();
+        assert_eq!(
+            dk,
+            a::<64>("867f70cf1ade02cff3752599a3a53dc4af34c7a669815ae5d513554e1c8cf252c02d470a285a0501bad999bfe943c08f050235d7d68b1da55e63f73b60a57fce")
+        );
+    }
+    // Inside SP 800-132 (a 24-byte password, a 36-byte salt, c = 4096): every backend answers.
+    let mut dk = [0_u8; 64];
+    pbkdf2_hmac_sha512(
+        b"passwordPASSWORDpassword",
+        b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+        4096,
+        &mut dk,
+    )
+    .unwrap();
+    assert_eq!(
+        dk,
+        a::<64>("8c0511f4c6e597c6ac6315d8f0362e225f3c501495ba23b868c005174dc4ee71115b59f9e60cd9532fa33e0f75aefe30225c583a186cd82bd4daea9724a3d3b8")
+    );
+    // Zero iterations are refused on every backend (malformed, or outside SP 800-132).
+    assert!(matches!(
+        pbkdf2_hmac_sha512(b"passwordPASSWORDpassword", &[0; 16], 0, &mut dk),
+        Err(Error::Invalid(_)) | Err(Error::Unsupported(_))
+    ));
 }
 
 /// The random number generator.
@@ -884,6 +913,62 @@ pub fn tls_handshake() {
     assert!(rustls::crypto::CryptoProvider::get_default().is_none());
 }
 
+/// Core 2.2: raw AES-256-CBC (NIST SP 800-38A F.2.5 encrypt and F.2.6 decrypt), no padding: whole
+/// blocks only, the output exactly as long as the input, and a failed call leaves no input or
+/// plaintext in the output.
+pub fn aes_cbc() {
+    let key = a::<32>("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+    let iv = a::<16>("000102030405060708090a0b0c0d0e0f");
+    let pt = h(concat!(
+        "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51",
+        "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
+    ));
+    let ct = h(concat!(
+        "f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d",
+        "39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b"
+    ));
+    let mut out = vec![0_u8; pt.len()];
+    aes_cbc::encrypt(&key, &iv, &pt, &mut out).unwrap();
+    assert_eq!(out, ct, "F.2.5 CBC-AES256.Encrypt");
+    let mut back = vec![0_u8; ct.len()];
+    aes_cbc::decrypt(&key, &iv, &ct, &mut back).unwrap();
+    assert_eq!(back, pt, "F.2.6 CBC-AES256.Decrypt");
+    // A prefix of whole blocks is the same prefix of the chain.
+    let mut two = [0_u8; 32];
+    aes_cbc::encrypt(&key, &iv, &pt[..32], &mut two).unwrap();
+    assert_eq!(two[..], ct[..32]);
+    aes_cbc::decrypt(&key, &iv, &ct[..32], &mut two).unwrap();
+    assert_eq!(two[..], pt[..32]);
+    // No padding: a partial block, and an output of another length, are malformed and write nothing.
+    for (input, len) in [
+        (&pt[..15], 15),
+        (&pt[..17], 17),
+        (&pt[..32], 16),
+        (&pt[..16], 32),
+    ] {
+        let mut out = vec![0_u8; len];
+        assert!(matches!(
+            aes_cbc::encrypt(&key, &iv, input, &mut out),
+            Err(Error::Invalid(_))
+        ));
+        assert!(
+            out.iter().all(|&b| b == 0),
+            "a refused encrypt writes nothing"
+        );
+        assert!(matches!(
+            aes_cbc::decrypt(&key, &iv, input, &mut out),
+            Err(Error::Invalid(_))
+        ));
+        assert!(
+            out.iter().all(|&b| b == 0),
+            "a refused decrypt writes nothing"
+        );
+    }
+    // The empty input is zero whole blocks.
+    aes_cbc::encrypt(&key, &iv, &[], &mut []).unwrap();
+    aes_cbc::decrypt(&key, &iv, &[], &mut []).unwrap();
+}
+
 /// Every check.
 pub fn all() {
     backend_const();
@@ -896,6 +981,7 @@ pub fn all() {
     signatures();
     legacy_algs();
     host_algs();
+    aes_cbc();
     #[cfg(feature = "tls")]
     tls_handshake();
 }
