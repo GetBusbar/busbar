@@ -1343,7 +1343,7 @@ dependencies = [
 [[package]]
 name = "dimpl"
 version = "0.9.0"
-source = "git+https://github.com/MattJackson/dimpl?rev=d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6#d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6"
+source = "git+https://github.com/MattJackson/dimpl?rev=472c6c5667ac6dd24ea9ede9f447575a4c329d11#472c6c5667ac6dd24ea9ede9f447575a4c329d11"
 dependencies = [
  "arrayvec",
  "log",
@@ -1351,6 +1351,7 @@ dependencies = [
  "once_cell",
  "subtle",
  "time",
+ "zeroize",
 ]
 
 [[package]]
@@ -1970,7 +1971,7 @@ checksum = "d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2"
 [[package]]
 name = "is"
 version = "0.11.1"
-source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+source = "git+https://github.com/MattJackson/str0m?rev=83c513483d114174c5bd3de2af4c521cad53dc50#83c513483d114174c5bd3de2af4c521cad53dc50"
 dependencies = [
  "crc",
  "serde",
@@ -3434,7 +3435,7 @@ checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
 [[package]]
 name = "str0m"
 version = "0.24.1"
-source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+source = "git+https://github.com/MattJackson/str0m?rev=83c513483d114174c5bd3de2af4c521cad53dc50#83c513483d114174c5bd3de2af4c521cad53dc50"
 dependencies = [
  "arrayvec",
  "base64ct",
@@ -3451,7 +3452,7 @@ dependencies = [
 [[package]]
 name = "str0m-proto"
 version = "0.7.0"
-source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+source = "git+https://github.com/MattJackson/str0m?rev=83c513483d114174c5bd3de2af4c521cad53dc50#83c513483d114174c5bd3de2af4c521cad53dc50"
 dependencies = [
  "base64ct",
  "serde",
