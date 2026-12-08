@@ -431,6 +431,107 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
     println!("{WITNESS}");
 }
 
+/// `/info.build` names the image this process runs and what its plugins directory admitted: on
+/// Linux `executable_sha256` is the SHA-256 of `/proc/self/exe`, the very image serving the read (this
+/// isolated child), and elsewhere it is absent (a path is no measurement of the running image);
+/// `arch` is the compile target's; `plugins_loaded` lists every directory-admitted row sorted by
+/// `file`, the staged Store archive once, with the SHA-256 of its exact bytes.
+#[tokio::test]
+async fn info_build_names_the_running_image_and_the_loaded_plugins() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_7C2E9B41D0A6";
+    const WITNESS: &str =
+        "actual root case info_build_names_the_running_image_and_the_loaded_plugins completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "info_build_names_the_running_image_and_the_loaded_plugins-actual-store",
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (addr, handle, _book) =
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    let client = reqwest::Client::new();
+    let sha256_of = |path: &std::path::Path| {
+        hex::encode(busbar_contract::digest::sha256(
+            &std::fs::read(path).expect("the hashed file reads"),
+        ))
+    };
+
+    let (status, info) = admin_read(&client, addr, "/info").await;
+    assert_eq!(status, 200, "{info:?}");
+    let build = &info["build"];
+    let members: Vec<String> = build
+        .as_object()
+        .expect("/info.build is an object")
+        .iter()
+        .map(|(name, _)| name.to_owned())
+        .collect();
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        let running = sha256_of(std::path::Path::new("/proc/self/exe"));
+        assert_eq!(
+            build["executable_sha256"].as_str(),
+            Some(running.as_str()),
+            "build.executable_sha256 is the SHA-256 of the running image: {info:?}"
+        );
+    } else {
+        assert!(
+            !members.iter().any(|name| name == "executable_sha256"),
+            "without /proc/self/exe there is no measurement of the running image: {info:?}"
+        );
+    }
+    assert_eq!(
+        build["arch"].as_str(),
+        Some(std::env::consts::ARCH),
+        "build.arch is the compile target's architecture: {info:?}"
+    );
+    let loaded = build["plugins_loaded"]
+        .as_array()
+        .expect("build.plugins_loaded is an array");
+    let files: Vec<&str> = loaded
+        .iter()
+        .map(|plugin| plugin["file"].as_str().expect("each entry names its file"))
+        .collect();
+    let mut sorted = files.clone();
+    sorted.sort_unstable();
+    assert_eq!(files, sorted, "plugins_loaded is sorted by file: {info:?}");
+    let store: Vec<_> = loaded
+        .iter()
+        .filter(|plugin| plugin["file"] == "store.tar.gz")
+        .collect();
+    assert_eq!(
+        store.len(),
+        1,
+        "the staged Store archive is listed once: {info:?}"
+    );
+    assert_eq!(store[0]["name"], module.as_str(), "{info:?}");
+    assert_eq!(store[0]["kind"], "store", "{info:?}");
+    assert!(store[0]["version"].is_str(), "{info:?}");
+    let archive = sha256_of(&directory.join("store.tar.gz"));
+    assert_eq!(
+        store[0]["archive_sha256"].as_str(),
+        Some(archive.as_str()),
+        "archive_sha256 is the SHA-256 of the exact admitted archive: {info:?}"
+    );
+
+    handle.abort();
+    println!("{WITNESS}");
+}
+
 /// ENGINE-IDENTITY-PROOF: `/info.engine_identity` proves an identity the engine holds across a
 /// restart and a wiped Store: the Ed25519 key derived from the operator-configured
 /// `auth.signing_key` (seed = SHA-256(`busbar/engine-identity/v1` || secret)), never from the
