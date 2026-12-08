@@ -212,7 +212,7 @@ held and nothing is projected.
 
 **Where it can be attached.** A plane screens its output only once it states that output to core
 (it declares the type of its output document). Attaching an output gate (to `pools.hooks:`, a
-section's `hooks:` or a pool, server or agent) where the serving plane states none is refused at
+section's `hooks:` or a pool) where the serving plane states none is refused at
 startup, naming the hook: a configured output gate is never silently inert. The five standard plane implementations in the current integration build do not declare the output document type. The engine refuses an attachment on those instances at load. The modes below describe the engine contract for a plane plugin that declares output projection. How a block lands then depends on the kind of answer:
 
 - **A request/response answer** is held until it is complete, screened, then released or refused.
