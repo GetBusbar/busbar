@@ -65,6 +65,10 @@ const MAX_LINES: usize = 64;
 /// stated (`SecureStep::Failed(FINGERPRINT_MISMATCH)`): the session audits `dtls_fingerprint_mismatch` for it.
 pub const FINGERPRINT_MISMATCH: &str = super::secure::FINGERPRINT_MISMATCH;
 
+/// The text a [`DtlsAssociation`] fails with when the far certificate's DER is larger than 2,048 bytes
+/// (`SecureStep::Failed(PEER_CERT_TOO_LARGE)`): the path is rejected like any failed handshake; it is not audited.
+pub const PEER_CERT_TOO_LARGE: &str = super::secure::PEER_CERT_TOO_LARGE;
+
 /// The first byte of a datagram-security record (content types 20..=63): on a path whose security runs, or on any
 /// verified path while the bound path's security runs (RFC 8842 §6), such a datagram is the security's; anything
 /// else is the session's own.
