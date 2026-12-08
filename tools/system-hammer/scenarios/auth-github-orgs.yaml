@@ -1,0 +1,77 @@
+name: auth-github-orgs
+group: auth
+description: "Hosted GitHub sign-in through busbar-auth-github against the mock GitHub (token exchange, /user, /user/orgs): the setup signs in 200 times (the redirect with its login cookie, then the provider's return with the code and core's state), each ending in a self-serve key page. The measured cases are the sign-in chooser page and the data plane beside it."
+plugins: [busbar-auth-github]
+env:
+  HAMMER_GITHUB_CLIENT_SECRET: hammer-github-client-secret
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  outbound: { block_private_addresses: false }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    github:
+      module: github
+      browser_login: {}
+      insecure_transport: { accept: plaintext, reason: "loopback hammer GitHub" }
+      settings:
+        client_id: "hammer-client"
+        client_secret: { env: HAMMER_GITHUB_CLIENT_SECRET }
+        api_base: "{MOCK}"
+        authorize_base: "{MOCK}"
+        token_base: "{MOCK}"
+        fetch_orgs: true
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+    key_ttl: 1h
+    # One node answers a sign-in start or return 429 past a per-source budget; the setup signs in
+    # from one source, so the per-source limiter is off (the node ceiling of 600 a minute stays).
+    login_limits:
+      per_source: { enabled: false }
+    role_bindings:
+      github:
+        "github-v2:{MOCK_B64URL}:user:583231": { group: team }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+    team:
+      child_default:
+        limits:
+          - { budget: 500, per: month }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
+  - hosted_login: { method: github, code: hammer-code-orgs, repeat: 200 }
+cases:
+  - name: sign-in chooser page
+    shape: { closed: 8 }
+    requests:
+      - { method: GET, path: /auth/token, contains: github }
+  - name: keys openai>openai beside the sign-in
+    shape: { closed: 16 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {KEY}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok

@@ -592,6 +592,62 @@ fn a_stamped_boot_keeps_config_yaml_when_its_secret_file_holds_other_bytes() {
     assert_eq!(std::fs::read(&target).unwrap(), b"someone-else");
 }
 
+/// Aikido 1349745091: a stamped boot's normalization judges the recovery key by config.yaml itself,
+/// not by the sealed file it plans beside it: with config.yaml linked into another directory, a key
+/// beside the real file is refused before a credential is sealed or the link is replaced.
+#[cfg(unix)]
+#[test]
+fn a_stamped_boot_refuses_a_recovery_key_beside_the_real_target_of_a_linked_config() {
+    let stamped =
+        "config_version: 1\nstore: {module: m, settings: {url: db, password: stamped-literal-3}}\n";
+    let real = Scratch::new("stamped-linked-real");
+    let linked = Scratch::new("stamped-linked");
+    let config = linked.0.join("config.yaml");
+    std::os::unix::fs::symlink(real.config(stamped), &config).unwrap();
+    let settled = [busbar_migrate::Settled {
+        placement: busbar_migrate::BagPlacement::Settings,
+        allowed_lifts: std::iter::once("/password".to_owned()).collect(),
+        known_secrets: Vec::new(),
+        registrations: Vec::new(),
+        index: 0,
+        path: vec!["store".to_owned()],
+        settings: Some(busbar_contract::secure::SecureString::from(
+            r#"{"url": "db", "password": "stamped-literal-3"}"#,
+        )),
+        core_cfg: Vec::new(),
+    }];
+    let external = Scratch::new(concat!("external-", line!()));
+    let (beside, outside) = (real.0.join("recovery"), external.0.join("recovery"));
+    for key in [&beside, &outside] {
+        std::fs::write(key, busbar_contract::crypto::random::<32>().unwrap()).unwrap();
+    }
+    let normalize = |key: &Path| {
+        normalize_with_key(
+            &config,
+            &SecureString::from(stamped),
+            &settled,
+            &|_| Ok(()),
+            Some(key),
+        )
+    };
+    let refused = normalize(&beside)
+        .expect_err("a key beside the real config.yaml is in a protected directory");
+    assert!(
+        refused.contains("inside a protected directory"),
+        "{refused}"
+    );
+    assert!(config.is_symlink(), "config.yaml was not replaced");
+    assert_eq!(
+        std::fs::read_dir(&linked.0).unwrap().count(),
+        1,
+        "nothing was sealed beside the link"
+    );
+    normalize(&outside).expect("a key outside both directories seals the credential");
+    assert!(!std::fs::read_to_string(&config)
+        .unwrap()
+        .contains("stamped-literal-3"));
+}
+
 // ---- Step 4 and 5S/5C over the opened store (MIGRATE-ON-BOOT r42 §3 4a, 4b, 5; §6; §9 C2) ----
 
 mod records_step {
