@@ -227,6 +227,9 @@ impl BreakerAdapter {
             if matches!(attempt.outcome, Outcome::Success) {
                 self.unit.count_ok(at);
             }
+            if matches!(attempt.outcome, Outcome::RecordNothing) {
+                self.unit.count_client_fault(at);
+            }
             return false;
         };
         let unit = &self.unit;

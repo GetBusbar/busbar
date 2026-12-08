@@ -570,6 +570,50 @@ async fn no_value_is_held_past_max_hold_s() {
     );
 }
 
+/// CHANGELOG LEASE-RENEWAL: a held credential is refreshed from half its lifetime, or from
+/// `refresh_ahead_s` (five minutes by default) before it ends, whichever comes later.
+#[tokio::test(start_paused = true)]
+async fn refresh_ahead_starts_at_half_a_short_lifetime_and_five_minutes_before_a_long_one() {
+    for (life, fresh_for) in [(120, 60), (3_600, 3_300)] {
+        let fx = Fixture::new(CredPolicy::DEFAULT);
+        let endpoint = Endpoint::new(
+            &[Reply::Token("tok-1", life), Reply::Token("tok-2", life)],
+            Duration::ZERO,
+        );
+        let detached = Arc::new(AtomicUsize::new(0));
+        let detach = detacher(&endpoint, &detached);
+        settled(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .await
+        .expect("minted");
+        tokio::time::advance(Duration::from_secs(fresh_for - 1)).await;
+        ready(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .expect("fresh");
+        assert_eq!(
+            detached.load(Ordering::SeqCst),
+            0,
+            "a {life}s credential is not refreshed before {fresh_for}s"
+        );
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let old = ready(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .expect("old, refreshing");
+        assert_eq!(token(&old), b"tok-1");
+        assert_eq!(
+            detached.load(Ordering::SeqCst),
+            1,
+            "a {life}s credential is refreshed from {fresh_for}s"
+        );
+    }
+}
+
 #[test]
 fn the_policy_ranges_are_core_text_refusals() {
     assert_eq!(CredPolicy::DEFAULT.checked(), Ok(CredPolicy::DEFAULT));

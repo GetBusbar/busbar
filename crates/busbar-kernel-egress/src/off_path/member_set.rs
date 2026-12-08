@@ -106,6 +106,7 @@ impl MemberSet {
             failover: Failover::default(),
             on_exhausted: OnExhausted::default(),
             floor: WeightedFloor::default(),
+            affinity_header: None,
         }
     }
 
