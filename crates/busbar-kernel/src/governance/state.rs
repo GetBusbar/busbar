@@ -280,19 +280,28 @@ impl GovState {
     /// (the subject is on the denylist, or the key is disabled) or `credential_invalid` (anything
     /// else, including a token no key holds). A failure-path read; the admission itself is
     /// `verify_token`.
-    pub fn token_refusal(&self, token: &str, now: u64, expected_aud: Option<&str>) -> &'static str {
-        let Some(material) = self.signing_material() else {
+    ///
+    /// A reason other than `credential_invalid` is named only for a token whose signature this
+    /// node verifies and whose key row still stands and carries an admin grant: a forged token, a
+    /// token no key row holds, and a data-plane key (no `admin` grant) are all
+    /// `credential_invalid`, so the answer tells a caller nothing about keys it does not hold. A key
+    /// both revoked and expired is `credential_revoked`.
+    pub fn token_refusal(&self, token: &str, now: u64, aud: Option<&str>) -> &'static str {
+        use super::signing::{expired, AudienceRule::Exact};
+        // The expiry set aside: a reason is named only for a token this node signed.
+        let Some((key, claims)) = (self.signing_material())
+            .and_then(|m| m.verifier.verify_signed(token, None, Exact(aud)).ok())
+            .and_then(|claims| Some((self.lookup_by_sub(&claims.sub)?, claims)))
+            .filter(|(key, _)| key.admin.is_some())
+        else {
             return "credential_invalid";
         };
-        match material.verifier.verify(token, now, expected_aud) {
-            Err(super::signing::VerifyError::Expired) => "credential_expired",
-            Err(_) => "credential_invalid",
-            Ok(claims) => match self.lookup_by_sub(&claims.sub) {
-                _ if self.is_revoked_at(&claims.sub, now) => "credential_revoked",
-                Some(key) if key_row_expired(&key, now) => "credential_expired",
-                Some(key) if !key.enabled => "credential_revoked",
-                _ => "credential_invalid",
-            },
+        if self.is_revoked_at(&claims.sub, now) || !key.enabled {
+            "credential_revoked"
+        } else if expired(claims.exp, now) || key_row_expired(&key, now) {
+            "credential_expired"
+        } else {
+            "credential_invalid"
         }
     }
 
