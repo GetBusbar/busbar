@@ -2576,6 +2576,65 @@ mod zero_priced_fee_rows {
     }
 }
 
+/// Every field of every tracing event the test's thread logged, as `name=value` text.
+#[derive(Clone, Default)]
+struct Captured(std::sync::Arc<std::sync::Mutex<String>>);
+
+struct CapturedFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for CapturedFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Captured {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut CapturedFields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+/// BUSBAR-6005: the refusal of a reload-class read behind a held scan gate is also logged, with the
+/// operation that was refused.
+#[tokio::test(start_paused = true)]
+async fn a_reload_class_read_behind_a_held_scan_gate_logs_busbar_6005() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let captured = Captured::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(captured.clone()));
+    let held = CATALOG_SCAN_GATE.lock().await;
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: true,
+        dir: std::env::temp_dir()
+            .join("busbar-6005-must-not-be-scanned")
+            .to_string_lossy()
+            .into_owned(),
+        ..Default::default()
+    };
+    assert!(
+        !captured.0.lock().unwrap().contains("diag=BUSBAR-6005"),
+        "nothing logged before the refusal"
+    );
+    let refused = read_grammar(
+        std::sync::Arc::new(busbar_kernel::appbuild::AcceptAll),
+        plugins,
+        Vec::new(),
+        busbar_kernel::config::grammar::Fetch::None,
+        "config.reload",
+    )
+    .await;
+    assert!(matches!(refused, Err(AdminError::Unavailable(_))));
+    let text = captured.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-6005"), "{text}");
+    assert!(text.contains("config.reload"), "{text}");
+    drop(held);
+}
+
 /// The catalog cache keeps an entry for 120 s: cached at `t`, it is served at `t + 119` and gone
 /// at `t + 120`. (`catalog_cache_keeps_only_entries_within_its_ttl` states the same shape against
 /// the symbolic constant, which holds at any value.)
