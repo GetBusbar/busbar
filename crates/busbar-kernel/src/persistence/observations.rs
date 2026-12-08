@@ -1033,3 +1033,129 @@ fn price(subject: &RatedSubject, counts: &BTreeMap<u32, Count>) -> Result<u128, 
 #[cfg(busbar_unit_tests = "b")]
 #[path = "observations_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+    use crate::persistence::host_records::tests::{attach, Backend};
+
+    fn binding(principal: &str) -> Binding {
+        Binding {
+            principal: principal.into(),
+            group: "group-at-admission".into(),
+            instance: "fixture".into(),
+            destination: "destination".into(),
+            accounting_namespace: "account".into(),
+            serving_subject: "serving".into(),
+            rate_time: 100,
+            subjects: vec![RatedSubject {
+                name: "serving".into(),
+                rates_nanos: BTreeMap::from([(0, 10)]),
+            }],
+            budgets: vec![BudgetBinding {
+                id: "budget@0".into(),
+                limit_nanos: 1_000_000_000,
+                reserve_nanos: 0,
+            }],
+            ordered_revisions: true,
+            classes: BTreeMap::from([(0, "work".into())]),
+        }
+    }
+
+    async fn store() -> ObservationStore {
+        ObservationStore::open(Arc::new(attach(Arc::new(Backend::default())).await)).unwrap()
+    }
+
+    fn final_usage(scope: ScopeId, component: &str, revision: u64) -> Observation<'static> {
+        Observation::new(scope, b"event".to_vec(), component.as_bytes().to_vec())
+            .count(0, Count::from(1u64))
+            .unwrap()
+            .revision(revision.to_be_bytes().to_vec(), revision)
+            .final_totals()
+    }
+
+    #[tokio::test]
+    async fn max_components_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(MAX_COMPONENTS, 64);
+        let owner = store().await;
+        let id = owner.create_scope(binding("principal")).await.unwrap();
+        let scope = owner
+            .bind_scope(id, binding("principal").identity())
+            .await
+            .unwrap();
+        for n in 0..64u64 {
+            owner
+                .submit(
+                    &scope,
+                    &final_usage(id, &format!("component-{n}"), 1),
+                    110 + n,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("component {} of 64: {e:?}", n + 1));
+        }
+        assert!(
+            matches!(
+                owner
+                    .submit(&scope, &final_usage(id, "component-64", 1), 200)
+                    .await,
+                Err(Error::Budget)
+            ),
+            "the 65th component of a scope is refused"
+        );
+        // A component the scope already holds is still accepted.
+        owner
+            .submit(&scope, &final_usage(id, "component-0", 2), 201)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn max_revisions_per_scope_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(MAX_REVISIONS_PER_SCOPE, 4096);
+        let owner = store().await;
+        let id = owner.create_scope(binding("principal")).await.unwrap();
+        let scope = owner
+            .bind_scope(id, binding("principal").identity())
+            .await
+            .unwrap();
+        for revision in 1..=4096u64 {
+            owner
+                .submit(&scope, &final_usage(id, "component", revision), 110)
+                .await
+                .unwrap_or_else(|e| panic!("revision {revision} of 4096: {e:?}"));
+        }
+        assert!(
+            matches!(
+                owner
+                    .submit(&scope, &final_usage(id, "component", 4097), 110)
+                    .await,
+                Err(Error::Budget)
+            ),
+            "the 4097th revision of a scope is refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn max_scopes_per_principal_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(MAX_SCOPES_PER_PRINCIPAL, 10_000);
+        let owner = store().await;
+        for n in 1..=10_000u32 {
+            owner
+                .create_scope(binding("principal"))
+                .await
+                .unwrap_or_else(|e| panic!("scope {n} of 10000: {e:?}"));
+        }
+        assert!(
+            matches!(
+                owner.create_scope(binding("principal")).await,
+                Err(Error::Budget)
+            ),
+            "the 10001st open scope of one principal is refused"
+        );
+        owner
+            .create_scope(binding("another-principal"))
+            .await
+            .expect("another principal has its own quota");
+    }
+}
