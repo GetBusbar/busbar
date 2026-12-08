@@ -8,58 +8,6 @@ use axum::{extract::OriginalUri, http::StatusCode, response::Response};
 
 use crate::state::App;
 
-pub fn member_set_authorized(
-    gov: &crate::governance::GovCtx,
-    member_set: &str,
-    proto: &str,
-) -> Option<Response> {
-    if let Some(key) = &gov.key {
-        if !crate::governance::set_allowed(key, member_set) {
-            tracing::info!(key_id = %key.id, member_set = %member_set, "governance: key not authorized for member set");
-            return Some(ingress_error(
-                proto,
-                StatusCode::FORBIDDEN,
-                busbar_contract::protocol::KIND_PERMISSION,
-                "Your API key does not have permission to access this resource.",
-            ));
-        }
-    }
-    None
-}
-
-pub fn fallback_member_sets_authorized(
-    app: &Arc<App>,
-    gov: &crate::governance::GovCtx,
-    member_set: &str,
-    proto: &str,
-) -> Option<Response> {
-    let key = gov.key.as_ref()?;
-
-    key.allowed_scopes.as_ref()?;
-    let view = app.engine_tables_view();
-    // Walk the fallback chain until it ends, a member set is refused, or it loops. Brent's cycle check
-    // holds one earlier chain member (moved in, never copied) instead of a set of visited names.
-    let mut anchor: std::borrow::Cow<'_, str> = std::borrow::Cow::Borrowed(member_set);
-    let mut next = view.on_exhausted_fallback(member_set)?;
-    let (mut power, mut steps) = (1_usize, 0_usize);
-    loop {
-        if let Some(resp) = member_set_authorized(gov, &next, proto) {
-            return Some(resp);
-        }
-        if *anchor == *next {
-            return None;
-        }
-        steps += 1;
-        if steps == power {
-            anchor = std::borrow::Cow::Owned(next);
-            (power, steps) = (power * 2, 0);
-            next = view.on_exhausted_fallback(&anchor)?;
-        } else {
-            next = view.on_exhausted_fallback(&next)?;
-        }
-    }
-}
-
 /// `, scope '<kind>:<p>'` when a limit is scoped to one member group, nothing otherwise: the grant grammar's
 /// `<kind>:<value>` form with core's member set table kind ([`crate::endpoints::core_table_kind()`]), so the text
 /// names a scope and no plane.
@@ -151,6 +99,10 @@ impl std::fmt::Display for RefusalText<'_> {
                 "Your quota configuration is incomplete (group '{group}' is not \
                      configured). Please contact your administrator."
             ),
+            LimitBlocked::AccountingUnavailable => f.write_str(
+                "usage accounting is unavailable, so the request cannot be admitted now. Please \
+                     retry shortly.",
+            ),
             LimitBlocked::Draining => {
                 f.write_str("gateway is shutting down; retry on another instance")
             }
@@ -212,6 +164,17 @@ pub fn limit_refusal(
             busbar_contract::protocol::KIND_INSUFFICIENT_QUOTA,
             None,
         ),
+        // An outage of the accounting store: 503, never the quota refusal of a missing group.
+        // The client's reason is the documented `durability_unavailable` (the root's
+        // `blocked_client` maps this limit to `ReasonCode::DurabilityUnavailable`, an
+        // F_UNAVAILABLE failure); there is no `durability_unavailable` error kind, and a plane
+        // reads a 503 failure by its status as `overloaded`, so this kind is what reaches the
+        // wire, as for `Draining`.
+        LimitBlocked::AccountingUnavailable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            busbar_contract::protocol::KIND_OVERLOADED,
+            None,
+        ),
         LimitBlocked::Draining => (
             StatusCode::SERVICE_UNAVAILABLE,
             busbar_contract::protocol::KIND_OVERLOADED,
@@ -220,66 +183,6 @@ pub fn limit_refusal(
     };
     let message = crate::cold::host::ingress_refusal_text(&RefusalText(blocked));
     (status, kind, message, retry_after)
-}
-
-pub fn destination_guard(
-    app: &Arc<App>,
-    gov: &crate::governance::GovCtx,
-    proto: &'static str,
-    member_set: &str,
-    started: Instant,
-    charged_at: u64,
-) -> Result<(), Box<Response>> {
-    let label = member_set_label(app, member_set);
-    if let Some(resp) = member_set_authorized(gov, member_set, proto) {
-        return Err(Box::new(finish_rejected(
-            app, gov, proto, label, started, charged_at, resp,
-        )));
-    }
-
-    if let Some(resp) = fallback_member_sets_authorized(app, gov, member_set, proto) {
-        return Err(Box::new(finish_rejected(
-            app, gov, proto, label, started, charged_at, resp,
-        )));
-    }
-
-    if gov.key.is_some()
-        && app.cost.pricing_enabled()
-        && {
-            let v = app.engine_tables_view();
-            !v.member_sets().iter().any(|(n, _)| *n == member_set)
-                && v.member_index(member_set).is_none()
-        }
-        && app.cost.lane_unpriced(member_set)
-    {
-        tracing::info!(name = %member_set, "governance: no configured rate for name; rejecting (rate_card is authoritative and complete)");
-        let resp = ingress_error(
-            proto,
-            StatusCode::BAD_REQUEST,
-            busbar_contract::protocol::KIND_INVALID_REQUEST,
-            &crate::door::VerifyRefusal::NoRate {
-                name: member_set,
-                noun: crate::plane_driver::registry::words_of(
-                    crate::plane_driver::dispatch::fallback_key(),
-                )
-                .member,
-            }
-            .message(),
-        );
-        return Err(Box::new(finish_rejected(
-            app, gov, proto, label, started, charged_at, resp,
-        )));
-    }
-    Ok(())
-}
-
-pub fn member_set_label<'a>(app: &Arc<App>, name: &'a str) -> &'a str {
-    let v = app.engine_tables_view();
-    if v.member_sets().iter().any(|(n, _)| *n == name) || v.member_index(name).is_some() {
-        name
-    } else {
-        crate::telemetry::MEMBER_SET_LABEL_UNRESOLVED
-    }
 }
 
 /// An admitted unit's terminal. It moves NO MONEY (designer full read 23:15, area 1 CHANGE): a
