@@ -682,3 +682,71 @@ fn refused_kids_cap_admits_n_and_refuses_n_plus_one() {
     }
     assert_eq!(REFUSED_PLAIN.lock().unwrap().len(), 64);
 }
+
+/// The text of every tracing event the thread logged, `name=value` per field.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<String>>);
+
+struct LoggedFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for LoggedFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut LoggedFields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+fn logging() -> (Logged, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let logged = Logged::default();
+    let guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+    (logged, guard)
+}
+
+#[test]
+fn a_credential_sealed_under_an_unknown_key_logs_busbar_8023() {
+    let (logged, _guard) = logging();
+    let m = meta("cred_8023", "AKIA1");
+    let k = keys(7, None);
+    assert!(!logged.0.lock().unwrap().contains("BUSBAR-8023"));
+    assert!(open(Some(&k), &m, "v1:aead:kid-8023-unique:AAAA").is_none());
+    let text = logged.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8023"), "{text}");
+    assert!(text.contains("kid-8023-unique"), "{text}");
+}
+
+#[test]
+fn a_plain_credential_opens_and_logs_busbar_8025_once() {
+    let (logged, _guard) = logging();
+    LEGACY_WARNED.store(false, Ordering::Relaxed);
+    let m = meta("cred_8025", "AKIA1");
+    assert!(!logged.0.lock().unwrap().contains("BUSBAR-8025"));
+    assert_eq!(open(None, &m, "v1:plain:legacy").as_deref(), Some("legacy"));
+    assert_eq!(open(None, &m, "v1:plain:legacy").as_deref(), Some("legacy"));
+    let text = logged.0.lock().unwrap().clone();
+    assert_eq!(text.matches("diag=BUSBAR-8025").count(), 1, "{text}");
+}
+
+#[test]
+fn a_plain_credential_refused_by_keys_that_refuse_plain_logs_busbar_8039() {
+    let (logged, _guard) = logging();
+    let m = meta("cred_8039_unique", "AKIA1");
+    let k = keys(7, None);
+    k.refuse_plain();
+    assert!(!logged.0.lock().unwrap().contains("BUSBAR-8039"));
+    assert!(open(Some(&k), &m, "v1:plain:planted").is_none());
+    let text = logged.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8039"), "{text}");
+    assert!(text.contains("cred_8039_unique"), "{text}");
+}
