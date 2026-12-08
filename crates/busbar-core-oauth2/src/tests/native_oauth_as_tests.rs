@@ -412,3 +412,47 @@ impl crate::cimd::CimdFetch for DocumentHost {
         })
     }
 }
+
+/// The registrations one window admits from the callers busbar cannot tell apart: 60 are admitted,
+/// the 61st in the same window is refused.
+#[test]
+fn registrations_per_window_holds_at_its_boundary() {
+    assert_eq!(super::REGISTRATIONS_PER_WINDOW, 60);
+    assert_eq!(
+        oauth_as::rate_limit::DEFAULT_CLIENT_REGISTRATION_CAPACITY,
+        60
+    );
+    loop {
+        let registrations = Arc::new(super::Registrations::default());
+        let throttle = super::serve::Throttle {
+            limiter: Arc::default(),
+            registrations: Arc::clone(&registrations),
+        };
+        let admitted = || {
+            matches!(
+                oauth_as::RateLimiter::check(&throttle, oauth_as::Attempt::ClientRegistration),
+                oauth_as::RateLimitDecision::Allow
+            )
+        };
+        let index = |r: &super::Registrations| {
+            r.state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .index
+        };
+        let first = admitted();
+        let window = index(&registrations);
+        let mut count = usize::from(first);
+        for _ in 1..60 {
+            count += usize::from(admitted());
+        }
+        let sixty_first = admitted();
+        if index(&registrations) != window {
+            // The window turned while the 61 were asked: ask again inside one window.
+            continue;
+        }
+        assert_eq!(count, 60, "60 registrations are admitted in one window");
+        assert!(!sixty_first, "the 61st in the same window is refused");
+        break;
+    }
+}
