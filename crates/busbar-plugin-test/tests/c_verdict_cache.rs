@@ -115,7 +115,7 @@ pub(super) enum Answer {
     KeysStale,
     /// An identity for the subject the request itself names ([`named_by`]), else NotMine.
     ByCaller,
-    /// An identity for a request with the undeclared header `x-listed`, stating REPLAY (true) or F_CACHE_S 0 (false); else the refusal.
+    /// An identity for a request with the header `x-listed` or from port 1, stating REPLAY (true) or F_CACHE_S 0 (false); else the refusal.
     Listed(bool),
     /// An identity once core has looked up the issued credential it asks for.
     Issued,
@@ -176,7 +176,10 @@ impl Fake {
     pub(super) fn new(facts: u64, answer: Answer) -> Self {
         Self {
             facts,
-            cred_headers: vec!["authorization".into()],
+            cred_headers: match answer {
+                Answer::Listed(_) => vec!["authorization".into(), "x-listed".into()],
+                _ => vec!["authorization".into()],
+            },
             answer,
             verifies: Arc::new(AtomicUsize::new(0)),
             refreshes: AtomicUsize::new(0),
@@ -233,7 +236,8 @@ impl AuthPort for Fake {
         let verifies = Arc::clone(&self.verifies);
         let named = named_by(req);
         let (listed, looked_up) = (
-            req.headers.iter().any(|pair| pair.name.get() == "x-listed"),
+            req.peer.ends_with(":1")
+                || req.headers.iter().any(|pair| pair.name.get() == "x-listed"),
             issued.is_some(),
         );
         let answer = self.answer.clone();
@@ -535,8 +539,7 @@ fn the_key_reads_only_the_declared_credential_headers() {
 }
 
 /// An auth image whose `verify` states F_CACHE_S and F_EXPIRES_AT_S as the request's `x-cache-s` and
-/// `x-expires-at-s` headers name them (neither is a credential header, so every case keys the same), and
-/// counts its calls. Its identity reaches the cache through the real adapter decode, facts and all.
+/// `x-expires-at-s` headers name them, and counts its calls. Its identity reaches the cache through the real adapter decode, facts and all.
 mod stated_auth {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -562,14 +565,16 @@ mod stated_auth {
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
             d.methods(auth::M_VERIFY);
-            d.item_pod_nested(
-                auth::tag::D_CARRIER,
-                &auth::CarrierRec {
-                    place: auth::CF_HEADER,
-                    flags: 0,
-                },
-                |n| n.put_text(auth::tag::DC_FIELD, "authorization"),
-            );
+            for field in ["authorization", "x-cache-s", "x-expires-at-s"] {
+                d.item_pod_nested(
+                    auth::tag::D_CARRIER,
+                    &auth::CarrierRec {
+                        place: auth::CF_HEADER,
+                        flags: 0,
+                    },
+                    |n| n.put_text(auth::tag::DC_FIELD, field),
+                );
+            }
         }
     }
     impl busbar_plugin_sdk::Auth for StatedAuth {
@@ -1139,6 +1144,30 @@ async fn a_request_bound_verdict_is_reached_for_each_request() {
         let instance = instance(7, &port);
         let headers = [pair("authorization", "Bearer bound"), pair("x-listed", "1")];
         let requests = [request(&headers), request(&headers[..1])];
+        let outcomes = join_all(
+            requests
+                .iter()
+                .map(|req| verify_cached(&cache, instance, cx(), req))
+                .collect(),
+        )
+        .await;
+        let admitted: Vec<_> = outcomes.iter().map(subject_of).collect();
+        assert_eq!(admitted, [named("alice"), None], "replay {replay}");
+    }
+}
+
+/// The same for the one part of a request the key leaves out, the peer's port.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_bound_verdict_is_reached_for_each_connection() {
+    for replay in [false, true] {
+        let cache = cache();
+        let port = Fake::new(0, Answer::Listed(replay));
+        let instance = instance(7, &port);
+        let headers = [pair("authorization", "Bearer bound")];
+        let requests = ["198.51.100.9:1", "198.51.100.9:2"].map(|peer| AuthIn {
+            peer,
+            ..request(&headers)
+        });
         let outcomes = join_all(
             requests
                 .iter()
