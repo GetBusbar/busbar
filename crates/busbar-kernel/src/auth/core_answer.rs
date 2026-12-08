@@ -35,14 +35,7 @@ pub struct CoreAnswer {
 impl CoreAnswer {
     /// The client items of this answer: its head, its body, the end.
     pub fn into_items(self) -> Vec<ToClient> {
-        vec![
-            ToClient::Head {
-                status: self.status,
-                fields: self.fields,
-            },
-            ToClient::Body(self.body),
-            ToClient::End,
-        ]
+        crate::cold::auth::answer::into_items(self)
     }
 }
 
@@ -160,4 +153,21 @@ pub fn client_refusal(row: &Row, text: &'static str) -> crate::refusal::ClientRe
         code: row.code,
         text: std::borrow::Cow::Borrowed(row.text.unwrap_or(text)),
     }
+}
+
+/// Core's answer to an admin body over the cap: the published admin envelope for `request_too_large`,
+/// naming the request by `request_id`, which the answer's `X-Request-Id` carries.
+pub fn admin_body_too_large(row: &Row, unit: u64) -> CoreAnswer {
+    let request_id = &crate::admin::gate::request_id_of(unit);
+    let mut answer = answer(Refusal::BodyTooLarge, row, "", None);
+    answer.body = crate::admin::gate::in_request_scope(request_id, || {
+        crate::admin::gate::admin_envelope_body(
+            busbar_contract::protocol::ERR_TYPE_REQUEST_TOO_LARGE,
+            "admin request body exceeds the configured limit",
+        )
+    })
+    .into_bytes();
+    let name = Vec::from(crate::admin::gate::HEADER_REQUEST_ID.as_bytes());
+    answer.fields.push((name, Vec::from(request_id.as_bytes())));
+    answer
 }

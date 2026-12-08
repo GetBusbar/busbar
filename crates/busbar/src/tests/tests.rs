@@ -1168,6 +1168,15 @@ mod docs_terms;
 #[path = "hosted_login_docs.rs"]
 mod hosted_login_docs;
 
+/// XC-F07, XC-F09: the configuration reference names the catalog launcher variable and the
+/// verify-only signing keys default.
+#[path = "configuration_reference_docs.rs"]
+mod configuration_reference_docs;
+
+/// The CHANGELOG's pointer sentence names pages and anchors that exist.
+#[path = "changelog_pointer_links.rs"]
+mod changelog_pointer_links;
+
 /// SDK rc.2 M2: the docs do not state the retired price-required refusal.
 #[path = "docs_unpriced_rule.rs"]
 mod docs_unpriced_rule;

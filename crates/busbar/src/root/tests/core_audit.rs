@@ -263,3 +263,16 @@ async fn a_line_handed_back_by_the_journal_is_sealed_once_in_order_on_one_verifi
     busbar_kernel_audit::AuditChain::verify_window(held.audit_records())
         .expect("the chain verifies link by link after a line was handed back twice");
 }
+
+/// STALL_LIMIT is 2 s: at the default flush interval a flusher whose last good flush is 1 ms short
+/// of 2 s old is not stalled, and one 1 ms past 2 s old is.
+#[test]
+fn stall_limit_is_exactly_its_published_value() {
+    assert_eq!(STALL_LIMIT, Duration::from_secs(2));
+    assert_eq!(stall_limit(), Duration::from_secs(2));
+    let flusher = CoreFlusher::default();
+    let now = Instant::now();
+    flusher.started(now);
+    assert!(!flusher.stalled(now + Duration::from_millis(1_999)));
+    assert!(flusher.stalled(now + Duration::from_millis(2_001)));
+}

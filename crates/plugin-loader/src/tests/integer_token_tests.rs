@@ -36,11 +36,14 @@ fn settings_schema_profile_distinguishes_mathematical_integers_from_tokens() {
         ] {
             assert!(!profile.is_valid(&serde_json::from_str(token).unwrap()));
         }
+        // A token is native when the engine's door reads it into a typed integer: the pack profile
+        // and the engine's `SchemaCheck` judge one document alike (serde_json's arbitrary-precision
+        // `-0` is an `i64`; the engine reads it as a float, so it is no token).
         let negative_zero: Value = serde_json::from_str("-0").unwrap();
         let native_zero = if kind == "signed" {
-            negative_zero.as_i64().is_some()
+            busbar_plugin_sdk::json::parse_foreign::<i64>(b"-0").is_ok()
         } else {
-            negative_zero.as_u64().is_some()
+            busbar_plugin_sdk::json::parse_foreign::<u64>(b"-0").is_ok()
         };
         assert_eq!(profile.is_valid(&negative_zero), native_zero);
         assert!(profile.is_valid(&json!(i64::MAX)));
@@ -83,11 +86,11 @@ fn settings_schema_profile_keeps_applicator_branches_and_noninteger_values() {
             "{text}"
         );
     }
-    // Negative zero is governed by the native Number representation, including
+    // Negative zero is governed by the engine door's Number reading, including
     // through $ref/anyOf. Preserve the case without inventing a lexical refusal.
     let value: Value = serde_json::from_str(r#"{"count":-0}"#).unwrap();
-    let native = value["count"]
-        .as_u64()
+    let native = busbar_plugin_sdk::json::parse_foreign::<u64>(b"-0")
+        .ok()
         .and_then(|count| u32::try_from(count).ok())
         .is_some();
     assert_eq!(profile.is_valid(&value), native, "native negative zero");

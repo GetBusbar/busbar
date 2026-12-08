@@ -412,3 +412,149 @@ async fn a_spent_pushed_request_is_no_pending_request() {
         "the spent marker of a used request_uri is no pending request"
     );
 }
+
+/// A stake's nonce of exactly 64 bytes still rides on the spend token and is spent; a 65-byte one
+/// is refused with an error, never spent.
+#[tokio::test]
+async fn stake_nonce_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(STAKE_NONCE_MAX, 64);
+    let shared = shared(crate::testkit::memory_store().await);
+    let until = now_secs() + 60;
+    for (session, nonce) in [("s-at", "a".repeat(64)), ("s-over", "b".repeat(65))] {
+        let id = StakeId::of(session, &crate::consent::Key::of("key"));
+        let row = StakeRow {
+            approve: true,
+            until,
+            id: id.as_str().to_owned(),
+            nonce,
+        };
+        shared.put("stake", id.as_str(), &row).await.unwrap();
+    }
+    assert_eq!(
+        shared
+            .spend("s-at", &crate::consent::Key::of("key"))
+            .await
+            .unwrap(),
+        Some(true),
+        "a 64-byte nonce is spent"
+    );
+    let refused = shared
+        .spend("s-over", &crate::consent::Key::of("key"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("nonce is longer than any this store writes"),
+        "a 65-byte nonce is refused: {refused}"
+    );
+}
+
+/// Whether a cell written at `t0` is still live after a sweep-style retire offered at `t0 + age`:
+/// a cell is retired only once it is older than the version claim plus the clock skew.
+async fn kept_at_age(age: u64) -> bool {
+    let shared = shared(crate::testkit::memory_store().await);
+    let id = digest("a-cell-of-some-age");
+    let t0 = now_secs();
+    shared
+        .cas_cell::<SubjectIndex, ()>(SUBJECT_INDEX, id.as_str(), t0, |_, _| Ok(Swap::Write(())))
+        .await
+        .expect("the cell is written");
+    shared
+        .cas_cell::<SubjectIndex, ()>(SUBJECT_INDEX, id.as_str(), t0 + age, |_, _| {
+            Ok(Swap::Retire((), false))
+        })
+        .await
+        .expect("the retire is judged");
+    let raw = shared
+        .authority(SUBJECT_INDEX, &id)
+        .await
+        .expect("the row reads")
+        .expect("the row is present, live or retired");
+    authority_body(&raw).expect("a valid row").is_some()
+}
+
+#[tokio::test]
+async fn retire_after_secs_holds_at_its_boundary() {
+    assert_eq!(RETIRE_AFTER_SECS, VERSION_CLAIM_SECS + CLOCK_SKEW_SECS);
+    assert_eq!(RETIRE_AFTER_SECS, 150);
+    assert!(kept_at_age(150).await, "a cell 150 s old is kept");
+    assert!(!kept_at_age(151).await, "a cell 151 s old is retired");
+}
+
+/// The version claim (120 s) is what a retire waits out, together with the 30 s clock skew: a cell
+/// 120 + 30 s old is kept, one second older it is retired.
+#[tokio::test]
+async fn version_claim_secs_holds_at_its_boundary() {
+    assert_eq!(VERSION_CLAIM_SECS, 120);
+    assert!(
+        kept_at_age(120 + 30).await,
+        "inside the version claim and skew"
+    );
+    assert!(
+        !kept_at_age(120 + 30 + 1).await,
+        "past the version claim and skew"
+    );
+}
+
+/// The clock skew (30 s) is what a retire waits out past the 120 s version claim: a cell 120 + 30 s
+/// old is kept, one second older it is retired.
+#[tokio::test]
+async fn clock_skew_secs_fires_at_its_published_value() {
+    assert_eq!(CLOCK_SKEW_SECS, 30);
+    assert!(kept_at_age(120 + 30).await, "inside the skew");
+    assert!(!kept_at_age(120 + 30 + 1).await, "past the skew");
+}
+
+/// One compare-and-swap of a cell, every attempt of which but the last `lost` is beaten by a rival
+/// write of the same cell between its read and its submit: how many attempts it made and how it
+/// ended.
+async fn swap_losing(lost: u32) -> (u32, Result<(), StorageError>) {
+    let store = crate::testkit::memory_store().await;
+    let own = shared(store.clone());
+    let rival = shared(store);
+    let id = digest("a-contended-cell");
+    tokio::spawn(async move {
+        let mut attempts = 0u32;
+        let outcome = own
+            .cas_cell::<SubjectIndex, ()>(SUBJECT_INDEX, id.as_str(), now_secs(), |_, _| {
+                attempts += 1;
+                if attempts <= lost {
+                    tokio::task::block_in_place(|| {
+                        tokio::runtime::Handle::current().block_on(
+                            rival.cas_cell::<SubjectIndex, ()>(
+                                SUBJECT_INDEX,
+                                id.as_str(),
+                                now_secs(),
+                                |_, _| Ok(Swap::Write(())),
+                            ),
+                        )
+                    })?;
+                }
+                Ok(Swap::Write(()))
+            })
+            .await;
+        (attempts, outcome)
+    })
+    .await
+    .expect("the swap ran")
+}
+
+/// A swap beaten 63 times still lands on its 64th attempt; beaten 64 times it gives up after
+/// exactly 64 attempts, saying so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn swap_attempts_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(SWAP_ATTEMPTS, 64);
+    let (attempts, outcome) = swap_losing(63).await;
+    assert_eq!(attempts, 64, "the 64th attempt is made");
+    assert!(outcome.is_ok(), "the 64th attempt lands: {outcome:?}");
+    let (attempts, outcome) = swap_losing(64).await;
+    assert_eq!(attempts, 64, "no 65th attempt is made");
+    let refused = outcome.expect_err("64 lost attempts give up");
+    assert!(
+        refused
+            .to_string()
+            .contains("no version won in 64 attempts"),
+        "{refused}"
+    );
+}

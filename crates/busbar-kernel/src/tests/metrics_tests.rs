@@ -1510,3 +1510,26 @@ fn recorder_histogram_queues_are_drained_every_second_not_once_a_summary_bucket(
     let narrow = Duration::from_millis(250);
     assert_eq!(drain_interval(narrow), narrow);
 }
+
+/// CHANGELOG `busbar_lane_state`: 0 while the breaker is closed, 1 in half-open, 2 while tripped (open
+/// with its cooldown still running, or a hard-down cooldown that outlasts a closed state).
+#[test]
+fn the_lane_state_gauge_reads_two_while_tripped_and_one_in_half_open() {
+    use crate::store::BreakerState;
+    assert_eq!(lane_state_value(BreakerState::Closed, 0, 100), 0.0);
+    assert_eq!(lane_state_value(BreakerState::HalfOpen, 0, 100), 1.0);
+    assert_eq!(
+        lane_state_value(BreakerState::Open { until: 200 }, 0, 100),
+        2.0
+    );
+    assert_eq!(
+        lane_state_value(BreakerState::Open { until: 100 }, 0, 100),
+        0.0,
+        "an open breaker whose cooldown has passed reads closed"
+    );
+    assert_eq!(
+        lane_state_value(BreakerState::Closed, 30, 100),
+        2.0,
+        "a lane benched by a hard-down cooldown reads tripped"
+    );
+}

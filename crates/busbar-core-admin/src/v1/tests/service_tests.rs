@@ -1075,6 +1075,45 @@ mod dated_rate_card_history {
              in the report"
         );
     }
+
+    #[tokio::test]
+    async fn the_usage_response_names_the_newest_entry_it_used_and_null_when_none_priced_a_row() {
+        let (_, monthly, today) = windows();
+        let noon = (today + DAY / 2) * 1_000;
+        let mut history = History::opening(card(10.0), 0);
+        history.append(PriceEntryDraft {
+            effective_from: noon,
+            effective_until: None,
+            rate_card: card(1.0),
+            appended_at: noon,
+            author: Author::Config { policy_epoch: 1 },
+        });
+        let src = source(history);
+        let newest = src.entries()[1].key();
+        let gov = metering_rows(&[(today, 0), (today, noon)]);
+
+        let split = read(gov.clone(), src, today).await;
+        assert_eq!(
+            split.total.spend_micros, 11_000,
+            "both history entries priced a row of the day"
+        );
+        assert_eq!(
+            split.rate_card_version,
+            Some(newest.hex()),
+            "the version is the newest history entry used, not the first"
+        );
+
+        let unpriced = read(gov, src, monthly).await;
+        assert_eq!(
+            unpriced.rate_card_version, None,
+            "a read where no row was priced names no version, though a history exists"
+        );
+        let wire = serde_json::to_value(&unpriced).expect("a usage view serializes");
+        assert!(
+            wire["rate_card_version"].is_null(),
+            "and the wire carries null"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1328,6 +1367,71 @@ fn every_admin_trust_resolution_warns_about_a_malformed_floor() {
         messages.contains(&CONFIG_ANTIDOWNGRADE_FLOOR_INVALID.banner().to_string()),
         "{messages}"
     );
+}
+
+/// The diagnostics `usage_refusal` emits for `error`, as the fmt layer prints them.
+fn usage_refusal_log(error: &busbar_kernel::cost::MoneyError) -> (AdminError, String) {
+    #[derive(Clone)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = Captured(captured.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let refusal = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        usage_refusal("usage.price", error)
+    });
+    let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    (refusal, log)
+}
+
+#[test]
+fn an_unpriced_usage_409_logs_no_store_failure() {
+    use busbar_kernel::cost::MoneyError;
+    let banner = busbar_kernel::diagnostics::ADMIN_STORE_OPERATION_FAILED
+        .banner()
+        .to_string();
+    let (refusal, log) = usage_refusal_log(&MoneyError::ClassUnpriced {
+        rate_card_seq: None,
+        lane: "lane".into(),
+        class: "class".into(),
+    });
+    assert!(matches!(refusal, AdminError::UnpricedClass { .. }));
+    assert!(!log.contains(&banner), "{log}");
+    let (refusal, log) = usage_refusal_log(&MoneyError::LaneUnpriced {
+        rate_card_seq: None,
+        lane: "lane".into(),
+    });
+    assert!(matches!(refusal, AdminError::UnpricedClass { .. }));
+    assert!(!log.contains(&banner), "{log}");
+}
+
+#[test]
+fn an_internal_usage_refusal_still_logs_the_store_failure() {
+    use busbar_kernel::cost::MoneyError;
+    let banner = busbar_kernel::diagnostics::ADMIN_STORE_OPERATION_FAILED
+        .banner()
+        .to_string();
+    for error in [
+        MoneyError::NoRateCardInForce { at: 1 },
+        MoneyError::Overflow,
+    ] {
+        let (refusal, log) = usage_refusal_log(&error);
+        assert!(matches!(refusal, AdminError::Internal));
+        assert!(log.contains(&banner), "{log}");
+    }
 }
 
 #[test]
@@ -2470,4 +2574,124 @@ mod zero_priced_fee_rows {
         assert_eq!(view.total.spend_micros, 43 * CENT_MICROS);
         assert_eq!(view.rate_card_version, Some(amended.hex()));
     }
+}
+
+/// The catalog cache keeps an entry for 120 s: cached at `t`, it is served at `t + 119` and gone
+/// at `t + 120`. (`catalog_cache_keeps_only_entries_within_its_ttl` states the same shape against
+/// the symbolic constant, which holds at any value.)
+#[test]
+fn catalog_cache_ttl_secs_is_120_and_expires_at_it() {
+    assert_eq!(CATALOG_CACHE_TTL_SECS, 120);
+    let inserted_at = 1_000;
+    for (now, served) in [(inserted_at + 119, true), (inserted_at + 120, false)] {
+        let mut cache: HashMap<_, _> = HashMap::from([(
+            std::path::PathBuf::from("plugins"),
+            CatalogCacheEntry {
+                key: 0,
+                rows: Vec::new(),
+                misses: 1,
+                inserted_at,
+            },
+        )]);
+        prune_catalog_cache(&mut cache, now);
+        assert_eq!(
+            cache.contains_key(std::path::Path::new("plugins")),
+            served,
+            "an entry cached at {inserted_at} read at {now}"
+        );
+    }
+}
+
+/// A caller waits 5 s for the plugin scan gate: at 4.999 s it is still waiting, at 5 s it has
+/// been answered with the retryable `Unavailable`.
+#[tokio::test(start_paused = true)]
+async fn catalog_scan_gate_wait_fires_at_its_published_value() {
+    assert_eq!(CATALOG_SCAN_GATE_WAIT, std::time::Duration::from_secs(5));
+    let held = CATALOG_SCAN_GATE.lock().await;
+    let waiter = tokio::spawn(scan_gate("test.gate-edge"));
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(std::time::Duration::from_millis(4_999)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !waiter.is_finished(),
+        "one millisecond before 5 s the wait has not fired"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    let answered = waiter.await.expect("the waiter task ends");
+    assert!(
+        matches!(answered, Err(AdminError::Unavailable(_))),
+        "at 5 s the wait has fired"
+    );
+    drop(held);
+}
+
+/// A file changed less than 2 s before the reference clock is hashed by content, not trusted by
+/// its stat. The ctime cannot be set from userspace, so the reference is placed relative to it:
+/// 1 s after it is inside the window, 3 s after it is past it, and 2 s after it is past only when
+/// the ctime has no sub-second part (the window is closed at its start: age >= 2 s).
+#[cfg(unix)]
+#[test]
+fn fingerprint_racy_window_fires_at_its_published_value() {
+    use std::os::unix::fs::MetadataExt as _;
+    assert_eq!(FINGERPRINT_RACY_WINDOW, std::time::Duration::from_secs(2));
+    let dir = tmp_plugins_dir("fingerprint-racy-edge");
+    let archive = dir.join("plugin.tar.gz");
+    std::fs::write(&archive, b"archive").unwrap();
+    let meta = std::fs::metadata(&archive).unwrap();
+    let changed = u64::try_from(meta.ctime()).unwrap();
+    assert!(
+        archive_stat_key(&meta, changed + 1).is_none(),
+        "1 s old is inside the window"
+    );
+    assert_eq!(
+        archive_stat_key(&meta, changed + 2).is_some(),
+        meta.ctime_nsec() == 0,
+        "2 s minus the sub-second part is inside the window; exactly 2 s is past it"
+    );
+    assert!(
+        archive_stat_key(&meta, changed + 3).is_some(),
+        "more than 2 s old is past the window"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn settings_with_keys(n: usize) -> busbar_contract::plugin_settings::Settings {
+    let map: serde_json::Map<String, serde_json::Value> = (0..n)
+        .map(|i| (format!("key{i:04}"), serde_json::Value::from(i)))
+        .collect();
+    busbar_contract::plugin_settings::Settings::from(map)
+}
+
+/// A hook's settings hold at most 256 keys: 256 are accepted, 257 are refused naming the cap.
+#[test]
+fn max_settings_keys_admits_256_and_refuses_257() {
+    assert_eq!(MAX_SETTINGS_KEYS, 256);
+    assert!(validate_hook_settings_size(&settings_with_keys(256)).is_ok());
+    match validate_hook_settings_size(&settings_with_keys(257)) {
+        Err(AdminError::Validation(why)) => {
+            assert!(
+                why.contains("too many keys (257, max 256)"),
+                "the refusal names the count and the cap: {why}"
+            );
+        }
+        other => panic!("257 settings keys are refused as a validation error: {other:?}"),
+    }
+}
+
+/// A manifest `settings_schema` may nest 64 levels deep: 64 are accepted, 65 are refused naming
+/// the cap.
+#[test]
+fn max_inspect_schema_json_depth_admits_64_and_refuses_65() {
+    assert_eq!(MAX_INSPECT_SCHEMA_JSON_DEPTH, 64);
+    let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(schema_json_within_bounds(&nested(64)).is_ok());
+    let refused = schema_json_within_bounds(&nested(65)).unwrap_err();
+    assert!(
+        refused.contains("deeper than the 64-level cap"),
+        "the refusal names the cap: {refused}"
+    );
 }
