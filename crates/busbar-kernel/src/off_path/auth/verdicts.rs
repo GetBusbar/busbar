@@ -105,7 +105,25 @@ impl NativeVerdicts {
         let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
         live.retain(|one| one.strong_count() > 0);
         live.push(std::sync::Arc::downgrade(&held));
+        drop(live);
+        let kept = std::sync::Arc::downgrade(&held);
+        if let Err(why) = crate::refresh::keep(kept, std::time::Instant::now()) {
+            tracing::error!(
+                reason = why,
+                "the verdict cache sweep is not running: a lapsed verification is passed on only by a later request"
+            );
+        }
         held
+    }
+}
+
+/// How often a held cache is swept.
+const SWEEP: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl crate::refresh::Refreshable for NativeVerdicts {
+    fn refresh(&self, now: std::time::Instant) -> std::time::Instant {
+        self.cache.expire(crate::store::now());
+        now + SWEEP
     }
 }
 

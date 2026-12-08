@@ -254,7 +254,7 @@ impl<V, O> Drop for Waiting<'_, V, O> {
 ///    and, for `verify_io`, one set of upstream Needs, not N; the other N − 1 return the leader's outcome (an identity
 ///    that states REPLAY or F_CACHE_S 0 is not shared: each of them verifies). A lead
 ///    that lapses (`LEAD_MS`, a hung leader past its own deadline) passes to the first follower by the kept
-///    `expire` sweep, which K2 runs on the watchdog tick.
+///    `expire` sweep, which the refresher runs while the cache is held (`NativeVerdicts::live`).
 /// 5. **Capacity** (amended by DES-359 r3, #359 SEC-L12): leads take no room from cached identities; only a
 ///    positive fill stores, and only a positive fill evicts. At `max_entries` keys for an instance, the fill takes
 ///    the first slot, from where the last sweep stopped, that is stale or not referenced since the sweep last
@@ -271,6 +271,8 @@ pub trait VerdictCache: Send + Sync + 'static {
     fn epoch(&self, auth_instance: u64) -> u64;
     /// Rule 6's flush of one instance; answers how many cached identities it dropped.
     fn flush_instance(&self, auth_instance: u64) -> usize;
+    /// Rule 4's sweep; answers how many lapsed leads it handed on.
+    fn expire(&self, now_s: u64) -> usize;
 }
 
 /// One cached identity of one instance (rule 5's ring slot).
@@ -548,6 +550,10 @@ impl VerdictCache for Verdicts {
 
     fn flush_instance(&self, auth_instance: u64) -> usize {
         self.flush(auth_instance)
+    }
+
+    fn expire(&self, now_s: u64) -> usize {
+        Verdicts::expire(self, now_s)
     }
 }
 
