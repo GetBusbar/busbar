@@ -2956,3 +2956,205 @@ fn retired_want() -> u32 {
         .map(|(_, number)| *number)
         .expect("W_MAX_TOKENS is on the plane retired list")
 }
+
+/// C-45: one session's unit on the real money, admitted at a session fee of [`Self::FEE`], its books the
+/// production [`UnitBooks`](crate::plane_driver::port_serve::UnitBooks).
+pub(crate) struct SessionMoney {
+    gov: Arc<crate::governance::GovState>,
+    cost: Arc<crate::cost::CostBasis>,
+    money: Arc<crate::plane_driver::PlaneMoney>,
+    admitted: crate::plane_driver::request_admission::AdmittedRequest,
+    /// The native listener's terminal, where the unit was admitted on one.
+    slot: Option<Arc<crate::plane_driver::port_billing::NativeOrdinaryTerminalSlot>>,
+    port: crate::plane_driver::port_money::PortMoney,
+    ctx: crate::teller::UnitCtx,
+    _invocation: crate::host_services::NativeInvocationAdmission,
+    _lease: crate::limits::process_admission::RequestLease,
+}
+
+impl SessionMoney {
+    /// `fees.per_session`, in cents.
+    pub(crate) const FEE: i64 = 5;
+    /// What 70 `text_tokens_in` cost, in cents.
+    pub(crate) const SEVENTY_TOKENS: i64 = 7;
+    const ARRIVED: u64 = 1_700_000_000;
+
+    /// `native`: admitted and settled as the native listener does (its ordinary terminal slot), else as the
+    /// port mount does (`settle_end`).
+    pub(crate) async fn new(native: bool) -> Self {
+        use crate::host_services::{
+            InvocationContext, KernelServices, Nest, NestDone, NestRoute, ServingGeneration,
+        };
+        use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
+        use crate::plane_driver::port_billing::NativeOrdinaryTerminalSlot;
+        use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
+        use crate::plane_driver::{CoreAudit, EndPost, FeeRefund, MoneySeam, PlaneMoney};
+        use crate::upstreams::{
+            ConfiguredUpstreams, ProgramPin, StdioCommand, UpstreamDef, UpstreamTls,
+        };
+        use busbar_contract::plane::PER_SESSION;
+        use busbar_contract::records::{ScopeRef, VirtualKey};
+        use std::collections::BTreeMap;
+
+        struct NoChildren;
+        impl NestRoute for NoChildren {
+            fn nest(&self, _: InvocationContext, _: Nest, _: NestDone) {
+                panic!("the fixture does not nest");
+            }
+        }
+        struct NoPost;
+        impl EndPost for NoPost {
+            fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
+        }
+
+        let fees = crate::config::PlaneFeesMap::from([(
+            "seat".to_string(),
+            busbar_kernel_ledger::cost::PlaneFees {
+                per_request: 0,
+                per_session: Self::FEE,
+            },
+        )]);
+        let card = BTreeMap::from([(
+            "m".to_string(),
+            crate::config::RateEntryCfg::of([("text_tokens_in", 1_000_000)]),
+        )]);
+        let cost = Arc::new(
+            crate::cost::CostBasis::resolve_parts(Some(&card), 0, &Default::default())
+                .with_plane_fees(&fees),
+        );
+        let key = Arc::new(VirtualKey {
+            id: "k".into(),
+            enabled: true,
+            allowed_scopes: Some(vec![ScopeRef {
+                kind: "server".into(),
+                value: crate::plane_grants::grant::ALL_ITEMS.into(),
+            }]),
+            ..Default::default()
+        });
+        let definition = Arc::new(UpstreamDef {
+            name: "command".into(),
+            resource: None,
+            allow_private: false,
+            insecure_transport: None,
+            url: None,
+            command: Some(StdioCommand {
+                argv: vec!["/usr/bin/true".into()],
+                env: vec![],
+                cwd: None,
+                pin: ProgramPin::Unpinned,
+                idle_s: 30,
+            }),
+            tls: UpstreamTls {
+                pin_spki: vec![],
+                client_identity: None,
+                trust: None,
+            },
+            auth: None,
+        });
+        let routes = RequestRoutes::new("seat", Some(Arc::from("server")), None, None)
+            .unwrap()
+            .with_registrations(Arc::new(ConfiguredUpstreams::from_definitions(
+                [(definition.name.clone(), definition)].into(),
+            )))
+            .unwrap();
+        let core = Arc::new(KernelServices::new());
+        let caller = busbar_contract::services::Caller::for_test(
+            Arc::from("seat"),
+            busbar_contract::kinds::codes::KindCode::Plane,
+        );
+        let invocation = core.admit_native_invocation(&caller).unwrap();
+        assert!(core.units().pre_admitted_for(
+            1,
+            &caller,
+            crate::host_units::UnitRecord {
+                principal: Some(key),
+                depth: 0,
+                delegate: None,
+            }
+        ));
+        let generation = Arc::new(ServingGeneration::new(core, Arc::new(NoChildren)));
+        let context = InvocationContext::new(generation, caller, 1).unwrap();
+        let receipt = RequestAllocation::new(context.clone(), cost.clone(), Self::ARRIVED)
+            .unwrap()
+            .registration(&routes, None, "command")
+            .unwrap();
+        let gov = Arc::new(
+            crate::governance::GovState::new_with_core(crate::real_store::core().await, None, None)
+                .await
+                .unwrap(),
+        );
+        let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(NoPost)));
+        let lease = ProcessAdmission::new(0)
+            .try_enter(AdmissionClass::Data)
+            .unwrap();
+        let slot = native
+            .then(|| NativeOrdinaryTerminalSlot::reserve(&context, &lease.storage()).unwrap());
+        let classes: Arc<[String]> =
+            Arc::from(vec!["text_tokens_in".to_string(), PER_SESSION.to_string()]);
+        let fee = FeeRefund::PlaneFeeUnits(Arc::from(vec![1]));
+        let request = receipt.begin().unwrap();
+        let admitted = match &slot {
+            Some(slot) => money.admit_existing_ordinary(request, slot, classes.clone(), fee),
+            None => money.admit_existing(request, classes.clone(), fee),
+        }
+        .unwrap();
+        let ctx = crate::teller::UnitCtx {
+            call: busbar_contract::caps::CallId::UNBOUND,
+            key: admitted.unit(),
+            origin: busbar_contract::caps::OriginKind::Client,
+            session: None,
+            generation: crate::registry::Generation::FIRST,
+            admin_listener: false,
+            kernel_verb_only: false,
+        };
+        money.served(&ctx, "m", "p");
+        let port = crate::plane_driver::port_money::PortMoney::new(
+            money.clone(),
+            classes,
+            Arc::new(CoreAudit),
+        );
+        let rig = Self {
+            gov,
+            cost,
+            money,
+            admitted,
+            slot,
+            port,
+            ctx,
+            _invocation: invocation,
+            _lease: lease,
+        };
+        assert_eq!(rig.spent().await, Self::FEE, "admission holds the fee");
+        rig
+    }
+
+    pub(crate) fn books(&self) -> crate::plane_driver::port_serve::UnitBooks<'_> {
+        crate::plane_driver::port_serve::UnitBooks::new(&self.port, &self.ctx, Some("k"))
+    }
+
+    async fn spent(&self) -> i64 {
+        let total = crate::governance::WINDOW_TOTAL;
+        self.gov
+            .derived_bucket_usage_async(&self.cost, "k", total, true, Self::ARRIVED)
+            .await
+            .expect("usage")
+            .spend_cents
+    }
+
+    /// The unit's end, its caller answered `caller_status`: what its key was charged, in cents.
+    pub(crate) async fn settle(self, caller_status: u32) -> i64 {
+        match &self.slot {
+            Some(slot) => {
+                let end = crate::plane_driver::UnitEnd {
+                    caller_status,
+                    cut: false,
+                    refused_unspent: false,
+                };
+                slot.request_terminal(&self.admitted, end).unwrap();
+                assert!(self.money.drive_ordinary_terminal_cold(slot).unwrap());
+            }
+            None => self.money.settle_end(self.ctx.key, caller_status),
+        }
+        self.spent().await
+    }
+}
