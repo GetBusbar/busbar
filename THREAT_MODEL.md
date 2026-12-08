@@ -112,8 +112,8 @@ host as BUSBAR-3132, and a private-reach endpoint the operator did not write as 
 configuration naming the instance (`crates/plugin-loader/src/instance.rs`, `judge_endpoints`;
 `crates/busbar/src/root/min3_boot.rs`, `export_refusals`). A private or loopback address that only the dial can
 see (an open-web destination, or a name that resolves to one) is not judged then: each delivery is refused at
-the dial as BUSBAR-5051, and the exporter stays enabled with its breaker open. Plugin fetch allows plain `http`
-to loopback and private hosts only under that explicit `insecure_transport` acceptance.
+the dial as BUSBAR-5051, and the exporter stays enabled with its breaker open. Plugin fetch refuses plain `http`
+on every host (`crates/busbar-core-connector/src/fetch.rs`: there is no plaintext download).
 
 ### T2: Front-door authentication bypass (boundary 1)
 **Mitigation:** the auth chain fails **closed**: a request no auth method accepts is denied
