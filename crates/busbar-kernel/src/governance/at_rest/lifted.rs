@@ -8,7 +8,7 @@ use busbar_contract::confined_path::{ConfinedRoot, TrustedPath};
 use busbar_contract::records::{CredentialMeta, SecretForm};
 use busbar_contract::secure::{SecureArray, SecureString};
 use std::io::{self, ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const KEY_ENV: &str = "BUSBAR_MIGRATION_RECOVERY_KEY_FILE";
 pub const EXTENSION: &str = "busbar-sealed";
@@ -20,23 +20,43 @@ fn invalid() -> io::Error {
     ErrorKind::InvalidData.into()
 }
 
-/// Load an exact 32-byte deployment recovery key from outside the protected file's directory.
-///
-/// A symlinked protected file has two directories, the link's and its target's; a key in either is refused.
+/// The most symbolic links followed from a protected file's name to the file (Linux's own limit).
+const MAX_LINKS: usize = 40;
+
+/// Every directory that holds `protected`: each link's on the way to the file, then the file's own,
+/// all resolved. A chain that loops, is longer than [`MAX_LINKS`] or ends at no file is refused.
+fn protected_dirs(protected: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
+    let mut hop = protected.to_path_buf();
+    while dirs.len() <= MAX_LINKS {
+        let parent = hop.parent().ok_or_else(invalid)?;
+        let here = parent.as_os_str().is_empty();
+        let dir = if here { Path::new(".") } else { parent }.canonicalize()?;
+        let linked = match hop.symlink_metadata() {
+            // A protected file not yet written (a planned sealed slot) is judged by its own directory.
+            Err(e) if e.kind() == ErrorKind::NotFound && dirs.is_empty() => false,
+            meta => meta?.is_symlink(),
+        };
+        if !linked {
+            dirs.push(dir);
+            return Ok(dirs);
+        }
+        hop = dir.join(hop.read_link()?);
+        dirs.push(dir);
+    }
+    Err(invalid())
+}
+
+/// Load an exact 32-byte deployment recovery key from outside every directory that holds the
+/// protected file (`protected_dirs`).
 ///
 /// The key path is operator configuration ([`KEY_ENV`]). It is resolved once and refused if it
-/// lands in the protected directory; the open is then confined to the directory it resolved into,
+/// lands in a protected directory; the open is then confined to the directory it resolved into,
 /// never follows a link at its name and keeps only the inode that was checked, so a link swapped
 /// in after the check cannot carry the read anywhere else.
 pub fn keys(protected: &Path, external: &Path) -> io::Result<AtRestKeys> {
-    let link = protected.parent().filter(|p| !p.as_os_str().is_empty());
-    let dir = link.unwrap_or_else(|| Path::new(".")).canonicalize()?;
-    // A protected file not yet written (a planned sealed slot) is judged by its own directory.
-    let real = match protected.canonicalize() {
-        Err(e) if e.kind() == ErrorKind::NotFound && !protected.is_symlink() => dir.join("new"),
-        real => real?,
-    };
-    let inside = |p: &Path| p.starts_with(&dir) || real.parent().is_none_or(|d| p.starts_with(d));
+    let dirs = protected_dirs(protected)?;
+    let inside = |p: &Path| dirs.iter().any(|dir| p.starts_with(dir));
     let key = external.canonicalize()?;
     let (Some(parent), Some(name)) = (key.parent(), key.file_name()) else {
         return Err(invalid());
