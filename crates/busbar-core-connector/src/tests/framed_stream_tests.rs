@@ -78,6 +78,56 @@ mod stream_holds {
         );
     }
 
+    /// The published least stall window is 1 000 ms: a stated 999 ms is raised to 1 000 ms (a held stream is
+    /// not stalled at 999 ms and is at 1 000 ms), 1 000 ms is kept, 1 001 ms is kept as stated.
+    #[test]
+    fn stream_stall_min_ms_holds_at_its_boundary() {
+        assert_eq!(STREAM_STALL_MIN_MS, 1_000);
+        let t0 = Instant::now();
+        let window = |ms: u32| {
+            let mut h = StreamHolds::new(Some(ms));
+            h.hold(1, t0);
+            h.next_deadline().expect("held") - t0
+        };
+        assert_eq!(window(999), Duration::from_millis(1_000));
+        assert_eq!(window(1_000), Duration::from_millis(1_000));
+        assert_eq!(window(1_001), Duration::from_millis(1_001));
+        let mut holds = StreamHolds::new(Some(999));
+        holds.hold(1, t0);
+        assert!(holds
+            .take_stalled(t0 + Duration::from_millis(999))
+            .is_empty());
+        assert_eq!(
+            holds.take_stalled(t0 + Duration::from_millis(1_000)),
+            vec![1]
+        );
+    }
+
+    /// The published most stall window is 600 000 ms: 600 001 ms is lowered to 600 000 ms (a held stream is
+    /// not stalled at 599 999 ms and is at 600 000 ms), 600 000 ms is kept, 599 999 ms is kept as stated.
+    #[test]
+    fn stream_stall_max_ms_holds_at_its_boundary() {
+        assert_eq!(STREAM_STALL_MAX_MS, 600_000);
+        let t0 = Instant::now();
+        let window = |ms: u32| {
+            let mut h = StreamHolds::new(Some(ms));
+            h.hold(1, t0);
+            h.next_deadline().expect("held") - t0
+        };
+        assert_eq!(window(600_001), Duration::from_millis(600_000));
+        assert_eq!(window(600_000), Duration::from_millis(600_000));
+        assert_eq!(window(599_999), Duration::from_millis(599_999));
+        let mut holds = StreamHolds::new(Some(600_001));
+        holds.hold(1, t0);
+        assert!(holds
+            .take_stalled(t0 + Duration::from_millis(599_999))
+            .is_empty());
+        assert_eq!(
+            holds.take_stalled(t0 + Duration::from_millis(600_000)),
+            vec![1]
+        );
+    }
+
     #[test]
     fn several_stalled_streams_come_back_ascending() {
         let t0 = Instant::now();

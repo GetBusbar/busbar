@@ -1,0 +1,62 @@
+name: auth-github-user
+group: auth
+description: "Hosted GitHub sign-in through busbar-auth-github with the user grant alone (fetch_orgs off, no client secret, one scope): the setup signs in 200 times against the mock GitHub, each return answering the self-serve key page. The measured case is the sign-in chooser page."
+plugins: [busbar-auth-github]
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  outbound: { block_private_addresses: false }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    gh-user:
+      module: github
+      browser_login: {}
+      insecure_transport: { accept: plaintext, reason: "loopback hammer GitHub" }
+      settings:
+        client_id: "hammer-client-user"
+        api_base: "{MOCK}"
+        authorize_base: "{MOCK}"
+        token_base: "{MOCK}"
+        scopes: ["read:user"]
+        fetch_orgs: false
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+    key_ttl: 1h
+    login_limits:
+      per_source: { enabled: false }
+    role_bindings:
+      gh-user:
+        "github-v2:{MOCK_B64URL}:user:583231": { group: team }
+  groups:
+    team:
+      child_default:
+        limits:
+          - { budget: 500, per: month }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - hosted_login: { method: gh-user, code: hammer-code-user, repeat: 200 }
+cases:
+  - name: sign-in chooser page
+    shape: { closed: 8 }
+    requests:
+      - { method: GET, path: /auth/token, contains: gh-user }

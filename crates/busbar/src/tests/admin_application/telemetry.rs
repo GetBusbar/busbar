@@ -123,6 +123,9 @@ async fn served_admin(
 #[path = "metrics_authorization.rs"]
 mod metrics_authorization;
 
+#[path = "admin_credential_reasons.rs"]
+mod admin_credential_reasons;
+
 #[tokio::test]
 async fn info_process_generation_is_available_without_metrics_and_changes_on_restart() {
     const CHILD: &str = "BUSBAR_TEST_INFO_PROCESS_GENERATION";

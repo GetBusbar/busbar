@@ -5,8 +5,7 @@
 //! Root supplies opened ports and frozen policy; no prepared identity is accepted as input.
 
 use super::chain_run::{
-    prepare_snapshot as verify_snapshot, run_owned_chain, AuthServices, ChainEnd, ChainInstance,
-    IdentityPolicy, Request, Verdict,
+    prepare_snapshot as verify_snapshot, AuthServices, ChainInstance, IdentityPolicy, Verdict,
 };
 use super::native_admin::PreparedAnswer;
 use super::native_policy::ChainPolicy;
@@ -764,51 +763,6 @@ impl NativeChain {
             return Ok(self.anonymous_identity(cx, request));
         }
         Ok(NativePreparedAnswer::NotMine)
-    }
-
-    #[doc(hidden)]
-    pub fn verify<'a>(
-        &'a self,
-        cx: CallCx,
-        req: &AuthIn<'_>,
-    ) -> impl std::future::Future<Output = ChainEnd> + Send + 'a {
-        let request = Request::new(req);
-        async move {
-            // One caller and one chain position per configured instance, on the stack for an ordinary chain.
-            let mut callers: smallvec::SmallVec<[_; 4]> = smallvec::SmallVec::new();
-            for instance in &self.instances {
-                let opened = &instance.opened;
-                callers.push(Caller {
-                    plugin: &opened.who.plugin,
-                    kind: KindCode::Auth,
-                    name: &opened.who.name,
-                    instance: opened.who.instance,
-                    slot: opened.who.slot,
-                    chain: 0,
-                    deadline: cx.deadline,
-                    stack: cx.stack,
-                    out_of_process: opened.out_of_process,
-                    mono_ns: cx.mono_ns,
-                    limits: opened.limits,
-                });
-            }
-            let mut chain: smallvec::SmallVec<[_; 4]> = smallvec::SmallVec::new();
-            for (instance, caller) in self.instances.iter().zip(&callers) {
-                chain.push(ChainInstance {
-                    id: instance.opened.who.instance,
-                    port: instance.opened.port.as_ref(),
-                    caller,
-                    keys: &instance.keys,
-                    holds: &instance.holds,
-                });
-            }
-            let services = AuthServices {
-                issued: self.owners.issued.as_ref(),
-                replay: self.owners.replay.as_ref(),
-                policy: &self.policy,
-            };
-            run_owned_chain(&services, self.owners.cache.as_ref(), &chain, cx, request).await
-        }
     }
 }
 
