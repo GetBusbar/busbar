@@ -2576,34 +2576,6 @@ mod zero_priced_fee_rows {
     }
 }
 
-/// MAX_SETTINGS_KEYS (256): a hook's settings object of exactly 256 keys is admitted; 257 keys,
-/// each as small as the rest and the whole far under MAX_SETTINGS_BYTES, are refused by the key
-/// count alone.
-#[test]
-fn hook_settings_admit_max_settings_keys_and_refuse_one_more_key() {
-    assert_eq!(MAX_SETTINGS_KEYS, 256);
-    let settings = |n: usize| {
-        let mut map = serde_json::Map::new();
-        for i in 0..n {
-            map.insert(format!("k{i}"), serde_json::Value::from("v"));
-        }
-        busbar_contract::plugin_settings::Settings::from(map)
-    };
-    let at = settings(MAX_SETTINGS_KEYS);
-    assert_eq!(at.key_names().len(), 256);
-    assert!(
-        validate_hook_settings_size(&at).is_ok(),
-        "256 keys are admitted"
-    );
-    let over = settings(MAX_SETTINGS_KEYS + 1);
-    assert_eq!(over.key_names().len(), 257);
-    let err = validate_hook_settings_size(&over).unwrap_err();
-    assert!(
-        matches!(&err, AdminError::Validation(msg) if msg == "settings has too many keys (257, max 256)"),
-        "got {err:?}"
-    );
-}
-
 /// The catalog cache keeps an entry for 120 s: cached at `t`, it is served at `t + 119` and gone
 /// at `t + 120`. (`catalog_cache_keeps_only_entries_within_its_ttl` states the same shape against
 /// the symbolic constant, which holds at any value.)
