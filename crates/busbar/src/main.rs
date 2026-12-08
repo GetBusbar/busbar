@@ -2264,7 +2264,7 @@ async fn serve_listener(
 
 /// Waits on a registered signal handler; one that failed to register is logged with
 /// BUSBAR-9009 and parks forever, so the other signals still trigger the drain.
-async fn await_signal<S, F, Fut>(installed: std::io::Result<S>, what: &str, wait: F)
+async fn await_signal<S, F, Fut>(installed: std::io::Result<S>, what: &str, disabled: &str, wait: F)
 where
     F: FnOnce(S) -> Fut,
     Fut: std::future::Future<Output = ()>,
@@ -2274,7 +2274,7 @@ where
         Err(e) => {
             tracing::warn!(
                 diag = %diagnostics::SHUTDOWN_SIGNAL_HANDLER_INSTALL_FAILED.banner(),
-                error = %e, "failed to install {what} handler; {what} shutdown disabled"
+                error = %e, "failed to install {what} handler; {disabled} shutdown disabled"
             );
             std::future::pending::<()>().await;
         }
@@ -2283,13 +2283,20 @@ where
 
 async fn shutdown_signal() {
     let ctrl_c = async {
-        await_signal(tokio::signal::ctrl_c().await, "ctrl_c", |()| async {}).await;
+        await_signal(
+            tokio::signal::ctrl_c().await,
+            "ctrl_c",
+            "SIGINT",
+            |()| async {},
+        )
+        .await;
     };
 
     #[cfg(unix)]
     let terminate = async {
         await_signal(
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()),
+            "SIGTERM",
             "SIGTERM",
             |mut sig| async move {
                 sig.recv().await;
