@@ -63,10 +63,10 @@ fn client_items_become_one_response_in_the_order_the_plane_wrote_them() {
             status: 201,
             fields: vec![(b"content-type".to_vec(), b"text/plain".to_vec())],
         },
-        ToClient::Body(b"he".to_vec()),
+        ToClient::Body(bytes::Bytes::from_static(b"he")),
         ToClient::Msg {
             flags: 0,
-            bytes: b"llo".to_vec(),
+            bytes: bytes::Bytes::from_static(b"llo"),
         },
         ToClient::End,
     ];
@@ -78,8 +78,10 @@ fn client_items_become_one_response_in_the_order_the_plane_wrote_them() {
 
 #[test]
 fn a_session_that_wrote_no_head_is_a_gateway_failure_not_a_200() {
-    let (status, fields, body) =
-        port_admin::joined(vec![ToClient::Body(b"x".to_vec()), ToClient::End]);
+    let (status, fields, body) = port_admin::joined(vec![
+        ToClient::Body(bytes::Bytes::from_static(b"x")),
+        ToClient::End,
+    ]);
     assert_eq!((status, fields.len(), body), (502, 0, Vec::new()));
 }
 
@@ -129,12 +131,12 @@ async fn a_streamed_reply_decides_its_head_first_and_streams_the_body_in_the_ord
             write(
                 &pipe,
                 vec![
-                    ToClient::Body(b"one".to_vec()),
+                    ToClient::Body(bytes::Bytes::from_static(b"one")),
                     ToClient::Msg {
                         flags: 0,
-                        bytes: b"two".to_vec()
+                        bytes: bytes::Bytes::from_static(b"two"),
                     },
-                    ToClient::Body(Vec::new()),
+                    ToClient::Body(bytes::Bytes::new()),
                     ToClient::Trailers(Vec::new()),
                     ToClient::End,
                 ]
@@ -165,7 +167,13 @@ async fn a_client_that_went_away_tells_the_session_to_stop() {
     };
     let (gone_body, _head, body) = pipe();
     drop(body);
-    assert!(!write(&gone_body, vec![ok(), ToClient::Body(b"x".to_vec())]).await);
+    assert!(
+        !write(
+            &gone_body,
+            vec![ok(), ToClient::Body(bytes::Bytes::from_static(b"x"))]
+        )
+        .await
+    );
     let (gone_head, head, _body) = pipe();
     drop(head);
     assert!(
@@ -174,7 +182,11 @@ async fn a_client_that_went_away_tells_the_session_to_stop() {
     );
     let (headless, _head, _body) = pipe();
     assert!(
-        !write(&headless, vec![ToClient::Body(b"x".to_vec())]).await,
+        !write(
+            &headless,
+            vec![ToClient::Body(bytes::Bytes::from_static(b"x"))]
+        )
+        .await,
         "a body before any head has no response to carry it"
     );
 }
@@ -208,9 +220,9 @@ mod bounded_stream {
         let mut cx = Context::from_waker(Waker::noop());
         let mut items = vec![
             head(200),
-            ToClient::Body(b"a".to_vec()),
-            ToClient::Body(b"b".to_vec()),
-            ToClient::Body(b"c".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"a")),
+            ToClient::Body(bytes::Bytes::from_static(b"b")),
+            ToClient::Body(bytes::Bytes::from_static(b"c")),
         ];
         assert_eq!(
             sink.poll_items(&mut cx, &mut items),
@@ -247,7 +259,7 @@ mod bounded_stream {
                     return false;
                 }
                 for _ in 0..1000 {
-                    let mut items = vec![ToClient::Body(vec![0u8; 1024])];
+                    let mut items = vec![ToClient::Body(bytes::Bytes::from(vec![0u8; 1024]))];
                     if !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await {
                         return false;
                     }
@@ -429,7 +441,7 @@ async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
                     status: 201,
                     fields: Vec::new(),
                 },
-                ToClient::Body(b"answer".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"answer")),
                 ToClient::End,
             ]
         )
@@ -444,7 +456,11 @@ async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
     // The sink is still alive (a held channel or media bridge keeps the session going), yet the body is complete.
     assert_eq!(frames(body).await, vec![b"answer".to_vec()]);
     assert!(
-        write(&sink, vec![ToClient::Body(b"late".to_vec())]).await,
+        write(
+            &sink,
+            vec![ToClient::Body(bytes::Bytes::from_static(b"late"))]
+        )
+        .await,
         "a write after the end has no client to reach, and the client is not gone"
     );
 }
@@ -512,7 +528,7 @@ mod upgrade {
             Some(ToClient::Head { status: 501, .. })
         ));
         assert!(
-            matches!(items.get(1), Some(ToClient::Body(body)) if body == NO_UPGRADE_TRANSPORT.as_bytes())
+            matches!(items.get(1), Some(ToClient::Body(body)) if &body[..] == NO_UPGRADE_TRANSPORT.as_bytes())
         );
     }
 
@@ -1713,7 +1729,7 @@ async fn record_unit_is_request_id() {
             status: 200,
             fields: forwarded(),
         },
-        ToClient::Body(b"ok".to_vec()),
+        ToClient::Body(bytes::Bytes::from_static(b"ok")),
         ToClient::End,
     ]);
     stamp_request_id(whole.headers_mut(), Some(id));
@@ -1730,7 +1746,7 @@ async fn record_unit_is_request_id() {
                     status: 200,
                     fields: forwarded(),
                 },
-                ToClient::Body(b"data: ok\n\n".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"data: ok\n\n")),
             ]
         )
         .await

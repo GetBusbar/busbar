@@ -35,14 +35,7 @@ pub struct CoreAnswer {
 impl CoreAnswer {
     /// The client items of this answer: its head, its body, the end.
     pub fn into_items(self) -> Vec<ToClient> {
-        vec![
-            ToClient::Head {
-                status: self.status,
-                fields: self.fields,
-            },
-            ToClient::Body(self.body),
-            ToClient::End,
-        ]
+        crate::cold::auth::answer::into_items(self)
     }
 }
 

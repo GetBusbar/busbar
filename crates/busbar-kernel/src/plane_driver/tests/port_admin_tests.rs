@@ -70,10 +70,10 @@ fn the_client_items_make_one_answer_and_no_head_is_a_bad_gateway() {
             status: 202,
             fields: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
         },
-        ToClient::Body(b"{\"a\":".to_vec()),
+        ToClient::Body(bytes::Bytes::from_static(b"{\"a\":")),
         ToClient::Msg {
             flags: 0,
-            bytes: b"1}".to_vec(),
+            bytes: bytes::Bytes::from_static(b"1}"),
         },
         ToClient::End,
     ];
