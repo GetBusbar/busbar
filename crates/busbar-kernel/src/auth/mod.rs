@@ -441,6 +441,18 @@ pub(crate) fn without_query_text_where(
 
 const AUTH_ADMISSION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The call context of a data-path admission (session or token exchange) read at `mono_ns`, the
+/// operation's one monotonic reading: its deadline is `AUTH_ADMISSION_WAIT` past it.
+fn data_call_context(mono_ns: u64) -> busbar_ports::CallCx {
+    busbar_ports::CallCx {
+        deadline: busbar_contract::mono_instant::instant_at(mono_ns) + AUTH_ADMISSION_WAIT,
+        request_id: 0,
+        stack: Default::default(),
+        mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
+    }
+}
+
 const ADMIN_ADMISSION_MAX_INFLIGHT: usize = 16;
 
 const ADMIN_ADMISSION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -3025,3 +3037,8 @@ mod limit_bounds {
         assert_eq!(AUTH_ADMISSION_WAIT, ADMIN_ADMISSION_WAIT);
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/auth_admission_wait_tests.rs"]
+mod auth_admission_wait_tests;

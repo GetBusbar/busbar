@@ -82,14 +82,8 @@ async fn session(
     // The operation's one wall reading and one monotonic reading.
     let now = crate::store::now();
     let mono_ns = crate::store::monotonic_ns();
-    let cx = busbar_ports::CallCx {
-        deadline: busbar_contract::mono_instant::instant_at(mono_ns) + super::AUTH_ADMISSION_WAIT,
-        // The session's own admission precedes its first line (request 1).
-        request_id: 0,
-        stack: Default::default(),
-        mono_ns,
-        ledger: busbar_ports::ledger::LedgerKey::NONE,
-    };
+    // The session's own admission precedes its first line (request 1): request id 0.
+    let cx = super::data_call_context(mono_ns);
     let carrier = match chain.key_carriers().next() {
         Some(first) if !chain.reads_key_carrier("authorization") => first,
         _ => "authorization",
