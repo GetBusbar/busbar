@@ -3,10 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::diagnostics::{
-    diag_warn, PLUGIN_FIRSTPARTY_FLOOR_UNREADABLE, PLUGIN_FIRSTPARTY_FLOOR_UNWRITABLE,
-    PLUGIN_LOADED_UNVERIFIED, PLUGIN_SKIPPED_TRUST_POLICY,
-};
+use crate::diagnostics::{diag_warn, PLUGIN_LOADED_UNVERIFIED, PLUGIN_SKIPPED_TRUST_POLICY};
 
 use crate::{config, config_validate, governance};
 
@@ -35,8 +32,6 @@ pub struct CopyLine {
 }
 
 pub enum BuildNote<'r> {
-    FloorUnreadable(&'r str),
-
     Off,
 
     Scanned {
@@ -44,8 +39,6 @@ pub enum BuildNote<'r> {
 
         copies: &'r [CopyLine],
     },
-
-    FloorUnwritable(&'r std::io::Error),
 }
 
 /// Pure declaration-owned target syntax, followed by the kernel's independent destination policy.
@@ -54,8 +47,6 @@ pub type EndpointLocate =
 
 pub struct RegistryIn<'a> {
     pub plugins: Option<&'a config::PluginsCfg>,
-
-    pub data_dir: Option<&'a std::path::Path>,
 
     pub inventory_only: bool,
 }
@@ -567,7 +558,6 @@ pub fn store_preflight(
     let registry = registry_build(
         RegistryIn {
             plugins: plugins_cfg.enabled.then_some(plugins_cfg),
-            data_dir: None,
             inventory_only: false,
         },
         &mut |_| {},
@@ -603,7 +593,6 @@ pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
     build(
         RegistryIn {
             plugins: None,
-            data_dir: None,
             inventory_only: false,
         },
         &mut |_| {},
@@ -766,7 +755,6 @@ pub fn plugins_preflight_seating(
 
     let build = RegistryIn {
         plugins: Some(plugins_cfg),
-        data_dir: None,
         inventory_only: false,
     };
     let registry_build = root_rows()
@@ -911,23 +899,12 @@ fn say_build(n: BuildNote<'_>, dir: &str) {
 
 fn log_build(n: BuildNote<'_>, dir: &str) {
     match n {
-        BuildNote::FloorUnreadable(note) => diag_warn!(
-            PLUGIN_FIRSTPARTY_FLOOR_UNREADABLE,
-            detail = %note,
-            "the persisted first-party anti-downgrade floor could not be used"
-        ),
         BuildNote::Off => tracing::info!(
             "plugins: disabled (plugins.enabled is false; tarballs in the directory are inert)"
         ),
         BuildNote::Scanned { rows, copies } => {
             log_scanned_rows(&rows.loadable(), &rows.skipped(), copies, dir);
         }
-        BuildNote::FloorUnwritable(e) => diag_warn!(
-            PLUGIN_FIRSTPARTY_FLOOR_UNWRITABLE,
-            error = %e,
-            "could not persist the first-party anti-downgrade floor; it still applies to this \
-             process but will not survive a restart"
-        ),
     }
 }
 
