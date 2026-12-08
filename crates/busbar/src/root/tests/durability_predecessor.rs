@@ -386,3 +386,83 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     assert_eq!((stamp.from, stamp.to, stamp.sealer), (2, 2, node_b.id));
     stamp.verify(&sealer.key).unwrap();
 }
+
+/// BUSBAR-2056: a crashed predecessor this process refuses to seal logs one ERROR diagnostic with
+/// the refusal's reason, and leaves a restart finding naming the node and the cause. A process
+/// with no host name refuses every predecessor (`host_unknown`).
+#[tokio::test]
+async fn a_crashed_predecessor_that_is_refused_logs_busbar_2056() {
+    use super::{PredecessorInputs, Sealer};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    let fixture = NativeFixture::new(74).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let seed = [0x63; 32];
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (_stop_tx, stop) = tokio::sync::watch::channel(false);
+    let mut sealer = Sealer {
+        fence: PredecessorFence::new(Arc::clone(&fixture.core), "").unwrap(),
+        inputs: PredecessorInputs {
+            own: 12,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: String::new(),
+        handle: handles.boot,
+        book: Some(Arc::clone(&book)),
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: Instant::now(),
+    };
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    sealer.seal_all().await;
+    sealer.refuse(11, "unreadable_journal", "the journal would not read");
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    let lines: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("BUSBAR-2056"))
+        .collect();
+    assert_eq!(lines.len(), 2, "one BUSBAR-2056 line per refusal: {logged}");
+    assert!(
+        lines[0].contains("reason=\"host_unknown\""),
+        "no host name: {}",
+        lines[0]
+    );
+    assert!(lines[1].contains("node=11"), "{}", lines[1]);
+    assert!(
+        lines[1].contains("reason=\"unreadable_journal\""),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[1].contains("the journal would not read"),
+        "{}",
+        lines[1]
+    );
+    assert!(lines.iter().all(|line| line.contains("ERROR")), "{logged}");
+    assert_eq!(sealer.done.skipped, 1, "the refused predecessor is skipped");
+    assert!(
+        book.lock()
+            .unwrap()
+            .restart_findings
+            .iter()
+            .any(|finding| finding.contains("audit predecessor 11 not sealed (unreadable_journal)")),
+        "{:?}",
+        book.lock().unwrap().restart_findings
+    );
+}

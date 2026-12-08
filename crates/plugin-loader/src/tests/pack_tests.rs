@@ -2121,3 +2121,67 @@ fn a_non_cyclic_ref_chain_deeper_than_the_bound_is_refused_not_walked() {
     let err = validate_secret_fields(&chain).unwrap_err();
     assert!(err.contains("nests deeper than 64 levels"), "got {err}");
 }
+
+/// DOC-SNIP plugins.md "Signing and packaging" and verify.md "A plugin": the documented `pack` run
+/// (`BUSBAR_SIGN_KEY` and the flags --lib --name --alias --kind --publisher --out) writes
+/// a signed tarball at --out, and the documented `verify <tarball> --keys <list> --target --name
+/// --version` accepts a sealed first-party tarball and refuses a wrong --name or --version.
+#[test]
+fn the_documented_pack_and_verify_invocations_round_trip() {
+    let _environment = PACK_ENV.lock().unwrap();
+    let dir = std::env::temp_dir().join(format!("plugin-pack-documented-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // pack: the signing key in the environment, the documented flags, the tarball at --out.
+    let out = dir.join("acme-native-1.0.0-x86_64-linux.tar.gz");
+    let _ = std::fs::remove_file(&out);
+    let args = native_args(&native_library(), &out);
+    std::env::set_var(SIGN_KEY_ENV, hex::encode([7u8; 32]));
+    let code = pack(&args);
+    std::env::remove_var(SIGN_KEY_ENV);
+    assert_eq!(code, ExitCode::SUCCESS);
+    assert!(out.is_file(), "the tarball is written at --out");
+    let packed = busbar_plugin_loader::tarball::unpack(&std::fs::read(&out).unwrap()).unwrap();
+    assert!(
+        !packed.manifest.signature.trim().is_empty(),
+        "BUSBAR_SIGN_KEY signs the packed manifest"
+    );
+
+    // verify: a sealed first-party tarball, the documented flags.
+    let (kms, signer) = (P256::new(), P256::new());
+    let roots = vec![kms.root("busbar-plugins-root")];
+    let unsigned = unsigned_first_party("busbar-store-x", b"cdylib");
+    let far = wire::parse_time("2099-01-01T00:00:00Z").unwrap();
+    let signed =
+        release_manifest_bytes(1, far, vec![release_entry(&unsigned, TARGET_A).unwrap()]).unwrap();
+    let release = envelope(&signed, &signer.key(), &signer.sign(&signed)).unwrap();
+    let keys = keys_envelope(&kms, &signer);
+    let (sealed, _) = seal(&unsigned, &keys, &release, TARGET_A, &roots).unwrap();
+    let tarball = dir.join("busbar-store-x-1.6.0-x86_64-unknown-linux-gnu.tar.gz");
+    std::fs::write(&tarball, sealed).unwrap();
+    let verify = |name: &str, version: &str| {
+        verify_cli(&[
+            tarball.to_str().unwrap().to_owned(),
+            "--keys".to_owned(),
+            format!("busbar-plugins-root:{}", kms.spec()),
+            "--target".to_owned(),
+            TARGET_A.to_owned(),
+            "--name".to_owned(),
+            name.to_owned(),
+            "--version".to_owned(),
+            version.to_owned(),
+        ])
+    };
+    assert_eq!(verify("busbar-store-x", "1.6.0"), ExitCode::SUCCESS);
+    assert_eq!(
+        verify("busbar-store-x", "9.9.9"),
+        ExitCode::FAILURE,
+        "a wrong --version is refused"
+    );
+    assert_eq!(
+        verify("busbar-store-other", "1.6.0"),
+        ExitCode::FAILURE,
+        "a wrong --name is refused"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

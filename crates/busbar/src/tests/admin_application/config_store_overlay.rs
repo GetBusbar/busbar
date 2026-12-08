@@ -1021,3 +1021,127 @@ impl PersistenceBackend for OverlayFaults {
         })
     }
 }
+
+/// What `GET /config/settings` answered over an overlay the test spoiled, and what the process
+/// logged while it answered: (status, body, log text).
+async fn settings_read_over_a_spoiled_overlay(
+    spoil: impl AsyncFnOnce(&ScopedStore, &Arc<busbar_kernel::config::overlay::OverlayStore>),
+) -> (u16, json::Value, String) {
+    let served = faulted_admin(None, true, |_| {}).await;
+    let calls = overlay_scope(served.core.clone());
+    let overlay = served.overlay.clone();
+    let addr = served.addr;
+    let client = crate::root::test_plugins::operator_client();
+    let put = client
+        .put(format!("http://{addr}/api/v1/admin/config/settings"))
+        .json(&json::json!({"routing": {"default_policy_timeout_ms": 42}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put.status().as_u16(), 200, "{:?}", put.text().await);
+    spoil(&calls, &overlay).await;
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let response = client
+        .get(format!("http://{addr}/api/v1/admin/config/settings"))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let body = json::parse_value(&response.bytes().await.unwrap()).unwrap();
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    served.server.abort();
+    (status, body, logged)
+}
+
+/// BUSBAR-3017: a settings read over an overlay the Store cannot read answers no root overrides,
+/// says so (`desired_status` unreadable) and logs one WARN diagnostic.
+#[tokio::test]
+async fn a_settings_read_over_an_unreadable_overlay_reports_no_overrides_and_logs_busbar_3017() {
+    const CHILD: &str = "BUSBAR_ADMIN_OVERLAY_FAILURE_CHILD";
+    const WITNESS: &str = "actual root overlay refusal assertions completed";
+    isolated!(CHILD, WITNESS, witness = "usage");
+    let (status, body, logged) = settings_read_over_a_spoiled_overlay(async |calls, _| {
+        calls
+            .put(
+                "busbar.config.overlay.v1",
+                b"head",
+                Secret::new(b"{ not json".to_vec()),
+            )
+            .await
+            .expect("the actual Store persists the corrupted head");
+    })
+    .await;
+    assert_eq!(status, 200, "{body:?}");
+    assert_eq!(body["desired_status"], "unreadable");
+    assert!(
+        body["settings"]["routing"].is_null(),
+        "no root overrides are reported: {body:?}"
+    );
+    assert_eq!(
+        logged.matches("BUSBAR-3017").count(),
+        1,
+        "exactly one BUSBAR-3017 line: {logged}"
+    );
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(!logged.contains("BUSBAR-3018"), "{logged}");
+    println!("{WITNESS}");
+}
+
+/// BUSBAR-3018: a settings read over an overlay a newer busbar wrote (version 4294967295) answers
+/// no root overrides, says so (`desired_status` newer_version) and logs one WARN diagnostic
+/// carrying the version.
+#[tokio::test]
+async fn a_settings_read_over_a_newer_overlay_reports_no_overrides_and_logs_busbar_3018() {
+    const CHILD: &str = "BUSBAR_ADMIN_OVERLAY_FAILURE_CHILD";
+    const WITNESS: &str = "actual root overlay refusal assertions completed";
+    isolated!(CHILD, WITNESS, witness = "usage");
+    let (status, body, logged) = settings_read_over_a_spoiled_overlay(async |calls, overlay| {
+        let doc = busbar_kernel::config::overlay::OverlayDoc {
+            version: u32::MAX,
+            ..Default::default()
+        };
+        busbar_kernel::config::overlay::write_async(overlay, &doc)
+            .await
+            .unwrap();
+        let schema = "busbar.config.overlay.v1";
+        let raw = calls.get(schema, b"head").await.unwrap().unwrap();
+        let mut head = json::parse_value(raw.expose(&busbar_kernel::seal::lend())).unwrap();
+        let generation: [u8; 16] = json::from_value(&head["generation"]).unwrap();
+        let bytes = json::to_vec(&doc.authoring(&busbar_kernel::seal::acquire())).unwrap();
+        let mut chunk = b"chunk:".to_vec();
+        chunk.extend_from_slice(&generation);
+        chunk.extend_from_slice(&0_u64.to_be_bytes());
+        calls
+            .put(schema, &chunk, Secret::new(bytes.clone()))
+            .await
+            .unwrap();
+        head["length"] = json::json!(bytes.len());
+        let digest: [u8; 32] = busbar_contract::crypto::sha256(&bytes);
+        head["digest"] = json::json!(digest);
+        calls
+            .put(schema, b"head", Secret::new(json::to_vec(&head).unwrap()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            busbar_kernel::config::overlay::read_state_async(overlay).await,
+            busbar_kernel::config::overlay::OverlayReadState::VersionTooNew(u32::MAX)
+        ));
+    })
+    .await;
+    assert_eq!(status, 200, "{body:?}");
+    assert_eq!(body["desired_status"], "newer_version");
+    assert!(
+        body["settings"]["routing"].is_null(),
+        "no root overrides are reported: {body:?}"
+    );
+    assert_eq!(
+        logged.matches("BUSBAR-3018").count(),
+        1,
+        "exactly one BUSBAR-3018 line: {logged}"
+    );
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(logged.contains("overlay_version=4294967295"), "{logged}");
+    assert!(!logged.contains("BUSBAR-3017"), "{logged}");
+    println!("{WITNESS}");
+}

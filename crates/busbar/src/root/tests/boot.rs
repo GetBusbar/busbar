@@ -1206,3 +1206,58 @@ async fn host_keyed_plugin_floors_are_carried_into_the_deployment_slot_on_boot()
             .unwrap();
     }
 }
+
+fn waiting_on(migrating: bool) -> busbar_kernel::persistence::startup::Waiting {
+    busbar_kernel::persistence::startup::Waiting {
+        owner: [0xab; 16],
+        since_change: std::time::Duration::from_secs(12),
+        window: std::time::Duration::from_secs(30),
+        migrating,
+    }
+}
+
+/// BUSBAR-9013: a starter waiting on another writer's first start of the same dataset logs one
+/// WARN naming that writer, the seconds since its last change and the seconds left to takeover.
+#[test]
+fn a_second_starter_of_one_dataset_logs_busbar_9013_while_waiting() {
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    log_first_start_wait(waiting_on(false));
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    assert_eq!(
+        logged.matches("BUSBAR-9013").count(),
+        1,
+        "exactly one BUSBAR-9013 line: {logged}"
+    );
+    assert!(!logged.contains("BUSBAR-9025"), "{logged}");
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(
+        logged.contains(&format!("owner={}", "ab".repeat(16))),
+        "{logged}"
+    );
+    assert!(logged.contains("since_change_s=12"), "{logged}");
+    assert!(logged.contains("takeover_in_s=18"), "{logged}");
+}
+
+/// BUSBAR-9025: a starter waiting on another writer's record-format conversion of the dataset logs
+/// one WARN naming that writer and the seconds left before it may claim the conversion.
+#[test]
+fn a_starter_waiting_on_anothers_format_conversion_logs_busbar_9025_before_binding() {
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    log_first_start_wait(waiting_on(true));
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    assert_eq!(
+        logged.matches("BUSBAR-9025").count(),
+        1,
+        "exactly one BUSBAR-9025 line: {logged}"
+    );
+    assert!(!logged.contains("BUSBAR-9013"), "{logged}");
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(
+        logged.contains(&format!("owner={}", "ab".repeat(16))),
+        "{logged}"
+    );
+    assert!(logged.contains("since_change_s=12"), "{logged}");
+    assert!(logged.contains("claim_in_s=18"), "{logged}");
+}

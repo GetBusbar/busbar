@@ -2575,3 +2575,98 @@ mod zero_priced_fee_rows {
         assert_eq!(view.rate_card_version, Some(amended.hex()));
     }
 }
+
+/// The refusal envelope of `response`: its status, the parsed body and the `X-Request-Id` header.
+async fn refusal_of(
+    response: axum::response::Response,
+) -> (u16, busbar_contract::json::Value, String) {
+    let status = response.status().as_u16();
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        busbar_contract::json::parse_value(&body).expect("the envelope is JSON"),
+        request_id,
+    )
+}
+
+/// ERR-ADMIN-unpriced: a group usage read over a class the rate card in force does not price
+/// answers 409 `unpriced_class`, reason `unpriced`, not retryable, carrying its request id.
+#[tokio::test]
+async fn a_group_usage_read_over_an_unpriced_class_answers_409_unpriced() {
+    let refusal = usage_refusal(
+        "usage.group",
+        &busbar_kernel::cost::MoneyError::ClassUnpriced {
+            rate_card_seq: None,
+            lane: "lane".to_string(),
+            class: "web_search".to_string(),
+        },
+    );
+    assert!(
+        matches!(&refusal, AdminError::UnpricedClass { class: Some(c), .. } if c == "web_search"),
+        "a class the card does not price is the unpriced-class refusal naming it: {refusal:?}"
+    );
+    let (status, body, request_id) = refusal_of(crate::v1::json::err_json(&refusal)).await;
+    assert_eq!(status, 409);
+    assert_eq!(body["code"], "BUSBAR-8111");
+    assert_eq!(body["error"]["code"], "unpriced_class");
+    assert_eq!(body["error"]["reason"], "unpriced");
+    assert_eq!(body["error"]["retryable"], false);
+    assert!(!request_id.is_empty());
+    assert_eq!(body["error"]["request_id"], request_id.as_str());
+}
+
+/// ERR-ADMIN-settings_push: a hook settings edit that loses the race with another configuration
+/// commit is a 409 `conflict` with reason `settings_push`, not retryable.
+#[tokio::test]
+async fn a_hook_settings_edit_racing_a_config_change_is_409_settings_push() {
+    let raced =
+        AdminError::Conflict("config changed during the settings change; retry".to_string())
+            .declared(crate::v1::contract::taxonomy::Cond::SettingsPush);
+    let (status, body, _) = refusal_of(crate::v1::json::err_json(&raced)).await;
+    assert_eq!(status, 409);
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(body["error"]["reason"], "settings_push");
+    assert_eq!(body["error"]["retryable"], false);
+}
+
+/// BUSBAR-6005: a catalog read that cannot take the shared scan gate within its bound logs one
+/// WARN diagnostic naming the operation, besides answering the retryable `Unavailable`.
+#[tokio::test(start_paused = true)]
+async fn the_plugin_catalog_scan_gate_timeout_diagnostic_is_logged_with_busbar_6005() {
+    let (_guard, captured) = crate::test_support::capture_logs();
+    let held = CATALOG_SCAN_GATE.lock().await;
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: true,
+        dir: std::env::temp_dir()
+            .join("busbar-f3src-6005-must-not-be-scanned")
+            .to_string_lossy()
+            .into_owned(),
+        ..Default::default()
+    };
+    let refused = read_grammar(
+        std::sync::Arc::new(busbar_kernel::appbuild::AcceptAll),
+        plugins,
+        Vec::new(),
+        busbar_kernel::config::grammar::Fetch::None,
+        "config.reload",
+    )
+    .await;
+    assert!(matches!(refused, Err(AdminError::Unavailable(_))));
+    drop(held);
+    let logged = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logged.matches("BUSBAR-6005").count(),
+        1,
+        "exactly one BUSBAR-6005 line: {logged}"
+    );
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(logged.contains("config.reload"), "{logged}");
+}

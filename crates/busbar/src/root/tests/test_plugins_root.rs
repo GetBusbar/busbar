@@ -615,3 +615,38 @@ fn one_plane_image_under_two_aliases_keeps_its_scope_kind() {
         .publish_planes()
         .expect("one image under two aliases owns its scope kind once");
 }
+
+/// Capture every event this thread logs, at DEBUG and above, until the guard drops: the text the
+/// default formatter writes (`diag=BUSBAR-NNNN` and the event's fields included).
+pub(crate) fn capture_logs() -> (
+    tracing::subscriber::DefaultGuard,
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    #[derive(Clone)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = Captured(captured.clone());
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    (guard, captured)
+}
+
+/// The text of a [`capture_logs`] buffer.
+pub(crate) fn captured_text(captured: &std::sync::Mutex<Vec<u8>>) -> String {
+    String::from_utf8_lossy(&captured.lock().unwrap()).into_owned()
+}

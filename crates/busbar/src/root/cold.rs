@@ -104,3 +104,26 @@ pub(crate) fn nest_child_resource(
 pub(crate) fn one_error(error: String) -> Vec<String> {
     vec![error]
 }
+
+#[cfg(test)]
+mod stage_failed_tests {
+    /// BUSBAR-2051: a terminal audit original the journal cannot stage logs one ERROR diagnostic
+    /// and answers the unconfirmed text, so the request cannot report success.
+    #[test]
+    fn a_terminal_audit_original_that_cannot_be_staged_logs_busbar_2051() {
+        let (guard, captured) = crate::root::test_plugins::capture_logs();
+        let answered = super::terminal_audit_stage_failed(&"the journal refused the stage");
+        drop(guard);
+        assert!(
+            answered.starts_with("terminal audit is unconfirmed:"),
+            "{answered}"
+        );
+        let logged = crate::root::test_plugins::captured_text(&captured);
+        assert_eq!(
+            logged.matches("BUSBAR-2051").count(),
+            1,
+            "exactly one BUSBAR-2051 line: {logged}"
+        );
+        assert!(logged.contains("ERROR"), "{logged}");
+    }
+}

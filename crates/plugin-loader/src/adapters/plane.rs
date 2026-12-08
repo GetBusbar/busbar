@@ -2187,6 +2187,119 @@ mod tests {
     use super::*;
     use busbar_plugin_sdk::records::{Reply, Writer};
 
+    /// Every event written while `run` runs, one line of fields each.
+    fn retired_logged(run: impl FnOnce()) -> Vec<String> {
+        use std::sync::{Arc, Mutex};
+        struct Capture(Arc<Mutex<Vec<String>>>);
+        struct Fields<'a>(&'a mut Vec<String>);
+        impl tracing::field::Visit for Fields<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0.push(format!("{}={value:?}", field.name()));
+            }
+        }
+        impl tracing::Subscriber for Capture {
+            fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+                true
+            }
+            fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+                tracing::span::Id::from_u64(1)
+            }
+            fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+            fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                let mut fields = Vec::new();
+                event.record(&mut Fields(&mut fields));
+                self.0.lock().unwrap().push(fields.join(" "));
+            }
+            fn enter(&self, _: &tracing::span::Id) {}
+            fn exit(&self, _: &tracing::span::Id) {}
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(Capture(Arc::clone(&seen)), run);
+        let lines = seen.lock().unwrap().clone();
+        lines
+    }
+
+    /// An answer that opens work stating `lifetime` seconds as its run lifetime.
+    fn work_open_stating(lifetime: u32) -> Reply {
+        let mut inner = Reply::new();
+        inner.put_text(t::WK_TARGET, "/poll/run-1").unwrap();
+        let mut body = Vec::new();
+        body.extend_from_slice(&lifetime.to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        inner.put(t::WK_LIFETIME, &body).unwrap();
+        let mut r = Reply::new();
+        r.put_pod_tail(
+            t::WORK,
+            &p::WorkRec {
+                check: 1,
+                op: p::WORK_OPEN,
+            },
+            inner.as_bytes(),
+        )
+        .unwrap();
+        r
+    }
+
+    /// BUSBAR-7115: a plane answer stating a word the interface retired is logged once for its
+    /// instance's first refusal, naming the instance, and moves the instance and process counts.
+    #[test]
+    fn a_plane_answer_stating_a_retired_word_logs_busbar_7115_with_its_instance() {
+        // 0x0160 is SELECTED_RESOURCE, a retired answer record.
+        let mut r = Reply::new();
+        r.put(0x0160, &[0u8; 24]).unwrap();
+        let refusals = RetiredRefusals::new();
+        let before = retired_word_refusals();
+        let lines = retired_logged(|| {
+            note_retired_word("inst", &refusals, Records::new(r.as_bytes()));
+        });
+        let coded: Vec<&String> = lines.iter().filter(|l| l.contains("BUSBAR-7115")).collect();
+        assert_eq!(coded.len(), 1, "one BUSBAR-7115 line: {lines:?}");
+        assert!(coded[0].contains("instance=\"inst\""), "{coded:?}");
+        assert!(
+            !lines.iter().any(|l| l.contains("BUSBAR-7116")),
+            "{lines:?}"
+        );
+        assert_eq!(refusals.total(), 1);
+        assert!(
+            retired_word_refusals() > before,
+            "the process count moved on the refusal"
+        );
+    }
+
+    /// BUSBAR-7116: a WORK_OPEN whose run lifetime is 0, or one second past 30 days, logs one line
+    /// for each instance's first refusal and moves the process count; a valid lifetime logs none.
+    #[test]
+    fn a_work_open_with_an_invalid_run_lifetime_logs_busbar_7116() {
+        let zero = work_open_stating(0);
+        let past = work_open_stating(2_592_000 + 1);
+        let valid = work_open_stating(2_592_000);
+        let (first, second, fine) = (
+            RetiredRefusals::new(),
+            RetiredRefusals::new(),
+            RetiredRefusals::new(),
+        );
+        let before = retired_word_refusals();
+        let lines = retired_logged(|| {
+            note_retired_word("first", &first, Records::new(zero.as_bytes()));
+            note_retired_word("second", &second, Records::new(past.as_bytes()));
+            note_retired_word("fine", &fine, Records::new(valid.as_bytes()));
+        });
+        let coded: Vec<&String> = lines.iter().filter(|l| l.contains("BUSBAR-7116")).collect();
+        assert_eq!(coded.len(), 2, "one line per refusing instance: {lines:?}");
+        assert!(coded[0].contains("instance=\"first\""), "{coded:?}");
+        assert!(coded[1].contains("instance=\"second\""), "{coded:?}");
+        assert!(
+            !lines.iter().any(|l| l.contains("BUSBAR-7115")),
+            "{lines:?}"
+        );
+        assert_eq!((first.total(), second.total(), fine.total()), (1, 1, 0));
+        assert!(
+            retired_word_refusals() >= before + 2,
+            "each refusal moves the process count"
+        );
+    }
+
     /// PUSH-CORE: a PUSH tail may name its operator CA (PUSH_TRUST) and the plane's reference (PUSH_REF), each at
     /// most once, between PUSH_URL and the headers; anywhere else, or twice, the answer is malformed.
     #[test]

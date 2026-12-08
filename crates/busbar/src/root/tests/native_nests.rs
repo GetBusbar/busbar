@@ -1821,6 +1821,40 @@ mod nest_custody {
         );
     }
 
+    /// BUSBAR-7113: an ordinary nest into a route another plane instance claims is refused and
+    /// logs one WARN diagnostic naming the parent unit, the asking instance and the selected one.
+    #[tokio::test]
+    async fn a_nest_into_a_route_another_plane_instance_claims_is_refused_with_busbar_7113() {
+        let key = payer();
+        let (rig, _pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let (rig, _admission) = neighbour_rig(rig);
+        let parent = rig.parent(Some(&key));
+        let (guard, captured) = crate::root::test_plugins::capture_logs();
+        let reply = NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &nest(parent.id, Some(Arc::clone(&key))),
+            1,
+            ROUTE,
+            &*rig.audit,
+        )
+        .await;
+        drop(guard);
+        assert!(
+            matches!(reply, NestReply::Unserved(why) if why.starts_with("cross_claim:")),
+            "a cross-plane nest is refused: {reply:?}"
+        );
+        let logged = crate::root::test_plugins::captured_text(&captured);
+        assert_eq!(
+            logged.matches("BUSBAR-7113").count(),
+            1,
+            "exactly one BUSBAR-7113 line: {logged}"
+        );
+        assert!(logged.contains("WARN"), "{logged}");
+        assert!(logged.contains(&format!("unit={}", parent.id)), "{logged}");
+        assert!(logged.contains("selected=other"), "{logged}");
+    }
+
     /// A walk that cancels its parent once it is walked, then never ends.
     struct Cancelling(Arc<busbar_kernel::hook_child::Cancellation>);
 

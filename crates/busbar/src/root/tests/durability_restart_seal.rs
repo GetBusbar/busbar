@@ -278,3 +278,61 @@ async fn failed_own_seal_confirmation_preserves_original_before_certificate() {
         assert_eq!(boot.run().await.unwrap(), certificate_at);
     }
 }
+
+/// BUSBAR-2054: sealing a crashed own-node's unstamped tail after restart logs one diagnostic
+/// naming the node, the sealer and the sealed range.
+#[tokio::test]
+async fn an_unstamped_audit_tail_sealed_after_restart_logs_busbar_2054() {
+    let fixture = NativeFixture::new(63).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    seal_n(&book, 1, 4).await;
+    live_page(&book, 1, 4).await;
+    seal_n(&book, 5, 2).await;
+    let journal = book.lock().unwrap().journal.clone();
+    journal.flush().await.unwrap();
+
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let (_, sealed) = retake(&fixture).await;
+    drop(guard);
+    assert_eq!(sealed, OwnSeal::Sealed { from: 5, to: 6 });
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    let lines: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("BUSBAR-2054"))
+        .collect();
+    assert_eq!(lines.len(), 1, "exactly one BUSBAR-2054 line: {logged}");
+    assert!(lines[0].contains("from=5"), "{}", lines[0]);
+    assert!(lines[0].contains("to=6"), "{}", lines[0]);
+    assert!(!logged.contains("BUSBAR-2055"), "{logged}");
+}
+
+/// BUSBAR-2055: a chain broken after its last valid stamp is recorded, never sealed, and logs one
+/// ERROR diagnostic naming the unsealed range and the break's reason.
+#[tokio::test]
+async fn a_chain_broken_after_the_last_stamp_logs_busbar_2055_and_is_never_sealed() {
+    let fixture = NativeFixture::new(64).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    seal_n(&book, 1, 3).await;
+    let journal = book.lock().unwrap().journal.clone();
+    journal.flush().await.unwrap();
+
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let (_, sealed) = retake(&fixture).await;
+    drop(guard);
+    let OwnSeal::Broken(at) = sealed else {
+        panic!("expected a break, got {sealed:?}");
+    };
+    assert_eq!((at.last_good, at.unsealed_from, at.unsealed_to), (0, 1, 3));
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    let lines: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("BUSBAR-2055"))
+        .collect();
+    assert_eq!(lines.len(), 1, "exactly one BUSBAR-2055 line: {logged}");
+    assert!(lines[0].contains("ERROR"), "{}", lines[0]);
+    assert!(lines[0].contains("last_good=0"), "{}", lines[0]);
+    assert!(lines[0].contains("unsealed_from=1"), "{}", lines[0]);
+    assert!(lines[0].contains("unsealed_to=3"), "{}", lines[0]);
+    assert!(lines[0].contains("unanchored"), "{}", lines[0]);
+    assert!(!logged.contains("BUSBAR-2054"), "{logged}");
+}
