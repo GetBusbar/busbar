@@ -294,3 +294,12 @@ far_ends:
       - method: POST
         path: [/v1/realtime/client_secrets]
         body: '{"value":"ek_hammer_0001","expires_at":4102444800,"session":{"id":"sess_hammer","object":"realtime.session","type":"realtime","model":"m-rt"}}'
+
+  # --- PGO training group 4 ---
+  # The LDAP directory of the directory auth plugins (`busbar-auth-ldap`,
+  # `busbar-auth-active-directory`): plain TCP, not HTTP, so it has no routes. Its listener, BER codec
+  # and entries are src/mock/directory.rs; this row is its request counter (one hit per LDAP message)
+  # and names it for the mock. It states `{DIRECTORY_ADDR}` (`127.0.0.1:<port>`) to a scenario, which
+  # writes the URL itself (`ldap://{DIRECTORY_ADDR}`): the port is only known at start, so it is bound
+  # there, and the scheme is the scenario's data, not the hammer's code (core-boundary S2).
+  - name: directory
