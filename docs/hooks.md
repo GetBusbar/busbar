@@ -40,8 +40,8 @@ A hook is a **`kind: hook` plugin**: the same signed-tarball, in-process plugin 
 
 | Category | Examples | What to expect |
 | --- | --- | --- |
-| First-party hook modules | Ordering strategies and forwarding hooks | Install the matching artifact and configure its documented actions |
-| Custom plugin examples | PHI, audit and smart-router examples | Source examples to build and qualify; not shipped PII detectors |
+| First-party hook modules | Ordering strategies, forwarding hooks and the [guardrails plugin](#the-guardrails-plugin-160) | Install the matching artifact and configure its documented actions |
+| Custom plugin examples | PHI, audit and smart-router examples | Source examples to build and qualify; not shipped PII detectors (packaged PII detection is the guardrails plugin) |
 | External policy services | An HTTPS service called through a forwarding hook plugin | Connectivity does not establish detector coverage or policy correctness |
 | Provider-native controls | Bedrock guardrail configuration, Gemini safety settings | Provider and protocol specific; not interchangeable gateway hooks |
 
@@ -75,7 +75,7 @@ Every hook is one of two kinds. That is the only structural distinction: the res
 | `tap` | fire-and-forget (watch) | none: it observes, it never answers |
 | `gate` | fire-and-wait (decide) | one reply arm: nothing / reject / restrict / order / rewrite |
 
-A **tap** watches: logging, audit, metering, shipping records to a SIEM. It can never delay or change a request. A **gate** decides: it can reject the request, restrict which pool members may serve it, re-order the failover walk, or rewrite the request body. The PII guard, the smart router, and a prompt compressor are all gates: same wire, same timing, same fail-safe, different reply arm.
+A **tap** watches: logging, audit, metering, shipping records to a SIEM. It can never delay or change a request. A **gate** decides: it can reject the request, restrict which pool members may serve it, re-order the failover walk, or rewrite the request body. The smart router and a prompt compressor are both gates: same wire, same timing, same fail-safe, different reply arm. A screening plugin can be either kind: the [guardrails plugin](#the-guardrails-plugin-160) is a gate for the guardrails you enforce (it masks, strips or blocks inline) and a tap for the ones you monitor (it counts findings on a copy and never changes traffic).
 
 ## Named definitions, referenced by name
 
@@ -200,6 +200,9 @@ An output gate **fails closed**, and the rules are enforced at startup and on ev
 | `prompt: ro` is stated | without it the gate would see shapes only, never the output it screens |
 | it is never another gate's `on_error` fallback | a fallback runs at the request stage |
 
+A gate on the wire bytes at the 1.6.0 `output` stage, such as the guardrails plugin's, may also be
+`prompt: rw` so it can mask or strip; see [The guardrails plugin](#the-guardrails-plugin-160).
+
 The gate reads the output from the serving plane's own model of the answer (its results, artifacts
 and events), never from the bytes of a wire dialect, so one gate works across every protocol a plane
 speaks. Only **abstain** allows: a reject blocks, and so does a restrict, an order, a rewrite or a verb
@@ -268,18 +271,22 @@ same bare-name lists, with the same additive combine:
 
 ```yaml
 tools:
+  format: 2
   hooks: [pii-screen]                      # RESERVED all-MCP attach: fires for EVERY server
-  filesystem:
-    url: https://mcp.internal/fs
-    pin: { mechanism: cert_spki, key: "sha256/…" }   # SPKI SHA-256: `sha256/<base64>` canonical, plain `<base64>` accepted
-    hooks: [fs-policy]                     # this server only; ADDS to the section list
+  servers:
+    filesystem:
+      url: https://mcp.internal/fs
+      pin: { mechanism: cert_spki, key: "sha256/…" }   # SPKI SHA-256: `sha256/<base64>` canonical, plain `<base64>` accepted
+      hooks: [fs-policy]                     # this server only; ADDS to the section list
 
 agents:
+  format: 2
   hooks: [pii-screen]                      # RESERVED all-agent attach
-  planner:
-    url: https://planner.agent.internal/a2a
-    pin: { mechanism: unpinned }
-    hooks: [plan-policy]
+  agents:
+    planner:
+      url: https://planner.agent.internal/a2a
+      pin: { mechanism: unpinned }
+      hooks: [plan-policy]
 ```
 
 A `cert_spki` pin is checked on top of certificate chain validation, not instead of it; to pin a
@@ -330,7 +337,7 @@ By default a hook sees **shapes, not content**: sizes, counts, flags, live lane 
 
 | Grant | Levels | Adds |
 |---|---|---|
-| `prompt:` | `no` (default) · `ro` · `rw` | `ro` sends the flattened system + messages text (for PII screening, guardrails, audit). This **includes reasoning/thinking text** (Anthropic `thinking`, Bedrock `reasoningText`, Responses `reasoning`) when a client replays it into a multi-turn body, since a screening hook must see everything the provider receives (see "What a gate receives" below for the redacted-reasoning exception). `rw` additionally lets a **gate** return the `rewrite` arm. |
+| `prompt:` | `no` (default) · `ro` · `rw` | `ro` sends the flattened system + messages text (for PII screening, guardrails, audit). This **includes reasoning/thinking text** (Anthropic `thinking`, Bedrock `reasoningText`, Responses `reasoning`) when a client replays it into a multi-turn body, since a screening hook must see everything the provider receives (see "What a gate receives" below for the redacted-reasoning exception). `rw` additionally lets a **gate** return the `rewrite` arm. On the 1.6.0 `send` and `output` stages a hook is shown the wire bytes instead of this projection, and an `rw` gate's rewrite replaces those bytes (see [The guardrails plugin](#the-guardrails-plugin-160)). |
 | `user:` | `no` (default) · `ro` | `ro` sends caller identity: the governance key's `id`/`name` and the body's end-user field. Never the secret/token, under any configuration. |
 
 Grants are a monotonic trust ladder (`no ⊂ ro ⊂ rw`) and are **immutable after registration**: you cannot register a hook with `prompt: no`, wire it in, then quietly raise it to `rw`. `rw` on a `tap` is a boot error (a tap never replies, so it can never rewrite).
@@ -515,6 +522,48 @@ the default build links, which is what makes those bare names work in a pool's `
 plugin installed. Forwarding and other hook plugins are installed from their signed release
 tarballs and enabled under `plugins:` in the normal way; their settings and behaviour are in each
 plugin's own documentation. See [plugins.md](./plugins.md) for the artifact and trust model.
+
+### The guardrails plugin (1.6.0)
+
+`busbar-hook-guardrails` (module `guardrails`, Apache-2.0) is Busbar's packaged guardrails plugin,
+dropped in from its signed release tarball like any other hook plugin. It runs **45 deterministic
+guardrails in 7 packs**, covering personal data, secrets, prompt injection, agent safety and content.
+Every guardrail is a pattern, a checksum, a parser or a list: there is no ML model and no LLM judge.
+The catalogue, the packs and what each does not cover are at
+[getbusbar.dev/guardrails](https://getbusbar.dev/guardrails/).
+
+It screens at the `send` and `output` stages that arrive with 1.6.0. `send` sees the upstream-bound
+bytes the plane encoded, just before core sends them; `output` sees the caller-bound bytes before
+core releases them. The plugin reads those bytes in their own wire format: the LLM formats (OpenAI
+Chat and Responses, Anthropic Messages, Gemini, Bedrock Converse and event streams, Cohere), MCP, A2A
+and plain text, plain and streamed.
+
+Each guardrail is set to monitor or enforce, and the mode decides which kind of hook carries it:
+
+| Mode | Runs as | What it does | When it cannot screen |
+|---|---|---|---|
+| Monitor | a **tap** on `send` or `output` | Gets a copy after release and counts findings. It never blocks, delays or changes traffic. | Drops its copy and counts it |
+| Enforce | a **gate** on `send` or `output` | Inline: masks, strips or blocks before the bytes go on. Declared with `on_error: reject`. | Fails closed: the call is refused |
+
+A gate carries only the guardrails that enforce `block`, `mask` or `strip`. Monitor-mode guardrails
+and the `log` and `alert` actions go in the same scope's taps, so moving a guardrail between monitor
+and enforce moves it between the tap and the gate.
+
+**Grants.** A tap is always `prompt: ro`. A gate's grant follows what it enforces:
+
+- **Send gate:** `prompt: rw` if any guardrail in it masks or strips, or blocks on a guardrail that
+  can mask (PII, secrets, URL, keywords, custom regex). Those blocks need `rw` because a block on a
+  match in earlier turns of the conversation (history) is downgraded to a mask: blocking it would
+  refuse every later request. Blocks on guardrails that cannot mask (`agent.tool-acl`,
+  `content.size`, `content.params-limit`) need only `ro`.
+- **Output gate:** `prompt: rw` only for mask or strip. A block needs no rewrite, and `rw` would
+  strip `content-length` and `etag` from the response.
+- Otherwise `prompt: ro`.
+
+On these two stages a gate takes `prompt: ro` or `rw` and states `on_error: reject` and `timeout_ms`;
+a tap takes `prompt: ro` only. Console writes the plugin's settings (a `pack`, a `default_mode` and
+per-guardrail `rules`) and builds each scope's tap and gate instances. The FIPS image refuses
+dropped-in plugins, so the guardrails plugin does not run there.
 
 ## Managing hooks over the API
 

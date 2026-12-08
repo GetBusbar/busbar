@@ -139,7 +139,7 @@ fn a_refused_request_lends_its_body_after_the_refusal() {
     let items = refuse_request(&plane, &req(), body, &failed(), &Quiet);
     assert_eq!(
         items[1],
-        ToClient::Body(b"rendered".to_vec()),
+        ToClient::Body(bytes::Bytes::from_static(b"rendered")),
         "the plane rendered it"
     );
     let kept = plane.0.lock().unwrap();
@@ -181,7 +181,10 @@ fn a_large_admitted_render_argument_keeps_the_original_body() {
     let plane = Kept::default();
     let body = vec![b'x'; 16 << 20];
     let items = refuse_request(&plane, &req(), &body, &failed(), &request);
-    assert_eq!(items[1], ToClient::Body(b"rendered".to_vec()));
+    assert_eq!(
+        items[1],
+        ToClient::Body(bytes::Bytes::from_static(b"rendered"))
+    );
     let kept = plane.0.lock().unwrap();
     let mut records = Records::new(&kept[0]);
     assert_eq!(records.next().unwrap().unwrap().tag, tag::REFUSAL);

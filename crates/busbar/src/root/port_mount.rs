@@ -509,7 +509,7 @@ impl Pipe {
                     let sent = self
                         .body
                         .as_mut()
-                        .is_some_and(|body| body.send_item(Bytes::from(bytes)).is_ok());
+                        .is_some_and(|body| body.send_item(bytes).is_ok());
                     if !sent {
                         self.body = None;
                         return Poll::Ready(false);

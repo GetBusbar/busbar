@@ -5,7 +5,9 @@
 //! move): after the one interface move the plugin interface is frozen at `crates/busbar-plugin-sdk/abi.frozen` (the crate test
 //! `busbar-plugin-sdk/tests/abi_frozen.rs` keeps `crates/busbar-plugin-sdk/abi.pin` byte-equal to it). A commit in the pushed range
 //! `<from>..<to>` that changes any [`GUARDED`] path is a finding unless its message carries an
-//! `Owner-Ruling: <inbox id>` trailer naming the owner's ruling for that change. The guarded paths are the
+//! `Owner-Ruling: <inbox id>` trailer naming the owner's ruling for that change. A commit already merged without one is
+//! admitted only by a ruling the owner signed whose words name its full id on an `admits: <id>` line (owner ruling
+//! OWNER-ABI-HARDEN-2026-12-02). The guarded paths are the
 //! frozen file, the pin, the tests that compare them to the code, the fingerprint code, versions.rs (the
 //! revision floors and second numbers the pin states: Z1b), the C header asserts, this rule and its tests (a
 //! test there holds the abi-frozen arm in main.rs, which is not guarded whole: Z1a),
@@ -57,6 +59,9 @@ pub(crate) const NAMESPACE: &str = "busbar-release";
 /// Rulings admitted unsigned (owner, 2 Dec 2026): given before the registry existed, pinned here by id and never extended.
 pub(crate) const GRANDFATHERED: [&str; 2] =
     ["OWNER-D_NEED-2026-12-02", "OWNER-ABI-RESTORE-2026-12-02"];
+/// The line of a ruling's words that admits one commit merged without a trailer, by its full id (owner ruling
+/// OWNER-ABI-HARDEN-2026-12-02).
+pub(crate) const ADMITS: &str = "admits: ";
 /// The trailer that carries the owner's ruling.
 pub(crate) const TRAILER: &str = "Owner-Ruling";
 /// `git show` format: the commit's `Owner-Ruling` trailer values, separated by 0x1e.
@@ -218,6 +223,32 @@ fn admitted(root: &Path, trust_rev: &str, rulings_rev: &str, id: &str, plain: bo
     verdict.is_ok()
 }
 
+/// The commit ids a ruling statement admits: each line `admits: <id>` whose id is exactly 40 lower-case hex digits.
+pub(crate) fn admits(statement: &str) -> Vec<String> {
+    statement
+        .lines()
+        .filter_map(|line| line.strip_prefix(ADMITS))
+        .filter(|id| id.len() == 40 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The commits the registry admits without a trailer: the [`admits`] ids of each registered ruling (`(id, statement)`)
+/// whose statement names its own id and that `signed` verifies. A grandfathered id admits nothing: an admission
+/// always needs the owner's signature.
+pub(crate) fn admitted_commits(
+    rulings: &[(String, String)],
+    signed: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    rulings
+        .iter()
+        .filter(|(id, statement)| {
+            !GRANDFATHERED.contains(&id.as_str()) && statement_ok(id, statement) && signed(id)
+        })
+        .flat_map(|(_, statement)| admits(statement))
+        .collect()
+}
+
 /// The findings for the commits that change guarded paths without an admitted ruling.
 pub(crate) fn admitted_findings(changed: &[Changed], admit: &dyn Fn(&str) -> bool) -> Vec<String> {
     changed
@@ -321,6 +352,25 @@ pub(crate) fn abi_frozen_in(root: &Path, args: &[String], plain: bool) -> Outcom
         }
     }
     let admit = |id: &str| admitted(root, trust_rev, to, id, plain);
+    if !changed.is_empty() {
+        // A commit merged without a trailer is admitted only when a ruling registered at `to` and signed (trust at
+        // the range's base) names its full id on an `admits:` line.
+        let prefix = format!("{RULINGS}/");
+        let listed = git(root, &["ls-tree", "--name-only", to, &prefix], None)?;
+        let mut rulings = Vec::new();
+        for name in listed.lines() {
+            let Some(id) = name
+                .strip_prefix(&prefix)
+                .and_then(|file| file.strip_suffix(".ruling"))
+            else {
+                continue;
+            };
+            let statement = git(root, &["cat-file", "blob", &format!("{to}:{name}")], None)?;
+            rulings.push((id.to_owned(), statement));
+        }
+        let cleared = admitted_commits(&rulings, &admit);
+        changed.retain(|change| !cleared.contains(&change.id));
+    }
     Ok(admitted_findings(&changed, &admit))
 }
 

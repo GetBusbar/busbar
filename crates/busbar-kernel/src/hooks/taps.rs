@@ -38,3 +38,8 @@ where
 const TAP_GATE_NAME: &str = "tap";
 
 pub(crate) const TAP_NOTIFICATIONS_DROPPED_TOTAL: &str = "busbar_tap_notifications_dropped_total";
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/taps_tests.rs"]
+mod tests;

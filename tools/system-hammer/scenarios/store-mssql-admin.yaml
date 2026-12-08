@@ -1,0 +1,100 @@
+name: store-mssql-admin
+group: stores
+description: "the mssql store plugin against SQL Server 2025 in docker, strict TLS (amd64 only, 3 GB: the Linux x86 sidecar; needs the plugin licence in BUSBAR_TEST_LICENCE_KEY): admin API list/mint mix against the store (an open-loop 40/s case) and openai>openai with admin ops beside it."
+plugins: [busbar-store-mssql]
+# Needs the plugin licence in the host environment as BUSBAR_TEST_LICENCE_KEY (see store-dynamodb).
+# SQL Server is amd64 only and needs 3 GB: this runs on the Linux x86 sidecar (emulated on arm64,
+# too slow there). As busbar-ci ci-mssql: strict TLS from a generated self-signed certificate and
+# mssql.conf, then CREATE DATABASE and the login the store uses. SQL Server fills the bind mount
+# with files of its own user, so the cleanup opens them before the work dir is deleted.
+docker:
+  - var: MS_PORT
+    image: "mcr.microsoft.com/mssql/server:2025-CU10-ubuntu-22.04@sha256:6972fb831759433def6a34e107fa32a85230bff5af8014c6263fe4633ea9cc0f"
+    port: 1433
+    env: { ACCEPT_EULA: "Y", MSSQL_PID: Developer, MSSQL_SA_PASSWORD: Sa-busbar-Passw0rd1 }
+    opts: ["--platform", "linux/amd64", "--memory", "3g", "-v", "{WORK}/mssql:/var/opt/mssql"]
+    ready_log: "SQL Server is now ready for client connections"
+    timeout_secs: 300
+    pre:
+      - |
+        d={WORK}/mssql && mkdir -p $d &&
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 -keyout $d/mssql.key -out $d/mssql.pem &&
+        printf '[network]\ntlscert=/var/opt/mssql/mssql.pem\ntlskey=/var/opt/mssql/mssql.key\nforceencryption=1\nforcestrict=1\n' > $d/mssql.conf &&
+        chmod -R a+rwX $d
+    init:
+      - |
+        q() { docker exec {MS_CONTAINER} /opt/mssql-tools18/bin/sqlcmd -N s -J /var/opt/mssql/mssql.pem -S localhost -U sa -P Sa-busbar-Passw0rd1 "$@"; }
+        for i in $(seq 120); do q -Q 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done
+        q -b -Q "CREATE DATABASE busbar_ci; CREATE LOGIN busbar_ci WITH PASSWORD='Busbar-ci-Passw0rd1', CHECK_POLICY=OFF; ALTER AUTHORIZATION ON DATABASE::busbar_ci TO busbar_ci;"
+    capture_json:
+      MS_CA_JSON: "cat {WORK}/mssql/mssql.pem"
+    cleanup:
+      - "docker exec {MS_CONTAINER} chmod -R a+rwX /var/opt/mssql"
+env:
+  HAMMER_MSSQL_PASSWORD: Busbar-ci-Passw0rd1
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+  store:
+    module: mssql
+    settings:
+      license_secret: { env: BUSBAR_TEST_LICENCE_KEY }
+      endpoints: ["127.0.0.1:{MS_PORT}"]
+      database: busbar_ci
+      auth_method: sql
+      user: busbar_ci
+      password: { env: HAMMER_MSSQL_PASSWORD }
+      tls_server_name: localhost
+      tls_ca_pem: {MS_CA_JSON}
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
+cases:
+  - name: admin alone (list/mint mix, 40/s; the admin API rate-limits a closed loop with 429)
+    shape: { open: 40, connections: 8 }
+    requests:
+      - { listener: admin, method: GET, path: /api/v1/admin/keys, weight: 4 }
+      - { listener: admin, method: POST, path: /api/v1/admin/keys, expect: 201, headers: { content-type: application/json }, body: '{"name":"hammer-bg","group":"bench","allowed_pools":["*"]}', weight: 1 }
+      - { listener: data, method: GET, path: /stats, headers: { authorization: "Bearer {KEY}" }, weight: 1 }
+  - name: openai>openai with admin ops beside it
+    shape: { closed: 32 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {KEY}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+    background:
+      shape: { open: 50, connections: 8 }
+      requests:
+        - { listener: admin, method: GET, path: /api/v1/admin/keys, weight: 4 }
+        - { listener: admin, method: POST, path: /api/v1/admin/keys, expect: 201, headers: { content-type: application/json }, body: '{"name":"hammer-bg","group":"bench","allowed_pools":["*"]}', weight: 1 }
+        - { listener: data, method: GET, path: /stats, headers: { authorization: "Bearer {KEY}" }, weight: 1 }

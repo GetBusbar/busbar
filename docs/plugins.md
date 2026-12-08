@@ -261,12 +261,13 @@ providers:
 ```
 
 The MODULE's own open-time config (backend address and credentials) is delivered by a top-level `secrets:`
-entry, keyed by the module name/alias, exactly as `store.settings` carries a store plugin's `open()`
+entry, whose `module:` names the plugin (the instance key may match it), exactly as `store.settings` carries a store plugin's `open()`
 config:
 
 ```yaml
 secrets:
   <secret-plugin>:
+    module: <secret-plugin>   # names the secret plugin this instance opens (the upgrade writes it from a 1.5.5 module-keyed key)
     settings: { }   # the plugin's own open-time settings; see the plugin's documentation
 ```
 
@@ -490,6 +491,11 @@ As with every plugin kind, a configured `kind: hook` module that cannot load fai
 
 Which hook plugins exist, and any out-of-process forwarding they offer, is described in each
 plugin's own documentation. See [hooks.md](hooks.md) for how hooks are wired.
+
+The first-party hook plugins are listed in [Shipped hook plugins](hooks.md#shipped-hook-plugins):
+the ordering strategies, which the default distribution links, and the guardrails plugin,
+`busbar-hook-guardrails` (module `guardrails`, 1.6.0), which is dropped in. Its stages, modes and
+grants are in [The guardrails plugin](hooks.md#the-guardrails-plugin-160).
 
 ## Settings schema (`settings_schema`)
 

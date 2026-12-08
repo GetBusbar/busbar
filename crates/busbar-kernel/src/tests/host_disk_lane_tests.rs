@@ -271,3 +271,49 @@ fn all_workers_and_destination_slots_remain_bounded_under_saturation() {
     assert_eq!(completed.recv_timeout(WAIT).unwrap().step, 0);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The disk lane holds 4096 queued appends (64 destinations of 64): the 4096th is admitted, the 4097th is
+/// refused as a full lane.
+#[test]
+fn lane_bound_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(LANE_BOUND, 4096);
+    assert_eq!(DESTINATION_LIMIT * DESTINATION_BOUND, 4096);
+    let root = scratch("lane-bound");
+    let lane = DiskLane::default();
+    // Every worker is held inside a completion, so nothing queued is taken off the lane.
+    let held: Vec<_> = (0..APPEND_WORKERS)
+        .map(|n| hold_destination(&lane, destination(&root.join(format!("d{n}")))))
+        .collect();
+    let (done, completed) = channel();
+    for n in 0..DESTINATION_LIMIT {
+        for _ in 0..DESTINATION_BOUND {
+            let done = done.clone();
+            lane.submit(
+                destination(&root.join(format!("d{n}"))),
+                b"x".to_vec(),
+                Box::new(move |_| {
+                    let _ = done.send(());
+                }),
+            )
+            .expect("within the lane's bound");
+        }
+    }
+    for n in [0, DESTINATION_LIMIT - 1] {
+        assert_eq!(
+            lane.submit(
+                destination(&root.join(format!("d{n}"))),
+                b"x".to_vec(),
+                Box::new(|_| {})
+            ),
+            Err(refused(LANE_FULL)),
+            "the 4097th queued append is refused"
+        );
+    }
+    drop(held);
+    for _ in 0..LANE_BOUND {
+        completed
+            .recv_timeout(WAIT)
+            .expect("every admitted append lands");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

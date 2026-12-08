@@ -1250,3 +1250,32 @@ fn oversize_guest_keys_scopes_and_chain_counts_are_refused_before_dispatch() {
         "a life observation of a scope over the key cap"
     );
 }
+
+fn checks(n: usize) -> ConditionalCandidate {
+    let mut candidate = logical();
+    candidate.chains = (0..n)
+        .map(|n| ChainMutation::Check {
+            kind: 1,
+            scope: format!("principal/task{n}").into_bytes(),
+            life: Expected::Absent,
+        })
+        .collect();
+    candidate
+}
+
+/// A record transaction names at most 64 chain operations: 64 are taken, 65 are refused with the chain-cap
+/// text before anything reaches the store.
+#[test]
+fn max_transaction_chains_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(crate::host_services::MAX_TRANSACTION_CHAINS, 64);
+    let rows = Arc::new(AtomicRows::default());
+    let host = services(Arc::clone(&rows), true);
+    assert_eq!(
+        host.record_transaction(&caller(), None, checks(64), Box::new(|_| {})),
+        Ok(())
+    );
+    assert_eq!(
+        host.record_transaction(&caller(), None, checks(65), Box::new(|_| {})),
+        Err(crate::host_services::TOO_MANY_CHAINS)
+    );
+}

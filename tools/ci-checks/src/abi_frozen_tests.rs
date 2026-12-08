@@ -11,9 +11,12 @@ use super::abi_frozen::{is_ruling, Changed, Commit, Objects, FROZEN, GUARDED};
 // One `use` per name the fix adds: red-proof (new-api) reads the first name of each unresolved import, so every test
 // names one of them at RED.
 use super::abi_frozen::abi_frozen_in;
+use super::abi_frozen::admits;
+use super::abi_frozen::admitted_commits;
 use super::abi_frozen::admitted_findings;
 use super::abi_frozen::statement_ok;
 use super::abi_frozen::verify_ruling;
+use super::abi_frozen::ADMITS;
 use super::abi_frozen::GRANDFATHERED;
 use super::abi_frozen::RULINGS;
 use super::abi_frozen::RULING_HEADER;
@@ -539,6 +542,99 @@ fn the_range_is_judged_by_the_trust_file_before_it() {
         found.is_empty(),
         "a grandfathered ruling passes unsigned: {found:?}"
     );
+    let _ = std::fs::remove_dir_all(dir.with_extension("keys"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Owner ruling OWNER-ABI-HARDEN-2026-12-02: a commit already merged without a trailer is admitted only by a ruling
+/// whose words name its full id on an `admits: ` line; a short, long, upper-case or indented id names nothing.
+#[test]
+fn an_admits_line_names_one_full_commit_id() {
+    let full = "311d027b75422238af9384c59a6fcea0b56bf1be";
+    let words = format!(
+        "{ADMITS}{full}\n{ADMITS}311d027b75\n{ADMITS}{}\n  {ADMITS}{}\nthe owner admits {full} in passing\n",
+        full.to_uppercase(),
+        "a".repeat(41)
+    );
+    assert_eq!(ADMITS, "admits: ");
+    assert_eq!(admits(&statement("ADMIT-1", &words)), vec![full.to_owned()]);
+    assert!(admits(&statement("ADMIT-2", "no admission here")).is_empty());
+}
+
+/// Only a ruling the owner signed admits a commit: a grandfathered id (admitted unsigned as a trailer) admits
+/// nothing, and neither does a ruling whose signature does not verify.
+#[test]
+fn a_trailerless_commit_is_admitted_only_by_a_signed_registered_ruling() {
+    let sha = |c: char| c.to_string().repeat(40);
+    let rulings = vec![
+        (
+            "SIGNED-1".to_owned(),
+            statement("SIGNED-1", &format!("{ADMITS}{}", sha('a'))),
+        ),
+        (
+            "UNSIGNED-2".to_owned(),
+            statement("UNSIGNED-2", &format!("{ADMITS}{}", sha('b'))),
+        ),
+        (
+            GRANDFATHERED[0].to_owned(),
+            statement(GRANDFATHERED[0], &format!("{ADMITS}{}", sha('c'))),
+        ),
+        (
+            "SIGNED-3".to_owned(),
+            statement("OTHER-ID", &format!("{ADMITS}{}", sha('d'))),
+        ),
+    ];
+    let signed = |id: &str| id.starts_with("SIGNED-") || GRANDFATHERED.contains(&id);
+    assert_eq!(admitted_commits(&rulings, &signed), vec![sha('a')]);
+}
+
+/// End to end: a commit that moved the pin with no trailer stays a finding until a ruling the owner signed (trust
+/// at the range's base) names its full id; a ruling signed with another key, or naming another id, admits nothing.
+#[test]
+fn a_signed_admits_ruling_clears_a_merged_trailerless_commit() {
+    let dir = scratch("admits");
+    let base = commit(
+        &dir,
+        Some("pin 1\n"),
+        "0",
+        "the freeze\n\nOwner-Ruling: ONE-MOVE",
+    );
+    let silent = commit(&dir, Some("pin 2\n"), "1", "moves the pin silently");
+    let owner = dir.with_extension("keys").join("owner");
+    let attacker = keygen(&dir, "attacker");
+    let words = format!("{ADMITS}{silent}\nthe owner admits this commit");
+    sign_ruling(&dir, &attacker, "ADMIT-FORGED", &words, "busbar-release");
+    let forged = commit(
+        &dir,
+        None,
+        "2",
+        "registers a ruling\n\nOwner-Ruling: ADMIT-FORGED",
+    );
+    let found = abi_frozen_in(&dir, &[base.clone(), forged.clone()], true).expect("the check runs");
+    assert!(found.iter().any(|f| f.starts_with(&silent)), "{found:?}");
+    let other = format!(
+        "{ADMITS}{}\nthe owner admits another commit",
+        "f".repeat(40)
+    );
+    sign_ruling(&dir, &owner, "ADMIT-OTHER", &other, "busbar-release");
+    let wrong = commit(
+        &dir,
+        None,
+        "3",
+        "registers a ruling\n\nOwner-Ruling: ADMIT-OTHER",
+    );
+    let found = abi_frozen_in(&dir, &[base.clone(), wrong.clone()], true).expect("the check runs");
+    assert!(found.iter().any(|f| f.starts_with(&silent)), "{found:?}");
+    sign_ruling(&dir, &owner, "ADMIT-1", &words, "busbar-release");
+    let ruled = commit(
+        &dir,
+        None,
+        "4",
+        "registers the ruling\n\nOwner-Ruling: ADMIT-1",
+    );
+    let found = abi_frozen_in(&dir, &[base, ruled.clone()], true).expect("the check runs");
+    assert!(!found.iter().any(|f| f.starts_with(&silent)), "{found:?}");
+    assert_eq!(admits(&statement("ADMIT-1", &words)), vec![silent]);
     let _ = std::fs::remove_dir_all(dir.with_extension("keys"));
     let _ = std::fs::remove_dir_all(&dir);
 }

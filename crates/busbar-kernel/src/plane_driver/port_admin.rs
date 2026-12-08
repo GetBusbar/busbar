@@ -77,7 +77,7 @@ pub fn joined(items: Vec<ToClient>) -> (u16, HeadFields, Vec<u8>) {
                 if let Some(held) = body.as_mut() {
                     held.extend_from_slice(&bytes);
                 } else {
-                    body = Some(bytes);
+                    body = Some(Vec::from(bytes));
                 }
             }
             ToClient::Trailers(_) | ToClient::End => {}
