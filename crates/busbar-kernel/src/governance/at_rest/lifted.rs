@@ -8,7 +8,7 @@ use busbar_contract::confined_path::{ConfinedRoot, TrustedPath};
 use busbar_contract::records::{CredentialMeta, SecretForm};
 use busbar_contract::secure::{SecureArray, SecureString};
 use std::io::{self, ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const KEY_ENV: &str = "BUSBAR_MIGRATION_RECOVERY_KEY_FILE";
 pub const EXTENSION: &str = "busbar-sealed";
@@ -20,18 +20,32 @@ fn invalid() -> io::Error {
     ErrorKind::InvalidData.into()
 }
 
+/// The real directory of `protected`: its symlinks resolved first, so a key beside the target of a
+/// symlinked config.yaml counts as beside it. A protected file not yet written (a planned sealed
+/// slot) takes its parent directory's real path.
+fn protected_dir(protected: &Path) -> io::Result<PathBuf> {
+    match protected.canonicalize() {
+        Ok(real) => real.parent().map(Path::to_path_buf).ok_or_else(invalid),
+        Err(e) if e.kind() == ErrorKind::NotFound => protected
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .canonicalize(),
+        Err(e) => Err(e),
+    }
+}
+
 /// Load an exact 32-byte deployment recovery key from outside the protected file's directory.
+///
+/// The protected file's directory is its real one (symlinks resolved), so a key beside the target
+/// of a symlinked config.yaml is refused.
 ///
 /// The key path is operator configuration ([`KEY_ENV`]). It is resolved once and refused if it
 /// lands in the protected directory; the open is then confined to the directory it resolved into,
 /// never follows a link at its name and keeps only the inode that was checked, so a link swapped
 /// in after the check cannot carry the read anywhere else.
 pub fn keys(protected: &Path, external: &Path) -> io::Result<AtRestKeys> {
-    let dir = protected
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()?;
+    let dir = protected_dir(protected)?;
     let key = external.canonicalize()?;
     let (Some(parent), Some(name)) = (key.parent(), key.file_name()) else {
         return Err(invalid());
