@@ -2668,13 +2668,13 @@ The host's metrics recorder failed to install at boot, so the /metrics endpoint 
 **What to do:** Investigate the boot error (often a duplicate recorder install or a conflicting exporter). Restart busbar after resolving it; /metrics stays empty until then.
 
 <a id="metrics-maintenance-thread-spawn-failed"></a>
-### BUSBAR-5033 — Could not spawn the metrics maintenance thread (observations drain on scrape only)
+### BUSBAR-5033 — Could not spawn the metrics maintenance thread (histograms aggregate on insertion; other observations drain on scrape)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `metrics-maintenance-thread-spawn-failed`
 
-busbar could not spawn the metrics maintenance (drain) thread at boot, so buffered metric observations now drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.
+busbar could not spawn the metrics maintenance (drain) thread at boot. Recorder histograms now aggregate each sample on insertion, so their sample queues stay bounded with no drain, and the other buffered metric observations drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.
 
 **What to do:** Investigate the thread-spawn failure (typically OS thread/resource exhaustion). Metrics remain available on scrape; restart after resolving the resource limit for timely draining.
 
