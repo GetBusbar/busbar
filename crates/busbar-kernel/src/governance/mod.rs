@@ -783,8 +783,38 @@ pub enum LimitBlocked {
     /// (mint and boot validate this; it can only arise from a shared durable store whose keys
     /// reference a group another node's config no longer has).
     MissingGroup(Text),
+    /// The durable accounting store could not be read, so the chain's spend cannot be judged:
+    /// an outage, never a quota fact and never a missing group. FAIL-CLOSED: the request is
+    /// refused unavailable until the store answers again.
+    AccountingUnavailable,
     /// The gateway is shutting down: governed admission closed at the drain's request cut.
     Draining,
+}
+
+impl LimitBlocked {
+    /// The reason a caller refused on this block is given.
+    #[must_use]
+    pub fn reason(&self) -> busbar_contract::caps::ReasonCode {
+        use busbar_contract::caps::ReasonCode;
+        match self {
+            Self::Limit {
+                metric: "budget", ..
+            } => ReasonCode::OverBudget,
+            Self::Limit {
+                metric: "unpriced_class",
+                ..
+            } => ReasonCode::Unpriced,
+            Self::Limit { .. } => ReasonCode::RateLimited,
+            Self::Disabled(_) => ReasonCode::GroupFrozen,
+            // v1.5.5 `MissingGroup` (ingress/mod.rs:299-310): the protocol's quota answer
+            // (`insufficient_quota`), as a spent budget is, in its own words naming the group.
+            Self::MissingGroup(_) => ReasonCode::OverBudget,
+            // An unreadable accounting store is an outage: the documented unavailable answer
+            // (503 `durability_unavailable`), never a quota fact.
+            Self::AccountingUnavailable => ReasonCode::DurabilityUnavailable,
+            Self::Draining => ReasonCode::Drain,
+        }
+    }
 }
 
 /// WHAT ONE ADMISSION'S FEE CHARGE REACHED, carried from the charge to its refund (the design's

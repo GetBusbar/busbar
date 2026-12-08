@@ -11,7 +11,6 @@ use crate::plane_driver::request_admission::{AdmissionError, AdmittedRequest, Co
 pub enum NativeAdmissionError {
     NotLive,
     Occupied,
-    MissingChain,
     Blocked(Box<LimitBlocked>),
     Phase(AdmissionError),
     Parent(ReasonCode),
@@ -220,10 +219,19 @@ impl PlaneMoney {
         if !request.accepts_governance(&self.gov) {
             return Err(NativeAdmissionError::Phase(AdmissionError::Principal));
         }
+        // FAIL-CLOSED (v1.5.5 `LimitBlocked::MissingGroup`): a key bound to a group this node's
+        // config does not have (removed by an apply) is not admitted. It is refused as that
+        // limit, naming the missing group, so the caller is given its protocol's quota answer,
+        // never a failure that reads as no upstream.
         let plan = request
             .cost()
-            .plan_chain(request.key())
-            .ok_or(NativeAdmissionError::MissingChain)?;
+            .chain_for(request.key())
+            .map(|chain| chain.plan(None))
+            .map_err(|missing| {
+                NativeAdmissionError::Blocked(Box::new(
+                    crate::cold::governance::state::state_missing_group(missing),
+                ))
+            })?;
         // The money owner still allocates its member-set text once here. Shared storage
         // replaces the former String so frozen audit inputs can retain it without a second copy.
         let money = UnitMoney {

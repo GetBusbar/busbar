@@ -111,3 +111,48 @@ fn an_unknown_export_module_is_refused_at_boot_without_mutating_the_authored_doc
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// A blank `store.module` names no image: `--validate` and boot report the validator's
+/// BUSBAR-3120 ("store.module must be non-empty"), not a missing bootstrap image (BUSBAR-3015).
+#[test]
+fn a_blank_store_module_is_refused_as_3120_not_as_a_missing_bootstrap_image() {
+    crate::dist_root_install::install();
+    let source = "config_version: 1\n\
+listen: \"127.0.0.1:0\"\n\
+admin_listen: \"127.0.0.1:0\"\n\
+listen_insecure_transport: {\"accept\":[\"plaintext\"],\"reason\":\"Loopback signoff fixture\"}\n\
+admin_listen_insecure_transport: {\"accept\":[\"plaintext\"],\"reason\":\"Loopback signoff fixture\"}\n\
+auth: {\"chain\":[\"anonymous\"]}\n\
+providers: {}\n\
+store: {\"module\":\"\"}\n";
+    let dir = std::env::temp_dir().join(format!("busbar-blank-store-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.yaml");
+    std::fs::write(&path, source).unwrap();
+    std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
+    let providers = dir.join("providers.yaml");
+    let refused = busbar_kernel::rt::multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the validation runtime")
+        .block_on(crate::root::cli::validate_judged(
+            &path,
+            Some(&providers),
+            false,
+        ))
+        .map(drop)
+        .expect_err("a blank store.module must be refused")
+        .render();
+    assert!(
+        refused.contains(
+            "BUSBAR-3120: store.module must be non-empty; name the configured Store plugin."
+        ),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains("no admitted bootstrap image"),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

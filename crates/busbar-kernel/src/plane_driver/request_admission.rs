@@ -44,43 +44,58 @@ const ENDED: u8 = 5;
 const UNBILLED: u8 = 6;
 
 /// Shared only by the actual registered record and its checked invocation clones.
-pub(crate) struct AdmissionPhase(AtomicU8);
+pub(crate) struct AdmissionPhase {
+    phase: AtomicU8,
+    /// The rates and the arrival (epoch seconds) the request is admitted under, fixed as it is allocated.
+    terms: std::sync::OnceLock<(Arc<CostBasis>, u64)>,
+}
 impl AdmissionPhase {
+    fn starting(phase: u8) -> Self {
+        Self {
+            phase: AtomicU8::new(phase),
+            terms: std::sync::OnceLock::new(),
+        }
+    }
     pub(crate) fn pending() -> Self {
-        Self(AtomicU8::new(REGISTERED))
+        Self::starting(REGISTERED)
     }
     pub(crate) fn admitted() -> Self {
-        Self(AtomicU8::new(ADMITTED))
+        Self::starting(ADMITTED)
     }
     /// A verified request that opens no unit (`UNBILLED`).
     pub(crate) fn unbilled() -> Self {
-        Self(AtomicU8::new(UNBILLED))
+        Self::starting(UNBILLED)
     }
     /// The request opens no unit and never will.
     pub(crate) fn opens_no_unit(&self) -> bool {
         self.at(UNBILLED)
     }
     pub(crate) fn effects_allowed(&self) -> bool {
-        self.0.load(Ordering::Acquire) == ADMITTED
+        self.at(ADMITTED)
     }
     /// The request's walk is resolved (the key's grant of it is judged) and its money has not
     /// been asked: where a hook that may refuse is heard. A request that opens no unit stands
     /// there for its whole life: it is verified, and there is no money to ask.
     pub(crate) fn before_money(&self) -> bool {
-        let phase = self.0.load(Ordering::Acquire);
+        let phase = self.phase.load(Ordering::Acquire);
         phase == READY || phase == UNBILLED
     }
+    /// The terms of a request whose walk is resolved and whose money will be asked and has not been: what a unit its
+    /// hook opens now is admitted under. `None` in every other phase.
+    pub(crate) fn unasked_terms(&self) -> Option<&(Arc<CostBasis>, u64)> {
+        self.at(READY).then(|| self.terms.get()).flatten()
+    }
     pub(crate) fn end(&self) {
-        self.0.store(ENDED, Ordering::Release);
+        self.phase.store(ENDED, Ordering::Release);
     }
     fn change(&self, from: u8, to: u8) -> Result<(), AdmissionError> {
-        self.0
+        self.phase
             .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
             .map_err(|_| AdmissionError::Phase)
     }
     fn at(&self, phase: u8) -> bool {
-        self.0.load(Ordering::Acquire) == phase
+        self.phase.load(Ordering::Acquire) == phase
     }
 }
 
@@ -92,6 +107,10 @@ pub enum AdmissionError {
     Route,
     Scope,
     Money,
+    /// A name no route holds, asked for under a rate card that prices nothing by that name, by a
+    /// key whose grant reaches it: v1.5.5's `no_rate` (`governance_guard`, the all-or-nothing
+    /// pricing arm). Refused before any money, never served unpriced and never dialled.
+    NoRate,
 }
 
 /// Operator domain is distinct from the internal walk key and the pricing lane. Core knows one
@@ -476,6 +495,29 @@ impl RequestRoutes {
         self.scope_admits_as(key, selection, self.scope_kind.as_deref(), name)
     }
 
+    /// Whether `key`'s grant reaches `name`, a name no route of this seat holds (v1.5.5
+    /// judged the grant before anything else was said of the name). A resource selection
+    /// grants only its selected tuples, and an unheld name is none of them, so under a selection
+    /// it is never reached; otherwise the key's grant of the seat's declared kind decides (deny
+    /// by default: no declared kind reaches nothing). This agrees with the walk's own judgement of
+    /// a held name the same key may not use, so the two answer alike.
+    fn grant_reaches_unheld(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        name: &str,
+    ) -> bool {
+        selection.is_none() && approves(key, self.scope_kind.as_deref(), name)
+    }
+
+    /// Whether this seat's plane is the fallback plane (the one plane v1.5.5 shipped, whose
+    /// unqualified lanes are core's member set table): only there does a name no route holds
+    /// meet 1.5.5's `no_rate`. No other plane ever answered it, so an unheld name there stays not
+    /// found.
+    fn prices_unheld_names(&self) -> bool {
+        super::registry::plane_decl_for(&self.instance).is_some_and(|decl| decl.fallback)
+    }
+
     /// [`Self::scope_admits`] under grant kind `kind` (a catalog walk's own, `catalog_grant_kinds`).
     fn scope_admits_as(
         &self,
@@ -692,6 +734,10 @@ impl RequestAllocation {
             .cloned()
             .ok_or(AdmissionError::Principal)?;
         context.admission_phase().change(REGISTERED, RESOLVING)?;
+        let _ = context
+            .admission_phase()
+            .terms
+            .set((Arc::clone(&cost), arrived));
         Ok(Self {
             context,
             key,
@@ -759,8 +805,52 @@ impl RequestAllocation {
         if !walk.accepts(&self.context) {
             return Err(AdmissionError::Stale);
         }
-        let (domain, key) = routes.resolve(selector)?;
+        // A name no route holds is judged as v1.5.5 judged it: the key's grant first
+        // (outside it the answer is the same 403 a withheld known name gets, so a
+        // key never learns whether a name it may not use exists), then the rate card (`no_rate`),
+        // and only then not found.
+        let (domain, key) = routes
+            .resolve(selector)
+            .map_err(|error| match (error, selector) {
+                (AdmissionError::Route, Some(name))
+                    if !routes.grant_reaches_unheld(&self.key, self.selection.as_deref(), name) =>
+                {
+                    AdmissionError::Scope
+                }
+                (AdmissionError::Route, Some(name)) if self.unpriced(routes, name) => {
+                    AdmissionError::NoRate
+                }
+                (error, _) => error,
+            })?;
         self.resolve(routes, domain, Some((walk.clone(), key)))
+    }
+    /// v1.5.5's ALL-OR-NOTHING pricing, fail-closed arm (`governance_guard`,
+    /// ingress/mod.rs:376-390), asked only of a name no route holds: with a rate card in force on
+    /// this seat's plane, a name those rates do not price is `no_rate` (400), never not found.
+    /// Asked only once the key's grant reaches the name ([`Self::forward`] judges the grant first,
+    /// as 1.5.5 did), and only on the fallback plane's seat
+    /// ([`RequestRoutes::prices_unheld_names`]). A counted unit is priced at nothing, so no name is
+    /// unpriced for it.
+    fn unpriced(&self, routes: &RequestRoutes, name: &str) -> bool {
+        if !self.charges || !routes.prices_unheld_names() {
+            return false;
+        }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_macros,
+                reason = "cold refusal path: once per request naming a name no route holds, sized by the configured instance name and the caller's name"
+            )
+        )]
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "cold refusal path: once per request naming a name no route holds, sized by the configured instance name and the caller's name"
+            )
+        )]
+        let lane = format!("{}{PLANE_LANE_SEP}{name}", routes.instance);
+        self.cost.lane_unpriced(&lane)
     }
     pub fn local(self, routes: &RequestRoutes) -> Result<RequestMemberSetReceipt, AdmissionError> {
         self.resolve(routes, RequestDomain::Local, None)
