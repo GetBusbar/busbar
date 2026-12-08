@@ -153,8 +153,9 @@ pub enum SecureStep {
     Opened(Vec<u8>),
     /// The handshake finished and the far certificate matched the stated digest: EV_KEYING.
     Keyed(Keying),
-    /// The far certificate did not match (audit `dtls_fingerprint_mismatch`), the profile is not allowed, or the
-    /// handshake failed: the path is closed with EV_PATH(PATH_REJECTED) and no keying is ever exported.
+    /// The far certificate did not match (audit `dtls_fingerprint_mismatch`), the profile is not allowed, the far
+    /// certificate is larger than 2,048 bytes of DER (`peer_cert_too_large`), or the handshake
+    /// failed: the path is closed with EV_PATH(PATH_REJECTED) and no keying is ever exported.
     Failed(&'static str),
 }
 

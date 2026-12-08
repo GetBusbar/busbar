@@ -665,8 +665,9 @@ impl NativeDataRoute {
         self.admission
     }
 
-    /// Whether a served request on this route opens a unit. A route that does not is answered by
-    /// the "verified, not billed" authority ([`DataAuthorization`] completed with no allocation).
+    /// Whether money moves on this route. One where none does is answered by the "verified, not
+    /// billed" authority ([`DataAuthorization`] completed with no allocation), except a walk, which
+    /// is served on a counted unit (`admission_table::plan_charged`).
     pub fn billed(&self) -> bool {
         self.record.money == Money::Unit
     }
@@ -1921,6 +1922,10 @@ impl NativeDataEffectGate {
     }
     pub(crate) fn records(&self) -> Option<Arc<crate::plane_driver::port_hooks::HookRecords>> {
         self.records.clone()
+    }
+    /// The physical request's one process admission.
+    pub(crate) fn request(&self) -> &crate::limits::process_admission::RequestLease {
+        self.binding.request()
     }
     pub(crate) fn effects_allowed(&self) -> bool {
         #[cfg_attr(

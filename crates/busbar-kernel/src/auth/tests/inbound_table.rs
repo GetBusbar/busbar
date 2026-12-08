@@ -134,7 +134,8 @@ fn the_sequences_are_the_designs() {
     let rows = [
         // A walk's grant of its kind is judged before the plane is called; the item at FORWARD.
         (Admission::Walk, Paid, V::Chain, true, AfterVerify, BeforeServe, InWalk, A::Walk),
-        (Admission::Walk, Free, V::Chain, true, AfterVerify, BeforeServe, Nowhere, A::Unbilled),
+        // A walk that moves no money still reaches its member: a counted unit, no money step.
+        (Admission::Walk, Free, V::Chain, true, AfterVerify, BeforeServe, Nowhere, A::Walk),
         (Admission::Selected, Paid, V::Chain, true, AfterVerify, BeforeServe, BeforeServe, A::Billed),
         (Admission::PrincipalOnly, Paid, V::Chain, true, AfterVerify, Nowhere, BeforeServe, A::Billed),
         (Admission::PrincipalOnly, Free, V::Chain, true, AfterVerify, Nowhere, Nowhere, A::Unbilled),
