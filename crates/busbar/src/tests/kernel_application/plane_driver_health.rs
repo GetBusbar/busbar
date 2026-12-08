@@ -327,3 +327,101 @@ async fn readiness_refuses_missing_durability_and_closed_governed_admission() {
     );
     assert_eq!(kernel::endpoints::livez().await.status(), 200);
 }
+
+/// The codes `GET /info` lists under `readiness.reasons` for `app` on a handle bound to `probes`
+/// (the same judgement `/readyz` answers from).
+fn readiness_codes(
+    app: &Arc<kernel::state::App>,
+    probes: Arc<kernel::endpoints::ProbeState>,
+) -> Vec<String> {
+    let handle = kernel::state::AppHandle::new(app.clone());
+    assert!(handle.set_probes(probes).is_ok());
+    handle
+        .readiness(&handle.load())
+        .iter()
+        .map(|reason| reason.diagnostic.banner().to_string())
+        .collect()
+}
+
+/// BUSBAR-1015: a governed deployment whose probes were bound without a journal is not ready,
+/// and names the code as its reason; with a journal the reason is gone.
+#[tokio::test]
+async fn err_busbar_1015_probes_without_a_journal_name_the_code() {
+    let app = lane_less_app(None).await;
+    let gov = app.governance.as_ref().unwrap();
+    let banner = kernel::diagnostics::READINESS_DURABILITY_ABSENT
+        .banner()
+        .to_string();
+    assert_eq!(banner, "BUSBAR-1015");
+    let without_journal = Arc::new(kernel::endpoints::ProbeState::new(None));
+    assert_eq!(
+        kernel::endpoints::readyz(
+            kernel::state::CurrentApp(app.clone()),
+            Some(axum::Extension(without_journal.clone()))
+        )
+        .await
+        .status(),
+        503
+    );
+    let codes = readiness_codes(&app, without_journal);
+    assert!(codes.contains(&banner), "{codes:?}");
+    let journal = kernel::persistence::journal::runtime::RuntimeJournal::open(
+        gov.core_store_handle().unwrap(),
+        902,
+        kernel::persistence::journal::runtime::BufferBudget {
+            records: 1,
+            bytes: 4096,
+        },
+    )
+    .await
+    .unwrap();
+    let codes = readiness_codes(
+        &app,
+        Arc::new(kernel::endpoints::ProbeState::new(Some(journal))),
+    );
+    assert!(!codes.contains(&banner), "{codes:?}");
+}
+
+/// BUSBAR-1016: a journal whose custody buffer is full refuses money; readiness closes and names
+/// the code as its reason, while liveness stays open.
+#[tokio::test]
+async fn err_busbar_1016_a_journal_refusing_money_names_the_code() {
+    let app = lane_less_app(None).await;
+    let gov = app.governance.as_ref().unwrap();
+    let banner = kernel::diagnostics::READINESS_JOURNAL_REFUSES_MONEY
+        .banner()
+        .to_string();
+    assert_eq!(banner, "BUSBAR-1016");
+    let journal = kernel::persistence::journal::runtime::RuntimeJournal::open(
+        gov.core_store_handle().unwrap(),
+        903,
+        kernel::persistence::journal::runtime::BufferBudget {
+            records: 1,
+            bytes: 4096,
+        },
+    )
+    .await
+    .unwrap();
+    let probes = Arc::new(kernel::endpoints::ProbeState::new(Some(journal.clone())));
+    let codes = readiness_codes(&app, probes.clone());
+    assert!(!codes.contains(&banner), "{codes:?}");
+    journal
+        .stage_run(&[busbar_kernel_wal::Entry::new(
+            busbar_kernel_wal::RecordClass::Load,
+            Vec::new(),
+        )])
+        .unwrap();
+    assert_eq!(
+        kernel::endpoints::readyz(
+            kernel::state::CurrentApp(app.clone()),
+            Some(axum::Extension(probes.clone()))
+        )
+        .await
+        .status(),
+        503
+    );
+    let codes = readiness_codes(&app, probes);
+    assert!(codes.contains(&banner), "{codes:?}");
+    assert_eq!(kernel::endpoints::livez().await.status(), 200);
+    journal.stop_staging().unwrap();
+}
