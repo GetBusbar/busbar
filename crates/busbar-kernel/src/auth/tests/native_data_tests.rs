@@ -3490,3 +3490,50 @@ async fn a_data_requests_granted_child_is_run_where_its_hooks_are_heard() {
         );
     }
 }
+
+/// BUSBAR-7120: a DATA unit's plane stating a push with its own address is refused and logged
+/// with the code, for the verified and the anonymous caller alike; the held PUSH (the one push a
+/// data unit may state) is taken and logs no such line.
+#[tokio::test]
+async fn a_data_push_with_its_own_address_logs_busbar_7120_and_a_held_push_does_not() {
+    #[derive(Clone, Default)]
+    struct Printed(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Printed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let printed = Printed::default();
+    let writer = printed.clone();
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    let lines = || -> usize {
+        String::from_utf8(printed.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("diag=BUSBAR-7120"))
+            .count()
+    };
+    written_on_a_data_unit(Write::PushHeld, true, DataOutcome::Taken).await;
+    written_on_a_data_unit(Write::PushHeld, false, DataOutcome::Taken).await;
+    assert_eq!(lines(), 0, "a held push is not the refused shape");
+    written_on_a_data_unit(Write::Push, false, DataOutcome::NotDriven).await;
+    assert_eq!(
+        lines(),
+        1,
+        "the verified caller's own-address push is logged"
+    );
+    written_on_a_data_unit(Write::Push, true, DataOutcome::NotDriven).await;
+    assert_eq!(lines(), 2, "so is the anonymous caller's");
+}
