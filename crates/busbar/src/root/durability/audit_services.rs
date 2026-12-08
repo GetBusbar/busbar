@@ -399,3 +399,7 @@ async fn watch(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/durability_audit_watch.rs"]
+mod watch_tests;

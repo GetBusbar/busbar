@@ -386,3 +386,141 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     assert_eq!((stamp.from, stamp.to, stamp.sealer), (2, 2, node_b.id));
     stamp.verify(&sealer.key).unwrap();
 }
+
+/// Every line logged on this thread while it is the default subscriber, as the fmt layer prints
+/// them.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logged {
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// A sealer for predecessors on `host` of `fixture`'s Store, sealing as node 12, its findings in
+/// `book`.
+fn sealer_on(
+    fixture: &NativeFixture,
+    book: Arc<std::sync::Mutex<crate::root::durability::Durability>>,
+    host: &str,
+    seed: [u8; 32],
+) -> (super::Sealer, tokio::sync::watch::Sender<bool>) {
+    use super::{PredecessorInputs, Sealer};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let sealer = Sealer {
+        fence: PredecessorFence::new(Arc::clone(&fixture.core), host).unwrap(),
+        inputs: PredecessorInputs {
+            own: 12,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: host.into(),
+        handle: handles.boot,
+        book: Some(book),
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: std::time::Instant::now(),
+    };
+    (sealer, stop_tx)
+}
+
+/// BUSBAR-2056 (`reason=seal_row_invalid`): a present seal row that does not decode is never
+/// trusted; the refusal is logged with the code and recorded as a finding.
+#[tokio::test]
+async fn err_busbar_2056_an_invalid_seal_row_is_refused_with_the_code() {
+    let fixture = NativeFixture::new(74).await;
+    let book = Arc::new(std::sync::Mutex::new(fixture.book().await));
+    let (mut sealer, _stop) = sealer_on(&fixture, Arc::clone(&book), "seal-row-code", [0x65; 32]);
+    let logged = Logged::default();
+    {
+        let _default = tracing::subscriber::set_default(logged.subscriber());
+        tracing::callsite::rebuild_interest_cache();
+        sealer.check_row(11, b"not a seal row");
+    }
+    let text = logged.text();
+    let banner = busbar_kernel::diagnostics::AUDIT_PREDECESSOR_REFUSED
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the refusal carries {banner}: {text}"));
+    assert!(line.contains("node=11"), "{line}");
+    assert!(line.contains("seal_row_invalid"), "{line}");
+    assert!(book
+        .lock()
+        .unwrap()
+        .restart_findings
+        .iter()
+        .any(|finding| finding.contains("audit predecessor 11 not sealed (seal_row_invalid)")));
+}
+
+/// BUSBAR-2057: a predecessor step with no answer within the one-second alert limit is logged
+/// with the code, once per predecessor until it is sealed; the step itself is never cancelled.
+#[tokio::test]
+async fn err_busbar_2057_a_step_without_an_answer_logs_the_code_once() {
+    let fixture = NativeFixture::new(75).await;
+    let book = Arc::new(std::sync::Mutex::new(fixture.book().await));
+    let (mut sealer, _stop) = sealer_on(&fixture, book, "seal-alert-code", [0x66; 32]);
+    let logged = Logged::default();
+    let banner = busbar_kernel::diagnostics::AUDIT_PREDECESSOR_SEAL_FAILED
+        .banner()
+        .to_string();
+    {
+        let _default = tracing::subscriber::set_default(logged.subscriber());
+        tracing::callsite::rebuild_interest_cache();
+        let slow = async {
+            tokio::time::sleep(std::time::Duration::from_millis(1_600)).await;
+            7_u8
+        };
+        assert_eq!(
+            sealer.alerting(11, "seal", slow).await,
+            7,
+            "the step runs to its own answer"
+        );
+        let again = async {
+            tokio::time::sleep(std::time::Duration::from_millis(1_600)).await;
+            8_u8
+        };
+        assert_eq!(sealer.alerting(11, "seal", again).await, 8);
+    }
+    let text = logged.text();
+    let lines: Vec<&str> = text.lines().filter(|line| line.contains(&banner)).collect();
+    assert_eq!(lines.len(), 1, "one alert per predecessor: {text}");
+    assert!(lines[0].contains("node=11"), "{}", lines[0]);
+    assert!(lines[0].contains("seal"), "{}", lines[0]);
+    assert!(lines[0].contains("no_answer"), "{}", lines[0]);
+}

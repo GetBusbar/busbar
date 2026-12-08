@@ -875,3 +875,77 @@ async fn a_background_pass_whose_audit_send_stays_busy_refuses_by_itself_before_
     backend.release();
     settler.await.unwrap().unwrap();
 }
+
+/// BUSBAR-2043: a restore whose stored chain does not verify logs the code with the break, keeps
+/// the original rows as evidence and reports the break.
+#[tokio::test]
+async fn err_busbar_2043_a_restore_over_a_tampered_chain_logs_the_code() {
+    #[derive(Clone, Default)]
+    struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Logged {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (_, store, native, log) = fixture().await;
+    native.storage.ready.store(false, Ordering::Release);
+    let record = busbar_contract::records::AuditRecord {
+        seq: 1,
+        ts: 7,
+        action: "original".into(),
+        resource: "untouched".into(),
+        outcome: "applied".into(),
+        principal: "operator".into(),
+        prev_hash: String::new(),
+        hash: "tampered-original-hash".into(),
+    };
+    let rows =
+        crate::persistence::history::migration_audit_rows(PERSISTENCE_OWNER, &record).unwrap();
+    let prepared = PreparedCandidate::new(Candidate {
+        id: store.next_id().unwrap(),
+        codec: CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations: rows
+            .into_iter()
+            .map(|(address, value)| Mutation::Put { address, value })
+            .collect(),
+        time: None,
+        result: busbar_contract::Secret::default(),
+    })
+    .unwrap();
+    assert!(matches!(
+        store.submit(prepared).await.unwrap().result,
+        crate::persistence::commit::SubmitResult::Decided(_)
+    ));
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let restored = {
+        let _default = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        restore_native(&log, &native).await.unwrap()
+    };
+    assert_eq!(restored.records, 1);
+    assert!(!restored.chain_breaks.is_empty());
+    let text = String::from_utf8_lossy(&logged.0.lock().unwrap()).into_owned();
+    let banner = crate::diagnostics::PLANE_AUDITLOG_CHAIN_VERIFY_FAILED
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the chain break carries {banner}: {text}"));
+    assert!(line.contains("break_detail="), "{line}");
+    assert!(
+        line.contains("canonical audit chain does not verify"),
+        "{line}"
+    );
+}
