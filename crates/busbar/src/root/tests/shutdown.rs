@@ -580,3 +580,71 @@ pub(super) fn coordinate_test(
         || {},
     );
 }
+
+/// PROGRESS_EVERY is 1 s: once the clock is armed the drain writes one progress line per second,
+/// none a millisecond before the first second is out and one at it.
+#[tokio::test(start_paused = true)]
+async fn progress_every_is_exactly_its_published_value() {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Lines {
+        fn progress_lines(&self) -> usize {
+            String::from_utf8_lossy(&self.0.lock().unwrap())
+                .matches("shutdown drain: phase=")
+                .count()
+        }
+    }
+    assert_eq!(PROGRESS_EVERY, Duration::from_secs(1));
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let drain = ShutdownDrain::new(DrainClock::new(ROOMY));
+    drain.start_progress();
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(lines.progress_lines(), 0, "no line when the drain starts");
+    tokio::time::advance(Duration::from_millis(999)).await;
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        lines.progress_lines(),
+        0,
+        "no line 1 ms before the first second"
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(lines.progress_lines(), 1, "a line at exactly 1 s");
+    tokio::time::advance(Duration::from_millis(999)).await;
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        lines.progress_lines(),
+        1,
+        "the next line is a full second later"
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(lines.progress_lines(), 2);
+}

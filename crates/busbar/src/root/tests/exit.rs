@@ -225,3 +225,32 @@ fn operations_doc_exit_statuses_match_the_exit_constants() {
         "the documented exit statuses drifted from the code"
     );
 }
+
+/// EXIT_RETIRE_BUDGET is 5 s: a store that never answers is waited on for the whole of 5 s, no
+/// less, and the hand-over then gives up (it never waits a 6th second past it).
+#[tokio::test]
+async fn exit_retire_budget_is_five_seconds() {
+    assert_eq!(EXIT_RETIRE_BUDGET, Duration::from_secs(5));
+    let faults = crate::root::store_double::NativeFaults::over(
+        crate::root::real_store::native_backend().await,
+    );
+    let (_store, first_start) = owner(faults.clone()).await;
+
+    faults.pause(true);
+    let started = Instant::now();
+    let outcome = retire_on_exit(first_start.clone());
+    let took = started.elapsed();
+    assert!(
+        matches!(outcome, Outcome::Failed(_)),
+        "an unanswered retire is not a hand-over"
+    );
+    assert!(
+        took >= Duration::from_secs(5),
+        "the hand-over waited the whole 5 s budget, took {took:?}"
+    );
+    assert!(
+        took < Duration::from_secs(7),
+        "the hand-over gave up soon after its 5 s budget, took {took:?}"
+    );
+    faults.pause(false);
+}

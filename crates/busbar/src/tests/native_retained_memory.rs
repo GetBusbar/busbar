@@ -287,6 +287,10 @@ async fn a_served_priced_call_leaves_no_memory_behind() {
 async fn a_finished_unit_gives_its_place_back_while_the_notary_holds_its_receipt() {
     use crate::root::plane_node::RETAINED_UNIT_BYTES;
     const UNITS: usize = 100;
+    assert_eq!(
+        RETAINED_UNIT_BYTES, 16384,
+        "the published per-unit ceiling is 16 KiB"
+    );
     let upstream = kept_alive_upstream().await;
     let card = RateCard {
         lanes: busbar_contract::json::json!({ MODEL: { "units": llm_lane_units(2000, 8000, 0, 2000) } }),
@@ -352,7 +356,7 @@ async fn a_finished_unit_gives_its_place_back_while_the_notary_holds_its_receipt
         let (_, charged_after) = fixture.admission.used();
         let charged = charged_after.saturating_sub(charged_before);
         assert!(
-            charged > 0 && charged <= UNITS * RETAINED_UNIT_BYTES,
+            charged > 0 && charged <= UNITS * 16384,
             "{UNITS} retained units keep {charged} B charged to the Data account (bound \
              {RETAINED_UNIT_BYTES} B each)"
         );
