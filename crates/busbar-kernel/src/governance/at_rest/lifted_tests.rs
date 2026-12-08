@@ -139,3 +139,37 @@ fn a_key_beside_the_real_target_of_a_symlinked_protected_file_is_refused() {
     );
     assert!(accepted, "a key outside both directories still loads");
 }
+
+/// Both directories of a symlinked protected file are protected: a key beside the link itself is
+/// refused as well as one beside its target, and a link whose target is missing is refused outright.
+#[cfg(unix)]
+#[test]
+fn a_key_beside_the_link_of_a_symlinked_protected_file_is_refused() {
+    let root = scratch("beside-link");
+    let (real, linked, custody) = (root.join("real"), root.join("linked"), root.join("custody"));
+    for dir in [&real, &linked, &custody] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let config = linked.join("config.yaml");
+    std::fs::write(real.join("config.yaml"), "{}\n").unwrap();
+    std::os::unix::fs::symlink(real.join("config.yaml"), &config).unwrap();
+    let dangling = linked.join("dangling.yaml");
+    std::os::unix::fs::symlink(real.join("missing.yaml"), &dangling).unwrap();
+    let (beside_link, outside) = (linked.join("recovery"), custody.join("recovery"));
+    std::fs::write(&beside_link, [0x55; 32]).unwrap();
+    std::fs::write(&outside, [0x55; 32]).unwrap();
+
+    let beside = keys(&config, &beside_link).is_err();
+    let accepted = keys(&config, &outside).is_ok();
+    let unresolved = keys(&dangling, &outside).is_err();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        beside,
+        "a key beside the link is inside a protected directory"
+    );
+    assert!(accepted, "a key outside both directories still loads");
+    assert!(
+        unresolved,
+        "a protected link with no target has no directory to judge by"
+    );
+}
