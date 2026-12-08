@@ -6745,3 +6745,49 @@ async fn exhausted_terminal_checkpoint_touches_the_cell_and_adds_no_lane_row() {
         "after a restart the exhausted unit is still one admission at the fee, no lane traffic"
     );
 }
+
+/// The text of every event the thread logged, `name=value` per field.
+#[derive(Clone, Default)]
+struct Heard8007(std::sync::Arc<std::sync::Mutex<String>>);
+
+struct Heard8007Fields<'a>(&'a mut String);
+
+impl tracing::field::Visit for Heard8007Fields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Heard8007 {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut Heard8007Fields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+#[tokio::test]
+async fn usage_recorded_for_a_group_missing_at_accrual_logs_busbar_8007() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let heard = Heard8007::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(heard.clone()));
+    let store = crate::real_store::core().await;
+    let gov = GovState::new_with_core(store.clone().core(), None, None)
+        .await
+        .unwrap();
+    let cost = flat_cost(1);
+    let mut k = sample_key("vk_g8007", "h_g8007");
+    k.group = Some("ghost-8007".to_string());
+    store.identity().put_key(&k).await.unwrap();
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
+    assert!(!heard.0.lock().unwrap().contains("BUSBAR-8007"));
+    gov.record_usage(&cost, &k, "", "m", &tt(7), 1_700_000_000);
+    node.commit().await;
+    let text = heard.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8007"), "{text}");
+    assert!(text.contains("ghost-8007"), "{text}");
+}
