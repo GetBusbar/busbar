@@ -261,12 +261,13 @@ providers:
 ```
 
 The MODULE's own open-time config (backend address and credentials) is delivered by a top-level `secrets:`
-entry, keyed by the module name/alias, exactly as `store.settings` carries a store plugin's `open()`
+entry, whose `module:` names the plugin (the instance key may match it), exactly as `store.settings` carries a store plugin's `open()`
 config:
 
 ```yaml
 secrets:
   <secret-plugin>:
+    module: <secret-plugin>   # names the secret plugin this instance opens (the upgrade writes it from a 1.5.5 module-keyed key)
     settings: { }   # the plugin's own open-time settings; see the plugin's documentation
 ```
 
