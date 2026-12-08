@@ -2896,9 +2896,9 @@
     "number": 5033,
     "class": "proxy",
     "slug": "metrics-maintenance-thread-spawn-failed",
-    "title": "Could not spawn the metrics maintenance thread (observations drain on scrape only)",
+    "title": "Could not spawn the metrics maintenance thread (histograms aggregate on insertion; other observations drain on scrape)",
     "severity": "actionable",
-    "summary": "busbar could not spawn the metrics maintenance (drain) thread at boot, so buffered metric observations now drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.",
+    "summary": "busbar could not spawn the metrics maintenance (drain) thread at boot. Recorder histograms now aggregate each sample on insertion, so their sample queues stay bounded with no drain, and the other buffered metric observations drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.",
     "action": "Investigate the thread-spawn failure (typically OS thread/resource exhaustion). Metrics remain available on scrape; restart after resolving the resource limit for timely draining.",
     "since": "1.6.0",
     "retired": false
