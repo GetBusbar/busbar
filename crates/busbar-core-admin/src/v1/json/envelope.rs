@@ -43,11 +43,13 @@ pub fn err_json_cond(e: &AdminError, cond: Cond) -> Response {
     err_json_tagged(e, Some(cond))
 }
 
+/// The most characters of a plugin's own words [`scrubbed`] keeps.
+const MAX_CHARS: usize = 512;
+
 /// A plugin's own words, bounded and stripped of control characters and the bidirectional format
 /// characters (U+061C, U+200E/F, U+202A-202E, U+2066-2069: an operator console prints this text,
 /// and these reorder what it shows), for `details.text`. The one scrub of every plugin text.
 pub(super) fn scrubbed(text: &str) -> String {
-    const MAX_CHARS: usize = 512;
     text.chars()
         .filter(|c| !c.is_control() && !is_bidi_format(*c))
         .take(MAX_CHARS)
