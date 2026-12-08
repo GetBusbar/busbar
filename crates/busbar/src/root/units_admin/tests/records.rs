@@ -1112,3 +1112,82 @@ async fn records_from_ms_does_not_skip_units_before_a_non_unit_position() {
     assert!(seqs(&body).is_empty());
     assert_eq!(body["complete"], true);
 }
+
+/// `/records` with no `limit` serves 200 records a page: the 201st is on the next page, and an
+/// explicit `limit=201` is served whole (the default is not a cap).
+#[tokio::test]
+async fn records_limit_default_admits_200_and_pages_at_201() {
+    use busbar_core_admin::v1::records::RECORDS_LIMIT_DEFAULT;
+    assert_eq!(RECORDS_LIMIT_DEFAULT, 200);
+    let query = crate::root::units_admin::records::parse_query("/api/v1/admin/records").unwrap();
+    assert_eq!(query.limit, 200);
+    let view = Memory::sealed((1..=201).map(|n| n * 1_000));
+    let (status, body) = page(&view, "").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(seqs(&body), (1..=200).collect::<Vec<_>>());
+    assert_eq!(body["complete"], false, "the 201st record is a next page");
+    let (status, body) = page(&view, "?limit=201").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(seqs(&body).len(), 201);
+    assert_eq!(body["complete"], true);
+}
+
+/// `limit` is at most 1000: 1000 is served as a page of 1000, 1001 is refused.
+#[tokio::test]
+async fn records_limit_max_admits_1000_and_refuses_1001() {
+    use busbar_core_admin::v1::records::RECORDS_LIMIT_MAX;
+    assert_eq!(RECORDS_LIMIT_MAX, 1_000);
+    let view = Memory::sealed((1..=1_001).map(|n| n * 1_000));
+    let (status, body) = page(&view, "?limit=1000").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(seqs(&body).len(), 1_000);
+    assert_eq!(body["complete"], false, "the 1001st record is a next page");
+    let (status, body) = page(&view, "?limit=1001").await;
+    assert_eq!(status, 400, "{body}");
+}
+
+/// `wait` is at most 30 seconds: 30 is read, 31 is refused.
+#[test]
+fn records_wait_max_secs_admits_30_and_refuses_31() {
+    use crate::root::units_admin::records::parse_query;
+    use busbar_core_admin::v1::records::RECORDS_WAIT_MAX_SECS;
+    assert_eq!(RECORDS_WAIT_MAX_SECS, 30);
+    assert_eq!(parse_query("/records?wait=29").unwrap().wait, 29);
+    assert_eq!(parse_query("/records?wait=30").unwrap().wait, 30);
+    assert!(parse_query("/records?wait=31").is_err());
+    assert_eq!(
+        crate::root::units_admin::live::WAIT,
+        std::time::Duration::from_secs(30),
+        "a held read waits the published 30 seconds"
+    );
+}
+
+/// One request scans at most 10_000 sealed records: when none of 10_000 match, the page ends
+/// complete at the head; with a 10_001st record the scan stops at 10_000 and continues from 10_001.
+#[tokio::test]
+async fn records_scan_bound_admits_10000_and_refuses_10001() {
+    assert_eq!(busbar_core_admin::v1::records::RECORDS_SCAN_BOUND, 10_000);
+    let unmatched = "?key=pseudonym-0";
+    let exact = Memory::sealed((1..=10_000).map(|n| n * 1_000));
+    let (status, body) = page(&exact, unmatched).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(seqs(&body).is_empty());
+    assert_eq!(body["complete"], true, "10_000 records are all scanned");
+    assert_eq!(
+        body["next_cursor"].as_str().unwrap(),
+        format!("rc1.{NODE:016x}.10001")
+    );
+    let over = Memory::sealed((1..=10_001).map(|n| n * 1_000));
+    let (status, body) = page(&over, unmatched).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(seqs(&body).is_empty());
+    assert_eq!(
+        body["complete"], false,
+        "the 10_001st record is not scanned"
+    );
+    assert_eq!(
+        body["next_cursor"].as_str().unwrap(),
+        format!("rc1.{NODE:016x}.10001"),
+        "the next request continues at the 10_001st"
+    );
+}
