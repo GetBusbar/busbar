@@ -1469,3 +1469,21 @@ fn a_carried_plaintext_acceptance_warns_and_is_audited() {
         ]
     );
 }
+
+/// 1.6.0 reaches a private address for a catalog-only provider only under `allow_private`: the one the
+/// migration wrote to keep 1.5.5's reach is an operator-visible grant, and the completed step-5 write owes one
+/// `migrate.private_reach_added` audit row per provider, naming the provider and never the address.
+#[test]
+fn a_written_allow_private_is_audited_by_provider() {
+    let line =
+        "providers.ollama.allow_private was written by the migration to keep 1.5.5's reach: \
+                its catalog base_url (127.0.0.1:11434) is a private or loopback address"
+            .to_owned();
+    assert_eq!(
+        audit_rows(&[line]),
+        [(
+            "migrate.private_reach_added",
+            "provider:ollama:allow_private=true".to_owned()
+        )]
+    );
+}
