@@ -807,6 +807,15 @@ mod tests {
     }
 
     #[test]
+    fn a_lead_fills_after_a_sweep_found_its_instance_empty() {
+        let cache = book(4_096);
+        let leading = lead(cache.start(key(1, 1), 0));
+        cache.expire(1);
+        leading.settle(&Ok((Who(1), Some(60))), 2);
+        assert_eq!(hit(cache.start(key(1, 1), 3)), Some(Who(1)));
+    }
+
+    #[test]
     fn two_instances_never_share_an_entry() {
         let cache = book(4_096);
         lead(cache.start(key(1, 9), 0)).settle(&Ok((Who(1), Some(60))), 0);
