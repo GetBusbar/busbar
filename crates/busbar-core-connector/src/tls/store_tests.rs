@@ -213,10 +213,26 @@ fn an_expired_or_not_yet_valid_ca_is_refused_at_boot() {
 
 #[test]
 fn not_before_has_five_minutes_of_clock_skew_tolerance() {
-    let a = ca("Skewed");
-    let pem = a.pem();
-    // Valid from 2020: a clock five minutes early is still inside the window, trivially.
-    assert!(build(&format!("trust_anchors: [{}]\n", inline(&pem))).is_ok());
+    // The clock is at_2030(): a CA valid from exactly five minutes later is accepted, one valid
+    // from five minutes and one second later is refused as not valid yet (BUSBAR-3137).
+    let valid_from = |ahead_s: u64| {
+        let key = rcgen::KeyPair::generate().expect("key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Skewed");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.not_before = rcgen::date_time_ymd(2030, 1, 1) + Duration::from_secs(ahead_s);
+        params.not_after = rcgen::date_time_ymd(2040, 1, 1);
+        let cert = params.self_signed(&key).expect("self-signed");
+        format!("trust_anchors: [{}]\n", inline(&cert.pem()))
+    };
+    assert!(
+        build(&valid_from(300)).is_ok(),
+        "notBefore 300 s ahead is tolerated"
+    );
+    let why = refused_with(&valid_from(301), "BUSBAR-3137");
+    assert!(why.contains("not valid yet"), "{why}");
 }
 
 #[test]
@@ -909,5 +925,46 @@ fn a_key_written_back_as_the_redaction_placeholder_is_refused_naming_the_cause()
     assert!(
         why.contains("client_identity") && why.contains("must be supplied again"),
         "the refusal names the redacted key: {why}"
+    );
+}
+
+/// A host name of exactly `len` bytes under `corp.example`: three 63-byte labels, one filler label.
+fn name_under_corp(len: usize) -> String {
+    let tail = ".corp.example";
+    let mut name = format!("{}.", "a".repeat(63)).repeat(3);
+    name.push_str(&"b".repeat(len - name.len() - tail.len()));
+    name.push_str(tail);
+    assert_eq!(name.len(), len);
+    name
+}
+
+/// NAME_MAX is 253 (RFC 1035): a dialled name of exactly 253 bytes under a `*.corp.example`
+/// client-identity entry selects that identity; a 254-byte name the same entry still matches as
+/// written selects none, for no name longer than a host name indexes an entry.
+#[test]
+fn a_253_byte_name_selects_its_client_identity_and_a_254_byte_name_selects_none() {
+    assert_eq!(super::NAME_MAX, 253);
+    let private = ca("Client CA");
+    let (chain, key) = private.issue("busbar-client");
+    let cert = pem_of("CERTIFICATE", chain[0].as_ref());
+    let key_pem = pem_of("PRIVATE KEY", key.secret_der());
+    let s = build(&format!(
+        "destinations:\n  - match: '*.corp.example'\n    trust_anchors: [{}]\n    client_identity: {{ cert: {}, key: {} }}\n",
+        inline(&private.pem()),
+        inline(&cert),
+        inline(&key_pem)
+    ))
+    .expect("identity accepted");
+    let at = name_under_corp(super::NAME_MAX);
+    assert!(s.has_client_identity(&at), "a 253-byte name is indexed");
+    let over = name_under_corp(super::NAME_MAX + 1);
+    assert_eq!(
+        s.matched(&over),
+        ["*.corp.example"],
+        "the entry itself matches the longer name as written"
+    );
+    assert!(
+        !s.has_client_identity(&over),
+        "a 254-byte name names no client-identity entry"
     );
 }
