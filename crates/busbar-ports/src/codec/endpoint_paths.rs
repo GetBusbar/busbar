@@ -155,3 +155,51 @@ pub fn decode_endpoint_paths<'a>(
     }
     Ok(out.into())
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+    use zerocopy::IntoBytes as _;
+
+    /// One D_ENDPOINT_PATH item body: a fetch purpose and `pointer`.
+    fn item(pointer: &str) -> Vec<u8> {
+        let rec = EndpointPathRec {
+            purpose: endpoint_purpose::FETCH,
+            _r: 0,
+        };
+        let mut body = rec.as_bytes().to_vec();
+        body.extend_from_slice(pointer.as_bytes());
+        body
+    }
+
+    fn decode(pointer: &str) -> Result<Box<[EndpointPath]>, RecErr> {
+        let body = item(pointer);
+        decode_endpoint_paths([(generic::D_ENDPOINT_PATH, body.as_slice())])
+    }
+
+    #[test]
+    fn endpoint_path_bytes_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(ENDPOINT_PATH_BYTES_MAX, 256);
+        // One token, 256 bytes as written: admitted.
+        let at_limit = format!("/{}", "h".repeat(255));
+        assert_eq!(at_limit.len(), 256);
+        let paths = decode(&at_limit).expect("256 bytes are within the grammar");
+        assert_eq!(paths.len(), 1);
+        assert_eq!(&*paths[0].pointer, at_limit.as_str());
+        // 257 bytes: refused.
+        let over = format!("/{}", "h".repeat(256));
+        assert_eq!(over.len(), 257);
+        assert!(matches!(decode(&over), Err(RecErr::Size)));
+    }
+
+    #[test]
+    fn endpoint_path_tokens_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(ENDPOINT_PATH_TOKENS_MAX, 8);
+        let pointer = |n: usize| (0..n).map(|i| format!("/t{i}")).collect::<String>();
+        // Eight tokens: admitted.
+        let paths = decode(&pointer(8)).expect("8 tokens are within the grammar");
+        assert_eq!(paths[0].tokens.len(), 8);
+        // Nine: refused.
+        assert!(matches!(decode(&pointer(9)), Err(RecErr::Size)));
+    }
+}

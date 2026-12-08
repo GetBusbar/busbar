@@ -536,3 +536,49 @@ pub const DEFAULT_FAILOVER_DEADLINE_SECS: u64 = 120;
 pub const MAX_FAILOVER_DEADLINE_SECS: u64 = 86_400;
 
 pub const DEFAULT_FAILOVER_CAP: usize = 3;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
+mod limit_bounds {
+    use super::*;
+    use busbar_kernel_breaker::cell::{BreakerCell, FailureEffect};
+
+    const T0: u64 = 1_800_000_000;
+
+    #[test]
+    fn default_breaker_window_secs_holds_at_its_boundary() {
+        assert_eq!(DEFAULT_BREAKER_WINDOW_SECS, 30);
+        // A member set's `breaker.trip` that states no window takes 30 s, and the runtime cell
+        // it builds reads that window.
+        let stated: BreakerCfg =
+            busbar_contract::yaml::from_str("trip: {}\n").expect("a breaker block");
+        assert_eq!(stated.trip.as_ref().map(|t| t.window_secs), Some(30));
+        let cfg = crate::store::set_breaker_cfg(Some(&stated));
+        assert_eq!(cfg.trip.window_s, 30);
+        assert_eq!(crate::store::set_breaker_cfg(None).trip.window_s, 30);
+        // Four failures at T0 and a fifth 30 s later are all in the window: the error rate trips.
+        let within = BreakerCell::new();
+        for _ in 0..4 {
+            assert_ne!(
+                within.record_failure(T0, &cfg, None, 0),
+                FailureEffect::Tripped
+            );
+        }
+        assert_eq!(
+            within.record_failure(T0 + 30, &cfg, None, 0),
+            FailureEffect::Tripped
+        );
+        // A fifth 31 s later finds the four gone from the window: below min_requests, no trip.
+        let past = BreakerCell::new();
+        for _ in 0..4 {
+            assert_ne!(
+                past.record_failure(T0, &cfg, None, 0),
+                FailureEffect::Tripped
+            );
+        }
+        assert_eq!(
+            past.record_failure(T0 + 31, &cfg, None, 0),
+            FailureEffect::Benched
+        );
+    }
+}

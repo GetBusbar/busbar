@@ -308,3 +308,23 @@ fn only_connect_required_carries_a_url_and_never_an_oversized_one() {
         assert_eq!(tags, vec![tag::REFUSAL]);
     }
 }
+
+#[test]
+fn connect_url_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(CONNECT_URL_MAX, 2048);
+    let tags_of = |url: &str| {
+        let mut out = Reply::new();
+        connect_required(&mut out, &refusal(R_CONNECT_REQUIRED), url).expect("fits");
+        Records::new(out.as_bytes())
+            .map(|r| r.expect("well-formed reply").tag)
+            .collect::<Vec<u16>>()
+    };
+    // A URL of exactly 2048 bytes is carried beside the refusal.
+    let at_limit = format!("{PREFIX}{}", "a".repeat(CONNECT_URL_MAX - PREFIX.len()));
+    assert_eq!(at_limit.len(), 2048);
+    assert_eq!(tags_of(&at_limit), vec![tag::REFUSAL, tag::RF_CONNECT_URL]);
+    // 2049 bytes: the refusal goes alone.
+    let over = format!("{at_limit}a");
+    assert_eq!(over.len(), 2049);
+    assert_eq!(tags_of(&over), vec![tag::REFUSAL]);
+}
