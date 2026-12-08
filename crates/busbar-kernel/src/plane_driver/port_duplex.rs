@@ -154,9 +154,10 @@ pub const fn caller_close_code(upstream: u32) -> Option<u16> {
 }
 
 /// C-45: whether the far end's raw close code (`None` = its connection broke) is its own fault, which releases an
-/// unmetered session's fee. A closed list: a caller's own input can provoke every other code, so those keep it.
+/// unmetered session's fee. 1002 is a protocol fault: one the far end sent, or bad data from it that its transport found
+/// (MAIN, 8 Dec). A closed list: a caller's own input can provoke every other code, so those keep it.
 const fn far_end_fault(code: Option<u32>) -> bool {
-    matches!(code, None | Some(1001 | 1006 | 1011..=1014))
+    matches!(code, None | Some(1001 | 1002 | 1006 | 1011..=1014))
 }
 
 /// An upgraded session's limit, held by one side at a time: the caller's side of the session
