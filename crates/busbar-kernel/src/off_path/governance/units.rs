@@ -102,16 +102,9 @@ pub fn install_unit_sums(sums: Vec<UnitSum>) -> Result<(), SumFault> {
     Ok(())
 }
 
-/// The most distinct unit names a process keeps ([`intern_unit_name`]): far above what any
-/// configuration writes, and a bound on what a hostile one can make the process keep.
-const MAX_INTERNED_NAMES: usize = 4096;
-
-/// The names [`intern_unit_name`] has kept, each leaked once.
-static INTERNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-
 /// Whether `name` is a unit name as the unit grammar writes it: a unit is a class or a sum, and a
 /// sum's grammar is within a class's, `[a-z0-9_.:]{1,64}`. The ONE statement of that grammar:
-/// [`intern_unit_name`], the fleet cap ledger's cap-list check (`persistence::fleet_caps`) and the
+/// the fleet cap ledger's cap-list check (`persistence::fleet_caps`) and the
 /// plane list's fold over every plane's billable classes (`off_path::plane_registry`) call it.
 #[must_use]
 pub fn is_unit_name(name: &str) -> bool {
@@ -119,34 +112,6 @@ pub fn is_unit_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.:".contains(&b))
-}
-
-/// The process-lifetime text of a unit's name as a configuration wrote it, so a parsed limit, budget or rate
-/// carries the name as a plain `&'static str` whether or not a plane has declared it yet (the
-/// limit grammar is read before the planes a configuration admits are known; validation then
-/// refuses a name no admitted plane declares, `governance::units::unit_name`). The same text is
-/// kept once however often it is read. `None`: `name` is not a class or sum name, or the
-/// process already keeps [`MAX_INTERNED_NAMES`] distinct names.
-#[must_use]
-pub fn intern_unit_name(name: &str) -> Option<&'static str> {
-    if !is_unit_name(name) {
-        return None;
-    }
-    if let Some(declared) = crate::governance::units::unit_name(name) {
-        return Some(declared);
-    }
-    let mut kept = INTERNED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(have) = kept.iter().copied().find(|have| *have == name) {
-        return Some(have);
-    }
-    if kept.len() >= MAX_INTERNED_NAMES {
-        return None;
-    }
-    let leaked: &'static str = Box::leak(Box::<str>::from(name));
-    kept.push(leaked);
-    Some(leaked)
 }
 
 /// One earlier name of a class, as its plane declared it (`D_LEGACY_CLASS`): a stored column, a
