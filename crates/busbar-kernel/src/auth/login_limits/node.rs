@@ -789,3 +789,45 @@ impl Sustained {
 #[cfg(busbar_unit_tests = "d")]
 #[path = "../tests/login_limits_node_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+
+    const T0: u64 = 1_800_000_000;
+
+    #[test]
+    fn breaker_outages_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(BREAKER_OUTAGES, 5);
+        let mut b = Breaker::default();
+        // Four outages in the window: the method is still served.
+        for i in 0..4 {
+            assert!(!b.outage(T0 + i), "outage {} does not open it", i + 1);
+            assert!(!b.open(T0 + i));
+        }
+        // The fifth opens it.
+        assert!(b.outage(T0 + 4), "the fifth outage opens the breaker");
+        assert!(b.open(T0 + 4));
+    }
+
+    #[test]
+    fn breaker_window_secs_holds_at_its_boundary() {
+        assert_eq!(BREAKER_WINDOW_SECS, 60);
+        // The first of five outages 59 s before the fifth is still in the window: it opens.
+        let mut within = Breaker::default();
+        for at in [0, 1, 2, 3] {
+            assert!(!within.outage(T0 + at));
+        }
+        assert!(within.outage(T0 + 59), "five outages within 60 s open it");
+        // 60 s after the first, the first has left the window: four remain, it stays closed.
+        let mut past = Breaker::default();
+        for at in [0, 1, 2, 3] {
+            assert!(!past.outage(T0 + at));
+        }
+        assert!(!past.outage(T0 + 60), "an outage 60 s old no longer counts");
+        assert!(!past.open(T0 + 60));
+        // One more at that second makes five within 60 s (seconds 1, 2, 3, 60, 60): it opens.
+        assert!(past.outage(T0 + 60));
+    }
+}

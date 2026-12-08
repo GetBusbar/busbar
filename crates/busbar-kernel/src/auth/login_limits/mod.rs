@@ -1357,3 +1357,28 @@ impl LoginGuard {
 #[cfg(busbar_unit_tests = "d")]
 #[path = "../tests/login_limits_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+    use crate::refresh::Refreshable;
+
+    fn quiet(_: &str, _: &str, _: &'static str, _: &str) {}
+
+    #[test]
+    fn audit_sweep_fires_at_its_published_value() {
+        assert_eq!(AUDIT_SWEEP, std::time::Duration::from_secs(60));
+        let guard = LoginGuard::with_sink(quiet);
+        let now = std::time::Instant::now();
+        // One sweep pass answers the next exactly one AUDIT_SWEEP later: not sooner, not later.
+        let next = guard.refresh(now);
+        assert_eq!(next.duration_since(now), std::time::Duration::from_secs(60));
+        assert!(next > now + std::time::Duration::from_secs(59));
+        // And again from that pass.
+        assert_eq!(
+            guard.refresh(next).duration_since(next),
+            std::time::Duration::from_secs(60)
+        );
+    }
+}
