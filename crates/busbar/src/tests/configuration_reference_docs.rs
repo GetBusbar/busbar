@@ -89,3 +89,21 @@ fn signing_keys_verify_only_is_optional_with_an_empty_default() {
         "the rotation limits are in Notes: {cells:?}"
     );
 }
+
+#[test]
+fn idp_max_admin_scope_is_checked_only_where_a_chain_names_the_provider() {
+    let line = CONFIGURATION_MD
+        .lines()
+        .find(|line| line.starts_with("| `max_admin_scope` | string | no | `read-only` |"))
+        .expect("the identity-providers max_admin_scope row");
+    assert!(
+        !line.contains("is an unknown scope token and fails `--validate`/boot"),
+        "an unnamed provider's value is never checked, so it does not always fail: {line}"
+    );
+    assert!(
+        line.contains(
+            "checked only when an `auth.chain` or `auth.admin_auth` entry names this provider"
+        ),
+        "the row must say when the value is checked: {line}"
+    );
+}
