@@ -5,13 +5,17 @@
 //! MIN-3 framer (busbar-plugin-test's dial fixture, the `plugin!` image the plugin bench drives too), admitted
 //! and opened once per test process through the loader's test support. A scripted transport answers every call
 //! itself and never calls the framer; its session is real so that a datagram session holds what it holds in
-//! production, the transport port and a `TransportSession` of it.
+//! production, the transport port and a `TransportSession` of it. Beside them, the far DTLS ends the datagram tests
+//! meet ([`FarCert`]): real endpoints on the facade's provider that present a certificate the test chooses.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
+use busbar_contract::crypto::{self, testing::rcgen};
 use busbar_plugin_loader::test_host::{self, NativeTransports};
 use busbar_plugin_sdk::transport as wire;
 use busbar_ports::transport::{ConnIn, TransportOut, TransportPort, TransportSession};
+use x509_cert::der::Decode as _;
 
 #[path = "../../../busbar-plugin-test/tests/fixtures/min3_transport.rs"]
 mod min3_transport;
@@ -61,4 +65,93 @@ pub(crate) fn session() -> TransportSession {
     framer()
         .begin(&conn, &mut |_: TransportOut<'_>| {})
         .expect("the fixture framer begins a session")
+}
+
+/// rcgen's view of a P-256 point.
+struct Point<'a>(&'a [u8]);
+
+impl rcgen::PublicKeyData for Point<'_> {
+    fn der_bytes(&self) -> &[u8] {
+        self.0
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    }
+}
+
+/// A far end's certificate and the backend-held key it names (the key is forgotten when this is dropped).
+pub(crate) struct FarCert {
+    key: crypto::dtls::DtlsCert,
+    der: Vec<u8>,
+}
+
+impl FarCert {
+    /// The certificate the facade mints.
+    pub(crate) fn plain() -> FarCert {
+        let key = crypto::dtls::dtls_self_signed().expect("the facade states DTLS");
+        let der = key.der().to_vec();
+        FarCert { key, der }
+    }
+
+    /// A valid certificate over a facade-minted key whose 100 DNS names take its DER past 2,048 bytes.
+    pub(crate) fn large() -> FarCert {
+        let FarCert { key, der } = FarCert::plain();
+        let own = x509_cert::Certificate::from_der(&der).expect("the facade's certificate");
+        let point = own
+            .tbs_certificate()
+            .subject_public_key_info()
+            .subject_public_key
+            .raw_bytes();
+        let names: Vec<String> = (0..100)
+            .map(|n| format!("name-{n:03}.far-end.example"))
+            .collect();
+        let params = rcgen::CertificateParams::new(names).expect("certificate parameters");
+        let issuer_key = rcgen::KeyPair::generate().expect("an issuer key");
+        let issuer = rcgen::Issuer::from_params(&params, &issuer_key);
+        let der = params
+            .signed_by(&Point(point), &issuer)
+            .expect("a certificate")
+            .der()
+            .to_vec();
+        assert!(der.len() > 2048, "{} bytes of DER", der.len());
+        FarCert { key, der }
+    }
+
+    /// The certificate's SHA-256, as a session states it.
+    pub(crate) fn digest(&self) -> [u8; 32] {
+        crypto::sha256(&self.der)
+    }
+
+    /// A started DTLS 1.2 endpoint that presents this certificate.
+    pub(crate) fn endpoint(&self, client: bool, now: Instant) -> dimpl::Dtls {
+        let config = dimpl::Config::builder()
+            .with_crypto_provider(crypto::dtls::dtls_provider().expect("the facade states DTLS"))
+            .require_client_certificate(true)
+            .build()
+            .expect("a config on the facade's provider");
+        let certificate = dimpl::DtlsCertificate {
+            certificate: self.der.clone(),
+            private_key: self.key.handle().to_vec(),
+        };
+        let mut dtls = dimpl::Dtls::new_12(Arc::new(config), certificate, now);
+        dtls.set_active(client);
+        dtls.handle_timeout(now).expect("the far end starts");
+        dtls
+    }
+}
+
+/// Everything a far endpoint owes now: its records, and whether its handshake finished in this poll.
+pub(crate) fn poll_far(dtls: &mut dimpl::Dtls) -> (Vec<Vec<u8>>, bool) {
+    let mut buf = vec![0_u8; 16_384];
+    let (mut records, mut connected) = (Vec::new(), false);
+    loop {
+        match dtls.poll_output(&mut buf) {
+            dimpl::Output::Packet(record) => records.push(record.to_vec()),
+            dimpl::Output::Connected => connected = true,
+            dimpl::Output::Timeout(_) => return (records, connected),
+            dimpl::Output::BufferTooSmall { needed } => panic!("a far output of {needed} bytes"),
+            _ => {}
+        }
+    }
 }
