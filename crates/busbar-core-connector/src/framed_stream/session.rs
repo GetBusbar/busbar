@@ -1913,6 +1913,19 @@ impl CoreLanes {
         }
     }
 
+    /// Whether a stream item waits for core now: in the made lanes, or in lanes the session left in
+    /// the hand-off (made at its first item since its idle point). Taken without waiting.
+    #[must_use]
+    pub fn input_waiting(&self) -> bool {
+        self.ends
+            .as_ref()
+            .is_some_and(|ends| !ends.inputs.is_empty())
+            || self
+                .handoff
+                .as_ref()
+                .is_some_and(|handoff| handoff.ready.load(Ordering::Acquire))
+    }
+
     /// Whether core holds made lanes now (tests).
     #[must_use]
     pub fn is_made(&self) -> bool {
