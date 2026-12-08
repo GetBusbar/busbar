@@ -23,7 +23,7 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 use busbar_contract::json::{json, JsonValueTrait as _};
-use e2e_support::{bearer, Deployment, Node, Reply, ADMIN_TOKEN};
+use e2e_support::{bearer, Deployment, Key, Node, Reply, ADMIN_TOKEN};
 
 /// One admin request with this bearer on its own connection. `None`: the node closed the
 /// connection without writing an answer.
@@ -324,4 +324,160 @@ fn the_operator_adds_keys_to_its_admin_chain_but_cannot_drop_its_own_method() {
         "the new chain is in force: {}",
         read.text()
     );
+}
+
+/// The door's 401 naming `reason` (ADMIN-API 1.6 reason table): the refusal [`assert_refused`]
+/// checks, the frozen message, and `error.reason`.
+fn assert_reason(reply: &Reply, reason: &str, what: &str) {
+    assert_refused(reply, what);
+    let body = reply.json();
+    let error = &body["error"];
+    assert_eq!(
+        error["message"].as_str(),
+        Some("missing or invalid admin credential (Bearer)"),
+        "{what}: {}",
+        reply.text()
+    );
+    assert_eq!(
+        error["reason"].as_str(),
+        Some(reason),
+        "{what}: {}",
+        reply.text()
+    );
+}
+
+/// `GET /info` with `token` on the admin listener.
+fn info(node: &Node, token: &str, what: &str) -> Reply {
+    answered(node, "GET", "/api/v1/admin/info", token, &[], b"", what)
+}
+
+/// Mint as the operator; the key and its expiry (Unix seconds).
+fn mint_expiring(node: &Node, spec: &busbar_contract::json::Value) -> (Key, u64) {
+    let reply = node.operator("POST", "/api/v1/admin/keys", Some(spec));
+    assert_eq!(reply.status, 201, "the operator mints: {}", reply.text());
+    let minted = reply.json();
+    let text = |name: &str| {
+        minted[name]
+            .as_str()
+            .expect("a minted key field")
+            .to_owned()
+    };
+    let expires_at = minted["expires_at"]
+        .as_u64()
+        .or_else(|| minted["expires_at"].as_str()?.parse().ok())
+        .expect("the mint states the key's expiry");
+    let key = Key {
+        id: text("id"),
+        token: text("token"),
+    };
+    (key, expires_at)
+}
+
+/// `token` with ONE character of its signature changed: the same claims, a signature this node
+/// did not make.
+fn tampered(token: &str) -> String {
+    let (head, signature) = token.rsplit_once('.').expect("a signed key token");
+    let mut signature: Vec<char> = signature.chars().collect();
+    let at = signature.len() / 2;
+    signature[at] = if signature[at] == 'A' { 'B' } else { 'A' };
+    format!("{head}.{}", signature.into_iter().collect::<String>())
+}
+
+/// ERR-ADMIN-credential_revoked: a read-only admin key the operator minted, served on `GET /info`,
+/// is answered `credential_revoked` once revoked. A data-only key (live or revoked), a credential
+/// no key holds and the revoked token with its signature altered stay `credential_invalid`, so the
+/// door says nothing about keys the caller does not hold.
+#[test]
+fn a_revoked_admin_key_is_refused_credential_revoked() {
+    let node = keys_node("admin-reason-revoked");
+    let reader = node.mint(&json!({ "name": "reader", "admin": { "scope": "read-only" } }));
+    let data = node.mint(&json!({ "name": "data-only" }));
+    let served = info(&node, &reader.token, "the live admin key");
+    assert_eq!(
+        served.status,
+        200,
+        "the admin key is served: {}",
+        served.text()
+    );
+    assert_reason(
+        &info(&node, &data.token, "a live data key"),
+        "credential_invalid",
+        "a live data key",
+    );
+    for key in [&reader, &data] {
+        let revoked = node.operator(
+            "POST",
+            &format!("/api/v1/admin/keys/{}/revoke", key.id),
+            None,
+        );
+        assert_eq!(revoked.status, 200, "revoke: {}", revoked.text());
+    }
+    let refused = info(&node, &reader.token, "the revoked admin key");
+    assert_reason(&refused, "credential_revoked", "the revoked admin key");
+    let generic = info(&node, "bbk_not.a.signed.key", "a forged busbar key");
+    assert_reason(&generic, "credential_invalid", "a forged busbar key");
+    assert_eq!(
+        refused.header_names(),
+        generic.header_names(),
+        "the named refusal carries the generic refusal's headers"
+    );
+    for (token, what) in [
+        (data.token.clone(), "a revoked data key"),
+        (
+            tampered(&reader.token),
+            "the revoked admin key with its signature altered",
+        ),
+    ] {
+        assert_reason(&info(&node, &token, what), "credential_invalid", what);
+    }
+}
+
+/// ERR-ADMIN-credential_expired: a read-only admin key minted with a 5s lifetime, served on
+/// `GET /info`, is answered `credential_expired` once its expiry passes. A data-only key past the
+/// same expiry and the expired token with its signature altered stay `credential_invalid`.
+#[test]
+fn an_expired_admin_key_is_refused_credential_expired() {
+    let node = keys_node("admin-reason-expired");
+    let (reader, expires_at) = mint_expiring(
+        &node,
+        &json!({ "name": "reader", "admin": { "scope": "read-only" }, "expires_in": "5s" }),
+    );
+    let (data, data_expires_at) =
+        mint_expiring(&node, &json!({ "name": "data-only", "expires_in": "5s" }));
+    let served = info(&node, &reader.token, "the live admin key");
+    assert_eq!(
+        served.status,
+        200,
+        "the admin key is served: {}",
+        served.text()
+    );
+    let past = expires_at.max(data_expires_at);
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after the epoch")
+            .as_secs()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while now() <= past {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the expiry is within the lifetime"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_reason(
+        &info(&node, &reader.token, "the expired admin key"),
+        "credential_expired",
+        "the expired admin key",
+    );
+    for (token, what) in [
+        (data.token.clone(), "an expired data key"),
+        (
+            tampered(&reader.token),
+            "the expired admin key with its signature altered",
+        ),
+    ] {
+        assert_reason(&info(&node, &token, what), "credential_invalid", what);
+    }
 }
