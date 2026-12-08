@@ -890,3 +890,38 @@ pub fn core_secret_paths(
     }
     Ok(paths)
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod max_paths_tests {
+    use super::*;
+    use busbar_contract::json::json;
+
+    fn authored() -> SecureJson {
+        SecureJson::from_value(&json!({
+            "a": {"s": {"url": "https://a.test"}},
+            "b": {"s": {"url": "https://b.test"}},
+            "c": {"s": {"url": "https://c.test"}},
+            "d": {"s": {"url": "https://d.test"}},
+            "e": {"s": {"url": "https://e.test"}},
+        }))
+        .expect("in custody")
+    }
+
+    #[test]
+    fn four_registration_paths_are_admitted_and_a_fifth_is_refused_by_max_paths() {
+        assert_eq!(MAX_PATHS, 4);
+        let all = ["/a/*", "/b/*", "/c/*", "/d/*", "/e/*"];
+        let at = &all[..MAX_PATHS];
+        let over = &all[..MAX_PATHS + 1];
+        // At the cap: every distinct, non-overlapping path is read; each holds one valid registration.
+        let paths = core_field_paths(&authored(), at).expect("four paths are admitted");
+        assert_eq!(paths.len(), MAX_PATHS * CORE_KEYS.len());
+        // The fifth path is as valid as the first four; only the count refuses it.
+        assert!(core_field_paths(&authored(), &all[1..]).is_ok());
+        assert_eq!(
+            core_field_paths(&authored(), over).unwrap_err(),
+            vec!["at most four upstream registration paths are allowed".to_string()]
+        );
+    }
+}

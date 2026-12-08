@@ -146,3 +146,99 @@ fn a_wildcard_plane_grant_admits_every_selected_item_of_its_terms_kinds_and_noth
         "an admin credential holds no data-plane grant"
     );
 }
+
+/// The one configured upstream and member every forward below resolves to.
+fn shared_upstreams_and_targets() -> (
+    Arc<dyn Upstreams>,
+    crate::plane_driver::port_egress::Targets,
+) {
+    let upstream = Arc::new(UpstreamDef {
+        resource: None,
+        name: "shared".into(),
+        allow_private: false,
+        insecure_transport: None,
+        url: Some("https://example.invalid/".into()),
+        command: None,
+        tls: crate::upstreams::UpstreamTls {
+            pin_spki: vec![],
+            client_identity: None,
+            trust: None,
+        },
+        auth: None,
+    });
+    let upstreams: Arc<dyn Upstreams> =
+        Arc::new(crate::upstreams::ConfiguredUpstreams::from_definitions(
+            BTreeMap::from([("shared".into(), upstream)]),
+        ));
+    let targets: crate::plane_driver::port_egress::Targets = Arc::new(|pool, member| {
+        if pool != "chat" || member != "plane/test\u{1f}shared" {
+            return None;
+        }
+        let mut target = crate::plane_driver::port_egress::MemberTarget::bare();
+        target.registered_upstream = Some("shared".into());
+        Some(target)
+    });
+    (upstreams, targets)
+}
+
+/// One valid forward; `descriptor` is its distinct, non-zero id.
+fn forward(descriptor: u32) -> ForwardFact {
+    ForwardFact {
+        descriptor,
+        member_set: "chat".into(),
+        member: "plane/test\u{1f}shared".into(),
+        upstream: "shared".into(),
+        wire_format: "".into(),
+        wire_name: "".into(),
+        method: "POST".into(),
+        target: "/generate".into(),
+    }
+}
+
+/// A `pool` fact naming `value`, carrying forwards with descriptors `ids`.
+fn fact(value: &str, ids: std::ops::RangeInclusive<u32>) -> ResourceFact {
+    ResourceFact {
+        scope: ScopeRef {
+            kind: "pool".into(),
+            value: value.into(),
+        },
+        forwards: ids.map(forward).collect(),
+    }
+}
+
+fn inventory_of(facts: Vec<ResourceFact>) -> Result<Arc<ResourceInventory>, ResourceError> {
+    let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
+    let (upstreams, targets) = shared_upstreams_and_targets();
+    ResourceInventory::build(
+        &caller,
+        7,
+        vec!["pool".into()],
+        facts,
+        upstreams,
+        targets,
+        usize::MAX,
+    )
+}
+
+/// MAX_RESOURCES (65_536): an inventory of exactly 65_536 valid, distinct forward descriptors is
+/// admitted; one more distinct, otherwise valid descriptor is refused with `Limit`, whether it
+/// rides in the same fact or in another one.
+#[test]
+fn an_inventory_admits_max_resources_descriptors_and_refuses_one_more() {
+    assert_eq!(MAX_RESOURCES, 65_536);
+    let n = u32::try_from(MAX_RESOURCES).unwrap();
+    let at = inventory_of(vec![fact("a", 1..=n)]).expect("65536 descriptors are admitted");
+    assert!(at.descriptor(n).is_some(), "the 65536th descriptor is held");
+    assert_eq!(
+        inventory_of(vec![fact("a", 1..=n + 1)]).unwrap_err(),
+        ResourceError::Limit,
+        "65537 forwards in one fact are refused"
+    );
+    assert_eq!(
+        inventory_of(vec![fact("a", 1..=n), fact("b", n + 1..=n + 1)]).unwrap_err(),
+        ResourceError::Limit,
+        "a 65537th descriptor in another fact is refused"
+    );
+    // The extra fact is valid by itself: only the total refuses it.
+    assert!(inventory_of(vec![fact("a", 1..=n - 1), fact("b", n..=n)]).is_ok());
+}
