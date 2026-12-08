@@ -483,8 +483,8 @@ mod metric_table {
 /// by hand from the promise list, NOT derived from the registry, so a changed registry title, a
 /// retired code, or a code added without a promise fails here.
 const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
-    (1006, "Admin store operation failed (generic 500; store detail logged server-side)"),
-    (1007, "Admin store blocking task failed to join (cancelled or panicked)"),
+    (1006, "Admin store operation failed (store detail logged server-side)"),
+    (1007, "Admin blocking task failed to join (cancelled or panicked)"),
     (1008, "Group delete could not read keys to check bindings (admin 500)"),
     (1010, "Store in-flight queue exhausted: new store writes are refused until slots free up"),
     (1011, "A store commit whose earlier send may have applied was fenced on retry"),
@@ -832,6 +832,31 @@ fn every_published_diagnostic_promise_names_its_registry_entry_and_nothing_else_
         unpromised.is_empty(),
         "live diagnostics with no published promise row: {unpromised:?}"
     );
+}
+
+/// PD-ERR1: BUSBAR-1006 is the log line of every failed admin store operation, and the answer is
+/// not always a 500: a retryable Store outage answers 503 `unavailable` and a committed mint whose
+/// cache reconciliation failed answers 409 `mutation_applied`. BUSBAR-1007 is any admin blocking
+/// task that failed to join, not only a store call: config reads and validation, plugin scans,
+/// inspection and schemas, and the OpenAPI document run on one too.
+#[test]
+fn the_admin_store_and_blocking_task_pages_state_every_answer_and_task_they_cover() {
+    let store = &busbar_kernel::diagnostics::ADMIN_STORE_OPERATION_FAILED;
+    for answer in ["generic 500", "503 `unavailable`", "409 `mutation_applied`"] {
+        assert!(
+            store.summary.contains(answer),
+            "BUSBAR-1006 states the {answer} answer: {}",
+            store.summary
+        );
+    }
+    let join = &busbar_kernel::diagnostics::ADMIN_STORE_TASK_JOIN_FAILED;
+    for task in ["store call", "config", "plugin", "OpenAPI"] {
+        assert!(
+            join.summary.contains(task),
+            "BUSBAR-1007 names the {task} task: {}",
+            join.summary
+        );
+    }
 }
 
 /// THE PUBLISHED ADMIN PROBLEM TYPES (`/problems/<reason>/`): reason, HTTP status, frozen code, and
