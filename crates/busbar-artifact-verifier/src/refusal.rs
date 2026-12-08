@@ -11,7 +11,7 @@
 
 use busbar_plugin_sdk::versions::ENGINE;
 
-/// One refusal, printed as r10 §4.1, audited as `plugin.compat` rejected (r10 §4.3), diagnostic BUSBAR-6013
+/// One refusal, printed as r10 §4.1 (no audit record is written for it), diagnostic BUSBAR-6013
 /// unless the code says otherwise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
