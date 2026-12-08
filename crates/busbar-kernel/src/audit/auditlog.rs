@@ -3226,6 +3226,24 @@ impl Drop for AdminDrainHold {
     }
 }
 
+/// Test-only: holds the native audit owner's drive lock (the one every drain and `flush_pending`
+/// takes first) on a task of its own until the returned sender is dropped or sent, so a flush
+/// started meanwhile cannot finish. Answers once the lock is held. Taken only under
+/// `ledger_test_guard`.
+#[cfg(test)]
+pub(crate) async fn hold_native_audit_drive() -> tokio::sync::oneshot::Sender<()> {
+    let native = native_owner(KIND_ID_AUDIT).expect("the native audit owner is installed");
+    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _driving = native.storage.driving.lock().await;
+        let _ = held_tx.send(());
+        let _ = release_rx.await;
+    });
+    held_rx.await.expect("the drive lock is taken");
+    release_tx
+}
+
 fn drain_pending_audit() {
     #[cfg(test)]
     if ADMIN_DRAIN_HELD.load(Ordering::SeqCst) {

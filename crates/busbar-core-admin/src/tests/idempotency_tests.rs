@@ -98,6 +98,42 @@ fn replay_expires_after_the_ttl_and_a_fresh_mint_is_then_allowed() {
     };
 }
 
+/// IDEMPOTENCY_TTL_SECS (the kernel's `persistence::recovery_api` constant, re-exported here) is
+/// 600 s: a committed answer written at t replays at t + 599 and at t + 600 it has expired, so the
+/// key reserves afresh.
+#[test]
+fn idempotency_ttl_secs_fires_at_its_published_value() {
+    assert_eq!(IDEMPOTENCY_TTL_SECS, 600);
+    assert_eq!(
+        IDEMPOTENCY_TTL_SECS,
+        busbar_kernel::persistence::recovery_api::IDEMPOTENCY_TTL_SECS
+    );
+    let written = 1_000;
+    let replayed: IdempotencyCache<String> = IdempotencyCache::new();
+    let k = key("alice", "idem-ttl-599");
+    match replayed.probe(k.clone(), written) {
+        Probe::Reserved(r) => r.commit("answer".to_string(), written),
+        _ => panic!("first sighting must reserve"),
+    }
+    match replayed.probe(k, written + 599) {
+        Probe::Replay(v) => assert_eq!(v, "answer"),
+        _ => panic!("599 s after it was written the answer still replays"),
+    }
+
+    let expired: IdempotencyCache<String> = IdempotencyCache::new();
+    let k = key("alice", "idem-ttl-600");
+    match expired.probe(k.clone(), written) {
+        Probe::Reserved(r) => r.commit("answer".to_string(), written),
+        _ => panic!("first sighting must reserve"),
+    }
+    match expired.probe(k, written + 600) {
+        Probe::Reserved(_) => {}
+        _ => {
+            panic!("600 s after it was written the answer has expired and the key reserves afresh")
+        }
+    }
+}
+
 #[test]
 fn create_and_rotate_scoped_keys_never_replay_each_other() {
     use crate::idempotency::{create_replay_key, rotate_replay_key};
