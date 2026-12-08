@@ -1106,14 +1106,16 @@ fn an_unverified_caller_never_reaches_the_no_default_answer() {
 }
 
 /// Binding (2): a NAMED destination answers exactly as before the ruling, on the same seat with
-/// no default: a name no route serves is Route (404), a held name the key is not granted is Scope
-/// (403), and the empty registration walk named by its own name is Scope (403), as today. Only
-/// the unnamed request moved.
+/// no default: a held name the key is not granted is Scope (403), and the empty registration walk
+/// named by its own name is Scope (403), as today. Only the unnamed request moved. A name no route
+/// serves is Scope (403) to a key whose grant does not reach it (v1.5.5 `pool_authorized` ran
+/// first: a key is never told whether a name it may not use exists) and Route (404) to a key whose
+/// grant does.
 #[test]
 fn named_destinations_on_a_seat_with_no_default_answer_as_before() {
     let routes = default_routes(&[]);
     for (unit, selector, answer) in [
-        (75, "nowhere", AdmissionError::Route),
+        (75, "nowhere", AdmissionError::Scope),
         (76, "q", AdmissionError::Scope),
         (77, "seat", AdmissionError::Scope),
     ] {
@@ -1127,6 +1129,11 @@ fn named_destinations_on_a_seat_with_no_default_answer_as_before() {
         named(&routes, 78, pool_scoped("scoped", &["p"]), "p"),
         None,
         "the granted walk still resolves"
+    );
+    assert_eq!(
+        named(&routes, 84, every_scope_key("every"), "nowhere"),
+        Some(AdmissionError::Route),
+        "a name no route serves, asked by a key whose grant reaches it, is not found"
     );
 }
 
@@ -1155,3 +1162,65 @@ mod one_walk;
 /// M10 SW-A1: the cold-path native ordinary terminal against today's checkpoint (dark until SW).
 #[path = "native_ordinary_cold_tests.rs"]
 mod native_ordinary_cold_tests;
+
+/// M5 (v1.5.5 `governance_guard`'s all-or-nothing pricing arm, ingress/mod.rs:376-390): on the
+/// fallback plane's seat (the one plane 1.5.5 shipped), a charging unit whose key's grant reaches
+/// a name no route holds, under a rate card that prices nothing by it, is `NoRate` (400), never
+/// not found.
+#[test]
+fn an_unheld_name_within_the_grant_on_a_priced_charging_fallback_seat_is_no_rate() {
+    crate::tests::bind_llm_plane_as("seat");
+    let routes = default_routes(&[]);
+    let (ctx, _lease) = context_with_key(85, every_scope_key("every"));
+    let walk = RequestWalk::new(&ctx).unwrap();
+    let answered = RequestAllocation::new(ctx, seat_priced(), 100)
+        .unwrap()
+        .forward(&routes, &walk, Some("nowhere"))
+        .err();
+    // Read by its name, so this test builds before the refusal exists (red-proof).
+    assert_eq!(
+        format!("{answered:?}"),
+        "Some(NoRate)",
+        "an unpriced name the key may reach, under the seat's rate card, is no_rate"
+    );
+}
+
+/// M5: the grant judgement on a name no route holds agrees with the walk's own judgement of a
+/// held name, for the same key. A key the name is outside of (a listed grant, or a resource
+/// selection, which grants only its selected tuples) is answered Scope for a withheld known name
+/// and for an unknown one alike, so the answer never tells which names exist; a key whose grant
+/// reaches every name (`["*"]`) resolves a known name and is not found on an unknown one.
+#[test]
+fn an_unknown_name_and_a_withheld_known_one_get_the_same_scope_answer() {
+    let (routes, selected) = selected_rig("a");
+    for (unit, selector) in [(86, "b"), (87, "nowhere")] {
+        let (ctx, _lease) = context_with_key(unit, pool_scoped("scoped", &["a"]));
+        let walk = RequestWalk::new(&ctx).unwrap();
+        assert_eq!(
+            allocation(ctx)
+                .with_selection(Arc::clone(&selected))
+                .forward(&routes, &walk, Some(selector))
+                .err(),
+            Some(AdmissionError::Scope),
+            "a selection-scoped key naming {selector}"
+        );
+    }
+    let routes = default_routes(&[]);
+    for (unit, selector) in [(88, "q"), (89, "nowhere")] {
+        assert_eq!(
+            named(&routes, unit, pool_scoped("listed", &["p"]), selector),
+            Some(AdmissionError::Scope),
+            "a listed key naming {selector}"
+        );
+    }
+    assert_eq!(
+        named(&routes, 90, every_scope_key("every"), "p"),
+        None,
+        "a key granted every pool resolves a known name"
+    );
+    assert_eq!(
+        named(&routes, 91, every_scope_key("every"), "nowhere"),
+        Some(AdmissionError::Route),
+        "a key granted every pool is told an unknown name is not found"
+    );
+}
