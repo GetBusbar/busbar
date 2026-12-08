@@ -149,7 +149,8 @@ pub struct Plan {
     pub policy: bool,
     pub body: BodyAt,
     pub scope: JudgedAt,
-    /// Step 6, limits (group frozen, concurrency, windows): every unit, wherever money moves.
+    /// Step 6, limits (group frozen, concurrency, windows): every unit, wherever money moves, and a
+    /// walk's counted unit where none does.
     pub limits: JudgedAt,
     /// Step 7's money (price known, budget held): only a unit whose route charges a money unit
     /// (DESIGN-REFINE MONEY-DECLARED-UNITS). A counted unit still opens its unit at step 7, so its
@@ -189,16 +190,18 @@ pub fn plan_charged(admission: Admission, money: Money, charged: bool) -> Option
     };
     Some(match admission {
         // 0 1 2 3 4 5(kind) 7(open) 8[5(item) 6 7] 9 10: the grant's kind before the plane is
-        // called, the item it names at FORWARD.
+        // called, the item it names at FORWARD. A walk reaches a member whether or not money
+        // moves, and a member is admitted only on a unit, so a walk that moves no money is served as
+        // every walk is, on a counted unit: its grant and limits judged, no price, no budget, no fee.
         Admission::Walk => Plan {
             verify: VerifyBy::Chain,
             policy: true,
             body: BodyAt::AfterVerify,
             scope: JudgedAt::BeforeServe,
-            limits: limited(JudgedAt::InWalk),
+            limits: JudgedAt::InWalk,
             money: billed(JudgedAt::InWalk),
             upgrade: false,
-            serves: served(Authority::Walk),
+            serves: Authority::Walk,
         },
         // 0 1 2 3 4 5 6 7 8 9 10
         Admission::Selected => Plan {

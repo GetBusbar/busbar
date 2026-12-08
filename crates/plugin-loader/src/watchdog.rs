@@ -141,8 +141,9 @@ pub(crate) fn hard_limit_us(entry: u8, ceiling_us: u32) -> u32 {
 
 /// One watchdog tick: one `scan_held` over the slot table, every report handed to `SlotTable::hung`, then one
 /// pass over the open instances (`SlotTable::tend`: a stuck call that returned closes the instance its hang
-/// opened). The scan reports a method entry at its hard limit, not at its soft ceiling: a call that runs past
-/// the ceiling and returns changes no state.
+/// opened), then one over the leased slots' scrub sets (a secret value replaced or removed is freed, wiped, once
+/// its last reader let go, not at the instance's next rotation). The scan reports a method entry at its hard
+/// limit, not at its soft ceiling: a call that runs past the ceiling and returns changes no state.
 pub(crate) fn scan_once(table: &SlotTable) {
     busbar_plugin_sdk::host_side::watch::scan_held(
         |slot, entry| {
@@ -154,6 +155,9 @@ pub(crate) fn scan_once(table: &SlotTable) {
         },
     );
     table.tend(crate::instance::unix_now());
+    table
+        .scrubs()
+        .visit(busbar_plugin_sdk::host_side::scrub::Scrub::reclaim);
 }
 
 impl Drop for Watchdog {

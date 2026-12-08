@@ -615,23 +615,9 @@ pub(crate) fn blocked_response(blocked: &LimitBlocked) -> PlaneResponse {
 pub(crate) fn blocked_client(
     blocked: &LimitBlocked,
 ) -> (busbar_kernel::refusal::ClientRefusal, Option<u64>) {
-    use busbar_contract::caps::ReasonCode;
     let (status, _, message, retry_after) = busbar_kernel::ingress::limit_refusal("", blocked);
-    let reason = match blocked {
-        LimitBlocked::Limit {
-            metric: "budget", ..
-        } => ReasonCode::OverBudget,
-        LimitBlocked::Limit {
-            metric: "unpriced_class",
-            ..
-        } => ReasonCode::Unpriced,
-        LimitBlocked::Limit { .. } => ReasonCode::RateLimited,
-        LimitBlocked::Disabled(_) => ReasonCode::GroupFrozen,
-        LimitBlocked::MissingGroup(_) => ReasonCode::ScopeDenied,
-        LimitBlocked::Draining => ReasonCode::Drain,
-    };
     (
-        super::native_refusals::client(reason, status.as_u16(), message),
+        super::native_refusals::client(blocked.reason(), status.as_u16(), message),
         retry_after,
     )
 }

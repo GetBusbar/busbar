@@ -329,4 +329,8 @@ impl Books for Stated<'_> {
     fn live(&self) {
         self.books.live();
     }
+
+    fn far_end_failed(&self) {
+        self.books.far_end_failed();
+    }
 }

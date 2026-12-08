@@ -243,7 +243,7 @@ allow-git = [
     # The webrtc image's media stack: str0m 0.24.1 plus `set_fill` (Host-random ICE credentials), not yet
     # proposed upstream; exact revision in dist/default's [patch.crates-io] rows and lock.
     "https://github.com/MattJackson/str0m",
-    # DTLS: dimpl 0.9.0 plus the provider-random change (algesten/dimpl#219, merged, unreleased); exact revision in
+    # DTLS: dimpl 0.9.0 plus algesten/dimpl#217, #218 and #219 (merged, unreleased); exact revision in
     # the root, dist and crypto-backend [patch.crates-io] rows and locks.
     "https://github.com/MattJackson/dimpl",
     # tikv-jemalloc-ctl 0.6.1 on pastey instead of the unmaintained paste (tikv/jemallocator#189, merged, unreleased); test-only;

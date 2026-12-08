@@ -2303,6 +2303,123 @@ fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
     );
 }
 
+/// The published set-body bound is 16 384 bytes: a 200 answer whose body is exactly 16 384 bytes crosses with
+/// its head and end in one set; a body of 16 385 bytes crosses alone, its head before it and its end after it.
+#[test]
+fn set_body_max_admits_16384_bytes_and_refuses_16385() {
+    use busbar_plugin_sdk::records::{tag, Fixed, U32Rec, Writer as _};
+    assert_eq!(SET_BODY_MAX, 16_384);
+    let mut head = [0_u8; 64];
+    let len = {
+        let mut writer = Fixed::new(&mut head);
+        writer
+            .put_pod(tag::H_STATUS, &U32Rec { value: 200, _r: 0 })
+            .expect("the status");
+        writer.len()
+    };
+    let ok = head[..len].to_vec();
+    let mut slots = Slots::default();
+    let (tx, rx) = mpsc::channel(16);
+    slots.by_stream.insert(
+        1,
+        Slot {
+            pieces: rx,
+            ahead: None,
+            held: false,
+            head_sent: false,
+        },
+    );
+    let mut turn = || {
+        let slot = slots.by_stream.get_mut(&1).expect("the slot");
+        let first = slot
+            .ahead
+            .take()
+            .or_else(|| slot.pieces.try_recv().ok())
+            .expect("a piece");
+        let mut set = smallvec::SmallVec::<[Piece; 4]>::new();
+        set.push(first);
+        if let Some(next) = gather(&mut slots, 1, &mut set) {
+            slots.by_stream.get_mut(&1).expect("the slot").ahead = Some(next);
+        }
+        set.iter()
+            .map(|piece| (piece.piece, piece.bytes.len()))
+            .collect::<Vec<_>>()
+    };
+    let at_bound = vec![0x42_u8; 16_384];
+    for one in [
+        piece(E_HEAD, &ok),
+        piece(E_BODY, &at_bound),
+        piece(E_END, b""),
+    ] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(
+        turn(),
+        [(E_HEAD, ok.len()), (E_BODY, 16_384), (E_END, 0)],
+        "16 384 body bytes join the set"
+    );
+    let past = vec![0x42_u8; 16_385];
+    for one in [piece(E_HEAD, &ok), piece(E_BODY, &past), piece(E_END, b"")] {
+        tx.try_send(one).expect("queued");
+    }
+    assert_eq!(
+        turn(),
+        [(E_HEAD, ok.len())],
+        "16 385 body bytes do not join"
+    );
+    assert_eq!(turn(), [(E_BODY, 16_385)], "they cross alone");
+    assert_eq!(turn(), [(E_END, 0)]);
+}
+
+/// The published residue window is 60 s: an instance writes one residue row per window. The windows' edge is
+/// found to the nanosecond; a call one nanosecond before it is in the earlier window, the call at it begins a new
+/// one, which still holds 60 s less one nanosecond later and has ended at exactly 60 s.
+#[test]
+fn residue_window_s_holds_at_its_boundary() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    // Slots of this test's own (registry slots are < 2^24), one per comparison.
+    static NEXT: AtomicU32 = AtomicU32::new(0x00E0_0000);
+    let same_window = |a: Instant, b: Instant| {
+        let slot = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            crate::cold::conns::residue_due(slot, a),
+            "a fresh slot's first row"
+        );
+        !crate::cold::conns::residue_due(slot, b)
+    };
+    // Well past the process's epoch, whoever fixed it.
+    let base = Instant::now() + Duration::from_secs(3_600);
+    assert!(
+        !same_window(base, base + Duration::from_secs(60)),
+        "60 s later is always another window"
+    );
+    let (mut lo, mut hi) = (base, base + Duration::from_secs(60));
+    while hi - lo > Duration::from_nanos(1) {
+        let mid = lo + (hi - lo) / 2;
+        if same_window(base, mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let edge = hi;
+    assert!(
+        !same_window(edge - Duration::from_nanos(1), edge),
+        "the edge begins a window"
+    );
+    assert!(
+        same_window(
+            edge,
+            edge + Duration::from_secs(60) - Duration::from_nanos(1)
+        ),
+        "one nanosecond short of 60 s is the same window: no second row"
+    );
+    assert!(
+        !same_window(edge, edge + Duration::from_secs(60)),
+        "at exactly 60 s the window has ended: the next row is due"
+    );
+}
+
 #[tokio::test]
 async fn a_breach_of_the_output_model_writes_nothing_charges_the_instance_and_fails_every_open_answer(
 ) {

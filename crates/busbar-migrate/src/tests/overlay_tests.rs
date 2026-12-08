@@ -938,3 +938,39 @@ fn max_overlay_bytes_admits_n_and_refuses_n_plus_one() {
         "{refused}"
     );
 }
+
+/// Aikido 1349745091: a folded overlay is a protected file of its own. When it is a link, a key
+/// beside its real target is refused at the plan and at the write, before anything is sealed; a key
+/// in a directory of its own folds it.
+#[cfg(unix)]
+#[test]
+fn a_recovery_key_beside_the_real_target_of_a_linked_overlay_is_refused_before_sealing() {
+    let (scratch, real) = (Scratch::new(), Scratch::new());
+    let config = scratch.deployment(BASE);
+    let o = scratch.dir().join(DEFAULT_OVERLAY_FILENAME);
+    std::os::unix::fs::symlink(real.file("overlay", OVERLAY_G), &o).unwrap();
+    let mut plan = planned(&config).expect("a key outside both directories");
+    let key = real.dir().join("recovery");
+    std::fs::write(&key, [0x55; 32]).unwrap();
+    let beside = crate::Facts {
+        recovery_key_file: Some(key),
+        ..crate::scratch::facts()
+    };
+
+    let refused = crate::plan(&Inputs::new(&config, &beside, &accept))
+        .expect_err("the plan refuses a key beside the real overlay");
+    let text = refused.to_string();
+    assert!(text.contains("inside a protected directory"), "{text}");
+    let custody = std::mem::replace(&mut plan.facts, beside);
+    let refused =
+        write(&plan, &accept).expect_err("the write refuses a key beside the real overlay");
+    let text = refused.to_string();
+    assert!(text.contains("inside a protected directory"), "{text}");
+    assert!(o.is_symlink(), "the overlay was not moved");
+    assert!(!backup_path(&config).exists(), "nothing was sealed");
+
+    plan.facts = custody;
+    assert_eq!(write(&plan, &accept), Ok(Written::Stamped));
+    assert!(is_poison(&o));
+    assert!(overlay_backup(&o).is_file());
+}

@@ -17,13 +17,17 @@
 //! Its own binary: the allocation watch is its global allocator. No `unsafe`.
 #![forbid(unsafe_code)]
 
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use busbar_contract::plugin_settings::sugar_words::REWRITE_SUGAR;
 use busbar_contract::secret_ref::Sugars;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::plugin_config::Binder;
+use busbar_plugin_loader::instance::{ErrorBook, SlotRecord};
 use busbar_plugin_sdk::ffi::test_watch::{Freed, Watch};
+use busbar_plugin_sdk::host_side::scrub::Scrub;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::binder::ConfigBinder;
@@ -92,7 +96,9 @@ mod slow_fixture {
     impl busbar_plugin_sdk::plugin::Open for SlowHook {
         async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
             if SLOW.load(Ordering::SeqCst) {
-                std::thread::sleep(std::time::Duration::from_millis(350));
+                // Fifteen 100 ms ticks: ample for a slow runner (nextest runs each test in its own
+                // process, so no other test allocates in this scope).
+                std::thread::sleep(std::time::Duration::from_millis(1500));
             }
             Ok(SlowHook)
         }
@@ -213,6 +219,46 @@ fn the_watchdog_seeing_a_running_entry_leaves_no_block_live_in_the_scope() {
     slow_fixture::SLOW.store(true, std::sync::atomic::Ordering::SeqCst);
     let freed = WATCH.armed(CANARY, || check_and_open(&admit, CANARY));
     assert_clean(freed, CANARY);
+}
+
+/// A removed secret does not stay in memory until the instance's next rotation, which may never come: the process
+/// watchdog frees the snapshots a leased slot's scrub set replaced, wiped, within its ticks. The scope that only
+/// waits leaves exactly as many bytes live as the one that frees them itself (`Scrub::reclaim`).
+#[test]
+fn the_watchdog_frees_a_removed_secret_of_an_idle_instance() {
+    let process = busbar_plugin_loader::test_host::shared_process().expect("the process starts");
+    let live_after = |leased: bool| {
+        let scrub = Arc::new(Scrub::new());
+        let _lease = leased.then(|| {
+            let record = SlotRecord {
+                kind: KindCode::Store,
+                name: Arc::from("idle"),
+                scrub: Arc::clone(&scrub),
+                errors: &ErrorBook::None,
+                undeclared_warned: AtomicBool::new(false),
+            };
+            process.slots().alloc(record, &[0; 64])
+        });
+        let freed = WATCH.armed(CANARY, || {
+            scrub.register(1, &[CANARY]);
+            scrub.forget(1);
+            if leased {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+            } else {
+                scrub.reclaim();
+            }
+        });
+        assert_eq!(freed.blocks_containing_canary, 0, "{freed:?}");
+        freed.alloc_bytes as i128 - freed.bytes as i128
+    };
+    // The first run makes what the process keeps.
+    live_after(false);
+    let reclaimed = live_after(false);
+    assert_eq!(
+        live_after(true),
+        reclaimed,
+        "the removed secret's snapshot is still in memory"
+    );
 }
 
 /// The watchdog's first tick has run when the process resources exist: a scope armed straight after them, spanning
