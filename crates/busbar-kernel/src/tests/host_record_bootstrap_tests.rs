@@ -447,3 +447,62 @@ async fn native_bootstrap_unknown_grants_nothing_and_retains_original_attempt() 
         matches!(store.retry(pending[0]).await.unwrap().result,SubmitResult::Decided(decision) if matches!(decision.as_ref(),NativeDecision::Applied(_)))
     );
 }
+
+/// BUSBAR-8021: an entitlement check naming a scope kind the plane's tail did not declare is denied
+/// and logged once per check at debug with the instance and the kind; a declared kind logs nothing.
+#[test]
+fn an_entitlement_check_for_an_undeclared_scope_kind_is_denied_and_logs_busbar_8021() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    #[derive(Clone, Default)]
+    struct Lines(Arc<std::sync::Mutex<Vec<String>>>);
+    struct Text<'a>(&'a mut String);
+    impl tracing::field::Visit for Text<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+            let _ = write!(self.0, " {}={:?}", field.name(), value);
+        }
+    }
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
+        fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            let mut line = String::new();
+            e.record(&mut Text(&mut line));
+            self.0.lock().unwrap().push(line);
+        }
+    }
+
+    let fixture = Fixture::new();
+    let host = fixture.host();
+    host.admit_sync(
+        &fixture.instance,
+        InstanceFacts {
+            scope_kinds: vec!["record-quota-bootstrap".into(), "declared-8021".into()],
+            ..facts()
+        },
+    )
+    .unwrap();
+    let caller = fixture.caller();
+    let lines = Lines::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let coded = || {
+        lines
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains("diag=BUSBAR-8021"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+
+    assert!(!host.entitled(&caller, None, "declared-8021:x"));
+    assert!(coded().is_empty(), "a declared kind logs nothing");
+    assert!(!host.entitled(&caller, None, "undeclared-8021:x"));
+    let after = coded();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(
+        after[0].contains("undeclared-8021") && after[0].contains(&fixture.instance),
+        "the log names the kind and the instance: {}",
+        after[0]
+    );
+}
