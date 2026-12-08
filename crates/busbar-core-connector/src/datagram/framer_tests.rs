@@ -118,6 +118,49 @@ impl FarCert {
         FarCert { key, der }
     }
 
+    /// A valid certificate over a facade-minted key whose DER is exactly `target` bytes: DNS names like
+    /// [`FarCert::large`]'s, their count and last length chosen until the (randomly sized) signature lets the
+    /// total land on `target`.
+    pub(crate) fn of_len(target: usize) -> FarCert {
+        let FarCert { key, der } = FarCert::plain();
+        let own = x509_cert::Certificate::from_der(&der).expect("the facade's certificate");
+        let point = own
+            .tbs_certificate()
+            .subject_public_key_info()
+            .subject_public_key
+            .raw_bytes();
+        // `budget` is the bytes the DNS names take in the certificate: a 24-character name takes 26, a
+        // k-character one k + 2. It is corrected by what the last certificate missed `target` by (the
+        // signature's DER size varies from key to key) until one lands exactly.
+        let mut budget = 1700_usize;
+        for _ in 0..1000 {
+            let (mut whole, mut rest) = (budget / 26, budget % 26);
+            if (1..3).contains(&rest) {
+                whole -= 1;
+                rest += 26;
+            }
+            let mut names: Vec<String> = (0..whole)
+                .map(|n| format!("name-{n:03}.far-end.example"))
+                .collect();
+            if rest > 0 {
+                names.push("x".repeat(rest - 2));
+            }
+            let params = rcgen::CertificateParams::new(names).expect("certificate parameters");
+            let issuer_key = rcgen::KeyPair::generate().expect("an issuer key");
+            let issuer = rcgen::Issuer::from_params(&params, &issuer_key);
+            let der = params
+                .signed_by(&Point(point), &issuer)
+                .expect("a certificate")
+                .der()
+                .to_vec();
+            if der.len() == target {
+                return FarCert { key, der };
+            }
+            budget = (budget + target).saturating_sub(der.len());
+        }
+        panic!("no certificate of {target} bytes of DER");
+    }
+
     /// The certificate's SHA-256, as a session states it.
     pub(crate) fn digest(&self) -> [u8; 32] {
         crypto::sha256(&self.der)
