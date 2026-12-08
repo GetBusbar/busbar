@@ -11,3 +11,6 @@ The trailer only counts when it names a ruling the owner signed:
 The check verifies the signature with `ssh-keygen -Y verify -I busbar-release -n busbar-release` against
 `release/allowed_signers`, using the trust file as it stood before the push.
 Two rulings given before this registry existed are admitted unsigned: OWNER-D_NEED-2026-12-02 and OWNER-ABI-RESTORE-2026-12-02.
+
+A commit already merged without a trailer can't be amended. It is admitted only by a ruling the owner signed that names
+its full commit id on a line of its words: `admits: <40 hex digits>`. A grandfathered id admits nothing.
