@@ -775,3 +775,47 @@ fn canonical(v: &Value, out: &mut String, cx: &mut Cx) -> Outcome {
     }
     Ok(())
 }
+
+/// PD-LIM2TA: the evaluation depth limit at and over its boundary. The root schema is evaluated at
+/// depth 0, so the `MAX_DEPTH`-th nested schema is the one at depth `MAX_DEPTH - 1`.
+#[cfg(test)]
+mod lim_tests {
+    use super::*;
+
+    /// Evaluate the empty schema against `{}` as if nested at `depth`.
+    fn lim_evaluate_at(depth: usize) -> Outcome {
+        let check = super::super::SchemaCheck::new(b"{}").expect("the empty schema compiles");
+        let instance = crate::json::parse_typed(b"{}").expect("the instance parses");
+        let mut cx = Cx {
+            budget: BUDGET,
+            detail: true,
+        };
+        check.0.node(
+            check.0.root,
+            &instance,
+            &Path::ROOT,
+            &Path::ROOT,
+            &mut cx,
+            depth,
+        )
+    }
+
+    #[test]
+    fn lim_max_depth_schema_at_limit_accepted() {
+        assert!(
+            lim_evaluate_at(MAX_DEPTH - 1).is_ok(),
+            "the MAX_DEPTH-th nested schema is still evaluated"
+        );
+    }
+
+    #[test]
+    fn lim_max_depth_schema_over_limit_refused() {
+        assert!(
+            matches!(
+                lim_evaluate_at(MAX_DEPTH),
+                Err(Fail::Abort(reason)) if reason.contains("depth limit")
+            ),
+            "a schema nested past MAX_DEPTH aborts the whole check"
+        );
+    }
+}
