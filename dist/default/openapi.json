@@ -13281,6 +13281,13 @@
         },
         "noun": "migrate"
       },
+      "migrate.private_reach_added": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "migrate"
+      },
       "migrate.ungoverned_binding_added": {
         "data_schema": {
           "additionalProperties": true,
