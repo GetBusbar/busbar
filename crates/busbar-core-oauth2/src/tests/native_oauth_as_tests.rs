@@ -456,3 +456,50 @@ fn registrations_per_window_holds_at_its_boundary() {
         break;
     }
 }
+
+thread_local! {
+    /// The monotonic reading (nanoseconds) the registration budget takes on this thread, when a test
+    /// sets one; unset, it reads the node's monotonic clock.
+    pub(super) static REGISTRATION_NOW_NS: std::cell::Cell<Option<u64>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// LIM-REGISTRATION_WINDOW: the registration budget's window is the library's `DEFAULT_WINDOW`
+/// (60 s). A window spent to its 60 refuses one nanosecond before it ends and admits again at
+/// exactly 60 s after it opened.
+#[test]
+fn the_registration_window_turns_at_exactly_the_librarys_default_window() {
+    let window_ns = u64::try_from(oauth_as::rate_limit::DEFAULT_WINDOW.as_nanos())
+        .expect("the window fits a u64 of nanoseconds");
+    assert_eq!(window_ns, 60_000_000_000, "the library's window is 60 s");
+    let registrations = Arc::new(super::Registrations::default());
+    let throttle = super::serve::Throttle {
+        limiter: Arc::default(),
+        registrations: Arc::clone(&registrations),
+    };
+    let admitted_at = |now_ns: u64| {
+        REGISTRATION_NOW_NS.with(|now| now.set(Some(now_ns)));
+        matches!(
+            oauth_as::RateLimiter::check(&throttle, oauth_as::Attempt::ClientRegistration),
+            oauth_as::RateLimitDecision::Allow
+        )
+    };
+    // One window past the first: it opens at 7 windows.
+    let opens = 7 * window_ns;
+    for n in 1..=60 {
+        assert!(
+            admitted_at(opens),
+            "registration {n} of the window is admitted"
+        );
+    }
+    assert!(!admitted_at(opens), "the 61st in the window is refused");
+    assert!(
+        !admitted_at(opens + window_ns - 1),
+        "one nanosecond before the window ends it is the same window: refused"
+    );
+    assert!(
+        admitted_at(opens + window_ns),
+        "at exactly the window's length after it opened a new window admits"
+    );
+    REGISTRATION_NOW_NS.with(|now| now.set(None));
+}
