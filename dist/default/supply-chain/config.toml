@@ -24,7 +24,7 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 
 [policy.dimpl]
 audit-as-crates-io = true
-notes = "MattJackson/dimpl fork at d9acece (branch busbar/0.9.0-provider-random): dimpl 0.9.0 (tag c17b3b8) plus one change, every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng (and the rust-crypto provider, whose SecureRandom is rand's SysRng), neither of which Busbar enables (core #288, DATAGRAM-CARRIER D3); upstream as algesten/dimpl#219 (merged, unreleased). See the dimpl exemption."
+notes = "MattJackson/dimpl fork at 472c6c5 (branch pin/0.9.0-backports): dimpl 0.9.0 (tag c17b3b8) plus three upstream changes merged after it (algesten/dimpl#217, #218, #219), the last of them every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng (and the rust-crypto provider, whose SecureRandom is rand's SysRng), neither of which Busbar enables (core #288, DATAGRAM-CARRIER D3); all three are unreleased. See the dimpl exemption."
 
 [policy.granit-parser]
 audit-as-crates-io = true
@@ -67,11 +67,11 @@ notes = "Unchanged sonic-simd 0.1.4 from the sonic-rs fork repository; see the s
 
 [policy.str0m]
 audit-as-crates-io = true
-notes = "MattJackson/str0m fork at 2457006 (str0m 0.24.1 plus `set_fill`, the Host random source for ICE credentials); not yet proposed upstream. See the str0m exemption."
+notes = "MattJackson/str0m fork at 83c5134 (branch pin/0.24.1-backports: str0m 0.24.1 plus `set_fill`, the Host random source for ICE credentials, not yet upstream, crates.io sctp-proto 0.11.0 and three upstream commits). See the str0m exemption."
 
 [policy.str0m-proto]
 audit-as-crates-io = true
-notes = "str0m-proto 0.7.0 from the MattJackson/str0m fork at 2457006, the crate that gains `set_fill`; see the str0m exemption."
+notes = "str0m-proto 0.7.0 from the MattJackson/str0m fork at 83c5134, the crate that gains `set_fill`; see the str0m exemption."
 
 [policy.tungstenite]
 audit-as-crates-io = true
@@ -280,9 +280,9 @@ criteria = "safe-to-deploy"
 notes = "ed25519-dalek 3 line (busbar's ONE Ed25519; deny.toml [bans]): replaces the exempted ed25519-dalek 2 stack to drop der 0.7/pkcs8 0.10; no imported audit covers this version yet."
 
 [[exemptions.dimpl]]
-version = "0.9.0@git:d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6"
+version = "0.9.0@git:472c6c5667ac6dd24ea9ede9f447575a4c329d11"
 criteria = "safe-to-deploy"
-notes = "Allow-listed MattJackson/dimpl fork revision d9acece: dimpl 0.9.0 plus the provider-random change (algesten/dimpl#219, merged after 0.9.0, unreleased). No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases the change (0.9.1) or an imported audit covers it."
+notes = "Allow-listed MattJackson/dimpl fork revision 472c6c5: dimpl 0.9.0 plus algesten/dimpl#217, #218 and #219 (the provider-random change), merged after 0.9.0, unreleased. No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases them (0.9.1) or an imported audit covers it."
 
 [[exemptions.displaydoc]]
 version = "0.2.6"
@@ -463,7 +463,7 @@ version = "2.12.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.is]]
-version = "0.11.1@git:c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+version = "0.11.1@git:83c513483d114174c5bd3de2af4c521cad53dc50"
 criteria = "safe-to-deploy"
 notes = "Unchanged is 0.11.1 from the allow-listed MattJackson/str0m fork revision (str0m 0.24.1 plus `set_fill`), required by the linked webrtc image. No self-audit is claimed."
 
@@ -999,12 +999,12 @@ criteria = "safe-to-run"
 notes = "Test-only allocation counter: a dev-dependency of the root tests the distribution builds (a68e05861e). The workspace root already exempts the same version. No self-audit is claimed."
 
 [[exemptions.str0m]]
-version = "0.24.1@git:c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+version = "0.24.1@git:83c513483d114174c5bd3de2af4c521cad53dc50"
 criteria = "safe-to-deploy"
-notes = "Allow-listed MattJackson/str0m fork revision: str0m 0.24.1 plus one commit adding `str0m_proto::set_fill` (the media stack's random source points at the host, so every ICE credential is Host-random). Not yet proposed upstream. Required by the linked webrtc image. No self-audit is claimed."
+notes = "Allow-listed MattJackson/str0m fork revision: str0m 0.24.1 plus `str0m_proto::set_fill` (the media stack's random source points at the host, so every ICE credential is Host-random; not yet upstream) and the changes the policy note lists. Required by the linked webrtc image. No self-audit is claimed."
 
 [[exemptions.str0m-proto]]
-version = "0.7.0@git:c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+version = "0.7.0@git:83c513483d114174c5bd3de2af4c521cad53dc50"
 criteria = "safe-to-deploy"
 notes = "str0m-proto 0.7.0 at the allow-listed MattJackson/str0m fork revision, the crate that gains `set_fill`; see the str0m exemption. No self-audit is claimed."
 

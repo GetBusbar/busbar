@@ -1392,3 +1392,66 @@ async fn no_socket_at_the_path_is_refused() {
         Some(NeedErr::Unavailable)
     );
 }
+
+/// The published trust-sweep interval is 3 600 s: an owner's hourly maintenance has not swept one second
+/// before the hour (an anchor that expired since boot still serves its destination at 3 599 s) and has at
+/// exactly 3 600 s (the anchor is withdrawn and the destination refused).
+#[tokio::test(start_paused = true)]
+async fn sweep_every_is_exactly_its_published_value() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    assert_eq!(crate::tls::store::SWEEP_EVERY, Duration::from_secs(3_600));
+    let key = rcgen::KeyPair::generate().expect("key");
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "Sweep CA");
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2021, 1, 1);
+    let pem = params.self_signed(&key).expect("self-signed").pem();
+    let cfg = busbar_contract::yaml::from_str(&format!(
+        "roots: none\ndestinations:\n  - match: upstream.test\n    trust_anchors: [{pem:?}]\n"
+    ))
+    .expect("TLS config");
+    // Valid at boot (2020-06-01), long expired by the wall clock the sweep reads.
+    let booted = UNIX_EPOCH + Duration::from_secs(1_590_969_600);
+    let trust = Arc::new(
+        crate::tls::store::TrustStore::build(&cfg, booted, &|_| None).expect("valid at boot"),
+    );
+    let start = tokio::time::Instant::now();
+    let owner =
+        super::super::network::BootstrapConnector::new(super::super::network::NetworkInputs {
+            runtime: tokio::runtime::Handle::current(),
+            guard: crate::guard::Guard::default().freeze(),
+            resolver: Arc::new(crate::guard::SystemResolver),
+            trust: Arc::clone(&trust),
+            proxy: None,
+            resolution: busbar_kernel::config::tls::ProxyResolution::Local,
+            observations: Arc::default(),
+        });
+    tokio::task::yield_now().await;
+    assert!(SystemTime::now() > UNIX_EPOCH + Duration::from_secs(1_609_459_200));
+    tokio::time::sleep(Duration::from_secs(3_599)).await;
+    assert!(
+        trust.config_for("upstream.test").is_ok(),
+        "one second before the hour nothing was swept"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut withdrawn = false;
+    for _ in 0..1_000 {
+        if matches!(
+            trust.config_for("upstream.test"),
+            Err(crate::tls::store::TrustRefusal::Withdrawn(_))
+        ) {
+            withdrawn = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        withdrawn,
+        "at exactly the hour the sweep withdrew the anchor"
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(3_600));
+    drop(owner);
+}

@@ -10,6 +10,12 @@ use std::sync::{Arc, RwLock};
 
 pub const TOKEN_PREFIX: &str = "bbk_";
 
+/// THE token expiry predicate: a token whose `exp` is `exp` is expired at `now` (Unix seconds).
+/// Every judgement of a signed token's expiry reads this one comparison.
+pub(crate) fn expired(exp: u64, now: u64) -> bool {
+    exp <= now
+}
+
 pub(crate) const TICKET_AUDIENCE: &str = "busbar:ticket";
 
 const ED25519_KEY_INFO_PREFIX: [u8; 12] = [
@@ -414,7 +420,7 @@ impl VerifiedToken {
         expected_aud: Option<&str>,
     ) -> Result<(), super::current_credential::CurrentCredentialRefusal> {
         use super::current_credential::CurrentCredentialRefusal;
-        if self.claims.exp <= now {
+        if expired(self.claims.exp, now) {
             return Err(CurrentCredentialRefusal::Expired);
         }
         if self.claims.aud.as_deref() != expected_aud {
@@ -444,10 +450,22 @@ impl TokenVerifier {
         now: u64,
         expected_aud: Option<&str>,
     ) -> Result<TokenClaims, VerifyError> {
+        self.verify_signed(token, Some(now), AudienceRule::Exact(expected_aud))
+    }
+
+    /// The claims of `token` with its prefix, signature, `kid` and `rule`'s audience checked, and
+    /// its expiry judged at `expiry_clock`. `None` sets the expiry (the one time check) aside: for
+    /// a failure-path read of why a credential was refused, never for an admission.
+    pub(crate) fn verify_signed(
+        &self,
+        token: &str,
+        expiry_clock: Option<u64>,
+        rule: AudienceRule<'_>,
+    ) -> Result<TokenClaims, VerifyError> {
         let body = token
             .strip_prefix(TOKEN_PREFIX)
             .ok_or(VerifyError::Malformed)?;
-        self.verify_body(body, now, expected_aud)
+        self.verify_body_at(body, expiry_clock, Expected::Rule(rule))
     }
 
     pub(super) fn verify_retained(
@@ -456,29 +474,13 @@ impl TokenVerifier {
         now: u64,
         rule: AudienceRule<'_>,
     ) -> Result<VerifiedToken, VerifyError> {
-        let body = token
-            .strip_prefix(TOKEN_PREFIX)
-            .ok_or(VerifyError::Malformed)?;
-        let claims = self.verify_body_at(body, Some(now), Expected::Rule(rule))?;
+        let claims = self.verify_signed(token, Some(now), rule)?;
         let public_key = self
             .keys
             .get(&claims.kid)
             .ok_or(VerifyError::UnknownKid)?
             .to_bytes();
         Ok(VerifiedToken { claims, public_key })
-    }
-
-    pub(crate) fn verify_body(
-        &self,
-        body: &str,
-        now: u64,
-        expected_aud: Option<&str>,
-    ) -> Result<TokenClaims, VerifyError> {
-        self.verify_body_at(
-            body,
-            Some(now),
-            Expected::Rule(AudienceRule::Exact(expected_aud)),
-        )
     }
 
     pub(crate) fn verify_ticket_body(
@@ -514,7 +516,7 @@ impl TokenVerifier {
         key.verify_strict(&payload, &sig_arr)
             .map_err(|_| VerifyError::BadSignature)?;
 
-        if expiry_clock.is_some_and(|now| claims.exp <= now) {
+        if expiry_clock.is_some_and(|now| expired(claims.exp, now)) {
             return Err(VerifyError::Expired);
         }
 

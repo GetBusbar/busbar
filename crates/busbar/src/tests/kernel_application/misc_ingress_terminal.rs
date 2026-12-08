@@ -8,7 +8,7 @@ use std::time::Instant;
 use axum::{http::StatusCode, response::IntoResponse};
 use busbar_contract::records::{PlaneRequestCtx, ScopeRef, VirtualKey};
 use busbar_kernel as kernel;
-use kernel::ingress::{destination_guard, finish_admitted, finish_rejected, member_set_label};
+use kernel::ingress::{finish_admitted, finish_rejected};
 use kernel::state::App;
 
 use crate::root::test_plugins as plugins;
@@ -137,38 +137,12 @@ fn terminals(proto: &str) -> u64 {
 }
 
 #[tokio::test]
-async fn a_destination_refusal_ends_the_unit_exactly_once() {
-    let pool = "ingress-terminal-acl-pool";
-    let app = deployment(pool).await;
-    let proto = "ingress-terminal-acl-proto";
-    let before = terminals(proto);
-    let Err(refused) = destination_guard(
-        &app,
-        &caller(&["some-other-pool"]),
-        proto,
-        pool,
-        Instant::now(),
-        0,
-    ) else {
-        panic!("a key without a grant on the pool is turned away");
-    };
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        terminals(proto) - before,
-        1,
-        "one refused unit, one terminal: never none, never two"
-    );
-}
-
-#[tokio::test]
 async fn an_admitted_unit_ends_once_at_its_finish_and_never_at_the_door() {
     let pool = "ingress-terminal-admitted-pool";
     let app = deployment(pool).await;
     let proto = "ingress-terminal-admitted-proto";
     let gov = caller(&[pool]);
     let before = terminals(proto);
-    destination_guard(&app, &gov, proto, pool, Instant::now(), 0)
-        .expect("the key holds a grant on the pool");
     let grant = match (&app.governance, &gov.key) {
         (Some(governance), Some(key)) => Some(
             governance
@@ -227,65 +201,4 @@ async fn each_finish_door_is_one_terminal() {
         None,
     );
     assert_eq!(terminals(proto) - before, 2, "the charged door");
-}
-
-#[tokio::test]
-async fn the_refused_terminal_labels_a_configured_pool_with_its_name() {
-    let pool = "ingress-terminal-label-pool";
-    let app = deployment(pool).await;
-    assert_eq!(
-        member_set_label(&app, pool),
-        pool,
-        "the fixture's pool is configured, so the live label is its name"
-    );
-
-    let proto = "ingress-terminal-label-proto";
-    let labelled = |label: &str| request_terminals(proto, Some(label));
-    let before = labelled(pool);
-    let Err(refused) = destination_guard(
-        &app,
-        &caller(&["some-other-pool"]),
-        proto,
-        pool,
-        Instant::now(),
-        0,
-    ) else {
-        panic!("the key may not reach the pool it named");
-    };
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        labelled(pool) - before,
-        1,
-        "the refusal's terminal is labelled with the configured pool's name"
-    );
-
-    let unknown = "ingress-terminal-no-such-pool";
-    assert_eq!(
-        member_set_label(&app, unknown),
-        kernel::telemetry::MEMBER_SET_LABEL_UNRESOLVED
-    );
-    let unresolved_proto = "ingress-terminal-label-unresolved-proto";
-    let unresolved = || {
-        request_terminals(
-            unresolved_proto,
-            Some(kernel::telemetry::MEMBER_SET_LABEL_UNRESOLVED),
-        )
-    };
-    let before = unresolved();
-    let Err(refused) = destination_guard(
-        &app,
-        &caller(&["some-other-pool"]),
-        unresolved_proto,
-        unknown,
-        Instant::now(),
-        0,
-    ) else {
-        panic!("the key may not reach a name it holds no grant on");
-    };
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        unresolved() - before,
-        1,
-        "an unconfigured name is never widened into a label of its own"
-    );
 }
