@@ -785,7 +785,6 @@ fn a_plane_config_does_not_use_is_never_opened() {
         Build {
             scan: Some(Scan {
                 policy: policy.clone(),
-                data_dir: None,
                 dir: Some(&dir),
             }),
         },
