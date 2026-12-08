@@ -2183,3 +2183,47 @@ fn client_message_clone_shares_payload_storage() {
     );
     assert_eq!(*flags, 7);
 }
+
+/// EGRESS_CLASS_MAX is 4: a JUDGE in a `request` answer naming egress class 4 is taken as an
+/// intent, and one naming class 5 is the plane's fault (BadJudge), nothing taken.
+#[test]
+fn egress_class_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::EGRESS_CLASS_MAX, 4);
+    let judged = |class: u32| {
+        let effects = Emitted::default();
+        let mut once = super::Once::default();
+        let mut answer = super::Answer::default();
+        answer.take(
+            &PlaneOut::Judge {
+                check: 4,
+                class,
+                flags: 0,
+                dest: "example.com",
+            },
+            Origin::Request,
+            &mut once,
+            &effects,
+        );
+        (answer.violation, answer.intents.len())
+    };
+    assert_eq!(judged(4), (None, 1), "class 4 is judged");
+    assert_eq!(
+        judged(5),
+        (Some(Violation::BadJudge), 0),
+        "class 5 is the plane's fault"
+    );
+}
+
+/// LOGGED_NAME_MAX is 64: a plane-written name of 64 bytes is logged whole, one of 65 is cut to its
+/// first 64, and a cut never splits a character (a two-byte character straddling byte 64 is dropped).
+#[test]
+fn logged_name_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::LOGGED_NAME_MAX, 64);
+    let at = "n".repeat(64);
+    assert_eq!(super::bounded(&at), at.as_str());
+    let over = "n".repeat(65);
+    assert_eq!(super::bounded(&over), &over[..64]);
+    let straddling = format!("{}é", "n".repeat(63));
+    assert_eq!(straddling.len(), 65);
+    assert_eq!(super::bounded(&straddling), "n".repeat(63));
+}

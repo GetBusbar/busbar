@@ -3037,6 +3037,8 @@ mod forward_span {
         span: Option<Box<str>>,
         heads: Vec<HeadSpan>,
         fact_keys: Vec<(u32, u32, Box<str>)>,
+        /// Every admin call it was made: (op, deadline, the monotonic reading it was handed).
+        admin_calls: Mutex<Vec<(u32, std::time::Instant, u64)>>,
     }
 
     impl Stub {
@@ -3055,6 +3057,7 @@ mod forward_span {
                 span: None,
                 heads: Vec::new(),
                 fact_keys: Vec::new(),
+                admin_calls: Mutex::default(),
             }
         }
     }
@@ -3181,10 +3184,14 @@ mod forward_span {
         }
         fn admin<'a>(
             &'a self,
-            _: CallCx,
-            _: u32,
+            cx: CallCx,
+            op: u32,
             _: &'a [u8],
         ) -> BoxFut<'a, Result<Vec<u8>, PortError>> {
+            self.admin_calls
+                .lock()
+                .unwrap()
+                .push((op, cx.deadline, cx.mono_ns));
             Box::pin(async { Err(refused()) })
         }
     }
@@ -3825,5 +3832,71 @@ mod forward_span {
             ),
         );
         assert!(summaries.0.lock().unwrap().is_empty());
+    }
+
+    /// CARRIER_END_GRACE is 5 s: the plane is told a carrier ended once, by `admin(ADMIN_CARRIER_END)`
+    /// naming the carrier, with a deadline exactly 5 s after the one monotonic reading it is handed
+    /// (not 4 s, not 6 s).
+    #[tokio::test]
+    async fn carrier_end_grace_fires_at_its_published_value() {
+        assert_eq!(super::CARRIER_END_GRACE, std::time::Duration::from_secs(5));
+        let stub = Arc::new(Stub::on("/line"));
+        let driver = driver_of(Arc::clone(&stub) as Arc<dyn PlanePort>);
+        let carrier = std::num::NonZeroU64::new(9).expect("nonzero");
+        driver.carrier_ended(carrier).await;
+        let calls = stub.admin_calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1, "told once: {calls:?}");
+        let (op, deadline, mono_ns) = calls[0];
+        assert_eq!(op, busbar_plugin_sdk::plane::ADMIN_CARRIER_END);
+        let read = busbar_contract::mono_instant::instant_at(mono_ns);
+        assert_eq!(deadline, read + std::time::Duration::from_secs(5));
+        assert!(deadline > read + std::time::Duration::from_secs(4));
+        assert!(deadline < read + std::time::Duration::from_secs(6));
+    }
+
+    /// FORWARD_LABELS_MAX is 28: a plane declaring 28 label facts gets a `forward` callsite with
+    /// core's two fields and all 28 labels; one declaring 29 gets the first 28 (describe order) and
+    /// the 29th is not a field.
+    #[test]
+    fn forward_labels_max_admits_n_and_refuses_n_plus_one() {
+        use crate::plane_driver::timing::{FORWARD_LABELS_MAX, SPAN_FIELDS_MAX};
+        use busbar_plugin_sdk::plane::{FK_LABEL, FK_TEXT};
+        assert_eq!(FORWARD_LABELS_MAX, 28);
+        let forward_fields = |labels: usize, prefix: &str| -> Vec<String> {
+            let mut stub = Stub::on("/forward");
+            stub.fact_keys = (0..labels)
+                .map(|i| {
+                    (
+                        0x300 + u32::try_from(i).expect("small"),
+                        FK_TEXT | FK_LABEL,
+                        format!("{prefix}{i}").into(),
+                    )
+                })
+                .collect();
+            let driver = driver_of(Arc::new(stub));
+            let meta = driver
+                .spans
+                .forward
+                .meta
+                .get()
+                .expect("forward's callsite is built at bind");
+            meta.fields().iter().map(|f| f.name().to_owned()).collect()
+        };
+        let at = forward_fields(28, "at");
+        assert_eq!(
+            at.len(),
+            2 + 28,
+            "core's two fields and all 28 labels: {at:?}"
+        );
+        assert!(at.contains(&"at27".to_owned()));
+        let over = forward_fields(29, "over");
+        assert_eq!(
+            over.len(),
+            2 + 28,
+            "the 29th label is not a field: {over:?}"
+        );
+        assert!(over.contains(&"over27".to_owned()));
+        assert!(!over.contains(&"over28".to_owned()));
+        assert!(over.len() <= SPAN_FIELDS_MAX);
     }
 }

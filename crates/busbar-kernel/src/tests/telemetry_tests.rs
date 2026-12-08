@@ -1770,3 +1770,90 @@ fn each_plane_labels_its_own_series_with_its_own_words() {
         3
     );
 }
+
+/// HIST_PARK_BUDGET_BYTES is 8 MiB: the park table holds 16 full buffers of 65536 samples
+/// (16 x 65536 x 8 bytes = 8 MiB exactly). Sixteen full buffers (eight slots, two each) all park
+/// and none replays on the request thread; the seventeenth, on a ninth slot with none of its own
+/// parked, replays there and is counted.
+///
+/// The park table is process-wide and any other case's snapshot empties it: like the walk above,
+/// the case runs in a fresh process of this test binary that runs only it.
+#[test]
+fn hist_park_budget_bytes_admits_n_and_refuses_n_plus_one() {
+    const NAME: &str = "telemetry::tests::hist_park_budget_bytes_admits_n_and_refuses_n_plus_one";
+    const OWN_PROCESS: &str = "BUSBAR_TELEMETRY_PARK_BUDGET_OWN_PROCESS";
+    if std::env::var_os(OWN_PROCESS).is_some_and(|child| child == NAME) {
+        park_budget_walk();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", NAME, "--test-threads=1", "--nocapture"])
+        .env(OWN_PROCESS, NAME)
+        .output()
+        .expect("run this test in its own process");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
+        "{NAME} in its own process: {}\n{stdout}\n{stderr}",
+        out.status
+    );
+}
+
+fn park_budget_walk() {
+    const REPLAYS: &str = "busbar_telemetry_overflow_replays_total";
+    assert_eq!(HIST_PARK_BUDGET_BYTES, 8 * 1024 * 1024);
+    assert_eq!(HIST_PARK_MAX_BUFFERS, 16);
+    assert_eq!(
+        HIST_PARK_MAX_BUFFERS * HIST_DRAIN_THRESHOLD * std::mem::size_of::<f64>(),
+        HIST_PARK_BUDGET_BYTES
+    );
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    // As in the walk above: no maintenance tick may empty the park table between the fills.
+    let _no_maintenance_tick = crate::telemetry::drain_serial::lock();
+    let slots: Vec<HistogramSlot> = (0..9)
+        .map(|i| {
+            let slot = histogram_slot(
+                crate::snapshot::REQUEST_DURATION_SECONDS,
+                &[
+                    ("ingress_protocol", "acme"),
+                    ("pool", &format!("tel-park-cap-{i}-pool")),
+                ],
+            );
+            assert!(slot.is_valid(), "slot table must not be full in tests");
+            slot
+        })
+        .collect();
+    let replays0 = metric_sum(REPLAYS, &[]).round() as u64;
+    let (at_budget, past_budget) = std::thread::spawn(move || {
+        for slot in &slots[..8] {
+            for _ in 0..2 * HIST_DRAIN_THRESHOLD {
+                slot.record(0.25);
+            }
+        }
+        let at_budget = bank_internals::REQUEST_THREAD_RECORDS.with(std::cell::Cell::get);
+        for _ in 0..HIST_DRAIN_THRESHOLD {
+            slots[8].record(0.25);
+        }
+        let past_budget = bank_internals::REQUEST_THREAD_RECORDS.with(std::cell::Cell::get);
+        (at_budget, past_budget)
+    })
+    .join()
+    .expect("the recording thread exits cleanly");
+    assert_eq!(
+        at_budget, 0,
+        "sixteen full buffers (8 MiB) all park: none replays on the request thread"
+    );
+    assert_eq!(
+        past_budget, HIST_DRAIN_THRESHOLD as u64,
+        "the seventeenth buffer, past the 8 MiB budget, replays on the request thread"
+    );
+    let replays = metric_sum(REPLAYS, &[]).round() as u64;
+    assert_eq!(
+        replays - replays0,
+        1,
+        "the one replay past the budget is counted"
+    );
+}

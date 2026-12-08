@@ -890,3 +890,11 @@ async fn permit_wait_is_exactly_its_published_value() {
     );
     drop(all);
 }
+
+/// FETCH_TIMEOUT is 10 s: the document need and every open of a document state a 10000 ms timeout
+/// to the connector (the fetch's own read deadline is the same 10 s).
+#[test]
+fn fetch_timeout_fires_at_its_published_value() {
+    assert_eq!(FETCH_TIMEOUT, std::time::Duration::from_secs(10));
+    assert_eq!(document_need().timeout_ms, 10_000);
+}

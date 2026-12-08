@@ -2813,3 +2813,23 @@ fn key_hash_is_stable_and_shared_with_sticky_routing() {
         crate::plane_driver::sticky_hash(b"session-abc")
     );
 }
+
+/// DEFAULT_ERROR_RATE_WINDOW_S is 30 s: an error recorded at second t is in a lane's error rate
+/// read at t + 30 (the window reaches back 30 s) and out of it at t + 31.
+#[test]
+fn default_error_rate_window_s_holds_at_its_boundary() {
+    assert_eq!(super::in_memory::DEFAULT_ERROR_RATE_WINDOW_S, 30);
+    let all_errors = |rate: Option<f64>| rate.is_some_and(|r| (r - 1.0).abs() < 1e-9);
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    seed_outcome(&store, 0, 1000, true);
+    assert!(all_errors(store.error_rate_in("", 0, 1000)));
+    assert!(
+        all_errors(store.error_rate_in("", 0, 1030)),
+        "30 s on, the error is still in the window"
+    );
+    assert_eq!(
+        store.error_rate_in("", 0, 1031),
+        None,
+        "31 s on, the window holds no outcome"
+    );
+}
