@@ -513,3 +513,31 @@ fn usage_observations_in_a_plane_block_is_refused_at_load_with_its_remedy() {
     deploy_from_yaml_str("xyz:\n  greeting: hi\n", &grammar(&["xyz"]))
         .expect("the same block without the key loads");
 }
+
+/// THREAT_MODEL T6: `expected_units` has no default. A plane block that does not set it lifts no
+/// expectation, so the plane opens with none and its requests reserve nothing; one that sets it
+/// lifts exactly what it wrote.
+#[test]
+fn a_plane_block_without_expected_units_lifts_no_expectation() {
+    bind_xyz();
+    let without = deploy_from_yaml_str("xyz:\n  greeting: hi\n", &grammar(&["xyz"]))
+        .expect("a block without the key loads");
+    assert!(
+        without.plane_expected_units.is_empty(),
+        "no expectation is assumed: {:?}",
+        without.plane_expected_units
+    );
+    let with = deploy_from_yaml_str(
+        "xyz:\n  greeting: hi\n  expected_units: { calls: 2 }\n",
+        &grammar(&["xyz"]),
+    )
+    .expect("a block with the key loads");
+    assert_eq!(
+        with.plane_expected_units
+            .get("xyz")
+            .and_then(|expected| expected.get("calls"))
+            .copied(),
+        Some(2.0),
+        "the operator's expectation, as written"
+    );
+}
