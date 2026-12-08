@@ -213,10 +213,26 @@ fn an_expired_or_not_yet_valid_ca_is_refused_at_boot() {
 
 #[test]
 fn not_before_has_five_minutes_of_clock_skew_tolerance() {
-    let a = ca("Skewed");
-    let pem = a.pem();
-    // Valid from 2020: a clock five minutes early is still inside the window, trivially.
-    assert!(build(&format!("trust_anchors: [{}]\n", inline(&pem))).is_ok());
+    // The clock is at_2030(): a CA valid from exactly five minutes later is accepted, one valid
+    // from five minutes and one second later is refused as not valid yet (BUSBAR-3137).
+    let valid_from = |ahead_s: u64| {
+        let key = rcgen::KeyPair::generate().expect("key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Skewed");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.not_before = rcgen::date_time_ymd(2030, 1, 1) + Duration::from_secs(ahead_s);
+        params.not_after = rcgen::date_time_ymd(2040, 1, 1);
+        let cert = params.self_signed(&key).expect("self-signed");
+        format!("trust_anchors: [{}]\n", inline(&cert.pem()))
+    };
+    assert!(
+        build(&valid_from(300)).is_ok(),
+        "notBefore 300 s ahead is tolerated"
+    );
+    let why = refused_with(&valid_from(301), "BUSBAR-3137");
+    assert!(why.contains("not valid yet"), "{why}");
 }
 
 #[test]

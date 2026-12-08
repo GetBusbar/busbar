@@ -559,3 +559,36 @@ fn a_fetch_value_of_2048_bytes_is_read_and_one_of_2049_is_not() {
         "{report:?}"
     );
 }
+
+/// A valkey instance block with a portless URL behind `wrappers` enclosing mappings
+/// (`n0:` .. `n<wrappers - 1>:`): the walk reaches the block at depth `wrappers`.
+fn nested_store(wrappers: usize) -> String {
+    let mut text = String::new();
+    for level in 0..wrappers {
+        text.push_str(&"  ".repeat(level));
+        text.push_str(&format!("n{level}:\n"));
+    }
+    let indent = "  ".repeat(wrappers);
+    text.push_str(&format!(
+        "{indent}module: valkey\n{indent}settings:\n{indent}  url: redis://cache.internal\n"
+    ));
+    text
+}
+
+/// NESTING_MAX is 32: an instance block reached at nesting depth 32 still gets its scheme port
+/// written in, and the same block one mapping deeper (depth 33) is not entered at all.
+#[test]
+fn an_instance_block_at_nesting_max_is_upgraded_and_one_level_deeper_is_not_entered() {
+    assert_eq!(NESTING_MAX, 32);
+    let (_, at_limit) = upgraded(&nested_store(NESTING_MAX));
+    assert_eq!(at_limit.len(), 1, "{at_limit:?}");
+    assert!(
+        at_limit[0].contains(":6379") && at_limit[0].contains("BUSBAR-3164"),
+        "{at_limit:?}"
+    );
+    let (_, over) = upgraded(&nested_store(NESTING_MAX + 1));
+    assert!(
+        over.is_empty(),
+        "a block past NESTING_MAX is never read: {over:?}"
+    );
+}

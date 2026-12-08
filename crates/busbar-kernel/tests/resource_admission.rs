@@ -545,3 +545,22 @@ fn actual_target_resolves_one_selected_descriptor_and_never_guesses_an_ambiguous
         Err(ResourceError::NotSelected)
     ));
 }
+
+/// MAX_VALUE is 256: a resource scope value of exactly 256 bytes is admitted into the inventory,
+/// and the same otherwise valid fact whose value is 257 bytes is refused as a bad value.
+#[test]
+fn a_scope_value_of_max_value_bytes_is_admitted_and_one_byte_more_is_refused() {
+    use busbar_kernel::resource_admission::MAX_VALUE;
+    assert_eq!(MAX_VALUE, 256);
+    let owner = caller();
+    let mut at = fact("chat", 1);
+    at.scope.value = "v".repeat(MAX_VALUE);
+    let inventory = build(&owner, vec![at]).expect("a 256-byte scope value is admitted");
+    assert!(inventory.descriptor(1).is_some());
+    let mut over = fact("chat", 1);
+    over.scope.value = "v".repeat(MAX_VALUE + 1);
+    assert!(matches!(
+        build(&owner, vec![over]),
+        Err(ResourceError::Value)
+    ));
+}
