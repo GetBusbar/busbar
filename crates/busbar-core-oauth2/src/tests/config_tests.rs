@@ -424,3 +424,52 @@ async fn a_non_loopback_admin_listener_publishes_no_approval_address() {
         );
     }
 }
+
+/// `access_token_ttl_secs` up to 86400 (one day) is taken as written; 86401 is refused at boot,
+/// naming the field, the value and the ceiling.
+#[test]
+fn max_access_token_ttl_secs_fires_at_its_published_value() {
+    assert_eq!(crate::config::MAX_ACCESS_TOKEN_TTL_SECS, 86_400);
+    let mut cfg = defaults();
+    cfg.access_token_ttl_secs = Some(86_400);
+    let at = under(&cfg, PUBLIC_URL).expect("86400 s is inside the ceiling");
+    assert_eq!(at.access_token_ttl, std::time::Duration::from_secs(86_400));
+    cfg.access_token_ttl_secs = Some(86_401);
+    assert!(
+        matches!(
+            under(&cfg, PUBLIC_URL),
+            Err(AsCfgError::TtlOutOfRange {
+                field: "access_token_ttl_secs",
+                secs: 86_401,
+                max: 86_400,
+            })
+        ),
+        "86401 s is past the ceiling"
+    );
+}
+
+/// `refresh_token_ttl_secs` up to 31536000 (365 days) is taken as written; 31536001 is refused at
+/// boot, naming the field, the value and the ceiling.
+#[test]
+fn max_refresh_token_ttl_secs_holds_at_its_boundary() {
+    assert_eq!(crate::config::MAX_REFRESH_TOKEN_TTL_SECS, 31_536_000);
+    let mut cfg = defaults();
+    cfg.refresh_token_ttl_secs = Some(31_536_000);
+    let at = under(&cfg, PUBLIC_URL).expect("31536000 s is inside the ceiling");
+    assert_eq!(
+        at.refresh_token_ttl,
+        std::time::Duration::from_secs(31_536_000)
+    );
+    cfg.refresh_token_ttl_secs = Some(31_536_001);
+    assert!(
+        matches!(
+            under(&cfg, PUBLIC_URL),
+            Err(AsCfgError::TtlOutOfRange {
+                field: "refresh_token_ttl_secs",
+                secs: 31_536_001,
+                max: 31_536_000,
+            })
+        ),
+        "31536001 s is past the ceiling"
+    );
+}
