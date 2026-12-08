@@ -122,3 +122,34 @@ fn supervisor_detection_reads_the_known_markers() {
          precisely because docker --restart sets neither known marker"
     );
 }
+
+/// The unkeyed ask is `u64::MAX`, and only that value: outside any unit scope the asking unit is
+/// the sentinel, while the largest real unit (`u64::MAX - 1`) is read back as itself and owns
+/// the drain it asked for, which the sentinel does not release.
+#[test]
+fn unkeyed_unit_sentinel_is_distinct_and_pinned() {
+    let _turn = one_at_a_time();
+    DRAIN_ASKED.store(NO_UNIT, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(UNKEYED_UNIT, u64::MAX);
+    assert_eq!(
+        asking_unit(),
+        UNKEYED_UNIT,
+        "outside a unit scope the asking unit is the sentinel"
+    );
+    let largest_real = u64::MAX - 1;
+    assert_eq!(
+        on_a_runtime(as_unit(largest_real, async { asking_unit() })),
+        largest_real,
+        "the largest real unit is a real unit, never the sentinel"
+    );
+    drain_released_at_exit();
+    on_a_runtime(as_unit(largest_real, async { begin_drain() }));
+    assert!(
+        !release_asked_drain(UNKEYED_UNIT),
+        "the sentinel does not take a real unit's ask"
+    );
+    assert!(
+        release_asked_drain(largest_real),
+        "the real unit owns the drain it asked for"
+    );
+}
