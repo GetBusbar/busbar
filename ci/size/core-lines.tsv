@@ -1,3 +1,5 @@
+# ENGFIX BUSBAR-5040: a probe hard-down across all cells is named (port_egress.rs record_probe): busbar-kernel 200080 -> 200088 (+8) at ffb040b2fb; total
+# 439994 -> 440002 (+8), counted by the core_lines rule. Recorded in CORE-SIZE-PLAN Admissions.
 # Engine batch 2 folded into the batch (A3): RC1-AUTHCACHE, trust-revoke, SO-020, GL-013, SO-071, SO-175, the routing-hook child, C-45, the dimpl/str0m
 # repin and the DTLS certificate limit, less two dead-code cuts (-201, -519). busbar +6, core-connector +92, kernel -632, plugin-sdk +38, plugin-loader +10; total lowered 440481 -> 439995 (core_lines rule, CI measures).
 # Engine batch after ENGINE FINAL'' (A3): the recovery-key pair (Aikido 1349745091) +34 (kernel 17, migrate 14, busbar 3); the 1.5.5 wire fixes
@@ -233,7 +235,7 @@ busbar-core-oauth2	9312
 busbar-crypto	2834
 busbar-crypto-backend	1720
 busbar-ffi	5104
-busbar-kernel	200089
+busbar-kernel	200088
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1735
 busbar-kernel-egress	2379
@@ -245,4 +247,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21431
-total	439994
+total	440002
