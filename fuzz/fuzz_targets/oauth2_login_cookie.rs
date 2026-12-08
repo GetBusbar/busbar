@@ -8,6 +8,7 @@
 //! Input: one mode byte, eight bytes of Unix time (little endian), then the cookie (mode even: the
 //! raw value as sent) or the cookie body (mode odd: sealed here, then decoded).
 
+#![forbid(unsafe_code)]
 #![no_main]
 
 use busbar_core_oauth2::hosted_login_fuzz::{decode, seal_body};

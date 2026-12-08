@@ -2946,3 +2946,178 @@ async fn an_unreadable_accounting_store_refuses_unavailable_never_a_budget() {
         "a store read error is AccountingUnavailable, never the budget's refusal"
     );
 }
+/// The coalesce warning is reported at most once per 60 s: 59.999999999 s after the last report it waits, at
+/// exactly 60 s it is due.
+#[tokio::test]
+async fn coalesce_warn_window_fires_at_its_published_value() {
+    assert_eq!(COALESCE_WARN_WINDOW, std::time::Duration::from_secs(60));
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let pending = PendingMetering::new();
+    accrue_cells(&pending, 1, 0, MAX_PENDING_METERING_PER_SHARD + 1);
+    let t0 = 1_000_000_000_000u64;
+    assert_eq!(pending.report_coalesced(t0, false), Some(1));
+    accrue_cells(&pending, 2, MAX_PENDING_METERING_PER_SHARD + 1, 1);
+    assert_eq!(
+        pending.report_coalesced(t0 + 60_000_000_000 - 1, false),
+        None,
+        "one tick short of 60 s: not reported"
+    );
+    assert_eq!(
+        pending.report_coalesced(t0 + 60_000_000_000, false),
+        Some(1),
+        "at exactly 60 s: reported"
+    );
+}
+
+/// A metering row is bucketed by UTC day: the last second of a day is still that day, the next second is due
+/// for the next bucket.
+#[test]
+fn metering_bucket_secs_holds_at_its_boundary() {
+    assert_eq!(METERING_BUCKET_SECS, 86_400);
+    assert_eq!(metering_bucket(86_400 - 1), 0);
+    assert_eq!(metering_bucket(86_400), 86_400);
+    assert_eq!(metering_bucket(2 * 86_400 - 1), 86_400);
+    assert_eq!(metering_bucket(2 * 86_400), 2 * 86_400);
+}
+
+/// A day window is 86_400 s: the window of second 86_399 is still the first, 86_400 starts the next.
+#[test]
+fn secs_per_day_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(
+        SECS_PER_DAY,
+        busbar_plugin_sdk::date::SECS_PER_DAY.unsigned_abs()
+    );
+    assert_eq!(SECS_PER_DAY, 86_400);
+    assert_eq!(budget_window(WINDOW_DAY, 86_400 - 1), 0);
+    assert_eq!(budget_window(WINDOW_DAY, 86_400), 86_400);
+    assert_eq!(window_end(WINDOW_DAY, 86_400 - 1), Some(86_400));
+    assert_eq!(window_end(WINDOW_DAY, 86_400), Some(2 * 86_400));
+}
+
+fn dated_usage() -> UsageDelta {
+    UsageDelta {
+        requests: 1,
+        billable_requests: 1,
+        lanes: vec![busbar_contract::records::LaneTokensDelta {
+            scale: 6,
+            lane: "model".into(),
+            usage_units: BTreeMap::from([("input".into(), 1)]),
+        }],
+    }
+}
+
+/// The retention sweep keeps dated usage windows for 31 days: a window 10 minutes inside the horizon survives
+/// the purge, one 10 minutes past it is deleted (the purge reads the wall clock, so the check is bracketed).
+#[tokio::test]
+async fn usage_window_horizon_secs_holds_at_its_boundary() {
+    assert_eq!(USAGE_WINDOW_HORIZON_SECS, 31 * SECS_PER_DAY);
+    assert_eq!(USAGE_WINDOW_HORIZON_SECS, 2_678_400);
+    let store = crate::real_store::core().await;
+    let gov = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .expect("native Store constructs");
+    let edge = crate::store::now() - USAGE_WINDOW_HORIZON_SECS;
+    let (past, inside) = (edge - 600, edge + 600);
+    store
+        .ledger()
+        .add_usage_batch_deduped(
+            busbar_contract::records::OpId::from_parts(9, 1),
+            &[("b", past, dated_usage()), ("b", inside, dated_usage())],
+        )
+        .await
+        .expect("seed two windows");
+    purge_usage_windows(&gov).await;
+    assert_eq!(
+        store.ledger().get_usage("b", past).await.unwrap().requests,
+        0
+    );
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("b", inside)
+            .await
+            .unwrap()
+            .requests,
+        1
+    );
+}
+
+/// The retention purge runs once an hour: with the clock paused, a window seeded past the horizon after the
+/// boot purge survives until the tick that lands exactly 3600 s after the loop started, and not a tick before.
+#[tokio::test(start_paused = true)]
+async fn usage_purge_every_is_exactly_its_published_value() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+    assert_eq!(USAGE_PURGE_EVERY, Duration::from_secs(60 * 60));
+    let store = crate::real_store::core().await;
+    let gov = Arc::new(
+        GovState::new_with_core(store.clone(), None, None)
+            .await
+            .expect("native Store constructs"),
+    );
+    let entered = Arc::new(AtomicU64::new(0));
+    let hook: crate::core_watch::Tick = {
+        let entered = Arc::clone(&entered);
+        Box::new(move || {
+            entered.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let (stop, stopped) = tokio::sync::broadcast::channel::<()>(1);
+    let flusher = tokio::spawn(run_budget_flusher(
+        Arc::clone(&gov),
+        stopped,
+        None,
+        None,
+        Some(hook),
+    ));
+    // Let the loop start (its boot purge and the interval's creation) before any time moves.
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    let passes = |want: u64| {
+        let entered = Arc::clone(&entered);
+        async move {
+            for _ in 0..200_000 {
+                if entered.load(Ordering::SeqCst) >= want {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!("the flusher did not reach pass {want}");
+        }
+    };
+    let flush = Duration::from_millis(crate::limits::usage_flush_interval_ms());
+    tokio::time::advance(flush).await;
+    passes(1).await;
+    // A window long past the horizon, seeded after the boot purge.
+    store
+        .ledger()
+        .add_usage_batch_deduped(
+            busbar_contract::records::OpId::from_parts(9, 2),
+            &[("b", 1, dated_usage())],
+        )
+        .await
+        .expect("seed an old window");
+    let old = || async { store.ledger().get_usage("b", 1).await.unwrap().requests };
+    assert_eq!(old().await, 1);
+    // One flush interval short of 3600 s since the loop started: the purge has not run.
+    tokio::time::advance(Duration::from_secs(3600) - flush - flush).await;
+    passes(2).await;
+    for _ in 0..500 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(old().await, 1, "one interval short of an hour: not purged");
+    // Exactly 3600 s after the loop started: the next pass purges.
+    tokio::time::advance(flush).await;
+    let mut purged = false;
+    for _ in 0..200_000 {
+        if old().await == 0 {
+            purged = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(purged, "at exactly an hour the purge ran");
+    stop.send(()).expect("the flusher listens for its stop");
+    let _ = flusher.await;
+}

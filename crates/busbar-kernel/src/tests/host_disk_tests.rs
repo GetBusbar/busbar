@@ -368,3 +368,67 @@ fn os_words_are_bounded_and_escaped() {
     );
     assert!(words.contains("bad\\nline\\r"), "{words}");
 }
+
+/// A rename rotation keeps at most 64 archives whatever `keep` asks: 64 are kept, a request for 65 is held to
+/// 64, and 63 keeps one fewer.
+#[test]
+fn max_keep_in_host_disk_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_KEEP, 64);
+    for (asked, kept) in [(64u32, 64u32), (65, 64), (63, 63)] {
+        let d = dir(&format!("maxkeep-{asked}"));
+        let file = d.join("log");
+        let path = file.display().to_string();
+        for i in 0..70 {
+            std::fs::write(&file, format!("{i}")).unwrap();
+            let (renamed, faults, _) = rotate(&path, asked);
+            assert!(renamed, "rotation {i} of keep {asked}");
+            assert_eq!(faults, 0);
+        }
+        assert_eq!(std::fs::read_to_string(format!("{path}.1")).unwrap(), "69");
+        assert_eq!(
+            std::fs::read_to_string(format!("{path}.{kept}")).unwrap(),
+            format!("{}", 70 - kept)
+        );
+        assert!(
+            !Path::new(&format!("{path}.{}", kept + 1)).exists(),
+            "keep {asked}: no archive past {kept}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// The OS words cache holds 256 distinct fault texts: the 256th new text is kept, the 257th is answered with
+/// the fixed refusal words, and a text already kept is still answered as itself.
+#[test]
+fn max_words_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_WORDS, 256);
+    let words = |i: usize| os_words(&std::io::Error::other(format!("max-words-fault-{i}")));
+    for i in 0..256 {
+        assert_eq!(words(i), format!("max-words-fault-{i}"), "text {i} is kept");
+    }
+    assert_eq!(words(256), OS_REFUSED, "the 257th distinct text is refused");
+    assert_eq!(words(257), OS_REFUSED);
+    assert_eq!(
+        words(0),
+        "max-words-fault-0",
+        "a kept text is still answered"
+    );
+}
+
+/// OS words are cut to exactly 256 bytes: 255 stays 255, 256 stays 256, 257 and 555 become 256.
+#[test]
+fn max_words_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_WORDS_BYTES, 256);
+    for (given, kept) in [(255usize, 255usize), (256, 256), (257, 256), (555, 256)] {
+        assert_eq!(
+            bounded_words(&"w".repeat(given)).len(),
+            kept,
+            "{given} bytes"
+        );
+    }
+    assert_eq!(
+        os_words(&std::io::Error::other("v".repeat(555))).len(),
+        256,
+        "a 555-byte fault is cut to 256"
+    );
+}

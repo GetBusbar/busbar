@@ -676,11 +676,11 @@ diagnostics! {
         "RETIRED. Initializing HMAC-SHA256 for per-request egress signing failed, which was documented as unreachable (HMAC-SHA256 accepts a key of any length). Request signing is no longer the host's, and nothing raises this code.",
         "Nothing emits this code.";
 
-    /// The core token issuer has no configured signing_key, so an EPHEMERAL ES256 key was generated at boot. Lives in `appbuild.rs`, but the subject is auth & identity (token signing), so it is a 4000 code.
+    /// The core token issuer has no configured signing_key, so busbar generated one ES256 key and keeps it sealed in the core store. Lives in `appbuild.rs`, but the subject is auth & identity (token signing), so it is a 4000 code.
     ISSUER_EPHEMERAL_SIGNING_KEY = 4025, Auth, Actionable, "token-issuer-ephemeral-signing-key", "1.6.0", false,
-        "The token issuer generated an ephemeral ES256 signing key (tokens die on restart)",
-        "The core token issuer has no `signing_key` configured, so busbar generated an EPHEMERAL ES256 key at boot. Every token this deployment issues is signed with that in-memory key and stops verifying the moment the process restarts, because a new key is generated on the next boot. Acceptable only for a trial or local development.",
-        "Set the issuer section's `signing_key` to a durable key reference before relying on issued tokens across restarts. Until then, every restart invalidates all outstanding tokens the issuer signed.";
+        "The token issuer generated its signing key and keeps it in the core store (no signing_key set)",
+        "The core token issuer has no `signing_key` configured, so busbar generated one ES256 signing key for the deployment and keeps it in the core store, sealed under `auth.signing_key`. It is generated once: after a restart, and on every node that shares the store and `auth.signing_key`, the issuer signs with the kept key, so the tokens it issued keep verifying. A node that cannot open the kept key serves no issuer rather than generate a second key.",
+        "Nothing is needed for issued tokens to outlive a restart. To hold the issuer's signing key in your own secret store instead, set the issuer section's `signing_key` to a secret reference. Keep the core store and `auth.signing_key` (rotate it as the configuration guide describes, which re-seals the kept key): without them the kept key cannot be read.";
 
     /// A routing hook (a gate or the member set's routing policy) errored; its fallbacks and then `on_error` decide. Warn-once (latched).
     ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK = 5005, Proxy, Actionable, "routing-policy-failed-on-error-fallback", "1.6.0", false,
