@@ -2423,11 +2423,7 @@ fn max_batch_bytes_admits_n_and_refuses_n_plus_one() {
 fn default_deliver_timeout_fires_at_its_published_value() {
     assert_eq!(super::DEFAULT_DELIVER_TIMEOUT, Duration::from_secs(30));
     let (port, rx) = Double::new(&[x::STREAM_LOGS]);
-    let (clock, _manual) =
-        busbar_contract::clock::HostClock::manual(busbar_contract::clock::Reading {
-            wall_ns: 1_700_000_000_000_000_000,
-            mono_ns: 1_000_000_000_000,
-        });
+    // The system clock, so teardown drains; the deadline is checked against the call's own reading.
     // `timeout_ms` 0: no instance cap, so the default deadline applies.
     let door = PortDoor::prepare(
         "deadline",
@@ -2435,7 +2431,7 @@ fn default_deliver_timeout_fires_at_its_published_value() {
         Disk::at(0).bound(),
         &InstanceLimits::default(),
         Arc::new(Observations::default()),
-        clock,
+        clock(),
     );
     door.start().expect("starts");
     send(&door, x::STREAM_LOGS, "x");
