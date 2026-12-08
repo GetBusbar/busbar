@@ -604,12 +604,24 @@ fn drain_interval(bucket: Duration) -> Duration {
 }
 
 fn spawn_maintenance(source: &source::Source, interval: Duration) {
-    let spawned = std::thread::Builder::new()
-        .name("busbar-metrics-drain".into())
-        .spawn(move || loop {
-            std::thread::sleep(interval);
-            drain_pending();
-        });
+    spawn_maintenance_with(source, interval, |work| {
+        std::thread::Builder::new()
+            .name("busbar-metrics-drain".into())
+            .spawn(work)
+            .map(drop)
+    });
+}
+
+/// [`spawn_maintenance`] over an injectable spawner, so a refused spawn is reachable by a test.
+fn spawn_maintenance_with(
+    source: &source::Source,
+    interval: Duration,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) {
+    let spawned = spawn(Box::new(move || loop {
+        std::thread::sleep(interval);
+        drain_pending();
+    }));
     if let Err(e) = spawned {
         source.enable_histogram_fallback();
         diag_warn!(
