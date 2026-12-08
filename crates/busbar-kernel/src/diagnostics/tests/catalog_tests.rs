@@ -150,6 +150,30 @@ fn lookup_by_code_works() {
     assert!(Catalogue::NEUTRAL.by_code(9999).is_none());
 }
 
+/// BUSBAR-4025: the generated issuer key is kept sealed in the core store and reused across restarts
+/// and nodes (generated_key_is_store_kept_and_never_read_back), so its page never calls it ephemeral.
+#[test]
+fn the_generated_issuer_key_is_described_as_kept_in_the_core_store() {
+    let entry = Catalogue::NEUTRAL
+        .by_code(4025)
+        .expect("BUSBAR-4025 is catalogued");
+    assert!(
+        entry.summary.contains("keeps it in the core store")
+            && entry.summary.contains("It is generated once")
+            && entry
+                .summary
+                .contains("serves no issuer rather than generate a second key"),
+        "4025 states where the generated key is kept: {}",
+        entry.summary
+    );
+    for text in [entry.title, entry.summary, entry.action] {
+        assert!(
+            !text.to_lowercase().contains("ephemeral") && !text.contains("restart invalidates"),
+            "4025 never says the kept key dies on restart: {text}"
+        );
+    }
+}
+
 #[test]
 fn the_ephemeral_store_diagnostic_covers_admin_config_changes() {
     let entry = Catalogue::NEUTRAL
