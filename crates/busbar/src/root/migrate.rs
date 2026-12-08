@@ -1337,6 +1337,9 @@ fn normalize_with_key(
     // The secret files are written first, under the same lock and only when config.yaml is still
     // the document read: config.yaml never names a `.secret` file that was not written.
     match busbar_migrate::write_back(path, &busbar_migrate::digest(seen.as_str()), &|_| {
+        if let (Some(key), false) = (key, applied.secrets().is_empty()) {
+            busbar_migrate::check_recovery_key(path, key)?;
+        }
         busbar_migrate::write_secrets_with_key(applied.secrets(), key)?;
         Ok(wanted.as_str().to_owned())
     }) {
