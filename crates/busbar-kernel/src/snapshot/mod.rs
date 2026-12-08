@@ -246,6 +246,11 @@ fn emit_lane_gauges(
 
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "d")]
+#[path = "../tests/metrics_maintenance_tests.rs"]
+mod maintenance_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
 #[path = "../tests/metrics_tests.rs"]
 mod tests;
 
