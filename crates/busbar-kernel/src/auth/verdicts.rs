@@ -484,9 +484,8 @@ impl<V: Clone + Send + Sync + 'static, O: Clone + Send + Sync + 'static> Verdict
     fn store(&self, key: VerdictKey, epoch: u64, value: V, now_s: u64, until: u64) {
         let max = self.max_entries();
         let mut book = self.write(key.auth_instance);
-        let Some(keys) = book.get_mut(&key.auth_instance) else {
-            return;
-        };
+        // A sweep forgets only a record with nothing cached and an unmoved epoch, so a missing one is at epoch 0.
+        let keys = book.entry(key.auth_instance).or_default();
         if keys.epoch.load(Ordering::Relaxed) != epoch {
             return;
         }

@@ -295,7 +295,8 @@ stated expiry or its stated standing. The same caller means the same values in e
 address. A request without a declared credential header is always verified, and so is every request to a plugin
 that looks up issued credentials. A plugin that declares a credential header but not `FB_NEEDS_BODY` or
 `FB_NEEDS_BODY_HASH` is handed only its declared headers and the cookie lines when it verifies a caller, and no body,
-so it declares every header it reads. `F_CACHE_S` 0 keeps an identity to its own request. A refusal
+so it declares every header it reads. A declared header counts as a credential: it is not sent upstream, and a
+request that carries it is not admitted as anonymous. `F_CACHE_S` 0 keeps an identity to its own request. A refusal
 is never stored, but requests that overlap and match in all of the above can share one.
 
 An identity provider returns **identity only**: who the caller is (`id` + `roles`). Policy (which
