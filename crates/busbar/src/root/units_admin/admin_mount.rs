@@ -319,7 +319,7 @@ impl AdminNode {
         let answer = walk
             .answer
             .take()
-            .unwrap_or_else(|| refused_answer(ended, &walk.request));
+            .unwrap_or_else(|| refused_answer(ended, &walk));
 
         let record = self
             .seal(key, arrived_at, mono, walk.principal.as_ref(), facts, ended)
@@ -481,12 +481,16 @@ impl Drop for ExitPath {
     }
 }
 
-pub(crate) fn refused_answer(ended: Outcome, request: &AdminRequest) -> AdminAnswer {
+/// The walk's `door_reason` (the closed reason the admin door refused a presented admin key for)
+/// is stated on the door answer only when it is `credential_revoked` or `credential_expired`.
+pub(crate) fn refused_answer(ended: Outcome, walk: &AdminWalk) -> AdminAnswer {
+    let request = &walk.request;
     if is_credential_refusal(ended) {
         if presents_retired_header_only(request.headers()) {
             return retired_header_answer();
         }
-        return door_answer();
+        let named = |r: &&str| matches!(*r, "credential_revoked" | "credential_expired");
+        return door_answer_saying(DOOR_MESSAGE, walk.door_reason.filter(named));
     }
     if is_scope_refusal(ended) {
         return scope_answer(request);
@@ -523,22 +527,13 @@ pub(crate) fn is_rate_refusal(outcome: Outcome) -> bool {
 }
 
 pub(crate) fn rate_limited_answer() -> AdminAnswer {
+    use busbar_kernel::ratelimit::MUTATION_RATE_WINDOW_SECS as WINDOW;
     let refused = busbar_kernel::admin::gate::ApiError::RateLimited;
-    AdminAnswer {
-        status: refused.http_status(),
-        headers: vec![
-            (
-                "retry-after".to_string(),
-                busbar_kernel::ratelimit::MUTATION_RATE_WINDOW_SECS.to_string(),
-            ),
-            ("content-type".to_string(), "application/json".to_string()),
-        ],
-        body: busbar_core_admin::admin_codec::refusal::envelope_of(
-            refused.code(),
-            &refused.message(),
-        )
-        .into_bytes(),
-    }
+    let retry_after = ("retry-after".to_string(), WINDOW.to_string());
+    let mut answer =
+        error_answer_with_message(refused.http_status(), refused.code(), &refused.message());
+    answer.headers.insert(0, retry_after);
+    answer
 }
 
 /// The 403 of a credential that authenticated and does not reach the operation (owner rule 42):
@@ -579,10 +574,17 @@ pub(crate) const DOOR_CODE: &str = "unauthorized";
 pub(crate) const DOOR_MESSAGE: &str = "missing or invalid admin credential (Bearer)";
 
 pub(crate) fn door_answer() -> AdminAnswer {
-    let mut answer = error_answer_with_message(DOOR_STATUS, DOOR_CODE, DOOR_MESSAGE);
-    answer
-        .headers
-        .push(("www-authenticate".to_string(), "Bearer".to_string()));
+    door_answer_saying(DOOR_MESSAGE, None)
+}
+
+/// The door's 401 (status, `code`, challenge, JSON envelope) saying `message`, its `error.reason`
+/// `reason` or, for `None`, the default `credential_invalid`: the one builder of every door answer.
+fn door_answer_saying(message: &str, reason: Option<&str>) -> AdminAnswer {
+    use busbar_kernel::admin::gate::admin_envelope_body_with as envelope;
+    let mut answer = error_answer(DOOR_STATUS, DOOR_CODE);
+    answer.body = envelope(DOOR_CODE, reason, message, None).into_bytes();
+    let challenge = ("www-authenticate".to_string(), "Bearer".to_string());
+    answer.headers.push(challenge);
     answer
 }
 
@@ -649,11 +651,7 @@ pub(crate) fn presents_retired_header_only_in<'h>(
 /// The 401 for a request presenting only the retired header: the admin envelope's `unauthorized`,
 /// the `Bearer` challenge, and [`retired_header_message`]. The header's value is never echoed.
 pub(crate) fn retired_header_answer() -> AdminAnswer {
-    let mut answer = error_answer_with_message(DOOR_STATUS, DOOR_CODE, &retired_header_message());
-    answer
-        .headers
-        .push(("www-authenticate".to_string(), "Bearer".to_string()));
-    answer
+    door_answer_saying(&retired_header_message(), None)
 }
 
 /// Say, in the log and in the admin audit log (stamped `at_ms`, the request's own wall reading), that

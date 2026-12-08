@@ -5,6 +5,7 @@
 //! refusal (each security rule its own test; ported from the old association's tests with their assertions).
 
 use super::*;
+use crate::datagram::framer_tests::{poll_far, FarCert};
 use std::time::Duration;
 
 /// Two associations wired to each other, as two sessions' verified paths.
@@ -473,5 +474,96 @@ fn s5_a_handshake_that_never_completes_fails_at_its_own_deadline() {
         let at = failed_at.unwrap_or_else(|| panic!("{role:?}: the handshake never failed"));
         assert!(at <= limit);
         assert_eq!(a.deadline(), None, "{role:?}: nothing more is owed");
+    }
+}
+
+/// One association in `role`, told `cert`'s own digest, carried to and from a far endpoint that presents `cert`:
+/// the association and every step it produced that was not a record.
+fn meet(role: SecureRole, cert: &FarCert) -> (DtlsAssociation, Vec<SecureStep>) {
+    let host = DtlsHostCert::fresh().unwrap();
+    let t0 = Instant::now();
+    let peer = PeerDigest {
+        alg: FP_SHA256,
+        digest: cert.digest().to_vec(),
+    };
+    let mut near = host.secure(role, peer, t0).unwrap();
+    let mut far = cert.endpoint(role == SecureRole::Server, t0);
+    let mut seen = Vec::new();
+    for tick in 1..=50 {
+        let now = t0 + Duration::from_millis(10 * tick);
+        let mut out = Vec::new();
+        near.timeout(now, &mut out);
+        far.handle_timeout(now).expect("the far end's clock");
+        // Each tick carries at most 64 exchanges: a pair that never falls quiet still ends.
+        for _ in 0..64 {
+            let mut quiet = true;
+            for step in out.drain(..) {
+                match step {
+                    SecureStep::Send(record) => {
+                        quiet = false;
+                        far.handle_packet(&record)
+                            .expect("a record the far end takes");
+                    }
+                    other => seen.push(other),
+                }
+            }
+            for record in poll_far(&mut far).0 {
+                quiet = false;
+                near.input(&record, now, &mut out);
+            }
+            if quiet {
+                break;
+            }
+        }
+    }
+    (near, seen)
+}
+
+/// A far certificate larger than this host takes is refused by name (`peer_cert_too_large`) in either role,
+/// even when its digest is the stated one: nothing is keyed or opened, and the association is spent.
+#[test]
+fn a_large_peer_certificate_is_refused_cleanly() {
+    for role in [SecureRole::Client, SecureRole::Server] {
+        let (_, seen) = meet(role, &FarCert::plain());
+        assert_eq!(failed(&seen), None, "{role:?}: {seen:?}");
+        assert!(keyed(&seen).is_some(), "{role:?}: a plain certificate keys");
+
+        let (mut near, seen) = meet(role, &FarCert::large());
+        assert!(
+            matches!(seen.as_slice(), [SecureStep::Failed("peer_cert_too_large")]),
+            "{role:?}: one failure and nothing keyed or opened: {seen:?}"
+        );
+        assert_eq!(near.deadline(), None, "{role:?}: no timer is owed");
+        let mut out = Vec::new();
+        assert_eq!(
+            near.seal(b"x", &mut out),
+            Err("peer_cert_too_large"),
+            "{role:?}"
+        );
+        near.timeout(Instant::now() + Duration::from_secs(60), &mut out);
+        assert!(out.is_empty(), "{role:?}: nothing more is said: {out:?}");
+    }
+}
+
+/// The limit is on the far certificate's DER: 2,048 bytes still complete the handshake and key, 2,049 are
+/// refused by name (`peer_cert_too_large`), in either role, with nothing keyed or opened.
+#[test]
+fn a_peer_certificate_of_2048_bytes_is_taken_and_of_2049_is_refused_by_name() {
+    for role in [SecureRole::Client, SecureRole::Server] {
+        let (_, seen) = meet(role, &FarCert::of_len(2048));
+        assert_eq!(failed(&seen), None, "{role:?}: {seen:?}");
+        assert!(keyed(&seen).is_some(), "{role:?}: 2,048 bytes key");
+
+        let (mut near, seen) = meet(role, &FarCert::of_len(2049));
+        assert!(
+            matches!(seen.as_slice(), [SecureStep::Failed("peer_cert_too_large")]),
+            "{role:?}: one named failure and nothing keyed or opened: {seen:?}"
+        );
+        let mut out = Vec::new();
+        assert_eq!(
+            near.seal(b"x", &mut out),
+            Err("peer_cert_too_large"),
+            "{role:?}"
+        );
     }
 }

@@ -2053,6 +2053,8 @@ pub(crate) struct AdminWalk {
     expected_refusal: Option<Outcome>,
     claim_failure: Option<busbar_kernel::auth::native_admin::AdminCompletionRefused>,
     answer: Option<AdminAnswer>,
+    /// The closed 401 reason the admin door refused a presented admin key for (`Rejected`).
+    door_reason: Option<&'static str>,
     /// Host-only: the kernel audits this request itself (its typed trust row, TRUST-ADMIN-PRODUCER-
     /// DESIGN r3 condition A-C4b, or the admin router the request was dispatched to), so the
     /// generic root row is not written too. Never a header, never stored with a replayed answer.
@@ -2076,6 +2078,7 @@ impl AdminWalk {
             expected_refusal: None,
             claim_failure: None,
             answer: None,
+            door_reason: None,
             kernel_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -2357,8 +2360,12 @@ pub(crate) async fn authenticate(
             }
             (principal.id, grants, Some(list))
         }
-        busbar_kernel::auth::AdminDoor::Denied | busbar_kernel::auth::AdminDoor::Rejected(_) => {
-            return Err(ReasonCode::Unauthenticated)
+        busbar_kernel::auth::AdminDoor::Denied => return Err(ReasonCode::Unauthenticated),
+        // A presented admin key refused for a closed reason: the door answer names it (ADMIN-API
+        // 1.6 section 2.1), its body alone (`refused_answer`).
+        busbar_kernel::auth::AdminDoor::Rejected(reason) => {
+            walk.door_reason = Some(reason);
+            return Err(ReasonCode::Unauthenticated);
         }
         busbar_kernel::auth::AdminDoor::Unavailable(_) => {
             walk.answer = Some(authentication_unavailable_answer());
