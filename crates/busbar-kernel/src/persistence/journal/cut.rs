@@ -563,3 +563,69 @@ mod boundary_tests {
         assert_eq!(state.boundaries.len(), BOUNDARIES);
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+
+    fn head(count: u64) -> Head {
+        Head {
+            count,
+            sequence: count,
+            hash: [0; 32],
+        }
+    }
+
+    #[test]
+    fn boundary_stride_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(BOUNDARY_STRIDE, 256);
+        let mut state = CutState::ephemeral();
+        state.applied(head(255), [1; 32], None);
+        assert_eq!(
+            state.boundaries.len(),
+            0,
+            "255 records is short of the stride"
+        );
+        state.applied(head(256), [2; 32], None);
+        assert_eq!(state.boundaries.len(), 1, "256 records is a boundary");
+        state.applied(head(256 + 255), [3; 32], None);
+        assert_eq!(
+            state.boundaries.len(),
+            1,
+            "255 past the last boundary is not one"
+        );
+        state.applied(head(256 + 256), [4; 32], None);
+        assert_eq!(
+            state.boundaries.len(),
+            2,
+            "256 past the last boundary is one"
+        );
+    }
+
+    #[test]
+    fn boundaries_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(BOUNDARIES, 64);
+        let mut state = CutState::ephemeral();
+        for n in 1..=64u64 {
+            state.applied(head(n * 256), [n as u8; 32], None);
+        }
+        assert_eq!(state.boundaries.len(), 64, "64 boundaries are kept");
+        state.applied(head(65 * 256), [65; 32], None);
+        assert_eq!(
+            state.boundaries.len(),
+            64,
+            "the 65th is not added to the ring"
+        );
+        assert_eq!(
+            state.boundaries.back().map(|b| b.head.count),
+            Some(65 * 256),
+            "it overwrites the newest slot"
+        );
+        assert_eq!(
+            state.boundaries.front().map(|b| b.head.count),
+            Some(256),
+            "the oldest boundary stays"
+        );
+    }
+}

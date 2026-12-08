@@ -1,3 +1,7 @@
+# Engine batch 2 folded into the batch (A3): RC1-AUTHCACHE, trust-revoke, SO-020, GL-013, SO-071, SO-175, the routing-hook child, C-45, the dimpl/str0m
+# repin and the DTLS certificate limit, less two dead-code cuts (-201, -519). busbar +6, core-connector +92, kernel -632, plugin-sdk +38, plugin-loader +10; total lowered 440481 -> 439995 (core_lines rule, CI measures).
+# Engine batch after ENGINE FINAL'' (A3): the recovery-key pair (Aikido 1349745091) +34 (kernel 17, migrate 14, busbar 3); the 1.5.5 wire fixes
+# !3987 !3988 !3990 !3991 !3992 !3993 -37; FINAL'' itself was 1 under. Total lowered 440484 -> 440481, counted by the core_lines rule (CI measures).
 # P-PQTLS (!3887, owner ruling 4 Dec 2026, Engine change approved; rc1 per §7.7): ML-KEM hybrids first in TLS; SecP384r1MLKEM1024 composed in the
 # software backend from rustls aws-lc-rs P-384 + ML-KEM-1024, merged over Core 2.2: busbar-crypto-backend 1527 -> 1663 (+136); total
 # 438983 -> 439119 (+136), checked by core_lines on the !3887 MR pipeline. Recorded in CORE-SIZE-PLAN Admissions.
@@ -7,7 +11,7 @@
 # Fold (A3, ENGINE FINAL'' !3961, fold pipeline 96836 core_lines_tests): the folded inputs' product lines, counted per file by the core_lines rule over da88826d..fold: total 439176 -> 440484 (+1308) =
 # Aikido batch jsonschema-out d9e4c6fa7 (sdk json/schema compile.rs +433, ecma.rs +221, eval.rs +709, schema.rs -68; plugin-loader integer_token.rs -47 via the sdk seam) + lifted.rs path traversal (kernel +7); fold clippy fix 00969f729 eval.rs -3;
 # !3948 affinity header (kernel port_egress.rs +25, kernel-egress member_set.rs +1 and off_path/member_set.rs +1, busbar root/plane_seats.rs +8); !3952 changelog promises (kernel-breaker lib.rs +3, busbar root/adapters.rs +3); !3949 migrate patch.rs +12;
-# !3956 core-admin v1/service.rs +2; !3971 core-connector need.rs +1. Rows: busbar 55936, core-admin 22240, core-connector 26126, kernel 200736, breaker 1735, egress 2379, migrate 11941, plugin-sdk 39151, plugin-loader 21421. CORE-SIZE-PLAN Admissions; PM ACK pending.
+# !3956 core-admin v1/service.rs +2; !3971 core-connector need.rs +1. Rows: busbar 55936, core-admin 22240, core-connector 26126, kernel 200736, breaker 1735, egress 2379, migrate 11941, plugin-sdk 39151, plugin-loader 21421. CORE-SIZE-PLAN Admissions; PM ACK: MAIN 2026-12-07T23:07:35Z (NOW/status/MAIN.md line 192).
 # Merge of dev (!3936) into Core 2.2 (!3932): both admissions below apply and touch different plugin-loader code: plugin-loader
 # 21440 -> 21468 (+23 +5); total 438589 -> 438983 (+389 +5).
 # Core 2.2 host crypto (rc1 stage 2, owner-approved PROPOSAL-HOST-CBC-PBKDF2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC through the facade,
@@ -219,26 +223,26 @@
 # RC1-DEBUG (!3662, transport-http TLSfuzzer test-tls13-obsolete-curves secp521r1; owner ruling R5: FIPS curves only): the backend serves ECDH P-521 key exchange over aws-lc-rs (tls.rs P521 / SECP521R1): busbar-crypto-backend 1406 -> 1454, total 437705 -> 437753 (+48), measured p77849 macos-verdict core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions; PM ACK main 2 Dec.
 # RC1-DEBUG (!3668, transport-http TLSfuzzer test-tls13-finished padding rows): a refused server handshake closes after its alert, a FIN then a drain to a sink until the peer closes, inside the handshake deadline (tls/mod.rs linger, Accept::into_fallible): busbar-core-connector 26065 -> 26084, total 437753 -> 437772 (+19, stacked on !3662), measured p78055 macos-verdict core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions; PM ACK main 2 Dec (pre-ACK up to +80).
 # crate	lines
-busbar	55936
+busbar	55937
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
-busbar-core-admin	22240
-busbar-core-connector	26126
+busbar-core-admin	22243
+busbar-core-connector	26217
 busbar-core-oauth2	9312
 busbar-crypto	2834
 busbar-crypto-backend	1720
 busbar-ffi	5104
-busbar-kernel	200736
+busbar-kernel	200089
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1735
 busbar-kernel-egress	2379
 busbar-kernel-identity	505
 busbar-kernel-ledger	2507
 busbar-kernel-wal	713
-busbar-migrate	11941
-busbar-plugin-sdk	39151
+busbar-migrate	11955
+busbar-plugin-sdk	39189
 busbar-ports	2708
 busbar-seal	41
-plugin-loader	21421
-total	440484
+plugin-loader	21431
+total	439994

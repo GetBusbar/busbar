@@ -134,6 +134,16 @@ database schema and data migration during initialization; core does not convert 
 physical schema. Keep the original files and a complete Store backup until you have verified
 the upgrade.
 
+### Where 1.6.0 is published
+
+- **Engine image:** `registry.getbusbar.com/busbar/engine:1.6.0` or the same image on Docker Hub.
+  Both carry one signed digest, so pin the digest if you mirror either. The final release ships the
+  same bytes as the candidate it was promoted from.
+- **Verify before you roll out:** the release evidence includes a signed SLSA Verification Summary
+  Attestation (`SLSA_BUILD_LEVEL_2`). See [verify](verify.md).
+- **The upgrade is the Engine's first boot.** The signed 1.6.0 Engine migrates a 1.5.5
+  configuration the first time it starts on it; there is no separate migration tool to download.
+
 ### Before you start
 
 - Leaving 1.4.x or older? Upgrade to 1.5.5 first ([Upgrade to 1.5.5](#older-releases-to-155)), then start
@@ -153,7 +163,7 @@ the upgrade.
   opened again as a filename.
 - Review [transport security](#transport-security) and [environment inputs](#environment-inputs).
   Preserve the working directory and mounts needed by the old deployment's relative paths.
-- Before the first migration, mount a file containing 32 raw random bytes outside the configuration directory. Set `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` in the migrating process to its absolute path, for example `/run/secrets/busbar-migration-key`. Keep the key under separate custody from the configuration and backup.
+- Before the first migration, mount a file containing 32 raw random bytes outside the directories that hold `config.yaml`, the 1.5.5 overlay and the 1.5.5 providers catalog. When one of these files is a symbolic link, the directory of every link on the way to the real file and the directory of the real file are all protected. A key in or under a protected directory is refused by `busbar --validate` and by the upgrade before anything is sealed or written. `busbar --restore` and later 1.6.0 boots apply the same rule to `config.yaml` and the sealed copies, not to the catalog: your 1.5.5 catalog file stays where it was and may still hold a plaintext credential, so keep the key out of its directory too. If a protected file lies directly in a broad directory such as `/` or `/etc`, every key below it is refused: move the protected file to a directory of its own first. The upgrade replaces a linked `config.yaml` with a regular file and leaves the old target as it was, so keep the key out of that directory afterwards too. Set `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` in the migrating process to its absolute path, for example `/run/secrets/busbar-migration-key`. Keep the key under separate custody from the configuration and backup.
 - Make the configuration directory writable for the first boot. Migration replaces files by
   rename and keeps backups beside them. A read-only ConfigMap or a single-file mount cannot
   support that operation: migrate with the directory mounted writable, then restore the
@@ -2051,9 +2061,10 @@ at its first position. **SCALARS OVERRIDE**. A pool's own `upstream_credentials:
 all-pools default outright. `hooks` and `upstream_credentials` are therefore RESERVED names at the
 `pools:` level: a pool may not be called either.
 
-**One deliberate exemption:** `secrets:` stays keyed BY MODULE, not by instance name. It configures a
+**One deliberate exemption:** in 1.5.5 `secrets:` was keyed BY MODULE, not by instance name. It configures a
 secret plugin's `open()`: the delivery path (address, namespace, CA) that is a property of the
-module itself, not an instance of one. It is the one block that is not a named-definition map, on
+module itself, not an instance of one. In 1.6.0 each `secrets:` entry names its plugin with `module:` (the
+upgrade writes it from the 1.5.5 key; an entry without `module` is refused). It is the one block that is not a named-definition map, on
 purpose.
 
 **Terminology:** "auth module" is now "identity provider" throughout config and docs.

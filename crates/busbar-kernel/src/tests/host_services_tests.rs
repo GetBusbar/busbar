@@ -2635,3 +2635,48 @@ async fn a_ticket_record_over_the_ceiling_is_refused_before_it_is_copied() {
     assert_eq!(at.outcome, Outcome::Ready);
     assert_eq!(press.0.lock().unwrap().len(), 1);
 }
+
+/// A guest record key, list prefix or chain scope is at most 1024 bytes: 1024 is taken, 1025 is refused with
+/// the key-cap text.
+#[test]
+fn max_guest_key_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_GUEST_KEY, 1024);
+    let r = rig();
+    let me = caller("inst");
+    let key = |n: usize| std::sync::Arc::<[u8]>::from(vec![b'k'; n]);
+    let value = || RecordBytes::new(b"v".to_vec()).unwrap();
+    assert_eq!(
+        r.s.record_write(&me, "approval", key(1024), value(), Box::new(|_| {})),
+        Ok(())
+    );
+    assert_eq!(
+        r.s.record_write(&me, "approval", key(1025), value(), Box::new(|_| {})),
+        Err(KEY_TOO_LARGE)
+    );
+    let at = run(|l| r.s.records_get(&me, "approval", &vec![b'k'; 1024], l));
+    assert_ne!(at.outcome, Outcome::Refused, "a 1024-byte key is read");
+    let over = run(|l| r.s.records_get(&me, "approval", &vec![b'k'; 1025], l));
+    assert_eq!(over.outcome, Outcome::Refused);
+}
+
+/// One inspection names at most 1024 carrier sessions: 1024 are answered, 1025 are refused as invalid.
+#[test]
+fn max_inspect_sessions_admits_n_and_refuses_n_plus_one() {
+    use busbar_contract::services::codes::{
+        InspectionError, InspectionObservation, InspectionQuery,
+    };
+    assert_eq!(MAX_INSPECT_SESSIONS, 1024);
+    let r = rig();
+    let me = caller("inst");
+    let sessions = |n: u64| InspectionQuery::CarrierSessions {
+        sessions: (1..=n).collect(),
+    };
+    match r.s.inspect(&me, None, &sessions(1024)) {
+        Ok(InspectionObservation::CarrierSessions(answers)) => assert_eq!(answers.len(), 1024),
+        other => panic!("an inspection at the cap is answered: {other:?}"),
+    }
+    assert_eq!(
+        r.s.inspect(&me, None, &sessions(1025)),
+        Err(InspectionError::Invalid)
+    );
+}

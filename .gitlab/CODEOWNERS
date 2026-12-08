@@ -1,10 +1,19 @@
 # Owner approval is required to change the architecture bars (decision 288).
-# The unsafe register below has a code owner too.
+# The merge train (infra tools/ci/ci-merge) honours this file read from the target branch: an MR touching an owned
+# path trains only with the owner's approval at its current head.
 /crates/busbar-kernel/tests/arch/source-tree.json @Matthew-Jackson
 /crates/busbar-kernel/tests/arch/layering.json @Matthew-Jackson
-# The unsafe register and the checks that read it (UNSAFE-MIN r3.1 E9; owner directive 2026-11-15).
-/unsafe.yaml @Matthew-Jackson
+# The unsafe rule (owner, 2 Dec 2026: "tests only, and 1 ffi crate"): the one crate that may hold `unsafe`, every
+# manifest that names it (its features and dependents), and the dependency bans.
 /crates/busbar-ffi/ @Matthew-Jackson
+/crates/busbar-contract/Cargo.toml @Matthew-Jackson
+/crates/busbar-core-connector/Cargo.toml @Matthew-Jackson
+/crates/plugin-loader/Cargo.toml @Matthew-Jackson
+/crates/busbar-plugin-sdk/Cargo.toml @Matthew-Jackson
+/deny.toml @Matthew-Jackson
+# The unsafe register and the checks that read it (UNSAFE-MIN r3.1 E9; owner directive 2026-11-15), until the
+# injected unsafe-rule job replaces them.
+/unsafe.yaml @Matthew-Jackson
 /crates/busbar-kernel/tests/arch/escapes.rs @Matthew-Jackson
 /crates/busbar-kernel/tests/arch/escapes.json @Matthew-Jackson
 /crates/busbar-kernel/tests/arch/scan.rs @Matthew-Jackson

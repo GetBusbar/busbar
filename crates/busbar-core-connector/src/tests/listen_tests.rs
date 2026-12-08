@@ -409,3 +409,45 @@ fn a_stopped_listener_leaves_its_reuseport_group() {
         );
     });
 }
+
+/// The published accept-backoff cap is 250 ms: twenty fd-exhaustion errors (EMFILE, os error 24) in a
+/// row never wait longer than 250 ms, the doubling that would pass it (160 ms to 320 ms) is held at
+/// exactly 250 ms, and every delay after it is exactly 250 ms.
+#[test]
+fn accept_backoff_cap_is_250_ms() {
+    assert_eq!(AcceptBackoff::CAP, Duration::from_millis(250));
+    let mut backoff = AcceptBackoff::default();
+    let emfile = std::io::Error::from_raw_os_error(24);
+    let delays: Vec<Duration> = (0..20)
+        .map(|_| {
+            backoff
+                .next_delay(&emfile)
+                .expect("fd exhaustion backs off")
+        })
+        .collect();
+    assert!(
+        delays.iter().all(|d| *d <= Duration::from_millis(250)),
+        "no delay passes 250 ms: {delays:?}"
+    );
+    assert!(
+        delays[5] < Duration::from_millis(250),
+        "the sixth delay is still under the cap: {delays:?}"
+    );
+    assert_eq!(
+        delays[6],
+        Duration::from_millis(250),
+        "the doubling past 250 ms is held at 250 ms"
+    );
+    assert_eq!(delays[19], Duration::from_millis(250));
+}
+
+/// The published default TLS handshake bound is 10 s when the settings name none: the listener's
+/// default limits carry exactly ten seconds (not 9 s, not 11 s).
+#[test]
+fn default_handshake_timeout_is_ten_seconds_when_settings_name_none() {
+    assert_eq!(DEFAULT_HANDSHAKE_TIMEOUT, Duration::from_secs(10));
+    let limits = AcceptLimits::default();
+    assert_eq!(limits.handshake_timeout, Duration::from_secs(10));
+    assert!(limits.handshake_timeout > Duration::from_secs(9));
+    assert!(limits.handshake_timeout < Duration::from_secs(11));
+}

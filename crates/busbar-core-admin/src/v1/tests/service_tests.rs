@@ -2670,3 +2670,123 @@ async fn the_plugin_catalog_scan_gate_timeout_diagnostic_is_logged_with_busbar_6
     assert!(logged.contains("WARN"), "{logged}");
     assert!(logged.contains("config.reload"), "{logged}");
 }
+
+/// The catalog cache keeps an entry for 120 s: cached at `t`, it is served at `t + 119` and gone
+/// at `t + 120`. (`catalog_cache_keeps_only_entries_within_its_ttl` states the same shape against
+/// the symbolic constant, which holds at any value.)
+#[test]
+fn catalog_cache_ttl_secs_is_120_and_expires_at_it() {
+    assert_eq!(CATALOG_CACHE_TTL_SECS, 120);
+    let inserted_at = 1_000;
+    for (now, served) in [(inserted_at + 119, true), (inserted_at + 120, false)] {
+        let mut cache: HashMap<_, _> = HashMap::from([(
+            std::path::PathBuf::from("plugins"),
+            CatalogCacheEntry {
+                key: 0,
+                rows: Vec::new(),
+                misses: 1,
+                inserted_at,
+            },
+        )]);
+        prune_catalog_cache(&mut cache, now);
+        assert_eq!(
+            cache.contains_key(std::path::Path::new("plugins")),
+            served,
+            "an entry cached at {inserted_at} read at {now}"
+        );
+    }
+}
+
+/// A caller waits 5 s for the plugin scan gate: at 4.999 s it is still waiting, at 5 s it has
+/// been answered with the retryable `Unavailable`.
+#[tokio::test(start_paused = true)]
+async fn catalog_scan_gate_wait_fires_at_its_published_value() {
+    assert_eq!(CATALOG_SCAN_GATE_WAIT, std::time::Duration::from_secs(5));
+    let held = CATALOG_SCAN_GATE.lock().await;
+    let waiter = tokio::spawn(scan_gate("test.gate-edge"));
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(std::time::Duration::from_millis(4_999)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !waiter.is_finished(),
+        "one millisecond before 5 s the wait has not fired"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    let answered = waiter.await.expect("the waiter task ends");
+    assert!(
+        matches!(answered, Err(AdminError::Unavailable(_))),
+        "at 5 s the wait has fired"
+    );
+    drop(held);
+}
+
+/// A file changed less than 2 s before the reference clock is hashed by content, not trusted by
+/// its stat. The ctime cannot be set from userspace, so the reference is placed relative to it:
+/// 1 s after it is inside the window, 3 s after it is past it, and 2 s after it is past only when
+/// the ctime has no sub-second part (the window is closed at its start: age >= 2 s).
+#[cfg(unix)]
+#[test]
+fn fingerprint_racy_window_fires_at_its_published_value() {
+    use std::os::unix::fs::MetadataExt as _;
+    assert_eq!(FINGERPRINT_RACY_WINDOW, std::time::Duration::from_secs(2));
+    let dir = tmp_plugins_dir("fingerprint-racy-edge");
+    let archive = dir.join("plugin.tar.gz");
+    std::fs::write(&archive, b"archive").unwrap();
+    let meta = std::fs::metadata(&archive).unwrap();
+    let changed = u64::try_from(meta.ctime()).unwrap();
+    assert!(
+        archive_stat_key(&meta, changed + 1).is_none(),
+        "1 s old is inside the window"
+    );
+    assert_eq!(
+        archive_stat_key(&meta, changed + 2).is_some(),
+        meta.ctime_nsec() == 0,
+        "2 s minus the sub-second part is inside the window; exactly 2 s is past it"
+    );
+    assert!(
+        archive_stat_key(&meta, changed + 3).is_some(),
+        "more than 2 s old is past the window"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn settings_with_keys(n: usize) -> busbar_contract::plugin_settings::Settings {
+    let map: serde_json::Map<String, serde_json::Value> = (0..n)
+        .map(|i| (format!("key{i:04}"), serde_json::Value::from(i)))
+        .collect();
+    busbar_contract::plugin_settings::Settings::from(map)
+}
+
+/// A hook's settings hold at most 256 keys: 256 are accepted, 257 are refused naming the cap.
+#[test]
+fn max_settings_keys_admits_256_and_refuses_257() {
+    assert_eq!(MAX_SETTINGS_KEYS, 256);
+    assert!(validate_hook_settings_size(&settings_with_keys(256)).is_ok());
+    match validate_hook_settings_size(&settings_with_keys(257)) {
+        Err(AdminError::Validation(why)) => {
+            assert!(
+                why.contains("too many keys (257, max 256)"),
+                "the refusal names the count and the cap: {why}"
+            );
+        }
+        other => panic!("257 settings keys are refused as a validation error: {other:?}"),
+    }
+}
+
+/// A manifest `settings_schema` may nest 64 levels deep: 64 are accepted, 65 are refused naming
+/// the cap.
+#[test]
+fn max_inspect_schema_json_depth_admits_64_and_refuses_65() {
+    assert_eq!(MAX_INSPECT_SCHEMA_JSON_DEPTH, 64);
+    let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(schema_json_within_bounds(&nested(64)).is_ok());
+    let refused = schema_json_within_bounds(&nested(65)).unwrap_err();
+    assert!(
+        refused.contains("deeper than the 64-level cap"),
+        "the refusal names the cap: {refused}"
+    );
+}

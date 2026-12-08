@@ -1803,3 +1803,27 @@ fn a_settled_run_row_keeps_its_lifetime_and_reads_settled() {
         "an ordinary settled row reads as before"
     );
 }
+
+/// A settled run row is written under version 4 and read back as version 4; a row stamped with the next number
+/// is not a work row at all.
+#[test]
+fn settled_run_row_version_is_pinned() {
+    assert_eq!(SETTLED_RUN_ROW_VERSION, 4);
+    let instance: Arc<str> = Arc::from("inst");
+    let mut settled = run_work(false);
+    settled.recovery = None;
+    settled.record.clear();
+    settled.settled_ms = 9_000;
+    let row = settled
+        .settled_run_row(60)
+        .expect("a settled, unbound run row encodes");
+    assert_eq!(row.as_slice()[0], 4, "the row carries version 4");
+    assert_eq!(
+        Work::read_run(&instance, [7; 16], row.as_slice()),
+        Some((settled.clone(), Some(60)))
+    );
+    let mut next = row.as_slice().to_vec();
+    next[0] = 5;
+    assert_eq!(Work::read_run(&instance, [7; 16], &next), None);
+    assert_eq!(Work::read(&instance, [7; 16], &next), None);
+}
