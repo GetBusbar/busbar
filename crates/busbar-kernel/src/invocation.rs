@@ -381,13 +381,32 @@ impl InvocationContext {
         }))
     }
 
-    /// Run a hook's child, `nest` as the CHILD step built it, as this unit's own nested unit.
-    /// The unit must be live, may take effects, and is no descriptor-only DATA admission;
-    /// otherwise the child is refused with [`NEST_NO_UNIT`] before the root sees it. The
+    /// The process admission the physical request holds, which every unit nested under it shares;
+    /// `None` for a request no listener's DATA path registered.
+    pub fn request(&self) -> Option<&crate::limits::process_admission::RequestLease> {
+        self.data_gate.as_ref().map(|gate| gate.request())
+    }
+
+    /// The rates and arrival of a request whose hooks are heard now and whose money is still to be
+    /// asked; `None` once it was asked.
+    pub(crate) fn unasked_terms(&self) -> Option<&(Arc<crate::cost::CostBasis>, u64)> {
+        self.phase.unasked_terms()
+    }
+
+    /// Run a hook's child, `nest` as the CHILD step built it, as this unit's own nested unit. A
+    /// child under the operator's grant is run exactly where the hook that asks for it is heard
+    /// ([`Self::hooks_allowed`]: once the walk is resolved, before the money or after it), for a
+    /// request that opens a unit. A nest with no grant needs a unit that may take effects and is no
+    /// DATA admission. Anything else is refused with [`NEST_NO_UNIT`] before the root sees it. The
     /// child's grant, deadline and cancellation ride in `nest`. `done` is called exactly once
     /// with the child's reply.
     pub fn nest_child(&self, nest: Nest, done: NestDone) {
-        if self.data_gate.is_some() || !self.is_live() || !self.effects_allowed() {
+        let allowed = if nest.constraints.is_some() {
+            !self.opens_no_unit() && self.hooks_allowed()
+        } else {
+            self.data_gate.is_none() && self.effects_allowed()
+        };
+        if !allowed {
             done(super::NestReply::Unserved(NEST_NO_UNIT));
             return;
         }
