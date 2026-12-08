@@ -97,6 +97,8 @@ struct Table {
     broken: Mutex<std::collections::HashSet<u64>>,
     /// The connections whose stream FAILS once their scripted pieces are read.
     failing: Mutex<Vec<u64>>,
+    /// The code every far end closed with, once its read failed (`PollConns::close_code`).
+    close_code: Mutex<Option<u32>>,
     /// Why each failed connection failed, as `PollConns::failure_cause` names it.
     causes: Mutex<HashMap<u64, ConnCause>>,
     /// The connections whose first read answers an error ([`Script::ReadFails`]).
@@ -439,7 +441,7 @@ impl Table {
     }
 
     /// The walk's connection calls over this table, as the root builds them over the connector.
-    /// The table states no message kind and no close code, and carries no locate answer; an owned
+    /// The table states no message kind, and carries no locate answer; an owned
     /// head is lent to the open as its fields, as a table that keeps none lends it.
     fn egress_conns(self: &Arc<Self>) -> Arc<crate::plane_driver::EgressConns> {
         let empty_message = Arc::clone(self);
@@ -449,7 +451,7 @@ impl Table {
             Arc::clone(self),
             Arc::clone(self),
         );
-        let (cause, close) = (Arc::clone(self), Arc::clone(self));
+        let (cause, code, close) = (Arc::clone(self), Arc::clone(self), Arc::clone(self));
         Arc::new(crate::plane_driver::EgressConns {
             locate_head: Box::new(
                 move |owner: InstanceId, need: NeedId, target: &str, timeout_ms: u64, _: u32| {
@@ -493,7 +495,7 @@ impl Table {
                 cause.failure_cause(caller, conn)
             }),
             message_text: Box::new(|_: InstanceId, _: ConnId| None),
-            close_code: Box::new(|_: InstanceId, _: ConnId| None),
+            close_code: Box::new(move |_: InstanceId, _: ConnId| *code.close_code.lock().unwrap()),
             close: Box::new(move |caller: InstanceId, conn: ConnId| close.close(caller, conn)),
         })
     }
@@ -1015,6 +1017,18 @@ impl ProbeEgress {
             ("a.test", Script::Answer(200, None, vec![b"a"])),
             ("b.test", Script::Answer(200, None, vec![b"b"])),
         ])
+    }
+
+    /// One member whose message session is answered 101 and then closes with `code` (`None` = its connection
+    /// breaks), or, `silent`, says nothing until core's own one-second limit on it passes.
+    pub(crate) fn closing_with(code: Option<u32>, silent: bool) -> Self {
+        let mut rig = Self::of(Script::Upgraded(!silent));
+        *rig.table.close_code.lock().unwrap() = code;
+        let egress = Arc::get_mut(&mut rig.egress).expect("the rig alone holds its egress");
+        let route = egress.routes.get_mut(&DestinationId::new(1));
+        route.expect("the rig's route").framed_ride = Some(NeedId(0));
+        egress.stream_ceiling_secs = 1;
+        rig
     }
 
     /// The URL of every connection the far end was asked to open, in order.

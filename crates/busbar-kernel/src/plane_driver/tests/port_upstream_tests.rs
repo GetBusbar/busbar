@@ -1949,7 +1949,8 @@ mod caller_rig {
     use busbar_kernel_breaker::cfg::BreakerCfg;
     use busbar_kernel_breaker::{BreakerUnit, LaneState};
     use busbar_kernel_egress::ports::{
-        Admit, Breaker, Classified, DestinationId, Outcome, Unavailable, UpstreamStatus,
+        Admit, AttemptOutcome, Breaker, Classified, DestinationId, Outcome, Unavailable,
+        UpstreamStatus,
     };
 
     use crate::plane_driver::far_end::tests::ProbeEgress;
@@ -1970,6 +1971,18 @@ mod caller_rig {
     }
 
     impl Breaker for Production {
+        fn observe_attempt(
+            &self,
+            pool: &str,
+            d: DestinationId,
+            attempt: AttemptOutcome<'_>,
+            now: u64,
+            t: &Pass<Route>,
+        ) -> bool {
+            self.unit
+                .observe_attempt(pool, d, attempt, &self.cfg, now, t)
+        }
+
         fn try_admit(&self, pool: &str, d: DestinationId, now: u64) -> Result<Admit, Unavailable> {
             self.unit
                 .try_admit(pool, d, now)
@@ -2071,6 +2084,11 @@ mod caller_rig {
     /// (`upstream_credentials: passthrough`: the caller's own key on `x-api-key`); otherwise it presents its own
     /// configured credential.
     pub(super) fn egress(rig: &ProbeEgress, caller_owned: bool) -> Egress {
+        egress_on(rig, caller_owned, false)
+    }
+
+    /// [`egress`], its member's breaker `tripped` long ago: cooled down, so the next pick is its one recovery probe.
+    pub(super) fn egress_on(rig: &ProbeEgress, caller_owned: bool, tripped: bool) -> Egress {
         let e = &rig.egress;
         let pools = e.member_sets.clone();
         let mut routes = e.routes.clone();
@@ -2079,13 +2097,19 @@ mod caller_rig {
             routes.get_mut(&DestinationId::new(1)).unwrap().auth =
                 Some(crate::plane_driver::far_end::tests::byok_far_end_tests::caller_binding(0).0);
         }
+        let breaker = Production {
+            unit: BreakerUnit::new(),
+            cfg: crate::store::set_breaker_cfg(None),
+        };
+        if tripped {
+            let failure = Outcome::Transient { retry_after: None };
+            let (member, t) = (DestinationId::new(1), token());
+            while !breaker.observe(POOL, member, failure, 1, &t) {}
+        }
         Egress {
             caller: e.caller,
             conns: Arc::clone(&e.conns),
-            breaker: fixed_breaker(Arc::new(Production {
-                unit: BreakerUnit::new(),
-                cfg: crate::store::set_breaker_cfg(None),
-            }) as Arc<dyn Breaker>),
+            breaker: fixed_breaker(Arc::new(breaker) as Arc<dyn Breaker>),
             capacity: Arc::clone(&e.capacity),
             clock: e.clock.clone(),
             journal: Arc::clone(&e.journal),
@@ -3156,5 +3180,99 @@ impl SessionMoney {
             None => self.money.settle_end(self.ctx.key, caller_status),
         }
         self.spent().await
+    }
+}
+
+fn message_route() -> crate::plane_driver::UnitRoute {
+    crate::plane_driver::UnitRoute {
+        member_set: caller_rig::POOL.into(),
+        wants_stream: true,
+        ..Default::default()
+    }
+}
+
+/// C-45: one caller's message session over `egress`, from its 101 to its far end's close. `false` = the walk
+/// had no member to give it.
+async fn message_session_served(egress: &crate::plane_driver::Egress) -> bool {
+    use crate::plane_driver::route::{FarEnd, OutboundRequest, Pick, RIDE_MESSAGES};
+    let token = caller_rig::token();
+    let far = egress.unit(message_route());
+    if !matches!(far.member(&token, 1).await, Pick::Member { .. }) {
+        return false;
+    }
+    let handshake = OutboundRequest {
+        need: RIDE_MESSAGES,
+        verb: b"GET".to_vec(),
+        target: b"/chat".to_vec(),
+        ..OutboundRequest::default()
+    };
+    assert!(far.send(&token, handshake).await, "the handshake is sent");
+    let head = far.next(&token).await.expect("the far end's answer");
+    assert_eq!(head.status.map(|(code, _)| code), Some(101));
+    let close = far.next(&token).await.expect("the far end's close");
+    assert!(close.last && close.cut, "the session ended on a cut");
+    true
+}
+
+/// C-45: a close frame the far end sent is never charged to its member, whatever its code: however often one
+/// caller meets one, the member every caller shares is not benched (the production breaker). What core detects
+/// itself is charged as before, and the next caller finds the member benched: a connection that broke (no code),
+/// the codes a transport states for a failure it detected (1002, 1006), and core's own time limit.
+#[tokio::test]
+async fn a_close_the_far_end_sent_never_benches_the_member_and_a_failure_core_detects_does() {
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    for code in [
+        1000, 1001, 1003, 1005, 1007, 1008, 1009, 1011, 1012, 1013, 1014, 3000, 4999,
+    ] {
+        let rig = ProbeEgress::closing_with(Some(code), false);
+        let egress = caller_rig::egress(&rig, false);
+        for session in 1..=10 {
+            assert!(
+                message_session_served(&egress).await,
+                "close code {code}: session {session} still reaches the member"
+            );
+        }
+    }
+    for (code, silent) in [
+        (None, false),
+        (Some(1002), false),
+        (Some(1006), false),
+        (None, true),
+    ] {
+        let rig = ProbeEgress::closing_with(code, silent);
+        let egress = caller_rig::egress(&rig, false);
+        assert!(message_session_served(&egress).await, "{code:?} {silent}");
+        assert!(
+            !message_session_served(&egress).await,
+            "close code {code:?}, silent {silent}: the member is benched"
+        );
+    }
+}
+
+/// C-45: a tripped member's one recovery probe is a session its far end closes with 1008. The probe is resolved,
+/// never left in flight: the member answered it, so two callers are given the member at once after it.
+#[tokio::test]
+async fn a_recovery_probe_whose_far_end_closes_it_is_resolved() {
+    use crate::plane_driver::far_end::tests::ProbeEgress;
+    use crate::plane_driver::route::{FarEnd, Pick};
+    let token = caller_rig::token();
+    let rig = ProbeEgress::closing_with(Some(1008), false);
+    let egress = caller_rig::egress_on(&rig, false, true);
+    {
+        let probe = egress.unit(message_route());
+        assert!(matches!(probe.member(&token, 1).await, Pick::Member { .. }));
+        let second = egress.unit(message_route());
+        assert!(
+            !matches!(second.member(&token, 1).await, Pick::Member { .. }),
+            "half open: one probe at a time"
+        );
+    }
+    assert!(message_session_served(&egress).await, "the probe runs");
+    let (one, two) = (egress.unit(message_route()), egress.unit(message_route()));
+    for far in [&one, &two] {
+        assert!(
+            matches!(far.member(&token, 1).await, Pick::Member { .. }),
+            "the probe was resolved: the member is closed to no caller"
+        );
     }
 }
