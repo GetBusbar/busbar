@@ -77,9 +77,9 @@ impl Archive {
     }
 }
 
-pub(super) fn key(backup: &Path, path: &Path) -> Result<AtRestKeys, Refusal> {
-    at_rest::lifted::keys(backup, path)
-        .map_err(|e| io_refusal(backup, "cannot read the external recovery key", &e))
+pub(super) fn key(protected: &Path, path: &Path) -> Result<AtRestKeys, Refusal> {
+    let what = "cannot use the external recovery key to protect";
+    at_rest::lifted::keys(protected, path).map_err(|e| io_refusal(protected, what, &e))
 }
 
 fn invalid(backup: &Path) -> Refusal {
