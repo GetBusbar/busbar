@@ -388,3 +388,46 @@ async fn a_configured_plane_whose_door_did_not_open_is_not_ready_with_busbar_711
     .await;
     assert_eq!(response.status(), 503);
 }
+
+/// BUSBAR-7030: booting a configured STATEFUL plane (a registration in its section) over the
+/// in-memory store warns with the code; a deployment with no plane registration does not.
+#[tokio::test]
+async fn a_stateful_plane_over_the_in_memory_store_warns_busbar_7030() {
+    #[derive(Clone, Default)]
+    struct Printed(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Printed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let printed = Printed::default();
+    let writer = printed.clone();
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    let warned = || {
+        String::from_utf8(printed.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("diag=BUSBAR-7030"))
+            .count()
+    };
+    let _ = lane_less_built(None).await;
+    assert_eq!(warned(), 0, "no plane registration: nothing to lose");
+    let _ = lane_less_built(Some(serde_json::json!({ "models": {} }))).await;
+    assert_eq!(
+        warned(),
+        1,
+        "a registered plane on the in-memory store warns once"
+    );
+}
