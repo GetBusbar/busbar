@@ -2053,10 +2053,10 @@ diagnostics! {
         "The spend ceiling asked for (or required by `require_ceiling`) is not allowed: zero, above `max_ceiling_micros`, or not enforced by this build.",
         "Omit or lower `spend_ceiling_micros`.";
 
-    /// `/auth/delegate` refused: the root key's per-node delegate rate is spent (429).
+    /// `/auth/delegate` refused: the root key's per-node delegate rate is spent, or the node's rate table is full (429).
     DELEGATE_RATE_LIMITED = 4056, Auth, BenignRecurring, "delegate-rate-limited", "1.6.0", false,
         "Delegated mint or revoke refused: rate limited",
-        "Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent.",
+        "Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent. A node tracks at most 65,536 root keys at once: while every tracked root key is inside its window, a root key it does not yet track is refused the same way until one window ends.",
         "Retry after the window.";
 
     /// `POST /auth/delegate` refused: the encoded token would exceed 4096 bytes (413).
