@@ -1533,3 +1533,305 @@ fn the_lane_state_gauge_reads_two_while_tripped_and_one_in_half_open() {
         "a lane benched by a hard-down cooldown reads tripped"
     );
 }
+
+/// The debug lines one scrape logs, kept for the skip tests below.
+#[derive(Clone, Default)]
+struct SkipLog(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for SkipLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl SkipLog {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// One governance scrape into a fresh recorder: its result, the families it set and what it logged.
+async fn scrape_logged(
+    gov: &GovState,
+    cost: &crate::cost::CostBasis,
+) -> (
+    Result<(), &'static str>,
+    Vec<busbar_contract::export_calls::Family>,
+    String,
+) {
+    let log = SkipLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .finish();
+    let (recorder, handle) = local_source(GAUGE_IDLE_TIMEOUT);
+    let result = with_recorder(
+        &recorder,
+        money::refresh_governance_gauges(gov, cost, crate::store::now())
+            .with_subscriber(subscriber),
+    )
+    .await;
+    (result, handle(), log.text())
+}
+
+/// A rate card pricing lane `m` only: usage on any other lane refuses its derivation.
+fn card_pricing_m(
+    groups: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
+) -> crate::cost::CostBasis {
+    use busbar_contract::test_units::{UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT};
+    let card = std::collections::BTreeMap::from([(
+        "m".to_string(),
+        crate::config::RateEntryCfg::of([
+            (UNIT_INPUT, 1_000),
+            (UNIT_OUTPUT, 0),
+            (UNIT_CACHE_READ, 0),
+            (UNIT_CACHE_WRITE, 0),
+        ]),
+    )]);
+    crate::cost::CostBasis::resolve_parts(Some(&card), 0, groups)
+}
+
+fn usage_on(lane: &str) -> busbar_contract::records::UsageLedger {
+    busbar_contract::records::UsageLedger {
+        requests: 1,
+        billable_requests: 1,
+        lanes: vec![busbar_contract::records::LaneTokens {
+            scale: 0,
+            lane: lane.to_string(),
+            usage_units: std::collections::BTreeMap::from([(
+                busbar_contract::test_units::UNIT_INPUT.to_string(),
+                5i128,
+            )]),
+        }],
+    }
+}
+
+fn spends(out: &[busbar_contract::export_calls::Family], name: &str, bucket: &str) -> bool {
+    out.iter().flat_map(|family| &family.samples).any(|sample| {
+        sample.name == name
+            && sample
+                .labels
+                .iter()
+                .any(|(label, value)| (label == "key" || label == "bucket") && value == bucket)
+    })
+}
+
+/// A group whose one limit is a budget over all time: its bucket is `group:<name>@total`.
+fn total_budget_group() -> crate::config::GroupCfg {
+    crate::config::GroupCfg {
+        parent: None,
+        enabled: true,
+        limits: vec![crate::config::groups::LimitCfg {
+            of: None,
+            metric: crate::config::groups::LimitMetric::Budget,
+            amount: 1_000,
+            per: Some(crate::config::groups::LimitWindow::Total),
+            scope: None,
+            on_exhaust: None,
+            downgrade_to: None,
+            on_exhaustion: None,
+        }],
+        ..Default::default()
+    }
+}
+
+/// BUSBAR-5036: one key whose usage cannot be read skips that key's gauges for this scrape and the
+/// scrape continues with the rest: the other key's gauges refresh and the scrape is served.
+#[tokio::test]
+async fn a_key_whose_usage_read_fails_is_skipped_and_the_rest_refresh() {
+    crate::snapshot::init_for_test(Duration::from_secs(3600));
+    let store = crate::real_store::core().await;
+    for id in ["vk_skip_good", "vk_skip_bad"] {
+        store.identity().put_key(&sample_vkey(id)).await.unwrap();
+    }
+    store
+        .ledger()
+        .put_usage("vk_skip_good", 0, &usage_on("m"))
+        .await
+        .unwrap();
+    store
+        .ledger()
+        .put_usage("vk_skip_bad", 0, &usage_on("unpriced"))
+        .await
+        .unwrap();
+    let gov = Arc::new(GovState::new_with_core(store, None, None).await.unwrap());
+    let cost = card_pricing_m(&Default::default());
+
+    let (result, out, logged) = scrape_logged(&gov, &cost).await;
+    assert_eq!(
+        result,
+        Ok(()),
+        "one unreadable key does not refuse the scrape"
+    );
+    assert!(
+        spends(&out, KEY_SPEND_CENTS, "vk_skip_good"),
+        "the readable key's gauges refresh; got:\n{out:?}"
+    );
+    assert!(
+        !spends(&out, KEY_SPEND_CENTS, "vk_skip_bad"),
+        "the unreadable key's gauges are skipped; got:\n{out:?}"
+    );
+    let code = crate::diagnostics::METRICS_SCRAPE_KEY_USAGE_READ_FAILED
+        .banner()
+        .to_string();
+    assert!(
+        logged
+            .lines()
+            .any(|line| line.contains(&code) && line.contains("vk_skip_bad")),
+        "{code} names the skipped key; got:\n{logged}"
+    );
+}
+
+/// BUSBAR-5037: one group bucket whose ledger cannot be read skips that bucket's gauges for this
+/// scrape and the scrape continues: the other bucket's gauges refresh and the scrape is served.
+#[tokio::test]
+async fn a_group_bucket_whose_ledger_read_fails_is_skipped_and_the_rest_refresh() {
+    crate::snapshot::init_for_test(Duration::from_secs(3600));
+    let store = crate::real_store::core().await;
+    store
+        .ledger()
+        .put_usage("group:good@total", 0, &usage_on("m"))
+        .await
+        .unwrap();
+    store
+        .ledger()
+        .put_usage("group:bad@total", 0, &usage_on("unpriced"))
+        .await
+        .unwrap();
+    let gov = Arc::new(GovState::new_with_core(store, None, None).await.unwrap());
+    let groups = std::collections::BTreeMap::from([
+        ("good".to_string(), total_budget_group()),
+        ("bad".to_string(), total_budget_group()),
+    ]);
+    let cost = card_pricing_m(&groups);
+    assert!(
+        cost.groups()
+            .iter()
+            .flat_map(|group| &group.buckets)
+            .any(|bucket| bucket.bucket_id == "group:bad@total"),
+        "the bucket ids this test seeds are the ones the scrape reads"
+    );
+
+    let (result, out, logged) = scrape_logged(&gov, &cost).await;
+    assert_eq!(
+        result,
+        Ok(()),
+        "one unreadable bucket does not refuse the scrape"
+    );
+    assert!(
+        spends(&out, BUCKET_SPEND_CENTS, "group:good@total"),
+        "the readable bucket's gauges refresh; got:\n{out:?}"
+    );
+    assert!(
+        !spends(&out, BUCKET_SPEND_CENTS, "group:bad@total"),
+        "the unreadable bucket's gauges are skipped; got:\n{out:?}"
+    );
+    let code = crate::diagnostics::METRICS_SCRAPE_GROUP_LEDGER_READ_FAILED
+        .banner()
+        .to_string();
+    assert!(
+        logged
+            .lines()
+            .any(|line| line.contains(&code) && line.contains("group:bad@total")),
+        "{code} names the skipped bucket; got:\n{logged}"
+    );
+}
+
+/// A store whose scans fail while `failing` is set: the key listing is a scan, a usage cell is not.
+struct FailingScans {
+    actual: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    failing: std::sync::atomic::AtomicBool,
+}
+impl busbar_contract::persistence::PersistenceBackend for FailingScans {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.actual.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.actual.read(request)
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Box::pin(async {
+                Err::<busbar_contract::persistence::Page, _>(
+                    busbar_contract::persistence::Failure::Unavailable,
+                )
+            });
+        }
+        self.actual.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.actual.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.actual.clock(dataset)
+    }
+}
+
+/// BUSBAR-5034: a scrape that cannot list the virtual keys skips the per-key gauges for this
+/// scrape; the other gauges (the group buckets') still refresh and the scrape is served.
+#[tokio::test]
+async fn a_failed_key_listing_skips_only_the_per_key_gauges() {
+    crate::snapshot::init_for_test(Duration::from_secs(3600));
+    let failing = Arc::new(FailingScans {
+        actual: crate::real_store::native_backend().await,
+        failing: std::sync::atomic::AtomicBool::new(false),
+    });
+    let store = crate::real_store::core_over(failing.clone()).await;
+    store
+        .identity()
+        .put_key(&sample_vkey("vk_unlisted"))
+        .await
+        .unwrap();
+    store
+        .ledger()
+        .put_usage("group:listed@total", 0, &usage_on("m"))
+        .await
+        .unwrap();
+    let gov = Arc::new(GovState::new_with_core(store, None, None).await.unwrap());
+    let groups = std::collections::BTreeMap::from([("listed".to_string(), total_budget_group())]);
+    let cost = card_pricing_m(&groups);
+
+    failing
+        .failing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (result, out, logged) = scrape_logged(&gov, &cost).await;
+    failing
+        .failing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        result,
+        Ok(()),
+        "a failed key listing does not refuse the scrape"
+    );
+    assert!(
+        !spends(&out, KEY_SPEND_CENTS, "vk_unlisted"),
+        "the per-key gauges are skipped; got:\n{out:?}"
+    );
+    assert!(
+        spends(&out, BUCKET_SPEND_CENTS, "group:listed@total"),
+        "the group bucket's gauges still refresh; got:\n{out:?}"
+    );
+    let code = crate::diagnostics::METRICS_SCRAPE_LIST_KEYS_FAILED
+        .banner()
+        .to_string();
+    assert!(logged.contains(&code), "{code} is logged; got:\n{logged}");
+}
