@@ -573,3 +573,15 @@ fn bypass_list_userinfo_host_is_not_exempt() {
     assert!(!no_proxy_matches("a.com", "u\x40a.com"));
     assert!(!no_proxy_matches("a.com", "u:p\x40a.com"));
 }
+
+/// The published CONNECT answer-head cap is 8192 bytes: an unfinished head of exactly 8192 bytes is
+/// still read (more is awaited), one of 8193 bytes is refused with the cap's own words.
+#[test]
+fn connect_head_cap_admits_8192_bytes_and_refuses_8193() {
+    assert_eq!(CONNECT_HEAD_CAP, 8192);
+    assert_eq!(connect_answer(&[b'x'; 8192], "t:1"), Ok(None));
+    assert_eq!(
+        connect_answer(&[b'x'; 8193], "t:1"),
+        Err("proxy CONNECT response head exceeded 8KiB".to_owned())
+    );
+}
