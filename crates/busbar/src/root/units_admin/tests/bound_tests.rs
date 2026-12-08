@@ -1291,3 +1291,57 @@ async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
         "the window is the store's: a node behind it does not hold the key past it"
     );
 }
+
+/// TRUST_RECEIPT_VERSION is 1: a retained trust receipt stamped 1 is the layout this build reads
+/// back (its original answer stands), one stamped 2, or 0, is refused as unreadable.
+#[tokio::test]
+async fn trust_receipt_version_is_pinned() {
+    assert_eq!(super::TRUST_RECEIPT_VERSION, 1);
+    async fn replay_stamped(version: u16) -> AdminAnswer {
+        let held = super::HeldReplay {
+            value: super::ReplayValue {
+                digest: [1; 32],
+                answer: AdminAnswer {
+                    status: 503,
+                    headers: vec![],
+                    body: b"original".to_vec(),
+                },
+                receipt: Some(super::EffectReceipt::TrustDecision {
+                    version,
+                    attempt_op_id: [9; 16],
+                    key: "inst/cp".into(),
+                    ruling: "approve".into(),
+                    decided_at: 1,
+                    operation: Some("review-1".into()),
+                }),
+            },
+            settlement: None,
+        };
+        let audited = std::sync::atomic::AtomicBool::new(false);
+        held.replay(
+            None,
+            super::ReplayContext::Trust {
+                kernel: None,
+                audited: &audited,
+            },
+        )
+        .await
+        .answer
+    }
+    let readable = replay_stamped(1).await;
+    assert_eq!(
+        readable.body, b"original",
+        "a receipt stamped 1 is read back"
+    );
+    for version in [0, 2] {
+        let unreadable = replay_stamped(version).await;
+        let message = error_of(&unreadable)["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            message.contains("cannot be read back by this build; do not re-submit"),
+            "a receipt stamped {version} is refused: {message}"
+        );
+    }
+}
