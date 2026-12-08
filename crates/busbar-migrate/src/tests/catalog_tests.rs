@@ -295,3 +295,51 @@ fn max_catalog_bytes_admits_n_and_refuses_n_plus_one() {
         "{refused}"
     );
 }
+
+/// Aikido 1349745091: the upgrade seals a credential it lifts from the 1.5.5 catalog, so that file is
+/// a protected file of its own. When it is a link, a key beside its real target is refused at the plan
+/// and at the write, before anything is sealed; a key in a directory of its own seals the credential.
+#[cfg(unix)]
+#[test]
+fn a_recovery_key_beside_the_real_target_of_a_linked_catalog_is_refused_before_sealing() {
+    let (scratch, real) = (Scratch::new(), Scratch::new());
+    let path = scratch.config(
+        "listen: x\nproviders:\n  example:\n    protocol: alpha\nstore: {module: sqlite}\n",
+    );
+    let target = real.file(
+        "providers.yaml",
+        "example:\n  protocol: alpha\n  base_url: https://alice:fixture@api.example.com\n",
+    );
+    std::os::unix::fs::symlink(target, scratch.dir().join("providers.yaml")).unwrap();
+    let accept = crate::scratch::accept;
+    let mut planned =
+        plan(&Inputs::new(&path, &facts(), &accept)).expect("a key outside both directories");
+    let key = real.dir().join("recovery");
+    std::fs::write(&key, [0x55; 32]).unwrap();
+    let beside = Facts {
+        recovery_key_file: Some(key),
+        ..facts()
+    };
+
+    let refused = plan(&Inputs::new(&path, &beside, &accept))
+        .expect_err("the plan refuses a key beside the real catalog");
+    let text = refused.to_string();
+    assert!(text.contains("inside a protected directory"), "{text}");
+    let custody = std::mem::replace(&mut planned.facts, beside);
+    let refused =
+        write(&planned, &accept).expect_err("the write refuses a key beside the real catalog");
+    let text = refused.to_string();
+    assert!(text.contains("inside a protected directory"), "{text}");
+    assert_eq!(
+        scratch.names(),
+        ["config.yaml", "config.yaml.busbar-lock", "providers.yaml"],
+        "nothing was sealed"
+    );
+
+    planned.facts = custody;
+    assert_eq!(write(&planned, &accept), Ok(Written::Stamped));
+    assert!(scratch
+        .names()
+        .iter()
+        .any(|name| name.ends_with(".busbar-sealed")));
+}
