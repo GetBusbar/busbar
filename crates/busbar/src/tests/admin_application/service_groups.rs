@@ -661,19 +661,21 @@ async fn build_with_group_name_length_boundary_is_exact() {
     }
     let app = Arc::new(app);
 
-    let at_cap = "g".repeat(MAX_GROUP_NAME_LEN);
+    assert_eq!(MAX_GROUP_NAME_LEN, 256);
+    let at_cap = "g".repeat(256);
+    assert_eq!(at_cap.len(), 256);
     let leaf = GroupCfg {
         parent: Some("team".into()),
         ..Default::default()
     };
     assert!(
         build_with_group(&app, &at_cap, leaf.clone()).is_ok(),
-        "exactly MAX_GROUP_NAME_LEN chars must be accepted"
+        "exactly 256 chars must be accepted"
     );
     let over_cap = format!("g{at_cap}");
     assert!(
         build_with_group(&app, &over_cap, leaf).is_err(),
-        "MAX_GROUP_NAME_LEN + 1 chars must be rejected"
+        "257 chars must be rejected"
     );
 }
 

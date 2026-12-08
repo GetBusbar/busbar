@@ -5,6 +5,7 @@
 //! its text and pair shapes and its nested records) and the plane's typed decoder (resource
 //! admission). None of them may panic on any input.
 
+#![forbid(unsafe_code)]
 #![no_main]
 
 use busbar_plugin_sdk::records::{Rec, Records};

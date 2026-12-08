@@ -1,0 +1,106 @@
+name: store-mongodb-admin
+group: stores
+description: "the mongodb store plugin against a one-member TLS replica set in docker (needs the plugin licence in BUSBAR_TEST_LICENCE_KEY): admin API list/mint mix against the store (an open-loop 40/s case) and openai>openai with admin ops beside it."
+plugins: [busbar-store-mongodb]
+# Needs the plugin licence in the host environment as BUSBAR_TEST_LICENCE_KEY (see store-dynamodb).
+# As busbar-ci ci-mongodb: a single-member replica set rs0 over requireTLS with a CA generated here
+# (CA:TRUE) that issued the server certificate (SAN 127.0.0.1), then the SCRAM user. The member is
+# named by address, so the container listens on the very port it is published on (same_port).
+docker:
+  - var: MG_PORT
+    image: "mirror.gcr.io/library/mongo:7.0.48@sha256:9896df581dfd0718b7abe112f4c37598d0986c54060e4ec1384997e6503c8c71"
+    port: 27017
+    same_port: true
+    ready_log: "Waiting for connections"
+    opts: ["-v", "{WORK}/mongo:/tls:ro"]
+    args: ["--port", "{MG_PORT}", "--replSet", "rs0", "--tlsMode", "requireTLS", "--tlsCertificateKeyFile", "/tls/mongo.pem", "--tlsCAFile", "/tls/ca.pem", "--tlsAllowConnectionsWithoutCertificates"]
+    pre:
+      - |
+        d={WORK}/mongo && mkdir -p $d &&
+        openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=hammer-mongodb-ca -keyout $d/ca.key -out $d/ca.pem &&
+        openssl req -newkey rsa:2048 -nodes -subj /CN=localhost -keyout $d/mongo.key -out $d/mongo.csr &&
+        printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' > $d/ext &&
+        openssl x509 -req -in $d/mongo.csr -CA $d/ca.pem -CAkey $d/ca.key -CAcreateserial -days 1 -extfile $d/ext -out $d/mongo.crt &&
+        cat $d/mongo.crt $d/mongo.key > $d/mongo.pem &&
+        chmod -R a+rX $d
+    init:
+      - |
+        m() { docker exec {MG_CONTAINER} mongosh --quiet --tls --tlsCAFile /tls/ca.pem --host 127.0.0.1 --port {MG_PORT} --eval "$1"; }
+        for i in $(seq 60); do m 'db.hello().ok' >/dev/null 2>&1 && break; sleep 1; done
+        m 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:{MG_PORT}"}]})' >/dev/null || exit 1
+        for i in $(seq 60); do
+          if m 'db.hello().isWritablePrimary' | grep -q true; then
+            m 'db.getSiblingDB("admin").createUser({user:"busbar",pwd:"busbar-hammer",roles:["root"],mechanisms:["SCRAM-SHA-256"]})' >/dev/null
+            exit $?
+          fi
+          sleep 1
+        done
+        exit 1
+    capture_json:
+      MG_CA_JSON: "cat {WORK}/mongo/ca.pem"
+env:
+  HAMMER_MONGO_PASSWORD: busbar-hammer
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+  store:
+    module: mongodb
+    settings:
+      license_secret: { env: BUSBAR_TEST_LICENCE_KEY }
+      url: "mongodb://127.0.0.1:{MG_PORT}/?replicaSet=rs0"
+      database: busbar
+      username: busbar
+      password: { env: HAMMER_MONGO_PASSWORD }
+      tls_ca: {MG_CA_JSON}
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
+cases:
+  - name: admin alone (list/mint mix, 40/s; the admin API rate-limits a closed loop with 429)
+    shape: { open: 40, connections: 8 }
+    requests:
+      - { listener: admin, method: GET, path: /api/v1/admin/keys, weight: 4 }
+      - { listener: admin, method: POST, path: /api/v1/admin/keys, expect: 201, headers: { content-type: application/json }, body: '{"name":"hammer-bg","group":"bench","allowed_pools":["*"]}', weight: 1 }
+      - { listener: data, method: GET, path: /stats, headers: { authorization: "Bearer {KEY}" }, weight: 1 }
+  - name: openai>openai with admin ops beside it
+    shape: { closed: 32 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {KEY}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+    background:
+      shape: { open: 50, connections: 8 }
+      requests:
+        - { listener: admin, method: GET, path: /api/v1/admin/keys, weight: 4 }
+        - { listener: admin, method: POST, path: /api/v1/admin/keys, expect: 201, headers: { content-type: application/json }, body: '{"name":"hammer-bg","group":"bench","allowed_pools":["*"]}', weight: 1 }
+        - { listener: data, method: GET, path: /stats, headers: { authorization: "Bearer {KEY}" }, weight: 1 }

@@ -149,3 +149,19 @@ fn a_configured_carrier_list_is_judged_whole() {
         ["x-key", "authorization"]
     );
 }
+
+#[test]
+fn max_carrier_field_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_CARRIER_FIELD, 128);
+    let at_limit = "a".repeat(128);
+    assert!(
+        KeyCarriers::configured(&[at_limit.as_str()]).is_ok(),
+        "a 128-byte carrier name is admitted"
+    );
+    let over = "a".repeat(129);
+    let refused = KeyCarriers::configured(&[over.as_str()]).unwrap_err();
+    assert!(
+        refused.contains("1 to 128 bytes"),
+        "a 129-byte carrier name is refused with the published bound: {refused}"
+    );
+}

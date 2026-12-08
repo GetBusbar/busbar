@@ -6,6 +6,7 @@
 //! decode and the chain still verifies, they must decode to exactly the golden rows: a chain
 //! that verifies as a different chain is a forgery the verifier let through.
 
+#![forbid(unsafe_code)]
 #![no_main]
 
 use busbar_contract::crypto::{LocalSigner, Signer};

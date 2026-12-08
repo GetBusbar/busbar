@@ -62,7 +62,7 @@ fn head(status: u16) -> ToClient {
 fn msg(flags: u32, bytes: &[u8]) -> ToClient {
     ToClient::Msg {
         flags,
-        bytes: bytes.to_vec(),
+        bytes: bytes::Bytes::copy_from_slice(bytes),
     }
 }
 
@@ -72,7 +72,7 @@ fn before_a_101_the_answer_is_an_ordinary_http_answer() {
     let (http, pipe) = pipe();
     let answer = vec![
         head(502),
-        ToClient::Body(b"{\"error\":\"upstream\"}".to_vec()),
+        ToClient::Body(bytes::Bytes::from_static(b"{\"error\":\"upstream\"}")),
         ToClient::End,
     ];
     assert_eq!(hand(&pipe, answer.clone()), Poll::Ready(true));
@@ -118,10 +118,10 @@ fn after_the_101_each_message_is_one_body_frame_with_its_flags_stated_in_order()
         http.taken(),
         vec![
             head(101),
-            ToClient::Body(b"hello".to_vec()),
-            ToClient::Body(vec![1, 2]),
-            ToClient::Body(vec![3]),
-            ToClient::Body(Vec::new()),
+            ToClient::Body(bytes::Bytes::from_static(b"hello")),
+            ToClient::Body(bytes::Bytes::from(vec![1, 2])),
+            ToClient::Body(bytes::Bytes::from(vec![3])),
+            ToClient::Body(bytes::Bytes::new()),
             ToClient::End,
         ],
         "the 101 carries the plane's own pairs; an empty message is still a frame"
@@ -149,7 +149,10 @@ fn a_frame_the_http_side_has_no_room_for_waits_and_is_stated_once() {
     assert_eq!(pipe.poll_items(&mut cx, &mut items), Poll::Pending);
     *http.full.lock().unwrap() = false;
     assert_eq!(pipe.poll_items(&mut cx, &mut items), Poll::Ready(true));
-    assert_eq!(http.taken(), vec![head(101), ToClient::Body(b"a".to_vec())]);
+    assert_eq!(
+        http.taken(),
+        vec![head(101), ToClient::Body(bytes::Bytes::from_static(b"a"))]
+    );
     let kinds = pipe.kinds();
     assert_eq!(kinds.next(), Some(MSG_TEXT | MSG_FIN));
     assert_eq!(kinds.next(), None, "a frame offered twice is stated once");
@@ -158,7 +161,7 @@ fn a_frame_the_http_side_has_no_room_for_waits_and_is_stated_once() {
 #[test]
 fn after_the_101_only_messages_and_the_end_are_written() {
     for wrong in [
-        ToClient::Body(b"not a message".to_vec()),
+        ToClient::Body(bytes::Bytes::from_static(b"not a message")),
         ToClient::Trailers(Vec::new()),
         head(101),
         head(200),
@@ -293,7 +296,10 @@ async fn an_upgraded_session_is_ended_at_its_limit_with_its_plane_told_the_calle
     );
     assert_eq!(
         http.taken(),
-        vec![head(101), ToClient::Body(b"in time".to_vec())]
+        vec![
+            head(101),
+            ToClient::Body(bytes::Bytes::from_static(b"in time"))
+        ]
     );
     let kinds = pipe.kinds();
     assert_eq!(kinds.next(), Some(MSG_TEXT | MSG_FIN));
@@ -320,7 +326,10 @@ async fn a_session_writing_past_its_limit_is_refused_and_a_talking_caller_is_cut
         Poll::Ready(false)
     );
     assert!(pipe.limited());
-    assert_eq!(http.taken(), vec![head(101), ToClient::Body(vec![1])]);
+    assert_eq!(
+        http.taken(),
+        vec![head(101), ToClient::Body(bytes::Bytes::from(vec![1]))]
+    );
     // The caller has a message waiting: the limit comes first.
     caller
         .try_send(ClientEvent::Message {
@@ -381,7 +390,10 @@ async fn a_handed_over_session_leaves_its_limit_to_the_connections_supervisor() 
     assert!(!pipe.limited());
     caller.try_send(ClientEvent::Closed).unwrap();
     assert_eq!(next_event(&pipe).await, ClientEvent::Closed);
-    assert_eq!(http.taken(), vec![head(101), ToClient::Body(b"x".to_vec())]);
+    assert_eq!(
+        http.taken(),
+        vec![head(101), ToClient::Body(bytes::Bytes::from_static(b"x"))]
+    );
 }
 
 /// A pipe with no limit (no connection stands behind it) is never cut by one.

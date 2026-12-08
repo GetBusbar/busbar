@@ -28,3 +28,15 @@ pub trait Store {
     /// `// contract:` deliberately break the journal chain (disaster recovery). Off-node CLI also
     fn chain_break<'a>(&'a self, admin: &'a Grant<AdminVerb>) -> StoreCall<'a>;
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn idempotency_ttl_secs_fires_at_its_published_value() {
+        assert_eq!(IDEMPOTENCY_TTL_SECS, 600);
+        assert_eq!(IDEMPOTENCY_TTL_SECS, 10 * 60);
+    }
+}

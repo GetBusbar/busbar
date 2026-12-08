@@ -3,3 +3,6 @@ name = "busbar-hook-ranking"
 version = "1.6.0"
 
 [workspace]
+
+[lints.rust]
+unsafe_code = "forbid"

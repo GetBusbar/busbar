@@ -2873,3 +2873,32 @@ mod tests;
 #[cfg(busbar_unit_tests = "b")]
 #[path = "tests/marked_native_auth.rs"]
 mod marked_native_auth;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn max_plan_bytes_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(MAX_PLAN_BYTES, 256 * 1024);
+        assert_eq!(MAX_PLAN_BYTES, 262_144);
+        let at_limit = vec![7u8; 262_144];
+        assert!(
+            chunks(b"plan", &at_limit).is_ok(),
+            "262144 bytes are admitted"
+        );
+        let over = vec![7u8; 262_145];
+        let Err(refused) = chunks(b"plan", &over) else {
+            panic!("262145 bytes are refused");
+        };
+        assert_eq!(
+            refused,
+            "principal transition document exceeds its bounded journal capacity"
+        );
+        assert!(
+            chunks(b"plan", &[]).is_err(),
+            "an empty document is refused"
+        );
+    }
+}

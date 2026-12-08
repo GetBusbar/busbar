@@ -216,3 +216,89 @@ fn the_consent_encoder_escapes_all_but_the_unreserved_bytes() {
     );
     assert_eq!(super::percent_encode("").to_string(), "");
 }
+
+/// 64 open consent sessions are all kept; opening the 65th lets the oldest go and keeps 64.
+#[test]
+fn max_sessions_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_SESSIONS, 64);
+    let sessions = Sessions::default();
+    let id = |i: usize| format!("session-{i}");
+    for i in 0..64 {
+        sessions.open("busbar-operator", id(i));
+    }
+    for i in 0..64 {
+        assert_eq!(
+            sessions.subject(&id(i)).as_deref(),
+            Some("busbar-operator"),
+            "session {i} of 64 is open"
+        );
+    }
+    {
+        // The first session, unambiguously the oldest.
+        let mut inner = sessions.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = inner.live.get_mut(&id(0)).expect("open");
+        entry.1 = entry
+            .1
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("an instant a second back");
+    }
+    sessions.open("busbar-operator", id(64));
+    let open = sessions
+        .inner
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .live
+        .len();
+    assert_eq!(open, 64, "the 65th session keeps the count at 64");
+    assert!(sessions.subject(&id(64)).is_some(), "the newest is open");
+    assert!(
+        sessions.subject(&id(0)).is_none(),
+        "the oldest was let go for it"
+    );
+    for i in 1..64 {
+        assert!(sessions.subject(&id(i)).is_some(), "session {i} is kept");
+    }
+}
+
+/// A consent session lives 600 s from when it was opened: 599 s on it still names its subject, at
+/// 600 s it does not.
+#[test]
+fn session_ttl_is_exactly_its_published_value() {
+    assert_eq!(super::SESSION_TTL, std::time::Duration::from_secs(600));
+    let ttl = std::time::Duration::from_secs(600);
+    let sessions = Sessions::default();
+    let before = Instant::now();
+    sessions.open("busbar-operator", "session-ttl".to_string());
+    let after = Instant::now();
+    let expires = sessions
+        .inner
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .live
+        .get("session-ttl")
+        .expect("open")
+        .1;
+    assert!(
+        expires >= before + ttl && expires <= after + ttl,
+        "a session expires 600 s after it was opened"
+    );
+    // As if it had been opened `secs` ago.
+    let opened_ago = |secs: u64| {
+        let now = Instant::now();
+        let mut inner = sessions.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.live.get_mut("session-ttl").expect("open").1 = (now + ttl)
+            .checked_sub(std::time::Duration::from_secs(secs))
+            .expect("an instant in range");
+    };
+    opened_ago(599);
+    assert_eq!(
+        sessions.subject("session-ttl").as_deref(),
+        Some("busbar-operator"),
+        "599 s after it was opened the session is live"
+    );
+    opened_ago(600);
+    assert!(
+        sessions.subject("session-ttl").is_none(),
+        "600 s after it was opened the session has lapsed"
+    );
+}
