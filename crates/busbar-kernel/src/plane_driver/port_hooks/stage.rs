@@ -1637,6 +1637,118 @@ mod tests {
         }
     }
 
+    /// BUSBAR-5019 is "a decision gate rejected the request". An output gate answering a verb other than
+    /// reject or abstain did not reject: its answer is refused as a failed gate (503), and its line never
+    /// carries 5019. The gate that does reject still logs 5019.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_an_output_gates_reject_logs_busbar_5019() {
+        use super::{Observed, Stage};
+        use crate::config::{PromptAccess, UserAccess};
+        use crate::plane_driver::port_hooks::tests::{configured, Fixture};
+        use crate::plane_driver::port_hooks::{Candidates, Projection};
+        use crate::plane_driver::port_session::Effects;
+        use busbar_plugin_sdk::kinds::hook::hook as abi;
+        use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+        use busbar_ports::CallCx;
+        use std::sync::{Arc, Mutex};
+        use tracing::instrument::WithSubscriber as _;
+
+        struct Gate(u32);
+        impl HookPort for Gate {
+            fn points(&self) -> u32 {
+                1 << abi::POINT_ROUTE
+            }
+            fn facts(&self) -> u64 {
+                abi::FB_WANTS_CONTENT
+            }
+            fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+                HookCall::Done(Ok(HookAnswer {
+                    verb: self.0,
+                    reject_status: Some(451),
+                    order: Vec::new(),
+                    restrict: Vec::new(),
+                    message: None,
+                    rewrite: None,
+                }))
+            }
+        }
+        struct Quiet;
+        impl Effects for Quiet {
+            fn emit(&self, _: u64, _: &[u8]) {}
+        }
+        #[derive(Clone, Default)]
+        struct Lines(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Lines {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let fixture = Fixture::new();
+        let quiet = Quiet;
+        let refusals = crate::refusal::CoreRefusals::new();
+        let code = crate::diagnostics::DECISION_GATE_REJECTED
+            .banner()
+            .to_string();
+        for (verb, rejects) in [
+            (abi::VERB_REJECT, true),
+            (abi::VERB_PREFER, false),
+            (abi::VERB_RESTRICT, false),
+            (abi::VERB_REWRITE, false),
+            (99, false),
+        ] {
+            let mut selected = fixture.selected.clone();
+            selected.output = vec![configured(
+                Arc::new(Gate(verb)),
+                PromptAccess::Ro,
+                UserAccess::No,
+            )]
+            .into();
+            let stage = Stage {
+                selected: Arc::new(selected),
+                projection: Projection::default(),
+                candidates: Candidates::new(Vec::new()),
+                quantities: Arc::default(),
+                scope: Arc::default(),
+                protocol: Arc::from("test"),
+                principal: None,
+                request_id: 7,
+                context: fixture.context.clone(),
+                journal: None,
+                unit: busbar_contract::UnitKey::new(7),
+                early: None,
+                held: None,
+                no_unit: false,
+            };
+            let lines = Lines::default();
+            let writer = lines.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .without_time()
+                .finish();
+            let screening = Observed::new(&quiet, stage, 7, &refusals);
+            let screened = screening
+                .screen_output(Some((
+                    Arc::<str>::from("chat1.out"),
+                    busbar_contract::secure::SecureVec::from(&b"{\"text\":\"hi\"}"[..]),
+                )))
+                .with_subscriber(subscriber)
+                .await;
+            assert!(screened.is_err(), "verb {verb}: the output is refused");
+            let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+            assert_eq!(
+                logged.contains(&code),
+                rejects,
+                "verb {verb}: {code} is logged only for a gate that rejected; got:\n{logged}"
+            );
+        }
+    }
+
     #[test]
     fn a_restricts_tags_are_the_hooks_own_trimmed_with_the_empty_ones_dropped() {
         let tags: Vec<Box<str>> = vec![
