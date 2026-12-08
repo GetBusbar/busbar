@@ -627,4 +627,22 @@ mod driver_tests {
         }
         assert_eq!(next_exchange(&pending, &mut index, 0), None);
     }
+
+    // ---- PD-LIM2TA: the plane suite's attempt bound (MAX_ATTEMPTS) at and over its boundary ----
+
+    #[test]
+    fn lim_max_attempts_plane_suite_at_limit_accepted() {
+        assert!(
+            may_attempt(MAX_ATTEMPTS - 1),
+            "the MAX_ATTEMPTS-th attempt (counted from 0) is walked"
+        );
+    }
+
+    #[test]
+    fn lim_max_attempts_plane_suite_over_limit_refused() {
+        assert!(
+            !may_attempt(MAX_ATTEMPTS),
+            "no attempt past MAX_ATTEMPTS is walked"
+        );
+    }
 }
