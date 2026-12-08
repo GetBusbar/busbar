@@ -6,3 +6,6 @@ edition = "2021"
 path = "lib.rs"
 [dependencies]
 busbar-crypto = { path = "../facade" }
+
+[lints.rust]
+unsafe_code = "forbid"

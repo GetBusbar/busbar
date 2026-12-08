@@ -1,7 +1,7 @@
 # Testing
 
 How to run Busbar's tests on a fresh checkout, and where each kind of test lives. What CI runs on
-every change, and which of its jobs block, is on [What CI checks](ci.md).
+every change is on [What CI checks](ci.md).
 
 ## Run the tests
 
@@ -16,9 +16,12 @@ cargo nextest run --locked --workspace --features busbar-kernel/openapi-schema,b
 cargo test --locked --workspace --doc --features busbar-kernel/openapi-schema,busbar-core-admin/openapi-schema
 ```
 
-The last two are what CI's `test` job runs. CI also runs formatting, lints with warnings denied,
-the supply-chain checks (`cargo deny`, `osv-scanner`, `cargo vet`) and the conformance suites; the
-exact list is in [What CI checks](ci.md).
+CI runs the workspace tests in the `macos-native` job (`cargo nextest`, then the doctests), with the kernel
+unit tests in `macos-kernel`, the loom models in `macos-loom` and the Linux-only tests in `linux-only`. Their
+JUnit goes to `ci-reports/junit` and is judged by `verdict` and `macos-verdict`. The root `busbar-default`
+tests run only in the release candidate (pushes to `qa` and `qa-rehearsal`, and rc tags), not on merge requests
+or `dev`. The pipeline is `pipeline/engine.yml` in busbar-release; the full job list is in
+[What CI checks](ci.md).
 
 ## Where tests live
 

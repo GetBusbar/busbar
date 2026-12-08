@@ -478,3 +478,19 @@ pub(crate) fn retry_unrecorded_without_drain() -> usize {
 #[cfg(busbar_unit_tests = "b")]
 #[path = "tests/undrained_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn flush_wait_fires_at_its_published_value() {
+        assert_eq!(FLUSH_WAIT, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn retry_every_is_exactly_its_published_value() {
+        assert_eq!(RETRY_EVERY, Duration::from_secs(1));
+    }
+}

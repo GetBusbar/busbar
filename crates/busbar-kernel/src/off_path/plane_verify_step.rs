@@ -176,3 +176,60 @@ fn keep_sweep() {
         sweep
     });
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+    use crate::refresh::Refreshable;
+    use crate::trust::book::Distrust;
+
+    std::thread_local! {
+        static ROWS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn row(resource: &str) {
+        ROWS.with(|rows| rows.borrow_mut().push(resource.to_owned()));
+    }
+
+    fn rows() -> Vec<String> {
+        ROWS.with(std::cell::RefCell::take)
+    }
+
+    #[test]
+    fn unverified_window_secs_holds_at_its_boundary() {
+        assert_eq!(UNVERIFIED_WINDOW_SECS, 60);
+        let gate = Mutex::new(AuditGate::default());
+        let why = Unverified::Distrusted(Distrust::Unsighted);
+        rows();
+        unverified_into(&gate, row, "alpha", "cp", why, 60);
+        assert_eq!(
+            rows(),
+            vec!["plane=alpha destination=cp why=unsighted".to_owned()],
+            "the first refusal of the window is written"
+        );
+        unverified_into(&gate, row, "alpha", "cp", why, 119);
+        assert_eq!(
+            rows(),
+            Vec::<String>::new(),
+            "one second before the window ends the repeat is held back"
+        );
+        unverified_into(&gate, row, "alpha", "cp", why, 120);
+        assert_eq!(
+            rows(),
+            vec!["plane=alpha destination=cp why=unsighted;suppressed=1".to_owned()],
+            "at exactly 60 s the next window writes its row with the held-back repeat"
+        );
+    }
+
+    #[test]
+    fn unverified_sweep_is_exactly_its_published_value() {
+        assert_eq!(UNVERIFIED_SWEEP, std::time::Duration::from_secs(60));
+        let now = std::time::Instant::now();
+        assert_eq!(
+            UnverifiedSweep.refresh(now),
+            now + std::time::Duration::from_secs(60),
+            "the sweep asks to run again one UNVERIFIED_SWEEP later"
+        );
+    }
+}

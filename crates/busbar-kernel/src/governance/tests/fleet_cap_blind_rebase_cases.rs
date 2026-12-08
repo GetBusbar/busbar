@@ -331,3 +331,35 @@ async fn a_blind_lease_on_a_rolling_window_clears_at_the_roll() {
         "A spends exactly the next window's grant"
     );
 }
+
+/// A's lease on `word`'s bucket holding credit, then `lowering` merges each lowering a figure and nothing
+/// settling them between. Answers whether the lease is blind.
+async fn blind_after(lowering: usize) -> bool {
+    let store = crate::real_store::core().await;
+    let a = node(&store).await;
+    let cm = rates(LimitWindow::Total);
+    let k = key("vk_fleet_merges_held");
+    let word = crate::governance::WINDOW_TOTAL;
+    let bucket = bucket(word);
+    let window = budget_window(word, NOW);
+    a.open_fleet_leases(&cm, &k, NOW);
+    tick(&a, &cm, NOW).await;
+    assert!(admit_held(&a, &cm, &k, NOW), "A spends its first credit");
+    tick(&a, &cm, NOW).await;
+    assert!(held(&a, &bucket) >= 2, "A holds unspent credit");
+    a.merge_others_for_test(&bucket, window, NOW, |cell| others_requests(cell, 20));
+    on_lease(&a, &bucket, |lease| lease.settle(&cm));
+    for _ in 0..lowering {
+        a.merge_others_for_test(&bucket, window, NOW, |cell| others_requests(cell, -1));
+    }
+    on_lease(&a, &bucket, |lease| lease.blind)
+}
+
+/// A lease holds 16 lowering cold-read merges and stays sighted; the 17th makes it blind.
+#[tokio::test]
+async fn merges_held_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MERGES_HELD, 16);
+    assert!(!blind_after(15).await, "15 held merges: sighted");
+    assert!(!blind_after(16).await, "16 held merges: sighted");
+    assert!(blind_after(17).await, "the 17th lowering merge: blind");
+}
