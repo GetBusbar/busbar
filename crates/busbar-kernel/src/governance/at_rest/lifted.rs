@@ -8,7 +8,7 @@ use busbar_contract::confined_path::{ConfinedRoot, TrustedPath};
 use busbar_contract::records::{CredentialMeta, SecretForm};
 use busbar_contract::secure::{SecureArray, SecureString};
 use std::io::{self, ErrorKind, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const KEY_ENV: &str = "BUSBAR_MIGRATION_RECOVERY_KEY_FILE";
 pub const EXTENSION: &str = "busbar-sealed";
@@ -20,42 +20,30 @@ fn invalid() -> io::Error {
     ErrorKind::InvalidData.into()
 }
 
-/// The real directory of `protected`: its symlinks resolved first, so a key beside the target of a
-/// symlinked config.yaml counts as beside it. A protected file not yet written (a planned sealed
-/// slot) takes its parent directory's real path.
-fn protected_dir(protected: &Path) -> io::Result<PathBuf> {
-    match protected.canonicalize() {
-        Ok(real) => real.parent().map(Path::to_path_buf).ok_or_else(invalid),
-        Err(e) if e.kind() == ErrorKind::NotFound => protected
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."))
-            .canonicalize(),
-        Err(e) => Err(e),
-    }
-}
-
 /// Load an exact 32-byte deployment recovery key from outside the protected file's directory.
 ///
-/// The protected file's directory is its real one (symlinks resolved), so a key beside the target
-/// of a symlinked config.yaml is refused.
+/// A symlinked protected file has two directories, the link's and its target's; a key in either is refused.
 ///
 /// The key path is operator configuration ([`KEY_ENV`]). It is resolved once and refused if it
 /// lands in the protected directory; the open is then confined to the directory it resolved into,
 /// never follows a link at its name and keeps only the inode that was checked, so a link swapped
 /// in after the check cannot carry the read anywhere else.
 pub fn keys(protected: &Path, external: &Path) -> io::Result<AtRestKeys> {
-    let dir = protected_dir(protected)?;
+    let link = protected.parent().filter(|p| !p.as_os_str().is_empty());
+    let dir = link.unwrap_or_else(|| Path::new(".")).canonicalize()?;
+    // A protected file not yet written (a planned sealed slot) is judged by its own directory.
+    let real = match protected.canonicalize() {
+        Err(e) if e.kind() == ErrorKind::NotFound && !protected.is_symlink() => dir.join("new"),
+        real => real?,
+    };
+    let inside = |p: &Path| p.starts_with(&dir) || real.parent().is_none_or(|d| p.starts_with(d));
     let key = external.canonicalize()?;
     let (Some(parent), Some(name)) = (key.parent(), key.file_name()) else {
         return Err(invalid());
     };
-    if key.starts_with(&dir) {
-        return Err(invalid());
-    }
     // Operator configuration, not request data: the custody directory the key resolved into.
     let custody = ConfinedRoot::new(TrustedPath::internal(parent).as_path())?;
-    if custody.as_path().starts_with(&dir) {
+    if inside(&key) || inside(custody.as_path()) {
         return Err(invalid());
     }
     let mut file = custody.open(name)?;
