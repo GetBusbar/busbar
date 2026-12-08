@@ -860,4 +860,32 @@ mod id_tests {
         m.record(1, MX_SET, 1.0, &[]);
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
     }
+
+    /// LIM-MAX_LABEL_KEYS: a declaration naming exactly MAX_LABEL_KEYS label keys is admitted.
+    #[test]
+    fn lim_max_label_keys_at_limit_accepted() {
+        let owned: Vec<String> = (0..MAX_LABEL_KEYS).map(|n| format!("k{n}")).collect();
+        let keys: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let decl = MetricDecl {
+            id: 1,
+            kind: MX_COUNTER,
+            name: "reads",
+            label_keys: &keys,
+        };
+        assert_eq!(check(&[decl]), Ok(()));
+    }
+
+    /// LIM-MAX_LABEL_KEYS: a declaration naming MAX_LABEL_KEYS + 1 label keys is refused.
+    #[test]
+    fn lim_max_label_keys_over_limit_refused() {
+        let owned: Vec<String> = (0..=MAX_LABEL_KEYS).map(|n| format!("k{n}")).collect();
+        let keys: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let decl = MetricDecl {
+            id: 1,
+            kind: MX_COUNTER,
+            name: "reads",
+            label_keys: &keys,
+        };
+        assert_eq!(check(&[decl]), Err(DeclareError::LabelCount));
+    }
 }

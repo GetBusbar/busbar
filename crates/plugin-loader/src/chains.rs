@@ -2693,4 +2693,33 @@ mod tests {
             crate::instance::Ceilings::DEFAULT.max_out_store
         );
     }
+
+    /// LIM-MAX_OUT_FLOOR: an instance declaring an out buffer of exactly MAX_OUT_FLOOR bytes is given
+    /// exactly that.
+    #[test]
+    fn lim_max_out_floor_at_limit_accepted() {
+        let registry = registry_over(crate::instance::Ceilings::DEFAULT);
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Secret, MAX_OUT_FLOOR as u64)),
+            MAX_OUT_FLOOR
+        );
+    }
+
+    /// LIM-MAX_OUT_FLOOR: an instance declaring an out buffer one byte under MAX_OUT_FLOOR is not given
+    /// less than the floor (a FAIL record always fits).
+    #[test]
+    fn lim_max_out_floor_below_limit_raised_to_floor() {
+        let registry = registry_over(crate::instance::Ceilings::DEFAULT);
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(
+                KindCode::Secret,
+                (MAX_OUT_FLOOR - 1) as u64
+            )),
+            MAX_OUT_FLOOR
+        );
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Secret, 0)),
+            MAX_OUT_FLOOR
+        );
+    }
 }

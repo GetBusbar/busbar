@@ -1083,3 +1083,81 @@ async fn a_large_peer_certificate_is_refused_cleanly_and_another_session_carries
         drop(accepted(&carrier).await);
     }
 }
+
+/// LIM-MAX_DATAGRAM_SESSIONS: a carrier holding MAX_DATAGRAM_SESSIONS - 1 sessions still admits the
+/// MAX_DATAGRAM_SESSIONS-th (its own bound, not a test-sized one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lim_max_datagram_sessions_at_limit_accepted() {
+    let (carrier, seen, _) = fake(Some(LOOPBACK), false);
+    let held: Vec<_> = (0..super::super::MAX_DATAGRAM_SESSIONS - 1)
+        .map(|n| {
+            carrier
+                .sessions
+                .admit()
+                .unwrap_or_else(|| panic!("slot {n} is within the bound"))
+        })
+        .collect();
+    let last = accepted(&carrier).await;
+    assert_eq!(
+        seen.begun.load(Ordering::SeqCst),
+        1,
+        "the session at the bound is begun"
+    );
+    drop(last);
+    drop(held);
+}
+
+/// LIM-MAX_DATAGRAM_SESSIONS: with MAX_DATAGRAM_SESSIONS sessions held, one more is refused as
+/// capacity before any session is begun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lim_max_datagram_sessions_over_limit_refused() {
+    let (carrier, seen, _) = fake(Some(LOOPBACK), false);
+    let held: Vec<_> = (0..super::super::MAX_DATAGRAM_SESSIONS)
+        .map(|n| {
+            carrier
+                .sessions
+                .admit()
+                .unwrap_or_else(|| panic!("slot {n} is within the bound"))
+        })
+        .collect();
+    assert!(matches!(
+        carrier.accept(ROUTE, "offer").await,
+        Err(RecordsDenied::Quota)
+    ));
+    assert!(matches!(
+        carrier.dial(ROUTE, b"opening").await,
+        Err(RecordsDenied::Quota)
+    ));
+    assert_eq!(seen.begun.load(Ordering::SeqCst), 0, "no session begun");
+    drop(held);
+}
+
+/// LIM-MAX_DATAGRAM: the session's read buffer spans the whole UDP payload range, so no datagram a
+/// UDP length field can describe is cut short by it.
+#[test]
+fn lim_max_datagram_spans_every_udp_length() {
+    let largest_udp_length = usize::from(std::hint::black_box(u16::MAX));
+    assert!(
+        super::super::port::MAX_DATAGRAM > largest_udp_length,
+        "every UDP length value fits the read buffer"
+    );
+}
+
+/// LIM-MAX_DATAGRAM: the largest IPv4 UDP payload (65,507 bytes) is read whole by a session, within
+/// MAX_DATAGRAM.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lim_max_datagram_at_limit_accepted() {
+    const LARGEST_IPV4_UDP_PAYLOAD: usize = 65_507;
+    assert!(std::hint::black_box(LARGEST_IPV4_UDP_PAYLOAD) <= super::super::port::MAX_DATAGRAM);
+    let (carrier, _, _) = fake(Some(LOOPBACK), false);
+    let leg = accepted(&carrier).await;
+    let far = UdpSocket::bind((LOOPBACK, 0)).unwrap();
+    let bytes = vec![b'y'; LARGEST_IPV4_UDP_PAYLOAD];
+    far.send_to(&bytes, leg.local).unwrap();
+    assert_eq!(
+        message(&leg).await,
+        bytes,
+        "the whole datagram is read, not cut short"
+    );
+}

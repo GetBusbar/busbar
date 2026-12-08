@@ -618,3 +618,48 @@ async fn a_receipt_the_deleted_adjust_action_wrote_still_opens_and_reads_unchang
         .await
         .expect("the replay kind still claims beside the retired one");
 }
+
+/// Claims `k` and releases it `releases` times, each claim granted.
+async fn claimed_and_released(
+    store: &busbar_kernel::persistence::scoped::ScopedStore,
+    k: &(String, String),
+    now: u64,
+    releases: u32,
+) {
+    for n in 0..releases {
+        let claim = durable::claim(store, k, now)
+            .await
+            .unwrap_or_else(|refused| panic!("claim {n} is within the bound: {refused:?}"));
+        durable::settle(store, &claim, now, &Settled::Released)
+            .await
+            .expect("released");
+    }
+}
+
+/// LIM-MAX_GENERATIONS: a key released MAX_GENERATIONS - 1 times still grants its
+/// MAX_GENERATIONS-th claim.
+#[tokio::test]
+async fn lim_max_generations_at_limit_accepted() {
+    let now = busbar_kernel::store::now();
+    let store = durable_store().await;
+    let k = key("alice", "lim-generations-at");
+    claimed_and_released(store.as_ref(), &k, now, durable::TEST_MAX_GENERATIONS - 1).await;
+    assert!(
+        durable::claim(store.as_ref(), &k, now).await.is_ok(),
+        "the claim at the bound is granted"
+    );
+}
+
+/// LIM-MAX_GENERATIONS: a key released MAX_GENERATIONS times grants no further claim.
+#[tokio::test]
+async fn lim_max_generations_over_limit_refused() {
+    let now = busbar_kernel::store::now();
+    let store = durable_store().await;
+    let k = key("alice", "lim-generations-over");
+    claimed_and_released(store.as_ref(), &k, now, durable::TEST_MAX_GENERATIONS).await;
+    assert_eq!(
+        durable::claim(store.as_ref(), &k, now).await,
+        Err(Refused::InFlight),
+        "a claim past the bound is refused"
+    );
+}
