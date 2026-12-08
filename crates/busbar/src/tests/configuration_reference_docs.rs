@@ -89,3 +89,38 @@ fn signing_keys_verify_only_is_optional_with_an_empty_default() {
         "the rotation limits are in Notes: {cells:?}"
     );
 }
+
+#[test]
+fn the_failover_exclusions_example_says_the_member_is_excluded_from_selection() {
+    let comment = CONFIGURATION_MD
+        .lines()
+        .find(|line| line.trim_start().starts_with("- gemini-1.5-pro   #"))
+        .expect("the failover exclusions example names gemini-1.5-pro");
+    assert!(
+        !comment.contains("still receives primary traffic"),
+        "an excluded member is never selected by the pool, primary or failover: {comment}"
+    );
+    assert!(
+        comment.contains("excluded from selection"),
+        "the exclusions example must say the member is excluded from selection: {comment}"
+    );
+}
+
+/// The shipped config.yaml's failover example says the same as the reference: a member in
+/// `exclusions` is out of the pool's selection, not kept for primary traffic.
+#[test]
+fn the_shipped_config_exclusions_comment_says_the_member_is_excluded_from_selection() {
+    const CONFIG_YAML: &str = include_str!("../../../../config.yaml");
+    let comment = CONFIG_YAML
+        .lines()
+        .find(|line| line.trim_start().starts_with("- glm-4.6        #"))
+        .expect("the shipped failover exclusions example names glm-4.6");
+    assert!(
+        !comment.contains("kept in the pool for capacity"),
+        "an excluded member is never selected by the pool: {comment}"
+    );
+    assert!(
+        comment.contains("excluded from selection"),
+        "the shipped exclusions example must say the member is excluded from selection: {comment}"
+    );
+}
