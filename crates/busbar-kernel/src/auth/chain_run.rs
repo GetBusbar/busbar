@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The MIN-3 auth chain walk with the verdict cache wired in (IF §12.11, §12.28 rules 1, 4 and 6). For each
-//! instance of the route's effective chain, in chain order: an eligible instance (rule 1) asks the cache first
+//! One auth instance's verdict through the verdict cache (IF §12.11, §12.28 rules 1, 4 and 6): an eligible instance (rule 1) asks the cache first
 //! (a hit answers without calling the plugin; a standing lead is followed and its outcome shared; otherwise this
-//! request leads, verifies and settles); an ineligible one verifies unshared. The first identity admits,
-//! NOT_MINE moves on, a rejection or a port error ends the walk, and all NOT_MINE is "no identity".
+//! request leads, verifies and settles); an ineligible one verifies unshared. `NativeChain`
+//! walks the instances of a route's chain.
 
 use crate::inbound::request_snapshot::ChargedRequestSnapshot;
 use crate::issued::IssuedCredentials;
@@ -52,40 +51,6 @@ pub struct AuthServices<'a> {
     pub issued: &'a dyn IssuedCredentials,
     pub replay: &'a dyn ReplayGuard,
     pub policy: &'a dyn IdentityPolicy,
-}
-
-/// How a walk ended.
-#[derive(Debug)]
-pub enum ChainEnd {
-    /// The first identity of the chain.
-    Admitted {
-        instance: u64,
-        identity: Identity,
-    },
-    /// Every instance answered NOT_MINE (or the chain is empty): R_AUTH_REQUIRED.
-    NoIdentity,
-    /// An instance refused the credential; `code` is the plugin's (a kind code core maps before any client
-    /// sees it, §12.15). The plugin's text goes to audit only.
-    Rejected {
-        instance: u64,
-        code: u32,
-        text: Box<str>,
-    },
-    /// CA-5: the identity is held by a provisioning instance that links this inbound instance: R_DENIED, no plugin
-    /// is asked (the principal-held audit is the caller's). Checked after the verdict, so a cached identity is
-    /// held the same.
-    Held {
-        instance: u64,
-    },
-    PolicyRejected {
-        instance: u64,
-        code: u32,
-    },
-    /// An instance failed (FAILED or a call error).
-    Failed {
-        instance: u64,
-        error: PortError,
-    },
 }
 
 /// The declared headers' part of `VerdictKey.credential` (§12.28): SHA-256, through the facade, over, for each
@@ -153,64 +118,6 @@ fn caller_hash(cred_headers: &[Box<str>], req: &AuthIn<'_>) -> Option<[u8; 32]> 
 
 fn len_le(n: usize) -> [u8; 4] {
     u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes()
-}
-
-/// Runs the effective chain over one request.
-pub fn run_chain<'a>(
-    services: &'a AuthServices<'a>,
-    cache: &'a dyn VerdictCache,
-    chain: &'a [ChainInstance<'a>],
-    cx: CallCx,
-    req: &AuthIn<'_>,
-) -> impl std::future::Future<Output = ChainEnd> + Send + 'a {
-    run_owned_chain(services, cache, chain, cx, Request::new(req))
-}
-
-/// The same walk for a consumer retaining its own ports and callers. Snapshot before constructing
-/// the future so borrowed ABI request views never cross a suspension point.
-pub async fn run_owned_chain<'a>(
-    services: &'a AuthServices<'a>,
-    cache: &'a dyn VerdictCache,
-    chain: &'a [ChainInstance<'a>],
-    cx: CallCx,
-    req: Request,
-) -> ChainEnd {
-    for instance in chain {
-        match verify_owned(services, cache, *instance, cx, &req).await {
-            Ok(Verdict::Identity(identity)) => {
-                return ChainEnd::Admitted {
-                    instance: instance.id,
-                    identity,
-                };
-            }
-            Ok(Verdict::Held) => {
-                return ChainEnd::Held {
-                    instance: instance.id,
-                }
-            }
-            Ok(Verdict::PolicyRejected { code }) => {
-                return ChainEnd::PolicyRejected {
-                    instance: instance.id,
-                    code,
-                }
-            }
-            Ok(Verdict::NotMine) => {}
-            Ok(Verdict::Rejected { code, text }) => {
-                return ChainEnd::Rejected {
-                    instance: instance.id,
-                    code,
-                    text,
-                }
-            }
-            Err(error) => {
-                return ChainEnd::Failed {
-                    instance: instance.id,
-                    error,
-                }
-            }
-        }
-    }
-    ChainEnd::NoIdentity
 }
 
 /// One instance's verdict through the cache (§12.28 rule 4). A KEYS_STALE answer flushes the instance (rule 6).
