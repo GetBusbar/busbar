@@ -2346,6 +2346,38 @@ async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real
     );
 }
 
+/// A wrong method on a path the data listener does not serve stays an unknown path, even to a
+/// verified caller: 404, no `Allow`. The operator surface (`/api/v1/admin/info`) lives on the admin
+/// listener alone, so the data listener tells nothing of its route table; and an issuer route
+/// this generation's issuer serves nothing at (the rig's issuer is dormant) is no route, so its
+/// wrong method is not told apart from an unknown path either.
+#[tokio::test]
+async fn a_wrong_method_off_the_data_table_stays_an_unknown_path() {
+    use busbar_kernel::auth::admission_table::TEXT_NO_ROUTE;
+
+    let rig = Rig::new().await;
+    let (_, token) = rig.mint("off-table-method").await;
+    let not_found = || Answer {
+        status: 404,
+        headers: vec![field("content-type", b"application/json")],
+        body: core_body("not_found", TEXT_NO_ROUTE),
+    };
+    let cases = [
+        ("DELETE", "/api/v1/admin/info"),
+        ("POST", "/api/v1/admin/info"),
+        ("GET", busbar_core_oauth2::config::TOKEN_PATH),
+        ("DELETE", busbar_core_oauth2::config::TOKEN_PATH),
+        ("GET", busbar_core_oauth2::config::REVOCATION_PATH),
+    ];
+    for (stream, (method, path)) in (1u64..).step_by(2).zip(cases) {
+        assert_eq!(
+            rig.unrouted_as(stream, method, path, bearer(&token)).await,
+            not_found(),
+            "a verified caller's {method} {path}: an unknown path's 404, no Allow"
+        );
+    }
+}
+
 // ----------------------------------------------------------------------------------------------
 // THE TERMINAL BOOK AT THE NATIVE ENTRY (OWED-095 G:122, G:123, G:124; cut-root/TESTS.tsv:577-579).
 //
