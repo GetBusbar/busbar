@@ -122,6 +122,18 @@ impl Subject {
         }
     }
 
+    /// The counterparty under a changed declaration: afresh, but for what the operator revoked. An
+    /// approval never rides a changed declaration; a revocation stands until the key is approved again.
+    fn redeclared(&self, entry: &TrustEntry) -> Self {
+        let mut granted = self.granted.clone();
+        granted.retain(|_, at| at.is_none());
+        Self {
+            revoked: self.revoked,
+            granted,
+            ..Self::declared(entry)
+        }
+    }
+
     fn unroot(&mut self) {
         self.pinned = None;
         self.pending = false;
@@ -333,12 +345,12 @@ pub struct RulingRow {
     /// `Some(at)` approved at it; `None` revoked.
     pub approved: Option<String>,
     /// THE DECLARATION THE DECISION WAS MADE UNDER: the registration's whole declared pin
-    /// (mechanism, root, key and fingerprint), `None` for one that declares no pin. A kept decision
+    /// (mechanism, root, key and fingerprint), `None` for one that declares no pin. A kept approval
     /// replays only over the same declaration, so an approval never rides a declaration that
     /// changed while the process was down, exactly as an in-process re-admit starts the
-    /// counterparty afresh (THE DESIGN §11.12 l.1617-1619, the trust lifecycle is kernel state). A
-    /// row kept before this field existed reads `None` and so replays only over a pinless
-    /// registration.
+    /// counterparty afresh (THE DESIGN §11.12 l.1617-1619, the trust lifecycle is kernel state). An
+    /// approval kept before this field existed reads `None` and so replays only over a pinless
+    /// registration. A revocation replays over any declaration.
     #[serde(default)]
     pub declared: Option<DeclaredPin>,
     /// THE KERNEL DEMOTED THE ITEM: a sighting moved from its approval (`approved` = the approval
@@ -459,7 +471,9 @@ fn replay_decision(book: &mut Book, row: &RulingRow) {
     let Some((entry, s)) = book.subject_mut(&row.counterparty) else {
         return;
     };
-    if row.declared != entry.pin || (row.approved.is_some() && entry.rootless()) {
+    // A revocation replays over any declaration; everything else only over its own.
+    let revocation = row.approved.is_none() && !row.demoted;
+    if !revocation && (row.declared != entry.pin || entry.rootless()) {
         return;
     }
 
@@ -639,11 +653,12 @@ impl TrustBook {
             });
         let mut subjects = BTreeMap::new();
         for (name, entry) in &entries {
-            let kept = old
-                .subjects
-                .get(name)
-                .filter(|_| old.entries.get(name).map(|e| &e.pin) == Some(&entry.pin));
-            let mut s = kept.cloned().unwrap_or_else(|| Subject::declared(entry));
+            let same = old.entries.get(name).map(|e| &e.pin) == Some(&entry.pin);
+            let mut s = match old.subjects.get(name) {
+                Some(was) if same => was.clone(),
+                Some(was) => was.redeclared(entry),
+                None => Subject::declared(entry),
+            };
             s.decision_epoch = Arc::new(());
             // An item demoted by drift is demoted against the approval it drifted from. A reload
             // whose configuration approves the item at another digest is the operator deciding it
