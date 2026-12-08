@@ -219,3 +219,64 @@ pub(super) async fn actual_root(
     .await
     .into_parts()
 }
+
+/// Every line the process logs at `INFO` and above, as the fmt layer prints them: for a test that
+/// asserts a diagnostic code was emitted by a served deployment (whose handlers run on any runtime
+/// worker). [`LogCapture::install_global`] takes the process-global dispatcher, so only an isolated
+/// child that declared `own_dispatcher` may call it.
+#[derive(Clone, Default)]
+pub(crate) struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogCapture {
+    /// Install the capture as the process-global dispatcher.
+    pub(crate) fn install_global() -> Self {
+        let logs = Self::default();
+        let writer = logs.clone();
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+        .expect("the isolated child owns the process-global dispatcher");
+        tracing::callsite::rebuild_interest_cache();
+        logs
+    }
+
+    /// Every line captured so far.
+    pub(crate) fn text(&self) -> String {
+        String::from_utf8_lossy(
+            &self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_owned()
+    }
+
+    /// The first captured line carrying `diagnostic`'s code; fails with everything captured when
+    /// none does.
+    pub(crate) fn line_with(&self, diagnostic: &busbar_kernel::diagnostics::Diagnostic) -> String {
+        let banner = diagnostic.banner().to_string();
+        let text = self.text();
+        text.lines()
+            .find(|line| line.contains(&banner))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("no line carries {banner}: {text}"))
+    }
+}
