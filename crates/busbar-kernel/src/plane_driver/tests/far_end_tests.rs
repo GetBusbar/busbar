@@ -89,6 +89,12 @@ struct Table {
     written: Mutex<Vec<(u64, Vec<u8>, bool)>>,
     /// Maximum bytes accepted by each write; zero keeps the full-write default.
     write_chunk: AtomicU64,
+    /// How many writes in a row answer `ConnError::Pending` before one is accepted.
+    write_pending: AtomicU64,
+    /// When each write was asked for, on the runtime's clock.
+    write_at: Mutex<Vec<tokio::time::Instant>>,
+    /// The room of the buffer every read was lent.
+    rooms: Mutex<Vec<usize>>,
     /// The connections whose read fails once their scripted pieces are spent.
     broken: Mutex<std::collections::HashSet<u64>>,
     /// The connections whose stream FAILS once their scripted pieces are read.
@@ -318,6 +324,17 @@ impl Table {
         if let Some(err) = self.read_fails.lock().unwrap().remove(&c.0) {
             return Err(err);
         }
+        self.write_at
+            .lock()
+            .unwrap()
+            .push(tokio::time::Instant::now());
+        if self
+            .write_pending
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ConnError::Pending);
+        }
         let chunk = self.write_chunk.load(Ordering::SeqCst) as usize;
         let accepted = if chunk == 0 {
             b.len()
@@ -386,6 +403,7 @@ impl Table {
         buf: &mut [u8],
         fields: &mut busbar_contract::secure::SecureVec,
     ) -> Poll<Result<Piece, ConnError>> {
+        self.rooms.lock().unwrap().push(buf.len());
         let Some(p) = self
             .live
             .lock()
@@ -1782,7 +1800,10 @@ async fn one_attempt_end_to_end() {
     let pieces = drain(&far, &t).await;
     assert_eq!(pieces[0].status, Some((200, 1)));
     assert!(!pieces[0].fail_over);
-    let body: Vec<u8> = pieces.iter().flat_map(|p| p.bytes.clone()).collect();
+    let body: Vec<u8> = pieces
+        .iter()
+        .flat_map(|p| p.bytes.iter().copied())
+        .collect();
     assert_eq!(body, b"hello");
     assert!(pieces.last().unwrap().last);
     let opened = r.table.opened.lock().unwrap().clone();
@@ -1876,6 +1897,47 @@ async fn every_read_is_lent_the_units_one_buffer() {
         }
     }
     assert_eq!(body, b"hello!");
+}
+
+/// One far-end read's worth of body: READ_BYTES (16 KiB).
+static FULL_READ: [u8; 16 * 1024] = [b'r'; 16 * 1024];
+
+/// LIM-READ_BYTES: every read is lent a buffer of exactly 16 KiB, so one far-end body piece is at
+/// most 16384 bytes: a piece of exactly 16384 bytes arrives whole, and a body one byte longer
+/// arrives as that piece and a 1-byte piece.
+#[tokio::test]
+async fn a_read_is_lent_read_bytes_and_a_piece_of_that_size_arrives_whole() {
+    let r = rig(
+        &[(
+            "a.test",
+            Script::Answer(200, None, vec![&FULL_READ[..], b"!"]),
+        )],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let pieces = drain(&far, &t).await;
+    let sizes: Vec<usize> = pieces
+        .iter()
+        .map(|p| p.bytes.len())
+        .filter(|n| *n > 0)
+        .collect();
+    assert_eq!(sizes, [16_384, 1]);
+    let body: Vec<u8> = pieces
+        .iter()
+        .flat_map(|p| p.bytes.iter().copied())
+        .collect();
+    assert_eq!(body.len(), 16_385);
+    assert_eq!(&body[..16_384], &FULL_READ[..]);
+    let rooms = r.table.rooms.lock().unwrap().clone();
+    assert!(!rooms.is_empty());
+    assert!(
+        rooms.iter().all(|room| *room == 16_384),
+        "every read is lent exactly 16 KiB: {rooms:?}"
+    );
 }
 
 #[tokio::test]
@@ -3249,7 +3311,10 @@ async fn a_relayed_failures_body_is_capped_and_a_success_is_not() {
     let _ = far.member(&t, 1).await;
     assert!(far.send(&t, request()).await);
     let pieces = drain(&far, &t).await;
-    let body: Vec<u8> = pieces.iter().flat_map(|p| p.bytes.clone()).collect();
+    let body: Vec<u8> = pieces
+        .iter()
+        .flat_map(|p| p.bytes.iter().copied())
+        .collect();
     assert_eq!(body, b"012345", "cut at the cap");
     assert!(pieces.last().unwrap().last, "the cut ends the answer");
     assert_eq!(
