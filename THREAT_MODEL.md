@@ -206,14 +206,12 @@ A request must not be mis-routed, and one caller's failures must not corrupt ano
 **Mitigation:** circuit-breaker cells are per (pool, destination)
 (`crates/busbar-kernel-breaker/src/lib.rs`); a hostile `Retry-After` is clamped (default ceiling
 86,400 s, `crates/busbar-kernel/src/config/limits.rs`) with saturating arithmetic
-(`crates/busbar-kernel-breaker/src/cell.rs`). The request budget is a compare-and-swap loop. Money
-is never stored: spend is derived from metered usage times the rate card and checked against the cap
-under the same held locks as the charge (`crates/busbar-kernel/src/governance/state.rs`,
-`try_admit`).
+(`crates/busbar-kernel-breaker/src/cell.rs`). The request budget is a compare-and-swap loop.
+Usage is stored as exact counts (millionths of a unit, and whole requests) with the price period each was earned in; rate cards are stored as dated history. A caller's spend is derived from these, not read from a stored balance, and on each node is checked against the cap under the same held locks as the charge made at admission. Apart from the configured prices, fees and budgets, two figures in the store are money: on any store but the in-memory one, the spend credit granted to the nodes per budget and window, in the budget's minor units; and the overshoot in micro-units on the audit row of a session that outruns an `on_exhaustion: finish` budget (`crates/busbar-kernel/src/governance/state.rs`, `try_admit`).
 
-**Limits:** a clamped `Retry-After` can still park a destination for up to the ceiling. Only an
-already-exhausted budget is refused and no estimate is reserved, so concurrent in-flight requests
-can each overshoot a cap by up to one request (more for streams). **Rewrite failure has distinct outcomes.** An optional
+**Limits:** a clamped `Retry-After` can still park a destination for up to the ceiling.
+A `budget` refuses a request once recorded spend has reached the cap (or, with `on_exhaust: downgrade`, sends it to the pool named in `downgrade_to`). It reserves a request's expected cost beforehand only where the operator sets `expected_units` for that plane, which has no default. A request whose reservation does not fit is refused before the upstream is called, and a fallback is reserved again at the new member's price. Spend can still pass the cap: without `expected_units`, every request in flight can add its full cost; with it, use above the expectation, units with no expectation, nested calls and requests served over stdin/stdout are not covered. Reservations are held in each node's memory, so requests in flight on different nodes do not see each other's. A `tokens` limit, or a limit on any other usage count, reserves nothing. A live session is cut at the usage report that exhausts a budget, unless that limit sets `on_exhaustion: finish` (`crates/busbar-kernel/src/governance/money_hold.rs`,
+`crates/busbar-kernel/src/plane_driver/money.rs`). **Rewrite failure has distinct outcomes.** An optional
 transform failure can retain the original content; `on_error: reject` converts a transform
 failure to refusal. A returned rewrite that cannot be projected onto the protocol is that call's
 failure: the hook's fallbacks are heard (one that refuses refuses the request), then its `on_error`
