@@ -1305,6 +1305,36 @@ fn composed_path_metadata_refusal_names_no_retired_carve_out_key() {
     }
 }
 
+/// THREAT_MODEL.md:94-95: `path_base` must begin with '/'. It is appended to `base_url` verbatim,
+/// so a value without the leading '/' would fuse into the host (`https://api.example.com` +
+/// `.evil.example` = `https://api.example.com.evil.example`); validation refuses it, and a
+/// '/'-led `path_base` is admitted.
+#[test]
+fn a_path_base_that_does_not_begin_with_a_slash_is_refused_and_one_that_does_is_not() {
+    let errors_for = |path_base: &str| {
+        let mut provider = make_provider("native-only-dialect", "https://api.example.com", "KEY_A");
+        provider.path_base = Some(path_base.into());
+        let cfg = make_root_cfg(HashMap::from([("prov-a".to_string(), provider)]));
+        let mut errors = Vec::new();
+        super::validate_providers_with(&[], &cfg, &[], &mut errors);
+        errors
+    };
+
+    let fused = errors_for(".evil.example/v1");
+    assert!(
+        fused.iter().any(|error| error
+            .contains("provider 'prov-a' path_base '.evil.example/v1' must begin with '/'")),
+        "a path_base without a leading '/' was admitted: {fused:?}"
+    );
+
+    let led = errors_for("/v1");
+    assert!(
+        !led.iter()
+            .any(|error| error.contains("path_base") && error.contains("must begin with '/'")),
+        "a '/'-led path_base was refused: {led:?}"
+    );
+}
+
 fn root_with_auth_policy(policy: config::AuthPolicyCfg) -> RootCfg {
     let mut auth = config::AuthCfg::default_none();
     auth.policy = policy;

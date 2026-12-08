@@ -256,6 +256,72 @@ fn loose_staging_parent_is_tightened_to_0700() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// THREAT_MODEL.md:282-284 (T9): the loader stages only the verified bytes in a freshly created
+/// 0600 file and never loads a pre-existing file. Creating the staged file at a name that already
+/// holds a regular file, a symlink to a file, or a dangling symlink is refused (create_new +
+/// O_NOFOLLOW): the planted file is neither reused nor truncated, a symlink's target is neither
+/// written nor created, and a fresh name is created 0600 and empty.
+#[cfg(unix)]
+#[test]
+fn staging_at_a_name_that_already_exists_is_refused_and_never_reuses_the_planted_file() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    let root = private_root("planted");
+
+    let planted = root.join(format!("lib-planted{}", dylib_suffix()));
+    std::fs::write(&planted, b"planted library bytes").unwrap();
+    let refused = create_staged(&planted);
+    assert_eq!(
+        refused.as_ref().map(|_| ()).map_err(std::io::Error::kind),
+        Err(std::io::ErrorKind::AlreadyExists),
+        "a pre-existing regular file at the staged name must be refused, not reused"
+    );
+    assert_eq!(
+        std::fs::read(&planted).unwrap(),
+        b"planted library bytes",
+        "the planted file is left untouched (not truncated or written)"
+    );
+
+    let target = root.join("symlink-target");
+    std::fs::write(&target, b"symlink target bytes").unwrap();
+    let linked = root.join(format!("lib-linked{}", dylib_suffix()));
+    symlink(&target, &linked).unwrap();
+    assert!(
+        create_staged(&linked).is_err(),
+        "a symlink at the staged name must be refused, not followed"
+    );
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        b"symlink target bytes",
+        "the symlink's target is left untouched"
+    );
+    assert!(linked.symlink_metadata().unwrap().file_type().is_symlink());
+
+    let absent = root.join("dangling-target");
+    let dangling = root.join(format!("lib-dangling{}", dylib_suffix()));
+    symlink(&absent, &dangling).unwrap();
+    assert!(
+        create_staged(&dangling).is_err(),
+        "a dangling symlink at the staged name must be refused, not followed to create its target"
+    );
+    assert!(
+        absent.symlink_metadata().is_err(),
+        "nothing is created through a dangling symlink"
+    );
+
+    let fresh = root.join(format!("lib-fresh{}", dylib_suffix()));
+    let created = create_staged(&fresh).expect("a fresh name is created");
+    let meta = created.metadata().unwrap();
+    assert!(meta.file_type().is_file());
+    assert_eq!(meta.len(), 0, "a freshly created staged file starts empty");
+    assert_eq!(
+        meta.permissions().mode() & 0o777,
+        0o600,
+        "a freshly created staged file is 0600"
+    );
+    drop(created);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[cfg(unix)]
 #[test]
 fn pid_liveness() {

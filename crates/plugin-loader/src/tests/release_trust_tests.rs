@@ -506,6 +506,39 @@ fn a_release_signed_by_a_revoked_signer_is_refused() {
     );
 }
 
+/// THREAT_MODEL.md:276-281 (T9 root lifecycle): a root-signed keys document can revoke delegated
+/// release signers but cannot revoke an embedded engine root. A keys document validly signed by a
+/// root that lists that root's own key id (and the other embedded root's) in `revoked_keyids`
+/// still vouches: root vouching never reads the keys document's revocations, which apply only to
+/// release-manifest signers.
+#[test]
+fn a_root_signed_keys_document_cannot_revoke_an_embedded_engine_root() {
+    let w = World::new();
+    let targets = seal_targets(
+        &targets_doc(vec![entry(NAME, VERSION, PLUGIN_TARGET, &artefact())]),
+        &[&w.signer],
+    );
+    for (root, root_id) in [
+        (&w.kms, "busbar-plugins-root"),
+        (&w.piv, "busbar-plugins-2026a"),
+    ] {
+        let mut doc = keys_doc(&[&w.signer]);
+        doc.revoked_keyids.insert(w.kms.id());
+        doc.revoked_keyids.insert(w.piv.id());
+        let keys = seal_keys(&doc, &[root]);
+        let decoded = wire::read_keys(&keys).unwrap().doc;
+        assert!(
+            decoded.revoked_keyids.contains(&root.id()),
+            "the signed keys document carries the revocation of its own root"
+        );
+        let v = w
+            .verify(&keys, &targets, &artefact(), checks())
+            .expect("a keys document cannot revoke the embedded root that vouches for it");
+        assert_eq!(v.root, root_id);
+        assert_eq!(v.signers, vec![w.signer.id()]);
+    }
+}
+
 #[test]
 fn the_permanently_retired_public_key_stays_retired_when_delegated() {
     let w = World::new();
