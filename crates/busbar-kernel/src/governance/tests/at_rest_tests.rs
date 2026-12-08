@@ -651,3 +651,34 @@ async fn the_boot_reseal_pass_reseals_a_legacy_row_then_refuses_a_planted_one() 
     unkeyed.refresh_async().await.unwrap();
     assert_eq!(read(&unkeyed, &public_id), (secret, true));
 }
+
+/// A refused kid (or planted-plain credential id) is remembered and reported once, for at most 64 distinct
+/// values per process: the 64th is admitted, the 65th is not.
+#[test]
+fn refused_kids_cap_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(REFUSED_KIDS_CAP, 64);
+    let seen = Mutex::new(BTreeSet::new());
+    let first = |kid: &str| {
+        crate::cold::governance::runtime::at_rest_refused_kid(&seen, REFUSED_KIDS_CAP, kid)
+    };
+    for i in 0..64 {
+        assert!(first(&format!("kid-{i}")), "kid {i} is within the cap");
+    }
+    assert!(!first("kid-64"), "the 65th distinct kid is refused");
+    assert!(!first("kid-0"), "a kid already seen is not reported again");
+    assert_eq!(seen.lock().unwrap().len(), 64);
+
+    // The production paths: 70 distinct refusals leave exactly 64 remembered, whatever else ran in the process.
+    let k = keys(7, None);
+    for i in 0..70 {
+        let m = meta(&format!("cred_{i}"), "AKIA1");
+        assert!(open(Some(&k), &m, &format!("v1:aead:cap-kid-{i}:AAAA")).is_none());
+    }
+    assert_eq!(REFUSED_KIDS.lock().unwrap().len(), 64);
+    k.refuse_plain();
+    for i in 0..70 {
+        let m = meta(&format!("cap_plain_{i}"), "AKIA1");
+        assert!(open(Some(&k), &m, "v1:plain:planted").is_none());
+    }
+    assert_eq!(REFUSED_PLAIN.lock().unwrap().len(), 64);
+}

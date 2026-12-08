@@ -193,6 +193,37 @@ fn native_callback_budget_counts_empty_records_before_copying() {
     assert_eq!(batch.failure, Some(Failure::Limit));
 }
 
+#[test]
+fn native_client_captures_a_fragmented_count_followed_by_close_in_one_ingest() {
+    let limits = limits();
+    let mut driver = Driver::new(&limits);
+    driver.capture_text = true;
+    let mut batch = Batch::default();
+    for (flags, bytes) in [(MSG_TEXT, &b"5"[..]), (MSG_TEXT | MSG_FIN, &b"17"[..])] {
+        batch.capture(
+            TransportOut::StreamBody {
+                stream: 1,
+                flags,
+                bytes,
+            },
+            32,
+            4096,
+        );
+    }
+    batch.capture(TransportOut::StreamEnd(1), 32, 4096);
+    batch.capture(TransportOut::Close { abort: false }, 32, 4096);
+    driver
+        .batch(
+            batch,
+            Call::Ingest,
+            &limits,
+            Instant::now() + limits.io_timeout,
+        )
+        .expect("client captures the complete text before handling close");
+    assert_eq!(driver.response.as_deref(), Some(&b"517"[..]));
+    assert!(driver.closed);
+}
+
 /// A control part of stream 1, as the sink is handed it.
 fn part(bytes: &[u8]) -> TransportOut<'_> {
     TransportOut::WirePart {

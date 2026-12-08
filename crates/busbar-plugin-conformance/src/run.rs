@@ -859,6 +859,19 @@ fn parked_needs(needs: &Needs, ctx: &Ctx<'_>) -> Result<(FakeNeeds, Option<Parke
             .with_sockets(socket_targets(sockets)?)
             .map_err(|e| format!("needs.sockets: {e}"))?;
     }
+    if !needs.fetch_live.is_empty() {
+        // A service leg's origin comes from the job: `{env:BUSBAR_TEST_*}`.
+        let origins = needs
+            .fetch_live
+            .iter()
+            .map(|origin| job_text(origin, "needs.fetch_live"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let live = busbar_plugin_test::live_fetch::LiveFetch::new(&origins)
+            .map_err(|e| format!("needs.fetch_live: {e}"))?;
+        fake = fake
+            .with_live_fetch(live)
+            .map_err(|e| format!("needs.fetch_live: {e}"))?;
+    }
     Ok((fake, parked))
 }
 
@@ -880,21 +893,21 @@ fn socket_targets(
     .map_err(|e| format!("needs.sockets.limits: {e}"))?;
     for t in &s.targets {
         // A service leg's endpoint, TLS name and CA may come from the job: `{env:BUSBAR_TEST_*}`.
-        let addr_text = job_text(&t.addr)?;
+        let addr_text = job_text(&t.addr, "needs.sockets")?;
         let addr: std::net::SocketAddr = addr_text
             .parse()
             .map_err(|e| format!("needs.sockets target `{addr_text}`: {e}"))?;
         let security = match &t.tls {
             None => Security::Plaintext,
             Some(tls) => Security::Tls(TlsProfile {
-                server_name: job_text(&tls.server_name)?,
+                server_name: job_text(&tls.server_name, "needs.sockets")?,
                 alpn: tls.alpn.clone(),
                 trust: match (&tls.trust_pointer, &tls.roots_pem) {
                     (Some(pointer), _) => TrustSource::Bound {
-                        pointer: job_text(pointer)?,
+                        pointer: job_text(pointer, "needs.sockets")?,
                     },
                     (None, roots) => TrustSource::Explicit {
-                        roots_pem: job_text(roots.as_deref().unwrap_or_default())?,
+                        roots_pem: job_text(roots.as_deref().unwrap_or_default(), "needs.sockets")?,
                     },
                 },
                 client: tls.client_pointer.as_ref().map(|pointer| ClientSource {
@@ -909,12 +922,13 @@ fn socket_targets(
     Ok(targets)
 }
 
-/// A socket target's text with `{env:BUSBAR_TEST_*}` substituted (not secret; the output is redacted all the same).
-fn job_text(text: &str) -> Result<String, String> {
+/// A socket target's or a live origin's text (`what` names its key) with `{env:BUSBAR_TEST_*}` substituted (not
+/// secret; the output is redacted all the same).
+fn job_text(text: &str, what: &str) -> Result<String, String> {
     let bytes =
-        crate::scenario::plant(text.as_bytes(), None).map_err(|e| format!("needs.sockets: {e}"))?;
+        crate::scenario::plant(text.as_bytes(), None).map_err(|e| format!("{what}: {e}"))?;
     String::from_utf8(bytes.as_slice().to_vec())
-        .map_err(|_| "needs.sockets: a job value is not UTF-8".to_owned())
+        .map_err(|_| format!("{what}: a job value is not UTF-8"))
 }
 
 /// Bytes for a message: text when printable UTF-8, else hex.

@@ -188,6 +188,62 @@ fn plugins_yaml_declares_names_no_retired_file() {
     );
 }
 
+/// N34 (plugin fleet naming): every first-party plugin is named `busbar-<kind>-<name>`. Each
+/// `plugins:` entry's repo is its kind's prefix plus a nonempty name, and no entry states a
+/// manifest name other than its repo.
+#[test]
+fn every_first_party_plugin_is_named_busbar_kind_name() {
+    let root = engine_root();
+    let yaml = std::fs::read_to_string(root.join("plugins.yaml")).expect("read plugins.yaml");
+    let value = |rest: &str| {
+        rest.split('#')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"')
+            .to_owned()
+    };
+    // (repo, kind, manifest_name) per `plugins:` entry.
+    let mut entries: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    let mut in_plugins = false;
+    for line in yaml.lines() {
+        if !line.is_empty() && !line.starts_with(' ') && !line.starts_with('#') {
+            in_plugins = line.trim_end() == "plugins:";
+            continue;
+        }
+        if !in_plugins {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("  - repo:") {
+            entries.push((value(rest), None, None));
+        } else if let Some(rest) = line.strip_prefix("    kind:") {
+            if let Some(last) = entries.last_mut() {
+                last.1 = Some(value(rest));
+            }
+        } else if let Some(rest) = line.strip_prefix("    manifest_name:") {
+            if let Some(last) = entries.last_mut() {
+                last.2 = Some(value(rest));
+            }
+        }
+    }
+    assert!(!entries.is_empty(), "plugins.yaml lists its plugins");
+    let mut wrong: Vec<String> = Vec::new();
+    for (repo, kind, manifest) in &entries {
+        let named = kind.as_deref().is_some_and(|kind| {
+            repo.strip_prefix(&format!("busbar-{kind}-"))
+                .is_some_and(|name| !name.is_empty())
+        });
+        if !named || manifest.as_ref().is_some_and(|name| name != repo) {
+            wrong.push(format!("{repo} (kind {kind:?}, manifest {manifest:?})"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "not named busbar-<kind>-<name>:\n{}",
+        wrong.join("\n")
+    );
+}
+
 /// CS-C3: the OpenAPI generator is a build-time tool (`tools/openapi-gen`), not product source. The
 /// served document is the committed `dist/default/openapi.json`; the product crates carry no module
 /// that generates it (only the `openapi-schema` derive hooks on their own types), and the drift test

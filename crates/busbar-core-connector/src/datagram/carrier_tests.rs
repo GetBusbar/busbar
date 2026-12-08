@@ -26,6 +26,7 @@ use busbar_ports::transport::{
 };
 use busbar_ports::PortError;
 
+use crate::datagram::framer_tests::{poll_far, FarCert};
 use crate::guard::Guard;
 
 use super::super::port::{
@@ -45,6 +46,20 @@ const BOUND: Duration = Duration::from_secs(5);
 
 /// The one line a [`Fake`] session opens: an audio stream.
 const LINE: u64 = 1;
+
+/// The clear datagram a securing [`Fake`] session and its far end prove the path with.
+const CHECK: &[u8] = b"check";
+
+/// An offer whose session secures its path: the session's DTLS role and the far certificate's SHA-256.
+fn secure_offer(role: u32, digest: &[u8]) -> String {
+    format!("secure {role} {}", hex::encode(digest))
+}
+
+/// What a [`secure_offer`] asks for; `None` for any other offer.
+fn asked_security(offer: &str) -> Option<(u32, Vec<u8>)> {
+    let (role, digest) = offer.strip_prefix("secure ")?.split_once(' ')?;
+    Some((role.parse().ok()?, hex::decode(digest).ok()?))
+}
 
 /// A transport that counts `begin` and begins nothing.
 #[derive(Default)]
@@ -191,19 +206,27 @@ struct Seen {
     begun: AtomicUsize,
     closes: AtomicUsize,
     heads: Mutex<Vec<Vec<u8>>>,
+    /// EV_PATH PATH_REJECTED and EV_KEYING told.
+    rejected: AtomicUsize,
+    keyed: AtomicUsize,
 }
 
 /// The scripted transport of one session (a test impl of the port): it answers every offer with
 /// `answer:<offer>`, states `local-offer` when it dials, opens its audio line ([`LINE`]) when its dial is
 /// answered, and hands every datagram to the plane as one binary message on that line (opening it first).
-/// `silent`: it never states a description. Its session is a real one of the linked fixture framer
-/// ([`crate::datagram::framer_tests`]), which it never calls.
+/// `silent`: it never states a description. An offer of [`secure_offer`] makes it answer the first clear datagram,
+/// prove, bind and secure the path at the second, and take only secured datagrams as messages. Its session is a
+/// real one of the linked fixture framer ([`crate::datagram::framer_tests`]), which it never calls.
 struct Fake {
     seen: Arc<Seen>,
     dial: bool,
     silent: bool,
     /// The audio line's head was stated.
     opened: AtomicBool,
+    /// The datagram security the offer asked for ([`secure_offer`]): the session's role, the far digest.
+    secure: Mutex<Option<(u32, Vec<u8>)>>,
+    /// Clear datagrams heard by a session whose offer asked for security.
+    checks: AtomicUsize,
 }
 
 impl Fake {
@@ -213,6 +236,8 @@ impl Fake {
             dial,
             silent,
             opened: AtomicBool::new(false),
+            secure: Mutex::new(None),
+            checks: AtomicUsize::new(0),
         }
     }
 
@@ -292,11 +317,32 @@ impl TransportPort for Fake {
     fn datagram(
         &self,
         _: &mut TransportSession,
-        _: u32,
-        _: bool,
+        path: u32,
+        secured: bool,
         bytes: &[u8],
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
+        if let (false, Some((role, digest))) = (secured, &*self.secure.lock().unwrap()) {
+            match self.checks.fetch_add(1, Ordering::SeqCst) {
+                0 => sink(TransportOut::SendTo {
+                    path,
+                    secured: false,
+                    bytes: CHECK,
+                }),
+                1 => {
+                    sink(TransportOut::PathProven { path });
+                    sink(TransportOut::PathBind { path, from: None });
+                    sink(TransportOut::Secure {
+                        path,
+                        role: *role,
+                        alg: wire::FP_SHA256,
+                        peer_fingerprint: digest,
+                    });
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         self.open_line(sink);
         sink(TransportOut::StreamBody {
             stream: LINE,
@@ -315,10 +361,18 @@ impl TransportPort for Fake {
             TransportEvent::Rendezvous(_) if self.silent => {}
             TransportEvent::Rendezvous(_) if self.dial => self.open_line(sink),
             TransportEvent::Rendezvous(description) => {
+                *self.secure.lock().unwrap() = asked_security(description);
                 let answer = format!("answer:{description}");
                 sink(TransportOut::Rendezvous(&answer));
             }
-            TransportEvent::Path { .. } | TransportEvent::Keying { .. } => {}
+            TransportEvent::Path { flags, .. } => {
+                if flags == wire::PATH_REJECTED {
+                    self.seen.rejected.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            TransportEvent::Keying { .. } => {
+                self.seen.keyed.fetch_add(1, Ordering::SeqCst);
+            }
         }
         Ok(())
     }
@@ -837,4 +891,123 @@ async fn piece_bytes_max_admits_4_mib_and_refuses_past_it() {
     assert_eq!(leg.shared.lock().ended, Some(LINE_MEMORY_EXHAUSTED));
     assert_eq!(leg.shared.lock().held(), 512);
     assert_eq!(audit.ended(), vec![ended_row(LINE_MEMORY_EXHAUSTED)]);
+}
+
+/// A far end of one securing session on its own loopback socket, driven by the test.
+struct Far {
+    socket: tokio::net::UdpSocket,
+    session: SocketAddr,
+    dtls: dimpl::Dtls,
+    connected: bool,
+}
+
+impl Far {
+    /// Prove the path to `session` (check, its answer, check), then start DTLS with `cert`.
+    async fn meet(cert: &FarCert, client: bool, session: SocketAddr) -> Far {
+        let socket = tokio::net::UdpSocket::bind((LOOPBACK, 0))
+            .await
+            .expect("a far socket");
+        socket.send_to(CHECK, session).await.expect("sent");
+        let mut buf = [0_u8; 64];
+        let (n, _) = tokio::time::timeout(BOUND, socket.recv_from(&mut buf))
+            .await
+            .expect("the session answered the check")
+            .expect("received");
+        assert_eq!(&buf[..n], CHECK);
+        socket.send_to(CHECK, session).await.expect("sent");
+        Far {
+            socket,
+            session,
+            dtls: cert.endpoint(client, Instant::now()),
+            connected: false,
+        }
+    }
+
+    /// Send every record owed now.
+    async fn flush(&mut self) {
+        let (records, connected) = poll_far(&mut self.dtls);
+        self.connected |= connected;
+        for record in records {
+            // A lost record is the handshake's own to send again.
+            let _ = self.socket.send_to(&record, self.session).await;
+        }
+    }
+
+    /// Carry records both ways until `done`, at most [`BOUND`]; `what` is what did not happen.
+    async fn until(&mut self, what: &str, done: impl Fn(&Far) -> bool) {
+        let deadline = Instant::now() + BOUND;
+        let mut buf = vec![0_u8; MAX_DATAGRAM];
+        loop {
+            self.flush().await;
+            if done(self) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "not in time: {what}");
+            let heard =
+                tokio::time::timeout(Duration::from_millis(10), self.socket.recv_from(&mut buf));
+            if let Ok(Ok((n, _))) = heard.await {
+                self.dtls
+                    .handle_packet(&buf[..n])
+                    .expect("a record the far end takes");
+            }
+            self.dtls
+                .handle_timeout(Instant::now())
+                .expect("the far end's clock");
+        }
+    }
+}
+
+/// An accepted session that secures its path with the far end of `cert`, which is the DTLS client or the server.
+async fn securing(carrier: &ConnectorDatagramCarrier, cert: &FarCert, far_client: bool) -> Leg {
+    let role = if far_client {
+        wire::DTLS_SERVER
+    } else {
+        wire::DTLS_CLIENT
+    };
+    let offer = secure_offer(role, &cert.digest());
+    let (_, leg) = carrier
+        .carry(ROUTE, Side::Accept, &[], Some(&offer))
+        .await
+        .unwrap_or_else(|_| panic!("the session was not accepted"));
+    leg
+}
+
+/// A far end with a certificate larger than this host takes loses its own path and nothing else: its session is
+/// told PATH_REJECTED, keys and opens nothing and still closes, and the carrier's other session, in either role,
+/// then secures its path and carries a message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_peer_certificate_is_refused_cleanly_and_another_session_carries() {
+    for far_client in [true, false] {
+        let (carrier, seen, _) = fake(Some(LOOPBACK), false);
+        let (large, plain) = (FarCert::large(), FarCert::plain());
+        let refused = securing(&carrier, &large, far_client).await;
+        let healthy = securing(&carrier, &plain, far_client).await;
+
+        let mut far = Far::meet(&large, far_client, refused.local).await;
+        far.until("the session was told PATH_REJECTED", |_| {
+            seen.rejected.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        assert_eq!(seen.keyed.load(Ordering::SeqCst), 0, "nothing was keyed");
+        assert_eq!(refused.shared.lock().held(), 0, "nothing was opened");
+        refused.close();
+        ended(&refused).await;
+
+        let mut far = Far::meet(&plain, far_client, healthy.local).await;
+        far.until("the other session's handshake finished", |far| {
+            far.connected && seen.keyed.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        far.dtls
+            .send_application_data(b"still carried")
+            .expect("the far end seals");
+        far.flush().await;
+        assert_eq!(message(&healthy).await, b"still carried");
+        assert_eq!(
+            seen.rejected.load(Ordering::SeqCst),
+            1,
+            "no other path was refused"
+        );
+        drop(accepted(&carrier).await);
+    }
 }

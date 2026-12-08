@@ -153,6 +153,13 @@ pub const fn caller_close_code(upstream: u32) -> Option<u16> {
     }
 }
 
+/// C-45: whether the far end's raw close code (`None` = its connection broke) is its own fault, which releases an
+/// unmetered session's fee. 1002 is a protocol fault: one the far end sent, or bad data from it that its transport found
+/// (MAIN, 8 Dec). A closed list: a caller's own input can provoke every other code, so those keep it.
+const fn far_end_fault(code: Option<u32>) -> bool {
+    matches!(code, None | Some(1001 | 1002 | 1006 | 1011..=1014))
+}
+
 /// An upgraded session's limit, held by one side at a time: the caller's side of the session
 /// ([`ClientMessages`]) until the connection's hand-over, then the connection's supervisor. One holder, so
 /// the session is ended at its limit once and for one reason.
@@ -630,7 +637,8 @@ impl<R: UpChunks> Relay<'_, R> {
             }
             let kind = (kind & (MSG_TEXT | MSG_BINARY)) | MSG_FIN;
             if !self.rest.write_message(kind, whole).await {
-                self.up_gone();
+                // Whether its answer was still open is left for the failure's own event to read.
+                self.up_writes = false;
                 self.owed.push_back(Event::Up(Err(SendFailed)));
                 break;
             }
@@ -884,6 +892,7 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                     task.piece(FROM_UPSTREAM, 0, P_END, &[], effects)?
                 }
                 Event::Up(Err(SendFailed)) => {
+                    let answering = relay.up_open;
                     relay.up_gone();
                     if relay.up_failed {
                         continue;
@@ -898,6 +907,15 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                         .and_then(caller_close_code)
                         .map_or(Ending::UpstreamFailed, Ending::UpstreamClosed);
                     client.ending(ending);
+                    // C-45: told before the plane is, so the hold is judged on what was recorded before the failure.
+                    // A failure of core's own is none of the far end's, nor is one met once either side had ended.
+                    let failed = relay.client_open
+                        && answering
+                        && far_end_fault(relay.rest.close_code())
+                        && !relay.rest.own_fault();
+                    if let Some(books) = relay.books.filter(|_| failed) {
+                        books.far_end_failed();
+                    }
                     let refusal = upstream_failed()?;
                     task.piece(FROM_UPSTREAM, 0, P_ERROR, refusal.as_bytes(), effects)?
                 }

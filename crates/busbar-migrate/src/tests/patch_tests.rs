@@ -36,6 +36,29 @@ fn a_root_the_stamp_cannot_open_is_refused_by_proof_one() {
     }
 }
 
+/// docs/migration-1.6.md "One boot, one write": the finished file has the new `config_version` as
+/// its first key (MIG-format-position). A legal stamp written after other keys moves there; a
+/// stamp that is already first keeps its line and is replaced in place.
+#[test]
+fn a_late_stamp_becomes_the_first_key() {
+    assert_eq!(
+        stamp("listen: x\nconfig_version: 0\n", 1).unwrap(),
+        "config_version: 1\nlisten: x\n"
+    );
+    assert_eq!(
+        stamp(
+            "# a site\nlisten: x\nconfig_version: 0\nstore: {module: memory}\n",
+            1
+        )
+        .unwrap(),
+        "# a site\nconfig_version: 1\nlisten: x\nstore: {module: memory}\n"
+    );
+    assert_eq!(
+        stamp("config_version: 0 # kept\nlisten: x\n", 1).unwrap(),
+        "config_version: 1 # kept\nlisten: x\n"
+    );
+}
+
 /// RULES A6 (migrate, never refuse): a config.yaml written as one flow mapping (a 1.5.5 document
 /// written as JSON, which is YAML; the core conformance suites write theirs so, job 160581) is
 /// stamped like a block one. The stamp opens the flow mapping, every authored key and scalar copied

@@ -762,3 +762,66 @@ mod tests;
 #[cfg(busbar_unit_tests = "d")]
 #[path = "tests/process_admission_credit_tests.rs"]
 mod credit_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn credit_batch_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(CREDIT_BATCH, 64 * 1024);
+        assert_eq!(CREDIT_BATCH, 65_536);
+        let stripes = crate::topology::worker_stripes().max(1);
+        let per_core = u32::try_from(stripes)
+            .unwrap_or(u32::MAX)
+            .saturating_mul(16);
+        // The Data limit at which a core's batch first reaches the bound, and one byte below.
+        if let Some(at_limit) = per_core.checked_mul(CREDIT_BATCH) {
+            assert_eq!(CoreCredit::new(at_limit).batch, 65_536);
+            assert_eq!(CoreCredit::new(at_limit - 1).batch, 65_535);
+            assert_eq!(
+                CoreCredit::new(at_limit.saturating_add(per_core)).batch,
+                65_536
+            );
+        }
+        // Past it a batch is never larger.
+        assert_eq!(
+            CoreCredit::new(u32::MAX).batch,
+            (u32::MAX / per_core).min(65_536)
+        );
+    }
+
+    #[test]
+    fn operator_reserve_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(OPERATOR_RESERVE_MAX, 32);
+        assert_eq!(operator_reserve(511), 31);
+        assert_eq!(operator_reserve(512), 32);
+        assert_eq!(operator_reserve(513), 32);
+        assert_eq!(operator_reserve(usize::MAX), 32);
+        // Above 1024 Data places the reserve is held at 32: all 32 are admitted, the 33rd refused.
+        let budget = ProcessAdmission::new(1024);
+        let data: Vec<_> = (0..1024)
+            .map(|_| {
+                budget
+                    .try_enter(AdmissionClass::Data)
+                    .expect("a Data place")
+            })
+            .collect();
+        assert!(budget.try_enter(AdmissionClass::Data).is_err());
+        let mut operators = Vec::new();
+        for place in 0..32 {
+            operators.push(
+                budget
+                    .try_enter(AdmissionClass::Operator)
+                    .unwrap_or_else(|_| panic!("operator reserve place {place} of 32")),
+            );
+        }
+        assert!(
+            budget.try_enter(AdmissionClass::Operator).is_err(),
+            "the 33rd reserve place is refused"
+        );
+        assert_eq!(budget.places_in_use(), 1024 + 32);
+        drop((data, operators));
+    }
+}

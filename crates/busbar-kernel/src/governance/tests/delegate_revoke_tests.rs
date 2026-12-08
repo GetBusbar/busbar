@@ -377,3 +377,39 @@ async fn the_identity_snapshot_does_not_grow_with_mints() {
     assert!(after.revoked_tokens.is_empty());
     assert!(gov.denylist.watchers.lock().expect("watchers").is_empty());
 }
+
+/// The sweep keeps a revoked-token entry for REVOCATION_SYNC_TTL_SECS (5 s) past its stated expiry: an entry
+/// that expired 4 s ago is kept, one that expired 5 s ago is deleted from the store.
+#[tokio::test]
+async fn revoked_token_sweep_grace_secs_holds_at_its_boundary() {
+    assert_eq!(REVOKED_TOKEN_SWEEP_GRACE_SECS, REVOCATION_SYNC_TTL_SECS);
+    assert_eq!(REVOKED_TOKEN_SWEEP_GRACE_SECS, 5);
+    for (expired_ago, swept) in [(4u64, false), (5, true)] {
+        // The store reads whole seconds: start at the top of one so the steps below share it.
+        while std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .subsec_millis()
+            >= 200
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let core = crate::real_store::core().await;
+        let gov = node(core.clone()).await;
+        let now = crate::store::now();
+        let (key, _) = root(&gov, now).await;
+        let d = delegate(&key, &[], now - 100 - expired_ago, now - expired_ago);
+        core.identity().revoke_token(&d.id).await.expect("revoked");
+        let before = core.identity().snapshot().await.expect("snapshot");
+        assert!(before.revoked_tokens_lapsed, "the entry is past its expiry");
+        core.identity()
+            .sweep_revoked_tokens(REVOKED_TOKEN_SWEEP_GRACE_SECS)
+            .await
+            .expect("sweep");
+        let after = core.identity().snapshot().await.expect("snapshot");
+        assert_eq!(
+            after.revoked_tokens_lapsed, !swept,
+            "expired {expired_ago} s ago: swept = {swept}"
+        );
+    }
+}

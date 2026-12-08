@@ -687,7 +687,13 @@ impl NativeConnection {
         flags: u32,
     ) -> Poll<Result<usize, NativeFailure>> {
         self.drive();
-        if let Err(failure) = self.progress(cx) {
+        let progressed = self.progress(cx);
+        // C-45: the far end's close is in hand, so the message goes nowhere. It is taken, never failed: a failure
+        // would drop what its reader has yet to read, the far end's last messages and the code it closed with.
+        if self.far_end_closed(Some(stream)) {
+            return Poll::Ready(Ok(bytes.len()));
+        }
+        if let Err(failure) = progressed {
             return Poll::Ready(Err(failure));
         }
         let Some(open) = self.lanes.get(&stream) else {
@@ -717,7 +723,12 @@ impl NativeConnection {
         stream: u64,
     ) -> Poll<Result<(), NativeFailure>> {
         self.drive();
-        if let Err(failure) = self.progress(cx) {
+        let progressed = self.progress(cx);
+        // C-45: as for a message, the far end's close in hand ends the session: nothing is emitted, nothing fails.
+        if self.far_end_closed(Some(stream)) {
+            return Poll::Ready(Ok(()));
+        }
+        if let Err(failure) = progressed {
             return Poll::Ready(Err(failure));
         }
         self.wire.emitting_end(stream);

@@ -313,9 +313,9 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
 name = "bumpalo"
-version = "3.20.3"
+version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
+checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "busbar-airgap-proof"
@@ -378,7 +378,7 @@ dependencies = [
 [[package]]
 name = "busbar-auth-oauth"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth?rev=e1db369920c11bee0a5080a952a6ee6f5f04224f#e1db369920c11bee0a5080a952a6ee6f5f04224f"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth?rev=e88696d570e39bb91303d70508da6484b5c9f4f5#e88696d570e39bb91303d70508da6484b5c9f4f5"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
@@ -531,6 +531,7 @@ version = "1.6.0"
 dependencies = [
  "aws-lc-rs",
  "curve25519-dalek",
+ "der",
  "dimpl",
  "md-5",
  "rcgen",
@@ -915,9 +916,9 @@ dependencies = [
  "idna",
  "idna_adapter",
  "indexmap",
- "jsonschema",
  "memchr",
  "percent-encoding",
+ "regex",
  "serde",
  "serde-saphyr",
  "serde_path_to_error",
@@ -935,6 +936,7 @@ dependencies = [
  "busbar-plugin-loader",
  "busbar-plugin-sdk",
  "busbar-ports",
+ "jsonschema",
  "tokio",
  "tracing",
  "zeroize",
@@ -1341,7 +1343,7 @@ dependencies = [
 [[package]]
 name = "dimpl"
 version = "0.9.0"
-source = "git+https://github.com/MattJackson/dimpl?rev=d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6#d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6"
+source = "git+https://github.com/MattJackson/dimpl?rev=472c6c5667ac6dd24ea9ede9f447575a4c329d11#472c6c5667ac6dd24ea9ede9f447575a4c329d11"
 dependencies = [
  "arrayvec",
  "log",
@@ -1349,6 +1351,7 @@ dependencies = [
  "once_cell",
  "subtle",
  "time",
+ "zeroize",
 ]
 
 [[package]]
@@ -1968,7 +1971,7 @@ checksum = "d98f6fed1fde3f8c21bc40a1abb88dd75e67924f9cffc3ef95607bad8017f8e2"
 [[package]]
 name = "is"
 version = "0.11.1"
-source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+source = "git+https://github.com/MattJackson/str0m?rev=83c513483d114174c5bd3de2af4c521cad53dc50#83c513483d114174c5bd3de2af4c521cad53dc50"
 dependencies = [
  "crc",
  "serde",
@@ -3238,9 +3241,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3432,7 +3435,7 @@ checksum = "5c0e04424e733e69714ca1bbb9204c1a57f09f5493439520f9f68c132ad25eec"
 [[package]]
 name = "str0m"
 version = "0.24.1"
-source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+source = "git+https://github.com/MattJackson/str0m?rev=83c513483d114174c5bd3de2af4c521cad53dc50#83c513483d114174c5bd3de2af4c521cad53dc50"
 dependencies = [
  "arrayvec",
  "base64ct",
@@ -3449,7 +3452,7 @@ dependencies = [
 [[package]]
 name = "str0m-proto"
 version = "0.7.0"
-source = "git+https://github.com/MattJackson/str0m?rev=c4db2ddaaf2c33e8c318631910d38c27b5040fcd#c4db2ddaaf2c33e8c318631910d38c27b5040fcd"
+source = "git+https://github.com/MattJackson/str0m?rev=83c513483d114174c5bd3de2af4c521cad53dc50#83c513483d114174c5bd3de2af4c521cad53dc50"
 dependencies = [
  "base64ct",
  "serde",

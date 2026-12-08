@@ -2346,6 +2346,94 @@ async fn actual_inbound_refusals_preserve_builder_bytes_unit_retirement_and_real
     );
 }
 
+/// A wrong method on a path the data listener does not serve stays an unknown path, even to a
+/// verified caller: 404, no `Allow`. The operator surface (`/api/v1/admin/info`) lives on the admin
+/// listener alone, so the data listener tells nothing of its route table; and an issuer route
+/// this generation's issuer serves nothing at (the rig's issuer is dormant) is no route, so its
+/// wrong method is not told apart from an unknown path either.
+#[tokio::test]
+async fn a_wrong_method_off_the_data_table_stays_an_unknown_path() {
+    use busbar_kernel::auth::admission_table::TEXT_NO_ROUTE;
+
+    let rig = Rig::new().await;
+    let (_, token) = rig.mint("off-table-method").await;
+    let not_found = || Answer {
+        status: 404,
+        headers: vec![field("content-type", b"application/json")],
+        body: core_body("not_found", TEXT_NO_ROUTE),
+    };
+    let cases = [
+        ("DELETE", "/api/v1/admin/info"),
+        ("POST", "/api/v1/admin/info"),
+        ("GET", busbar_core_oauth2::config::TOKEN_PATH),
+        ("DELETE", busbar_core_oauth2::config::TOKEN_PATH),
+        ("GET", busbar_core_oauth2::config::REVOCATION_PATH),
+    ];
+    for (stream, (method, path)) in (1u64..).step_by(2).zip(cases) {
+        assert_eq!(
+            rig.unrouted_as(stream, method, path, bearer(&token)).await,
+            not_found(),
+            "a verified caller's {method} {path}: an unknown path's 404, no Allow"
+        );
+    }
+}
+
+/// ERR-CORE-method_not_allowed (1.5.5 wire, `main.rs` method fallback): a wrong method on a path
+/// core itself mounts on the data listener (`/healthz`, `/livez`, `/readyz`: GET, and HEAD with
+/// it) is a wrong method, not a missing path. A verified caller is told 405 with core's
+/// `method_not_allowed` body and the path's methods in `Allow` (RFC 9110 §15.5.6), exactly as on
+/// a plane route; a caller nobody verified still receives the one 401 (EDG-unknown_path_and_method),
+/// learning nothing of the route table.
+#[tokio::test]
+async fn a_verified_wrong_method_on_a_core_route_is_405_on_the_native_listener() {
+    use busbar_kernel::auth::admission_table::{TEXT_NO_ROUTE, TEXT_UNVERIFIED, TEXT_WRONG_METHOD};
+
+    let rig = Rig::new().await;
+    let (_, token) = rig.mint("core-wrong-method").await;
+    let json = || field("content-type", b"application/json");
+    let one_401 = Answer {
+        status: 401,
+        headers: vec![json(), field("www-authenticate", b"Bearer")],
+        body: core_body("authentication_required", TEXT_UNVERIFIED),
+    };
+    let mut stream = 1;
+    for path in ["/healthz", "/livez", "/readyz"] {
+        for method in ["POST", "PUT", "DELETE"] {
+            assert_eq!(
+                rig.unrouted_as(stream, method, path, bearer(&token)).await,
+                Answer {
+                    status: 405,
+                    headers: vec![json(), field("allow", b"GET, HEAD")],
+                    body: core_body("method_not_allowed", TEXT_WRONG_METHOD),
+                },
+                "a verified caller's {method} {path}: core's 405 with the path's methods"
+            );
+            assert_eq!(
+                rig.unrouted_as(stream + 2, method, path, Vec::new()).await,
+                one_401,
+                "{method} {path} with no credential: the one 401, never the 405"
+            );
+            assert_eq!(
+                rig.unrouted_as(stream + 4, method, path, bearer("bbk_not-a-key"))
+                    .await,
+                rejected_401(),
+                "{method} {path} with a rejected credential: the one 401, never the 405"
+            );
+            stream += 6;
+        }
+    }
+    // A path nobody mounts is still a 404 to a verified caller.
+    assert_eq!(
+        rig.unrouted_as(stream, "POST", "/healthz/extra", bearer(&token))
+            .await,
+        Answer {
+            status: 404,
+            headers: vec![json()],
+            body: core_body("not_found", TEXT_NO_ROUTE),
+        }
+    );
+}
+
 // ----------------------------------------------------------------------------------------------
 // THE TERMINAL BOOK AT THE NATIVE ENTRY (OWED-095 G:122, G:123, G:124; cut-root/TESTS.tsv:577-579).
 //

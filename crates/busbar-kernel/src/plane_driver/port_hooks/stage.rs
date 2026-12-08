@@ -1774,4 +1774,152 @@ mod tests {
         assert!(!rewrite_keys_declared(br#"{"messages":[]}"#, &[]));
         assert!(!rewrite_keys_declared(b"{}", &[]));
     }
+
+    /// 1.6.0 (BUSBAR-5050): a pool whose routing policy makes no choice while no member has a known
+    /// routing cost logs BUSBAR-5050 once per policy and pool; a priced pool never logs it, and a
+    /// policy that ranks the pool again re-arms the warning.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_abstaining_policy_over_unpriced_members_warns_5050_once_per_policy_and_pool() {
+        use super::super::tests::{configured, Fixture};
+        use super::super::{CandidateFacts, CandidateView, Candidates, Projection, Quantities};
+        use super::{unpriced, Stage};
+        use crate::config::{PromptAccess, UserAccess};
+        use busbar_plugin_sdk::kinds::hook::hook as abi;
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        struct Idle;
+        impl busbar_ports::hook::HookPort for Idle {
+            fn points(&self) -> u32 {
+                1 << abi::POINT_ROUTE
+            }
+            fn facts(&self) -> u64 {
+                0
+            }
+            fn on<'a>(
+                &'a self,
+                _: busbar_ports::CallCx,
+                _: u32,
+                _: &'a busbar_ports::hook::HookView<'a>,
+            ) -> busbar_ports::hook::HookCall<'a> {
+                unreachable!("the warning path never calls the policy")
+            }
+        }
+        #[derive(Clone, Default)]
+        struct DiagWarns(Arc<Mutex<Vec<String>>>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DiagWarns {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() != tracing::Level::WARN {
+                    return;
+                }
+                struct Diag(Option<String>);
+                impl tracing::field::Visit for Diag {
+                    fn record_debug(
+                        &mut self,
+                        field: &tracing::field::Field,
+                        value: &dyn std::fmt::Debug,
+                    ) {
+                        if field.name() == "diag" {
+                            self.0 = Some(format!("{value:?}"));
+                        }
+                    }
+                }
+                let mut diag = Diag(None);
+                event.record(&mut diag);
+                if let Some(diag) = diag.0 {
+                    self.0.lock().unwrap().push(diag);
+                }
+            }
+        }
+
+        let fixture = Fixture::new();
+        let card =
+            busbar_contract::json::parse_str(r#"{"plane/priced":{"units":{"units":"0.5"}}}"#)
+                .unwrap();
+        let cost = Arc::new(crate::cost::CostBasis::resolve_parts(
+            Some(&card),
+            0,
+            &Default::default(),
+        ));
+        let stage = |pool: &str, lane: &str| {
+            let mut selected = fixture.selected.clone();
+            selected.cost = cost.clone();
+            Stage {
+                selected: Arc::new(selected),
+                projection: Projection::default(),
+                candidates: Candidates::new(vec![CandidateView {
+                    facts: CandidateFacts {
+                        idx: 0,
+                        ..Default::default()
+                    },
+                    lane: busbar_contract::kept::Text::from(Arc::<str>::from(lane)),
+                }]),
+                quantities: Arc::new(Quantities(vec![("units".into(), 3.0)])),
+                scope: Arc::new(crate::plane_driver::RoutedScope {
+                    member_set: busbar_contract::kept::Text::from(Arc::<str>::from(pool)),
+                    ..Default::default()
+                }),
+                protocol: Arc::from("test"),
+                principal: None,
+                request_id: 5050,
+                context: fixture.context.clone(),
+                journal: None,
+                unit: busbar_contract::UnitKey::new(5050),
+                early: None,
+                held: None,
+                no_unit: false,
+            }
+        };
+        let mut word = configured(Arc::new(Idle), PromptAccess::No, UserAccess::No);
+        Arc::get_mut(&mut word).unwrap().strategy = Some(Arc::from("cheapest-5050-test"));
+        let mut other = configured(Arc::new(Idle), PromptAccess::No, UserAccess::No);
+        Arc::get_mut(&mut other).unwrap().strategy = Some(Arc::from("other-5050-test"));
+
+        let warns = DiagWarns::default();
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(warns.clone()));
+        let count = || {
+            warns
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|d| d.contains("BUSBAR-5050"))
+                .count()
+        };
+        let bare = stage("pool-5050-a", "plane/unpriced");
+        unpriced(&word, abi::VERB_ABSTAIN, &bare);
+        assert_eq!(
+            count(),
+            1,
+            "the first abstention over unpriced members warns"
+        );
+        unpriced(&word, abi::VERB_ABSTAIN, &bare);
+        assert_eq!(count(), 1, "once per policy and pool");
+        unpriced(&other, abi::VERB_ABSTAIN, &bare);
+        assert_eq!(count(), 2, "another policy over the same pool warns once");
+        unpriced(
+            &word,
+            abi::VERB_ABSTAIN,
+            &stage("pool-5050-b", "plane/unpriced"),
+        );
+        assert_eq!(count(), 3, "the same policy over another pool warns once");
+        unpriced(
+            &word,
+            abi::VERB_ABSTAIN,
+            &stage("pool-5050-c", "plane/priced"),
+        );
+        assert_eq!(count(), 3, "a pool with a known routing cost never warns");
+        unpriced(&word, abi::VERB_PREFER, &bare);
+        unpriced(&word, abi::VERB_ABSTAIN, &bare);
+        assert_eq!(
+            count(),
+            4,
+            "a policy that ranked the pool again re-arms the warning"
+        );
+    }
 }

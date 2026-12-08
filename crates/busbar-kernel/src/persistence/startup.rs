@@ -1429,3 +1429,32 @@ mod tests;
 #[cfg(busbar_unit_tests = "b")]
 #[path = "tests/manifest_format_tests.rs"]
 mod manifest_format_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn ready_step_is_exactly_its_published_value() {
+        assert_eq!(READY_STEP, Duration::from_secs(35));
+        // The probe floor is 200 + 105 P seconds: each plane adds three READY_STEPs (the owner's
+        // READY, the stall window's READY and the resumed run's own).
+        assert_eq!(
+            first_start_probe_floor(1) - first_start_probe_floor(0),
+            Duration::from_secs(105)
+        );
+        assert_eq!(
+            first_start_probe_floor(4),
+            Duration::from_secs(200 + 105 * 4)
+        );
+    }
+
+    #[test]
+    fn register_to_freeze_is_exactly_its_published_value() {
+        assert_eq!(REGISTER_TO_FREEZE, Duration::from_secs(55));
+        assert_eq!(FIRST_START_STALL, Duration::from_secs(90));
+        // With no plane the floor is G + stall + G: 55 + 90 + 55 seconds.
+        assert_eq!(first_start_probe_floor(0), Duration::from_secs(200));
+    }
+}

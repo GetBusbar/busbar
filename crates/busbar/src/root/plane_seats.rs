@@ -1656,6 +1656,14 @@ fn member_set_walk(
                 .collect(),
         });
     }
+    walk.affinity_header = set.affinity.as_ref().map(|affinity| {
+        affinity
+            .header_name
+            .as_deref()
+            .unwrap_or("x-session-id")
+            .to_ascii_lowercase()
+            .into()
+    });
     walk.on_exhausted = match &set.on_exhausted {
         None | Some(OnExhaustedCfg::Reject) => OnExhausted::Status503,
         Some(OnExhaustedCfg::LeastBad) => OnExhausted::LeastBad,

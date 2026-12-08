@@ -239,7 +239,6 @@ pub(crate) fn usage_refusal(
     e: &busbar_kernel::cost::MoneyError,
 ) -> AdminError {
     use busbar_kernel::cost::MoneyError;
-    diag_error!(ADMIN_STORE_OPERATION_FAILED, operation, error = %e, "admin store operation failed");
     match e {
         MoneyError::ClassUnpriced { lane, class, .. } => AdminError::UnpricedClass {
             lane: lane.clone(),
@@ -251,7 +250,10 @@ pub(crate) fn usage_refusal(
         },
         MoneyError::NoRateCardInForce { .. }
         | MoneyError::UnresolvedRateEra { .. }
-        | MoneyError::Overflow => AdminError::Internal,
+        | MoneyError::Overflow => {
+            diag_error!(ADMIN_STORE_OPERATION_FAILED, operation, error = %e, "admin store operation failed");
+            AdminError::Internal
+        }
     }
 }
 

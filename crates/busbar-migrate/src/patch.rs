@@ -38,8 +38,9 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::{Refusal, STAMP_KEY};
 
-/// Stamp the document `config_version: <format>`. A document that carries the key (a stamped start)
-/// has its value replaced where it is written, by the patch writer, comments and all; else the key
+/// Stamp the document `config_version: <format>`. A document whose first key is the stamp (a stamped
+/// start) has its value replaced where it is written, by the patch writer, comments and all; a stamp
+/// written after other keys is removed by the patch writer and re-inserted first; else the key
 /// is inserted as the document's first key: after a leading block of blank lines, comments,
 /// directives and the `---` marker, before the first key; a document written as one flow mapping
 /// (a JSON object) gains it as that mapping's first entry, through the patch writer. Nothing else
@@ -51,6 +52,20 @@ use crate::{Refusal, STAMP_KEY};
 /// VERIFY when a written stamp's text cannot be kept.
 pub fn stamp(text: &str, format: u64) -> Result<String, Refusal> {
     if let Ok(before @ Value::Map(_)) = yaml::from_str::<Value>(text) {
+        let first_is_stamp = before
+            .as_mapping()
+            .and_then(|pairs| pairs.first())
+            .is_some_and(|(key, _)| key.as_str() == Some(STAMP_KEY));
+        if before.get(STAMP_KEY).is_some() && !first_is_stamp {
+            // A stamp written after other keys: the patch writer removes its entry, then the
+            // stamp opens the document like an unstamped one (the finished file's first key).
+            let mut without = before.clone();
+            if let Value::Map(pairs) = &mut without {
+                pairs.retain(|(key, _)| key.as_str() != Some(STAMP_KEY));
+            }
+            let unstamped = rewrite(text, &before, &without, "config.yaml")?;
+            return stamp(&unstamped, format);
+        }
         if before.get(STAMP_KEY).is_some() {
             let mut after = before.clone();
             if let (Value::Map(pairs), Ok(number)) =

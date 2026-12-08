@@ -14,9 +14,10 @@ use busbar_plugin_sdk::need::dir;
 use busbar_plugin_sdk::records::{Records, Reply, Writer};
 use tokio::sync::Notify;
 
+use super::super::holds::empty;
 use super::super::ops::{self, Cx, Sink};
 use super::super::store::{self, Committed, Tx, DIR, T_GROUP, T_SUBJECT};
-use super::super::{Instance, LogEvents};
+use super::super::{DirEvent, DirectoryEvents, HoldSet, Instance, LogEvents};
 
 const AFTER_SCAN: u8 = 1;
 const BEFORE_COMMIT: u8 = 2;
@@ -103,6 +104,11 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::build(None).await
+    }
+
+    /// `Some(n)`: a linked instance whose hold set already holds `n` principals.
+    async fn build(held: Option<usize>) -> Self {
         let backend = Arc::new(Interleave {
             backend: crate::real_store::native_backend().await,
             arm: AtomicU8::new(0),
@@ -111,12 +117,21 @@ impl Fixture {
         });
         let core = crate::real_store::core_over(backend.clone()).await;
         let mut cfg = super::cfg();
-        cfg.link = None;
+        if held.is_none() {
+            cfg.link = None;
+        }
+        let held = held.map(|n| {
+            let mut set = empty();
+            for i in 0..n {
+                set.insert(format!("held-{i}").into());
+            }
+            Arc::new(HoldSet::new(set, 1))
+        });
         let instance = Instance {
             name: "directory".into(),
             scope: store::scope(&core, "fixture", "directory").expect("directory scope"),
             cfg,
-            held: None,
+            held,
             tripped: std::sync::atomic::AtomicU64::new(0),
         };
         Self {
@@ -127,13 +142,21 @@ impl Fixture {
     }
 
     async fn run(&self, need: DirNeed<'_>) -> Result<Answer, NeedErr> {
+        self.run_with(need, &LogEvents).await
+    }
+
+    async fn run_with(
+        &self,
+        need: DirNeed<'_>,
+        events: &dyn DirectoryEvents,
+    ) -> Result<Answer, NeedErr> {
         let mut answer = Answer::default();
         ops::run(
             &Cx {
                 store: &self.core,
                 inst: &self.instance,
                 now: 1,
-                events: &LogEvents,
+                events,
             },
             need,
             &mut answer,
@@ -316,4 +339,160 @@ async fn malformed_or_exhausted_epoch_refuses_without_domain_effects() {
         assert_eq!(f.row(&store::record_key(T_SUBJECT, &subject)).await, before);
         assert_eq!(f.row(b"E").await, Some(value));
     }
+}
+
+/// Records every directory event as its debug text.
+#[derive(Default)]
+struct Seen(std::sync::Mutex<Vec<String>>);
+
+impl DirectoryEvents for Seen {
+    fn event(&self, event: DirEvent<'_>) {
+        self.0.lock().expect("events").push(format!("{event:?}"));
+    }
+}
+
+fn create_group_need() -> DirNeed<'static> {
+    DirNeed::Create {
+        kind: dir::GROUP,
+        state: 0,
+        pull: false,
+        document: b"{}",
+        indexes: Records::new(&[]),
+    }
+}
+
+/// Run one group create that loses the optimistic race exactly `conflicts` times (a competing writer commits
+/// between its read and its commit); returns the outcome and the events the write raised.
+async fn contended_create(conflicts: u32) -> (Result<Answer, NeedErr>, Vec<String>) {
+    let f = Fixture::new().await;
+    let seen = Seen::default();
+    f.backend.arm.store(BEFORE_COMMIT, Ordering::SeqCst);
+    let (outcome, ()) = tokio::join!(f.run_with(create_group_need(), &seen), async {
+        for i in 0..conflicts {
+            f.backend.arrived().await;
+            f.create(dir::SUBJECT).await;
+            if i + 1 < conflicts {
+                f.backend.arm.store(BEFORE_COMMIT, Ordering::SeqCst);
+            }
+            f.backend.resume.notify_one();
+        }
+    });
+    let events = seen.0.lock().expect("events").clone();
+    (outcome, events)
+}
+
+#[tokio::test]
+async fn max_attempts_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::super::MAX_ATTEMPTS, 4);
+    // Three lost races: the fourth (last allowed) attempt commits.
+    let (outcome, events) = contended_create(3).await;
+    assert_eq!(outcome.expect("the 4th attempt commits").code, dir::OK);
+    assert!(events.is_empty(), "{events:?}");
+    // Four lost races: no fifth attempt, the write is Unavailable and `directory_contended` is raised.
+    let (outcome, events) = contended_create(4).await;
+    assert!(matches!(outcome, Err(NeedErr::Unavailable)));
+    assert_eq!(events, vec![r#"Contended { instance: "directory" }"#]);
+}
+
+fn email_index(value: &str) -> Reply {
+    let mut list = Reply::new();
+    list.put_pair(
+        busbar_plugin_sdk::records::tag::PAIR,
+        "email",
+        value.as_bytes(),
+    )
+    .expect("index record");
+    list
+}
+
+async fn create_inactive(f: &Fixture, email: &str, seen: &Seen) -> u32 {
+    let list = email_index(email);
+    f.run_with(
+        DirNeed::Create {
+            kind: dir::SUBJECT,
+            state: dir::STATE_INACTIVE,
+            pull: false,
+            document: b"{}",
+            indexes: Records::new(list.as_bytes()),
+        },
+        seen,
+    )
+    .await
+    .expect("create")
+    .code
+}
+
+#[tokio::test]
+async fn max_held_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::super::MAX_HELD, 262_144);
+    let f = Fixture::build(Some(262_143)).await;
+    let seen = Seen::default();
+    // 262_143 held: the write that makes the 262_144th is admitted.
+    assert_eq!(
+        create_inactive(&f, "last@example.test", &seen).await,
+        dir::OK
+    );
+    assert_eq!(f.instance.held.as_ref().expect("held set").len(), 262_144);
+    assert!(seen.0.lock().expect("events").is_empty());
+    // 262_144 held: the write that would make the 262_145th answers TOO_MANY, writes nothing, raises HeldFull.
+    assert_eq!(
+        create_inactive(&f, "over@example.test", &seen).await,
+        dir::TOO_MANY
+    );
+    assert_eq!(
+        *seen.0.lock().expect("events"),
+        vec![r#"HeldFull { instance: "directory" }"#]
+    );
+    assert_eq!(f.instance.held.as_ref().expect("held set").len(), 262_144);
+    let looked = f
+        .run(DirNeed::Lookup {
+            kind: dir::SUBJECT,
+            index: "email",
+            value: b"over@example.test",
+        })
+        .await
+        .expect("lookup");
+    assert_eq!(looked.code, dir::NOT_FOUND);
+}
+
+async fn lookup_code(f: &Fixture, value: &str) -> u32 {
+    f.run(DirNeed::Lookup {
+        kind: dir::SUBJECT,
+        index: "email",
+        value: value.as_bytes(),
+    })
+    .await
+    .expect("lookup")
+    .code
+}
+
+fn create_active_need(list: &Reply) -> DirNeed<'_> {
+    DirNeed::Create {
+        kind: dir::SUBJECT,
+        state: dir::STATE_ACTIVE,
+        pull: false,
+        document: b"{}",
+        indexes: Records::new(list.as_bytes()),
+    }
+}
+
+#[tokio::test]
+async fn max_index_value_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::super::store::MAX_INDEX_VALUE, 256);
+    let f = Fixture::new().await;
+    assert_eq!(lookup_code(&f, &"v".repeat(256)).await, dir::NOT_FOUND);
+    assert_eq!(lookup_code(&f, &"v".repeat(257)).await, dir::INVALID);
+    // The same bound on a created record's index value.
+    let seen = Seen::default();
+    let at = email_index(&"v".repeat(256));
+    let over = email_index(&"v".repeat(257));
+    let create = create_active_need;
+    assert_eq!(
+        f.run_with(create(&at), &seen).await.expect("at").code,
+        dir::OK
+    );
+    assert_eq!(
+        f.run_with(create(&over), &seen).await.expect("over").code,
+        dir::INVALID
+    );
 }

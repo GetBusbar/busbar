@@ -156,7 +156,7 @@ impl PluginAdmission for RootAdmission {
         let (verdict, verification) =
             evaluate_with_verification(&unpacked.lib_bytes, manifest, &policy).map_err(
                 |rejected| {
-                    Refusal::Conflict(format!(
+                    Refusal::Untrusted(format!(
                         "plugin rejected by the trust policy: {}",
                         rejected.reason
                     ))
@@ -188,7 +188,7 @@ impl PluginAdmission for RootAdmission {
                 .identities()
                 .any(|word| existing.manifest.answers_to(word))
             {
-                return Err(Refusal::Conflict(format!(
+                return Err(Refusal::Collision(format!(
                     "plugin name/alias conflict: uploaded '{}' (alias '{}', file {}) collides with \
                      installed '{}' (alias '{}', file {}); a same-name upgrade must reuse the \
                      existing filename, not add a second file (boot would reject two files claiming \
@@ -270,7 +270,7 @@ impl PluginAdmission for RootAdmission {
             Ok(Verdict::Trusted { .. } | Verdict::Allowed { .. }) => {
                 stated(manifest).map_err(Refusal::Validation)
             }
-            Err(rejected) => Err(Refusal::Conflict(format!(
+            Err(rejected) => Err(Refusal::Untrusted(format!(
                 "rollback target `{file}` is not loadable under the trust policy even with the \
                  floor lowered to its own version {}: {}. A rollback lowers the anti-downgrade \
                  floor for an explicit operator action; it cannot load an untrusted artifact.",

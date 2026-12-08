@@ -733,6 +733,21 @@ fn absent_config_gives_the_owner_signed_defaults() {
     assert_eq!(p.admin.window_secs, 300);
 }
 
+/// The configuration reference's limits table: global 600 failures per minute (an alarm), per source
+/// 20 failures per 15 minutes and 30 submissions per minute, per account 3 per 15 minutes.
+#[test]
+fn the_owner_signed_defaults_state_the_global_alarm_and_the_submission_rate() {
+    let p = LoginLimitsPolicy::default();
+    assert!(p.global.enabled);
+    assert_eq!(p.global.failures_per_minute, 600);
+    assert!(p.source.enabled);
+    assert_eq!(p.source.submissions_per_minute, 30);
+    assert_eq!(p.source.failures.max, 20);
+    assert_eq!(p.source.failures.window_secs, 900);
+    assert_eq!(p.account.max, 3);
+    assert_eq!(p.account.window_secs, 900);
+}
+
 #[test]
 fn invalid_limits_are_refused_with_3133() {
     let yaml =

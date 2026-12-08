@@ -1,0 +1,74 @@
+name: store-oracle
+group: stores
+description: "openai>openai with keys auth (closed loop), the oracle store plugin against Oracle Database Free in docker over TCPS (3 GB, minutes to open: the Linux x86 sidecar; needs the plugin licence in BUSBAR_TEST_LICENCE_KEY)."
+plugins: [busbar-store-oracle]
+# Needs the plugin licence in the host environment as BUSBAR_TEST_LICENCE_KEY (see store-dynamodb).
+# Oracle Database Free needs 3 GB and opens minutes after the container starts: run it on the Linux
+# x86 sidecar. As busbar-ci ci-oracle: once the ready line is logged, a self-signed wallet makes the
+# listener serve TCPS on 2484 (published here), BUSBAR_CI is provisioned, and the wallet's
+# certificate is saved as the outbound trust anchor (outbound.tls.trust_anchors below).
+docker:
+  - var: OR_PORT
+    image: "container-registry.oracle.com/database/free@sha256:f5a1791bf5628fd1a97e07584ff5ac5537da5021c23e70f5083f48c8fcd6476e"
+    port: 2484
+    env: { ORACLE_PWD: Oracle-sys-Passw0rd1 }
+    opts: ["--memory", "3g", "--shm-size", "1g"]
+    ready_log: "DATABASE IS READY TO USE!"
+    timeout_secs: 900
+    init:
+      - |
+        docker exec {OR_CONTAINER} bash -c 'orapki wallet create -wallet /tmp/w -auto_login_only && orapki wallet add -wallet /tmp/w -dn CN=localhost -keysize 2048 -self_signed -validity 2 -addext_san DNS:localhost,IPV4Address:127.0.0.1 -auto_login_only && orapki wallet export -wallet /tmp/w -dn CN=localhost -cert /tmp/ca.pem && d=$(dirname "$(lsnrctl status | sed -n "s/^Listener Parameter File  *//p")") && printf "WALLET_LOCATION=(SOURCE=(METHOD=FILE)(METHOD_DATA=(DIRECTORY=/tmp/w)))\nSSL_CLIENT_AUTHENTICATION=FALSE\n" | tee -a $d/sqlnet.ora >/dev/null && printf "LISTENER=(DESCRIPTION_LIST=(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=0.0.0.0)(PORT=1521))(ADDRESS=(PROTOCOL=TCPS)(HOST=0.0.0.0)(PORT=2484))))\nWALLET_LOCATION=(SOURCE=(METHOD=FILE)(METHOD_DATA=(DIRECTORY=/tmp/w)))\nSSL_CLIENT_AUTHENTICATION=FALSE\n" > $d/listener.ora && lsnrctl reload' &&
+        printf '%s\n' 'ALTER SYSTEM REGISTER;' 'ALTER SESSION SET CONTAINER = FREEPDB1;' 'CREATE USER BUSBAR_CI IDENTIFIED BY "busbar-ci-Passw0rd" QUOTA UNLIMITED ON USERS;' 'GRANT CREATE SESSION, CREATE TABLE TO BUSBAR_CI;' 'GRANT EXECUTE ON SYS.DBMS_LOCK TO BUSBAR_CI;' 'GRANT SELECT ON SYS.V_$DATABASE TO BUSBAR_CI;' | docker exec -i {OR_CONTAINER} sqlplus -s "/ as sysdba"
+      - "docker exec {OR_CONTAINER} cat /tmp/ca.pem > {WORK}/oracle-ca.pem"
+env:
+  HAMMER_ORACLE_PASSWORD: busbar-ci-Passw0rd
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+  store:
+    module: oracle
+    settings:
+      license_secret: { env: BUSBAR_TEST_LICENCE_KEY }
+      endpoints: ["127.0.0.1:{OR_PORT}"]
+      service_name: FREEPDB1
+      user: BUSBAR_CI
+      password: { env: HAMMER_ORACLE_PASSWORD }
+      tls_server_name: localhost
+  outbound:
+    tls:
+      trust_anchors:
+        - { file: "{WORK}/oracle-ca.pem" }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
+matrix:
+  - { ingress: [openai], egress: [openai], key: "{KEY}", shape: { closed: 32 } }

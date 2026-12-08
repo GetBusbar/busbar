@@ -17,6 +17,10 @@ pub(crate) mod claims;
 pub mod commit;
 // M10 MW: the real encoded size of a commit against a store's request bound (dark).
 pub mod commit_size;
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+#[path = "tests/contending_backend.rs"]
+pub(crate) mod contending_backend;
 pub mod facade;
 pub mod fences;
 // The fleet's hard-cap credit ledger (BUDGET-FLEET-CAP).
