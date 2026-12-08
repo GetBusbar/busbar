@@ -14,9 +14,6 @@ use busbar_contract::secret_ref::SecretRef;
 use super::min3::{InsecureTransport, InsecureTransportMap, PROVIDERS_SECTION};
 use super::{ProviderDef, ResolvedProvider};
 
-/// The key of an entry's private-reach consent (core's, written in the operator's document only).
-const ALLOW_PRIVATE_KEY: &str = "allow_private";
-
 /// How an entry's credential is bound (D25). Names no reference: an instance is a configured auth
 /// instance's name, never a secret.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,11 +100,7 @@ impl LibraryView {
                         &provider.api_key,
                         &is_instance,
                     ),
-                    allow_private: provider
-                        .table
-                        .get(ALLOW_PRIVATE_KEY)
-                        .and_then(|value| value.as_bool())
-                        .unwrap_or(false),
+                    allow_private: provider.consents_private(),
                     insecure_transport: None,
                     host: host_of(&provider.base_url),
                     plane: None,
