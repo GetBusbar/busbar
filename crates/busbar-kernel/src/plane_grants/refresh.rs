@@ -88,3 +88,109 @@ impl KeyRefresh {
         }))
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod min_interval_bounds {
+    use super::*;
+    use busbar_ports::auth::{
+        AuthIn, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn, Verify,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// An auth port whose refresh always succeeds and is counted.
+    #[derive(Default)]
+    struct Counting {
+        refreshes: AtomicUsize,
+    }
+
+    fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
+        Box::pin(async {
+            Err(PortError::Call(
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
+            ))
+        })
+    }
+
+    impl AuthPort for Counting {
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn cred_headers(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn issued_kind(&self) -> Option<&str> {
+            None
+        }
+        fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+            Verify::Done(Err(PortError::Call(
+                busbar_plugin_sdk::fail::CallError::NotDeclared,
+            )))
+        }
+        fn login<'a>(
+            &'a self,
+            _: CallCx,
+            _: LoginIn<'a>,
+        ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+            unsupported()
+        }
+        fn outbound<'a>(
+            &'a self,
+            _: CallCx,
+            _: &'a UpstreamIn<'a>,
+        ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+            unsupported()
+        }
+        fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+            Box::pin(async {
+                self.refreshes.fetch_add(1, Ordering::SeqCst);
+                Ok(None)
+            })
+        }
+        fn serve<'a>(
+            &'a self,
+            _: CallCx,
+            _: &'a ServeIn<'a>,
+        ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+            unsupported()
+        }
+    }
+
+    fn cx() -> CallCx {
+        CallCx {
+            deadline: std::time::Instant::now() + Duration::from_secs(10),
+            request_id: 1,
+            stack: Default::default(),
+            mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
+        }
+    }
+
+    /// MIN_INTERVAL is 5 s: a configured interval of 1 s is raised to it, so after a round that
+    /// succeeded a second round is declined 5 s - 1 ms later and starts at exactly 5 s.
+    #[tokio::test(start_paused = true)]
+    async fn min_interval_declines_a_refresh_until_exactly_five_seconds_have_passed() {
+        assert_eq!(MIN_INTERVAL, Duration::from_secs(5));
+        let port = Counting::default();
+        let keys = KeyRefresh::new(Duration::from_secs(1));
+        assert_eq!(
+            keys.refresh(&port, cx())
+                .expect("the first round runs")
+                .await,
+            Ok(())
+        );
+        tokio::time::advance(MIN_INTERVAL - Duration::from_millis(1)).await;
+        assert!(
+            keys.refresh(&port, cx()).is_none(),
+            "a round 1 ms short of MIN_INTERVAL is declined although 1 s was configured"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(
+            keys.refresh(&port, cx())
+                .expect("a round at exactly MIN_INTERVAL runs")
+                .await,
+            Ok(())
+        );
+        assert_eq!(port.refreshes.load(Ordering::SeqCst), 2);
+    }
+}
