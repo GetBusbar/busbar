@@ -1,0 +1,154 @@
+name: auth-entra-roles
+group: auth
+description: "Inbound Microsoft Entra v2 access-token verification through busbar-auth-entra, app roles. The plugin's fixed hosts (login.microsoftonline.com) are reached through the engine's egress proxy (HTTPS_PROXY to the mock's CONNECT proxy) and a test CA in outbound.tls.trust_anchors; the mock serves the tenant key set. Tokens are RS256, signed with a fresh scenario key and the claim shapes of its tests (claims_at). One case admits eight valid tokens; one cycles the refusals (expired, wrong audience, tampered signature, unlisted tenant, not a JWT) so every request runs the verifier."
+plugins: [busbar-auth-entra]
+env:
+  HTTPS_PROXY: "{MOCK_PROXY}"
+  NO_PROXY: ""
+
+mock:
+  jwks:
+    /11111111-2222-3333-4444-555555555555/discovery/v2.0/keys: "{jwks:k1}"
+jwt:
+  - name: caller-1
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000001","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada 1","roles":["reader"]}'
+  - name: caller-2
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000002","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada 2","roles":["reader"]}'
+  - name: caller-3
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000003","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada 3","roles":["reader"]}'
+  - name: caller-4
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000004","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada 4","roles":["reader"]}'
+  - name: caller-5
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000005","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada 5","roles":["reader"]}'
+  - name: caller-6
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000006","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada 6","roles":["reader"]}'
+  - name: caller-7
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000007","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada 7","roles":["reader"]}'
+  - name: caller-8
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000008","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada 8","roles":["reader"]}'
+  - name: caller-9
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000001","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1700003600,"nbf":1700000000,"iat":1700000000,"name":"Ada","roles":["reader"]}'
+  - name: caller-10
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000001","aud":"77777777-8888-9999-0000-111111111111","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada","roles":["reader"]}'
+  - name: caller-11
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0","ver":"2.0","tid":"11111111-2222-3333-4444-555555555555","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000002","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada","roles":["reader"]}'
+    tamper: 'signature'
+  - name: caller-12
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://login.microsoftonline.com/22222222-3333-4444-5555-666666666666/v2.0","ver":"2.0","tid":"22222222-3333-4444-5555-666666666666","oid":"aaaaaaaa-bbbb-cccc-dddd-000000000001","aud":"66666666-7777-8888-9999-000000000000","azp":"77777777-8888-9999-0000-111111111111","scp":"access_as_user","acct":0,"exp":1990000000,"nbf":1700000000,"iat":1700000000,"name":"Ada","roles":["reader"]}'
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  outbound:
+    block_private_addresses: false
+    proxy_resolution: proxy
+    tls: { trust_anchors: [{MOCK_CA_ROOT_PEM_JSON}] }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    corp-entra:
+      module: entra
+      settings:
+        license_secret: { env: BUSBAR_PLUGIN_LICENCE }
+        tenants: ["11111111-2222-3333-4444-555555555555"]
+        client_id: "66666666-7777-8888-9999-000000000000"
+        role_source: app_roles
+  auth:
+    chain: [keys, corp-entra]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+    role_bindings:
+      corp-entra:
+        reader: { allowed_pools: ["*"], group: bench }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+cases:
+  - name: entra bearer (app roles) openai>openai
+    shape: { closed: 32 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-1}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-2}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-3}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-4}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-5}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-6}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-7}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-8}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+  - name: entra refused bearers (expiry, audience, signature, tenant, not a jwt)
+    shape: { closed: 16 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-9}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-10}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-11}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-12}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer not-a-jwt", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401

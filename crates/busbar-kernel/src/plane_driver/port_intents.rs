@@ -645,6 +645,8 @@ pub struct Reads {
     looked: Looked,
     trust_items: TrustItems,
     named: String,
+    /// A media leg still up refused the far end's description (RV_REMOTE): the stage that resolved it takes it.
+    remote_refused: bool,
 }
 
 /// One WORK intent, the verified principal's.
@@ -1758,8 +1760,14 @@ impl<'h> Resolver<'h> {
                     flags,
                     description,
                 } => rendezvous_pieces.extend(
-                    self.rendezvous(held, *exchange, *flags, lent.text(*description))
-                        .await,
+                    self.rendezvous(
+                        held,
+                        *exchange,
+                        *flags,
+                        lent.text(*description),
+                        &mut reads.remote_refused,
+                    )
+                    .await,
                 ),
                 Intent::Sight {
                     party,
@@ -2053,6 +2061,7 @@ impl<'h> Resolver<'h> {
         exchange: u32,
         flags: u32,
         description: &str,
+        refused: &mut bool,
     ) -> Option<Piece<'i>> {
         match flags {
             // Defence in depth: the route must hold a declaration, whatever the session gate let through.
@@ -2081,7 +2090,12 @@ impl<'h> Resolver<'h> {
             RV_REMOTE => match held.get_mut(&exchange) {
                 Some(bridge) => match bridge.remote(description).await {
                     Ok(()) => None,
-                    Err(denied) => Some(rv_failed(exchange, &denied, bridge.refusal())),
+                    Err(denied) => {
+                        // A leg that had ended answers `Unavailable`: it refused nothing.
+                        *refused |=
+                            matches!(denied, RecordsDenied::Invalid | RecordsDenied::TooLarge);
+                        Some(rv_failed(exchange, &denied, bridge.refusal()))
+                    }
                 },
                 None => Some(rv_failed(exchange, &RecordsDenied::Invalid, None)),
             },
@@ -2818,6 +2832,13 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                 )
                 .await;
             out.push(answer);
+            // C-45: the far end's description was refused, so the session it answered failed. The money takes what
+            // this answer stated, then is told, before the plane is. A leg that had just ended is no failure.
+            let failed = std::mem::take(&mut self.reads.remote_refused);
+            if let Some(books) = resolver.books.filter(|_| failed) {
+                effects.observed_usage(self.usage());
+                books.far_end_failed();
+            }
             // DESIGN-RULING EMIT-AFTER-WRITES: the answer's EMITs, and every later one queued behind them, leave
             // now its writes are applied, before any answer they provoke; a failed write keeps its own from leaving.
             self.emits.after_writes(ticket, written, effects);
