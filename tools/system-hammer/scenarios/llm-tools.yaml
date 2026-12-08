@@ -3,7 +3,7 @@ group: llm
 description: Tool declarations in, tool calls out (openai, anthropic, gemini ingress to openai; openai to anthropic and bedrock).
 env:
   BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
-  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
+  HAMMER_BEDROCK_KEY: "{RANDOM_AWS_ACCESS_KEY_ID}:{RANDOM_AWS_SECRET_KEY}"
 config: |
   config_version: 1
   listen: "{LISTEN}"
