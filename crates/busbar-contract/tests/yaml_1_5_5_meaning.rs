@@ -442,6 +442,38 @@ fn application_tags_are_found_wherever_they_are() {
     );
 }
 
+/// CHANGELOG#YAML-NEL: U+0085 (NEL) is content in the YAML 1.2 reader, never a line break (the
+/// five recorded cases that contain it are skipped by `ACCEPTED_DIFFERENCES`, so only this test
+/// holds the reading).
+#[test]
+fn a_next_line_character_u0085_is_content_not_a_line_break() {
+    let doc = tree("k: a\u{85}b\n");
+    let map = doc.as_mapping().expect("a mapping");
+    assert_eq!(
+        map.keys().count(),
+        1,
+        "NEL does not split the line into a second key"
+    );
+    assert_eq!(doc.at("k").as_str(), Some("a\u{85}b"));
+
+    let multi = tree("k: one a\u{85}b two\n");
+    assert_eq!(multi.as_mapping().expect("a mapping").keys().count(), 1);
+    assert_eq!(multi.at("k").as_str(), Some("one a\u{85}b two"));
+
+    let quoted = tree("k: \"a\u{85}b\"\n");
+    assert_eq!(quoted.at("k").as_str(), Some("a\u{85}b"));
+
+    let key = tree("a\u{85}b: 1\n");
+    let keys: Vec<_> = key
+        .as_mapping()
+        .expect("a mapping")
+        .keys()
+        .filter_map(ValueExt::as_str)
+        .collect();
+    assert_eq!(keys, ["a\u{85}b"], "a NEL inside a key is one key, not two");
+    assert_eq!(key.at("a\u{85}b").as_u64(), Some(1));
+}
+
 // ---- The recorded 1.5.5 config surface ----
 
 /// Recorded cases the owner accepts reading differently from 1.5.5: (record name, why). Each is
