@@ -464,6 +464,15 @@ impl Booted {
 /// How long one recovery scan, and one recovery poll, may take (today's scheduler's per-poll deadline).
 const RECOVERY_POLL: Duration = Duration::from_secs(30);
 
+/// The cap each seat's inventory inputs carry: it bounds each validated configuration output, not aggregate
+/// process memory.
+pub(crate) const RESOURCE_INVENTORY_OUTPUT_BYTES: usize = 1_048_576;
+
+/// One recovery scan or poll, abandoned once it has run [`RECOVERY_POLL`].
+async fn within_recovery_poll<T>(step: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(RECOVERY_POLL, step).await.ok()
+}
+
 /// The request ids of core-originated recovery polls (non-zero, unique for the process life).
 static RECOVERY_REQUESTS: AtomicU64 = AtomicU64::new(1);
 
@@ -512,14 +521,14 @@ pub(crate) async fn recover_ports(booted: &Booted, app: Arc<busbar_kernel::state
             continue;
         }
         let who = seat.who.caller();
-        let found = tokio::time::timeout(RECOVERY_POLL, booted.work.recoverable(&who)).await;
+        let found = within_recovery_poll(booted.work.recoverable(&who)).await;
         let work = match found {
-            Ok(Ok(work)) => work,
-            Ok(Err(error)) => {
+            Some(Ok(work)) => work,
+            Some(Err(error)) => {
                 tracing::warn!(instance = %seat.instance, error, "durable work recovery scan failed");
                 continue;
             }
-            Err(_) => continue,
+            None => continue,
         };
         for work in work {
             let now = busbar_kernel::store::now();
@@ -530,17 +539,16 @@ pub(crate) async fn recover_ports(booted: &Booted, app: Arc<busbar_kernel::state
                 continue;
             }
             let request_id = RECOVERY_REQUESTS.fetch_add(1, Ordering::Relaxed);
-            match Box::pin(tokio::time::timeout(
-                RECOVERY_POLL,
+            match Box::pin(within_recovery_poll(
                 seat.recover(&work, &key.id, request_id),
             ))
             .await
             {
-                Ok(Ok(())) => {}
-                Ok(Err(refused)) => {
+                Some(Ok(())) => {}
+                Some(Err(refused)) => {
                     tracing::warn!(instance = %seat.instance, ?refused, "a durable work poll was not delivered");
                 }
-                Err(_) => {
+                None => {
                     tracing::warn!(instance = %seat.instance, "a durable work poll ran past its deadline");
                 }
             }
@@ -2253,8 +2261,6 @@ impl Steps<'_> {
             driver.routes(),
         )
         .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?;
-        // This cap bounds each validated configuration output, not aggregate process memory.
-        const RESOURCE_INVENTORY_OUTPUT_BYTES: usize = 1_048_576;
         if self
             .inventory_inputs
             .lock()
