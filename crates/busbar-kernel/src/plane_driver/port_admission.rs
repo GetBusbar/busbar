@@ -76,6 +76,24 @@ pub(crate) fn no_destination_refusal() -> ClientRefusal {
     }
 }
 
+/// The refusal of a name no route holds, asked for under a rate card that prices nothing by it
+/// ([`super::request_admission::AdmissionError::NoRate`]): v1.5.5's 400 `invalid_request_error`
+/// "no configured rate for <member> '<name>'", the member named in the seat's plane's own words
+/// (its declared `noun.member`). Decided before any money and before any upstream is dialled, so
+/// nothing is charged and nothing is served unpriced.
+pub(crate) fn no_rate_refusal(instance: &str, name: &str) -> ClientRefusal {
+    let words = super::registry::words_of(instance);
+    let refusal = crate::door::VerifyRefusal::NoRate {
+        name,
+        noun: words.member,
+    };
+    ClientRefusal {
+        status: refusal.status(),
+        code: busbar_plugin_sdk::fail::refused::R_INVALID,
+        text: refusal.message().into(),
+    }
+}
+
 /// A walk the key may not take is answered (403, before money); a name no route serves is
 /// answered not found (404 `no_destination`, before money); any other failure to resolve the walk
 /// (a stale or out-of-phase request) is not the caller's to see.
@@ -88,6 +106,27 @@ pub(crate) fn forward_refused(error: super::request_admission::AdmissionError) -
             SessionError::AdmissionRefused(no_destination_refusal())
         }
         _ => SessionError::NotDriven,
+    }
+}
+
+/// [`forward_refused`] for a FORWARD that named `selector`: a name refused `NoRate` is answered
+/// [`no_rate_refusal`] naming it; every other refusal as [`forward_refused`] answers it.
+fn walk_refused(
+    routes: &RequestRoutes,
+    selector: Option<&str>,
+    error: super::request_admission::AdmissionError,
+) -> SessionError {
+    use super::request_admission::AdmissionError;
+    match (error, selector) {
+        (AdmissionError::NoRate, Some(name)) => {
+            SessionError::AdmissionRefused(no_rate_refusal(&routes.instance, name))
+        }
+        (error, _) => {
+            if !matches!(error, AdmissionError::Scope) {
+                tracing::warn!(?error, "a request's walk could not be resolved");
+            }
+            forward_refused(error)
+        }
     }
 }
 
@@ -349,14 +388,10 @@ impl Pending {
                 let walk = members
                     .request_walk()
                     .ok_or_else(|| unresolved("the seat's members state no walk"))?;
+                let selector = wants.walk_selector();
                 let receipt = allocation
-                    .forward(&self.routes, walk, wants.walk_selector())
-                    .map_err(|error| {
-                        if !matches!(error, super::request_admission::AdmissionError::Scope) {
-                            tracing::warn!(?error, "a request's walk could not be resolved");
-                        }
-                        forward_refused(error)
-                    })?;
+                    .forward(&self.routes, walk, selector)
+                    .map_err(|error| walk_refused(&self.routes, selector, error))?;
                 if !members.select_request(&receipt, wants) {
                     return Err(unresolved("no member could be selected for the walk"));
                 }

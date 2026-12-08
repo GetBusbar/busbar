@@ -1147,12 +1147,9 @@ impl GovState {
         match store.has_accounting().await {
             Ok(false) => return Ok(()),
             Ok(true) => {}
-            Err(_) => {
-                return Err(chain.iter().find(|b| b.applies_to(plane, set)).map_or_else(
-                    || LimitBlocked::MissingGroup(Text::fixed("accounting unavailable")),
-                    |b| blocked(b, "budget"),
-                ))
-            }
+            // An unreadable accounting store is an outage, never a quota fact: whatever the
+            // chain holds, the admission is refused unavailable (fail closed).
+            Err(_) => return Err(LimitBlocked::AccountingUnavailable),
         }
         let ordinary = self.ordinary_budget_state_on(cost, &chain, now);
         for bucket in chain.iter().filter(|b| b.applies_to(plane, set)) {
@@ -1162,7 +1159,7 @@ impl GovState {
             let total = store
                 .budget(&id)
                 .await
-                .map_err(|_| blocked(bucket, "budget"))?;
+                .map_err(|_| LimitBlocked::AccountingUnavailable)?;
             self.cache_observation_total(bucket.bucket_id, window, total.clone());
             let liability = total
                 .liability_nanos()
