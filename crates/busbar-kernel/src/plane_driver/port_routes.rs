@@ -29,7 +29,9 @@ use busbar_ports::plane::{route_who, PlaneIn, PlanePort, RouteInfo};
 use busbar_ports::{CallCx, PortError};
 
 use super::port_auth::effective_classes;
-use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord, Who};
+use crate::auth::route_record::{
+    wire, Charges, Money, PlaneMethods, RecordRefused, RouteRecord, Who,
+};
 
 /// How long the plane has to answer one admin call.
 const ADMIN_GRACE: Duration = Duration::from_secs(30);
@@ -191,7 +193,7 @@ fn stated_record(
         callers,
         walk_kind,
     };
-    let record = RouteRecord::from_wire(r.flags, auth, None, &r.resource_kinds, &item, None)
+    let mut record = RouteRecord::from_wire(r.flags, auth, None, &r.resource_kinds, &item, None)
         .ok_or_else(|| refused(RecordRefused::Admission))?
         .with_charges(port.route_charges(r.route))
         // Resolved once, here: a route charges only fee units its plane declares (a route that
@@ -209,6 +211,11 @@ fn stated_record(
             },
         )
         .map_err(refused)?;
+    // A route that moves no money may still open a counted unit (a walk): it charges no class, so
+    // every count its plane reports is dropped and it settles at nothing.
+    if record.money == Money::None {
+        record.charges = Charges::Only(Arc::from([]));
+    }
     Ok(record)
 }
 

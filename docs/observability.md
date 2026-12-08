@@ -51,7 +51,7 @@ Per-lane fields:
 | `breaker_state` | `"closed"`, `"half_open"`, or `"open"`. The independent breaker axis (can be `"open"` and `at_capacity: true` at the same time). |
 | `ok` | Lifetime successful upstream responses. |
 | `err` | Lifetime recorded upstream failures. |
-| `client_fault` | Lifetime 4xx responses attributed to callers (not counted against breaker). |
+| `client_fault` | Lifetime upstream answers that are not counted against the breaker: 4xx responses attributed to callers, and message sessions (WebSocket) the upstream itself closed with a close code other than 1000 or 1002, whoever caused the close. |
 | `usable` | `true` if the lane is Closed or HalfOpen in any cell. |
 | `dead` | `true` if permanently dead (restart to clear). An auth or billing hard-down recovers on a probe, so it never sets this. |
 | `dead_reason` | A served lane with a reported hard-down shows `"upstream hard-down"` while unusable. Lanes outside the serving breaker use the lane store's reason, which is empty by default. While a member is on its not-trusted hold (its key moved from its pin, its certificate does not name the host, or it chains to no root the destination trusts) and the lane is not hard-down, it shows `untrusted (<trigger>): <the handshake's words>` (the hold's own reason word, `untrusted`); the lane is not `usable` while the hold stands, and it clears when a re-dial after the hold's cooldown verifies. |

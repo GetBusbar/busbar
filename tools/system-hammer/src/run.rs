@@ -432,6 +432,7 @@ fn mint_body(
     group: &str,
     allow: &[String],
     audience: Option<&str>,
+    issue: &[String],
 ) -> Result<String, String> {
     // Every word is checked to be plain (no quote, backslash or control character), so the body is
     // written as text.
@@ -467,12 +468,126 @@ fn mint_body(
         }
         body.push_str(&format!(",\"audience\":\"{aud}\""));
     }
+    if !issue.is_empty() {
+        if !issue.iter().all(|k| plain(k.as_str())) {
+            return Err(format!("mint_key: bad issue kinds {issue:?}"));
+        }
+        let kinds: Vec<String> = issue.iter().map(|k| format!("\"{k}\"")).collect();
+        body.push_str(&format!(",\"issue\":[{}]", kinds.join(",")));
+    }
     body.push('}');
     Ok(body)
 }
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Hosted browser sign-in once: the begin (`GET /auth/token?method=<method>`: a 302 whose Location
+/// carries core's `state`, and the login cookie), then the provider's return with the `code`,
+/// that `state` and the cookie. The return must answer `expect`.
+fn hosted_login(gw: SocketAddr, method: &str, code: &str, expect: u16) -> Result<(), String> {
+    let begin = gateway::call(
+        gw,
+        "GET",
+        &format!("/auth/token?method={}", pct_encode(method)),
+        &[],
+        b"",
+    )?;
+    if begin.status != 302 {
+        return Err(format!(
+            "begin: {} (want 302) {}",
+            begin.status,
+            begin.text()
+        ));
+    }
+    let location = begin.header("location").ok_or("begin: no Location")?;
+    let state = query_param(location, "state")
+        .ok_or_else(|| format!("begin: no state in the Location {location}"))?;
+    let cookie = cookie_header(&begin);
+    if cookie.is_empty() {
+        return Err("begin: no login cookie set".into());
+    }
+    let back = gateway::call(
+        gw,
+        "GET",
+        &format!(
+            "/auth/token?code={}&state={}",
+            pct_encode(code),
+            pct_encode(&state)
+        ),
+        &[("cookie".to_string(), cookie)],
+        b"",
+    )?;
+    if back.status != expect {
+        return Err(format!(
+            "return: {} (want {expect}) {}",
+            back.status,
+            back.text()
+        ));
+    }
+    Ok(())
+}
+
+/// The `Cookie` header a browser sends back for a response's `Set-Cookie` lines (names and values
+/// only).
+fn cookie_header(resp: &gateway::Resp) -> String {
+    resp.header_all("set-cookie")
+        .filter_map(|c| c.split(';').next())
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The percent-decoded value of query parameter `name` of `url`.
+fn query_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1;
+    let query = query.split('#').next().unwrap_or(query);
+    query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == name).then(|| pct_decode(v))
+    })
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hexval = |c: u8| char::from(c).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && hexval(b[i + 1]).is_some()
+            && hexval(b[i + 2]).is_some()
+        {
+            let hi = hexval(b[i + 1]).unwrap_or(0);
+            let lo = hexval(b[i + 2]).unwrap_or(0);
+            out.push(u8::try_from(hi * 16 + lo).unwrap_or(b'?'));
+            i += 3;
+        } else if b[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A query value, percent-encoded (everything but the unreserved set).
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(b));
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 /// The audience-bound bearer: the minted key's `sub`, `exp`, `kid` (and `g`) plus `a: <aud>`,
@@ -562,9 +677,11 @@ fn run_steps(
                 group,
                 allow,
                 audience,
+                issue,
+                save_issued,
             } => {
                 let audience = audience.as_deref().map(|a| scenario::fill(a, vars));
-                let body = mint_body(save_as, group, allow, audience.as_deref())?;
+                let body = mint_body(save_as, group, allow, audience.as_deref(), issue)?;
                 let r = gateway::call(
                     gw.1,
                     "POST",
@@ -587,6 +704,30 @@ fn run_steps(
                     .and_then(|t| t.as_str())
                     .ok_or(format!("mint_key: no token in {}", r.text()))?;
                 vars.insert(save_as.clone(), token.into());
+                for (var, field) in save_issued {
+                    let got = v
+                        .get("issued")
+                        .and_then(|i| i.get(0usize))
+                        .and_then(|c| c.get(field.as_str()))
+                        .and_then(|x| x.as_str())
+                        .ok_or(format!(
+                            "mint_key: no issued credential `{field}` in the answer"
+                        ))?;
+                    vars.insert(var.clone(), got.into());
+                }
+            }
+            Step::HostedLogin {
+                method,
+                code,
+                repeat,
+                expect,
+            } => {
+                let method = scenario::fill(method, vars);
+                let code = scenario::fill(code, vars);
+                for n in 0..*repeat {
+                    hosted_login(gw.0, &method, &code, *expect)
+                        .map_err(|e| format!("hosted_login #{n}: {e}"))?;
+                }
             }
             Step::AudienceToken { save_as, from, aud } => {
                 let t = audience_token(
@@ -813,13 +954,17 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     if let Err(e) = stage_plugins(s, env, &work) {
         return vec![failed(s, "-", e)];
     }
-    let mut vars: BTreeMap<String, String> = BTreeMap::new();
+    let mut mock_config = s.mock.clone();
+    let mut vars = match s.auth_fixture_vars(&mut mock_config) {
+        Ok(vars) => vars,
+        Err(e) => return vec![failed(s, "-", e)],
+    };
     vars.insert("WORK".into(), work_var(&work));
     let _containers = match start_docker(s, &mut vars, &work) {
         Ok(c) => c,
         Err(e) => return vec![failed(s, "-", format!("docker: {e}"))],
     };
-    let mock = match Mock::start(s.mock.clone(), env.mock_threads) {
+    let mock = match Mock::start(mock_config, env.mock_threads) {
         Ok(m) => m,
         Err(e) => return vec![failed(s, "-", format!("mock: {e}"))],
     };
@@ -845,11 +990,37 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     vars.insert("ADMIN".into(), admin.to_string());
     vars.insert("MOCK".into(), mock.base());
     vars.insert("MOCK_ADDR".into(), mock.addr.to_string());
+    // The mock base as the identity domain a hosted code-forge provider names grants by (unpadded
+    // base64url of the API base): a role binding for a signed-in user is keyed by it.
+    vars.insert("MOCK_B64URL".into(), {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mock.base().as_bytes())
+    });
     vars.insert(
         "MOCK_TLS".into(),
         format!("https://127.0.0.1:{}", mock.tls_addr.port()),
     );
     vars.insert("MOCK_SPKI".into(), mock.spki_pin.clone());
+    // The CA-rooted TLS listener, by NAME: a plugin FETCH must verify the certificate, and the engine
+    // takes a CA (never a leaf) as an `outbound.tls.trust_anchors` entry.
+    vars.insert(
+        "MOCK_TLS_NAME".into(),
+        format!("https://localhost:{}", mock.tls_ca_addr.port()),
+    );
+    vars.insert(
+        "MOCK_TLS_HOST".into(),
+        format!("localhost:{}", mock.tls_ca_addr.port()),
+    );
+    // The CONNECT proxy for `HTTPS_PROXY`: every tunnel ends at the CA-rooted listener, so a fixed vendor host
+    // (login.microsoftonline.com, accounts.google.com, ...) reaches the mock.
+    vars.insert(
+        "MOCK_PROXY".into(),
+        format!("http://127.0.0.1:{}", mock.proxy_addr.port()),
+    );
+    vars.insert(
+        "MOCK_CA_ROOT_PEM_JSON".into(),
+        sonic_rs::to_string(&mock.ca_root_pem).unwrap_or_default(),
+    );
     vars.insert(
         "MOCK_CA_PEM_JSON".into(),
         sonic_rs::to_string(&mock.cert_pem).unwrap_or_default(),
@@ -1255,6 +1426,7 @@ mod tests {
                 expect_contains: Some(b"marker".to_vec()),
                 form_begin: None,
                 weight: 1,
+                sign: None,
             };
             let p = plan(
                 addr,
@@ -1443,5 +1615,60 @@ mod tests {
                 "run_scenario discards a setup write error: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn the_state_of_an_authorize_redirect_is_read_percent_decoded() {
+        let url =
+            "http://127.0.0.1:9/authorize?client_id=c&state=ab%2Bcd%3D%3D&redirect_uri=x#frag";
+        assert_eq!(query_param(url, "state").as_deref(), Some("ab+cd=="));
+        assert_eq!(query_param(url, "client_id").as_deref(), Some("c"));
+        assert_eq!(query_param(url, "nonce"), None);
+        assert_eq!(query_param("http://x/no-query", "state"), None);
+        assert_eq!(pct_decode("a%2"), "a%2");
+        assert_eq!(pct_decode("a+b%41"), "a bA");
+    }
+
+    #[test]
+    fn a_query_value_round_trips_through_encode_and_decode() {
+        for v in ["plain", "a b+c=d&e/f?g%h", "state_-.~09"] {
+            assert_eq!(pct_decode(&pct_encode(v)), v);
+        }
+        assert_eq!(pct_encode("a b"), "a%20b");
+    }
+
+    #[test]
+    fn the_login_cookie_is_every_set_cookie_name_and_value() {
+        let r = gateway::Resp {
+            status: 302,
+            headers: vec![
+                (
+                    "set-cookie".into(),
+                    "bb_login=abc.def; Path=/; HttpOnly".into(),
+                ),
+                ("location".into(), "http://x".into()),
+                ("set-cookie".into(), "other=1".into()),
+            ],
+            body: Vec::new(),
+        };
+        assert_eq!(cookie_header(&r), "bb_login=abc.def; other=1");
+    }
+
+    #[test]
+    fn a_mint_that_issues_a_credential_names_its_kinds_and_refuses_odd_words() {
+        let body = mint_body(
+            "k",
+            "bench",
+            &["pools".to_string()],
+            None,
+            &["sigv4".to_string()],
+        )
+        .unwrap();
+        assert!(body.contains(",\"allowed_pools\":[\"*\"]"), "{body}");
+        assert!(body.ends_with(",\"issue\":[\"sigv4\"]}"), "{body}");
+        assert!(mint_body("k", "bench", &[], None, &["a\"b".to_string()]).is_err());
+        assert!(!mint_body("k", "bench", &[], None, &[])
+            .unwrap()
+            .contains("issue"));
     }
 }
