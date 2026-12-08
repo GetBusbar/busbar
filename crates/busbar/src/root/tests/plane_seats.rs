@@ -3297,6 +3297,8 @@ mod held_http_credential {
         opened: Mutex<Vec<Opened>>,
         /// Each open's body, as the opening carries it.
         bodies: Mutex<Vec<Vec<u8>>>,
+        /// Each open.s `timeout_ms`.
+        timeouts: Mutex<Vec<u64>>,
     }
 
     impl Conns for HeldTable {
@@ -3322,6 +3324,7 @@ mod held_http_credential {
                 .collect();
             self.opened.lock().unwrap().push((fields, require_secure));
             self.bodies.lock().unwrap().push(desc.body.to_vec());
+            self.timeouts.lock().unwrap().push(desc.timeout_ms);
             Err(ConnError::Refused)
         }
         fn write(
@@ -3701,6 +3704,30 @@ mod held_http_credential {
             table.opened.lock().unwrap().is_empty(),
             "never dialled bare"
         );
+    }
+
+    mod limit_bounds {
+        use super::*;
+
+        /// HELD_OPEN_MS is 30000: every held HTTP open, credentialed or sent as the plane wrote
+        /// it, is handed to the connection table with a `timeout_ms` of exactly 30000.
+        #[tokio::test]
+        async fn held_open_ms_holds_at_its_boundary() {
+            assert_eq!(crate::root::plane_seats::HELD_OPEN_MS, 30_000);
+            let split = split();
+            let set = SeatMemberSet::of("mcp", &split.definitions).expect("the seat's pool");
+            let def = |name: &str| split.definitions.get(name).expect("a registration");
+            let port = Arc::new(Minting::default());
+            let table = Arc::new(HeldTable::default());
+            let seat = held(&set, &table, bound(&set, Arc::clone(&port)));
+            assert!(seat.open(&def("named"), request()).await.is_err());
+            assert!(seat.open(&def("open"), request()).await.is_err());
+            assert_eq!(
+                table.timeouts.lock().unwrap().as_slice(),
+                &[30_000, 30_000],
+                "each held open is bounded by HELD_OPEN_MS"
+            );
+        }
     }
 }
 

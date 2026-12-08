@@ -578,3 +578,13 @@ async fn upgrade_bounds_are_taken_once_from_their_physical_stream() {
     assert_eq!(super::take_bound(&right.owner), Some(later));
     assert_eq!(super::take_bound(&left.owner), None);
 }
+
+mod limit_bounds {
+    /// ADOPTED_HEAD_MAX is 64 KiB. Its check (`UpgradePipe::adopted_head`) runs only for a pipe
+    /// handed to a second transport, whose `HandTo` needs a stream owner that only a live
+    /// physical connection mints; only the value is pinned here.
+    #[test]
+    fn adopted_head_max_holds_at_its_boundary() {
+        assert_eq!(super::super::ADOPTED_HEAD_MAX, 65_536);
+    }
+}

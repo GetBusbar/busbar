@@ -171,3 +171,16 @@ async fn an_idle_records_stream_keeps_alive_at_thirty_seconds_and_not_before() {
         "what an idle stream writes at 30 s is its keepalive comment"
     );
 }
+
+mod limit_bounds {
+    /// AUDIT_REREAD is 1 s. The idle re-read it paces (`AuditFeed::next`) runs over the process
+    /// audit log, and a row another node appended (the case it exists for) cannot be staged
+    /// without that log's store; only the value is pinned here.
+    #[test]
+    fn audit_reread_holds_at_its_boundary() {
+        assert_eq!(
+            super::super::AUDIT_REREAD,
+            std::time::Duration::from_secs(1)
+        );
+    }
+}

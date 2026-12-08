@@ -685,3 +685,72 @@ async fn a_walk_reads_up_to_its_record_budget_and_breaks_one_record_past_it() {
         other => panic!("a journal one record past the budget is a budget break, not {other:?}"),
     }
 }
+
+mod limit_bounds {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crate::root::durability::predecessor::{PredecessorInputs, Sealer, FIRST_BACKOFF};
+    use crate::root::durability::signer::{self, SignFailure};
+    use crate::root::durability::tests::NativeFixture;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+
+    /// FIRST_BACKOFF is 50 ms (paused clock): a failed predecessor sign waits exactly 50 ms
+    /// first, then 100, 200, 400 and 800 ms, and every later wait is the 1 s cap.
+    #[tokio::test]
+    async fn first_backoff_fires_at_its_published_value() {
+        assert_eq!(FIRST_BACKOFF, Duration::from_millis(50));
+        let fixture = NativeFixture::new(74).await;
+        let book = Arc::new(Mutex::new(fixture.book().await));
+        let seed = [0x65; 32];
+        let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+        let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+        let (live, boot) = AuditSigningKey::from_seed(&seed)
+            .into_grants(LiveSigner::SameAsBootstrap)
+            .unwrap();
+        let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+        let (_stop_tx, stop) = tokio::sync::watch::channel(false);
+        let mut sealer = Sealer {
+            fence: PredecessorFence::new(Arc::clone(&fixture.core), "first-backoff-test").unwrap(),
+            inputs: PredecessorInputs {
+                own: 12,
+                taken_at_ms: 100,
+                key_hex,
+            },
+            key,
+            host: "first-backoff-test".into(),
+            handle: handles.boot,
+            book: Some(Arc::clone(&book)),
+            stop,
+            alerted: Default::default(),
+            done: Default::default(),
+            listed_ms: 100,
+            listed_at: Instant::now(),
+        };
+        tokio::time::pause();
+        let mut backoff = FIRST_BACKOFF;
+        for (waited, next) in [
+            (50, 100),
+            (100, 200),
+            (200, 400),
+            (400, 800),
+            (800, 1000),
+            (1000, 1000),
+        ] {
+            let started = tokio::time::Instant::now();
+            let Ok(after) = sealer.sign_failed(11, SignFailure::Busy, backoff).await else {
+                panic!("a busy signer is retried, not given up on");
+            };
+            let took = started.elapsed();
+            assert!(
+                took >= Duration::from_millis(waited) && took < Duration::from_millis(waited + 1),
+                "waited {took:?}, not {waited} ms"
+            );
+            assert_eq!(after, Duration::from_millis(next));
+            backoff = after;
+        }
+    }
+}
