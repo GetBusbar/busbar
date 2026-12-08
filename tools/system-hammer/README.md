@@ -62,25 +62,37 @@ config_1_5: |              # optional: the 1.5.x grammar; without it a 1.5 binar
 providers: |               # providers.yaml
 plugins: [busbar-store-sqlite]   # dynamic plugin tarballs needed from --plugins-dir
 docker: [{ var: PG_PORT, image: "postgres:16", port: 5432, ... }]
-setup:                     # mint_key, audience_token, http (save fields), rsa_service_account, sleep_ms
+setup:                     # mint_key (+ issue: [sigv4], save_issued), hosted_login, audience_token, http (save fields), rsa_service_account, sleep_ms
   - mint_key: { as: KEY, group: bench, allow: [pools] }   # allowed_pools: ["*"]; `audience:` binds it to a plane
 cases:                     # each measured separately against the same booted gateway
   - name: tools/call
     shape: { closed: 32 }  # or { open: 500, connections: 64 }
     proto: h1              # or h2c
     requests: [{ path: /mcp, headers: {...}, body: '...', contains: "ping: hammer", weight: 1 }]
+                               # a request may add `sign: { aws_v4: {access_key, secret_key, region, service} }` or `sign: { signed_delivery: {secret, signature_header} }`: signed afresh on every send (src/sign.rs)
     direct: { listener: mock, path: /mcp, body: '...' }    # the upstream request, for added latency
     background: { shape: {...}, requests: [...] }          # e.g. admin ops under load
 matrix:                    # generated shaped cases: ingress x egress x stream x pad x function_call
   - { ingress: [openai, anthropic], egress: [openai], stream: [false, true], key: "{KEY}" }
 ```
 
+No credential is written in a scenario or in `far-ends.yaml`; each run draws its own.
+`{RANDOM_AWS_ACCESS_KEY_ID}` and `{RANDOM_AWS_SECRET_KEY}` are an AWS-format key id and secret
+(the Bedrock upstream key, the AWS Secrets Manager static keys, the unknown sigv4 signer),
+`{RANDOM_KEY_B64}` is a 32-byte webhook secret, and a scenario's `jwt:` block mints its IdP keys
+and tokens (src/idp_tokens.rs). A test (`no_secret_shaped_literal_is_in_the_hammer_tree`) refuses
+any credential-shaped literal in the tree.
+
 ## Known gaps
 
-- Inbound OIDC/JWT (`busbar-auth-oidc`) is not loaded. The mock does serve its far ends over TLS too
-  (`{MOCK_TLS}`, a self-signed leaf pinned by `{MOCK_SPKI}`), but its IdP publishes an empty JWKS
-  and signs no ID tokens, so the auth scenario covers OAuth client credentials and JWT bearer on the
-  egress side instead.
+- Inbound OIDC/JWT (`busbar-auth-oidc`, `-entra`, `-google-workspace`) trains on RS256 tokens minted per
+  run: a scenario's `jwt:` block draws the key and signs its tokens, and the mock serves that run's key set
+  at the issuer's JWKS route (the key set in far-ends.yaml is only a placeholder that each run replaces;
+  issuer `https://idp.example.com`, never fetched: `jwks_url` and the login endpoints are named, so no
+  discovery runs). The mock serves its far ends over TLS too
+  (`{MOCK_TLS}`, a self-signed leaf pinned by `{MOCK_SPKI}`); the `auth` scenario covers OAuth client
+  credentials and JWT bearer on the egress side.
+- The fixed vendor hosts (`busbar-auth-entra`: login.microsoftonline.com, graph.microsoft.com; `busbar-auth-google-workspace`: www.googleapis.com, oauth2.googleapis.com, admin.googleapis.com) have no host setting, by design. The scenarios (`auth-entra-*`, `auth-google-workspace-*`) reach them through the engine's own egress path: `HTTPS_PROXY={MOCK_PROXY}` (the mock's CONNECT proxy, which ends every tunnel at the CA-rooted TLS listener whose leaf names those hosts), `outbound.proxy_resolution: proxy`, and the mock CA (`{MOCK_CA_ROOT_PEM_JSON}`) in `outbound.tls.trust_anchors`. They read the BusbarInc licence from the gateway's env `BUSBAR_PLUGIN_LICENCE`.
 - `request-log-webhook` only dials `https` public hosts: `export-webhook` (suite `full`) measures the sink on the request path but nothing is delivered to the mock.
 - `stub-plugins` is the core floor (open auth, memory store, no hooks/exports, instant upstream,
   plus `/healthz`): core's neutral stub plane refuses every data op today.

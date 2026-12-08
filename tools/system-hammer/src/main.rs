@@ -17,12 +17,14 @@
 
 mod driver;
 mod gateway;
+mod idp_tokens;
 mod mock;
 mod procstat;
 mod report;
 mod run;
 mod scenario;
 mod search;
+mod sign;
 
 use driver::{Plan, Proto, Req, Shape};
 use std::path::{Path, PathBuf};
@@ -274,6 +276,7 @@ fn ceiling(
         expect_status: 200,
         expect_contains: None,
         weight: 1,
+        sign: None,
     };
     let plan = Plan {
         addr: m.addr,
