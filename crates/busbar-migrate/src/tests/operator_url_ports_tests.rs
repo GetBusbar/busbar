@@ -487,3 +487,75 @@ fn busbar_migrate_names_no_plugin_url_scheme() {
         named.join("\n")
     );
 }
+
+/// LIM-VALUE_MAX (`VALUE_MAX` = 2048): the longest `fetch` value the upgrade reads as an address. A
+/// portless URL of exactly 2048 bytes gets its port written in; one of 2049 bytes is not read, so it is
+/// left as written and no line names it. A host list of 2048 bytes gets the port after each listed host;
+/// one of 2049 bytes is left as written and named as one the upgrade cannot read.
+#[test]
+fn a_fetch_value_of_2048_bytes_is_read_and_one_of_2049_is_not() {
+    let value = |head: &str, len: usize| {
+        assert!(head.len() < len, "the padding fits");
+        format!("{head}{}", "a".repeat(len - head.len()))
+    };
+    let at = |url: &str| {
+        let text = format!("store:\n  module: valkey\n  settings:\n    url: \"{url}\"\n");
+        let (after, report) = upgraded(&text);
+        let written = after
+            .at("store")
+            .at("settings")
+            .at("url")
+            .as_str()
+            .map(str::to_owned);
+        (written, report)
+    };
+
+    let one_host = value("redis://cache.internal/", 2048);
+    assert_eq!(one_host.len(), 2048);
+    let (written, report) = at(&one_host);
+    assert_eq!(
+        written,
+        Some(one_host.replacen("cache.internal/", "cache.internal:6379/", 1)),
+        "a 2048-byte portless URL gets the scheme's port"
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(report[0].contains("a redis URL with no port"), "{report:?}");
+
+    let one_host = value("redis://cache.internal/", 2049);
+    assert_eq!(one_host.len(), 2049);
+    let (written, report) = at(&one_host);
+    assert_eq!(
+        written.as_deref(),
+        Some(one_host.as_str()),
+        "a 2049-byte URL is not read: left as written"
+    );
+    assert!(report.is_empty(), "{report:?}");
+
+    let listed = value("redis://cache-a,cache-b/", 2048);
+    assert_eq!(listed.len(), 2048);
+    let (written, report) = at(&listed);
+    assert_eq!(
+        written,
+        Some(listed.replacen("cache-a,cache-b/", "cache-a:6379,cache-b:6379/", 1)),
+        "a 2048-byte host list gets the port after each listed host"
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(
+        report[0].contains("the upgrade wrote :6379 after each listed host"),
+        "{report:?}"
+    );
+
+    let listed = value("redis://cache-a,cache-b/", 2049);
+    assert_eq!(listed.len(), 2049);
+    let (written, report) = at(&listed);
+    assert_eq!(
+        written.as_deref(),
+        Some(listed.as_str()),
+        "a 2049-byte host list is not read: left as written"
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(
+        report[0].contains("cannot read as a host or host:port"),
+        "{report:?}"
+    );
+}
