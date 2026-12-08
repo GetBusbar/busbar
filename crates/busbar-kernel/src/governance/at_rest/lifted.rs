@@ -44,7 +44,8 @@ pub fn keys(protected: &Path, external: &Path) -> io::Result<AtRestKeys> {
     // Operator configuration, not request data: the custody directory the key resolved into.
     let custody = ConfinedRoot::new(TrustedPath::internal(parent).as_path())?;
     if inside(&key) || inside(custody.as_path()) {
-        return Err(invalid());
+        let why = "the key is inside a protected directory: move it to a directory of its own";
+        return Err(io::Error::new(ErrorKind::InvalidData, why));
     }
     let mut file = custody.open(name)?;
     let meta = file.metadata()?;
