@@ -35,6 +35,7 @@
   "forbid": [
     "ci/hop/src/main.rs",
     "crates/busbar-artifact-metadata/src/lib.rs",
+    "crates/busbar-artifact-verifier/build.rs",
     "crates/busbar-artifact-verifier/src/lib.rs",
     "crates/busbar-contract/src/caps/mod.rs",
     "crates/busbar-contract/src/lib.rs",
@@ -57,6 +58,7 @@
     "crates/busbar-kernel-ledger/src/lib.rs",
     "crates/busbar-kernel-ledger/src/usage/mod.rs",
     "crates/busbar-kernel-wal/src/lib.rs",
+    "crates/busbar-kernel/build.rs",
     "crates/busbar-kernel/src/lib.rs",
     "crates/busbar-migrate/src/lib.rs",
     "crates/busbar-plugin-bench/src/lib.rs",
@@ -70,6 +72,7 @@
     "crates/busbar-plugin-test/src/lib.rs",
     "crates/busbar-ports/src/lib.rs",
     "crates/busbar-seal/src/lib.rs",
+    "crates/busbar/build.rs",
     "crates/busbar/src/main.rs",
     "crates/plugin-loader/src/lib.rs",
     "crates/plugin-loader/src/pack.rs",
