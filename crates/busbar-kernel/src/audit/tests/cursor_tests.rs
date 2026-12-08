@@ -5,7 +5,6 @@
 //! ([`REFUSAL_WINDOW_SECS`]) and the refusal sweep's period ([`REFUSAL_SWEEP`]).
 
 use super::*;
-use base64::Engine as _;
 
 /// The rows a test gate wrote: (action, resource, outcome, principal).
 static ROWS: std::sync::Mutex<Vec<(String, String, String, String)>> =
