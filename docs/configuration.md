@@ -210,6 +210,7 @@ streams:
   is sent to it. Each refusal is an audit row: `datagram_target_denied`, `dtls_fingerprint_mismatch`
   (the far certificate did not match the digest its session stated) and `datagram_session_ended` (core
   ended the session, with its reason).
+- DTLS peer certificates are limited to 2,048 bytes of DER; a larger one ends the handshake with the reason `peer_cert_too_large` (a session failure, not an audit row).
 
 ---
 
