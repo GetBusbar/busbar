@@ -44,43 +44,58 @@ const ENDED: u8 = 5;
 const UNBILLED: u8 = 6;
 
 /// Shared only by the actual registered record and its checked invocation clones.
-pub(crate) struct AdmissionPhase(AtomicU8);
+pub(crate) struct AdmissionPhase {
+    phase: AtomicU8,
+    /// The rates and the arrival (epoch seconds) the request is admitted under, fixed as it is allocated.
+    terms: std::sync::OnceLock<(Arc<CostBasis>, u64)>,
+}
 impl AdmissionPhase {
+    fn starting(phase: u8) -> Self {
+        Self {
+            phase: AtomicU8::new(phase),
+            terms: std::sync::OnceLock::new(),
+        }
+    }
     pub(crate) fn pending() -> Self {
-        Self(AtomicU8::new(REGISTERED))
+        Self::starting(REGISTERED)
     }
     pub(crate) fn admitted() -> Self {
-        Self(AtomicU8::new(ADMITTED))
+        Self::starting(ADMITTED)
     }
     /// A verified request that opens no unit (`UNBILLED`).
     pub(crate) fn unbilled() -> Self {
-        Self(AtomicU8::new(UNBILLED))
+        Self::starting(UNBILLED)
     }
     /// The request opens no unit and never will.
     pub(crate) fn opens_no_unit(&self) -> bool {
         self.at(UNBILLED)
     }
     pub(crate) fn effects_allowed(&self) -> bool {
-        self.0.load(Ordering::Acquire) == ADMITTED
+        self.at(ADMITTED)
     }
     /// The request's walk is resolved (the key's grant of it is judged) and its money has not
     /// been asked: where a hook that may refuse is heard. A request that opens no unit stands
     /// there for its whole life: it is verified, and there is no money to ask.
     pub(crate) fn before_money(&self) -> bool {
-        let phase = self.0.load(Ordering::Acquire);
+        let phase = self.phase.load(Ordering::Acquire);
         phase == READY || phase == UNBILLED
     }
+    /// The terms of a request whose walk is resolved and whose money will be asked and has not been: what a unit its
+    /// hook opens now is admitted under. `None` in every other phase.
+    pub(crate) fn unasked_terms(&self) -> Option<&(Arc<CostBasis>, u64)> {
+        self.at(READY).then(|| self.terms.get()).flatten()
+    }
     pub(crate) fn end(&self) {
-        self.0.store(ENDED, Ordering::Release);
+        self.phase.store(ENDED, Ordering::Release);
     }
     fn change(&self, from: u8, to: u8) -> Result<(), AdmissionError> {
-        self.0
+        self.phase
             .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
             .map(|_| ())
             .map_err(|_| AdmissionError::Phase)
     }
     fn at(&self, phase: u8) -> bool {
-        self.0.load(Ordering::Acquire) == phase
+        self.phase.load(Ordering::Acquire) == phase
     }
 }
 
@@ -719,6 +734,10 @@ impl RequestAllocation {
             .cloned()
             .ok_or(AdmissionError::Principal)?;
         context.admission_phase().change(REGISTERED, RESOLVING)?;
+        let _ = context
+            .admission_phase()
+            .terms
+            .set((Arc::clone(&cost), arrived));
         Ok(Self {
             context,
             key,

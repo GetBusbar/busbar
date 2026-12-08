@@ -615,28 +615,9 @@ pub(crate) fn blocked_response(blocked: &LimitBlocked) -> PlaneResponse {
 pub(crate) fn blocked_client(
     blocked: &LimitBlocked,
 ) -> (busbar_kernel::refusal::ClientRefusal, Option<u64>) {
-    use busbar_contract::caps::ReasonCode;
     let (status, _, message, retry_after) = busbar_kernel::ingress::limit_refusal("", blocked);
-    let reason = match blocked {
-        LimitBlocked::Limit {
-            metric: "budget", ..
-        } => ReasonCode::OverBudget,
-        LimitBlocked::Limit {
-            metric: "unpriced_class",
-            ..
-        } => ReasonCode::Unpriced,
-        LimitBlocked::Limit { .. } => ReasonCode::RateLimited,
-        LimitBlocked::Disabled(_) => ReasonCode::GroupFrozen,
-        // v1.5.5 `MissingGroup` (ingress/mod.rs:299-310): the protocol's quota answer
-        // (`insufficient_quota`), as a spent budget is, in its own words naming the group.
-        LimitBlocked::MissingGroup(_) => ReasonCode::OverBudget,
-        // An unreadable accounting store is an outage: the documented unavailable answer
-        // (503 `durability_unavailable`), never a quota fact.
-        LimitBlocked::AccountingUnavailable => ReasonCode::DurabilityUnavailable,
-        LimitBlocked::Draining => ReasonCode::Drain,
-    };
     (
-        super::native_refusals::client(reason, status.as_u16(), message),
+        super::native_refusals::client(blocked.reason(), status.as_u16(), message),
         retry_after,
     )
 }

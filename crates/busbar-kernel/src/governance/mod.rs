@@ -791,6 +791,32 @@ pub enum LimitBlocked {
     Draining,
 }
 
+impl LimitBlocked {
+    /// The reason a caller refused on this block is given.
+    #[must_use]
+    pub fn reason(&self) -> busbar_contract::caps::ReasonCode {
+        use busbar_contract::caps::ReasonCode;
+        match self {
+            Self::Limit {
+                metric: "budget", ..
+            } => ReasonCode::OverBudget,
+            Self::Limit {
+                metric: "unpriced_class",
+                ..
+            } => ReasonCode::Unpriced,
+            Self::Limit { .. } => ReasonCode::RateLimited,
+            Self::Disabled(_) => ReasonCode::GroupFrozen,
+            // v1.5.5 `MissingGroup` (ingress/mod.rs:299-310): the protocol's quota answer
+            // (`insufficient_quota`), as a spent budget is, in its own words naming the group.
+            Self::MissingGroup(_) => ReasonCode::OverBudget,
+            // An unreadable accounting store is an outage: the documented unavailable answer
+            // (503 `durability_unavailable`), never a quota fact.
+            Self::AccountingUnavailable => ReasonCode::DurabilityUnavailable,
+            Self::Draining => ReasonCode::Drain,
+        }
+    }
+}
+
 /// WHAT ONE ADMISSION'S FEE CHARGE REACHED, carried from the charge to its refund (the design's
 /// money section: a refund returns the bucket actually charged). Per bucket, the window of the cell
 /// the fee landed on — the request's own window, or the newer one a concurrent admission had

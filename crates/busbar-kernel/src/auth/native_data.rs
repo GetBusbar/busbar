@@ -1923,6 +1923,10 @@ impl NativeDataEffectGate {
     pub(crate) fn records(&self) -> Option<Arc<crate::plane_driver::port_hooks::HookRecords>> {
         self.records.clone()
     }
+    /// The physical request's one process admission.
+    pub(crate) fn request(&self) -> &crate::limits::process_admission::RequestLease {
+        self.binding.request()
+    }
     pub(crate) fn effects_allowed(&self) -> bool {
         #[cfg_attr(
             not(test),

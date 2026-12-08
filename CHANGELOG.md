@@ -1662,6 +1662,11 @@ each dialect translates, field by field, is listed in the
 
 ### Fixed
 
+- **A routing hook's granted child call runs.** A hook with a `child_dispatch` grant, the `complexity`
+  hook among them, was denied its child on every served request, so it never classified anything and
+  the default selection applied. A grant bound to a model of the provider catalog
+  (`decisions.models.<name>`) was also refused at startup. The child now runs while the hook is asked,
+  under the caller's limits and the grant's, and is billed to the caller.
 - 1.6.0 Fixed: OpenAI cached + cache-write tokens exceeding the prompt total refuse metering (audited and explained) instead of over-billing input.
 - 1.6.0 Fixed: a webrequest hook's status no longer reports drift where its settings match.
 - `hooks: [cheapest]` / `strategy: cheapest` rank by card price again: a strategy word is granted

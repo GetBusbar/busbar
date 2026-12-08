@@ -565,7 +565,7 @@ pub struct UnitRoute {
 /// member set's own shared texts: a member of `member_set` is taken when its operator name is `member`'s; no
 /// member of any other member set is. `member` is `None` when the member set holds no such member (nothing is
 /// taken).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Bound {
     pub member_set: Text,
     pub member: Option<Text>,
