@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+pub mod committed;
 mod config_forms;
 mod contract_metadata;
 mod doc;
