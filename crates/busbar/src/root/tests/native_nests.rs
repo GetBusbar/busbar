@@ -129,12 +129,12 @@ fn bounded_reply_preserves_status_fields_and_body_order() {
             status: 201,
             fields: vec![(b"x".to_vec(), b"y".to_vec())]
         },
-        ToClient::Body(b"ab".to_vec())
+        ToClient::Body(bytes::Bytes::from_static(b"ab"))
     ]));
     assert!(reply.items(vec![
         ToClient::Msg {
             flags: 0,
-            bytes: b"cd".to_vec()
+            bytes: bytes::Bytes::from_static(b"cd"),
         },
         ToClient::End
     ]));
@@ -155,7 +155,7 @@ fn reply_bound_covers_headers_and_body_and_cannot_recover_after_overflow() {
         status: 200,
         fields: vec![(b"x".to_vec(), b"y".to_vec())]
     }]));
-    assert!(!reply.items(vec![ToClient::Body(b"abc".to_vec())]));
+    assert!(!reply.items(vec![ToClient::Body(bytes::Bytes::from_static(b"abc"))]));
     assert!(!reply.items(vec![ToClient::End]));
     assert_eq!(reply.answer(), NestReply::Failed(NEST_UNREAD));
 }
@@ -262,7 +262,7 @@ fn nested_child_with_a_forged_principal_is_refused() {
 #[test]
 fn a_body_without_a_head_is_not_a_successful_reply() {
     let reply = reply(4);
-    assert!(reply.items(vec![ToClient::Body(b"abc".to_vec())]));
+    assert!(reply.items(vec![ToClient::Body(bytes::Bytes::from_static(b"abc"))]));
     assert_eq!(reply.answer(), NestReply::Failed(NEST_UNREAD));
 }
 
@@ -2033,7 +2033,7 @@ mod nest_custody {
                 status: 200,
                 fields: vec![(b"opaque field".to_vec(), b"\0value".to_vec())],
             },
-            ToClient::Body(b"one piece".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"one piece")),
         ]));
         assert_eq!(rig.money.open_units(), 2, "parent and live child");
         drop(collector);
