@@ -300,6 +300,51 @@ fn the_bootstrap_signer_signs_checkpoints_the_key_set_verifies() {
     );
 }
 
+/// The published checkpoint domain, checked without the producer's own constant, preimage builder or
+/// verifier: the Bootstrap signer's signature is a raw Ed25519 signature, under the public key of
+/// the seed, over the literal `busbar.ledger.checkpoint.v1`, one NUL byte and the lowercase hex
+/// SHA-256 of the body. The same signature does not verify over the record domain, over the literal
+/// without its NUL, or over the raw body.
+#[test]
+fn the_bootstrap_signer_signs_checkpoints_under_the_literal_published_domain() {
+    use busbar_contract::crypto::ed25519::SigningKey;
+
+    let (_, bootstrap) = signers();
+    let body: &[u8] = b"unit checkpoint 1: bucket b, window 1, settled 450";
+    let signatures = bootstrap
+        .sign_checkpoint(&[body])
+        .expect("the Bootstrap key signs checkpoints");
+    let signature: [u8; 64] = signatures[0]
+        .as_slice()
+        .try_into()
+        .expect("an Ed25519 signature is 64 bytes");
+
+    let seed: [u8; 32] = unhex(SEED).try_into().expect("a 32-byte seed");
+    let public = SigningKey::from_seed(&seed)
+        .expect("the software backend builds a key from a seed")
+        .verifying_key();
+    let digest_hex = hex(&busbar_contract::crypto::sha256(body));
+    let preimage = |domain: &str, nul: bool| {
+        let mut bytes = domain.as_bytes().to_vec();
+        if nul {
+            bytes.push(0);
+        }
+        bytes.extend_from_slice(digest_hex.as_bytes());
+        bytes
+    };
+
+    let published = preimage("busbar.ledger.checkpoint.v1", true);
+    assert_eq!(published.len(), 27 + 1 + 64);
+    assert!(public.verify_strict(&published, &signature).is_ok());
+    assert!(public
+        .verify_strict(&preimage("busbar.audit.record.v1", true), &signature)
+        .is_err());
+    assert!(public
+        .verify_strict(&preimage("busbar.ledger.checkpoint.v1", false), &signature)
+        .is_err());
+    assert!(public.verify_strict(body, &signature).is_err());
+}
+
 /// `into_grants` consumes the key into one shared local signer by default; a delegated notary key
 /// signs live pages under its own identifier while the Bootstrap capability keeps the deployment key.
 #[test]
