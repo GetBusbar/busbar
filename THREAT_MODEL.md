@@ -142,8 +142,9 @@ A key must never reach a client, a log, or the wrong host. **Mitigation:** secre
 (`crates/busbar-contract/src/redacted.rs`); the per-attempt type carrying a provider key and the
 credential and virtual-key records have hand-written redacting `Debug` impls
 (`crates/busbar-kernel/src/plane_driver/route_input.rs`, `crates/busbar-contract/src/records.rs`).
-OAuth mint failures report the status and at most 200 characters of the token endpoint's reply,
-never the assertion or secret (`busbar-auth-oauth` plugin). Credential-type headers from the caller
+OAuth mint failures report only the token endpoint's status and its OAuth `error` code (a plain word
+of at most 64 characters), never the rest of the reply, the assertion or the secret
+(`busbar-auth-oauth` plugin, `auth-oauth/src/token.rs`). Credential-type headers from the caller
 are stripped before any plane sees the request (`crates/busbar-kernel/src/plane_driver/port.rs`,
 `is_withheld_by_core`: core's `authorization`, `proxy-authorization` and `cookie`, plus the fields the
 distribution states in `[package.metadata.busbar.client-credentials]` and its retired operator header, in every
@@ -152,7 +153,7 @@ except where a pool member opts in: a bring-your-own-key member (`upstream_crede
 sends the caller's own key to that member's provider, in the provider's own carrier and nowhere else,
 and a `connection` member sends the grant the caller connected for that provider
 (`crates/busbar-kernel/src/plane_driver/far_end.rs`; see `pools` in docs/configuration.md). On cross-dialect routes upstream
-errors are re-enveloped, not relayed (the `busbar-plane-llm` repository, `plane-llm/src/exchange/reply/failure.rs`).
+errors are re-enveloped, not relayed (the `busbar-plane-llm` repository, `plane-models/src/exchange/reply/failure.rs`).
 
 **Limits:** on same-dialect LLM routes, and on the decisions plane, caller headers other than
 credential headers and Busbar's governed set are forwarded upstream so Busbar stays transparent
