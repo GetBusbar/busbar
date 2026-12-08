@@ -877,7 +877,7 @@ fn fold_groups(
 /// 5R's precondition for the overlay: B is absent or holds exactly the bytes being folded.
 ///
 /// # Errors
-/// CONFIG naming B when it holds other bytes; nothing written.
+/// CONFIG naming B when it holds other bytes, or the overlay when the key is inside its directory; nothing written.
 pub(crate) fn backup_absent_or_equal(
     config: &Path,
     original: &[u8],
@@ -888,6 +888,13 @@ pub(crate) fn backup_absent_or_equal(
     let Some(bytes) = read.bytes() else {
         return Ok(());
     };
+    if let Some(key) = key {
+        // The folded overlay is a protected file of its own; a killed 5c may hold it (or its link) at F.
+        let o = &read.selected.path;
+        for held in [o, &sibling(o, FOLDING_SUFFIX)] {
+            crate::files::check_recovery_key(held, key)?;
+        }
+    }
     let backup = sibling(&read.selected.path, BACKUP_SUFFIX);
     crate::files::Archive::Overlay.check(&backup, bytes, key)
         .map_err(|_| Refusal::Config(format!("{} exists and differs from the 1.5.5 overlay being folded or cannot be authenticated; nothing was written", backup.display())))
