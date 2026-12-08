@@ -88,8 +88,8 @@ pub enum ChainEnd {
     },
 }
 
-/// `VerdictKey.credential` (§12.28): SHA-256, through the facade, over, for each header-carrier field name
-/// (`AuthPort::cred_headers`: the instance's D_CARRIER `CF_HEADER` fields) in declared
+/// The declared headers' part of `VerdictKey.credential` (§12.28): SHA-256, through the facade, over, for each
+/// header-carrier field name (`AuthPort::cred_headers`: the instance's D_CARRIER `CF_HEADER` fields) in declared
 /// order, the u32 LE name length, the name, the u32 LE count of that header's values on the request and each
 /// value with its u32 LE length. No allocation.
 #[must_use]
@@ -111,6 +111,41 @@ pub fn credential_hash(cred_headers: &[Box<str>], headers: &[Pair<'_>]) -> [u8; 
         }
     }
     h.finish()
+}
+
+/// The credential part of the cache key: [`credential_hash`] and the rest of what a verifier is handed, declared or
+/// not: the method, path, authority and whole query, every cookie line, the client certificate and the peer's
+/// address without its port (a port is the connection's, not the caller's). An undeclared header is not covered
+/// (docs/plugins.md), and a cacheable instance is handed no body ([`verify`]). Every part is length-prefixed and only
+/// the digest is kept. `None` when the request presents no declared credential header: its verdict rests on nothing
+/// the instance stated, so it neither reads, leads, follows nor fills.
+fn caller_hash(cred_headers: &[Box<str>], req: &AuthIn<'_>) -> Option<[u8; 32]> {
+    let presented = |p: &Pair<'_>| {
+        let name = p.name.get();
+        !p.value.get().is_empty() && cred_headers.iter().any(|h| name.eq_ignore_ascii_case(h))
+    };
+    if !req.headers.iter().any(presented) {
+        return None;
+    }
+    let mut h = Sha256::new();
+    let mut part = |bytes: &[u8]| {
+        h.update(&len_le(bytes.len()));
+        h.update(bytes);
+    };
+    part(&credential_hash(cred_headers, req.headers));
+    for text in [req.method, req.path, req.authority, req.query] {
+        part(text.as_bytes());
+    }
+    part(req.tls_peer_cert);
+    let port = req.peer.parse::<std::net::SocketAddr>().ok();
+    let peer = port.and_then(|_| req.peer.rsplit_once(':'));
+    part(peer.map_or(req.peer, |(ip, _)| ip).as_bytes());
+    let cookies = req
+        .headers
+        .iter()
+        .filter(|p| p.name.get().eq_ignore_ascii_case("cookie"));
+    cookies.for_each(|p| part(p.value.get()));
+    Some(h.finish())
 }
 
 fn len_le(n: usize) -> [u8; 4] {
@@ -272,28 +307,37 @@ async fn cached_raw(
     req: &impl RequestView,
 ) -> Result<Verdict, PortError> {
     let port = instance.port;
-    if !eligible(port.cred_headers().len(), port.facts()) {
+    // An issued credential is looked up for every request: its revocation is immediate (rule 2).
+    if port.issued_kind().is_some() || !eligible(port.cred_headers().len(), port.facts()) {
         return settle(services, cache, instance, cx, req).await;
     }
+    let Some(credential) = req.with_view(|req| caller_hash(port.cred_headers(), req))? else {
+        return settle(services, cache, instance, cx, req).await;
+    };
     let key = VerdictKey {
         auth_instance: instance.id,
         policy_epoch: services.policy.epoch(),
-        credential: CredentialHash(
-            req.with_view(|req| credential_hash(port.cred_headers(), req.headers))?,
-        ),
+        credential: CredentialHash(credential),
     };
     let lead = match cache.begin(key, req.now_s()) {
         VerdictGet::Hit(identity) => return Ok(Verdict::Identity(identity)),
         VerdictGet::Bypass => return settle(services, cache, instance, cx, req).await,
         VerdictGet::Lead(lead) => lead,
         VerdictGet::Follow(follow) => match follow.await {
-            Ok(shared) => return shared,
+            Ok(shared) if shareable(&shared) => return shared,
+            Ok(_) => return settle(services, cache, instance, cx, req).await,
             Err(lead) => lead,
         },
     };
     let outcome = settle(services, cache, instance, cx, req).await;
     lead.settle(&outcome, req.now_s());
     outcome
+}
+
+/// Rule 4: whether a leader's outcome stands for its followers. An identity that states REPLAY or F_CACHE_S 0 was
+/// reached for the leader's own request, so each follower is verified itself.
+fn shareable(outcome: &Result<Verdict, PortError>) -> bool {
+    !matches!(outcome, Ok(Verdict::Identity(id)) if id.replay().is_some() || id.cache_s() == Some(0))
 }
 
 /// Rule 6: a `refresh` that completed OK (scheduled, or after KEYS_STALE) drops every entry of the instance.
@@ -313,7 +357,13 @@ async fn verify(
     req: &impl RequestView,
     issued: Option<&[u8]>,
 ) -> Result<VerifyAnswer, PortError> {
-    match req.with_view(|req| port.verify(cx, req, issued))? {
+    // An instance whose verdicts can be cached states no need of the body and is handed none.
+    let bodyless = eligible(port.cred_headers().len(), port.facts());
+    let ask = |req: &AuthIn<'_>| {
+        let body: &[u8] = if bodyless { &[] } else { req.body };
+        port.verify(cx, &AuthIn { body, ..*req }, issued)
+    };
+    match req.with_view(ask)? {
         Verify::Done(done) => done,
         Verify::Io(io) => io.await,
     }

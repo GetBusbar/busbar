@@ -35,9 +35,8 @@ pub(crate) const MAX_LEADS: usize = 4_096;
 const LEADS_PER_SHARD: usize = MAX_LEADS / SHARDS;
 
 /// The credential a verify read, by hash only (the credential itself is never stored). `credential` = SHA-256
-/// (through the facade) over, for each of the instance's D_CARRIER `CF_HEADER` field names in declared order, the
-/// u32 LE name length, the name, the u32 LE count of that header's values on the request and each value with its
-/// u32 LE length.
+/// (through the facade) over the instance's declared credential headers, the method, path, authority and query, the
+/// cookie lines, the client certificate and the peer address (`chain_run::caller_hash`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct VerdictKey {
     pub auth_instance: u64,
@@ -101,8 +100,7 @@ pub type Outcome = Result<Verdict, PortError>;
 pub type Fill<V, O> = fn(&O, u64, &VerdictPolicy) -> Option<(V, u64)>;
 
 /// Rules 2 and 3 on the value itself: only `Verdict::Identity`; a REPLAY answer and an identity over
-/// `max_identity_bytes` never fill. An ISSUED_WANTED identity reaches here with `cache_s` = Some(0) (the adapter's
-/// mark, §12.8), so rule 3 drops it.
+/// `max_identity_bytes` never fill. An instance that looks up issued credentials never reaches here (`chain_run`).
 pub fn fill(outcome: &Outcome, now_s: u64, policy: &VerdictPolicy) -> Option<(Identity, u64)> {
     let Ok(Verdict::Identity(identity)) = outcome else {
         return None;
@@ -181,7 +179,7 @@ impl<V: Clone + Send + Sync + 'static, O: Clone + Send + Sync + 'static> Verdict
         let followers = self
             .cache
             .leads(&self.key)
-            .remove(&self.key)
+            .remove(&(self.key, self.epoch))
             .map(|lead| lead.followers)
             .unwrap_or_default();
         if let Some((value, ttl)) = (self.cache.fill)(outcome, now_s, &self.cache.policy) {
@@ -208,8 +206,31 @@ impl<V, O> Drop for VerdictLead<'_, V, O> {
             return;
         }
         let mut leads = self.cache.leads(&self.key);
-        if leads.get_mut(&self.key).map(hand) == Some(false) {
-            leads.remove(&self.key);
+        let at = (self.key, self.epoch);
+        if leads.get_mut(&at).map(hand) == Some(false) {
+            leads.remove(&at);
+        }
+    }
+}
+
+/// A follower's wait. Dropped with a lead handed to it and not yet taken (its request was cancelled), it passes the
+/// lead on.
+struct Waiting<'a, V, O> {
+    cache: &'a Verdicts<V, O>,
+    at: (VerdictKey, u64),
+    told: oneshot::Receiver<Handoff<O>>,
+}
+
+impl<V, O> Drop for Waiting<'_, V, O> {
+    fn drop(&mut self) {
+        self.told.close();
+        if let Ok(Handoff::Lead) = self.told.try_recv() {
+            drop(VerdictLead {
+                cache: self.cache,
+                key: self.at.0,
+                epoch: self.at.1,
+                settled: false,
+            });
         }
     }
 }
@@ -217,7 +238,7 @@ impl<V, O> Drop for VerdictLead<'_, V, O> {
 /// Rules, normative:
 /// 1. **Eligible instances**: an instance whose image declares ≥ 1 D_CARRIER `CF_HEADER` field and neither
 ///    FB_NEEDS_BODY nor FB_NEEDS_BODY_HASH (a body-bound or per-request signature is never a reusable credential).
-///    Others get `Bypass` with no lock taken.
+///    Others, and a request that presents none of the declared headers, verify unshared with no lock taken.
 /// 2. **Eligible answers**: only `Verdict::Identity` from `verify`/`verify_io` with no REPLAY, not reached through
 ///    ISSUED_WANTED (an issued credential's revocation is immediate, §12.8), with `F_CACHE_S` ≠ 0 (0 = never) and
 ///    `identity_records().len()` ≤ `max_identity_bytes`. NotMine, Rejected, KEYS_STALE and every `PortError`
@@ -230,7 +251,8 @@ impl<V, O> Drop for VerdictLead<'_, V, O> {
 ///    (sharded by credential hash, keyed by auth instance, policy epoch and credential), `Follow` if a lead stands
 ///    for the key (now < its lapse), else `Lead` lapsing at now + `LEAD_MS`, or `Bypass` when the shard holds
 ///    `MAX_LEADS` / 16 leads. So a burst of N requests carrying the same cold credential makes one plugin verify
-///    and, for `verify_io`, one set of upstream Needs, not N; the other N − 1 return the leader's outcome. A lead
+///    and, for `verify_io`, one set of upstream Needs, not N; the other N − 1 return the leader's outcome (an identity
+///    that states REPLAY or F_CACHE_S 0 is not shared: each of them verifies). A lead
 ///    that lapses (`LEAD_MS`, a hung leader past its own deadline) passes to the first follower by the kept
 ///    `expire` sweep, which K2 runs on the watchdog tick.
 /// 5. **Capacity** (amended by DES-359 r3, #359 SEC-L12): leads take no room from cached identities; only a
@@ -242,7 +264,8 @@ impl<V, O> Drop for VerdictLead<'_, V, O> {
 ///    KEYS_STALE), when a verify answers KEYS_STALE, on reconfigure (a new instance id starts empty) and on close.
 ///    Each instance has a flush epoch (one Relaxed counter); a lead carries the epoch read in `begin`, and its
 ///    fill is discarded if the epoch moved, so a verdict reached before a flush never outlives it (its followers
-///    still get the outcome: they asked before the flush, like the leader). A flush keeps standing leads.
+///    still get the outcome: they asked before the flush, like the leader). A flush keeps standing leads; a caller
+///    that asks after it leads or follows a lead of its own epoch.
 pub trait VerdictCache: Send + Sync + 'static {
     fn begin<'a>(&'a self, key: VerdictKey, now_s: u64) -> VerdictGet<'a>;
     fn epoch(&self, auth_instance: u64) -> u64;
@@ -310,7 +333,10 @@ impl<V> Keys<V> {
     }
 }
 
-type LeadShard<O> = Mutex<HashMap<VerdictKey, Lead<O>>>;
+/// Standing leads by key and the instance's flush epoch they began in: callers on either side of a flush never meet
+/// (rule 6).
+type Leads<O> = HashMap<(VerdictKey, u64), Lead<O>>;
+type LeadShard<O> = Mutex<Leads<O>>;
 
 /// The verdict cache, every auth instance's: 16 shards by instance id, each a `RwLock`, and the lead table, 16
 /// shards by credential hash, each a `Mutex`. Lock order: a lead shard may be held while an instance shard is
@@ -357,7 +383,7 @@ impl<V, O> Verdicts<V, O> {
     }
 
     /// The lead-table shard of `key`: by credential hash (SHA-256, so its first byte is uniform).
-    pub(crate) fn leads(&self, key: &VerdictKey) -> MutexGuard<'_, HashMap<VerdictKey, Lead<O>>> {
+    pub(crate) fn leads(&self, key: &VerdictKey) -> MutexGuard<'_, Leads<O>> {
         self.lead_shards[usize::from(key.credential.0[0]) % SHARDS]
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -385,7 +411,7 @@ impl<V: Clone + Send + Sync + 'static, O: Clone + Send + Sync + 'static> Verdict
         if let Some(value) = self.cached(&key, now_s) {
             return VerdictGet::Hit(value);
         }
-        match leads.get_mut(&key) {
+        match leads.get_mut(&(key, epoch)) {
             Some(lead) if now_s < lead.until => {
                 if lead.followers.len() >= MAX_FOLLOWERS {
                     return VerdictGet::Bypass;
@@ -393,8 +419,14 @@ impl<V: Clone + Send + Sync + 'static, O: Clone + Send + Sync + 'static> Verdict
                 let (tell, told) = oneshot::channel();
                 lead.followers.push_back(tell);
                 drop(leads);
+                let waiting = Waiting {
+                    cache: self,
+                    at: (key, epoch),
+                    told,
+                };
                 VerdictGet::Follow(Box::pin(async move {
-                    match told.await {
+                    let mut waiting = waiting;
+                    match (&mut waiting.told).await {
                         Ok(Handoff::Outcome(outcome)) => Ok(outcome),
                         Ok(Handoff::Lead) | Err(_) => Err(self.lead(key, epoch)),
                     }
@@ -407,7 +439,7 @@ impl<V: Clone + Send + Sync + 'static, O: Clone + Send + Sync + 'static> Verdict
             None if full => VerdictGet::Bypass,
             None => {
                 leads.insert(
-                    key,
+                    (key, epoch),
                     Lead {
                         until: now_s.saturating_add(LEAD_S),
                         followers: VecDeque::new(),
