@@ -552,3 +552,59 @@ async fn a_parked_cut_never_blocks_a_confirm() {
     backend.release_cut.notify_one();
     assert!(matches!(cutting.await.unwrap(), CutProgress::Cut { .. }));
 }
+
+/// BUSBAR-2049 (`reason=truncate`): a cut that keeps failing to be decided raises the code once,
+/// at the third consecutive failure, and never again for the same run of failures.
+#[tokio::test]
+async fn err_busbar_2049_repeated_failed_cuts_log_the_code_once() {
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Logged {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let backend = ephemeral();
+    let (_, owner) = owner_on(&backend).await;
+    append(&owner, RETAIN_TAIL + 3 * CUT_BATCH).await;
+    let mut cut = owner.cutter().unwrap();
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _default = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let banner = crate::diagnostics::AUDIT_STAMP_FAILED.banner().to_string();
+    let text = || String::from_utf8_lossy(&logged.0.lock().unwrap()).into_owned();
+    for attempt in 1..=4u32 {
+        let progress = cut
+            .truncate_with_encoder(u64::MAX, |_| Err(Error::Budget))
+            .await;
+        assert_eq!(progress, CutProgress::Dropped);
+        let raised = text().lines().filter(|l| l.contains(&banner)).count();
+        assert_eq!(
+            raised,
+            usize::from(attempt >= 3),
+            "attempt {attempt}: {}",
+            text()
+        );
+    }
+    let all = text();
+    let line = all.lines().find(|l| l.contains(&banner)).unwrap();
+    assert!(
+        line.contains("reason=\"truncate\"") || line.contains("reason=truncate"),
+        "{line}"
+    );
+    assert!(
+        line.contains("outcome=\"base_encode\"") || line.contains("outcome=base_encode"),
+        "{line}"
+    );
+    assert!(line.contains("failures=3"), "{line}");
+}

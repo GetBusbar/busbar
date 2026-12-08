@@ -278,3 +278,99 @@ async fn failed_own_seal_confirmation_preserves_original_before_certificate() {
         assert_eq!(boot.run().await.unwrap(), certificate_at);
     }
 }
+
+/// Every line logged on this thread while it is the default subscriber, as the fmt layer prints
+/// them.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logged {
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// BUSBAR-2054: the own node's crash leftover sealed after restart is logged with the code and
+/// the sealed range.
+#[tokio::test]
+async fn err_busbar_2054_an_own_crash_leftover_sealed_after_restart_logs_the_code() {
+    let fixture = NativeFixture::new(66).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    seal_n(&book, 1, 4).await;
+    live_page(&book, 1, 4).await;
+    seal_n(&book, 5, 2).await;
+    let journal = book.lock().unwrap().journal.clone();
+    journal.flush().await.unwrap();
+
+    let logged = Logged::default();
+    let sealed = {
+        let _default = tracing::subscriber::set_default(logged.subscriber());
+        tracing::callsite::rebuild_interest_cache();
+        retake(&fixture).await.1
+    };
+    assert_eq!(sealed, OwnSeal::Sealed { from: 5, to: 6 });
+    let text = logged.text();
+    let banner = busbar_kernel::diagnostics::AUDIT_SEALED_AFTER_RESTART
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the restart seal carries {banner}: {text}"));
+    assert!(line.contains("from=5"), "{line}");
+    assert!(line.contains("to=6"), "{line}");
+    assert!(
+        line.contains("the node's own unstamped audit tail was sealed after restart"),
+        "{line}"
+    );
+}
+
+/// BUSBAR-2055: the own node's tail with no anchor is recorded broken and logged with the code,
+/// the unsealed range and the reason.
+#[tokio::test]
+async fn err_busbar_2055_an_unanchored_own_tail_logs_the_code() {
+    let fixture = NativeFixture::new(67).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    seal_n(&book, 1, 3).await;
+    let journal = book.lock().unwrap().journal.clone();
+    journal.flush().await.unwrap();
+
+    let logged = Logged::default();
+    let sealed = {
+        let _default = tracing::subscriber::set_default(logged.subscriber());
+        tracing::callsite::rebuild_interest_cache();
+        retake(&fixture).await.1
+    };
+    assert!(matches!(sealed, OwnSeal::Broken(_)), "{sealed:?}");
+    let text = logged.text();
+    let banner = busbar_kernel::diagnostics::AUDIT_CHAIN_BROKEN_AT_BOOT
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the break carries {banner}: {text}"));
+    assert!(line.contains("last_good=0"), "{line}");
+    assert!(line.contains("unsealed_from=1"), "{line}");
+    assert!(line.contains("unsealed_to=3"), "{line}");
+    assert!(line.contains("unanchored"), "{line}");
+}
