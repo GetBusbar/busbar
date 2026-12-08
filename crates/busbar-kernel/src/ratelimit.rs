@@ -264,3 +264,51 @@ impl Default for MutationLimiter {
 #[cfg(busbar_unit_tests = "c")]
 #[path = "tests/ratelimit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
+mod limit_bounds {
+    use super::*;
+
+    /// CLASS_COUNT is 4: the four mutation classes (matched exhaustively, so a fifth fails to compile
+    /// here) take the four budget maps 0..=3, one each, and spending one class's whole budget leaves
+    /// every other class's budget whole.
+    #[test]
+    fn class_count_holds_at_its_boundary() {
+        assert_eq!(CLASS_COUNT, 4);
+        let all = [
+            MutationClass::Config,
+            MutationClass::Crud,
+            MutationClass::PluginInspect,
+            MutationClass::Forbidden,
+        ];
+        for class in all {
+            match class {
+                MutationClass::Config
+                | MutationClass::Crud
+                | MutationClass::PluginInspect
+                | MutationClass::Forbidden => {}
+            }
+        }
+        let mut slots: Vec<usize> = all.iter().map(|class| class.slot()).collect();
+        slots.sort_unstable();
+        assert_eq!(slots, [0, 1, 2, 3], "one map per class, every map used");
+        let limiter = MutationLimiter::new();
+        let now = 1_000_000;
+        for _ in 0..MutationClass::Config.limit() {
+            assert!(limiter.check("a", MutationClass::Config, now).admitted());
+        }
+        assert!(!limiter.check("a", MutationClass::Config, now).admitted());
+        for class in [MutationClass::Crud, MutationClass::PluginInspect] {
+            assert_eq!(limiter.used("a", class, now), 0, "{class:?} is untouched");
+            assert!(limiter.check("a", class, now).admitted(), "{class:?}");
+        }
+        assert_eq!(
+            limiter.check("a", MutationClass::Forbidden, now),
+            RateCheck::Denied {
+                first_in_window: true
+            },
+            "Forbidden counts its own first denial"
+        );
+    }
+}
