@@ -1345,3 +1345,63 @@ async fn trust_receipt_version_is_pinned() {
         );
     }
 }
+
+/// BUSBAR-7107: a plane record write naming a kernel record kind is refused 403 `forbidden`
+/// naming the kind, writes nothing, and logs the code with the plane and the kind; a write of the
+/// plane's own kind logs no such line.
+#[tokio::test]
+async fn an_admin_record_write_of_a_kernel_kind_logs_busbar_7107_naming_plane_and_kind() {
+    #[derive(Clone, Default)]
+    struct Printed(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Printed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let printed = Printed::default();
+    let writer = printed.clone();
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    let lines = || -> Vec<String> {
+        String::from_utf8(printed.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("diag=BUSBAR-7107"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let core = crate::root::real_store::core().await;
+    let sink = super::live_records(Arc::clone(&core));
+    let squatter = plane("squatter", KERNEL_KINDS);
+    let own = plane("own", &["note"]);
+    let planes = [squatter, own];
+    let ordinary = json::json!({"plane":"own","kind":"note","id":"n1","body":{}});
+    let answer = write(&ordinary, &planes, &sink).await;
+    assert!(answer.status < 300, "an own-kind write is accepted: {}", answer.status);
+    assert!(lines().is_empty(), "nothing logged for an own-kind write");
+    for (n, kind) in KERNEL_KINDS.iter().enumerate() {
+        let attempt = json::json!({"plane":"squatter","kind":kind,"id":"x","body":{}});
+        let answer = write(&attempt, &planes, &sink).await;
+        assert_eq!(refusal(&answer), (403, "forbidden".into()));
+        assert!(
+            String::from_utf8_lossy(&answer.body).contains(kind),
+            "the refusal names the kind"
+        );
+        let printed = lines();
+        assert_eq!(printed.len(), n + 1, "one line per refusal: {printed:?}");
+        let last = printed.last().unwrap();
+        assert!(last.contains("squatter"), "{last}");
+        assert!(last.contains(kind), "{last}");
+    }
+}

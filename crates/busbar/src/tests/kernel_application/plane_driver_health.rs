@@ -54,6 +54,10 @@ fn read_deployment(
 }
 
 async fn lane_less_app(decisions: Option<serde_json::Value>) -> Arc<kernel::state::App> {
+    Arc::new(lane_less_built(decisions).await)
+}
+
+async fn lane_less_built(decisions: Option<serde_json::Value>) -> kernel::state::App {
     let (directory, read) = read_deployment(decisions);
     let config = read.expect("the product deployment parses and resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
@@ -99,7 +103,7 @@ async fn lane_less_app(decisions: Option<serde_json::Value>) -> Arc<kernel::stat
         0,
         "no model lane may mask the plane's readiness"
     );
-    Arc::new(app)
+    app
 }
 
 async fn lane_less_healthz(decisions: Option<serde_json::Value>) -> (u16, Vec<u8>) {
@@ -326,4 +330,61 @@ async fn readiness_refuses_missing_durability_and_closed_governed_admission() {
         503
     );
     assert_eq!(kernel::endpoints::livez().await.status(), 200);
+}
+
+/// BUSBAR-7112: a configured plane whose door did not open is the readiness reason
+/// `readiness-plane-not-open`: `/readyz` answers 503 and the reason carries the code and the time
+/// the refusal began. The same deployment with every door open is ready.
+#[tokio::test]
+async fn a_configured_plane_whose_door_did_not_open_is_not_ready_with_busbar_7112() {
+    const REFUSED_MS: u64 = 1_700_000_000_123;
+    let mut app = lane_less_built(Some(serde_json::json!({ "models": {} }))).await;
+    let core = app
+        .governance
+        .as_ref()
+        .unwrap()
+        .core_store_handle()
+        .unwrap();
+    let journal = kernel::persistence::journal::runtime::RuntimeJournal::open(
+        core,
+        898,
+        kernel::persistence::journal::runtime::BufferBudget {
+            records: 1,
+            bytes: 4096,
+        },
+    )
+    .await
+    .unwrap();
+    let probes = Arc::new(kernel::endpoints::ProbeState::new(Some(journal)));
+    let reasons = |app: &kernel::state::App| -> Vec<(u16, u64)> {
+        probes
+            .readiness(app)
+            .iter()
+            .map(|reason| (reason.diagnostic.code, reason.since_ms))
+            .collect()
+    };
+    assert_eq!(reasons(&app), vec![], "every door open: nothing to report");
+    let mut flipped = 0;
+    for slot in app.plane_slots.values_mut() {
+        if let Some(door) = slot.downcast_ref::<kernel::plane_driver::door::DoorSlot>() {
+            let mut refused = door.clone();
+            refused.opened = false;
+            refused.refused_ms = REFUSED_MS;
+            *slot = Arc::new(refused);
+            flipped += 1;
+        }
+    }
+    assert!(flipped > 0, "the configured plane holds a door slot");
+    assert_eq!(
+        reasons(&app),
+        vec![(7112, REFUSED_MS)],
+        "one reason: the code and when its door was first refused"
+    );
+    let app = Arc::new(app);
+    let response = kernel::endpoints::readyz(
+        kernel::state::CurrentApp(app),
+        Some(axum::Extension(probes)),
+    )
+    .await;
+    assert_eq!(response.status(), 503);
 }
