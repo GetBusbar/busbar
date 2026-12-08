@@ -141,6 +141,54 @@ fn a_host_longer_than_any_dns_name_is_refused_and_the_longest_is_located_whole()
     );
 }
 
+/// The published host bound is 255 bytes: `locate` of a 255-byte host (with the largest port) is
+/// located whole, a 256-byte host is refused with the host-length words, before anything is held.
+#[test]
+fn host_max_locates_255_bytes_and_refuses_256() {
+    assert_eq!(HOST_MAX, 255);
+    let label = "b".repeat(63);
+    let at_bound = format!("{label}.{label}.{label}.{label}");
+    assert_eq!(at_bound.len(), 255);
+    let located = locate(&format!("https://{at_bound}:65535/"))
+        .unwrap_or_else(|why| panic!("a 255-byte host is located: {why}"));
+    assert_eq!(located.authority.as_str(), format!("{at_bound}:65535"));
+    let past = format!("{at_bound}b");
+    assert_eq!(past.len(), 256);
+    assert_eq!(
+        locate(&format!("https://{past}:65535/")).map(|_| ()),
+        Err(LocateRefused::Target(
+            "the destination's host is longer than any DNS name"
+        )),
+        "a 256-byte host is refused"
+    );
+}
+
+/// The published authority bound is 261 bytes (a 255-byte host, `:` and a five-digit port): a
+/// 255-byte host with port 65535 fills it exactly, a 256-byte host is refused before the buffer is
+/// written, and written-out text of 261 bytes is held while 262 is not.
+#[test]
+fn authority_max_holds_a_255_byte_host_with_its_port() {
+    assert_eq!(AUTHORITY_MAX, 261);
+    let host = "c".repeat(255);
+    let held = Authority::of(&host, 65_535).expect("a 255-byte host with its port is held");
+    assert_eq!(held.len(), 261);
+    assert_eq!(held.as_str(), format!("{host}:65535"));
+    assert!(
+        Authority::of(&"c".repeat(256), 1).is_none(),
+        "a 256-byte host is refused"
+    );
+    let text = format!("{host}:65535");
+    assert_eq!(
+        Authority::of_text(&text).map(|a| a.len()),
+        Some(261),
+        "261 bytes of written-out authority are held"
+    );
+    assert!(
+        Authority::of_text(&format!("{text}5")).is_none(),
+        "262 bytes are not"
+    );
+}
+
 fn records(write: impl FnOnce(&mut Fixed<'_>)) -> Vec<u8> {
     let mut bytes = vec![0_u8; 4096];
     let len = {
