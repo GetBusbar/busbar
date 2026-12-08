@@ -320,3 +320,31 @@ fn a_recovery_key_beside_the_real_target_of_a_linked_catalog_is_refused_before_s
         .iter()
         .any(|name| name.ends_with(".busbar-sealed")));
 }
+
+/// LIM-MAX_CATALOG_BYTES: a providers catalog of exactly MAX_CATALOG_BYTES bytes is read.
+#[test]
+fn lim_max_catalog_bytes_at_limit_accepted() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("providers-at.yaml");
+    let size = usize::try_from(super::MAX_CATALOG_BYTES).expect("fits");
+    std::fs::write(&path, vec![b'a'; size]).expect("written");
+    let read = super::read(&path, "BUSBAR_PROVIDERS_FILE");
+    assert!(read.is_ok(), "a catalog of exactly the bound is read");
+    assert_eq!(read.map(|text| text.len()).ok(), Some(size));
+}
+
+/// LIM-MAX_CATALOG_BYTES: a providers catalog one byte over MAX_CATALOG_BYTES is refused.
+#[test]
+fn lim_max_catalog_bytes_over_limit_refused() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("providers-over.yaml");
+    let size = usize::try_from(super::MAX_CATALOG_BYTES).expect("fits") + 1;
+    std::fs::write(&path, vec![b'a'; size]).expect("written");
+    match super::read(&path, "BUSBAR_PROVIDERS_FILE") {
+        Err(crate::Refusal::Config(message)) => assert!(
+            message.contains("larger than"),
+            "the refusal names the size bound: {message}"
+        ),
+        other => panic!("a catalog one byte over the bound is refused, got {other:?}"),
+    }
+}

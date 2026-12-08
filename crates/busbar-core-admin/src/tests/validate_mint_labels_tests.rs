@@ -54,3 +54,63 @@ fn max_label_value_len_admits_256_and_refuses_257() {
         "{refused}"
     );
 }
+
+/// LIM-MAX_LABEL_NAME_LEN: a label name of exactly MAX_LABEL_NAME_LEN chars is accepted.
+#[test]
+fn lim_max_label_name_len_at_limit_accepted() {
+    let name = "n".repeat(super::MAX_LABEL_NAME_LEN);
+    let labels: std::collections::BTreeMap<String, String> =
+        std::iter::once((name, "v".to_string())).collect();
+    let result = validate_mint_labels(&labels);
+    assert!(
+        result.is_ok(),
+        "a label name of exactly the bound is accepted: {result:?}"
+    );
+}
+
+/// LIM-MAX_LABEL_NAME_LEN: a label name one char over MAX_LABEL_NAME_LEN is refused.
+#[test]
+fn lim_max_label_name_len_over_limit_refused() {
+    let name = "n".repeat(super::MAX_LABEL_NAME_LEN + 1);
+    let labels: std::collections::BTreeMap<String, String> =
+        std::iter::once((name, "v".to_string())).collect();
+    match validate_mint_labels(&labels) {
+        Err(message) => assert!(
+            message.contains("label name is"),
+            "the refusal is the name-length bound: {message}"
+        ),
+        Ok(()) => panic!("a label name one char over the bound is refused"),
+    }
+}
+
+/// LIM-MAX_LABEL_VALUE_LEN: a label value of exactly MAX_LABEL_VALUE_LEN chars is accepted.
+#[test]
+fn lim_max_label_value_len_at_limit_accepted() {
+    let labels: std::collections::BTreeMap<String, String> = std::iter::once((
+        "lim_label".to_string(),
+        "v".repeat(super::MAX_LABEL_VALUE_LEN),
+    ))
+    .collect();
+    let result = validate_mint_labels(&labels);
+    assert!(
+        result.is_ok(),
+        "a label value of exactly the bound is accepted: {result:?}"
+    );
+}
+
+/// LIM-MAX_LABEL_VALUE_LEN: a label value one char over MAX_LABEL_VALUE_LEN is refused.
+#[test]
+fn lim_max_label_value_len_over_limit_refused() {
+    let labels: std::collections::BTreeMap<String, String> = std::iter::once((
+        "lim_label".to_string(),
+        "v".repeat(super::MAX_LABEL_VALUE_LEN + 1),
+    ))
+    .collect();
+    match validate_mint_labels(&labels) {
+        Err(message) => assert!(
+            message.contains("value is"),
+            "the refusal is the value-length bound: {message}"
+        ),
+        Ok(()) => panic!("a label value one char over the bound is refused"),
+    }
+}
