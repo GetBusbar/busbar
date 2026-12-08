@@ -262,9 +262,9 @@ deadline and the drain grace. Tests: `a_peer_that_stops_reading_is_closed_at_the
 
 ### T8: Supply-chain tampering (boundary 7)
 A backdoored binary, image or plugin is detectable. **Mitigation:** release files are signed in the
-release pipeline, never in a GitHub workflow (a source rule,
+GitLab release pipeline, never in a GitHub workflow (a source rule,
 `crates/busbar-contract/tests/source_rules/workflows.rs`, keeps GitHub Actions out of release
-signing), and the release key that signs them is held by no CI system.
+signing).
 Dropped-in plugins are signature-checked before they load (see the plugin threat below).
 Dependency checks use `deny.toml` through internal CI. GitHub is a public source mirror only.
 
