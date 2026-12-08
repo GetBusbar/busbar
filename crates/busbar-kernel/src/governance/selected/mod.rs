@@ -4,7 +4,8 @@
 //! A unit's checkpoint snapshot, its targets and its stored form, and the fee result partitions
 //! (moved here from `governance::unit_checkpoint`, D5). The custody book that staged, flushed and
 //! replayed these snapshots is deleted (D2), and with it the snapshot's terminal operations (D5);
-//! the host measurement still bills a measured unit from its snapshot (`accrue_measured_terminal`).
+//! the plane driver's ledger post still bills a measured unit from its snapshot
+//! (`accrue_measured_terminal`).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
