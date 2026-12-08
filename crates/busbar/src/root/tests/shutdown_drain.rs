@@ -315,3 +315,181 @@ async fn the_audit_drain_writes_a_login_count_the_gate_still_holds() {
     );
     drop(guard);
 }
+
+// ---- PD-ERR2B: the exit diagnostics BUSBAR-9019 (drain incomplete) and BUSBAR-9020 (spend unpersisted) ----
+
+/// The diagnostics this thread emits while `future` runs, as the fmt layer prints them.
+async fn logged<T>(future: impl Future<Output = T>) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let out = future.await;
+    drop(guard);
+    let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    (out, text)
+}
+
+/// The printed lines carrying `code`.
+fn lines_of<'a>(text: &'a str, code: &str) -> Vec<&'a str> {
+    let tag = format!("diag={code}");
+    text.lines().filter(|line| line.contains(&tag)).collect()
+}
+
+/// BUSBAR-9019, cause=deadline: a second signal ends the drain at once; the exit is 75, the
+/// diagnostic names the cause and the code, and no spend was lost so BUSBAR-9020 is not logged.
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_signal_exit_logs_busbar_9019_with_cause_deadline_and_code_75() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    post.admin = Some(Box::pin(std::future::pending::<()>()));
+    let clock = DrainClock::new(Duration::from_secs(20));
+    let drain = seen.drain(Arc::clone(&clock));
+    coordinate_test(&drain, &shutdown_tx);
+    let signals = {
+        let clock = Arc::clone(&clock);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            clock.arm(Instant::now() + clock.budget());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            clock.expire_now();
+        })
+    };
+    let (code, text) = logged(async {
+        tokio::time::timeout(Duration::from_secs(5), finish(post, &drain))
+            .await
+            .expect("the second signal ends the drain long before its budget")
+    })
+    .await;
+    signals.await.unwrap();
+    assert_eq!(code, 75);
+    let lines = lines_of(&text, "BUSBAR-9019");
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("cause=\"deadline\""), "{lines:?}");
+    assert!(lines[0].contains("code=75"), "{lines:?}");
+    assert!(lines_of(&text, "BUSBAR-9020").is_empty(), "{text}");
+}
+
+/// BUSBAR-9019, cause=undrained: work that did not stop leaves the writer open; exit 75.
+#[tokio::test(flavor = "current_thread")]
+async fn an_undrained_exit_logs_busbar_9019_with_cause_undrained() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    post.work_recovery = tokio::spawn(std::future::pending::<()>());
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 75);
+    let lines = lines_of(&text, "BUSBAR-9019");
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("cause=\"undrained\""), "{lines:?}");
+    assert!(lines[0].contains("code=75"), "{lines:?}");
+    assert!(lines_of(&text, "BUSBAR-9020").is_empty(), "{text}");
+}
+
+/// BUSBAR-9019, cause=deadline: the retirement write never answers; the writer stays
+/// open and the exit is 75.
+#[tokio::test(flavor = "current_thread")]
+async fn a_retirement_that_never_answers_logs_busbar_9019_with_cause_deadline() {
+    let fixture = Fixture::new(16).await;
+    let gate = Arc::new(FlushGate::default());
+    *fixture.seen.backend.other.lock().unwrap() = Some(gate.clone());
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let (code, text) = logged(async {
+        let mut finishing = std::pin::pin!(finish(post, &drain));
+        tokio::time::timeout(SHORT + SLACK, async {
+            super::tests::until_entered(finishing.as_mut(), &gate).await;
+            finishing.await
+        })
+        .await
+        .expect("the blocked retirement ends within the drain budget plus slack")
+    })
+    .await;
+    assert_eq!(code, 75);
+    let lines = lines_of(&text, "BUSBAR-9019");
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("cause=\"deadline\""), "{lines:?}");
+    gate.release();
+}
+
+/// BUSBAR-9020: a completed request's money tail the final batch could not commit is spend not
+/// in durable custody: the exit is 70, BUSBAR-9019 and BUSBAR-9020 are each logged once, and the
+/// 9020 line counts what was unsaved.
+#[tokio::test(flavor = "current_thread")]
+async fn unsaved_spend_at_exit_logs_busbar_9020_and_exits_70() {
+    use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
+    use busbar_kernel::governance::batch::seam::{Built, TailEvent};
+    use busbar_kernel::governance::batch::{CellKey, MoneyTail, Segment};
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    let faults = crate::root::store_double::NativeFaults::open().await;
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    let latch = crate::root::durability::money_tails::new_latch();
+    let writer = MoneyWriter::open(core, 9400, Arc::clone(&latch))
+        .await
+        .expect("a fresh money node");
+    seen.node.tails.bind(writer, latch).expect("bound once");
+    let mut tail = MoneyTail::new();
+    tail.add_cell(
+        CellKey {
+            bucket: "widgets".into(),
+            window: 0,
+            segment: Segment::Requests,
+        },
+        1,
+    )
+    .expect("a small tail");
+    faults.clear_observations();
+    faults.pause(true);
+    seen.node.tails.hand(Built {
+        event: TailEvent::Alone,
+        tail: Ok(tail),
+    });
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 70, "unsaved spend: {text}");
+    assert_eq!(lines_of(&text, "BUSBAR-9019").len(), 1, "{text}");
+    let spend = lines_of(&text, "BUSBAR-9020");
+    assert_eq!(spend.len(), 1, "{text}");
+    assert!(spend[0].contains("unpersisted="), "{spend:?}");
+    assert!(seen.node.tails.holds(), "the money is still unsaved");
+    faults.pause(false);
+}
+
+/// Control: a clean drain that retires the writer logs neither BUSBAR-9019 nor BUSBAR-9020.
+#[tokio::test(flavor = "current_thread")]
+async fn a_clean_exit_logs_neither_busbar_9019_nor_9020() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 0, "{text}");
+    assert!(lines_of(&text, "BUSBAR-9019").is_empty(), "{text}");
+    assert!(lines_of(&text, "BUSBAR-9020").is_empty(), "{text}");
+}
