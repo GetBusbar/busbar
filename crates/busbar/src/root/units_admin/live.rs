@@ -826,3 +826,7 @@ async fn serve_records(
 #[cfg(test)]
 #[path = "tests/live_audit_cursor_tests.rs"]
 mod live_audit_cursor_tests;
+
+#[cfg(test)]
+#[path = "tests/audit_reread.rs"]
+mod audit_reread_tests;

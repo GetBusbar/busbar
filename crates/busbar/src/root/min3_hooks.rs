@@ -10,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "tests/min3_hook_plan.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "tests/call_budget.rs"]
+mod call_budget_tests;
+
 /// Configuration captured before App construction consumes the candidate RootCfg.
 pub(crate) struct Plan {
     inputs: BTreeMap<String, Inputs>,
