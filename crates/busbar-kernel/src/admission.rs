@@ -80,6 +80,13 @@ pub enum Refusal {
     Validation(String),
     /// The request conflicts with the running posture or the installed set (`409`).
     Conflict(String),
+    /// The trust policy refused the image itself: no trusted signature, an unknown or revoked
+    /// publisher, an anti-downgrade floor, an expired seal (`409`). A refusal like any other;
+    /// distinct only so the operator surface answers it with its declared reason.
+    Untrusted(String),
+    /// The upload's name or alias collides with a different installed plugin file (`409`).
+    /// Distinct only so the operator surface answers it with its declared reason.
+    Collision(String),
     /// The admission cannot answer now and the caller may retry (`503` with `Retry-After`): a plugin inspection
     /// is busy, past its deadline, or at its cap (DES-443 r3).
     Unavailable {
@@ -193,13 +200,8 @@ pub trait PluginAdmission: Send + Sync {
         tarball: &[u8],
         cfg: &crate::config::PluginsCfg,
     ) -> Result<(Stated, Judged, busbar_contract::plugin_rows::Verification), Refusal> {
-        self.inspect(tarball, cfg).map(|(stated, judged)| {
-            (
-                stated,
-                judged,
-                busbar_contract::plugin_rows::Verification::default(),
-            )
-        })
+        self.inspect(tarball, cfg)
+            .map(|(stated, judged)| (stated, judged, Default::default()))
     }
 
     /// Read installed artifact facts under boot-time expiry policy, retaining hard trust gates.

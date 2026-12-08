@@ -669,3 +669,92 @@ fn conflicting_backup_created_during_conversion_preserves_source_and_cleans_stag
     assert_eq!(std::fs::read_to_string(backup).unwrap(), "another backup");
     assert!(!crate::files::sibling(&path, &format!(".busbar-new.{}", std::process::id())).exists());
 }
+
+/// A 1.5.5 config.yaml that is a link into another directory: the link's scratch directory, the
+/// target's, and config.yaml's path in the first.
+#[cfg(unix)]
+fn linked_deployment() -> (Scratch, Scratch, PathBuf) {
+    let (linked, real) = (Scratch::new(), Scratch::new());
+    let path = linked.deployment(CONFIG_1_5_5);
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(real.config(CONFIG_1_5_5), &path).unwrap();
+    (linked, real, path)
+}
+
+/// A recovery key planted beside `dir`'s files, and the facts that name it.
+#[cfg(unix)]
+fn key_in(dir: &Scratch) -> (PathBuf, Facts) {
+    let key = dir.dir().join("recovery");
+    std::fs::write(&key, [0x55; 32]).unwrap();
+    let facts = Facts {
+        recovery_key_file: Some(key.clone()),
+        ..facts()
+    };
+    (key, facts)
+}
+
+/// Aikido 1349745091: the plan (boot's step 1 and `--validate`) judges the named recovery key by
+/// config.yaml itself, links resolved, and the refusal says where the key is.
+#[cfg(unix)]
+#[test]
+fn a_plan_refuses_a_recovery_key_beside_the_real_target_of_a_linked_config() {
+    let (linked, real, path) = linked_deployment();
+    let (_key, beside) = key_in(&real);
+    let refused = plan(&Inputs::new(&path, &beside, &accept))
+        .expect_err("a key beside the real config.yaml is in a protected directory");
+    assert_eq!(refused.word(), "CONFIG");
+    let text = refused.to_string();
+    assert!(text.contains("inside a protected directory"), "{text}");
+    assert_eq!(linked.names(), ["config.yaml", "providers.yaml"]);
+}
+
+/// Aikido 1349745091: step 5 refuses the same key before it seals or replaces anything; the link is
+/// still a link. With the key in a directory of its own the linked deployment upgrades and restores.
+#[cfg(unix)]
+#[test]
+fn a_write_refuses_a_recovery_key_beside_the_real_target_before_sealing() {
+    let (linked, real, path) = linked_deployment();
+    let mut planned = plan(&Inputs::new(&path, &facts(), &accept)).expect("planned");
+    let (_key, beside) = key_in(&real);
+    let custody = std::mem::replace(&mut planned.facts, beside);
+    let refused = write(&planned, &accept)
+        .expect_err("a key beside the real config.yaml is in a protected directory");
+    let text = refused.to_string();
+    assert!(text.contains("inside a protected directory"), "{text}");
+    assert!(path.is_symlink(), "config.yaml was not replaced");
+    assert_eq!(
+        linked.names(),
+        ["config.yaml", "config.yaml.busbar-lock", "providers.yaml"],
+        "nothing was sealed"
+    );
+
+    planned.facts = custody;
+    assert_eq!(write(&planned, &accept), Ok(Written::Stamped));
+    restore_original(&path, &crate::scratch::recovery_key()).expect("restored");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), CONFIG_1_5_5);
+}
+
+/// `--restore` judges the key by config.yaml too: a config.yaml linked again after the upgrade
+/// keeps the directory of its target protected, and a key in a directory of its own restores it.
+#[cfg(unix)]
+#[test]
+fn a_restore_refuses_a_recovery_key_beside_the_real_target_of_a_linked_config() {
+    let (_linked, real, path) = linked_deployment();
+    let custody = Scratch::new();
+    let (key, outside) = key_in(&custody);
+    let planned = plan(&Inputs::new(&path, &outside, &accept)).expect("planned");
+    assert_eq!(write(&planned, &accept), Ok(Written::Stamped));
+    let stamped = real.dir().join("config.yaml");
+    std::fs::rename(&path, &stamped).unwrap();
+    std::os::unix::fs::symlink(&stamped, &path).unwrap();
+    // The same key bytes, beside the real config.yaml.
+    let (beside, _) = key_in(&real);
+
+    let refused = restore_original(&path, &beside)
+        .expect_err("a key beside the real config.yaml is in a protected directory");
+    let text = refused.to_string();
+    assert!(text.contains("inside a protected directory"), "{text}");
+    assert!(path.is_symlink(), "config.yaml was not replaced");
+    restore_original(&path, &key).expect("a key outside every protected directory restores");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), CONFIG_1_5_5);
+}

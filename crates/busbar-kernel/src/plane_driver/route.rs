@@ -310,6 +310,13 @@ pub trait FarEnd: Sync {
         false
     }
 
+    /// Whether core itself ended the attempt in hand, not its far end: its own time limit on a read or a write, or a
+    /// message its signing or its transport refused to send.
+    fn own_fault(&self, token: &Pass<Route>) -> bool {
+        let _ = token;
+        false
+    }
+
     /// Whether the walk's outcome is NOT TRUSTED: at least one attempt was refused at its handshake
     /// because its far end is not the destination configured (its key moved from its pin, or its
     /// certificate does not name the host), and EVERY attempt was: none served and none failed for any
