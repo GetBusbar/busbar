@@ -206,21 +206,9 @@ fn a_class_counts_toward_a_sum_only_on_the_lanes_of_the_plane_that_declared_it()
 }
 
 #[test]
-fn a_configured_name_is_kept_once_and_a_bad_one_is_not_kept() {
-    let first = intern_unit_name("configured_only_points").unwrap();
-    let again = intern_unit_name("configured_only_points").unwrap();
-    assert!(std::ptr::eq(first, again), "the same text is kept once");
-    assert_eq!(first, "configured_only_points");
-    // A class's grammar is kept too (dots and colons).
-    assert_eq!(
-        intern_unit_name("fixture.request_bytes"),
-        Some("fixture.request_bytes")
-    );
-    assert_eq!(intern_unit_name("Not A Name"), None);
-    assert_eq!(intern_unit_name(""), None);
-    // Keeping a name declares nothing: it is no unit until a plane declares it.
+fn a_name_no_plane_declared_is_no_unit_and_a_declared_one_is_its_own_text() {
     assert_eq!(unit_name("configured_only_points"), None);
-    // A declared name comes back as the declaration's own text.
+    assert_eq!(unit_name("Not A Name"), None);
     install_unit_sums(vec![sum(
         "units-fixture-g",
         "declared_first_points",
@@ -228,8 +216,9 @@ fn a_configured_name_is_kept_once_and_a_bad_one_is_not_kept() {
     )])
     .unwrap();
     let declared = unit_name("declared_first_points").unwrap();
+    assert_eq!(declared, "declared_first_points");
     assert!(std::ptr::eq(
-        intern_unit_name("declared_first_points").unwrap(),
+        unit_name("declared_first_points").unwrap(),
         declared
     ));
 }
