@@ -487,10 +487,20 @@ impl ScrubInventory {
         }
     }
 
-    /// Every listed set, in slot order. No set is listed or removed meanwhile.
+    /// Every listed set, in slot order, each held while it is visited and the inventory's lock not held
+    /// meanwhile, so a slot leased or released during a visit never waits for it. A set listed or removed
+    /// meanwhile may or may not be visited. Allocates nothing.
     pub fn visit(&self, mut visit: impl FnMut(&Scrub)) {
-        for set in self.lock().iter().flatten() {
-            visit(set);
+        let mut at = 0;
+        loop {
+            let set = match self.lock().get(at) {
+                Some(set) => set.clone(),
+                None => return,
+            };
+            if let Some(set) = set {
+                visit(&set);
+            }
+            at += 1;
         }
     }
 }
