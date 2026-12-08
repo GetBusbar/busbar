@@ -6745,3 +6745,60 @@ async fn exhausted_terminal_checkpoint_touches_the_cell_and_adds_no_lane_row() {
         "after a restart the exhausted unit is still one admission at the fee, no lane traffic"
     );
 }
+
+/// The text of every event the thread logged, `name=value` per field.
+#[derive(Clone, Default)]
+struct Said(std::sync::Arc<std::sync::Mutex<String>>);
+
+struct SaidFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for SaidFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Said {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut SaidFields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+fn said() -> (Said, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let said = Said::default();
+    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(said.clone()));
+    (said, guard)
+}
+
+#[test]
+fn an_unrecognized_limit_window_logs_busbar_8004_and_counts_as_total() {
+    let (said, _guard) = said();
+    assert_eq!(budget_window("day", 100_000), 86_400);
+    assert!(!said.0.lock().unwrap().contains("BUSBAR-8004"));
+    assert_eq!(budget_window("fortnight-8004", 100_000), 0);
+    let text = said.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8004"), "{text}");
+    assert!(text.contains("fortnight-8004"), "{text}");
+}
+
+#[test]
+fn a_principal_in_a_reserved_bucket_namespace_logs_busbar_8003_and_gets_no_key() {
+    let (said, _guard) = said();
+    let rb = bound_table(crate::config::RoleBindingCfg::default());
+    for id in ["group:finance-8003", "vk_collides-8003"] {
+        let mut principal = bound_principal();
+        principal.id = id.to_string();
+        assert!(
+            synthesize_bound_key("idp", &principal, &rb).is_none(),
+            "{id}"
+        );
+    }
+    let text = said.0.lock().unwrap().clone();
+    assert_eq!(text.matches("diag=BUSBAR-8003").count(), 2, "{text}");
+}
