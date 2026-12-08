@@ -163,3 +163,23 @@ pub fn listen(bind: &str) -> io::Result<TcpListener> {
 #[cfg(test)]
 #[path = "tests/socket_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn keepalive_idle_holds_at_its_boundary() {
+        assert_eq!(KEEPALIVE_IDLE, std::time::Duration::from_secs(60));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let dialled = connect(listener.local_addr().expect("its address")).expect("a socket");
+        let socket = socket2::SockRef::from(&dialled);
+        assert!(socket.keepalive().expect("keepalive"), "probing is on");
+        // The OS probes a dialled socket after exactly 60 s idle: not 59, not 61.
+        #[cfg(unix)]
+        assert_eq!(
+            socket.tcp_keepalive_time().expect("its idle time"),
+            KEEPALIVE_IDLE
+        );
+    }
+}

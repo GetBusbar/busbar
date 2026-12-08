@@ -489,3 +489,35 @@ fn a_billing_line_is_written_under_names_no_build_wrote_before() {
         "a body under the dev build's names is read as a record"
     );
 }
+
+/// PD-LIM1: a selected (V9) journal body of exactly BILLING_RECORD_BYTES (16 MiB) is written and read back;
+/// one byte more is refused by the writer, and a body one byte over is refused by the reader.
+#[test]
+fn billing_record_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(BILLING_RECORD_BYTES, 16 * 1024 * 1024);
+    let sized = |pad: usize| {
+        let mut line = record(PartitionedBillingV1::new(facts(1)).unwrap());
+        line.controls.hold_ref = Some("x".repeat(pad));
+        line.hash = digest_record(&line);
+        line
+    };
+    let base = journal_body(&sized(0)).unwrap().len();
+    assert!(base < BILLING_RECORD_BYTES);
+    let at_limit = sized(BILLING_RECORD_BYTES - base);
+    let body = journal_body(&at_limit).expect("a 16 MiB body is written");
+    assert_eq!(body.len(), BILLING_RECORD_BYTES);
+    let decoded = from_journal_body(&body, &|_| None)
+        .expect("a 16 MiB body is read")
+        .expect("a record");
+    assert_eq!(decoded, at_limit);
+    assert!(
+        journal_body(&sized(BILLING_RECORD_BYTES - base + 1)).is_err(),
+        "one byte more is refused"
+    );
+    let mut over = body;
+    over.push(0);
+    assert_eq!(
+        from_journal_body(&over, &|_| None).err(),
+        Some("selected audit body exceeds its byte bound".to_owned())
+    );
+}

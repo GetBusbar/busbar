@@ -382,3 +382,29 @@ pub(crate) fn tls_failed(
         "system",
     );
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn every_egress_holds_a_key_for_exactly_its_published_window() {
+        assert_eq!(EVERY, Duration::from_secs(60));
+        let mut limiter = Limiter::default();
+        let start = Instant::now();
+        // The first refusal of a key writes its row.
+        let (due, _) = limiter.admit("h.test", Action::Dial, "why", start);
+        assert_eq!(due, Some(0), "the first row is written");
+        // One millisecond short of the window the repeat is held and counted.
+        let (due, _) = limiter.admit(
+            "h.test",
+            Action::Dial,
+            "why",
+            start + EVERY - Duration::from_millis(1),
+        );
+        assert_eq!(due, None, "held inside the window");
+        // At exactly the window the key writes again, stating the one repeat it held.
+        let (due, _) = limiter.admit("h.test", Action::Dial, "why", start + EVERY);
+        assert_eq!(due, Some(1), "due again at the window, with its held count");
+    }
+}
