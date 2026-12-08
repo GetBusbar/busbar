@@ -1800,10 +1800,7 @@ async fn one_attempt_end_to_end() {
     let pieces = drain(&far, &t).await;
     assert_eq!(pieces[0].status, Some((200, 1)));
     assert!(!pieces[0].fail_over);
-    let body: Vec<u8> = pieces
-        .iter()
-        .flat_map(|p| p.bytes.iter().copied())
-        .collect();
+    let body: Vec<u8> = pieces.iter().flat_map(|p| p.bytes.clone()).collect();
     assert_eq!(body, b"hello");
     assert!(pieces.last().unwrap().last);
     let opened = r.table.opened.lock().unwrap().clone();
@@ -3311,10 +3308,7 @@ async fn a_relayed_failures_body_is_capped_and_a_success_is_not() {
     let _ = far.member(&t, 1).await;
     assert!(far.send(&t, request()).await);
     let pieces = drain(&far, &t).await;
-    let body: Vec<u8> = pieces
-        .iter()
-        .flat_map(|p| p.bytes.iter().copied())
-        .collect();
+    let body: Vec<u8> = pieces.iter().flat_map(|p| p.bytes.clone()).collect();
     assert_eq!(body, b"012345", "cut at the cap");
     assert!(pieces.last().unwrap().last, "the cut ends the answer");
     assert_eq!(
