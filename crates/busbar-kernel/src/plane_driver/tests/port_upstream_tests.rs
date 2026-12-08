@@ -927,7 +927,7 @@ fn a_member_the_plane_declines_is_never_dialled_and_the_next_is_tried() {
         panic!("served");
     };
     assert_eq!(attempts, 2);
-    assert_eq!(client[1], ToClient::Body(b"r".to_vec()));
+    assert_eq!(client[1], ToClient::Body(bytes::Bytes::from_static(b"r")));
     let numbers: Vec<u32> = plane.targets.lock().unwrap().iter().map(|t| t.0).collect();
     assert_eq!(numbers, vec![1, 2]);
 }
@@ -1350,8 +1350,8 @@ fn a_streamed_reply_is_fed_a_chunk_at_a_time_and_reaches_the_client_as_it_is_wri
     assert_eq!(
         &got[1..],
         &[
-            ToClient::Body(b"one".to_vec()),
-            ToClient::Body(b"two".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"one")),
+            ToClient::Body(bytes::Bytes::from_static(b"two")),
             ToClient::End
         ]
     );
@@ -1402,7 +1402,7 @@ fn a_failing_verdict_on_the_head_hands_the_client_nothing_and_the_next_member_se
     let got = tap.got.lock().unwrap().clone();
     assert!(
         got.iter()
-            .all(|i| !matches!(i, ToClient::Body(b) if b == b"boom")),
+            .all(|i| !matches!(i, ToClient::Body(b) if &b[..] == b"boom")),
         "the failed member's reply never reached the client: {got:?}"
     );
 }
@@ -1524,7 +1524,7 @@ fn a_plane_that_withholds_end_after_the_answer_began_is_no_plugin_fault_and_no_b
     let got = tap.got.lock().unwrap().clone();
     assert!(
         got.iter()
-            .any(|item| matches!(item, ToClient::Body(b) if b == b"failed")),
+            .any(|item| matches!(item, ToClient::Body(b) if &b[..] == b"failed")),
         "the in-stream failure reached the client: {got:?}"
     );
     assert!(
@@ -2362,13 +2362,15 @@ async fn a_streamed_answer_is_screened_one_window_at_a_time() {
     let mut fed = super::Fed::default();
 
     // Six bytes of a ten byte window: held, nothing screened.
-    fed.client.push(ToClient::Body(b"data:a".to_vec()));
+    fed.client
+        .push(ToClient::Body(bytes::Bytes::from_static(b"data:a")));
     fed.window.state(kind(), delta("a\n"));
     assert!(!super::screened(&mut fed, &effects, false).await.unwrap());
     assert!(effects.seen.lock().unwrap().is_empty());
 
     // Twelve: the window is full, screened as its deltas in order, then released.
-    fed.client.push(ToClient::Body(b"data:b".to_vec()));
+    fed.client
+        .push(ToClient::Body(bytes::Bytes::from_static(b"data:b")));
     fed.window.state(kind(), delta("b\n"));
     assert!(super::screened(&mut fed, &effects, false).await.unwrap());
     assert_eq!(*effects.seen.lock().unwrap(), [Some(b"a\nb\n".to_vec())]);
@@ -2376,7 +2378,8 @@ async fn a_streamed_answer_is_screened_one_window_at_a_time() {
     fed.window.handed(&fed.client);
 
     // The END closes the last window, led by the previous window's last delta.
-    fed.client.push(ToClient::Body(b"c".to_vec()));
+    fed.client
+        .push(ToClient::Body(bytes::Bytes::from_static(b"c")));
     fed.client.push(ToClient::End);
     fed.window.state(kind(), delta("c\n"));
     assert!(super::screened(&mut fed, &effects, false).await.unwrap());
@@ -2390,7 +2393,9 @@ async fn a_streamed_answer_is_screened_one_window_at_a_time() {
 
     // A full window the plane stated no OUTPUT for: no document reaches the gates (they refuse it).
     let mut silent = super::Fed::default();
-    silent.client.push(ToClient::Body(vec![b'x'; 10]));
+    silent
+        .client
+        .push(ToClient::Body(bytes::Bytes::from(vec![b'x'; 10])));
     assert!(super::screened(&mut silent, &effects, false).await.unwrap());
     assert_eq!(effects.seen.lock().unwrap().last(), Some(&None));
 
@@ -2400,7 +2405,9 @@ async fn a_streamed_answer_is_screened_one_window_at_a_time() {
         seen: Mutex::default(),
     };
     let mut unscreened = super::Fed::default();
-    unscreened.client.push(ToClient::Body(b"data:a".to_vec()));
+    unscreened
+        .client
+        .push(ToClient::Body(bytes::Bytes::from_static(b"data:a")));
     assert!(super::screened(&mut unscreened, &bare, false)
         .await
         .unwrap());
@@ -2577,8 +2584,8 @@ fn a_window_refused_after_an_earlier_one_was_released_ends_the_stream_with_the_p
     assert_eq!(
         &got[1..],
         &[
-            ToClient::Body(b"data: safe\n\n".to_vec()),
-            ToClient::Body(b"event: error\n\n".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"data: safe\n\n")),
+            ToClient::Body(bytes::Bytes::from_static(b"event: error\n\n")),
             ToClient::End
         ],
         "the released window stays, the refused one never goes out, the error event ends the stream"
@@ -2869,10 +2876,14 @@ fn gated_unit_follow_exchange_reply_never_reaches_the_client_past_the_gate() {
     );
     let got = tap.got.lock().unwrap().clone();
     assert!(
-        !got.contains(&ToClient::Body(b"data: follow\n\n".to_vec())),
+        !got.contains(&ToClient::Body(bytes::Bytes::from_static(
+            b"data: follow\n\n"
+        ))),
         "the follow exchange's reply never reaches the client past the gate: {got:?}"
     );
-    assert!(!got.contains(&ToClient::Body(b"data: secret\n\n".to_vec())));
+    assert!(!got.contains(&ToClient::Body(bytes::Bytes::from_static(
+        b"data: secret\n\n"
+    ))));
     assert_eq!(
         flags_fed(&plane),
         vec![P_HEAD, P_BODY, P_BODY, P_ERROR],
@@ -2944,8 +2955,8 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
                 status: 200,
                 fields: vec![]
             },
-            ToClient::Body(b"safe".to_vec()),
-            ToClient::Body(b"event: error\n\n".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"safe")),
+            ToClient::Body(bytes::Bytes::from_static(b"event: error\n\n")),
             ToClient::End,
         ],
         "only the allowed first reply and the rendered refusal reach the client"
