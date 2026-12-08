@@ -37,6 +37,30 @@ fn codes_are_unique() {
     }
 }
 
+/// BUSBAR-4058: only the mint and the revoke report it (auth/delegate.rs), also when the keyset could
+/// not sign the claims or the random source failed; verifying a delegated token never reports it.
+#[test]
+fn the_delegate_signer_refusal_names_mint_and_revoke_and_never_verify() {
+    let entry = Catalogue::NEUTRAL
+        .by_code(4058)
+        .expect("BUSBAR-4058 is catalogued");
+    assert!(
+        entry.summary.contains("refused its claims")
+            && entry.summary.contains("random source failed")
+            && entry.summary.contains("`DELETE /auth/delegate/<id>`")
+            && entry
+                .summary
+                .contains("Verifying a delegated token never reports this code"),
+        "4058 states what it refuses and what it does not: {}",
+        entry.summary
+    );
+    assert!(
+        !entry.summary.contains("minted or verified"),
+        "4058 never claims to refuse verification: {}",
+        entry.summary
+    );
+}
+
 #[test]
 fn code_thousands_digit_matches_class() {
     for d in REGISTRY {
