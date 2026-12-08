@@ -309,8 +309,8 @@ The thousands digit is the area.
 | [BUSBAR-6008](/docs/1.6/errors/BUSBAR-6008/) | Plugin rollback rebuild failed AND reverting the version pin failed (disk out of sync) | 1.6.0 |
 | [BUSBAR-6009](/docs/1.6/errors/BUSBAR-6009/) | --validate plugin pre-flight failed (structure, trust, conflict, or store resolution) | 1.6.0 |
 | [BUSBAR-6010](/docs/1.6/errors/BUSBAR-6010/) | --list-plugins could not build a trust policy (plugins.trust is invalid) | 1.6.0 |
-| [BUSBAR-6011](/docs/1.6/errors/BUSBAR-6011/) | First-party anti-downgrade floor unreadable (booting with NO first-party floor) | 1.6.0 |
-| [BUSBAR-6012](/docs/1.6/errors/BUSBAR-6012/) | First-party anti-downgrade floor could not be persisted (it will not survive a restart) | 1.6.0 |
+| [BUSBAR-6011](/docs/1.6/errors/BUSBAR-6011/) | First-party anti-downgrade floor unreadable (booting with NO first-party floor) — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-6012](/docs/1.6/errors/BUSBAR-6012/) | First-party anti-downgrade floor could not be persisted (it will not survive a restart) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6013](/docs/1.6/errors/BUSBAR-6013/) | Plugin-supplied text exceeded its cap and was cut | 1.6.0 |
 | [BUSBAR-6014](/docs/1.6/errors/BUSBAR-6014/) | A plugin call was refused by an ABI rule | 1.6.0 |
 | [BUSBAR-6015](/docs/1.6/errors/BUSBAR-6015/) | A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused) — RETIRED *(retired)* | 1.6.0 |

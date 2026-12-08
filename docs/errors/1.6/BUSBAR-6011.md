@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-6011: First-party anti-downgrade floor unreadable (booting with NO first-party floor)"
+title: "BUSBAR-6011: First-party anti-downgrade floor unreadable (booting with NO first-party floor) — RETIRED"
 description: "What Busbar error BUSBAR-6011 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-6011
 ---
 
 **Area:** Plugins (6xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-The persisted per-plugin-name high-water marks — the automatic first-party anti-downgrade floor — could not be read or were not valid, so busbar booted with NO first-party floor. Security-relevant: while the floor is absent, a validly-signed but OLD first-party artifact planted in the plugins directory would load without being refused as a downgrade. The floor re-establishes itself as plugins load successfully. busbar fails SOFT here on purpose: refusing the boot would let anyone able to corrupt one file take the node down.
+RETIRED. Nothing emits this code: the automatic first-party anti-downgrade floor belongs to the configured Store, keyed by host and canonical plugin name, and busbar never reads or writes a `plugin-highwater.json` file, even with `BUSBAR_DATA_DIR` set, so there is no file that can be unreadable.
 
 ## How to fix it
 
-Check the data directory is readable and that `plugin-highwater.json` beneath it is intact (the log names the path and the exact problem). Deleting the file is safe — the floor rebuilds from the next successful load — but it does re-open the replay window until it does.
+Nothing emits this code. A durable Store keeps the first-party floor across restarts; an ephemeral memory Store loses it on restart.
 
 ---
 
