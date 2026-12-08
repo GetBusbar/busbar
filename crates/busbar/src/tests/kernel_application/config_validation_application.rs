@@ -4310,7 +4310,8 @@ fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
     assert!(errs.join(" | ").contains("invalid StatusClass"), "{errs:?}");
 }
 
-/// UPSTREAMS-DECLARED r3 §2.4: a selected provider route owns its configured target reach.
+/// UPSTREAMS-DECLARED r3 §2.4: a provider's base_url the operator wrote owns its private reach (a
+/// catalog's base_url needs the operator's `allow_private: true`); no global advisory is emitted.
 #[test]
 fn configured_provider_private_origins_do_not_emit_the_retired_global_allowlist_advisory() {
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -4336,7 +4337,7 @@ fn configured_provider_private_origins_do_not_emit_the_retired_global_allowlist_
         );
         assert!(
             cap.messages().iter().all(|m| !m.contains("BUSBAR-3025")),
-            "a configured provider origin owns its private reach: {base_url}: {:?}",
+            "an operator-written provider origin owns its private reach: {base_url}: {:?}",
             cap.messages()
         );
     }

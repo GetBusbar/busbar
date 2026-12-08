@@ -801,6 +801,13 @@ fn config(page: &str, data: u16, admin: u16, ca_pem: &str) -> String {
         "the Try's config listens on :{PAGE_DATA_PORT}"
     );
     let ca = busbar_contract::json::to_string(ca_pem).expect("a YAML-compatible PEM string");
+    // The stand-in is loopback and the catalog's (the page writes no base_url): the operator consents.
+    let provider = "providers:\n  anthropic:\n";
+    assert!(
+        page.contains(provider),
+        "the Try's config names the anthropic provider"
+    );
+    let page = page.replacen(provider, &format!("{provider}    allow_private: true\n"), 1);
     format!(
         "{}\nadmin_listen: \"127.0.0.1:{admin}\"\n\
          outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{ca}]\n",

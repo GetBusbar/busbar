@@ -483,21 +483,28 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
+    allow_private: true
   oai:
     api_key: {{ env: MOCK_KEY }}
+    allow_private: true
   co:
     api_key: {{ env: MOCK_KEY }}
+    allow_private: true
   gem:
     api_key: {{ env: MOCK_KEY }}
+    allow_private: true
   decide:
     api_key: {{ env: MOCK_KEY }}
     auth: bearer
+    allow_private: true
   nano:
     api_key: {{ env: MOCK_KEY }}
     auth: bearer
+    allow_private: true
   rt:
     api_key: {{ env: MOCK_KEY }}
     auth: bearer
+    allow_private: true
 pools:
   models:
     test-model:
