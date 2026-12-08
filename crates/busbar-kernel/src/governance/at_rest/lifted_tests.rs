@@ -173,3 +173,52 @@ fn a_key_beside_the_link_of_a_symlinked_protected_file_is_refused() {
         "a protected link with no target has no directory to judge by"
     );
 }
+
+/// Every directory on the way from a linked protected file to its target is protected, not only the
+/// first link's and the target's: in `a/c -> b/c -> via/c` with `via` a link to the directory `d`, a
+/// key in (or under) `a`, `b` or `d` is refused. Relative targets resolve against their own link.
+/// A chain that reaches no file (a loop, a missing target further on, more links than a platform
+/// follows) has no directory to judge by and is refused.
+#[cfg(unix)]
+#[test]
+fn a_key_beside_any_link_of_a_chain_to_the_protected_file_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let root = scratch("chain");
+    for dir in ["a", "b/keys", "d", "custody"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("d/c"), "{}\n").unwrap();
+    symlink("d", root.join("via")).unwrap();
+    symlink("../via/c", root.join("b/c")).unwrap();
+    symlink("../b/c", root.join("a/c")).unwrap();
+    let protected = root.join("a/c");
+    let loads = |dir: &str| {
+        let key = root.join(dir).join("recovery");
+        std::fs::write(&key, [0x55; 32]).unwrap();
+        keys(&protected, &key).is_ok()
+    };
+
+    let accepted: Vec<&str> = ["a", "b", "b/keys", "d", "via", "custody"]
+        .into_iter()
+        .filter(|dir| loads(dir))
+        .collect();
+
+    symlink("loop-b", root.join("a/loop-a")).unwrap();
+    symlink("loop-a", root.join("a/loop-b")).unwrap();
+    symlink("missing", root.join("a/dangling")).unwrap();
+    symlink("dangling", root.join("a/to-dangling")).unwrap();
+    std::fs::write(root.join("a/link-0"), "{}\n").unwrap();
+    for n in 1..=64 {
+        let link = root.join(format!("a/link-{n}"));
+        symlink(format!("link-{}", n - 1), link).unwrap();
+    }
+    let key = root.join("custody/recovery");
+    let walked: Vec<&str> = ["loop-a", "to-dangling", "link-64", "link-3"]
+        .into_iter()
+        .filter(|name| keys(&root.join("a").join(name), &key).is_ok())
+        .collect();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(accepted, ["custody"], "directories a key loads from");
+    assert_eq!(walked, ["link-3"], "protected names a key loads for");
+}
