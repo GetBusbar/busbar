@@ -134,6 +134,16 @@ database schema and data migration during initialization; core does not convert 
 physical schema. Keep the original files and a complete Store backup until you have verified
 the upgrade.
 
+### Where 1.6.0 is published
+
+- **Engine image:** `registry.getbusbar.com/busbar/engine:1.6.0` or the same image on Docker Hub.
+  Both carry one signed digest, so pin the digest if you mirror either. The final release ships the
+  same bytes as the candidate it was promoted from.
+- **Verify before you roll out:** the release evidence includes a signed SLSA Verification Summary
+  Attestation (`SLSA_BUILD_LEVEL_2`). See [verify](verify.md).
+- **The upgrade is the Engine's first boot.** The signed 1.6.0 Engine migrates a 1.5.5
+  configuration the first time it starts on it; there is no separate migration tool to download.
+
 ### Before you start
 
 - Leaving 1.4.x or older? Upgrade to 1.5.5 first ([Upgrade to 1.5.5](#older-releases-to-155)), then start
