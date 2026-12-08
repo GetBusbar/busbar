@@ -238,18 +238,31 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
     assert_eq!(malformed["error"]["code"], "invalid_request");
     assert!(!malformed.to_string().contains("PRIVATE_REQUEST_SENTINEL"));
     // An operation answers the current typed body-limit contract.
-    let existing_large = checked(
-        client
-            .post(format!("{root}/groups"))
-            .bearer_auth("admintok")
-            .body("x".repeat(busbar_kernel::config::REQUEST_BODY_MAX_BYTES_FLOOR + 1))
-            .send()
-            .await
-            .unwrap(),
-        413,
-    )
-    .await;
+    let large_response = client
+        .post(format!("{root}/groups"))
+        .bearer_auth("admintok")
+        .body("x".repeat(busbar_kernel::config::REQUEST_BODY_MAX_BYTES_FLOOR + 1))
+        .send()
+        .await
+        .unwrap();
+    // The published admin envelope (docs/admin-api.md error table), with `X-Request-Id`.
+    let large_request_id = large_response
+        .headers()
+        .get("x-request-id")
+        .expect("an oversize admin request carries X-Request-Id")
+        .to_str()
+        .unwrap()
+        .to_string();
+    let existing_large = checked(large_response, 413).await;
+    assert_eq!(existing_large["code"], "BUSBAR-8112");
     assert_eq!(existing_large["error"]["code"], "request_too_large");
+    assert_eq!(existing_large["error"]["reason"], "request_too_large");
+    assert_eq!(existing_large["error"]["retryable"], false);
+    assert_eq!(
+        existing_large["error"]["request_id"],
+        large_request_id.as_str()
+    );
+    assert_eq!(existing_large["error"]["details"], json::json!({}));
     let denied = checked(
         client
             .get(format!("{root}/config"))
