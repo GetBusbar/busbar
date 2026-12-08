@@ -305,6 +305,51 @@ pub fn upstream_targets(
     })
 }
 
+/// The members a hook's child may be bound to, with the walk each is then reached on: the one the provider catalog gives
+/// a member alone (the walk a request naming it takes), and the seat's own registrations. A name two of them claim is
+/// none of them: it is ambiguous, so a grant naming it refuses the boot. A member reached with the caller's own
+/// credential is none of them: a child carries no credential.
+pub(crate) fn bound_members(
+    egress: &crate::plane_driver::Egress,
+    own: &str,
+) -> foldhash::HashMap<Box<str>, crate::plane_driver::Bound> {
+    let operator = |lane: &str| -> Box<str> {
+        lane.split_once(crate::governance::PLANE_LANE_SEP)
+            .map_or(lane, |(_, name)| name)
+            .into()
+    };
+    let alone = egress.member_sets.values().filter(|set| {
+        let key = super::plane_provider_catalog::walk_key_name(&set.name);
+        matches!(set.members(), [only] if *operator(&only.name) == *key)
+    });
+    let caller = egress.caller_fields.as_deref();
+    alone
+        .chain(egress.member_sets.get(own))
+        .filter(|set| caller.is_none_or(|routes| routes.fields(&set.name).is_none()))
+        .flat_map(|set| set.members().iter().map(move |member| (set, member)))
+        .fold(
+            foldhash::HashMap::<Box<str>, Option<crate::plane_driver::Bound>>::default(),
+            |mut bound, (set, member)| {
+                let walk = crate::plane_driver::Bound {
+                    member_set: set.name.clone(),
+                    member: Some(member.name.clone()),
+                };
+                bound
+                    .entry(operator(&member.name))
+                    .and_modify(|seen| {
+                        if seen.as_ref() != Some(&walk) {
+                            *seen = None;
+                        }
+                    })
+                    .or_insert(Some(walk));
+                bound
+            },
+        )
+        .into_iter()
+        .filter_map(|(name, walk)| Some((name, walk?)))
+        .collect()
+}
+
 /// The operator egress's far end: off the request path, an admin route's FORWARD walked for an
 /// operator's admin action (`PortUpstream::operator_walk`), never a customer's request.
 impl crate::plane_driver::port_egress::PortEgress {

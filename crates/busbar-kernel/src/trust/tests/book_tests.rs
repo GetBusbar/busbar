@@ -904,3 +904,47 @@ fn an_item_name_longer_than_the_name_cap_is_refused() {
         "the over-long name is not held"
     );
 }
+
+/// `POST /trust/revoke` refuses its key until it is approved again (docs/admin-api.md). An approval
+/// never rides a changed declaration; a revocation always does, so editing the registration's pin
+/// does not serve a revoked counterparty by the item approvals the configuration states.
+#[test]
+fn a_revocation_stands_over_a_changed_declaration_until_approved_again() {
+    let rooted = |key: &str| {
+        let mut e = pinned_by("root-kind", true, Some(key));
+        e.approved.insert("t".to_string(), "d1".to_string());
+        e
+    };
+    let facts = TrustFacts {
+        counterparty: "cp",
+        item: Some("t"),
+        digest: Some("d1"),
+    };
+    for item in [None, Some("t")] {
+        let (b, i) = book(rooted("K"));
+        assert_eq!(b.judge(&i, &facts), Ok(()), "configured");
+        let (_, kept) = b.decide(&i, "cp", item, Ruling::Revoke, None).unwrap();
+        assert_eq!(b.judge(&i, &facts), Err(Distrust::NotApproved));
+
+        b.admit(&i, [("cp".to_string(), rooted("K2"))], []);
+        assert_eq!(
+            b.judge(&i, &facts),
+            Err(Distrust::NotApproved),
+            "revoked ({item:?}) before the pin was edited, and not approved since"
+        );
+
+        let (restarted, r) = book(rooted("K2"));
+        restarted.admit_decided(&r, [&kept]);
+        assert_eq!(
+            restarted.judge(&r, &facts),
+            Err(Distrust::NotApproved),
+            "the kept revocation ({item:?}) replays over the pin edited while down"
+        );
+
+        for (b, i) in [(&b, &i), (&restarted, &r)] {
+            b.sight(i, "cp", "h1", 1).unwrap();
+            b.decide(i, "cp", item, Ruling::Approve, None).unwrap();
+            assert_eq!(b.judge(i, &facts), Ok(()), "approved again ({item:?})");
+        }
+    }
+}
