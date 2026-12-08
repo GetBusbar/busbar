@@ -120,3 +120,32 @@ fn the_export_file_row_carries_no_declares_key_and_both_registries_agree_on_it()
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// EVERY REGISTERED PLUGIN IS A PINNED PRODUCT. busbar-release builds a GetBusbar plugin only when
+/// `scripts/ci-product-pins.json` names it as a product agreeing with its `data/release-plugins.tsv`
+/// row (`build.rs` `pin_in`: "names no product ... a GetBusbar plugin is an engine product"), and the
+/// drop pack steps pack exactly the pinned rows. A `plugins.yaml` plugin with no product row is
+/// therefore one the release refuses to build: busbar-hook-guardrails (164) was registered here and
+/// listed in release-plugins.tsv with no pin. The C witness is pinned under `c_witness`, not `products`.
+#[test]
+fn every_registered_plugin_is_a_pinned_product_or_the_c_witness() {
+    let registered = declares_keys(REGISTRY, "plugins", "plugins.yaml");
+    let pinned = declares_keys(PINS, "products", "scripts/ci-product-pins.json");
+    let doc: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(PINS).expect("ci-product-pins.json parses");
+    let witness = doc
+        .at("c_witness")
+        .at("repo")
+        .as_str()
+        .expect("ci-product-pins.json names its c_witness repo")
+        .to_string();
+    let missing: Vec<&String> = registered
+        .keys()
+        .filter(|repo| !pinned.contains_key(*repo) && **repo != witness)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "plugins.yaml registers plugins that ci-product-pins.json does not pin as products (busbar-release \
+         refuses to build them): {missing:?}"
+    );
+}

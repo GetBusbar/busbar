@@ -1105,3 +1105,67 @@ fn distinct_dialect_words_are_admitted() {
     refuse_shared_protocol_words(&admitted).expect("no word is shared");
     refuse_shared_protocol_words(&[]).expect("no plane, no word");
 }
+
+/// `providers.<name>` keys left unwritten are the catalog entry's: its `auth` style word, the style's
+/// `scope`, `subject` and `token_url`, its `path_base` and its `health` all reach the resolved connection.
+#[test]
+fn a_deployed_entry_that_omits_the_binding_keys_inherits_them_from_the_catalog() {
+    let shipped = map(json::json!({"vendor": {
+        "protocol": "openai",
+        "base_url": "https://vendor.example/v1",
+        "auth": "jwt-bearer",
+        "scope": "https://vendor.example/.default",
+        "subject": "svc@example",
+        "token_url": "https://login.example/token",
+        "path_base": "/v1/models",
+        "health": {"mode": "dead"},
+    }}));
+    let deployed = map(json::json!({"vendor": {"api_key": {"env": "K"}}}));
+    let lib = Library {
+        shipped: &shipped,
+        deployed: &deployed,
+    };
+    let planes = Planes::new();
+    let admitted = planes.admitted();
+    let referrer = Referrer {
+        registration_default: None,
+        plane: admitted[0],
+        admitted: &admitted,
+    };
+    let style_keys = ["token_url", "scope", "subject"];
+    let c = resolve_full(
+        &lib,
+        "pools.models.g",
+        &json::json!({"provider": "vendor"}),
+        Some(&referrer),
+        &style_keys,
+    )
+    .expect("an entry that writes only its credential resolves from the catalog");
+    assert_eq!(text(&c, "core", "auth").as_deref(), Some("jwt-bearer"));
+    assert_eq!(
+        text(&c, "core", "url").as_deref(),
+        Some("https://vendor.example/v1")
+    );
+    assert!(
+        c.core.get(&"health").is_some(),
+        "health comes from the catalog"
+    );
+    assert_eq!(
+        text(&c, "plane", "path_base").as_deref(),
+        Some("/v1/models")
+    );
+    let seal = crate::seal::acquire();
+    let settings =
+        json::to_value(&c.auth_settings.authoring(&seal)).expect("the binding's settings");
+    for (key, want) in [
+        ("subject", "svc@example"),
+        ("scope", "https://vendor.example/.default"),
+        ("token_url", "https://login.example/token"),
+    ] {
+        assert_eq!(
+            settings.get(key).and_then(|v| v.as_str()),
+            Some(want),
+            "{key}"
+        );
+    }
+}
